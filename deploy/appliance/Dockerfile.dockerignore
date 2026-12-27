@@ -9,6 +9,8 @@
 !.cargo/**
 !crates
 !crates/**
+!scripts/prune_target_cache.py
+!scripts/prune_target_cache_units.py
 **/target
 **/__pycache__
 **/*.rs.bk

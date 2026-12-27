@@ -181,6 +181,314 @@ fn interactive_rebase_exec_pause_continue_and_abort() {
     ok(ord.run(["verify"]));
 }
 
+#[cfg(unix)]
+#[test]
+fn interactive_rebase_batched_non_interactive_with_mixed_transitions() {
+    let ord = OrdHarness::new("interactive-rebase-batched-mixed");
+    init_repo(&ord);
+
+    write(&ord, "base.txt", b"base\n");
+    ok(ord.run(["save", "-m", "base"]));
+
+    write(&ord, "f1.txt", b"1\n");
+    ok(ord.run(["save", "-m", "commit 1"]));
+
+    write(&ord, "f1.txt", b"1-fixed\n");
+    ok(ord.run(["save", "-m", "commit 1 fixup"]));
+
+    write(&ord, "drop.txt", b"gone\n");
+    ok(ord.run(["save", "-m", "commit 2 drop"]));
+
+    write(&ord, "f3.txt", b"3\n");
+    ok(ord.run(["save", "-m", "commit 3"]));
+
+    write(&ord, "f4.txt", b"4\n");
+    ok(ord.run(["save", "-m", "commit 4"]));
+
+    write(&ord, "f5.txt", b"5\n");
+    ok(ord.run(["save", "-m", "commit 5"]));
+
+    write(&ord, "f6.txt", b"6\n");
+    ok(ord.run(["save", "-m", "commit 6"]));
+
+    write(&ord, "f6.txt", b"6-fixed\n");
+    ok(ord.run(["save", "-m", "commit 7 fixup"]));
+
+    // Editor script:
+    // 1st call: emit batched (pick, fixup, drop), then interactive transitions
+    //           (reword, squash, exec, edit), then a second batch (pick, fixup).
+    // 2nd call: reword message for commit 3.
+    // 3rd call: squash message combining commit 3 and commit 4.
+    let scratch = ord.work().parent().unwrap().to_path_buf();
+    let counter_file = scratch.join("mixed_editor_count");
+    let script = write_executable_script(
+        &scratch,
+        "mixed-rebase-editor.sh",
+        &format!(
+            r#"#!/bin/sh
+set -eu
+COUNTER="{}"
+FILE="$1"
+COUNT=0
+if [ -f "$COUNTER" ]; then
+    COUNT=$(cat "$COUNTER")
+fi
+COUNT=$((COUNT + 1))
+echo "$COUNT" > "$COUNTER"
+if [ "$COUNT" -eq 1 ]; then
+    L1=$(grep "commit 1$" "$FILE" | head -n 1)
+    L1F=$(grep "commit 1 fixup$" "$FILE" | head -n 1)
+    L2D=$(grep "commit 2 drop$" "$FILE" | head -n 1)
+    L3=$(grep "commit 3$" "$FILE" | head -n 1)
+    L4=$(grep "commit 4$" "$FILE" | head -n 1)
+    L5=$(grep "commit 5$" "$FILE" | head -n 1)
+    L6=$(grep "commit 6$" "$FILE" | head -n 1)
+    L7F=$(grep "commit 7 fixup$" "$FILE" | head -n 1)
+    {{
+        echo "$L1"
+        echo "$L1F" | sed 's/^pick /fixup /'
+        echo "$L2D" | sed 's/^pick /drop /'
+        echo "$L3" | sed 's/^pick /reword /'
+        echo "$L4" | sed 's/^pick /squash /'
+        echo "$L5" | sed 's/^pick /edit /'
+        echo "$L6"
+        echo "$L7F" | sed 's/^pick /fixup /'
+        echo "exec test -f f1.txt && test -f f3.txt && test -f f4.txt && test -f f5.txt && test -f f6.txt && test ! -f drop.txt"
+    }} > "$FILE"
+elif [ "$COUNT" -eq 2 ]; then
+    echo "commit 3 reworded" > "$FILE"
+else
+    echo "commit 3+4 squashed" > "$FILE"
+fi
+"#,
+            counter_file.display()
+        ),
+    );
+
+    let paused = ord
+        .command(["rebase", "-i", "-s", "@--------", "-d", "@---------"])
+        .env("EDITOR", &script)
+        .output()
+        .unwrap();
+    assert!(
+        paused.status.success(),
+        "expected pause at edit step: stdout={} stderr={}",
+        stdout(&paused),
+        stderr(&paused)
+    );
+    assert!(
+        stdout(&paused).contains("stopped at") && stdout(&paused).contains("for editing"),
+        "stdout={}",
+        stdout(&paused)
+    );
+    assert_eq!(read(&ord, "f1.txt"), b"1-fixed\n");
+    assert!(!ord.work().join("drop.txt").exists());
+    assert_eq!(read(&ord, "f5.txt"), b"5\n");
+
+    // Amend working copy during edit pause, then continue through the second batch.
+    write(&ord, "f5.txt", b"5-edited\n");
+    let cont = ok(ord.run(["rebase", "--continue"]));
+    assert!(
+        stdout(&cont).contains("rebased"),
+        "stdout={}",
+        stdout(&cont)
+    );
+
+    assert_eq!(read(&ord, "f1.txt"), b"1-fixed\n");
+    assert!(!ord.work().join("drop.txt").exists());
+    assert_eq!(read(&ord, "f3.txt"), b"3\n");
+    assert_eq!(read(&ord, "f4.txt"), b"4\n");
+    assert_eq!(read(&ord, "f5.txt"), b"5-edited\n");
+    assert_eq!(read(&ord, "f6.txt"), b"6-fixed\n");
+
+    let log_text = stdout(&ok(ord.run(["log", "-n", "12"])));
+    assert!(log_text.contains("commit 1"), "{log_text}");
+    assert!(log_text.contains("commit 3+4 squashed"), "{log_text}");
+    assert!(log_text.contains("commit 5"), "{log_text}");
+    assert!(log_text.contains("commit 6"), "{log_text}");
+    assert!(!log_text.contains("commit 1 fixup"), "{log_text}");
+    assert!(!log_text.contains("commit 2 drop"), "{log_text}");
+    assert!(!log_text.contains("commit 7 fixup"), "{log_text}");
+    ok(ord.run(["verify"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_rebase_batched_conflict_pause_continue_and_abort() {
+    let ord = OrdHarness::new("interactive-rebase-batched-conflict");
+    init_repo(&ord);
+
+    write(&ord, "shared.txt", b"base\n");
+    ok(ord.run(["save", "-m", "base"]));
+
+    write(&ord, "shared.txt", b"version-1\n");
+    ok(ord.run(["save", "-m", "c1"]));
+
+    write(&ord, "shared.txt", b"version-2\n");
+    ok(ord.run(["save", "-m", "c2-conflict"]));
+
+    write(&ord, "ok.txt", b"ok\n");
+    ok(ord.run(["save", "-m", "c3-ok"]));
+
+    write(&ord, "after.txt", b"after\n");
+    ok(ord.run(["save", "-m", "c4-after"]));
+
+    // Reorder todo to `pick c3-ok`, `pick c2-conflict`, `pick c4-after` onto `base`:
+    // `c3-ok` succeeds in the batch, then `c2-conflict` conflicts in the same batch.
+    let scratch = ord.work().parent().unwrap().to_path_buf();
+    let script = write_executable_script(
+        &scratch,
+        "conflict-rebase-editor.sh",
+        r#"#!/bin/sh
+set -eu
+FILE="$1"
+L2=$(grep "c2-conflict$" "$FILE" | head -n 1)
+L3=$(grep "c3-ok$" "$FILE" | head -n 1)
+L4=$(grep "c4-after$" "$FILE" | head -n 1)
+{
+    echo "$L3"
+    echo "$L2"
+    echo "$L4"
+} > "$FILE"
+"#,
+    );
+
+    // 1. Trigger mid-batch conflict, then `--abort`.
+    let paused_abort = ord
+        .command(["rebase", "-i", "-s", "@----", "-d", "@-----"])
+        .env("EDITOR", &script)
+        .output()
+        .unwrap();
+    assert!(
+        !paused_abort.status.success(),
+        "expected conflict pause during batched pick"
+    );
+    assert!(
+        stderr(&paused_abort).contains("conflict while rebasing"),
+        "stderr={}",
+        stderr(&paused_abort)
+    );
+    assert_eq!(read(&ord, "ok.txt"), b"ok\n");
+
+    ok(ord.run(["rebase", "--abort"]));
+    assert_eq!(read(&ord, "shared.txt"), b"version-2\n");
+    assert_eq!(read(&ord, "ok.txt"), b"ok\n");
+    assert_eq!(read(&ord, "after.txt"), b"after\n");
+    ok(ord.run(["verify"]));
+
+    // 2. Trigger mid-batch fixup conflict, then `--abort`.
+    let fixup_script = write_executable_script(
+        &scratch,
+        "fixup-conflict-rebase-editor.sh",
+        r#"#!/bin/sh
+set -eu
+FILE="$1"
+L2=$(grep "c2-conflict$" "$FILE" | head -n 1)
+L3=$(grep "c3-ok$" "$FILE" | head -n 1)
+L4=$(grep "c4-after$" "$FILE" | head -n 1)
+{
+    echo "$L3"
+    echo "$L2" | sed 's/^pick /fixup /'
+    echo "$L4"
+} > "$FILE"
+"#,
+    );
+    let paused_fixup = ord
+        .command(["rebase", "-i", "-s", "@----", "-d", "@-----"])
+        .env("EDITOR", &fixup_script)
+        .output()
+        .unwrap();
+    assert!(
+        !paused_fixup.status.success(),
+        "expected conflict pause during batched fixup"
+    );
+    assert!(
+        stderr(&paused_fixup).contains("conflict while squashing into"),
+        "stderr={}",
+        stderr(&paused_fixup)
+    );
+    ok(ord.run(["rebase", "--abort"]));
+    ok(ord.run(["verify"]));
+
+    // 3. Trigger mid-batch pick conflict again, resolve, and `--continue`.
+    let paused_cont = ord
+        .command(["rebase", "-i", "-s", "@----", "-d", "@-----"])
+        .env("EDITOR", &script)
+        .output()
+        .unwrap();
+    assert!(!paused_cont.status.success());
+    assert!(
+        stderr(&paused_cont).contains("conflict while rebasing"),
+        "stderr={}",
+        stderr(&paused_cont)
+    );
+
+    write(&ord, "shared.txt", b"resolved\n");
+    let cont = ok(ord.run(["rebase", "--continue"]));
+    assert!(
+        stdout(&cont).contains("rebased"),
+        "stdout={}",
+        stdout(&cont)
+    );
+
+    assert_eq!(read(&ord, "shared.txt"), b"resolved\n");
+    assert_eq!(read(&ord, "ok.txt"), b"ok\n");
+    assert_eq!(read(&ord, "after.txt"), b"after\n");
+    ok(ord.run(["verify"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_rebase_fixup_without_prior_commit_errors_cleanly() {
+    let ord = OrdHarness::new("interactive-rebase-fixup-no-prior");
+    init_repo(&ord);
+
+    write(&ord, "base.txt", b"base\n");
+    ok(ord.run(["save", "-m", "base"]));
+
+    write(&ord, "a.txt", b"a\n");
+    ok(ord.run(["save", "-m", "commit A"]));
+
+    write(&ord, "b.txt", b"b\n");
+    ok(ord.run(["save", "-m", "commit B"]));
+
+    let scratch = ord.work().parent().unwrap().to_path_buf();
+    let script = write_executable_script(
+        &scratch,
+        "bad-fixup-editor.sh",
+        r#"#!/bin/sh
+set -eu
+FILE="$1"
+LA=$(grep "commit A$" "$FILE" | head -n 1)
+LB=$(grep "commit B$" "$FILE" | head -n 1)
+{
+    echo "$LA" | sed 's/^pick /drop /'
+    echo "$LB" | sed 's/^pick /fixup /'
+} > "$FILE"
+"#,
+    );
+
+    let failed = ord
+        .command(["rebase", "-i", "-s", "@--", "-d", "@---"])
+        .env("EDITOR", &script)
+        .output()
+        .unwrap();
+    assert!(
+        !failed.status.success(),
+        "expected fixup without prior commit to fail"
+    );
+    assert!(
+        stderr(&failed)
+            .contains("cannot squash or fixup without a previous commit in the todo list"),
+        "stderr={}",
+        stderr(&failed)
+    );
+    assert!(!ord.work().join(".ord/rebase-state").exists());
+    assert_eq!(read(&ord, "a.txt"), b"a\n");
+    assert_eq!(read(&ord, "b.txt"), b"b\n");
+    ok(ord.run(["verify"]));
+}
+
 #[test]
 fn restore_patch_and_stash_patch_with_back_navigation() {
     let ord = OrdHarness::new("restore-and-stash-patch");

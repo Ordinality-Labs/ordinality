@@ -12,15 +12,18 @@ doctest = false
 [features]
 # Default_Build: composite keys use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).
-default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-platform-signers/default"]
-mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-platform-signers/mldsa-context"]
+default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-platform-signers?/default"]
+mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-platform-signers?/mldsa-context"]
+# Opt-in native PKCS#11 HSM / smart-card module loading via cryptoki.
+# Off by default so standalone `ord` CLI builds skip compiling cryptoki.
+pkcs11 = ["dep:pqvcs-platform-signers", "pqvcs-platform-signers/pkcs11"]
 
 [dependencies]
 # A path dependency, not the workspace entry: that one keeps the kernel's
 # default features on for pqvcs-bench, and this crate must be able to turn
 # mldsa-context off.
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
-pqvcs-platform-signers = { path = "../pqvcs-platform-signers", default-features = false }
+pqvcs-platform-signers = { path = "../pqvcs-platform-signers", default-features = false, optional = true }
 thiserror.workspace = true
 zeroize.workspace = true
 
@@ -28,6 +31,10 @@ zeroize.workspace = true
 # rename for volumes without hard links (issue #30) on Linux, Android and Apple.
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+# Native Windows Credential Manager (`win_cred`) is always compiled on Windows.
+[target.'cfg(windows)'.dependencies]
+pqvcs-platform-signers = { path = "../pqvcs-platform-signers", default-features = false }
 
 [dev-dependencies]
 proptest.workspace = true

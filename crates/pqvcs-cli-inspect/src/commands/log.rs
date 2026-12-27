@@ -47,7 +47,7 @@ use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::ops::{IndexedOp, OpIndex};
-use crate::prefs::{LayeredPreferences, LogTemplate, PrefKey};
+use crate::prefs::{LogTemplate, PrefKey};
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, DateBound, RevsetContext};
 use crate::term::{
@@ -233,7 +233,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             listing.operations(&query)?
         }
     } else {
-        let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+        let prefs = ctx.layered_preferences(Some(repo.dir()))?;
         let (render_options, patch_mode) = if ctx.is_json() {
             (RenderOptions::ascii_plain(), PatchRenderMode::Raw)
         } else {

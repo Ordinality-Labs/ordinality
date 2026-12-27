@@ -205,6 +205,7 @@ fn finish_snapshot(
     as_json: bool,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
+    ctx.invalidate_repo_cache();
     let presentation = ctx.presentation();
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -212,6 +213,7 @@ fn finish_snapshot(
     if colocate {
         if let Some((git, config)) = colocate_after_init(&repo, preflight, presentation)? {
             import_git_identity(&repo, &config, presentation)?;
+            ctx.invalidate_repo_cache();
             bridge.set_git(git);
             bridge.set_config(config);
         }

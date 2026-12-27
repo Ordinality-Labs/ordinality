@@ -78,7 +78,7 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY .cargo ./.cargo
 COPY --from=manifests /manifests/crates ./crates
 
-ENV LC_ALL=C
+ENV LC_ALL=C CARGO_INCREMENTAL=0
 RUN --mount=type=cache,id=appliance-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=appliance-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=appliance-target,target=/src/target,sharing=locked \
@@ -99,14 +99,35 @@ COPY crates ./crates
 RUN --mount=type=cache,id=appliance-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=appliance-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=appliance-target,target=/src/target,sharing=locked \
+    --mount=type=bind,source=scripts/prune_target_cache.py,target=/tmp/prune-scripts/prune_target_cache.py,readonly \
+    --mount=type=bind,source=scripts/prune_target_cache_units.py,target=/tmp/prune-scripts/prune_target_cache_units.py,readonly \
+    set -eu; \
+    active_units="$(mktemp /tmp/appliance-active-units.XXXXXX)"; \
+    trap 'rm -f "$active_units"' EXIT; \
     RUSTUP_TOOLCHAIN="${RUST_VERSION}" cargo build --release --locked \
+        --message-format=json-render-diagnostics \
         -p pqvcs-m8-production-service --features postgres --bin pqvcs-m8-production-service \
         -p pqvcs-hosted-service --features postgres \
         --bin pqvcs-hosted-service \
         --bin pqvcs-appliance \
-    && install -Dm0755 /src/target/release/pqvcs-m8-production-service /out/pqvcs-m8-production-service \
-    && install -Dm0755 /src/target/release/pqvcs-hosted-service /out/pqvcs-hosted-service \
-    && install -Dm0755 /src/target/release/pqvcs-appliance /out/pqvcs-appliance
+        > "$active_units"; \
+    install -Dm0755 /src/target/release/pqvcs-m8-production-service /out/pqvcs-m8-production-service; \
+    install -Dm0755 /src/target/release/pqvcs-hosted-service /out/pqvcs-hosted-service; \
+    install -Dm0755 /src/target/release/pqvcs-appliance /out/pqvcs-appliance; \
+    PYTHONDONTWRITEBYTECODE=1 python3 /tmp/prune-scripts/prune_target_cache.py \
+        --target /src/target \
+        --active-units "$active_units"; \
+    rm -rf \
+        /src/target/release/incremental \
+        /src/target/release/pqvcs-m8-production-service \
+        /src/target/release/pqvcs-m8-production-service.d \
+        /src/target/release/pqvcs-hosted-service \
+        /src/target/release/pqvcs-hosted-service.d \
+        /src/target/release/pqvcs-appliance \
+        /src/target/release/pqvcs-appliance.d \
+        /src/target/release/deps/pqvcs_m8_production_service-* \
+        /src/target/release/deps/pqvcs_hosted_service-* \
+        /src/target/release/deps/pqvcs_appliance-*
 
 FROM ${RUNTIME_IMAGE} AS runtime
 
