@@ -378,59 +378,17 @@ cat "{caches_file.as_posix()}"
     def test_prunes_closed_and_inactive_pr_caches_while_preserving_active_prs(self) -> None:
         caches = [
             # Closed PR #457 (recent, but PR is closed -> delete)
-            {
-                "id": 2001,
-                "ref": "refs/pull/457/merge",
-                "key": "v0-rust-bench-Linux-aaaaaaaa-11111111",
-                "created_at": "2026-12-20T05:00:00Z",
-                "last_accessed_at": "2026-12-20T05:00:00Z",
-                "size_in_bytes": 120_000_000,
-            },
+            self._cache_entry(2001, "refs/pull/457/merge", "v0-rust-bench-Linux-aaaaaaaa-11111111", "2026-12-20T05:00:00Z", "2026-12-20T05:00:00Z", 120_000_000),
             # Open PR #467 (inactive 5 days > 3d threshold -> delete)
-            {
-                "id": 2002,
-                "ref": "refs/pull/467/merge",
-                "key": "v0-rust-bench-Linux-bbbbbbbb-22222222",
-                "created_at": "2026-12-14T00:00:00Z",
-                "last_accessed_at": "2026-12-15T00:00:00Z",
-                "size_in_bytes": 120_000_000,
-            },
+            self._cache_entry(2002, "refs/pull/467/merge", "v0-rust-bench-Linux-bbbbbbbb-22222222", "2026-12-14T00:00:00Z", "2026-12-15T00:00:00Z", 120_000_000),
             # Open PR #468 (active 1 day ago <= 3d threshold -> keep)
-            {
-                "id": 2003,
-                "ref": "refs/pull/468/merge",
-                "key": "v0-rust-bench-Linux-cccccccc-33333333",
-                "created_at": "2026-12-19T00:00:00Z",
-                "last_accessed_at": "2026-12-19T06:00:00Z",
-                "size_in_bytes": 120_000_000,
-            },
+            self._cache_entry(2003, "refs/pull/468/merge", "v0-rust-bench-Linux-cccccccc-33333333", "2026-12-19T00:00:00Z", "2026-12-19T06:00:00Z", 120_000_000),
             # Closed PR #469 with tool cache -> delete all keys on closed PR refs
-            {
-                "id": 2004,
-                "ref": "refs/pull/469/merge",
-                "key": "mold-Linux-X64-3.0.0",
-                "created_at": "2026-12-10T00:00:00Z",
-                "last_accessed_at": "2026-12-10T00:00:00Z",
-                "size_in_bytes": 20_000_000,
-            },
+            self._cache_entry(2004, "refs/pull/469/merge", "mold-Linux-X64-3.0.0", "2026-12-10T00:00:00Z", "2026-12-10T00:00:00Z", 20_000_000),
             # Open active PR #468 with tool cache -> keep while PR is open and active
-            {
-                "id": 2006,
-                "ref": "refs/pull/468/merge",
-                "key": "cargo-nextest-Linux-X64-0.9.152",
-                "created_at": "2026-12-19T00:00:00Z",
-                "last_accessed_at": "2026-12-19T12:00:00Z",
-                "size_in_bytes": 10_000_000,
-            },
+            self._cache_entry(2006, "refs/pull/468/merge", "cargo-nextest-Linux-X64-0.9.152", "2026-12-19T00:00:00Z", "2026-12-19T12:00:00Z", 10_000_000),
             # Non-PR feature branch -> untouched
-            {
-                "id": 2005,
-                "ref": "refs/heads/feature-x",
-                "key": "v0-rust-bench-Linux-dddddddd-44444444",
-                "created_at": "2026-12-10T00:00:00Z",
-                "last_accessed_at": "2026-12-10T00:00:00Z",
-                "size_in_bytes": 120_000_000,
-            },
+            self._cache_entry(2005, "refs/heads/feature-x", "v0-rust-bench-Linux-dddddddd-44444444", "2026-12-10T00:00:00Z", "2026-12-10T00:00:00Z", 120_000_000),
         ]
 
         pr_states = {457: "closed", 467: "open", 468: "open", 469: "closed"}
@@ -768,17 +726,17 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(set(deleted_ids), {"8001", "8002", "8011"})
 
     def test_deduplicates_open_pr_managed_caches_and_preserves_age_only_and_closed_pr_pruning(self) -> None:
-        mod, s, g, c, t = _load_prune_gha_module(), "pqvcs-sign-build-Linux-X64-release-dist-tc1-lock1-", "rust-target-build-Linux-X64-tc1-lock1-", "sccache-gha-Linux-X64-tc1-", lambda h: f"2026-12-25T0{h}:00:00Z"
+        mod, s, g, c, t = _load_prune_gha_module(), "sentry-sidecar-target-Linux-X64-tc1-lock1-", "rust-target-build-Linux-X64-tc1-lock1-", "sccache-gha-Linux-X64-tc1-", lambda h: f"2026-12-25T0{h}:00:00Z"
         caches = [self._cache_entry(cid, f"refs/pull/{pr}/merge", k, ts, ts, sz) for cid, pr, k, ts, sz in (
-            (9001, 610, s + "src1", t(1), 60_000_000), (9002, 610, s + "src2", t(2), 60_000_000), (9003, 610, s + "src3", t(3), 60_000_000), (9011, 610, g + "src1", t(1), 150_000_000),
+            (9001, 610, s + "src1", t(1), 40_000_000), (9002, 610, s + "src2", t(2), 40_000_000), (9003, 610, s + "src3", t(3), 40_000_000), (9011, 610, g + "src1", t(1), 150_000_000),
             (9012, 610, g + "src2", t(4), 150_000_000), (9021, 610, c + "unit1", t(1), 5_000_000), (9022, 610, c + "unit2", t(2), 5_000_000), (9031, 610, "mold-Linux-X64-3.0.0", t(1), 20_000_000),
-            (9032, 610, "cargo-nextest-Linux-X64-0.9.152", t(2), 10_000_000), (9041, 611, s + "src1", t(1), 60_000_000), (9042, 611, s + "src2", t(5), 60_000_000),
-            (9051, 612, s + "old", "2026-12-20T01:00:00Z", 60_000_000), (9061, 613, s + "closed", t(6), 60_000_000), (9062, 613, c + "closed", t(6), 5_000_000))]
+            (9032, 610, "cargo-nextest-Linux-X64-0.9.152", t(2), 10_000_000), (9041, 611, s + "src1", t(1), 40_000_000), (9042, 611, s + "src2", t(5), 40_000_000),
+            (9051, 612, s + "old", "2026-12-20T01:00:00Z", 40_000_000), (9061, 613, s + "closed", t(6), 40_000_000), (9062, 613, c + "closed", t(6), 5_000_000))]
         pr_states = {610: "open", 611: "open", 612: "open", 613: "closed"}
         p1, p2 = (mod.plan_cache_pruning(caches, target_ref="refs/heads/main", keep=k, pr_states=pr_states, pr_max_age_days=3, now=mod.parse_iso_timestamp("2026-12-26T00:00:00Z")) for k in (1, 2))
         self.assertEqual(({e["id"] for e in p1.kept}, {a.entry["id"] for a in p1.to_delete}, {e["id"] for e in p2.kept}, {a.entry["id"] for a in p2.to_delete}), ({9003, 9012, 9021, 9022, 9031, 9032, 9042}, {9001, 9002, 9011, 9041, 9051, 9061, 9062}, {9002, 9003, 9011, 9012, 9021, 9022, 9031, 9032, 9041, 9042}, {9001, 9051, 9061, 9062}))
         reasons = {a.entry["id"]: a.reason for a in p1.to_delete}
-        self.assertTrue(all(f in reasons[i] for i, f in ((9001, "superseded on PR #610 in pqvcs-sign-build-Linux-X64"), (9002, "superseded on PR #610 in pqvcs-sign-build-Linux-X64"), (9011, "superseded on PR #610 in rust-target-build-Linux-X64"), (9041, "superseded on PR #611 in pqvcs-sign-build-Linux-X64"), (9051, "inactive PR #612"))) and (reasons[9061], reasons[9062]) == ("closed PR #613", "closed PR #613"))
+        self.assertTrue(all(f in reasons[i] for i, f in ((9001, "superseded on PR #610 in sentry-sidecar-target-Linux-X64"), (9002, "superseded on PR #610 in sentry-sidecar-target-Linux-X64"), (9011, "superseded on PR #610 in rust-target-build-Linux-X64"), (9041, "superseded on PR #611 in sentry-sidecar-target-Linux-X64"), (9051, "inactive PR #612"))) and (reasons[9061], reasons[9062]) == ("closed PR #613", "closed PR #613"))
         env, deleted_log = self.make_gh_stub(caches, pr_states=pr_states)
         live = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--pr-max-age-days", "3", "--now", "2026-12-26T00:00:00Z")
         self.assertEqual((live.returncode, {x.strip() for x in deleted_log.read_text(encoding="utf-8").splitlines() if x.strip()}), (0, {"9001", "9002", "9011", "9041", "9051", "9061", "9062"}))
@@ -991,6 +949,49 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(set(bad_deleted_ids), {"9102", "9103"})
         bad_calls: list[list[str]] = bad_cfg["calls"]  # type: ignore[assignment]
         self.assertEqual(len([cmd for cmd in bad_calls if any("/pulls/" in arg for arg in cmd)]), 3)
+
+    def test_immediately_purges_pr_action_build_caches_and_enforces_open_pr_budget(self) -> None:
+        mod, mib = _load_prune_gha_module(), 1024 * 1024
+        now_iso = "2026-12-27T12:00:00Z"
+        # Always-purged PR keys skip PR-state API lookups altogether.
+        always_purged = [
+            self._cache_entry(9201, "refs/pull/901/merge", "ord-verify-proof-build-Linux-X64-release-dist-tc1-l1-s1", "2026-12-27T11:00:00Z", "2026-12-27T11:30:00Z", 95 * mib),
+            self._cache_entry(9202, "refs/pull/902/merge", "pqvcs-sign-build-Linux-X64-release-dist-tc1-l1-s1", "2026-12-27T11:10:00Z", "2026-12-27T11:40:00Z", 64 * mib),
+            self._cache_entry(9203, "refs/pull/903/merge", "sccache/a/b/c", "2026-12-27T11:20:00Z", "2026-12-27T11:50:00Z", 4 * mib),
+        ]
+        skip_cfg, skip_deleted = self.make_gh_stub(always_purged, pr_states={901: "open", 902: "open", 903: "open"})
+        skip_proc = self.run_script(skip_cfg, "--now", now_iso)
+        self.assertEqual(skip_proc.returncode, 0, skip_proc.stdout + skip_proc.stderr)
+        self.assertEqual(set(skip_deleted.read_text(encoding="utf-8").splitlines()), {"9201", "9202", "9203"})
+        skip_calls: list[list[str]] = skip_cfg["calls"]  # type: ignore[assignment]
+        self.assertEqual([cmd for cmd in skip_calls if any("/pulls" in arg for arg in cmd)], [])
+
+        # Open-PR budget evicts least-recently-used retained open-PR caches after immediate purges.
+        budget_caches = [
+            *always_purged[:2],
+            self._cache_entry(9211, "refs/pull/910/merge", "aws-lc-prefix-v1-Linux-X64-0.47.0-a", "2026-12-27T01:00:00Z", "2026-12-27T02:00:00Z", 4 * mib),
+            self._cache_entry(9212, "refs/pull/911/merge", "mold-Linux-X64-3.0.0", "2026-12-27T03:00:00Z", "2026-12-27T04:00:00Z", 4 * mib),
+            self._cache_entry(9213, "refs/pull/912/merge", "cargo-nextest-Linux-X64-0.9.152", "2026-12-27T02:00:00Z", "2026-12-27T10:00:00Z", 4 * mib),
+        ]
+        pr_states = {901: "open", 902: "open", 910: "open", 911: "open", 912: "open"}
+        plan = mod.plan_cache_pruning(budget_caches, target_ref="refs/heads/main", pr_states=pr_states, pr_max_mib=5, now=mod.parse_iso_timestamp(now_iso))
+        self.assertEqual([e["id"] for e in plan.kept], [9213])
+        reasons = {a.entry["id"]: a.reason for a in plan.to_delete}
+        self.assertEqual(reasons[9201], "PR action-build entry on PR #901")
+        self.assertEqual(reasons[9202], "PR action-build entry on PR #902")
+        self.assertEqual(reasons[9211], "PR cache budget exceeded on PR #910 (> 5 MiB)")
+        self.assertEqual(reasons[9212], "PR cache budget exceeded on PR #911 (> 5 MiB)")
+        self.assertEqual(plan.family_stats["stale-pr"], mod.FamilyStats(kept_count=1, kept_bytes=4 * mib, delete_count=4, delete_bytes=167 * mib))
+
+        cfg, deleted_log = self.make_gh_stub(budget_caches, pr_states=pr_states)
+        self.assertEqual(self.run_script(cfg, "--pr-max-mib", "-1").returncode, 2)
+        opt_out = self.run_script(cfg, "--pr-max-mib", "0", "--now", now_iso)
+        self.assertEqual(opt_out.returncode, 0, opt_out.stdout + opt_out.stderr)
+        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9201", "9202"})
+        deleted_log.write_text("", encoding="utf-8")
+        capped = self.run_script(cfg, "--pr-max-mib", "5", "--now", now_iso)
+        self.assertEqual(capped.returncode, 0, capped.stdout + capped.stderr)
+        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9201", "9202", "9211", "9212"})
 
 
 if __name__ == "__main__":
