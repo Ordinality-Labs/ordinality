@@ -23,11 +23,13 @@ from pathlib import Path
 try:
     from scripts.release_workflow_test_support import (
         assert_preview_workflow_publish_isolation,
+        assert_release_contract_guards_catch_regressions,
         assert_release_preview_tag_disjointness,
     )
 except ModuleNotFoundError:
     from release_workflow_test_support import (
         assert_preview_workflow_publish_isolation,
+        assert_release_contract_guards_catch_regressions,
         assert_release_preview_tag_disjointness,
     )
 
@@ -576,6 +578,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         assert_release_preview_tag_disjointness(self, release_text, text)
         assert_preview_workflow_publish_isolation(self, text)
+        assert_release_contract_guards_catch_regressions(self, release_text, text)
         self.assertIn("v0.1.0-preview.*", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("--profile release-dist", text)
