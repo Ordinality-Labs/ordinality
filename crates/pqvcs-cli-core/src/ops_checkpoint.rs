@@ -28,6 +28,17 @@ use crate::ops::{IndexData, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::temp_name::{create_prefixed_temp_file, OPINDEX_CACHE_TEMP_PREFIX};
 
+/// Controls whether [`crate::ops::record_batch_coalesced`] writes
+/// `.ord/opindex.cache` immediately after the operation log sync barrier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointPolicy {
+    /// Write `.ord/opindex.cache` immediately after applying the batch.
+    Write,
+    /// Defer writing `.ord/opindex.cache` because a subsequent operation batch
+    /// in the same command will write the final checkpoint.
+    Defer,
+}
+
 /// File name of the derived OpIndex checkpoint inside `.ord/`.
 pub(crate) const CHECKPOINT_FILE: &str = "opindex.cache";
 

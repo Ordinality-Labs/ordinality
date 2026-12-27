@@ -27,7 +27,7 @@ use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
 use crate::keys::{ensure_key_store_outside_repo, VerifiedKeyStore};
-use crate::ops::{record_batch_coalesced, OpIndex, PendingOp};
+use crate::ops::{record_batch_coalesced, CheckpointPolicy, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::scan::RevisionScan;
@@ -652,15 +652,33 @@ fn save_with_terminal_and_input(
         crate::git::sync::StagedSaveExportOutcome::Fallback => (None, false),
         crate::git::sync::StagedSaveExportOutcome::Unavailable => (None, true),
     };
+    let save_created = [described, next];
+    let snap_changed = scan.changed.clone();
+    let pre_export_op_count = if snap_changed.is_some() { 2 } else { 1 };
+    let operation_cursor = idx.ops().len().saturating_add(pre_export_op_count);
+
     if let Some(staged) = &mut staged_export {
-        staged.flush_with_batch(&repo, batch)?;
+        staged.flush_with_batch_and_marker(&repo, batch, operation_cursor)?;
     } else {
         batch.finish()?;
     }
 
-    let save_created = [described, next];
-    let snap_changed = scan.changed.clone();
-    let mut pending_ops = Vec::with_capacity(2);
+    let mut prepared_export = None;
+    if let Some(staged) = staged_export.as_mut()
+        && staged.can_coalesce_with_save()
+    {
+        match staged.apply_before_oplog_commit(&repo, &mut idx, &signer, &mut bridge)? {
+            crate::git::sync::StagedApplyOutcome::ReadyForOplog(prepared) => {
+                prepared_export = Some(prepared);
+            }
+            crate::git::sync::StagedApplyOutcome::FallbackToExport => {
+                staged_export = None;
+            }
+            crate::git::sync::StagedApplyOutcome::DeferAfterSave => {}
+        }
+    }
+
+    let mut pending_ops = Vec::with_capacity(3);
     if let Some((ref snap_view, ref snap_rev)) = snap_changed {
         pending_ops.push(PendingOp {
             op_type: op_type::SNAPSHOT,
@@ -669,20 +687,36 @@ fn save_with_terminal_and_input(
             second_input: None,
         });
     }
+    let save_op_index = pending_ops.len();
     pending_ops.push(PendingOp {
         op_type: op_type::SAVE,
         view: &next_view,
         created: &save_created,
         second_input: None,
     });
+    if let Some(prepared) = &prepared_export {
+        pending_ops.push(PendingOp {
+            op_type: op_type::GIT_EXPORT,
+            view: &next_view,
+            created: std::slice::from_ref(&prepared.sync_id),
+            second_input: None,
+        });
+    }
     let mut wc_state_persisted = false;
-    let operation_cursor = idx.ops().len().saturating_add(pending_ops.len());
+    let force_syncfs = prepared_export.is_some();
+    let checkpoint = if prepared_export.is_none() && staged_export.is_some() {
+        CheckpointPolicy::Defer
+    } else {
+        CheckpointPolicy::Write
+    };
     let mut pre_sync = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
             scan.persist_state(&repo)?;
         }
         wc_state_persisted = true;
-        if let Some(staged) = &mut staged_export {
+        if prepared_export.is_none()
+            && let Some(staged) = &mut staged_export
+        {
             staged.write_marker_for_oplog(&repo, operation_cursor)?;
         }
         Ok(())
@@ -693,13 +727,14 @@ fn save_with_terminal_and_input(
         signer.resolve()?,
         &pending_ops,
         Some(&mut pre_sync),
-        false,
+        force_syncfs,
+        checkpoint,
     )?;
     if let Some(guard) = draft_guard {
         guard.disarm_and_remove();
     }
     let op = op_ids
-        .last()
+        .get(save_op_index)
         .cloned()
         .ok_or(KernelError::InvalidParams("save recorded no operation"))?;
 
@@ -717,10 +752,12 @@ fn save_with_terminal_and_input(
         if git_unavailable {
             return Ok(());
         }
-        if let Some(staged) = staged_export {
-            staged.finish(repo, idx, &signer, bridge)
-        } else {
-            super::finish_with_context(repo, idx, &signer, Some(bridge))
+        match (staged_export, prepared_export) {
+            (Some(staged), Some(prepared)) => {
+                staged.finish_after_coalesced_oplog(repo, idx, &signer, bridge, prepared)
+            }
+            (Some(staged), None) => staged.finish(repo, idx, &signer, bridge),
+            (None, _) => super::finish_with_context(repo, idx, &signer, Some(bridge)),
         }
     };
     let post_save_root = repo.root().to_path_buf();

@@ -145,7 +145,7 @@ fn fs_store_put_batch_linux_sync_counts_at_zero_small_and_threshold_plus() {
         sync_data_hook::reset();
         let ids = store.put_batch(&refs).unwrap();
         assert_eq!(ids.len(), count);
-        assert_eq!(syncfs_hook::take_count(), 2, "count={count}");
+        assert_eq!(syncfs_hook::take_count(), 1, "count={count}");
         assert_eq!(sync_data_hook::take_count(), 0, "count={count}");
         assert!(synced::take().is_empty(), "count={count}");
         assert_no_temp_files(dir.path());
@@ -249,7 +249,7 @@ fn fs_store_put_prepared_batch_linux_sync_counts_at_zero_small_and_threshold_plu
         sync_data_hook::reset();
         let ids = store.put_prepared_batch(prepared).unwrap();
         assert_eq!(ids.len(), count);
-        assert_eq!(syncfs_hook::take_count(), 2, "count={count}");
+        assert_eq!(syncfs_hook::take_count(), 1, "count={count}");
         assert_eq!(sync_data_hook::take_count(), 0, "count={count}");
         assert!(synced::take().is_empty(), "count={count}");
         assert_no_temp_files(dir.path());
@@ -473,10 +473,6 @@ fn fs_store_batch_writes_sync_failures_return_io_error_and_leave_no_temp_files()
         .map(|i| encoded_blob(format!("put-batch-syncfs-fail-{i}").as_bytes()))
         .collect();
     let large_refs: Vec<&[u8]> = large_blobs.iter().map(Vec::as_slice).collect();
-    let large_ids: Vec<ObjectId> = large_blobs
-        .iter()
-        .map(|b| ObjectId::of_encoded(HashAlgorithm::Sha384, b))
-        .collect();
 
     synced::take();
     sync_data_hook::reset();
@@ -487,9 +483,6 @@ fn fs_store_batch_writes_sync_failures_return_io_error_and_leave_no_temp_files()
     assert_eq!(sync_data_hook::take_count(), 0);
     assert!(synced::take().is_empty());
     assert_no_temp_files(dir_large.path());
-    for id in &large_ids {
-        assert!(!store_large.contains(id).unwrap());
-    }
 
     // Large batch syncfs failure on put_prepared_batch.
     let dir_prep = TestDir::new("fs-put-prepared-batch-syncfs-fail");
@@ -502,7 +495,6 @@ fn fs_store_batch_writes_sync_failures_return_io_error_and_leave_no_temp_files()
             )
         })
         .collect();
-    let prep_ids: Vec<ObjectId> = prep_objs.iter().map(|o| o.id().clone()).collect();
 
     synced::take();
     sync_data_hook::reset();
@@ -513,7 +505,4 @@ fn fs_store_batch_writes_sync_failures_return_io_error_and_leave_no_temp_files()
     assert_eq!(sync_data_hook::take_count(), 0);
     assert!(synced::take().is_empty());
     assert_no_temp_files(dir_prep.path());
-    for id in &prep_ids {
-        assert!(!store_prep.contains(id).unwrap());
-    }
 }

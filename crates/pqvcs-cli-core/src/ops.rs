@@ -31,6 +31,7 @@ use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
+pub use crate::ops_checkpoint::CheckpointPolicy;
 use crate::repo::{LockMode, Repo};
 use crate::wc::tree::TreeCache;
 
@@ -573,27 +574,18 @@ pub fn record(
         .ok_or_else(|| KernelError::InvalidParams("record_batch returned no op id").into())
 }
 
-/// Records one or more chained Operations in a single durable operation-log
-/// append (`OpLogFile::append_batch`).
-///
-/// All operations in `ops` are validated before the signer file is written or
-/// any frame is appended. Each operation's `inputs[0]` chains to the previous
-/// operation's output `View` and its `previous` head hash chains to the
-/// previous operation's `Op_ID` digest. For an Agent signer, delegation expiry
-/// is verified against `SystemClock.now()` at signing time for every operation
-/// in the batch.
-/// Appends `ops` in a single atomic oplog batch.
+/// Records chained Operations in a single durable `OpLogFile::append_batch`.
+/// Validates all ops before writing; chains `inputs[0]` and `previous` head hash.
 pub fn record_batch(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     ops: &[PendingOp<'_>],
 ) -> Result<Vec<ObjectId>, CliError> {
-    record_batch_coalesced(repo, idx, signer, ops, None, false)
+    record_batch_coalesced(repo, idx, signer, ops, None, false, CheckpointPolicy::Write)
 }
 
-/// Like [`record_batch`], optionally staging sibling metadata before a
-/// coalesced Linux `syncfs(2)` barrier.
+/// Like [`record_batch`], optionally staging sibling metadata before a coalesced Linux `syncfs(2)` barrier.
 pub fn record_batch_coalesced(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -601,6 +593,7 @@ pub fn record_batch_coalesced(
     ops: &[PendingOp<'_>],
     pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
     force_syncfs: bool,
+    checkpoint: CheckpointPolicy,
 ) -> Result<Vec<ObjectId>, CliError> {
     if ops.is_empty() {
         return Ok(Vec::new());
@@ -833,7 +826,9 @@ pub fn record_batch_coalesced(
         idx.apply(id.clone(), op, git_sync);
         ids.push(id);
     }
-    crate::ops_checkpoint::write_checkpoint(repo, &idx.log, &idx.index);
+    if checkpoint == CheckpointPolicy::Write {
+        crate::ops_checkpoint::write_checkpoint(repo, &idx.log, &idx.index);
+    }
     Ok(ids)
 }
 

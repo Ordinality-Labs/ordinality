@@ -16,7 +16,8 @@ fn fs_store_put_batch_and_put_prepared_batch_deduplicate_and_preserve_order() {
     let dir = TestDir::new("fs-store-batch-dedup");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
 
-    // Pre-populate one loose object and corrupt it on disk to verify it is never overwritten.
+    // Pre-populate one valid loose object (must not be overwritten) and one
+    // corrupt loose object (must be repaired on collision).
     let existing_loose = encoded_blob(b"existing-loose-obj");
     let existing_loose_id = store.put(&existing_loose).unwrap();
     let existing_loose_path = store.object_path(&existing_loose_id);
@@ -73,7 +74,8 @@ fn fs_store_put_batch_and_put_prepared_batch_deduplicate_and_preserve_order() {
     );
     assert_eq!(store.get(&id_a).unwrap(), fresh_a);
     assert_eq!(store.get(&id_b).unwrap(), fresh_b);
-    assert_eq!(fs::read(&existing_loose_path).unwrap(), corrupt);
+    assert_eq!(fs::read(&existing_loose_path).unwrap(), existing_loose);
+    assert_eq!(store.get(&existing_loose_id).unwrap(), existing_loose);
     assert!(!store.object_path(&existing_packed_id).exists());
     assert_no_temp_files(dir.path());
 
@@ -105,7 +107,7 @@ fn fs_store_put_batch_and_put_prepared_batch_deduplicate_and_preserve_order() {
     );
     assert_eq!(store.get(&id_c).unwrap(), bytes_c);
     assert_eq!(store.get(&id_d).unwrap(), bytes_d);
-    assert_eq!(fs::read(&existing_loose_path).unwrap(), corrupt);
+    assert_eq!(fs::read(&existing_loose_path).unwrap(), existing_loose);
     assert!(!store.object_path(&existing_packed_id).exists());
     assert_no_temp_files(dir.path());
 }
@@ -200,7 +202,7 @@ fn fs_store_put_batch_sync_counts_across_small_and_large_batches() {
         }
     }
 
-    // Large batches (>= LINUX_SYNCFS_THRESHOLD) use exactly 2 syncfs barriers
+    // Large batches (>= LINUX_SYNCFS_THRESHOLD) use 1 syncfs barrier
     // and zero sync_data / sync_dir calls.
     let mut large_objects = Vec::new();
     for count in [LINUX_SYNCFS_THRESHOLD, LINUX_SYNCFS_THRESHOLD + 6] {
@@ -214,7 +216,7 @@ fn fs_store_put_batch_sync_counts_across_small_and_large_batches() {
         sync_data_hook::reset();
         let ids = store.put_batch(&refs).unwrap();
         assert_eq!(ids.len(), count);
-        assert_eq!(syncfs_hook::take_count(), 2, "count={count}");
+        assert_eq!(syncfs_hook::take_count(), 1, "count={count}");
         assert_eq!(sync_data_hook::take_count(), 0, "count={count}");
         assert!(synced::take().is_empty(), "count={count}");
         assert_no_temp_files(dir.path());
@@ -336,7 +338,7 @@ fn fs_store_put_prepared_batch_sync_counts_across_small_and_large_batches() {
         sync_data_hook::reset();
         let ids = store.put_prepared_batch(prepared).unwrap();
         assert_eq!(ids.len(), count);
-        assert_eq!(syncfs_hook::take_count(), 2, "count={count}");
+        assert_eq!(syncfs_hook::take_count(), 1, "count={count}");
         assert_eq!(sync_data_hook::take_count(), 0, "count={count}");
         assert!(synced::take().is_empty(), "count={count}");
         assert_no_temp_files(dir.path());
@@ -403,13 +405,9 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
         assert!(!store.contains(id).unwrap());
     }
 
-    // Large put_batch: injected Phase 1 syncfs failure cleans up all temp files.
+    // Large put_batch: injected syncfs failure returns Io error and leaves no temp files.
     let large_objs: Vec<Vec<u8>> = (0..LINUX_SYNCFS_THRESHOLD + 2)
         .map(|i| encoded_blob(format!("large-put-batch-err-{i}").as_bytes()))
-        .collect();
-    let large_ids: Vec<ObjectId> = large_objs
-        .iter()
-        .map(|b| ObjectId::of_encoded(HashAlgorithm::Sha384, b))
         .collect();
     let large_refs: Vec<&[u8]> = large_objs.iter().map(Vec::as_slice).collect();
     sync_data_hook::reset();
@@ -419,9 +417,6 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
     assert_eq!(syncfs_hook::take_count(), 1);
     assert_eq!(sync_data_hook::take_count(), 0);
     assert_no_temp_files(dir.path());
-    for id in &large_ids {
-        assert!(!store.contains(id).unwrap());
-    }
 
     // Small put_prepared_batch: injected sync_data failure cleans up all temp files.
     let small_prep: Vec<PreparedObject> = (0..small_count)
@@ -449,7 +444,7 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
         assert!(!store.contains(id).unwrap());
     }
 
-    // Large put_prepared_batch: injected Phase 1 syncfs failure cleans up all temp files.
+    // Large put_prepared_batch: injected syncfs failure returns Io error and leaves no temp files.
     let large_prep: Vec<PreparedObject> = (0..LINUX_SYNCFS_THRESHOLD + 2)
         .map(|i| {
             prepared_blob(
@@ -458,7 +453,6 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
             )
         })
         .collect();
-    let large_prep_ids: Vec<ObjectId> = large_prep.iter().map(|o| o.id().clone()).collect();
     sync_data_hook::reset();
     syncfs_hook::fail_on_call(0);
     let err = store.put_prepared_batch(large_prep).unwrap_err();
@@ -466,9 +460,46 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
     assert_eq!(syncfs_hook::take_count(), 1);
     assert_eq!(sync_data_hook::take_count(), 0);
     assert_no_temp_files(dir.path());
-    for id in &large_prep_ids {
-        assert!(!store.contains(id).unwrap());
-    }
+}
+
+#[test]
+fn fs_store_put_and_batch_replace_zero_length_and_corrupt_loose_objects() {
+    let dir = TestDir::new("fs-store-repair-corrupt-loose");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    // Zero-length loose file at unreferenced path is atomically replaced by FsStore::put.
+    let blob_put = encoded_blob(b"repaired-by-put");
+    let id_put = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob_put);
+    let path_put = store.object_path(&id_put);
+    fs::create_dir_all(path_put.parent().unwrap()).unwrap();
+    fs::write(&path_put, b"").unwrap();
+    assert_eq!(fs::metadata(&path_put).unwrap().len(), 0);
+    assert_eq!(store.put(&blob_put).unwrap(), id_put);
+    assert_eq!(store.get(&id_put).unwrap(), blob_put);
+
+    // Zero-length and bit-flipped loose files are atomically replaced by FsStoreBatch.
+    let blob_zero = encoded_blob(b"repaired-by-batch-zero");
+    let id_zero = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob_zero);
+    let path_zero = store.object_path(&id_zero);
+    fs::create_dir_all(path_zero.parent().unwrap()).unwrap();
+    fs::write(&path_zero, b"").unwrap();
+
+    let blob_corrupt = encoded_blob(b"repaired-by-batch-corrupt");
+    let id_corrupt = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob_corrupt);
+    let path_corrupt = store.object_path(&id_corrupt);
+    fs::create_dir_all(path_corrupt.parent().unwrap()).unwrap();
+    let mut bad = blob_corrupt.clone();
+    *bad.last_mut().unwrap() ^= 0xff;
+    fs::write(&path_corrupt, &bad).unwrap();
+
+    let batch = store.batch();
+    assert_eq!(batch.put(&blob_zero).unwrap(), id_zero);
+    assert_eq!(batch.put(&blob_corrupt).unwrap(), id_corrupt);
+    batch.finish().unwrap();
+
+    assert_eq!(store.get(&id_zero).unwrap(), blob_zero);
+    assert_eq!(store.get(&id_corrupt).unwrap(), blob_corrupt);
+    assert_no_temp_files(dir.path());
 }
 
 #[cfg(target_os = "linux")]

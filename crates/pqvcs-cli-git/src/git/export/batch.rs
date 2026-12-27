@@ -188,29 +188,70 @@ pub(crate) fn stage_export_with_batch(
 }
 
 /// Flushes an `FsStoreBatch` and a `LooseWriter` together, coalescing their
-/// two-phase `syncfs` barriers on Linux when `.ord` and `.git` reside on the
-/// same filesystem mount.
+/// `syncfs(2)` barrier on Linux when `.ord` and `.git` reside on the same
+/// filesystem mount.
 pub(crate) fn flush_export_batch_and_writer(
     repo: &Repo,
     git: &Git,
     batch: pqvcs_kernel::store::FsStoreBatch,
     writer: LooseWriter,
 ) -> Result<(), CliError> {
+    let _ =
+        flush_export_batch_and_writer_with_hook(repo, git, batch, Some(writer), false, || Ok(()))?;
+    Ok(())
+}
+
+/// Like [`flush_export_batch_and_writer`], optionally running `publish_hook`
+/// (such as writing `.ord/git/export-pending` with `WriteDurability::NONE`)
+/// inside the same-mount publish step before the single Linux `syncfs(2)`
+/// barrier.
+///
+/// Returns `Ok(true)` if the single Linux `syncfs(2)` barrier succeeded (so
+/// `publish_hook`'s writes are now durable on stable storage), or `Ok(false)`
+/// if the non-Linux, cross-mount, or `ENOSYS`/`EPERM` targeted path ran (in
+/// which case `publish_hook` was either not run or its writes still need an
+/// explicit durability barrier by the caller).
+pub(crate) fn flush_export_batch_and_writer_with_hook<F>(
+    repo: &Repo,
+    git: &Git,
+    batch: pqvcs_kernel::store::FsStoreBatch,
+    writer: Option<LooseWriter>,
+    has_hook: bool,
+    publish_hook: F,
+) -> Result<bool, CliError>
+where
+    F: FnOnce() -> Result<(), CliError>,
+{
     #[cfg(target_os = "linux")]
     {
         if super::super::sync::same_filesystem(repo.dir(), git.common_dir()) {
-            let has_git_objects = writer.has_pending_work();
-            let used_syncfs = batch.finish_with_same_mount_publish(has_git_objects, || {
-                writer.publish_without_sync()
+            let has_git_objects = writer.as_ref().is_some_and(LooseWriter::has_pending_work);
+            let has_extra = has_git_objects || has_hook;
+            let used_syncfs = batch.finish_with_same_mount_publish(has_extra, || {
+                if let Some(writer) = &writer
+                    && has_git_objects
+                {
+                    writer.publish_without_sync()?;
+                }
+                if has_hook {
+                    publish_hook()?;
+                }
+                Ok::<_, CliError>(())
             })?;
-            if !used_syncfs && has_git_objects {
-                writer.flush()?;
+            if let Some(writer) = writer {
+                if used_syncfs {
+                    writer.mark_published_durable();
+                } else if has_git_objects {
+                    writer.sync_published_fallback()?;
+                }
             }
-            return Ok(());
+            return Ok(used_syncfs);
         }
     }
-    let _ = (repo, git);
-    writer.flush()?;
+    let _ = (repo, git, has_hook, publish_hook);
+    if let Some(writer) = writer {
+        writer.flush()?;
+    }
     batch.finish()?;
-    Ok(())
+    Ok(false)
 }

@@ -128,11 +128,14 @@ pub fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError
     store_in(repo.store(), object)
 }
 
+mod export_once;
 mod staged_save;
-use staged_save::export_once;
 #[cfg(target_os = "linux")]
 pub(crate) use staged_save::same_filesystem;
-pub use staged_save::{try_stage_save_export, StagedSaveExport, StagedSaveExportOutcome};
+pub use staged_save::{
+    try_stage_save_export, PreparedExportCommit, StagedApplyOutcome, StagedSaveExport,
+    StagedSaveExportOutcome,
+};
 
 #[doc(hidden)]
 pub fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
@@ -776,14 +779,6 @@ pub fn recorded_rescue_base(
     Ok(None)
 }
 
-fn working_copy_matches_first_parent(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
-    let view = current_view(repo, idx)?;
-    let working: Change = load(repo, repo.workspace_working_copy(&view)?)?;
-    working.parents.first().map_or(Ok(false), |parent_id| {
-        Ok(load::<Change>(repo, parent_id)?.tree == working.tree)
-    })
-}
-
 #[doc(hidden)]
 pub mod rescue;
 use rescue::ensure_rescue;
@@ -887,7 +882,8 @@ fn perform_index_update_with_barrier(
     cached_marks: Option<&MarkPlan>,
     defer_barrier: bool,
     mut cat_file: Option<CatFile>,
-) -> Result<bool, CliError> {
+    pre_commit_view: Option<&View>,
+) -> Result<IndexUpdateOutcome, CliError> {
     const MAX_CHANGED_RETRIES: usize = 5;
 
     let ws_name = repo.workspace_name().as_bytes();
@@ -943,7 +939,7 @@ fn perform_index_update_with_barrier(
                 &reset.target,
             )?;
             let mut checked = pending.staged.clone().or_else(|| reset_tree.clone());
-            let working_tree = if working_copy_matches_first_parent(repo, idx)? {
+            let working_tree = if working_copy_matches_first_parent(repo, idx, pre_commit_view)? {
                 reset_tree.clone()
             } else {
                 None
@@ -1008,14 +1004,14 @@ fn perform_index_update_with_barrier(
                                 reset.sparse,
                                 checked,
                             )?;
-                            return Ok(true);
+                            return Ok(IndexUpdateOutcome::Pending);
                         }
                     },
                     CaptureOutcome::InProgress(operation) => {
                         print_warning(&format!(
                             "left the Git index unchanged while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
                         ));
-                        return Ok(true);
+                        return Ok(IndexUpdateOutcome::Pending);
                     }
                 };
                 fault::hit(fault::Point::IndexCaptured)?;
@@ -1058,7 +1054,7 @@ fn perform_index_update_with_barrier(
                                     reset.sparse,
                                     Some(captured.staged),
                                 )?;
-                                return Ok(true);
+                                return Ok(IndexUpdateOutcome::Pending);
                             }
                         }
                     }
@@ -1079,7 +1075,7 @@ fn perform_index_update_with_barrier(
                                     reset.sparse,
                                     Some(captured.staged),
                                 )?;
-                                return Ok(true);
+                                return Ok(IndexUpdateOutcome::Pending);
                             }
                         }
                     }
@@ -1087,7 +1083,7 @@ fn perform_index_update_with_barrier(
                         print_warning(&format!(
                             "left the Git index unchanged while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
                         ));
-                        return Ok(true);
+                        return Ok(IndexUpdateOutcome::Pending);
                     }
                 }
             }
@@ -1105,7 +1101,7 @@ fn perform_index_update_with_barrier(
                 )?,
                 None => None,
             };
-            let working_tree = if working_copy_matches_first_parent(repo, idx)? {
+            let working_tree = if working_copy_matches_first_parent(repo, idx, pre_commit_view)? {
                 resolve_target_tree(
                     repo,
                     mapping,
@@ -1138,6 +1134,9 @@ fn perform_index_update_with_barrier(
                 )? {
                     CaptureOutcome::Clean(captured) => captured,
                     CaptureOutcome::Rescue(captured) => {
+                        if pre_commit_view.is_some() {
+                            return Ok(IndexUpdateOutcome::NeedsRescue);
+                        }
                         let base = match old_commit {
                             Some(commit) => recorded_rescue_base(
                                 repo,
@@ -1187,7 +1186,7 @@ fn perform_index_update_with_barrier(
                                     None,
                                 )?;
                             }
-                            return Ok(true);
+                            return Ok(IndexUpdateOutcome::Pending);
                         }
                     },
                     CaptureOutcome::InProgress(operation) => {
@@ -1201,7 +1200,7 @@ fn perform_index_update_with_barrier(
                             &target,
                             staged,
                         ));
-                        return Ok(true);
+                        return Ok(IndexUpdateOutcome::Pending);
                     }
                 };
                 fault::hit(fault::Point::IndexCaptured)?;
@@ -1260,7 +1259,7 @@ fn perform_index_update_with_barrier(
                                     pending.sparse,
                                     last_staged,
                                 )?;
-                                return Ok(true);
+                                return Ok(IndexUpdateOutcome::Pending);
                             }
                         }
                     }
@@ -1282,7 +1281,7 @@ fn perform_index_update_with_barrier(
                                     pending.sparse,
                                     last_staged,
                                 )?;
-                                return Ok(true);
+                                return Ok(IndexUpdateOutcome::Pending);
                             }
                         }
                     }
@@ -1295,7 +1294,7 @@ fn perform_index_update_with_barrier(
                             &target,
                             Some(captured.staged),
                         ));
-                        return Ok(true);
+                        return Ok(IndexUpdateOutcome::Pending);
                     }
                 }
             }
@@ -1321,18 +1320,18 @@ fn perform_index_update_with_barrier(
             MarkOutcome::Applied => {}
             MarkOutcome::Pending => {
                 note_index_pending(repo, marker, PendingStage::Mark, None, Vec::new(), None)?;
-                return Ok(true);
+                return Ok(IndexUpdateOutcome::Pending);
             }
             MarkOutcome::InProgress(operation) => {
                 print_warning(&format!(
                     "left Git skip-worktree marks unchanged while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
                 ));
-                return Ok(false);
+                return Ok(IndexUpdateOutcome::Complete);
             }
         }
     }
     fault::hit(fault::Point::IndexDone)?;
-    Ok(false)
+    Ok(IndexUpdateOutcome::Complete)
 }
 
 #[derive(Debug, Default)]
@@ -1358,7 +1357,8 @@ use state::{
     head_matches_before_during_recovery, import_interference_if_needed, marker_observed_state,
     planned_interference, planned_refs, record_export_operation,
     record_export_operation_with_barrier, render_head, resolve_git_and_config, same_git_state,
-    state_from_sync, sync_for_state, ApplyRefsError,
+    state_from_sync, sync_for_state, working_copy_matches_first_parent, ApplyRefsError,
+    IndexUpdateOutcome,
 };
 #[doc(hidden)]
 pub use state::{detect_interference, head_commit, sync_ref_map};
@@ -1470,7 +1470,7 @@ pub fn export_with_context_and_policy(
     let expected = mapping
         .sync_point()
         .and_then(|sync| state_from_sync(ws_name, sync));
-    match export_once(
+    match export_once::export_once(
         repo,
         idx,
         signer,
@@ -1578,7 +1578,7 @@ fn reimport_and_export(
         retry_ctx.set_git_state(observed);
     }
     let mapping = super::mapping::load(repo, idx)?;
-    match export_once(
+    match export_once::export_once(
         repo,
         idx,
         signer,

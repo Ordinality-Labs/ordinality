@@ -46,9 +46,8 @@ pub use snapshot::{snapshot_index, CapturedIndex, IndexSnapshot};
 
 #[doc(hidden)]
 pub mod lock;
-use lock::{
-    nul_join, recover_interrupted_index_update, retry_loop, trim_newline, OwnedIndexLock, TempIndex,
-};
+pub(crate) use lock::recover_interrupted_index_update;
+use lock::{nul_join, retry_loop, trim_newline, OwnedIndexLock, TempIndex};
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
 /// `.ord/git/skip-worktree`, NUL-separated sorted paths.
