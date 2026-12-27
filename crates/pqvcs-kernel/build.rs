@@ -1,4 +1,4 @@
-//! No-op build script that anchors host `syn` (`full`, `visit-mut`) feature
+//! No-op build script that anchors host `syn` (`full`) feature
 //! unification under Cargo resolver v2 across single-crate, test, interim, and
 //! workspace builds.
 

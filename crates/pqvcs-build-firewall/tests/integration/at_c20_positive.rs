@@ -175,7 +175,7 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
     );
     assert_eq!(
         workspace_syn,
-        vec!["clone-impls,default,derive,full,parsing,printing,proc-macro,visit-mut"],
+        vec!["clone-impls,default,derive,full,parsing,printing,proc-macro"],
         "unexpected workspace syn@3.0.10 feature set: {workspace_syn:?}"
     );
     for (scope_name, scope_args) in [
