@@ -7,8 +7,10 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.githooks_test_support import resolve_preinstalled_rustup_toolchain
     from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
 except ModuleNotFoundError:
+    from githooks_test_support import resolve_preinstalled_rustup_toolchain
     from harness_helpers import write_stub_binary as _write_stub_binary
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -158,6 +160,8 @@ class CheckPs1WorkerModeMixin:
         _write_stub_binary(bin_dir, "cargo", cargo_stub)
         _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
 
+        preinstalled_tc = resolve_preinstalled_rustup_toolchain()
+
         def run_worker(
             manifest_content: str | None = None,
             needs_deps: str | None = None,
@@ -167,6 +171,8 @@ class CheckPs1WorkerModeMixin:
                 log_path.unlink()
             env = os.environ.copy()
             env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+            if preinstalled_tc and not env.get("RUSTUP_TOOLCHAIN"):
+                env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
             env["STUB_CARGO_LOG"] = str(log_path)
             env["CARGO_TARGET_DIR"] = str(self.tmp_root / "worker_target")
             env["RUSTC_WRAPPER"] = ""
