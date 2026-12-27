@@ -123,19 +123,21 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
         key: None,
     });
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 6\n") && rendered.ends_with("end = 1\n"));
+    assert!(rendered.starts_with("format = 7\n") && rendered.ends_with("end = 1\n"));
     assert!(parse_cache(rendered.as_bytes()).is_some());
 
-    // Empty, zero-filled, and legacy format-4/format-5 inputs are rejected.
+    // Empty, zero-filled, and legacy format-4/format-5/format-6 inputs are rejected.
     assert!(parse_cache(b"").is_none());
     assert!(parse_cache(&vec![0u8; rendered.len()]).is_none());
     assert!(parse_cache(b"\0\0\0\n").is_none());
     let legacy_v4 = rendered
-        .replacen("format = 6\n", "format = 4\n", 1)
+        .replacen("format = 7\n", "format = 4\n", 1)
         .replacen("end = 1\n", "", 1);
     assert!(parse_cache(legacy_v4.as_bytes()).is_none());
-    let legacy_v5 = rendered.replacen("format = 6\n", "format = 5\n", 1);
+    let legacy_v5 = rendered.replacen("format = 7\n", "format = 5\n", 1);
     assert!(parse_cache(legacy_v5.as_bytes()).is_none());
+    let legacy_v6 = rendered.replacen("format = 7\n", "format = 6\n", 1);
+    assert!(parse_cache(legacy_v6.as_bytes()).is_none());
 
     // Tail truncation right after msystem, file, or candidate is rejected.
     for marker in ["msystem = none\n", "file = ", "candidate = "] {
@@ -169,4 +171,33 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
         assert_eq!(format!("{recovered:?}"), format!("{expected:?}"));
         assert!(read_cache(&cache_path).is_some());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_standard_usr_bin_git_omits_redundant_usr_etc_gitconfig_candidate() {
+    if !Path::new("/usr/bin/git").exists() || Path::new("/usr/etc/gitconfig").exists() {
+        return;
+    }
+    let dir = TestDir::new("config-candidates-usr-etc");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("GIT_CONFIG_NOSYSTEM");
+    env.set("ORD_GIT", "/usr/bin/git");
+
+    let repo = init_repos(&root);
+    let git = Git::find(&root).unwrap();
+    read(&git, &repo).unwrap();
+
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let cache = read_cache(&cache_path).expect("config-cache should be written");
+    assert!(
+        !cache
+            .candidates
+            .iter()
+            .any(|c| c.path == Path::new("/usr/etc/gitconfig")),
+        "standard /usr/bin/git must not record redundant /usr/etc/gitconfig candidate: {:?}",
+        cache.candidates
+    );
 }

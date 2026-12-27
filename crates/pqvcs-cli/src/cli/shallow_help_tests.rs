@@ -22,15 +22,13 @@ fn count_subcommands(cmd: &ClapCommand) -> usize {
 }
 
 #[test]
-fn shallow_top_level_help_has_no_nested_subcommands_or_extra_args() {
+fn shallow_top_level_help_has_no_subcommands_and_matches_full_cli() {
     let shallow = build_shallow_top_level_command();
-    assert_eq!(count_subcommands(&shallow), TopCommand::ALL.len());
-    for sub in shallow.get_subcommands() {
-        assert_eq!(count_subcommands(sub), 0, "sub={:?}", sub.get_name());
-        assert_eq!(sub.get_arguments().count(), 0, "sub={:?}", sub.get_name());
-        let expect_hidden = matches!(sub.get_name(), "hosted");
-        assert_eq!(sub.is_hide_set(), expect_hidden, "sub={:?}", sub.get_name());
-    }
+    assert_eq!(
+        count_subcommands(&shallow),
+        0,
+        "shallow top-level help command should hold only GlobalArgs with 0 subcommands"
+    );
     for yes in [
         &["ord"][..],
         &["ord", "-h"],
@@ -59,6 +57,26 @@ fn shallow_top_level_help_has_no_nested_subcommands_or_extra_args() {
         &["ord", "completions", "bash"],
     ] {
         assert!(!is_top_level_help_request(&os_args(no)), "args={no:?}");
+    }
+
+    let mut full = build_cli_command();
+    for args in [
+        &["ord"][..],
+        &["ord", "-h"],
+        &["ord", "--help"],
+        &["ord", "help"],
+        &["ord", "-C", ".", "help"],
+        &["ord", "--color", "never", "--help"],
+    ] {
+        let expected = full.try_get_matches_from_mut(args).unwrap_err();
+        let actual = parse_cli_from(&os_args(args)).unwrap_err();
+        assert_eq!(actual.kind(), expected.kind(), "args={args:?}");
+        assert_eq!(actual.exit_code(), expected.exit_code(), "args={args:?}");
+        assert_eq!(
+            actual.render().to_string(),
+            expected.render().to_string(),
+            "args={args:?}"
+        );
     }
 
     let full_help = parse_cli_from(&os_args(&["ord", "--help"])).unwrap_err();
@@ -265,6 +283,14 @@ fn subcommand_help_and_nested_child_help_build_minimal_scoped_trees() {
             "args={none_args:?}"
         );
     }
+
+    // Built-in help topics also recognize leading global flags on the fast path.
+    assert!(super::help_topic_text(&os_args(&["-C", ".", "help", "revsets"])).is_some());
+    assert!(super::help_topic_text(&os_args(&["--color=never", "help", "templates"])).is_some());
+    assert_eq!(
+        super::help_topic_text(&os_args(&["--unknown", "help", "revsets"])),
+        None
+    );
 
     // `help proof verify` must not trigger proof-verify exit code 64 handling.
     assert!(targets_proof_verify(&os_args(&["ord", "proof", "verify"])));

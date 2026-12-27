@@ -39,7 +39,7 @@ retained because Cargo models them as normal dependencies and their
 expansions are compiled into the artifacts. This is intentionally
 conservative while release packaging is still being decided.
 
-The resulting list has 80 packages.
+The resulting list has 87 packages.
 
 THIRD-PARTY PACKAGES
 
@@ -103,6 +103,10 @@ clap_lex 1.1.2
   License: MIT OR Apache-2.0
   Repository: https://github.com/clap-rs/clap
 
+clap_mangen 0.3.4
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/clap-rs/clap
+
 colorchoice 1.0.6
   License: MIT OR Apache-2.0
   Repository: https://github.com/rust-cli/anstyle.git
@@ -110,6 +114,14 @@ colorchoice 1.0.6
 crc32c 0.6.9
   License: MIT OR Apache-2.0
   Repository: https://github.com/zowens/crc32c
+
+cryptoki 0.12.1
+  License: Apache-2.0
+  Repository: https://github.com/parallaxsecond/rust-cryptoki
+
+cryptoki-sys 0.5.0
+  License: Apache-2.0
+  Repository: https://github.com/parallaxsecond/rust-cryptoki
 
 deranged 0.5.9
   License: MIT OR Apache-2.0
@@ -159,9 +171,17 @@ libc 0.2.191
   License: MIT OR Apache-2.0
   Repository: https://github.com/rust-lang/libc
 
+libloading 0.8.9
+  License: ISC
+  Repository: https://github.com/nagisa/rust_libloading/
+
 linux-raw-sys 0.12.1
   License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
   Repository: https://github.com/sunfishcode/linux-raw-sys
+
+log 0.4.35
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/rust-lang/log
 
 lz4_flex 0.14.2
   License: MIT
@@ -211,6 +231,10 @@ ring 0.17.14
   License: Apache-2.0 AND ISC
   Repository: https://github.com/briansmith/ring
 
+roff 1.1.1
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/rust-cli/roff-rs
+
 rustix 1.1.6
   License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
   Repository: https://github.com/bytecodealliance/rustix
@@ -226,6 +250,10 @@ rustls-pki-types 1.16.0
 rustls-webpki 0.103.17
   License: ISC
   Repository: https://github.com/rustls/webpki
+
+secrecy 0.10.3
+  License: Apache-2.0 OR MIT
+  Repository: https://github.com/iqlusioninc/crates/tree/main/secrecy
 
 serde 1.0.230
   License: MIT OR Apache-2.0
