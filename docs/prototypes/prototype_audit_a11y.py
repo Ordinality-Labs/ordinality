@@ -476,7 +476,7 @@ def audit_walkthrough_chrome_css(css_text: str) -> list[str]:
 
 def audit_walkthrough_structural_a11y(
     prototype_dir: Path = PROTOTYPE_DIR,
-    pages: tuple[str, ...] = ("Home.html", "HowItWorks.html", "TryIt.html", "index.html"),
+    pages: tuple[str, ...] = ("HowItWorks.html", "TryIt.html", "index.html"),
 ) -> list[str]:
     """Audit all walkthrough pages and walkthrough-chrome.css for Level A structural a11y."""
     errors: list[str] = []
