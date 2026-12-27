@@ -2,9 +2,12 @@
 
 use std::path::Path;
 
-use pqvcs_kernel::artifact::{Claims, VerifiedArtifact};
+use pqvcs_kernel::artifact::{ArtifactStatement, Claims, VerifiedArtifact};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::record::Payload;
 
 use crate::display::{escape, utc_time};
+use crate::error::ToolError;
 use crate::json::{JsonObject, JsonSink};
 use crate::keys::profile_name;
 use crate::oidc::VerifiedOidcAttestation;
@@ -179,4 +182,39 @@ fn write_verified_claims_batch(out: &mut BatchOut, c: &Claims, args: &VerifyArgs
         "  signed at  {} (UTC)",
         utc_time(c.signing_time)
     ));
+}
+
+/// Writes the human-readable output for `pqvcs-sign inspect`.
+pub(crate) fn write_inspect_human(
+    signature_path: &Path,
+    statement: &Payload<ArtifactStatement>,
+    statement_id: &ObjectId,
+) -> Result<(), ToolError> {
+    let s = &statement.record;
+    let mut out = BatchOut::default();
+    out.line(format_args!(
+        "not verified: this only shows what the file says"
+    ));
+    out.line(format_args!("  file       {}", signature_path.display()));
+    out.line(format_args!(
+        "  profile    {} ({})",
+        profile_name(statement.header.profile),
+        escape(statement.header.alg.id())
+    ));
+    out.line(format_args!(
+        "  key        {}",
+        hex::encode(s.signer.key_id().as_bytes())
+    ));
+    out.line(format_args!("  digest     {}", s.digest));
+    out.line(format_args!("  length     {}", s.length));
+    out.line(format_args!("  statement  {statement_id}"));
+    out.line(format_args!(
+        "claims made by the signer (not checked by anyone):"
+    ));
+    print_claims(&mut out, &s.claims);
+    out.line(format_args!(
+        "To trust this file, check it with `pqvcs-sign verify <file> --key <Key_ID>`, using a \
+         Key_ID the project publishes, not the one above."
+    ));
+    out.finish()
 }

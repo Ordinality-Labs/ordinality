@@ -24,3 +24,4 @@ mod git_validate;
 mod hooks;
 mod hooks_cache;
 mod hooks_gating;
+mod hooks_worktree;

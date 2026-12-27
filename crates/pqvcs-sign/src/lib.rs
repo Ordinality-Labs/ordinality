@@ -42,6 +42,8 @@ pub(crate) mod oidc;
 #[doc(hidden)]
 pub mod oidc_jwks;
 #[doc(hidden)]
+pub mod oidc_pool;
+#[doc(hidden)]
 pub mod regular_file;
 #[doc(hidden)]
 pub mod revocation;
