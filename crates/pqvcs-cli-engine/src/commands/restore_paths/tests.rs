@@ -331,6 +331,11 @@ fn single_file_restore_reads_only_ancestors_and_writes_only_modified_ancestors()
 
     let counting = CountingStore::new(&store);
     let mut cache = TreeCache::new(&counting);
+    // Warm TreeStats for current_root (as done by working-copy scan/budget validation).
+    pqvcs_cli_core::wc::tree::validate_ord_tree_budget_cached(&mut cache, &current_root, b"")
+        .unwrap();
+    counting.gets.borrow_mut().clear();
+
     let resolved = resolve_restore_path(
         &mut cache,
         &current_root,
@@ -343,8 +348,8 @@ fn single_file_restore_reads_only_ancestors_and_writes_only_modified_ancestors()
         apply_restore_paths(&mut cache, &current_root, &source_root, &[resolved]).unwrap();
 
     assert_eq!(target_root, source_root);
-    // Only root, pkg_00, and pkg_00/sub from current and source (6 tree reads total),
-    // never any of the 19 untouched sibling packages.
+    // Only root, pkg_00, and pkg_00/sub from source (3 tree reads total; current
+    // ancestors & sibling stats are already warm), never any of the 19 untouched siblings.
     assert!(
         counting.gets.borrow().len() <= 6,
         "unexpected full-tree reads: {}",
@@ -352,6 +357,71 @@ fn single_file_restore_reads_only_ancestors_and_writes_only_modified_ancestors()
     );
     // Only pkg_00/sub, pkg_00, and root are written (3 tree puts).
     assert_eq!(counting.puts.borrow().len(), 3);
+}
+
+#[test]
+fn apply_restore_paths_reuses_cached_stats_for_dir_emptiness_checks() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let empty_dir = store
+        .put(&Tree::new(Vec::new()).unwrap().encode().unwrap())
+        .unwrap();
+    let leaf_dir = store
+        .put(
+            &Tree::new(vec![pqvcs_kernel::history::TreeEntry {
+                name: b"a.txt".to_vec(),
+                kind: EntryKind::File,
+                target: entry(b"a").target,
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let source_root = store
+        .put(
+            &Tree::new(vec![
+                pqvcs_kernel::history::TreeEntry {
+                    name: b"empty".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: empty_dir,
+                },
+                pqvcs_kernel::history::TreeEntry {
+                    name: b"nonempty".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: leaf_dir,
+                },
+            ])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let current_root = tree(&store, &[b"keep.txt"]);
+
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    pqvcs_cli_core::wc::tree::validate_ord_tree_budget_cached(&mut cache, &source_root, b"")
+        .unwrap();
+    pqvcs_cli_core::wc::tree::validate_ord_tree_budget_cached(&mut cache, &current_root, b"")
+        .unwrap();
+    counting.gets.borrow_mut().clear();
+
+    let target_root = apply_restore_paths(
+        &mut cache,
+        &current_root,
+        &source_root,
+        &[b"empty".to_vec(), b"nonempty".to_vec()],
+    )
+    .unwrap();
+    assert_eq!(
+        counting.gets.borrow().len(),
+        0,
+        "warm apply_restore_paths should perform zero extra store reads"
+    );
+    let flat = flatten_tree(&store, &target_root);
+    assert!(flat.contains_key(b"keep.txt".as_slice()));
+    assert!(flat.contains_key(b"nonempty/a.txt".as_slice()));
+    assert!(!flat.contains_key(b"empty".as_slice()));
 }
 
 fn build_deep_wide_fixture(

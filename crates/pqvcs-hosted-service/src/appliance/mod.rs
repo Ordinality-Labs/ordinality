@@ -395,6 +395,28 @@ pub(super) fn write_file(path: &Path, bytes: &[u8], private: bool) -> Result<(),
     Ok(())
 }
 
+/// Atomically writes `bytes` to `path` via a unique sibling temp file,
+/// durability sync, and crash-safe rename so concurrent readers never observe
+/// partial contents.
+pub(super) fn write_file_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        create_dir(parent, false)?;
+    }
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
+    let prefix = format!(".{file_name}.tmp");
+    pqvcs_kernel::atomic_rename::atomic_publish_file(
+        path,
+        bytes,
+        pqvcs_kernel::atomic_rename::AtomicPublishOptions::default()
+            .with_temp_prefix(&prefix)
+            .with_private_mode(private)
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| format!("atomic write {}: {}", path.display(), err.source))
+}
+
 pub(super) fn write_pq_keypair(
     pub_path: &Path,
     sec_path: &Path,
