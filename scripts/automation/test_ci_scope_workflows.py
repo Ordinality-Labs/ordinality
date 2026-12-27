@@ -598,7 +598,10 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertNotIn("verify-proof-action-cold-fixtures", cold_body)
         self.assertNotIn("actions/download-artifact", cold_body)
         self.assertIn('rm -rf "$RUNNER_TEMP/ord-verify-proof-target"', cold_body)
-        self.assertIn('if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then', cold_body)
+        self.assertIn(
+            'if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release/ord" || -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then',
+            cold_body,
+        )
 
     def test_codeql_workflow_scope_job_passes_push_env_inputs(self) -> None:
         workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")

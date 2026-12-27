@@ -1099,9 +1099,9 @@ jobs:
             exit 1
           fi
 
-          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign"
+          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"
           if [[ ! -x "$pqvcs_sign_bin" ]]; then
-            echo "Expected release-dist pqvcs-sign binary at $pqvcs_sign_bin" >&2
+            echo "Expected release pqvcs-sign binary at $pqvcs_sign_bin" >&2
             exit 1
           fi
 
@@ -1131,7 +1131,7 @@ jobs:
           rm -f "$keygen_file"
           keygen_id="$(printf '%s\n' "$keygen_out" | awk '/^Created CI signing key / { print $5 }')"
           if [[ "$keygen_key" != pqvcs-secret-key-v1:* || ! "$keygen_id" =~ ^[0-9a-f]{96}$ ]]; then
-            echo "Failed to verify pqvcs-sign keygen with release-dist binary." >&2
+            echo "Failed to verify pqvcs-sign keygen with release binary." >&2
             exit 1
           fi
       - name: Test pqvcs-sign (--features https-transport)
@@ -1210,7 +1210,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
-          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign"
+          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"
           [[ -x "$pqvcs_sign_bin" ]]
           "$pqvcs_sign_bin" verify --key "$EXPECTED_KEY_ID" -- "$FIXTURE_DIR/source-path.bin"
 
@@ -1288,7 +1288,7 @@ jobs:
           kill "$SERVER_PID" 2>/dev/null || true
           [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
           [[ -x "$RUNNER_TEMP/pqvcs-sign-prebuilt/pqvcs-sign" ]]
-          if [[ -e "$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign" ]]; then
+          if [[ -e "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" || -e "$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign" ]]; then
             echo "Unexpected source build during prebuilt binary path." >&2
             exit 1
           fi
@@ -1372,7 +1372,7 @@ jobs:
           FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"
+          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release/ord"
           if [[ ! -x "$ord_bin" ]]; then
             echo "Source-build bootstrap did not produce $ord_bin" >&2
             exit 1
@@ -1451,7 +1451,7 @@ jobs:
           FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"
+          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release/ord"
           special_dir="${FIXTURE_DIR}/special"
           mkdir -p "$special_dir"
           accepted_name=$'-n_ok%25:a,b|c`d`\n::warning::accepted-injected.ocp'
@@ -1605,7 +1605,7 @@ jobs:
           FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"
+          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release/ord"
           if [[ ! -x "$ord_bin" ]]; then
             echo "Cold source-build bootstrap did not produce $ord_bin" >&2
             exit 1
@@ -1662,7 +1662,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE_STATUS" == "accepted" && "$SOURCE_COUNT" == "1" ]]
-          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/release/ord" ]]
       - name: Clear source-built binary, start local preview server, and test checksum mismatch fail-closed
         id: prepare
         shell: bash
@@ -1743,7 +1743,7 @@ jobs:
           [[ "$ACCEPT_STATUS" == "accepted" && "$ACCEPT_COUNT" == "1" ]]
           [[ "$REFUSE_OUTCOME" == "failure" && "$REFUSE_STATUS" == "refused" ]]
           [[ -x "$RUNNER_TEMP/ord-verify-proof-prebuilt/ord" ]]
-          if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then
+          if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release/ord" || -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then
             echo "Unexpected source build during prebuilt binary path." >&2
             exit 1
           fi

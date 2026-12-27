@@ -713,11 +713,13 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("needs: [scope]", sign_cold_body)
         self.assertNotIn("sign-action-cold-fixtures", sign_cold_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_cold_body)
+        self.assertIn('pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"', sign_cold_body)
         self.assertIn('rm -rf "$stage" "$RUNNER_TEMP/pqvcs-sign-target"', sign_cold_body)
         self.assertLess(
             sign_cold_body.index("id: sign_source"),
             sign_cold_body.index("id: sign_binary"),
         )
+        self.assertIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release/ord"', verify_cold_body)
 
         linux_body = job_body("linux")
         self.assertIn("linux_sign_action_cold", linux_body)

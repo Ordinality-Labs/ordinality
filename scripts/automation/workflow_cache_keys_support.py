@@ -446,3 +446,55 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         test_case.assertIn(token, tier4_body)
     test_case.assertNotIn("READ_WRITE", tier4_body)
     test_case.assertNotIn("taiki-e/install-action", tier4_body)
+
+
+def assert_action_deps_cache_contract(
+    test_case: unittest.TestCase,
+    text: str,
+    *,
+    restore_name: str,
+    save_name: str,
+    target_dir: str,
+    key_prefix: str,
+    check_no_secrets: bool = False,
+) -> None:
+    """Verify Cargo target dependency restore/save steps in composite actions."""
+    deps_restore = re.search(
+        rf"    - name: {re.escape(restore_name)}\n(.*?)(?=    - name:|\Z)",
+        text,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(deps_restore, f"missing {restore_name!r}")
+    assert deps_restore is not None
+    restore_body = deps_restore.group(1)
+    for subdir in ("deps", "build", ".fingerprint"):
+        test_case.assertIn(
+            f"${{{{ runner.temp }}}}/{target_dir}/${{{{ steps.cache_keys.outputs.build-profile }}}}/{subdir}",
+            restore_body,
+        )
+    for token in (
+        f"key: {key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}-${{{{ steps.cache_keys.outputs.cargo-lock-hash }}}}",
+        "restore-keys:",
+        f"{key_prefix}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}-",
+    ):
+        test_case.assertIn(token, restore_body)
+    if check_no_secrets:
+        test_case.assertNotIn("INPUT_KEY", restore_body)
+        test_case.assertNotIn("PQVCS_SIGNING_KEY", restore_body)
+
+    deps_save = re.search(
+        rf"    - name: {re.escape(save_name)}\n(.*?)(?=    - name:|\Z)",
+        text,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(deps_save, f"missing {save_name!r}")
+    assert deps_save is not None
+    save_body = deps_save.group(1)
+    test_case.assertIn("steps.deps_cache.outputs.cache-hit != 'true'", save_body)
+    test_case.assertIn(
+        "(github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))",
+        save_body,
+    )
+    if check_no_secrets:
+        test_case.assertNotIn("INPUT_KEY", save_body)
+        test_case.assertNotIn("PQVCS_SIGNING_KEY", save_body)

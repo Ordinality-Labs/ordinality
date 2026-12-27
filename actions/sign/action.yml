@@ -66,11 +66,14 @@ inputs:
   build-from-source:
     description: "true compiles pqvcs-sign from this repository's source with the pinned Rust 1.100.1 toolchain instead of downloading a prebuilt GitHub Release binary (useful for forks or unreleased commits)."
     default: "false"
+  build-profile:
+    description: "Cargo build profile for source builds (`release` for thin-LTO CI/verification builds, or `release-dist` for fat-LTO distribution compaction)."
+    default: "release"
   verify-attestation:
     description: "true verifies the downloaded release archive's GitHub build provenance attestation via gh attestation verify."
     default: "true"
   cache:
-    description: "Opt-in caching of the compiled `pqvcs-sign` release binary via SHA-pinned `actions/cache`, applied whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`). Defaults to false for clean uncached builds."
+    description: "Opt-in caching of the compiled `pqvcs-sign` binary and Cargo `target/` dependencies (`deps`, `build`, `.fingerprint`) via SHA-pinned `actions/cache`, applied whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`). Defaults to false for clean uncached builds."
     default: "false"
   timestamp-url:
     description: Optional RFC 3161 TSA URL for binding a timestamp token to OIDC attestations.
@@ -117,6 +120,7 @@ runs:
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
         GH_TOKEN: ${{ inputs.token }}
@@ -176,9 +180,19 @@ runs:
       id: cache_keys
       if: inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true'
       shell: bash
+      env:
+        INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
       run: |
         set -euo pipefail
         unset PQVCS_SIGNING_KEY INPUT_KEY ACTIONS_ID_TOKEN_REQUEST_TOKEN
+        build_profile="${INPUT_BUILD_PROFILE:-release}"
+        case "$build_profile" in
+          release | release-dist) ;;
+          *)
+            echo "::error::build-profile must be release or release-dist, not '$build_profile'" >&2
+            exit 1
+            ;;
+        esac
         action_repo="$(cd "$GITHUB_ACTION_PATH/../.." && pwd)"
         toolchain_hash="$(sha256sum "$action_repo/rust-toolchain.toml" | awk '{print $1}')"
         cargo_lock_hash="$(sha256sum "$action_repo/Cargo.lock" | awk '{print $1}')"
@@ -198,17 +212,18 @@ runs:
             | awk '{print $1}'
         )"
         target="$RUNNER_TEMP/pqvcs-sign-target"
-        bin="$target/release-dist/pqvcs-sign"
+        bin="$target/$build_profile/pqvcs-sign"
         if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
           bin="${bin}.exe"
         fi
-        stamp_file="$target/release-dist/pqvcs-sign.cache-stamp"
-        build_stamp="${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
+        stamp_file="$target/$build_profile/pqvcs-sign.cache-stamp"
+        build_stamp="${build_profile}:${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
         local_bin_hit="false"
         if [[ -x "$bin" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$build_stamp" ]]; then
           local_bin_hit="true"
         fi
         {
+          echo "build-profile=$build_profile"
           echo "toolchain-hash=$toolchain_hash"
           echo "cargo-lock-hash=$cargo_lock_hash"
           echo "source-hash=$source_hash"
@@ -221,25 +236,55 @@ runs:
       if: inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true' && steps.cache_keys.outputs.local-bin-hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign
-        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+        path: ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/pqvcs-sign
+        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+
+    - name: Restore pqvcs-sign dependency cache (opt-in)
+      id: deps_cache
+      if: >-
+        inputs.cache == 'true' &&
+        steps.prebuilt.outputs.prebuilt-hit != 'true' &&
+        steps.preview_prebuilt.outputs.used-binary != 'true' &&
+        steps.download.outputs.used-binary != 'true' &&
+        steps.cache_keys.outputs.local-bin-hit != 'true' &&
+        steps.build_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/deps
+          ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/build
+          ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/.fingerprint
+        key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}
+        restore-keys: |
+          pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}
+          pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-
 
     - name: Build pqvcs-sign (from source)
       id: build
       if: steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true'
       shell: bash
       env:
+        INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
         LOCAL_BIN_HIT: ${{ steps.cache_keys.outputs.local-bin-hit }}
         BUILD_STAMP: ${{ steps.cache_keys.outputs.build-stamp }}
         BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
+        unset PQVCS_SIGNING_KEY INPUT_KEY ACTIONS_ID_TOKEN_REQUEST_TOKEN
+        build_profile="${INPUT_BUILD_PROFILE:-release}"
+        case "$build_profile" in
+          release | release-dist) ;;
+          *)
+            echo "::error::build-profile must be release or release-dist, not '$build_profile'" >&2
+            exit 1
+            ;;
+        esac
         target="$RUNNER_TEMP/pqvcs-sign-target"
-        bin="$target/release-dist/pqvcs-sign"
+        bin="$target/$build_profile/pqvcs-sign"
         if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
           bin="${bin}.exe"
         fi
-        stamp_file="$target/release-dist/pqvcs-sign.cache-stamp"
+        stamp_file="$target/$build_profile/pqvcs-sign.cache-stamp"
         if [[ "$LOCAL_BIN_HIT" == "true" && -x "$bin" ]]; then
           echo "Reusing local pqvcs-sign binary from $bin"
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
@@ -260,7 +305,7 @@ runs:
         # No signing key or OIDC bearer token in the build's environment, even if
         # the caller put one in the job environment.
         env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-          cargo build --profile release-dist --locked -p pqvcs-sign --target-dir "$target"
+          cargo build --profile "$build_profile" --locked -p pqvcs-sign --target-dir "$target"
         if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
           bin="${bin}.exe"
         fi
@@ -268,6 +313,25 @@ runs:
           printf '%s\n' "$BUILD_STAMP" > "$stamp_file"
         fi
         echo "bin=$bin" >> "$GITHUB_OUTPUT"
+
+    - name: Save pqvcs-sign dependency cache (opt-in)
+      if: >-
+        inputs.cache == 'true' &&
+        steps.prebuilt.outputs.prebuilt-hit != 'true' &&
+        steps.preview_prebuilt.outputs.used-binary != 'true' &&
+        steps.download.outputs.used-binary != 'true' &&
+        steps.cache_keys.outputs.local-bin-hit != 'true' &&
+        steps.build_cache.outputs.cache-hit != 'true' &&
+        steps.deps_cache.outputs.cache-hit != 'true' &&
+        (github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: |
+          ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/deps
+          ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/build
+          ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/.fingerprint
+        key: ${{ steps.deps_cache.outputs.cache-primary-key }}
 
     - name: Save pqvcs-sign build cache (opt-in)
       if: >-
@@ -281,7 +345,7 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
-        path: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign
+        path: ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/pqvcs-sign
         key: ${{ steps.build_cache.outputs.cache-primary-key }}
 
     - name: Sign, verify and attach
@@ -300,6 +364,7 @@ runs:
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
         GH_TOKEN: ${{ inputs.token }}

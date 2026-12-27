@@ -7,6 +7,7 @@ try:
     from scripts.automation.workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
+        assert_action_deps_cache_contract,
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
@@ -17,6 +18,7 @@ except ImportError:
     from workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
+        assert_action_deps_cache_contract,
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
@@ -712,16 +714,15 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn("local-bin-hit=", text)
         self.assertIn("steps.cache_keys.outputs.local-bin-hit != 'true'", text)
         self.assertIn("ord.cache-stamp", text)
-        expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}"
+        expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}"
         self.assertIn(
-            "key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}",
+            "key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}",
             text,
         )
         for forbidden in (
             "~/.cargo/registry/index",
             "~/.cargo/registry/cache",
             "~/.cargo/git/db",
-            "restore-keys:",
         ):
             self.assertNotIn(forbidden, text)
         self.assertIn("-path 'crates/*/tests'", text)
@@ -738,6 +739,13 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn(f"path: {expected_bin_path}", restore_step.group(1))
         self.assertNotIn("ord-verify-proof-target/release-dist/ord", restore_step.group(1))
         self.assertNotIn("restore-keys:", restore_step.group(1))
+        assert_action_deps_cache_contract(
+            self, text,
+            restore_name="Restore pqvcs-cli dependency cache",
+            save_name="Save pqvcs-cli dependency cache",
+            target_dir="ord-verify-proof-target",
+            key_prefix="ord-verify-proof-deps",
+        )
         save_step = re.search(
             r"    - name: Save pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)",
             text,
@@ -788,15 +796,27 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             ],
         )
         self.assertNotIn("LC_ALL=C find Cargo.toml crates ", text)
-        self.assertNotIn("restore-keys:", text)
         for crate_name in sorted(closure):
             self.assertIn(f"crates/{crate_name}", text)
         for token in (
             "local-bin-hit=", "steps.cache_keys.outputs.local-bin-hit != 'true'", "pqvcs-sign.cache-stamp",
             "-path 'crates/*/tests'", "-path 'crates/*/benches'", "-path 'crates/*/examples'", "-prune -o",
-            "key: pqvcs-sign-build-",
+            "key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
+            "key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
         ):
             self.assertIn(token, text)
+        restore_step = re.search(r"    - name: Restore pqvcs-sign build cache \(opt-in\)\n(.*?)(?=    - name:|\Z)", text, flags=re.DOTALL)
+        self.assertIsNotNone(restore_step)
+        assert restore_step is not None
+        self.assertNotIn("restore-keys:", restore_step.group(1))
+        assert_action_deps_cache_contract(
+            self, text,
+            restore_name="Restore pqvcs-sign dependency cache (opt-in)",
+            save_name="Save pqvcs-sign dependency cache (opt-in)",
+            target_dir="pqvcs-sign-target",
+            key_prefix="pqvcs-sign-deps",
+            check_no_secrets=True,
+        )
 
     def test_verify_proof_action_resolves_windows_ord_exe_cache_path(self) -> None:
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
@@ -808,11 +828,12 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         assert cache_keys_step is not None and cache_keys_step.run is not None
         for token in (
             'bin_name="ord"', 'if [[ "${RUNNER_OS:-}" == "Windows" ]]; then',
-            'bin_name="ord.exe"', 'bin="$target/release-dist/$bin_name"', 'echo "bin-name=$bin_name"',
+            'bin_name="ord.exe"', 'bin="$target/$build_profile/$bin_name"', 'echo "bin-name=$bin_name"',
+            'echo "build-profile=$build_profile"',
         ):
             self.assertIn(token, cache_keys_step.run)
 
-        expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}"
+        expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}"
         for step_name in ("Restore pqvcs-cli build cache", "Save pqvcs-cli build cache"):
             step = steps.get(step_name)
             self.assertIsNotNone(step, f"missing step {step_name!r}")
@@ -863,13 +884,20 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIsNotNone(cache_block)
         assert cache_block is not None
         self.assertIn('default: "false"', cache_block.group(0))
+        profile_block = re.search(r"  build-profile:\n(?:    .*\n)+", sign_action_text)
+        self.assertIsNotNone(profile_block)
+        assert profile_block is not None
+        self.assertIn('default: "release"', profile_block.group(0))
         for token in (
             "crates/pqvcs-sign", "crates/pqvcs-kernel", "crates/pqvcs-keystore", "crates/pqvcs-path-guard",
-            "path: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign",
+            "path: ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/pqvcs-sign",
+            "${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/deps",
+            "${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/build",
+            "${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/.fingerprint",
             "(github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))",
         ):
             self.assertIn(token, sign_action_text)
-        for forbidden in ("find Cargo.toml crates ", "~/.cargo/registry/", "restore-keys:"):
+        for forbidden in ("find Cargo.toml crates ", "~/.cargo/registry/"):
             self.assertNotIn(forbidden, sign_action_text)
 
     def test_mtime_restore_steps_gated_on_cache_match_and_windows_cmd(self) -> None:

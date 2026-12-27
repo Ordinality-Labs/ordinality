@@ -60,7 +60,7 @@ V0_RUST_KEY_RE = re.compile(
 CARGO_REGISTRY_PACKED_KEY_RE = re.compile(r"^(cargo-registry-packed-[^-]+-[^-]+)-")
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
 ACTION_BUILD_KEY_RE = re.compile(
-    r"^((?:ord-verify-proof-build|pqvcs-sign-build|pqvcs-build-firewall)-[^-]+-[^-]+)-"
+    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-build-firewall)-[^-]+-[^-]+)-"
 )
 ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
 SENTRY_SIDECAR_KEY_RE = re.compile(
@@ -82,7 +82,9 @@ AGE_ONLY_FAMILIES = frozenset({"sccache-gha"})
 PR_IMMEDIATE_PURGE_PREFIXES = (
     "sccache/",
     "ord-verify-proof-build-",
+    "ord-verify-proof-deps-",
     "pqvcs-sign-build-",
+    "pqvcs-sign-deps-",
 )
 
 
@@ -150,7 +152,15 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("codeql-rust-target-"):
         match = CODEQL_TARGET_KEY_RE.match(cache_key)
         return ("codeql-rust-target", match.group(1)) if match else None
-    if cache_key.startswith(("ord-verify-proof-build-", "pqvcs-sign-build-", "pqvcs-build-firewall-")):
+    if cache_key.startswith(
+        (
+            "ord-verify-proof-build-",
+            "ord-verify-proof-deps-",
+            "pqvcs-sign-build-",
+            "pqvcs-sign-deps-",
+            "pqvcs-build-firewall-",
+        )
+    ):
         match = ACTION_BUILD_KEY_RE.match(cache_key)
         return ("action-build", match.group(1)) if match else None
     if cache_key.startswith("cargo-deny-advisory-db-"):
@@ -353,7 +363,14 @@ def plan_cache_pruning(
             reason: str | None = None
             if isinstance(key, str) and key.startswith("sccache/"):
                 reason = f"PR sccache entry on PR #{pr_number}"
-            elif isinstance(key, str) and key.startswith(("ord-verify-proof-build-", "pqvcs-sign-build-")):
+            elif isinstance(key, str) and key.startswith(
+                (
+                    "ord-verify-proof-build-",
+                    "ord-verify-proof-deps-",
+                    "pqvcs-sign-build-",
+                    "pqvcs-sign-deps-",
+                )
+            ):
                 reason = f"PR action-build entry on PR #{pr_number}"
             elif state == "closed":
                 reason = f"closed PR #{pr_number}"
