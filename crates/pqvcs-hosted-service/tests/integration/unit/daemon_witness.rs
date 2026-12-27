@@ -51,7 +51,7 @@ fn strict_statement_round_trip_shape_is_bounded() {
     let (pair, _secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
     let bytes = encode_strict_statement(&input, &challenge, [7; 16], &pair).unwrap();
     assert!(bytes.starts_with(b"pqvcs/strict-witness/v1\0"));
-    let pin = pqvcs_server_ops::strict_witness::WitnessPin {
+    let pin = pqvcs_server_ops_core::strict_witness::WitnessPin {
         domain: input.domain,
         log: input.log,
         kind: input.kind,
@@ -59,7 +59,7 @@ fn strict_statement_round_trip_shape_is_bounded() {
         roster_epoch: 0,
         operators: &[([7; 16], *pair.key_id().as_bytes())],
     };
-    let decoded = pqvcs_server_ops::strict_witness::decode(
+    let decoded = pqvcs_server_ops_core::strict_witness::decode(
         &bytes,
         &pqvcs_server_foundation::config::ProfileSet::all(),
         &pin,
