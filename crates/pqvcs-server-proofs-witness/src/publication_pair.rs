@@ -20,15 +20,19 @@
 
 use aws_lc_rs::digest;
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
-use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{
     put_b, put_id, put_n, put_u64, HashAlg, Reader, RecordError, TypedId,
 };
-use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
+use pqvcs_server_foundation::storage::{
+    read_bounded_object, BoundedReadError, BoundedReadOptions, PublishMode, PublishReceipt,
+    StorageFs, StoragePath,
+};
 use pqvcs_server_foundation::wire::WireError;
 use pqvcs_server_identity::checkpoint_v2::{self, CheckpointPin, CheckpointV2};
 use pqvcs_server_ops_core::envelope_v2::NativeHash;
@@ -1200,11 +1204,7 @@ impl<S: FloorStorageFs> PublicationPairPublisher<S> {
                 .sync_dir(&state_directory)
                 .map_err(PublicationPairError::Storage)?;
         }
-        self.ensure_leaf(validated.pair.anchor_position, input.anchor_payload)?;
-        self.ensure_leaf(validated.pair.dependent_position, input.dependent_payload)?;
-        for node in self.pair_subtree_nodes(&state, &validated)? {
-            self.ensure_subtree(&node)?;
-        }
+        self.ensure_pair_objects(&state, &validated)?;
 
         let ready_head = match state
             .reservation
@@ -1725,7 +1725,8 @@ impl<S: FloorStorageFs> PublicationPairPublisher<S> {
         path: &StoragePath,
         limit: usize,
     ) -> Result<Option<Vec<u8>>, PublicationPairError> {
-        read_object_limited(&mut self.storage, path, limit).map_err(PublicationPairError::Storage)
+        read_object_with_mode(&mut self.storage, path, limit, false)
+            .map_err(PublicationPairError::Storage)
     }
 
     fn read_state(&mut self) -> Result<Option<State>, PublicationPairError> {
@@ -1786,43 +1787,48 @@ impl<S: FloorStorageFs> PublicationPairPublisher<S> {
         Ok(nodes)
     }
 
-    fn ensure_subtree(&mut self, node: &SubtreeNode) -> Result<(), PublicationPairError> {
-        let path = self.paths.subtree_path(node.start, node.width)?;
-        match self.storage.create_exclusive(&path, &node.hash) {
-            Ok(()) => {}
-            Err(StorageFailure::AlreadyExists) => {}
-            Err(error) => return Err(PublicationPairError::Storage(error)),
+    fn ensure_pair_objects(
+        &mut self,
+        state: &State,
+        validated: &ValidatedPair,
+    ) -> Result<(), PublicationPairError> {
+        let nodes = self.pair_subtree_nodes(state, validated)?;
+        let (ap, dp) = (
+            validated.pair.anchor_position,
+            validated.pair.dependent_position,
+        );
+        let mut items = Vec::with_capacity(nodes.len().saturating_add(2));
+        items.push((self.paths.leaf_path(ap)?, &*validated.anchor_payload, ap));
+        items.push((self.paths.leaf_path(dp)?, &*validated.dependent_payload, dp));
+        for n in &nodes {
+            let p = self.paths.subtree_path(n.start, n.width)?;
+            items.push((p, n.hash.as_slice(), n.start));
         }
-        let actual = read_object_probe(&mut self.storage, &path, 33)
-            .map_err(PublicationPairError::Storage)?
-            .ok_or(PublicationPairError::Storage(StorageFailure::Corrupted))?;
-        if actual != node.hash {
-            return Err(PublicationPairError::ForkHaltOccupiedLeaf {
-                position: node.start,
-            });
+        let batch: Vec<_> = items.iter().map(|(p, b, _)| (p, *b)).collect();
+        let outcomes = self
+            .storage
+            .create_exclusive_batch(&batch)
+            .map_err(PublicationPairError::Storage)?;
+        if outcomes.len() != batch.len() {
+            let err = BackendError::new(BackendErrorKind::ProtocolViolation);
+            return Err(PublicationPairError::Storage(StorageFailure::Backend(err)));
         }
-        let parent = path.parent();
+        let mut parents = BTreeSet::new();
+        for (path, expected, position) in &items {
+            let limit = expected.len().saturating_add(1);
+            let actual = read_object_probe(&mut self.storage, path, limit)
+                .map_err(PublicationPairError::Storage)?
+                .ok_or(PublicationPairError::Storage(StorageFailure::Corrupted))?;
+            if actual != *expected {
+                return Err(PublicationPairError::ForkHaltOccupiedLeaf {
+                    position: *position,
+                });
+            }
+            parents.insert(path.parent());
+        }
+        let sync_paths: Vec<_> = parents.iter().collect();
         self.storage
-            .sync_dir(&parent)
-            .map_err(PublicationPairError::Storage)
-    }
-
-    fn ensure_leaf(&mut self, position: u64, payload: &[u8]) -> Result<(), PublicationPairError> {
-        let path = self.paths.leaf_path(position)?;
-        match self.storage.create_exclusive(&path, payload) {
-            Ok(()) => {}
-            Err(StorageFailure::AlreadyExists) => {}
-            Err(error) => return Err(PublicationPairError::Storage(error)),
-        }
-        let actual = read_object_probe(&mut self.storage, &path, payload.len().saturating_add(1))
-            .map_err(PublicationPairError::Storage)?
-            .ok_or(PublicationPairError::Storage(StorageFailure::Corrupted))?;
-        if actual != payload {
-            return Err(PublicationPairError::ForkHaltOccupiedLeaf { position });
-        }
-        let parent = path.parent();
-        self.storage
-            .sync_dir(&parent)
+            .sync_dirs(&sync_paths)
             .map_err(PublicationPairError::Storage)
     }
 
@@ -1887,10 +1893,11 @@ impl<S: FloorStorageFs> PublicationPairPublisher<S> {
         path: &StoragePath,
         bytes: &[u8],
     ) -> Result<(), PublicationPairError> {
-        let actual = self
+        if self
             .read_object(path, bytes.len().saturating_add(1))?
-            .ok_or(PublicationPairError::Storage(StorageFailure::Corrupted))?;
-        if actual == bytes {
+            .as_deref()
+            == Some(bytes)
+        {
             Ok(())
         } else {
             Err(PublicationPairError::Storage(StorageFailure::Corrupted))
@@ -1907,20 +1914,12 @@ fn publication_conflict(error: StorageFailure) -> PublicationPairError {
     }
 }
 
-fn read_object_limited<S: StorageFs>(
-    storage: &mut S,
-    path: &StoragePath,
-    limit: usize,
-) -> Result<Option<Vec<u8>>, StorageFailure> {
-    read_object_with_mode(storage, path, limit, false)
-}
-
 fn read_object_probe<S: StorageFs>(
-    storage: &mut S,
-    path: &StoragePath,
+    s: &mut S,
+    p: &StoragePath,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, StorageFailure> {
-    read_object_with_mode(storage, path, limit, true)
+    read_object_with_mode(s, p, limit, true)
 }
 
 fn read_object_with_mode<S: StorageFs>(
@@ -1929,9 +1928,6 @@ fn read_object_with_mode<S: StorageFs>(
     limit: usize,
     stop_at_limit: bool,
 ) -> Result<Option<Vec<u8>>, StorageFailure> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
     let mut options = BoundedReadOptions::new(8192, Some(limit));
     options.clamp_to_adapter_max = true;
     options.stop_at_limit = stop_at_limit;

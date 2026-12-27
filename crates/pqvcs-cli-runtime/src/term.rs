@@ -17,6 +17,7 @@ mod pager;
 mod time;
 
 use pager::split_pager_command;
+pub use pager::PagedWriter;
 #[cfg(test)]
 use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager};
 
@@ -927,18 +928,6 @@ pub fn print_direct(text: &str) -> Result<(), CliError> {
 /// standard output. Suppressed when `presentation.is_quiet()` is true.
 pub fn print_paged(text: &str, presentation: Presentation) -> Result<(), CliError> {
     pager::print_paged_with_cmd_impl(text, presentation, None)
-}
-
-/// Writes `text` through a pager when `presentation.pager` is true, consulting
-/// `ORD_PAGER`, `PAGER`, `configured_pager` (`ui.pager`), and finally the
-/// built-in default pager. Falls back cleanly to direct standard output if
-/// paging is disabled or the pager binary cannot be spawned.
-pub(crate) fn print_paged_with_cmd(
-    text: &str,
-    presentation: Presentation,
-    configured_pager: Option<&str>,
-) -> Result<(), CliError> {
-    pager::print_paged_with_cmd_impl(text, presentation, configured_pager)
 }
 
 /// Validates a `ui.pager` preference value: accepts `auto`, `never`, or a
