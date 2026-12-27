@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'CODE_OF_CONDUCT.md'
+      - '.github/ISSUE_TEMPLATE.md'
       - '.github/ISSUE_TEMPLATE/**'
       - 'docs/github-storefront-and-branch-hygiene.md'
       - 'scripts/automation/storefront_audit.py'
@@ -17,13 +18,17 @@ on:
         description: Maximum remote branches allowed before flagging drift
         required: false
         default: '50'
+      max_open_bot_prs:
+        description: Maximum open google-labs-stitch[bot] pull requests allowed before flagging drift
+        required: false
+        default: '25'
 
 permissions:
   contents: read
 
 concurrency:
-  group: storefront-drift-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: storefront-drift-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   storefront-drift:
@@ -39,10 +44,12 @@ jobs:
           STOREFRONT_AUDIT_TOKEN: ${{ secrets.STOREFRONT_AUDIT_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           MAX_BRANCHES: ${{ inputs.max_branches || '50' }}
+          MAX_OPEN_BOT_PRS: ${{ inputs.max_open_bot_prs || '25' }}
         run: |
           python3 scripts/automation/storefront_audit.py \
             --repo "${GITHUB_REPOSITORY}" \
             --max-branches "${MAX_BRANCHES}" \
+            --max-open-bot-prs "${MAX_OPEN_BOT_PRS}" \
             --branch-report-dir storefront-branch-report \
             --step-summary "${GITHUB_STEP_SUMMARY}"
       - name: Upload read-only dry-run branch candidate summary

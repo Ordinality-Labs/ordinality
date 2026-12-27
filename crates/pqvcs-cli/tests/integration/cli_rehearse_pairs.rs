@@ -6,6 +6,7 @@ use std::fs;
 use std::process::Output;
 use std::sync::OnceLock;
 
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_cli_test_support::git::{git_ok, ord_command};
 use pqvcs_cli_test_support::git::{init_git, RepoTemplate};
 use pqvcs_cli_test_support::git_in_process::{init_default_in_process, save_message_in_process};
@@ -415,24 +416,6 @@ fn m9_rehearse_pairs_stops_at_the_overlay_cap_and_says_incomplete() {
     let all = stdout(&pairs(&ord, &base, &[]));
     assert!(all.contains("\"complete\":true"), "{all}");
     assert_eq!(field(pair_of(&all, "g1", "g2"), "class"), "clean-disjoint");
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[test]
