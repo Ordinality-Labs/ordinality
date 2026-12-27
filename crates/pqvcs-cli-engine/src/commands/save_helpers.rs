@@ -30,8 +30,9 @@ pub fn id_prefix(id: &ObjectId) -> String {
 /// Prints a Snapshot's warnings on standard error. Printing is best-effort,
 /// as it is for warnings everywhere else in the CLI.
 pub fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
+    let presentation = ctx.presentation();
     for warning in &report.warnings {
-        ctx.write_warning(&warning.to_string());
+        presentation.warn(&warning.to_string());
     }
 }
 
