@@ -84,5 +84,19 @@ fn native_pkcs11_store_and_open_real_softhsm2_token() {
     let sig = handle.sign(msg).expect("native PKCS#11 sign");
     verify_signature(kp.public(), msg, &sig).expect("signature must verify");
 
+    // Repeated open and store calls in the same process must reuse the cached
+    // initialized module context without CKR_CRYPTOKI_ALREADY_INITIALIZED.
+    let cfg_second = Pkcs11OpenOptions {
+        object: "release-key-2",
+        ..cfg
+    };
+    store_data_object(&cfg_second, secret_text.as_str().as_bytes())
+        .expect("store second key in SoftHSM2");
+    let handle2 =
+        open_native_pkcs11(&cfg_second).expect("open second native PKCS#11 handle in same process");
+    assert_eq!(handle2.public_key().key_id(), kp.public().key_id());
+    let sig2 = handle2.sign(msg).expect("second handle sign");
+    verify_signature(kp.public(), msg, &sig2).expect("second signature must verify");
+
     let _ = fs::remove_dir_all(&tmp);
 }
