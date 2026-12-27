@@ -95,7 +95,7 @@ fn split_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !is_terminal {
+    if args.patch && !ctx.is_interactive(is_terminal) {
         return Err(CliError::Editor(
             "ord split -p/--patch requires an interactive terminal".to_owned(),
         ));
@@ -143,7 +143,7 @@ fn split_with_terminal_and_input(
                 &parent_tree,
                 &target_change.tree,
                 &repo_paths,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )?;
             if candidates.is_empty() {
                 return Err(CliError::Integrate(
