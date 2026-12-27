@@ -3,8 +3,8 @@ use std::fmt::Write as _;
 
 use super::{
     changed_by_run_with_cache, corrupt, json, paths_for_repo, resolve_run, run_end,
-    view_root_tree_cached, AgentDiffArgs, CliError, IndexedOp, LockMode, ObjectStore, RunContext,
-    TreeCache, DEFAULT_CONTEXT_LINES,
+    run_workspace_name, view_root_tree_cached, AgentDiffArgs, CliError, IndexedOp, LockMode,
+    ObjectStore, RunContext, TreeCache, DEFAULT_CONTEXT_LINES,
 };
 use crate::commands::diff::{collect_matching_paths, diff_path_entries, resolve_changed_filter};
 pub(super) use crate::commands::diff::{
@@ -26,10 +26,12 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
         .as_deref()
         .map(hex::encode)
         .unwrap_or_else(|| args.run.clone());
+    let workspace = run_workspace_name(&repo, start);
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
 
     let mut tree_cache = TreeCache::new(repo.store());
-    let changed = changed_by_run_with_cache(repo.store(), &idx, start, end, &mut tree_cache)?;
+    let changed =
+        changed_by_run_with_cache(repo.store(), &idx, start, end, &workspace, &mut tree_cache)?;
     let selected = filter_changed_paths(
         &changed,
         &include,
@@ -43,6 +45,7 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
         repo.store(),
         start,
         end,
+        &workspace,
         &selected,
         &mut tree_cache,
         include_patch,
@@ -52,6 +55,7 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
         return json::print_success_stream(ctx, "agent diff", |w| {
             w.object(|obj| {
                 obj.field_str("run_id", &run_id);
+                obj.field_str("workspace", &workspace);
                 obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
                 obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
             });
@@ -91,6 +95,7 @@ pub(super) fn compute_run_diffs(
     store: &dyn ObjectStore,
     start: &IndexedOp,
     end: &IndexedOp,
+    workspace: &str,
     paths: &BTreeSet<Vec<u8>>,
     tree_cache: &mut TreeCache<'_>,
     include_patch: bool,
@@ -100,8 +105,8 @@ pub(super) fn compute_run_diffs(
         .input_view
         .as_ref()
         .ok_or_else(|| corrupt(start.position))?;
-    let before_tree = view_root_tree_cached(store, before_view, &mut view_trees)?;
-    let after_tree = view_root_tree_cached(store, &end.output_view, &mut view_trees)?;
+    let before_tree = view_root_tree_cached(store, before_view, workspace, &mut view_trees)?;
+    let after_tree = view_root_tree_cached(store, &end.output_view, workspace, &mut view_trees)?;
 
     let mut out = Vec::new();
     for path in paths {

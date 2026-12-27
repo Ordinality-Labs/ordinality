@@ -240,10 +240,22 @@ pub fn plan_changed_paths<'a>(
     Ok(plans)
 }
 
-/// The root Tree Object_ID of a View.
+/// The root Tree Object_ID of the default workspace in a View.
 pub fn view_root_tree(store: &dyn ObjectStore, view_id: &ObjectId) -> Result<ObjectId, CliError> {
+    view_workspace_root_tree(store, view_id, Repo::DEFAULT_WORKSPACE_NAME)
+}
+
+/// The root Tree Object_ID of `workspace` in a View.
+pub fn view_workspace_root_tree(
+    store: &dyn ObjectStore,
+    view_id: &ObjectId,
+    workspace: &str,
+) -> Result<ObjectId, CliError> {
     let view = load_view(store, view_id)?;
-    let change = load_change_from_store(store, &view.working_copy)?;
+    let wc_rev = view
+        .workspace(workspace.as_bytes())
+        .ok_or_else(|| CliError::WorkspaceForgotten(workspace.to_owned()))?;
+    let change = load_change_from_store(store, wc_rev)?;
     Ok(change.tree)
 }
 
@@ -536,20 +548,17 @@ pub fn build_target(
             }
         }
         let tree = build_tree(batch, &target_flat)?;
+        let active_wc = repo.workspace_working_copy(current_view)?;
         let revision_change = Change {
             id: current_change.id,
             parents: current_change.parents.clone(),
-            predecessors: vec![current_view.working_copy.clone()],
+            predecessors: vec![active_wc.clone()],
             tree: tree.clone(),
             description: current_change.description.clone(),
             time: SystemClock.now(),
         };
         let revision = batch.put(&revision_change.encode()?)?;
-        let view = View::new_with_tags(
-            revision.clone(),
-            current_view.branches().to_vec(),
-            current_view.tags().to_vec(),
-        )?;
+        let view = repo.with_workspace_revision(current_view, revision.clone())?;
         batch.put(&view.encode()?)?;
         Ok(Target {
             tree,

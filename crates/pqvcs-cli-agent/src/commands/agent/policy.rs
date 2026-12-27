@@ -51,6 +51,26 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
             "--message must be 1 to 4096 UTF-8 bytes",
         ));
     }
+    if args.isolated && args.ephemeral {
+        return Err(CliError::BadAgentArgs(
+            "--isolated and --ephemeral cannot be used together",
+        ));
+    }
+    if (args.isolated || args.ephemeral) && args.workspace.is_some() {
+        return Err(CliError::BadAgentArgs(
+            "--workspace cannot be combined with --isolated or --ephemeral",
+        ));
+    }
+    if args.base.is_some() && !args.isolated && !args.ephemeral {
+        return Err(CliError::BadAgentArgs(
+            "--base requires --isolated or --ephemeral",
+        ));
+    }
+    if let Some(ws) = args.workspace.as_deref()
+        && ws != Repo::DEFAULT_WORKSPACE_NAME
+    {
+        Repo::validate_workspace_name(ws)?;
+    }
     if args.command.is_empty() {
         return Err(CliError::BadAgentArgs("the command is empty"));
     }

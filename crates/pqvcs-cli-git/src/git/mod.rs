@@ -19,6 +19,7 @@ pub mod remotes;
 pub mod submodule;
 pub mod sync;
 pub mod validate;
+pub mod worktree;
 
 pub use pqvcs_cli_bridge_api::GitUnavailablePolicy;
 

@@ -34,6 +34,7 @@ pub mod prefs;
 pub mod protected_compose;
 pub mod repo;
 mod repo_workspace;
+mod repo_workspace_registry;
 pub mod stderr;
 pub mod temp_name;
 pub mod tree_path;

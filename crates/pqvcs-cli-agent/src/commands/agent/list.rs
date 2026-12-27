@@ -91,17 +91,40 @@ pub(super) fn render_agent_list_table(runs: &[RunSummary], ctx: &RunContext) -> 
         .max()
         .unwrap_or(0)
         .max("WORKLOAD".len());
+    let show_workspace = runs
+        .iter()
+        .any(|run| run.workspace != crate::repo::Repo::DEFAULT_WORKSPACE_NAME);
+    let workspace_plain: Vec<String> = runs
+        .iter()
+        .map(|run| escape(run.workspace.as_bytes()))
+        .collect();
+    let workspace_w = workspace_plain
+        .iter()
+        .map(String::len)
+        .max()
+        .unwrap_or(0)
+        .max("WORKSPACE".len());
 
     let mut out = String::new();
-    let header_line = format!(
-        "{:<run_w$}  {:<status_w$}  {:<started_w$}  {:<ended_w$}  {:<duration_w$}  {:<ops_w$}  {:<workload_w$}  SUMMARY",
-        "RUN", "STATUS", "STARTED", "ENDED", "DURATION", "OPS", "WORKLOAD",
-    );
+    let header_line = if show_workspace {
+        format!(
+            "{:<run_w$}  {:<status_w$}  {:<started_w$}  {:<ended_w$}  {:<duration_w$}  {:<ops_w$}  {:<workload_w$}  {:<workspace_w$}  SUMMARY",
+            "RUN", "STATUS", "STARTED", "ENDED", "DURATION", "OPS", "WORKLOAD", "WORKSPACE",
+        )
+    } else {
+        format!(
+            "{:<run_w$}  {:<status_w$}  {:<started_w$}  {:<ended_w$}  {:<duration_w$}  {:<ops_w$}  {:<workload_w$}  SUMMARY",
+            "RUN", "STATUS", "STARTED", "ENDED", "DURATION", "OPS", "WORKLOAD",
+        )
+    };
     let _ = writeln!(out, "{}", style.header(&header_line));
 
     for (
-        (((((run, status_plain), started_plain), ended_plain), duration_plain), ops_plain),
-        workload_text,
+        (
+            (((((run, status_plain), started_plain), ended_plain), duration_plain), ops_plain),
+            workload_text,
+        ),
+        workspace_text,
     ) in runs
         .iter()
         .zip(&status_labels)
@@ -110,6 +133,7 @@ pub(super) fn render_agent_list_table(runs: &[RunSummary], ctx: &RunContext) -> 
         .zip(&duration_strings)
         .zip(&ops_strings)
         .zip(&workload_plain)
+        .zip(&workspace_plain)
     {
         let displayed = log::prefix(&run.run_id, log::RUN_PREFIX);
         let unique_len = run_unique
@@ -143,7 +167,7 @@ pub(super) fn render_agent_list_table(runs: &[RunSummary], ctx: &RunContext) -> 
                 None => String::new(),
             };
         let has_trailing = !undone.is_empty() || !summary_suffix.is_empty();
-        let workload_cell = if has_trailing {
+        let workload_cell = if show_workspace || has_trailing {
             format!("{workload_text:<workload_w$}")
         } else {
             workload_text.clone()
@@ -153,9 +177,19 @@ pub(super) fn render_agent_list_table(runs: &[RunSummary], ctx: &RunContext) -> 
         } else {
             style.dim(&workload_cell)
         };
+        let workspace_col = if show_workspace {
+            let ws_cell = if has_trailing {
+                format!("{workspace_text:<workspace_w$}")
+            } else {
+                workspace_text.clone()
+            };
+            format!("  {ws_cell}")
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "{prefix_styled}  {status_styled}  {started_styled}  {ended_styled}  {duration_styled}  {ops_padded}  {workload_styled}{undone}{summary_suffix}",
+            "{prefix_styled}  {status_styled}  {started_styled}  {ended_styled}  {duration_styled}  {ops_padded}  {workload_styled}{workspace_col}{undone}{summary_suffix}",
         );
     }
 

@@ -18,13 +18,13 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 
 use clap::{Args, Subcommand, ValueEnum};
-use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyId, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
-use pqvcs_kernel::object::{check_object, Blob, FileManifest, ObjectKind};
+#[cfg(test)]
+use pqvcs_kernel::history::EntryKind;
+use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::{
     op_type, ActionType, DelegationRecord, DelegationScope, LocalOperationRecord, SignedRecord,
 };
@@ -35,9 +35,11 @@ use pqvcs_keystore::KeyStore;
 
 mod args;
 mod close;
+mod diffstat;
 mod list;
 mod metadata;
 mod policy;
+mod workspace;
 pub use args::AgentArgs;
 pub(crate) use close::close_dead_runs_verified;
 #[cfg(test)]
@@ -46,6 +48,9 @@ use close::{
     agent_close, delegation_expired, end_unlaunched_run, finalize_after_child_exit,
     resolve_child_exit_after_end,
 };
+use diffstat::classify_and_stat_change;
+#[cfg(test)]
+use diffstat::MAX_DIFFSTAT_BYTES;
 use metadata::{
     exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_json,
     write_metadata_lines, write_run_metadata, RunMetadata,
@@ -54,6 +59,10 @@ use policy::{agent_policy, check_args, resolve_agent_policy};
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as scope;
 use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
+};
+use workspace::{
+    acquire_agent_workspace, finish_agent_workspace, reopen_agent_workspace,
+    teardown_ephemeral_workspace, WorkspaceLifecycle,
 };
 pub use {close::AgentCloseArgs, policy::AgentPolicyArgs};
 
@@ -72,7 +81,7 @@ use crate::ops::{record, IndexedOp, OpIndex};
 use crate::prefs::LayeredPreferences;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
-use crate::wc::state::{Entry, PathState, WcState};
+use crate::wc::state::{PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Lifecycle status of an agent run.
@@ -202,7 +211,14 @@ fn run_agent(
             "ord agent cannot start inside an agent run",
         ));
     }
-    let repo = ctx.open_repo(LockMode::Write)?;
+    let run = ChangeId::random()?.0;
+    let ws = acquire_agent_workspace(args, ctx, &run)?;
+    let repo = ws.repo;
+    let child_dir = ws.child_dir;
+    let reopen_root = ws.reopen_root;
+    let primary_root = ws.primary_root;
+    let ws_name = ws.name;
+    let ws_lifecycle = ws.lifecycle;
     let layered = LayeredPreferences::load(Some(repo.dir()))?;
     let policy = resolve_agent_policy(
         &layered,
@@ -217,7 +233,7 @@ fn run_agent(
         .command
         .split_first()
         .ok_or(CliError::BadAgentArgs("the command is empty"))?;
-    let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
+    let resolved = crate::executable::resolve_executable_or_error(program, child_dir.as_deref())
         .map_err(|e| CliError::io(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
@@ -237,7 +253,6 @@ fn run_agent(
     // it can be passed to the child; both it and the text are zeroizing types.
     let profile = repo.config().profile;
     let (agent_key, secret) = pqvcs_kernel::crypto::KeyPair::generate_exportable(profile)?;
-    let run = ChangeId::random()?.0;
 
     // Step 3: the Delegation, its durable file, and the run's active lock.
     let now = SystemClock.now();
@@ -278,6 +293,7 @@ fn run_agent(
                 .collect(),
         ),
         exit_code: None,
+        workspace: ws_name.clone(),
     };
     write_run_metadata(&repo, &run, &run_metadata)?;
 
@@ -306,7 +322,7 @@ fn run_agent(
     drop(device);
 
     // shortcut: the Agent_Key sits in the environment of every process the agent starts, readable by the same OS user; upgrade to a local signing socket if agents start sharing machines with other users.
-    let mut child = match spawn_child(&resolved, operands, &run, secret, ctx.child_dir()) {
+    let mut child = match spawn_child(&resolved, operands, &run, secret, child_dir.as_deref()) {
         Ok(child) => child,
         Err(launch) => {
             if SystemClock.now() < expiry {
@@ -320,6 +336,11 @@ fn run_agent(
             }
             drop(agent);
             drop(active);
+            drop(idx);
+            drop(repo);
+            if ws_lifecycle == WorkspaceLifecycle::Ephemeral {
+                let _ = teardown_ephemeral_workspace(&primary_root, &ws_name, ctx);
+            }
             return Err(launch);
         }
     };
@@ -347,7 +368,7 @@ fn run_agent(
     // end Snapshot and record the end Operation as the Agent_Key. When the
     // Delegation expired before or during end_run, nothing more is recorded and
     // the next writing command closes the run as dead.
-    let repo = ctx.open_repo(LockMode::Write)?;
+    let repo = reopen_agent_workspace(reopen_root.as_deref(), ctx)?;
     let child_exit_code = exit_code_for_metadata(status);
     let exit_status = status.code().unwrap_or(1);
     let end_result = finalize_after_child_exit(
@@ -366,6 +387,15 @@ fn run_agent(
     drop(active);
     drop(repo);
     drop(signal_guard);
+
+    finish_agent_workspace(
+        ws_lifecycle,
+        &primary_root,
+        &ws_name,
+        reopen_root.as_deref(),
+        end_result.is_ok(),
+        ctx,
+    )?;
 
     resolve_child_exit_after_end(
         end_result,
@@ -495,9 +525,6 @@ fn current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliError> {
     Ok(View::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
-/// Maximum file size (in bytes) for computing line-level diffstats in `agent show`.
-const MAX_DIFFSTAT_BYTES: u64 = 1 << 20;
-
 /// Metadata summary for one recorded agent run.
 #[derive(Debug, PartialEq, Eq)]
 struct RunSummary {
@@ -514,6 +541,7 @@ struct RunSummary {
     description: Option<String>,
     command: Option<Vec<String>>,
     exit_code: Option<i32>,
+    workspace: String,
 }
 
 /// Net file-level action for a path touched during an agent run.
@@ -838,15 +866,23 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let start = resolve_run(&idx, &args.run)?;
     let end = run_end(&idx, start);
     let summary = summarize_run(&repo, &idx, start, end)?;
-    let changes = changed_summary_by_run(&repo, &idx, start, end)?;
+    let changes = changed_summary_by_run(&repo, &idx, start, end, &summary.workspace)?;
     let timeline = run_timeline(&repo, &idx, start, end)?;
     let diffs = if args.stat || args.patch {
         let mut tree_cache = TreeCache::new(repo.store());
-        let changed = changed_by_run_with_cache(repo.store(), &idx, start, end, &mut tree_cache)?;
+        let changed = changed_by_run_with_cache(
+            repo.store(),
+            &idx,
+            start,
+            end,
+            &summary.workspace,
+            &mut tree_cache,
+        )?;
         Some(compute_run_diffs(
             repo.store(),
             start,
             end,
+            &summary.workspace,
             &changed,
             &mut tree_cache,
             args.patch,
@@ -931,6 +967,12 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         style.change_id_unique(&summary.run_id)
     );
     let _ = writeln!(out, "{}   {workload}", style.header("workload:"));
+    let _ = writeln!(
+        out,
+        "{}  {}",
+        style.header("workspace:"),
+        escape(summary.workspace.as_bytes()),
+    );
     let undone_suffix = if summary.undone {
         format!(" {}", style.warning("[undone]"))
     } else {
@@ -1110,6 +1152,7 @@ fn write_run_summary_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, summary: &
     let end_op = summary.end_op.as_ref().map(ObjectId::render);
     obj.field_str("run_id", &summary.run_id);
     obj.field_opt_str("workload", workload.as_deref());
+    obj.field_str("workspace", &summary.workspace);
     obj.field_str("status", summary.status.as_str());
     obj.field_str("started_at", &super::log::format_time(summary.started_at));
     obj.field_opt_str("ended_at", ended_at.as_deref());
@@ -1205,6 +1248,7 @@ fn summarize_run_with_precomputed(
         description: metadata.description,
         command: metadata.command,
         exit_code: metadata.exit_code,
+        workspace: metadata.workspace,
     })
 }
 
@@ -1269,6 +1313,15 @@ fn decode_record(idx: &OpIndex, position: usize) -> Result<LocalOperationRecord,
 
 pub(crate) use crate::ops::{resolve_run, run_end};
 
+/// Returns the recorded workspace name for an agent run (defaulting to `"default"`).
+pub(crate) fn run_workspace_name(repo: &Repo, start: &IndexedOp) -> String {
+    start
+        .run
+        .as_deref()
+        .map(|run| read_run_metadata(repo, run).workspace)
+        .unwrap_or_else(|| Repo::DEFAULT_WORKSPACE_NAME.to_owned())
+}
+
 /// Every path changed by an Operation signed with the run's Agent_Key, or by
 /// the run closed Operation, between the start and end inclusive.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1278,8 +1331,9 @@ pub(crate) fn changed_by_run(
     start: &IndexedOp,
     end: &IndexedOp,
 ) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    let workspace = run_workspace_name(repo, start);
     let mut tree_cache = TreeCache::new(repo.store());
-    changed_by_run_with_cache(repo.store(), idx, start, end, &mut tree_cache)
+    changed_by_run_with_cache(repo.store(), idx, start, end, &workspace, &mut tree_cache)
 }
 
 /// Structural implementation of [`changed_by_run`] that reuses a shared
@@ -1289,6 +1343,7 @@ pub(crate) fn changed_by_run_with_cache(
     idx: &OpIndex,
     start: &IndexedOp,
     end: &IndexedOp,
+    workspace: &str,
     tree_cache: &mut TreeCache<'_>,
 ) -> Result<BTreeSet<Vec<u8>>, CliError> {
     let mut view_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
@@ -1299,8 +1354,8 @@ pub(crate) fn changed_by_run_with_cache(
         .filter(|op| op_belongs_to_run(op, start, end))
     {
         let input = op.input_view.as_ref().ok_or_else(|| corrupt(op.position))?;
-        let before_tree = view_root_tree_cached(store, input, &mut view_trees)?;
-        let after_tree = view_root_tree_cached(store, &op.output_view, &mut view_trees)?;
+        let before_tree = view_root_tree_cached(store, input, workspace, &mut view_trees)?;
+        let after_tree = view_root_tree_cached(store, &op.output_view, workspace, &mut view_trees)?;
         tree_cache.diff_paths_into(&before_tree, &after_tree, &mut paths)?;
     }
     Ok(paths)
@@ -1313,6 +1368,7 @@ fn changed_summary_by_run(
     idx: &OpIndex,
     start: &IndexedOp,
     end: &IndexedOp,
+    workspace: &str,
 ) -> Result<Vec<FileChangeSummary>, CliError> {
     let store = repo.store();
     let mut tree_cache = TreeCache::new(store);
@@ -1325,8 +1381,8 @@ fn changed_summary_by_run(
         .filter(|op| op_belongs_to_run(op, start, end))
     {
         let input = op.input_view.as_ref().ok_or_else(|| corrupt(op.position))?;
-        let before_tree = view_root_tree_cached(store, input, &mut view_trees)?;
-        let after_tree = view_root_tree_cached(store, &op.output_view, &mut view_trees)?;
+        let before_tree = view_root_tree_cached(store, input, workspace, &mut view_trees)?;
+        let after_tree = view_root_tree_cached(store, &op.output_view, workspace, &mut view_trees)?;
         tree_cache.diff_entries_into(&before_tree, &after_tree, &mut |path, diff| {
             aggregated
                 .entry(path)
@@ -1343,120 +1399,6 @@ fn changed_summary_by_run(
         summaries.push(FileChangeSummary { path, action, stat });
     }
     Ok(summaries)
-}
-
-fn classify_and_stat_change(
-    store: &dyn ObjectStore,
-    diff: &TreeDiffEntry,
-) -> Result<(FileAction, DiffStat), CliError> {
-    match (&diff.old, &diff.new) {
-        (None, Some(new_entry)) => {
-            let stat = if is_regular_file(new_entry) {
-                compute_line_diffstat(store, None, Some(&new_entry.target))?
-            } else {
-                DiffStat::Unavailable
-            };
-            Ok((FileAction::Added, stat))
-        }
-        (Some(old_entry), None) => {
-            let stat = if is_regular_file(old_entry) {
-                compute_line_diffstat(store, Some(&old_entry.target), None)?
-            } else {
-                DiffStat::Unavailable
-            };
-            Ok((FileAction::Deleted, stat))
-        }
-        (Some(old_entry), Some(new_entry)) => {
-            let stat = if is_regular_file(old_entry) && is_regular_file(new_entry) {
-                compute_line_diffstat(store, Some(&old_entry.target), Some(&new_entry.target))?
-            } else {
-                DiffStat::Unavailable
-            };
-            Ok((FileAction::Modified, stat))
-        }
-        (None, None) => Ok((
-            FileAction::Deleted,
-            DiffStat::Lines {
-                added: 0,
-                removed: 0,
-            },
-        )),
-    }
-}
-
-fn is_regular_file(entry: &Entry) -> bool {
-    matches!(entry.kind, EntryKind::File | EntryKind::Executable)
-}
-
-fn compute_line_diffstat(
-    store: &dyn ObjectStore,
-    old_id: Option<&ObjectId>,
-    new_id: Option<&ObjectId>,
-) -> Result<DiffStat, CliError> {
-    let old_bytes = match old_id {
-        Some(id) => match read_blob_for_diffstat(store, id)? {
-            Some(bytes) => Some(bytes),
-            None => return Ok(DiffStat::Unavailable),
-        },
-        None => None,
-    };
-    let new_bytes = match new_id {
-        Some(id) => match read_blob_for_diffstat(store, id)? {
-            Some(bytes) => Some(bytes),
-            None => return Ok(DiffStat::Unavailable),
-        },
-        None => None,
-    };
-
-    if old_bytes
-        .as_deref()
-        .is_some_and(diff::is_binary_or_non_utf8)
-        || new_bytes
-            .as_deref()
-            .is_some_and(diff::is_binary_or_non_utf8)
-    {
-        return Ok(DiffStat::Binary);
-    }
-
-    let old_lines = old_bytes
-        .as_deref()
-        .map_or_else(Vec::new, diff::split_lines);
-    let new_lines = new_bytes
-        .as_deref()
-        .map_or_else(Vec::new, diff::split_lines);
-    let matched = if old_lines.is_empty() || new_lines.is_empty() {
-        0
-    } else {
-        super::file_diff::match_lines(&old_lines, &new_lines).len()
-    };
-    let added = u64::try_from(new_lines.len().saturating_sub(matched)).unwrap_or(u64::MAX);
-    let removed = u64::try_from(old_lines.len().saturating_sub(matched)).unwrap_or(u64::MAX);
-    Ok(DiffStat::Lines { added, removed })
-}
-
-fn read_blob_for_diffstat(
-    store: &dyn ObjectStore,
-    id: &ObjectId,
-) -> Result<Option<Vec<u8>>, CliError> {
-    let encoded = store.get(id)?;
-    match check_object(&encoded).map_err(KernelError::from)? {
-        ObjectKind::Blob => {
-            let blob = Blob::decode(&encoded).map_err(KernelError::from)?;
-            if u64::try_from(blob.content.len()).unwrap_or(u64::MAX) > MAX_DIFFSTAT_BYTES {
-                return Ok(None);
-            }
-            Ok(Some(blob.content))
-        }
-        ObjectKind::FileManifest => {
-            let manifest = FileManifest::decode(&encoded).map_err(KernelError::from)?;
-            if manifest.total_length > MAX_DIFFSTAT_BYTES {
-                return Ok(None);
-            }
-            let bytes = read_file(store, id)?;
-            Ok(Some(bytes))
-        }
-        _ => Ok(None),
-    }
 }
 
 /// Collects chronological operations belonging to an agent run for `ord agent show`.
@@ -1503,13 +1445,17 @@ fn run_timeline(
 fn view_root_tree_cached(
     store: &dyn ObjectStore,
     view_id: &ObjectId,
+    workspace: &str,
     cache: &mut HashMap<ObjectId, ObjectId>,
 ) -> Result<ObjectId, CliError> {
     if let Some(tree_id) = cache.get(view_id) {
         return Ok(tree_id.clone());
     }
     let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
-    let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
+    let wc_rev = view
+        .workspace(workspace.as_bytes())
+        .ok_or_else(|| CliError::WorkspaceForgotten(workspace.to_owned()))?;
+    let change = Change::decode(&store.get(wc_rev)?).map_err(KernelError::from)?;
     cache.insert(view_id.clone(), change.tree.clone());
     Ok(change.tree)
 }

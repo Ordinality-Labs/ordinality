@@ -46,6 +46,16 @@ history or Git moves.
   this run only (explicit `--deny-path` flags on the command line still apply).
 - `--allow-expired-exit`: preserve the child process exit status even if the
   delegation expires before the run closes.
+- `--isolated`: provision a fresh managed secondary workspace outside the
+  primary working tree for this run and keep it on disk after exit.
+- `--ephemeral`: provision a fresh managed secondary workspace for this run and
+  automatically forget and delete it on clean finalization (keeping signed
+  revisions in the shared object store; if finalization fails, the workspace is
+  kept on disk with a warning).
+- `--workspace <name>`: run inside an existing named workspace registered in
+  `.ord/workspaces` (or `default`) without changing your shell directory.
+- `--base <rev>`: base revision for a newly provisioned `--isolated` or
+  `--ephemeral` workspace (requires `--isolated` or `--ephemeral`).
 
 ### Accepted vs. refused edits
 
@@ -224,6 +234,27 @@ $ (cd ../agent-docs && ord agent --name docs-bot --scope "docs/**" -m "update do
 Each run receives its own `Run_ID`, ephemeral delegation key, path scope, and
 signed operations in the shared operation log.
 
+### Managed isolated and ephemeral agent workspaces
+
+Instead of manually creating and removing workspaces, let `ord agent` provision
+a managed secondary workspace outside your primary working tree (defaulting to
+`<XDG_DATA_HOME|HOME/.local/share>/ord/workspaces/<repo-hash>/<name>`,
+overridable with `ORD_WORKSPACES_DIR`):
+
+```console
+# Provision an isolated workspace and keep it on disk after exit
+$ ord agent --isolated -m "prototype parser fix" -- ./run-agent.sh
+
+# Provision an ephemeral workspace based on @- and tear it down cleanly on exit
+$ ord agent --ephemeral --base @- -m "run quick experiment" -- ./run-agent.sh
+
+# Run inside an existing registered workspace without changing directories
+$ ord agent --workspace docs -m "refresh guide" -- ./run-docs-agent.sh
+```
+
+`ord agent list`, `ord agent show`, `ord agent diff`, and `ord undo --run`
+automatically resolve the workspace recorded for each run.
+
 ### Refreshing stale workspaces and cleaning up
 
 If another workspace rewrites or moves the revision that your current workspace
@@ -240,6 +271,16 @@ forgotten):
 ```console
 $ ord workspace forget docs
 forgot workspace docs
+```
+
+Pass `--delete` to also remove the verified on-disk directory (and linked Git
+worktree in colocated repos) after checking that no active agent run holds a
+lock and no unsnapshotted edits exist; add `--force` to proceed past
+unsnapshotted edits:
+
+```console
+$ ord workspace forget docs --delete
+$ ord workspace forget docs --delete --force
 ```
 
 ---

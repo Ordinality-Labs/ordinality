@@ -226,6 +226,7 @@ fn expired_agent_run_saves_exit_metadata_and_fails_by_default_unless_opted_in() 
         description: Some("expired task".to_owned()),
         command: Some(vec!["true".to_owned()]),
         exit_code: None,
+        ..RunMetadata::default()
     };
     let end_result = finalize_after_child_exit(&f.repo, &run, &mut metadata, &agent, 100, 100, 0);
     assert!(matches!(end_result, Err(CliError::AgentWindow)));
@@ -254,6 +255,7 @@ fn expired_agent_run_saves_exit_metadata_and_fails_by_default_unless_opted_in() 
         description: None,
         command: Some(vec!["true".to_owned()]),
         exit_code: None,
+        ..RunMetadata::default()
     };
     let during_result =
         finalize_after_child_exit(&f.repo, &run, &mut metadata_during, &agent, u64::MAX, 0, 0);
@@ -344,7 +346,8 @@ fn changed_by_run_skips_untouched_sibling_directories() {
 
     let counting = CountingStore::new(f.repo.store());
     let mut cache = TreeCache::new(&counting);
-    let changed = changed_by_run_with_cache(&counting, &f.idx, start, end, &mut cache).unwrap();
+    let ws = Repo::DEFAULT_WORKSPACE_NAME;
+    let changed = changed_by_run_with_cache(&counting, &f.idx, start, end, ws, &mut cache).unwrap();
 
     assert_eq!(changed, BTreeSet::from([b"touched/target.txt".to_vec()]));
     let reads = counting.read_ids();
@@ -1010,7 +1013,8 @@ fn changed_summary_by_run_aggregates_multi_step_binary_symlink_and_oversized() {
 
     let start = resolve_run(&f.idx, &hex::encode(run)).unwrap();
     let end = run_end(&f.idx, start);
-    let summary = changed_summary_by_run(&f.repo, &f.idx, start, end).unwrap();
+    let summary =
+        changed_summary_by_run(&f.repo, &f.idx, start, end, Repo::DEFAULT_WORKSPACE_NAME).unwrap();
     let legacy_paths = changed_by_run(&f.repo, &f.idx, start, end).unwrap();
     let summary_paths: BTreeSet<Vec<u8>> = summary.iter().map(|s| s.path.clone()).collect();
     assert_eq!(summary_paths, legacy_paths);
@@ -1241,6 +1245,7 @@ fn run_metadata_atomic_write_read_missing_and_malformed_handling() {
         description: Some("Fix tests".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
         exit_code: None,
+        ..RunMetadata::default()
     };
     write_run_metadata(&f.repo, &run, &initial).unwrap();
     assert_eq!(read_run_metadata(&f.repo, &run), initial);
@@ -1293,6 +1298,7 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
         description: Some("Long-running task".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
         exit_code: Some(9),
+        ..RunMetadata::default()
     };
     write_run_metadata(&f.repo, &run, &meta).unwrap();
 
@@ -1319,17 +1325,10 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
 
 #[test]
 fn check_args_validates_message_length_bounds() {
-    let base_args = |message: Option<String>| AgentArgs {
-        subcommand: None,
-        profile: None,
-        name: None,
-        hours: None,
-        scope: vec![],
-        deny_path: vec![],
-        message,
-        no_default_deny: false,
-        allow_expired_exit: false,
-        command: vec![OsString::from("true")],
+    let base_args = |message: Option<String>| {
+        let mut args = AgentArgs::for_command(vec![OsString::from("true")]);
+        args.message = message;
+        args
     };
     assert!(check_args(&base_args(None)).is_ok());
     assert!(check_args(&base_args(Some("Fix tests".to_owned()))).is_ok());

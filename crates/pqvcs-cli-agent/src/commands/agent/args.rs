@@ -37,6 +37,18 @@ pub struct AgentArgs {
     /// Preserve the child process exit status even if the delegation expires before the run closes.
     #[arg(long = "allow-expired-exit")]
     pub allow_expired_exit: bool,
+    /// Run the agent in a newly provisioned managed secondary workspace (kept on disk after exit).
+    #[arg(long, conflicts_with_all = ["ephemeral", "workspace"])]
+    pub isolated: bool,
+    /// Run the agent in a temporary managed secondary workspace and delete it after capturing signed history.
+    #[arg(long, conflicts_with_all = ["isolated", "workspace"])]
+    pub ephemeral: bool,
+    /// Run the agent in an existing named workspace.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["isolated", "ephemeral", "base"])]
+    pub workspace: Option<String>,
+    /// Base revision for a newly created `--isolated` or `--ephemeral` workspace (defaults to `@-`, or the initial root).
+    #[arg(long, value_name = "REV", conflicts_with = "workspace")]
+    pub base: Option<String>,
     /// The command to run, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
@@ -55,6 +67,10 @@ impl AgentArgs {
             message: None,
             no_default_deny: false,
             allow_expired_exit: false,
+            isolated: false,
+            ephemeral: false,
+            workspace: None,
+            base: None,
             command,
         }
     }

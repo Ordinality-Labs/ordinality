@@ -21,8 +21,14 @@ use super::RunStatus;
 /// Filename inside `.ord/runs/<run_id>/` holding local run metadata.
 pub(super) const RUN_METADATA_FILE: &str = "metadata";
 
-/// Magic header and version tag for the local run metadata binary format.
-const METADATA_MAGIC: &[u8] = b"ord/run-meta/v1\0";
+/// Magic header and version tag for legacy `v1` local run metadata files.
+const METADATA_MAGIC_V1: &[u8] = b"ord/run-meta/v1\0";
+
+/// Magic header and version tag for `v2` local run metadata files (includes workspace name).
+const METADATA_MAGIC_V2: &[u8] = b"ord/run-meta/v2\0";
+
+/// Maximum UTF-8 byte length allowed for a workspace name in local run metadata.
+const MAX_WORKSPACE_NAME_BYTES: usize = 1_024;
 
 /// Maximum UTF-8 byte length allowed for `ord agent -m / --message`.
 pub(super) const MAX_RUN_MESSAGE_BYTES: usize = 4_096;
@@ -37,7 +43,7 @@ const MAX_METADATA_FILE_BYTES: usize = 65_536;
 const LIST_SUMMARY_MAX_CHARS: usize = 72;
 
 /// Local, unsigned metadata for one agent run.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RunMetadata {
     /// Optional task label supplied via `-m` / `--message`.
     pub(super) description: Option<String>,
@@ -45,6 +51,19 @@ pub(super) struct RunMetadata {
     pub(super) command: Option<Vec<String>>,
     /// Child process exit status (`128 + signal` on Unix signal termination).
     pub(super) exit_code: Option<i32>,
+    /// Workspace name where this agent run executed (defaults to `"default"`).
+    pub(super) workspace: String,
+}
+
+impl Default for RunMetadata {
+    fn default() -> Self {
+        Self {
+            description: None,
+            command: None,
+            exit_code: None,
+            workspace: Repo::DEFAULT_WORKSPACE_NAME.to_owned(),
+        }
+    }
 }
 
 /// Path to `.ord/runs/<run_id>/metadata`.
@@ -119,17 +138,23 @@ pub(super) fn exit_code_for_metadata(status: ExitStatus) -> i32 {
     1
 }
 
-/// Encodes [`RunMetadata`] into the bounded `ord/run-meta/v1` binary format.
+/// Encodes [`RunMetadata`] into the bounded `ord/run-meta/v2` binary format.
 ///
 /// If a command invocation has very large arguments that would exceed
 /// [`MAX_METADATA_FILE_BYTES`], trailing arguments are truncated cleanly so
 /// launching a valid command never fails due to metadata size limits.
 pub(super) fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
     let mut out = Vec::with_capacity(128);
-    out.extend_from_slice(METADATA_MAGIC);
+    out.extend_from_slice(METADATA_MAGIC_V2);
 
-    // Reserve space for the trailing exit_code field (1 tag + 4 bytes max).
-    const EXIT_CODE_RESERVE: usize = 5;
+    let ws_name = if meta.workspace.is_empty() {
+        Repo::DEFAULT_WORKSPACE_NAME
+    } else {
+        truncate_utf8_bytes(&meta.workspace, MAX_WORKSPACE_NAME_BYTES)
+    };
+    // Reserve space for the trailing exit_code field (1 tag + 4 bytes max)
+    // and the trailing workspace field (4-byte length + UTF-8 bytes).
+    let trailing_reserve = 5usize.saturating_add(4).saturating_add(ws_name.len());
 
     match meta.description.as_deref() {
         Some(desc) => {
@@ -151,7 +176,7 @@ pub(super) fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
             for arg in args.iter().take(MAX_COMMAND_ARGS) {
                 let remaining = MAX_METADATA_FILE_BYTES
                     .saturating_sub(out.len())
-                    .saturating_sub(EXIT_CODE_RESERVE);
+                    .saturating_sub(trailing_reserve);
                 if remaining < 4 {
                     break;
                 }
@@ -184,16 +209,26 @@ pub(super) fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
         None => out.push(0),
     }
 
+    let ws_len = u32::try_from(ws_name.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&ws_len.to_be_bytes());
+    out.extend_from_slice(ws_name.as_bytes());
+
     out
 }
 
-/// Decodes bytes produced by [`encode_run_metadata`], rejecting any malformed,
-/// truncated, oversized, or trailing-garbage input.
+/// Decodes bytes produced by [`encode_run_metadata`] (both legacy `v1` and
+/// current `v2` formats), rejecting any malformed, truncated, oversized, or
+/// trailing-garbage input. Legacy `v1` files default `workspace` to `"default"`.
 pub(super) fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
     if bytes.len() > MAX_METADATA_FILE_BYTES {
         return None;
     }
-    let mut rest = bytes.strip_prefix(METADATA_MAGIC)?;
+    let (is_v2, mut rest) = if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V2) {
+        (true, tail)
+    } else {
+        let tail = bytes.strip_prefix(METADATA_MAGIC_V1)?;
+        (false, tail)
+    };
 
     let desc_tag = take_u8(&mut rest)?;
     let description = match desc_tag {
@@ -235,6 +270,17 @@ pub(super) fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         _ => return None,
     };
 
+    let workspace = if is_v2 {
+        let ws_len = usize::try_from(take_u32(&mut rest)?).ok()?;
+        if ws_len == 0 || ws_len > MAX_WORKSPACE_NAME_BYTES {
+            return None;
+        }
+        let raw = take_bytes(&mut rest, ws_len)?;
+        std::str::from_utf8(raw).ok()?.to_owned()
+    } else {
+        Repo::DEFAULT_WORKSPACE_NAME.to_owned()
+    };
+
     if !rest.is_empty() {
         return None;
     }
@@ -243,6 +289,7 @@ pub(super) fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         description,
         command,
         exit_code,
+        workspace,
     })
 }
 
@@ -420,6 +467,7 @@ mod tests {
                 "hello world".to_owned(),
             ]),
             exit_code: Some(-1_073_741_819),
+            workspace: "agent-deadbeef".to_owned(),
         };
         let encoded = encode_run_metadata(&meta);
         assert_eq!(decode_run_metadata(&encoded), Some(meta));
@@ -431,9 +479,31 @@ mod tests {
             description: None,
             command: Some(vec!["true".to_owned()]),
             exit_code: Some(0),
+            workspace: Repo::DEFAULT_WORKSPACE_NAME.to_owned(),
         };
         let encoded = encode_run_metadata(&meta);
         assert_eq!(decode_run_metadata(&encoded), Some(meta));
+    }
+
+    #[test]
+    fn legacy_v1_metadata_decodes_as_default_workspace() {
+        let mut v1 = Vec::new();
+        v1.extend_from_slice(METADATA_MAGIC_V1);
+        v1.push(1);
+        v1.extend_from_slice(&2u32.to_be_bytes());
+        v1.extend_from_slice(b"hi");
+        v1.push(1);
+        v1.extend_from_slice(&1u32.to_be_bytes());
+        v1.extend_from_slice(&4u32.to_be_bytes());
+        v1.extend_from_slice(b"true");
+        v1.push(1);
+        v1.extend_from_slice(&0i32.to_be_bytes());
+
+        let decoded = decode_run_metadata(&v1).expect("legacy v1 metadata must decode");
+        assert_eq!(decoded.description.as_deref(), Some("hi"));
+        assert_eq!(decoded.command.as_deref(), Some(&["true".to_owned()][..]));
+        assert_eq!(decoded.exit_code, Some(0));
+        assert_eq!(decoded.workspace, "default");
     }
 
     #[test]
@@ -445,6 +515,7 @@ mod tests {
             description: Some("ok".to_owned()),
             command: Some(vec!["echo".to_owned(), "hi".to_owned()]),
             exit_code: Some(1),
+            workspace: "worker".to_owned(),
         });
         // Every strict prefix must fail decoding.
         for len in 0..valid.len() {
@@ -471,12 +542,14 @@ mod tests {
             description: Some("big cmd".to_owned()),
             command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge]),
             exit_code: Some(2),
+            workspace: "agent-01234567".to_owned(),
         };
         let encoded = encode_run_metadata(&meta);
         assert!(encoded.len() <= MAX_METADATA_FILE_BYTES);
         let decoded = decode_run_metadata(&encoded).expect("bounded metadata must decode");
         assert_eq!(decoded.description.as_deref(), Some("big cmd"));
         assert_eq!(decoded.exit_code, Some(2));
+        assert_eq!(decoded.workspace, "agent-01234567");
         assert!(decoded.command.as_ref().is_some_and(|c| c.len() == 3));
     }
 

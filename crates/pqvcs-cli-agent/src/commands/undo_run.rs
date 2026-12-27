@@ -15,13 +15,8 @@ use pqvcs_kernel::KernelError;
 use super::diff::PatchRenderMode;
 use super::integrate::after_snapshot;
 use super::save::{id_prefix, write_stdout};
-use super::undo_engine::{
-    build_target, confirm, plan_changed_paths, render_done_with_header, render_plan_json,
-    render_preview, render_preview_diffs, view_root_tree, Action, Plan, PlanDiffCache, PlanJson,
-    Target,
-};
 use crate::commands::agent::{
-    changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,
+    changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end, run_workspace_name,
 };
 use crate::commands::dry_run::run_dry_run;
 use crate::commands::save::{paths_for_repo, print_snapshot_warnings};
@@ -31,10 +26,15 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, load_change_from_store, load_view};
 use crate::ops::{record, IndexedOp, OpIndex};
-use crate::repo::LockMode;
+use crate::repo::{LockMode, Repo};
 use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
+use pqvcs_cli_engine::commands::undo_engine::{
+    build_target, confirm, plan_changed_paths, render_done_with_header, render_plan_json,
+    render_preview, render_preview_diffs, view_workspace_root_tree, Action, Plan, PlanDiffCache,
+    PlanJson, Target,
+};
 
 /// Everything computed before confirmation. Nothing in it owns a repository
 /// lock or borrows the operation index.
@@ -74,6 +74,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let snapshot_op = report.op.clone();
 
     let prepared = prepare(
+        &repo,
         repo.store(),
         &idx,
         args,
@@ -215,6 +216,7 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let exclude = paths_for_repo(state.repo, ctx.work_dir(), &args.exclude)?;
         let case_insensitive = state.repo.config().case_insensitive;
         let prepared = prepare(
+            state.repo,
             state.overlay,
             state.idx,
             args,
@@ -274,7 +276,9 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Resolves the run, computes its before and after Trees, and plans every
 /// path change. This function reads objects only; nothing is written.
+#[allow(clippy::too_many_arguments)]
 fn prepare(
+    repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     args: &UndoArgs,
@@ -291,16 +295,18 @@ fn prepare(
         )))?;
     let start = resolve_run(idx, prefix)?.clone();
     let end = run_end(idx, &start).clone();
+    let run_workspace = run_workspace_name(repo, &start);
     let mut tree_cache = TreeCache::new(store);
-    let changed = changed_by_run_with_cache(store, idx, &start, &end, &mut tree_cache)?;
+    let changed =
+        changed_by_run_with_cache(store, idx, &start, &end, &run_workspace, &mut tree_cache)?;
     let changed = filter_changed_paths(&changed, include, exclude, case_insensitive, prefix)?;
 
     let before_view = start
         .input_view
         .as_ref()
         .ok_or_else(|| corrupt(start.position))?;
-    let before_tree = view_root_tree(store, before_view)?;
-    let after_tree = view_root_tree(store, &end.output_view)?;
+    let before_tree = view_workspace_root_tree(store, before_view, &run_workspace)?;
+    let after_tree = view_workspace_root_tree(store, &end.output_view, &run_workspace)?;
     let current_view = match simulated_view {
         Some(view) => view,
         None => {
@@ -312,7 +318,8 @@ fn prepare(
             load_view(store, current_view_id)?
         }
     };
-    let current_change = load_change_from_store(store, &current_view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(&current_view)?;
+    let current_change = load_change_from_store(store, active_wc)?;
     let plans = plan_changed_paths(
         store,
         &mut tree_cache,
