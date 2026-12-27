@@ -1,8 +1,6 @@
 //! Isolated scratch Git repositories and CLI command helpers for bridge
 //! integration tests.
 
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::OsStr;
@@ -73,6 +71,8 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
     }
 }
 
+mod remote;
+
 #[allow(unused_imports)]
 pub use crate::git_in_process::git_sync_in_process;
 #[allow(unused_imports)]
@@ -99,6 +99,8 @@ pub use crate::git_in_process::try_status_with_git_shim_in_process;
 pub use crate::git_in_process::undo_in_process;
 #[allow(unused_imports)]
 pub use crate::git_in_process::undo_run_in_process;
+#[allow(unused_imports)]
+pub use remote::{bare_remote_with_seed, colocated_with_bare_remote};
 
 /// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]
 /// with the standard isolated test identity and returns its lowercase hex OID.
@@ -301,7 +303,7 @@ impl RepoTemplate {
 /// Initializes a colocated `.ord` repository inside `ord.work()` in-process,
 /// producing the same on-disk `.ord` and `.git` layout as `init_git(ord, "false")`
 /// followed by `ord init`.
-fn init_colocated_in_process(ord: &OrdHarness) {
+pub(crate) fn init_colocated_in_process(ord: &OrdHarness) {
     init_git(ord, "false");
     let mut env = isolate_git_env(ord);
     env.remove("ORD_TEST_FAULT");
@@ -384,7 +386,7 @@ pub fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
 
 /// Runs `ord` in-process in `cwd` with the same Git isolation environment as
 /// [`ord_command`] plus any caller-supplied overrides.
-fn run_ord_in_process_with_env<I, S>(
+pub fn run_ord_in_process_with_env<I, S>(
     ord: &OrdHarness,
     cwd: &Path,
     args: I,
