@@ -36,7 +36,7 @@ pub use in_process::{run_in_process, InProcessOutput};
 use alias::expand_cli_aliases_from;
 #[cfg(test)]
 use alias::scan_leading_for_alias;
-use fast_path::{match_fast_path, run_fast_path, FastPath, FastPathCommand};
+use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};
@@ -85,6 +85,7 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
+use crate::commands::{cherry_pick, CherryPickArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::prefs::LayeredPreferences;
 use crate::repo::Repo;
@@ -264,6 +265,9 @@ enum Command {
     Merge(MergeArgs),
     /// Copy revisions with new Change_IDs, optionally onto a new destination.
     Duplicate(DuplicateArgs),
+    /// Replay revisions linearly onto the active branch or working copy.
+    #[command(name = "cherry-pick", visible_alias = "pick")]
+    CherryPick(CherryPickArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
     /// Take files back from another revision.
@@ -377,6 +381,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
+        Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Shelve(cmd) => match cmd {
@@ -674,6 +679,7 @@ fn run_with_sinks(
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
+        Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Shelve(command) => shelve::shelve(command, &ctx),
@@ -734,6 +740,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
+        Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Apply(_) => "apply",
@@ -823,54 +830,6 @@ fn finish_exit_code(
     }
 }
 
-fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
-    if fast.command == FastPathCommand::Version
-        && fast.change_dir.is_empty()
-        && fast.repository.is_none()
-    {
-        let presentation = Presentation {
-            verbosity: fast.verbosity(),
-            ..if fast.is_json() {
-                Presentation::json()
-            } else {
-                Presentation::plain()
-            }
-        };
-        presentation.verbose("running command: version");
-        let ctx = RunContext::without_directory(presentation);
-        let result = version::version(&VersionArgs {}, &ctx);
-        return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
-    }
-    let is_json = fast.is_json();
-    let ui_prefs = if is_json {
-        UiPreferences::default()
-    } else {
-        load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
-    };
-    let presentation = Presentation::resolve_with_prefs(
-        fast.color,
-        fast.no_pager,
-        None,
-        is_json,
-        fast.verbosity(),
-        &ui_prefs,
-    );
-    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-    let result = run_fast_path(fast, None, None, presentation, ui_prefs.pager);
-    if result.is_ok() {
-        return ExitCode::SUCCESS;
-    }
-    let ctx = match RunContext::current() {
-        Ok(ctx) => ctx.with_presentation(presentation),
-        Err(e) => {
-            let rendered = e.diagnostic().render_terminal();
-            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-            return ExitCode::FAILURE;
-        }
-    };
-    ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx))
-}
-
 /// Parse command-line arguments and execute the requested `ord` subcommand,
 /// returning the process exit code (0 success, 1 failure, 2 usage error,
 /// 3 incomplete proof evidence).
@@ -884,6 +843,23 @@ pub fn run_binary() -> ExitCode {
         if let Some(topic_text) = help_topic_text(rest) {
             let _ = std::io::Write::write_all(&mut std::io::stdout(), topic_text.as_bytes());
             return ExitCode::SUCCESS;
+        }
+        if let Some(top_help) = help::resolve_top_level_help(
+            &raw_args,
+            || std::io::IsTerminal::is_terminal(&std::io::stdout()),
+            || std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        ) {
+            match top_help.stream {
+                help::TopLevelHelpStream::Stdout => {
+                    let _ =
+                        std::io::Write::write_all(&mut std::io::stdout(), top_help.text.as_bytes());
+                }
+                help::TopLevelHelpStream::Stderr => {
+                    let _ =
+                        std::io::Write::write_all(&mut std::io::stderr(), top_help.text.as_bytes());
+                }
+            }
+            return ExitCode::from(top_help.exit_code);
         }
         if let Some(fast) = match_fast_path(rest) {
             return execute_fast_path_binary(&fast);
