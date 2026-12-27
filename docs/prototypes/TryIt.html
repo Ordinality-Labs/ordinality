@@ -93,13 +93,13 @@
       <div class="ord-container ord-hero-grid">
         <div class="ord-stack-md">
           <div>
-            <span class="ord-eyebrow">TRY ORDINALITY · PREVIEW RELEASE · APACHE 2.0</span>
+            <span class="ord-eyebrow">TRY ORDINALITY · EARLY DEVELOPER PREVIEW · APACHE 2.0</span>
           </div>
           <h1 class="ord-h1">
-            Local-first CLI. Build from source and run on your machine today.
+            Local-first CLI. Install a prebuilt binary or build from source today.
           </h1>
           <p class="ord-lead">
-            The <code class="ord-code-accent">ord</code> CLI is free, Apache 2.0 open source, and runs entirely on one computer with no server, daemon, or account required. Build the binary from the GitHub repository below, then run the quickstart commands in any disposable directory.
+            The <code class="ord-code-accent">ord</code> CLI is free, Apache 2.0 open source, and runs entirely on one computer with no server, daemon, or account required. Install via Homebrew, download a <code class="ord-code-accent">SHA256SUMS</code>-verified release archive for Linux, macOS, or Windows (<code class="ord-code-accent">x86_64</code> / <code class="ord-code-accent">aarch64</code>), or build from source below.
           </p>
           <div class="ord-row-wrap">
             <a class="ord-btn ord-btn-primary" href="https://github.com/Ordinality-Labs/ordinality">
@@ -142,7 +142,7 @@
                 <circle cx="8" cy="8" r="6"></circle>
                 <path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path>
               </svg>
-              <span>Preview release: download prebuilt binaries from GitHub Releases or build from source and run scripts/install-ord.sh --bin target/release/ord --alias-only</span>
+              <span>Early developer preview: install via Homebrew, download a SHA256SUMS-verified archive (macOS binaries are ad-hoc signed, not Apple Developer notarized), or run scripts/install-ord.sh --bin target/release/ord --alias-only</span>
             </div>
           </div>
           <div id="qs-copy-feedback" class="ord-copy-feedback hidden" role="status" aria-live="polite"></div>
@@ -151,23 +151,23 @@
     </section>
 
     <div class="ord-container ord-section-body">
-      <!-- Build & Install Reference -->
-      <section class="ord-install-box" aria-label="Build and install from source">
+      <!-- Prebuilt & Source Install Reference -->
+      <section class="ord-install-box" aria-label="Install prebuilt binaries or build from source">
         <div class="ord-row-between">
           <div class="ord-stack-sm">
-            <span class="ord-mono ord-text-cobalt" style="font-size:11px;font-weight:600;">STEP 0 · INSTALL FROM SOURCE</span>
-            <h2 class="ord-h2">Build the <code class="ord-code">ord</code> binary locally</h2>
+            <span class="ord-mono ord-text-cobalt" style="font-size:11px;font-weight:600;">STEP 0 · INSTALL PREBUILT OR BUILD FROM SOURCE</span>
+            <h2 class="ord-h2">Install <code class="ord-code">ord</code> on Linux, macOS, or Windows</h2>
           </div>
-          <a class="ord-btn ord-btn-sm" href="https://github.com/Ordinality-Labs/ordinality#build-from-source">Full build docs on GitHub</a>
+          <a class="ord-btn ord-btn-sm" href="https://github.com/Ordinality-Labs/ordinality#install-prebuilt-binaries">Full install docs on GitHub</a>
         </div>
         <p class="ord-body-sm">
-          Ordinality ships signed prebuilt preview binaries via GitHub Releases (and Homebrew on macOS/Linux) or can be built locally with the Rust toolchain from <code class="ord-code">rust-toolchain.toml</code>. When building from source with Cargo, either call <code class="ord-code">target/release/ord</code> directly or install the collision-safe <code class="ord-code">ordinality</code> alias:
+          Prebuilt <code class="ord-code">ord-&lt;tag&gt;-&lt;target&gt;</code> archives and <code class="ord-code">SHA256SUMS</code> are published for Linux (<code class="ord-code">x86_64</code>, <code class="ord-code">aarch64</code>), macOS (Apple Silicon <code class="ord-code">aarch64-apple-darwin</code> and Intel <code class="ord-code">x86_64-apple-darwin</code>; ad-hoc signed / unsigned, not Apple Developer notarized, so Gatekeeper may require clearing quarantine or allowing execution in Privacy &amp; Security), and Windows (<code class="ord-code">x86_64</code>, <code class="ord-code">aarch64</code>). On macOS or Linux you can also install via Homebrew (<code class="ord-code">brew tap Ordinality-Labs/tap &amp;&amp; brew install ordinality</code>), or build from source with the pinned Rust toolchain in <code class="ord-code">rust-toolchain.toml</code>:
         </p>
         <pre class="ord-pre">git clone https://github.com/Ordinality-Labs/ordinality.git
 cd ordinality
 rustup toolchain install
 cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
-# Optional collision-aware alias on Linux (Windows: pwsh scripts/install-ord.ps1 -AliasOnly):
+# Optional collision-aware alias on Linux/macOS (Windows: pwsh scripts/install-ord.ps1 -Bin target\release\ord.exe -AliasOnly):
 scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinality version --json</pre>
       </section>
 
@@ -342,7 +342,7 @@ scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinali
 
     var checkIconSvg = '<svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>';
     var qsData = {
-      install: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>./target/release/ord version --json</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Preview release: download prebuilt binaries from GitHub Releases or build from source and run scripts/install-ord.sh --bin target/release/ord --alias-only</span></div>',
+      install: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>./target/release/ord version --json</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Early developer preview: install via Homebrew, download a SHA256SUMS-verified archive (macOS binaries are ad-hoc signed, not Apple Developer notarized), or run scripts/install-ord.sh --bin target/release/ord --alias-only</span></div>',
       cli: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord init</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord agent --name coder -- sh -c \'printf "hello\\n" &gt; NOTES.md &amp;&amp; ord save -m "add notes"\'</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord agent list &amp;&amp; ord undo --run &lt;run-prefix&gt; --dry-run</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Auto-snapshots, delegated agent tracking &amp; local signing active</span></div>',
       git: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord init</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord git sync &amp;&amp; ord status</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Existing .git folder untouched and synced with .ord</span></div>',
       proof: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord init</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>printf "checkpoint\\n" &gt; NOTES.md &amp;&amp; ord proof create -m "checkpoint" --output bundle.ocp</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord proof verify --trust-anchors .ord/signers bundle.ocp</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Offline verification complete (0 network calls)</span></div>'
