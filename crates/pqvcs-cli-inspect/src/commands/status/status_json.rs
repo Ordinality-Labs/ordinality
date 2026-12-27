@@ -31,20 +31,6 @@ pub(super) fn write_status_json(
     })
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn render_status_json(status: &StatusReport) -> String {
-    let estimated = 512usize
-        .saturating_add(status.changes.len().saturating_mul(64))
-        .saturating_add(status.conflicts.len().saturating_mul(96))
-        .saturating_add(status.unmaterialized.len().saturating_mul(64))
-        .saturating_add(status.pending.len().saturating_mul(64))
-        .saturating_add(status.too_large.len().saturating_mul(64))
-        .saturating_add(status.rescues.len().saturating_mul(96))
-        .saturating_add(status.portability.len().saturating_mul(64))
-        .saturating_add(status.warnings.len().saturating_mul(64));
-    json::success_stream("status", estimated, |w| write_status_data(w, status))
-}
-
 pub(super) fn write_status_data<S: JsonSink>(w: &mut JsonWriter<S>, status: &StatusReport) {
     w.object(|obj| {
         obj.field_str("working_copy", &status.working_copy);
@@ -122,6 +108,12 @@ pub(super) fn write_status_data<S: JsonSink>(w: &mut JsonWriter<S>, status: &Sta
                 obj.field_object("git", |g| write_git_observation(g, observation, view));
             }
             None => obj.field_null("git"),
+        }
+        match &status.bisect {
+            Some(bisect) => {
+                obj.field_object("bisect", |b| super::bisect::write_bisect_json(b, bisect));
+            }
+            None => obj.field_null("bisect"),
         }
         obj.field_array("warnings", |arr| {
             for warning in &status.warnings {

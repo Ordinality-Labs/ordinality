@@ -327,7 +327,7 @@ pub struct View {
     pub(crate) workspaces: Vec<(Vec<u8>, ObjectId)>,
 }
 
-fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
+pub(crate) fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
     if branches
         .iter()
         .zip(branches.iter().skip(1))
@@ -361,18 +361,7 @@ impl View {
         working_copy: ObjectId,
         branches: Vec<(Vec<u8>, ObjectId)>,
     ) -> Result<Self, KernelError> {
-        Self::new_with_tags(working_copy, branches, Vec::new())
-    }
-
-    /// A View with `branches` and `tags` in any order and no secondary
-    /// workspaces. Both lists are sorted by name bytes; a repeated name in
-    /// either list is [`DecodeError::InvalidValue`].
-    pub fn new_with_tags(
-        working_copy: ObjectId,
-        branches: Vec<(Vec<u8>, ObjectId)>,
-        tags: Vec<(Vec<u8>, ObjectId)>,
-    ) -> Result<Self, KernelError> {
-        Self::new_with_workspaces(working_copy, branches, tags, Vec::new())
+        Self::new_with_workspaces(working_copy, branches, Vec::new(), Vec::new())
     }
 
     /// A View with `branches`, `tags`, and secondary `workspaces` in any order.

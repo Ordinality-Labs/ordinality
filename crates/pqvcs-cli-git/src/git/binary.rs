@@ -12,7 +12,9 @@ use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
 use pqvcs_cli_core::CliError;
 
 mod batch;
+mod paths;
 pub use batch::Batch;
+use paths::{discovery_path_from_bytes, hooks_path_from_bytes, prefixed_os};
 
 /// The oldest Git version the bridge supports.
 const MINIMUM_VERSION: (u32, u32, u32) = (2, 34, 0);
@@ -72,7 +74,7 @@ pub struct Git {
     work_tree: PathBuf,
 }
 
-fn resolve_git_and_common_dir(root: &Path) -> (PathBuf, PathBuf) {
+pub(crate) fn resolve_git_and_common_dir(root: &Path) -> (PathBuf, PathBuf) {
     match super::colocate::resolve_git_dirs(root) {
         Ok(resolved) => (resolved.git_dir, resolved.common_dir),
         Err(_) => {
@@ -181,6 +183,26 @@ impl Git {
         exe: PathBuf,
         version: GitVersion,
     ) -> Option<Git> {
+        Self::from_cached_version_inner(root, exe, version, None)
+    }
+
+    /// Like [`Self::from_cached_version`], reusing already-validated Git
+    /// directories instead of re-probing `<root>/.git`.
+    pub(crate) fn from_cached_version_with_dirs(
+        root: PathBuf,
+        exe: PathBuf,
+        version: GitVersion,
+        dirs: &super::colocate::ResolvedGitDirs,
+    ) -> Option<Git> {
+        Self::from_cached_version_inner(root, exe, version, Some(dirs))
+    }
+
+    fn from_cached_version_inner(
+        root: PathBuf,
+        exe: PathBuf,
+        version: GitVersion,
+        dirs: Option<&super::colocate::ResolvedGitDirs>,
+    ) -> Option<Git> {
         if version < MINIMUM_VERSION {
             return None;
         }
@@ -189,7 +211,10 @@ impl Git {
         }
         cache_process_version(exe.clone(), version);
         let root = strip_windows_verbatim_prefix(&root).into_owned();
-        let (git_dir, common_dir) = resolve_git_and_common_dir(&root);
+        let (git_dir, common_dir) = match dirs {
+            Some(dirs) => (dirs.git_dir.clone(), dirs.common_dir.clone()),
+            None => resolve_git_and_common_dir(&root),
+        };
         Some(Git {
             exe,
             version,
@@ -364,17 +389,7 @@ impl Git {
 
     /// Runs one Git command, writing `stdin` and returning its standard output.
     pub fn run(&self, args: &[&OsStr], stdin: &[u8]) -> Result<Vec<u8>, CliError> {
-        let mut command = self.command(args);
-        command
-            .stdin(if stdin.is_empty() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let name = command_name(args);
-        execute(command, &name, stdin)
+        execute_configured(self.command(args), args, stdin)
     }
 
     /// Runs one Git command on the same repository, with `work_tree` as the
@@ -391,16 +406,8 @@ impl Git {
         let mut command = self.command_in(work_tree, args);
         command
             .env("GIT_INDEX_FILE", index.as_ref())
-            .env(WORK_TREE_ENV, &self.work_tree)
-            .stdin(if stdin.is_empty() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let name = command_name(args);
-        execute(command, &name, stdin)
+            .env(WORK_TREE_ENV, &self.work_tree);
+        execute_configured(command, args, stdin)
     }
 
     /// Starts a Git child for batch requests.
@@ -408,6 +415,25 @@ impl Git {
         let name = command_name(args);
         let command = self.command(args);
         spawn_batch(command, &name)
+    }
+
+    /// Starts a Git child for batch requests with `GIT_NO_LAZY_FETCH=1`.
+    pub(crate) fn batch_no_lazy_fetch(&self, args: &[&OsStr]) -> Result<Batch, CliError> {
+        let name = command_name(args);
+        let mut command = self.command(args);
+        command.env("GIT_NO_LAZY_FETCH", "1");
+        spawn_batch(command, &name)
+    }
+
+    /// Runs a Git command with `GIT_NO_LAZY_FETCH=1`.
+    pub(crate) fn run_no_lazy_fetch(
+        &self,
+        args: &[&OsStr],
+        stdin: &[u8],
+    ) -> Result<Vec<u8>, CliError> {
+        let mut command = self.command(args);
+        command.env("GIT_NO_LAZY_FETCH", "1");
+        execute_configured(command, args, stdin)
     }
 
     /// Starts a Git child for batch requests on the same repository, with
@@ -493,7 +519,8 @@ impl Git {
         crate::git::colocate::validate_git_dir(&self.git_dir)?;
         crate::git::config::check_repo_config_regular(
             self.common_dir(),
-            crate::git::colocate::is_colocated_at(&self.work_tree),
+            crate::git::colocate::is_colocated_at(&self.work_tree)
+                || self.git_dir != self.common_dir,
         )?;
         self.check_discovery()?;
         let mut command = Command::new(&self.exe);
@@ -770,44 +797,6 @@ fn cut_stderr(stderr: &[u8]) -> &[u8] {
         .unwrap_or(stderr)
 }
 
-/// Converts bytes returned by `git rev-parse --absolute-git-dir` to a host path.
-fn discovery_path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        Ok(PathBuf::from(OsString::from_vec(bytes.to_vec())))
-    }
-    #[cfg(not(unix))]
-    {
-        String::from_utf8(bytes.to_vec())
-            .map(PathBuf::from)
-            .map_err(|_| CliError::GitData("non-UTF-8 Git path"))
-    }
-}
-
-/// Converts raw Git config path bytes into a [`PathBuf`].
-fn hooks_path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        Ok(PathBuf::from(OsString::from_vec(bytes.to_vec())))
-    }
-    #[cfg(not(unix))]
-    {
-        String::from_utf8(bytes.to_vec())
-            .map(PathBuf::from)
-            .map_err(|_| CliError::GitData("non-UTF-8 core.hooksPath"))
-    }
-}
-
-/// Builds one `--option=<path>` argument without requiring the path to be UTF-8.
-fn prefixed_os(prefix: &str, path: &Path) -> OsString {
-    let simplified = strip_windows_verbatim_prefix(path);
-    let mut out = OsString::from(prefix);
-    out.push(simplified.as_os_str());
-    out
-}
-
 /// Removes every environment variable that can redirect Git, and the agent key.
 fn scrub_environment(command: &mut Command) {
     for variable in REMOVED_ENVIRONMENT {
@@ -943,21 +932,36 @@ pub fn resolved_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Parses an all-digit decimal number.
+fn execute_configured(
+    mut command: Command,
+    args: &[&OsStr],
+    stdin: &[u8],
+) -> Result<Vec<u8>, CliError> {
+    command
+        .stdin(if stdin.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let name = command_name(args);
+    execute(command, &name, stdin)
+}
+
 fn digits_only(text: &str) -> Option<u32> {
     (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
         .then(|| text.parse().ok())
         .flatten()
 }
 
-/// Parses the decimal digits at the start of `text`.
 fn digits_prefix(text: &str) -> Option<u32> {
     let end = text
         .bytes()
         .position(|b| !b.is_ascii_digit())
         .unwrap_or(text.len());
     (end != 0)
-        .then(|| text.get(..end).and_then(|digits| digits.parse().ok()))
+        .then(|| text.get(..end).and_then(|d| d.parse().ok()))
         .flatten()
 }
 

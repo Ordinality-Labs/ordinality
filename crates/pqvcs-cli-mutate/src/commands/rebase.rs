@@ -4,7 +4,10 @@
 
 mod interactive;
 mod splice;
+mod stack;
 mod todo;
+
+pub(crate) use stack::execute_stack_rebase;
 
 use std::collections::{HashMap, HashSet};
 
@@ -52,7 +55,14 @@ pub(crate) const REBASE_JSON_SCHEMA: &str = "pqvcs/rebase/v1";
     ),
     group(
         ArgGroup::new("mode")
-            .args(["destination", "insert_after", "insert_before", "interactive"])
+            .args([
+                "destination",
+                "insert_after",
+                "insert_before",
+                "interactive",
+                "continue_rebase",
+                "abort",
+            ])
             .multiple(true)
             .required(true)
     )
@@ -82,16 +92,25 @@ pub struct RebaseArgs {
     /// Splice moved revision(s) immediately before REV, reparenting REV onto the moved tip.
     #[arg(short = 'B', long = "insert-before", value_name = "REV")]
     pub insert_before: Option<String>,
-    /// Edit a linear stack plan interactively in your configured editor (atomic execution).
+    /// Edit a linear stack plan interactively in your configured editor.
     #[arg(
         short = 'i',
         long = "interactive",
-        conflicts_with_all = ["insert_after", "insert_before", "dry_run"]
+        conflicts_with_all = ["insert_after", "insert_before", "continue_rebase", "abort", "dry_run"]
     )]
     pub interactive: bool,
     /// Base revision for interactive rebase (`ord rebase -i <BASE>`).
     #[arg(value_name = "BASE", requires = "interactive")]
     pub base: Option<String>,
+    /// Run a shell command after each rebased commit (may be repeated); pauses on failure.
+    #[arg(long = "exec", value_name = "CMD", action = ArgAction::Append, conflicts_with_all = ["insert_after", "insert_before", "continue_rebase", "abort", "dry_run"])]
+    pub exec: Vec<String>,
+    /// Resume a paused interactive or `--exec` rebase after editing or resolving conflicts.
+    #[arg(long = "continue", conflicts_with_all = ["abort", "destination", "insert_after", "insert_before", "revision", "source", "branch", "dry_run"])]
+    pub continue_rebase: bool,
+    /// Abort a paused interactive or `--exec` rebase and restore the original view.
+    #[arg(long = "abort", conflicts_with_all = ["continue_rebase", "destination", "insert_after", "insert_before", "revision", "source", "branch", "dry_run"])]
+    pub abort: bool,
     /// Allow rebase during an active Git operation (overrides the Git-operation guard).
     #[arg(short = 'f', long)]
     pub force: bool,
@@ -113,14 +132,30 @@ pub(super) struct RebasePlan {
 /// a linear stack, or executes an atomic interactive rebase plan, preserving
 /// any conflicts as first-class tree entries.
 pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.continue_rebase || args.abort || !args.exec.is_empty() {
+        if !args.continue_rebase && !args.abort && args.destination.is_empty() {
+            return Err(CliError::Integrate(
+                "rebase requires at least one destination revision (-d/--destination)".to_owned(),
+            ));
+        }
+        return super::rebase_interactive::run_interactive_rebase(args, ctx);
+    }
     if args.interactive {
-        return interactive::rebase_interactive(args, ctx);
+        if args.base.is_some() || args.destination.is_empty() {
+            return interactive::rebase_interactive(args, ctx);
+        }
+        return super::rebase_interactive::run_interactive_rebase(args, ctx);
     }
     if args.dry_run {
         return rebase_dry_run(args, ctx);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
-    super::bisect::refuse_bisect_in_progress(&repo)?;
+    if super::rebase_interactive::has_rebase_in_progress(&repo) {
+        return Err(CliError::Integrate(
+            "an interactive rebase is already in progress; run 'ord rebase --continue' or 'ord rebase --abort'"
+                .to_owned(),
+        ));
+    }
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
@@ -218,6 +253,13 @@ pub(super) fn record_and_emit_rebase_plan(
         bridge.set_wc_state(wc_state);
     }
 
+    let next_wc = repo
+        .workspace_working_copy(&plan.next_view)
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })?;
+
     if ctx.is_json() {
         let out = json::success_stream("rebase", 384, |w| {
             w.object(|obj| {
@@ -226,7 +268,7 @@ pub(super) fn record_and_emit_rebase_plan(
                 obj.field_bool("noop", false);
                 obj.field_str("op_id", &op.render());
                 obj.field_u64("rebased_count", plan.rebased_count as u64);
-                obj.field_str("working_copy", &plan.next_view.working_copy.render());
+                obj.field_str("working_copy", &next_wc.render());
                 obj.field_array("created_revisions", |arr| {
                     for rev in &plan.created {
                         arr.str(&rev.render());
@@ -236,7 +278,7 @@ pub(super) fn record_and_emit_rebase_plan(
                     for (rev, paths) in &plan.conflicted_revs {
                         arr.object(|c| {
                             c.field_str("revision", &rev.render());
-                            c.field_bool("is_working_copy", *rev == plan.next_view.working_copy);
+                            c.field_bool("is_working_copy", rev == next_wc);
                             c.field_array("paths", |p_arr| {
                                 for p in paths {
                                     p_arr.str(&String::from_utf8_lossy(p));
@@ -267,7 +309,8 @@ pub(super) fn record_and_emit_rebase_plan(
     if !plan.conflicted_revs.is_empty() {
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
-            &plan.next_view.working_copy,
+            next_wc,
+            ctx.presentation().style(),
         ));
     }
 
@@ -336,12 +379,13 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "revisions"
             }
         );
-        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs));
+        let style = ctx.presentation().style();
+        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })
@@ -378,6 +422,7 @@ fn compute_rebase(
     }
 
     let hash_alg = repo.config().hash;
+    let active_wc = repo.workspace_working_copy(view)?;
     let mut changes: HashMap<ObjectId, Change> = HashMap::new();
     let destinations = dedup_preserving_order(resolve_revisions(
         repo,
@@ -393,18 +438,10 @@ fn compute_rebase(
         ));
     }
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     for dest_id in &destinations {
         let dest_change = load_change_cached(store, dest_id, &mut changes)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            dest_id,
-            dest_change,
-            &view.working_copy,
-            "rebase onto",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, dest_id, dest_change, active_wc, "rebase onto")?;
     }
 
     let now = SystemClock.now();
@@ -421,27 +458,13 @@ fn compute_rebase(
             )));
         }
         let target_change = load_change_cached(store, &target, &mut changes)?.clone();
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            &target,
-            &target_change,
-            &view.working_copy,
-            "rebase",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, &target, &target_change, active_wc, "rebase")?;
 
         let descendants = descendants_of_target_cached(store, view, &target, &mut changes)?;
         let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
         for desc_id in &desc_order {
             let desc_change = load_change_cached(store, desc_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                desc_id,
-                desc_change,
-                &view.working_copy,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, desc_id, desc_change, active_wc, "rebase")?;
         }
 
         // Phase 1: rebase descendants of `target` onto `target`'s original parents.
@@ -509,14 +532,7 @@ fn compute_rebase(
         let order = topo_sort_cached(store, &to_rebase, &mut changes)?;
         for rev_id in &order {
             let change = load_change_cached(store, rev_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                rev_id,
-                change,
-                &view.working_copy,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, rev_id, change, active_wc, "rebase")?;
         }
 
         let mut roots = HashSet::new();
@@ -579,14 +595,7 @@ fn compute_rebase(
         let order = topo_sort_cached(store, &to_rebase, &mut changes)?;
         for rev_id in &order {
             let change = load_change_cached(store, rev_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                rev_id,
-                change,
-                &view.working_copy,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, rev_id, change, active_wc, "rebase")?;
         }
 
         replay_set(
@@ -642,48 +651,40 @@ pub(super) fn build_rebase_plan_with_fallbacks(
         return Ok(None);
     }
 
+    let active_ws_name = repo.workspace_name().as_bytes();
     let active_wc = repo.workspace_working_copy(view)?;
     let old_wc_change = load_change(store, active_wc)?;
 
-    let next_default_wc = match wc_override {
-        Some(wc) => wc,
-        None => rewritten
-            .get(&view.working_copy)
-            .cloned()
-            .unwrap_or_else(|| view.working_copy.clone()),
-    };
-
-    let mut next_branches: Vec<(Vec<u8>, ObjectId)> = Vec::with_capacity(view.branches().len());
-    for (name, tip) in view.branches() {
-        if let Some(updated) = rewritten.get(tip) {
-            next_branches.push((name.clone(), updated.clone()));
-        } else if let Some(fallback) = dropped_fallback.get(tip) {
-            if let Some(fb) = fallback {
-                next_branches.push((name.clone(), fb.clone()));
+    let next_view = if dropped_fallback.is_empty() && wc_override.is_none() {
+        view.remap_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()))
+    } else {
+        let mut next_branches: Vec<(Vec<u8>, ObjectId)> = Vec::with_capacity(view.branches().len());
+        for (name, tip) in view.branches() {
+            if let Some(updated) = rewritten.get(tip) {
+                next_branches.push((name.clone(), updated.clone()));
+            } else if let Some(fallback) = dropped_fallback.get(tip) {
+                if let Some(fb) = fallback {
+                    next_branches.push((name.clone(), fb.clone()));
+                }
+            } else {
+                next_branches.push((name.clone(), tip.clone()));
             }
-        } else {
-            next_branches.push((name.clone(), tip.clone()));
         }
-    }
 
-    let mut next_workspaces: Vec<(Vec<u8>, ObjectId)> = Vec::with_capacity(view.workspaces().len());
-    for (name, rev) in view.workspaces() {
-        let updated = if let Some(mapped) = rewritten.get(rev) {
-            mapped.clone()
-        } else if let Some(fallback) = dropped_fallback.get(rev) {
-            fallback.clone().unwrap_or_else(|| next_default_wc.clone())
-        } else {
-            rev.clone()
-        };
-        next_workspaces.push((name.clone(), updated));
-    }
-
-    let next_view = View::new_with_workspaces(
-        next_default_wc,
-        next_branches,
-        view.tags().to_vec(),
-        next_workspaces,
-    )?;
+        let active_fallback = wc_override.as_ref().unwrap_or(active_wc);
+        view.with_branches(next_branches)?
+            .remap_workspaces(|ws_name, rev| {
+                if let Some(wc) = wc_override.as_ref().filter(|_| ws_name == active_ws_name) {
+                    wc.clone()
+                } else if let Some(mapped) = rewritten.get(rev) {
+                    mapped.clone()
+                } else if let Some(fallback) = dropped_fallback.get(rev) {
+                    fallback.clone().unwrap_or_else(|| active_fallback.clone())
+                } else {
+                    rev.clone()
+                }
+            })
+    };
     let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
     let rebased_count = created.len();

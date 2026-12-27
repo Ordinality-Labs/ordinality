@@ -114,6 +114,35 @@ fn undo_run_conflict_hints_surface_interactive_resolve_and_show() {
     assert!(stdout.contains("'ord save'"), "{stdout}");
 }
 
+#[test]
+fn undo_run_cli_subprocess_smoke_applies_undo_with_yes() {
+    use pqvcs_cli_test_support::read_work;
+    use pqvcs_kernel::record::op_type;
+
+    use crate::undo_run::operations;
+
+    let ord = OrdHarness::shared("undo-run-cli-smoke");
+    init_repo(&ord);
+    let info = standard_run(&ord, [0x78; 16]);
+    let prefix = run_hex_prefix(&info);
+
+    let out = ord.run(["undo", "--run", &prefix, "--yes"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "ord undo --run --yes failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(read_work(&ord, "revert.txt"), b"before revert\n");
+    assert_eq!(read_work(&ord, "removed.txt"), b"bring me back\n");
+    assert!(!ord.work().join("added.txt").exists());
+    assert_eq!(
+        operations(&ord).last().map(|op| op.op_type),
+        Some(op_type::UNDO_RUN)
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn terminal_question_inspects_stat_and_diff_before_declining() {

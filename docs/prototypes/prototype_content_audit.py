@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 import re
 import shlex
@@ -532,36 +533,22 @@ def _extract_dispatch_metadata(dispatch_rs: Path) -> tuple[set[str], dict[str, l
     text = _strip_rust_comments(dispatch_rs.read_text(encoding="utf-8"))
     group_cmds: set[str] = set()
     aliases: dict[str, list[str]] = {}
-
-    group_match = re.search(r"\bfn\s+is_group\b[^{]*\{", text)
-    if group_match:
-        group_body = _extract_brace_block(text, group_match.end() - 1)
-        for ident in re.findall(r"\bSelf::([A-Z][A-Za-z0-9_]*)\b", group_body):
-            group_cmds.add(_pascal_to_kebab(ident))
-
-    about_match = re.search(r"\bfn\s+apply_about\b[^{]*\{", text)
-    if about_match:
-        about_body = _extract_brace_block(text, about_match.end() - 1)
-        for arm in re.split(r"\bSelf::", about_body)[1:]:
-            ident_match = re.match(r"([A-Z][A-Za-z0-9_]*)\s*=>", arm)
-            if not ident_match:
-                continue
-            cmd_name = _pascal_to_kebab(ident_match.group(1))
-            found = re.findall(r'\.(?:visible_)?alias\(\s*"([^"]+)"\s*\)', arm)
-            if found:
-                aliases[cmd_name] = found
-
+    if m := re.search(r"\bfn\s+is_group\b[^{]*\{", text):
+        group_cmds.update(_pascal_to_kebab(i) for i in re.findall(r"\bSelf::([A-Z][A-Za-z0-9_]*)\b", _extract_brace_block(text, m.end() - 1)))
+    for fn_name, pat in (("apply_about", r'\.(?:visible_)?alias\(\s*"([^"]+)"\s*\)'), ("visible_aliases", r'"([^"]+)"')):
+        if m := re.search(rf"\bfn\s+{fn_name}\b[^{{]*\{{", text):
+            for arm in re.split(r"\bSelf::", _extract_brace_block(text, m.end() - 1))[1:]:
+                if (im := re.match(r"([A-Z][A-Za-z0-9_]*)\s*=>", arm)) and (found := re.findall(pat, arm)):
+                    aliases[_pascal_to_kebab(im.group(1))] = found
     return group_cmds, aliases
 
 
-def load_ord_cli_schema(
-    cli_rs: Path = CLI_RS,
-    commands_dir: Path | Sequence[Path] = CLI_COMMAND_DIRS,
+@lru_cache(maxsize=None)
+def _load_ord_cli_schema_cached(
+    cli_rs: Path,
+    commands_dirs: tuple[Path, ...],
 ) -> tuple[dict[str, bool], dict[str, CommandSpec]]:
-    """Build the authoritative `ord` CLI schema from the CLI crates."""
-    if not cli_rs.exists():
-        raise FileNotFoundError(f"CLI definition not found: {cli_rs}")
-    structs, enums = _parse_rust_structs_and_enums(cli_rs, commands_dir)
+    structs, enums = _parse_rust_structs_and_enums(cli_rs, commands_dirs)
     dispatch_groups, dispatch_aliases = _extract_dispatch_metadata(cli_rs.parent / "cli" / "dispatch.rs")
 
     def resolve_struct(
@@ -642,6 +629,18 @@ def load_ord_cli_schema(
         return result
 
     return global_flags, build_enum_commands("Command")
+
+
+def load_ord_cli_schema(
+    cli_rs: Path = CLI_RS,
+    commands_dir: Path | Sequence[Path] = CLI_COMMAND_DIRS,
+) -> tuple[dict[str, bool], dict[str, CommandSpec]]:
+    """Build the authoritative `ord` CLI schema from the CLI crates."""
+    if not cli_rs.exists():
+        raise FileNotFoundError(f"CLI definition not found: {cli_rs}")
+    raw_dirs = (commands_dir,) if isinstance(commands_dir, Path) else tuple(commands_dir)
+    resolved_dirs = tuple(directory.resolve() for directory in raw_dirs)
+    return _load_ord_cli_schema_cached(cli_rs.resolve(), resolved_dirs)
 
 
 def _expand_help_brackets(cmd: str) -> list[str]:

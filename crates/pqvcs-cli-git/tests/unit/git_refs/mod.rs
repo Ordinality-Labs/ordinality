@@ -193,6 +193,7 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         filters: std::collections::BTreeMap::new(),
         filter_required: std::collections::BTreeSet::new(),
         non_deterministic_filters: std::collections::BTreeSet::new(),
+        partial_clone_remote: None,
     }
 }
 
@@ -342,6 +343,7 @@ fn assert_unmanaged_symbolic_head_resolution(name: &str, init_args: &[&str], sto
 }
 
 mod files_txn_tests;
+mod ignorecase_tests;
 mod loose_tag_tests;
 mod part_1;
 mod part_2;

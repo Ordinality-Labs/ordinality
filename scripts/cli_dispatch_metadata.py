@@ -33,6 +33,17 @@ def extract_dispatch_metadata(
             if found_aliases:
                 aliases[cmd_name] = found_aliases
 
+    aliases_match = re.search(r"\bfn\s+visible_aliases\b[^{]*\{", stripped)
+    if aliases_match:
+        aliases_body = extract_brace_block(stripped, aliases_match.end() - 1)
+        for arm in re.split(r"\bSelf::", aliases_body)[1:]:
+            ident_match = re.match(r"([A-Z][A-Za-z0-9_]*)\s*=>", arm)
+            if not ident_match:
+                continue
+            found_aliases = re.findall(r'"([^"]+)"', arm)
+            if found_aliases:
+                aliases[pascal_to_kebab(ident_match.group(1))] = found_aliases
+
     hidden_match = re.search(r"\bfn\s+is_hidden\b[^{]*\{", stripped)
     if hidden_match:
         hidden_body = extract_brace_block(stripped, hidden_match.end() - 1)
