@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::artifact::SignatureFile;
 use pqvcs_kernel::crypto::{verify_signature, KeyId, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::{Canonical, DomainTag};
-use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::merkle::{leaf_hash, verify_inclusion};
 
 use crate::base64::encode_standard;
@@ -23,7 +23,7 @@ use crate::https::https_post_json_utf8;
 use crate::json::{parse_json, Json, JsonValue};
 use crate::keys::{create_temp, sync_dir};
 use crate::regular_file::open_regular_file;
-use crate::verify::parse_key_id;
+use crate::verify::{parse_key_id, BatchVerifyCache, CheckpointCacheKey};
 
 /// Schema identifier for transparency log proof sidecar files.
 pub(crate) const TLOG_PROOF_SCHEMA: &str = "ordinality.tlog-proof.v1";
@@ -189,12 +189,15 @@ pub(crate) fn submit_statement_to_tlog(
     .render();
     let resp_json = https_post_json_utf8(&endpoint, &req_json, MAX_TLOG_PROOF_LEN, ca_bundle, None)
         .map_err(|e| ToolError::TlogVerification(format!("tlog submission failed: {e}")))?;
-    let verified = verify_tlog_proof_json_with_mode(
+    let verified = verify_tlog_proof_json_inner(
         &resp_json,
         sig_bytes,
+        &sig_file.signed.payload,
+        &statement_id,
         None,
         None,
         TlogTrustMode::AllowUnpinnedOnlineSubmission,
+        None,
     )?;
     Ok((resp_json, verified))
 }
@@ -264,19 +267,7 @@ pub(crate) fn write_tlog_proof_atomic(out_path: &Path, json_text: &str) -> Resul
     Ok(())
 }
 
-/// Reads and verifies a transparency log proof file offline against `sig_bytes`
-/// and at least one pinned trust anchor (`pinned_log_key` or `pinned_root_hex`).
-pub(crate) fn verify_tlog_proof_file(
-    path: &Path,
-    sig_bytes: &[u8],
-    pinned_log_key: Option<&KeyId>,
-    pinned_root_hex: Option<&str>,
-) -> Result<VerifiedTlogProof, ToolError> {
-    let pinned_root = validate_tlog_trust_anchors(
-        pinned_log_key,
-        pinned_root_hex,
-        TlogTrustMode::RequirePinnedAnchor,
-    )?;
+fn read_tlog_proof_file(path: &Path) -> Result<String, ToolError> {
     let mut file = open_regular_file(path).map_err(|e| match e {
         ToolError::NotRegularFile(p) => ToolError::TlogVerification(format!(
             "transparency log proof {} is not a regular file",
@@ -303,13 +294,58 @@ pub(crate) fn verify_tlog_proof_file(
             path.display()
         )));
     }
-    let text = String::from_utf8(bytes).map_err(|_| {
+    String::from_utf8(bytes).map_err(|_| {
         ToolError::TlogVerification(format!(
             "transparency log proof {} is not valid UTF-8",
             path.display()
         ))
-    })?;
+    })
+}
+
+/// Reads and verifies a transparency log proof file offline against `sig_bytes`
+/// and at least one pinned trust anchor (`pinned_log_key` or `pinned_root_hex`).
+pub(crate) fn verify_tlog_proof_file(
+    path: &Path,
+    sig_bytes: &[u8],
+    pinned_log_key: Option<&KeyId>,
+    pinned_root_hex: Option<&str>,
+) -> Result<VerifiedTlogProof, ToolError> {
+    let pinned_root = validate_tlog_trust_anchors(
+        pinned_log_key,
+        pinned_root_hex,
+        TlogTrustMode::RequirePinnedAnchor,
+    )?;
+    let text = read_tlog_proof_file(path)?;
     verify_tlog_proof_json(&text, sig_bytes, pinned_log_key, pinned_root)
+}
+
+/// Reads and verifies a transparency log proof file offline using pre-decoded
+/// statement payload bytes, `statement_id`, and a batch-scoped checkpoint cache.
+pub(crate) fn verify_tlog_proof_file_cached(
+    path: &Path,
+    sig_bytes: &[u8],
+    statement_bytes: &[u8],
+    statement_id: &ObjectId,
+    pinned_log_key: Option<&KeyId>,
+    pinned_root_hex: Option<&str>,
+    cache: &BatchVerifyCache,
+) -> Result<VerifiedTlogProof, ToolError> {
+    let pinned_root = validate_tlog_trust_anchors(
+        pinned_log_key,
+        pinned_root_hex,
+        TlogTrustMode::RequirePinnedAnchor,
+    )?;
+    let text = read_tlog_proof_file(path)?;
+    verify_tlog_proof_json_inner(
+        &text,
+        sig_bytes,
+        statement_bytes,
+        statement_id,
+        pinned_log_key,
+        pinned_root,
+        TlogTrustMode::RequirePinnedAnchor,
+        Some(cache),
+    )
 }
 
 /// Verifies a `ordinality.tlog-proof.v1` JSON document offline against `sig_bytes`.
@@ -331,6 +367,66 @@ pub(crate) fn verify_tlog_proof_json(
     )
 }
 
+fn check_pinned_log_key(
+    pinned_log_key: Option<&KeyId>,
+    log_key_id: &KeyId,
+) -> Result<(), ToolError> {
+    if let Some(want_key) = pinned_log_key
+        && *want_key != *log_key_id
+    {
+        return Err(ToolError::TlogVerification(format!(
+            "checkpoint log_key_id {} does not match pinned --tlog-key {}",
+            hex::encode(log_key_id.as_bytes()),
+            hex::encode(want_key.as_bytes())
+        )));
+    }
+    Ok(())
+}
+
+fn check_pinned_root(pinned_root_hex: Option<&str>, root_hash_hex: &str) -> Result<(), ToolError> {
+    if let Some(want_root) = pinned_root_hex
+        && !root_hash_hex.eq_ignore_ascii_case(want_root.trim())
+    {
+        return Err(ToolError::TlogVerification(
+            "checkpoint root_hash does not match pinned --tlog-root".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_checkpoint_uncached(
+    origin: &str,
+    tree_size: u64,
+    hash_alg: HashAlgorithm,
+    root_hash: &[u8],
+    root_hash_hex: &str,
+    checkpoint_time_ms: u64,
+    log_key_id: &KeyId,
+    log_alg: SigAlgorithm,
+    log_pk_bytes: &[u8],
+    cp_sig_bytes: Vec<u8>,
+    pinned_log_key: Option<&KeyId>,
+    pinned_root_hex: Option<&str>,
+) -> Result<(), ToolError> {
+    let log_pk = PublicKey::from_encoded(log_alg, log_pk_bytes)
+        .map_err(|_| ToolError::TlogVerification("invalid checkpoint log_public_key".to_owned()))?;
+    if log_pk.key_id() != *log_key_id {
+        return Err(ToolError::TlogVerification(
+            "checkpoint log_key_id does not match log_public_key".to_owned(),
+        ));
+    }
+    check_pinned_log_key(pinned_log_key, log_key_id)?;
+    check_pinned_root(pinned_root_hex, root_hash_hex)?;
+
+    let cp_payload =
+        tlog_checkpoint_payload(origin, tree_size, hash_alg, root_hash, checkpoint_time_ms);
+    let cp_sig = Signature::new(log_alg, cp_sig_bytes);
+    verify_signature(&log_pk, &cp_payload, &cp_sig).map_err(|e| {
+        ToolError::TlogVerification(format!("checkpoint signature verification failed: {e}"))
+    })
+}
+
 fn verify_tlog_proof_json_with_mode(
     text: &str,
     sig_bytes: &[u8],
@@ -344,7 +440,30 @@ fn verify_tlog_proof_json_with_mode(
     let statement_id = sig_file
         .statement_id()
         .map_err(|e| ToolError::TlogVerification(format!("cannot compute statement_id: {e}")))?;
-    let statement_bytes = &sig_file.signed.payload;
+    verify_tlog_proof_json_inner(
+        text,
+        sig_bytes,
+        &sig_file.signed.payload,
+        &statement_id,
+        pinned_log_key,
+        pinned_root_hex,
+        mode,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_tlog_proof_json_inner(
+    text: &str,
+    sig_bytes: &[u8],
+    statement_bytes: &[u8],
+    statement_id: &ObjectId,
+    pinned_log_key: Option<&KeyId>,
+    pinned_root_hex: Option<&str>,
+    mode: TlogTrustMode,
+    cache: Option<&BatchVerifyCache>,
+) -> Result<VerifiedTlogProof, ToolError> {
+    let pinned_root_hex = validate_tlog_trust_anchors(pinned_log_key, pinned_root_hex, mode)?;
 
     let root = parse_json(text).map_err(|e| {
         ToolError::TlogVerification(format!("invalid transparency log proof JSON: {e}"))
@@ -482,46 +601,75 @@ fn verify_tlog_proof_json_with_mode(
     let log_pk_bytes = hex::decode(log_pk_hex).map_err(|_| {
         ToolError::TlogVerification("invalid hex in checkpoint log_public_key".to_owned())
     })?;
-    let log_pk = PublicKey::from_encoded(log_alg, &log_pk_bytes)
-        .map_err(|_| ToolError::TlogVerification("invalid checkpoint log_public_key".to_owned()))?;
-    if log_pk.key_id() != log_key_id {
-        return Err(ToolError::TlogVerification(
-            "checkpoint log_key_id does not match log_public_key".to_owned(),
-        ));
-    }
-    if let Some(want_key) = pinned_log_key
-        && *want_key != log_key_id
-    {
-        return Err(ToolError::TlogVerification(format!(
-            "checkpoint log_key_id {} does not match pinned --tlog-key {}",
-            hex::encode(log_key_id.as_bytes()),
-            hex::encode(want_key.as_bytes())
-        )));
-    }
-    if let Some(want_root) = pinned_root_hex
-        && !root_hash_hex.eq_ignore_ascii_case(want_root.trim())
-    {
-        return Err(ToolError::TlogVerification(
-            "checkpoint root_hash does not match pinned --tlog-root".to_owned(),
-        ));
-    }
-    let cp_sig_hex = cp
-        .get("checkpoint_signature")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| {
-            ToolError::TlogVerification("checkpoint missing checkpoint_signature".to_owned())
+    let cached_cp_sig = cache.and_then(|_| {
+        cp.get("checkpoint_signature")
+            .and_then(JsonValue::as_str)
+            .and_then(|s| hex::decode(s).ok())
+    });
+    if let (Some(cache), Some(cp_sig_bytes)) = (cache, cached_cp_sig) {
+        let key = CheckpointCacheKey::compute(
+            &origin,
+            tree_size,
+            hash_alg,
+            &root_hash,
+            checkpoint_time_ms,
+            &log_key_id,
+            log_alg,
+            &log_pk_bytes,
+            &cp_sig_bytes,
+        );
+        if cache.contains_checkpoint(&key) {
+            check_pinned_log_key(pinned_log_key, &log_key_id)?;
+            check_pinned_root(pinned_root_hex, &root_hash_hex)?;
+        } else {
+            cache.get_or_verify_checkpoint(key, || {
+                verify_checkpoint_uncached(
+                    &origin,
+                    tree_size,
+                    hash_alg,
+                    &root_hash,
+                    &root_hash_hex,
+                    checkpoint_time_ms,
+                    &log_key_id,
+                    log_alg,
+                    &log_pk_bytes,
+                    cp_sig_bytes,
+                    pinned_log_key,
+                    pinned_root_hex,
+                )
+            })?;
+            check_pinned_log_key(pinned_log_key, &log_key_id)?;
+            check_pinned_root(pinned_root_hex, &root_hash_hex)?;
+        }
+    } else {
+        let log_pk = PublicKey::from_encoded(log_alg, &log_pk_bytes).map_err(|_| {
+            ToolError::TlogVerification("invalid checkpoint log_public_key".to_owned())
         })?;
-    let cp_sig_bytes = hex::decode(cp_sig_hex).map_err(|_| {
-        ToolError::TlogVerification("invalid hex in checkpoint_signature".to_owned())
-    })?;
+        if log_pk.key_id() != log_key_id {
+            return Err(ToolError::TlogVerification(
+                "checkpoint log_key_id does not match log_public_key".to_owned(),
+            ));
+        }
+        check_pinned_log_key(pinned_log_key, &log_key_id)?;
+        check_pinned_root(pinned_root_hex, &root_hash_hex)?;
+        let cp_sig_hex = cp
+            .get("checkpoint_signature")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| {
+                ToolError::TlogVerification("checkpoint missing checkpoint_signature".to_owned())
+            })?;
+        let cp_sig_bytes = hex::decode(cp_sig_hex).map_err(|_| {
+            ToolError::TlogVerification("invalid hex in checkpoint_signature".to_owned())
+        })?;
 
-    // Verify checkpoint signature.
-    let cp_payload =
-        tlog_checkpoint_payload(&origin, tree_size, hash_alg, &root_hash, checkpoint_time_ms);
-    let cp_sig = Signature::new(log_alg, cp_sig_bytes);
-    verify_signature(&log_pk, &cp_payload, &cp_sig).map_err(|e| {
-        ToolError::TlogVerification(format!("checkpoint signature verification failed: {e}"))
-    })?;
+        // Verify checkpoint signature.
+        let cp_payload =
+            tlog_checkpoint_payload(&origin, tree_size, hash_alg, &root_hash, checkpoint_time_ms);
+        let cp_sig = Signature::new(log_alg, cp_sig_bytes);
+        verify_signature(&log_pk, &cp_payload, &cp_sig).map_err(|e| {
+            ToolError::TlogVerification(format!("checkpoint signature verification failed: {e}"))
+        })?;
+    }
 
     // Verify RFC 9162 Merkle inclusion proof over canonical statement + integrated_time_ms.
     let leaf = tlog_leaf_payload(statement_bytes, integrated_time_ms);
