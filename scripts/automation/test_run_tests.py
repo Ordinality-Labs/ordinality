@@ -587,5 +587,74 @@ class GitHooksTemplateCacheTest(unittest.TestCase):
             self.assertEqual(res_stdin.stdout.strip(), "from-stdin")
 
 
+class SelectModulesRatchetTest(unittest.TestCase):
+    def test_selects_file_size_ratchet_for_tracked_automation_test_and_source_files(self) -> None:
+        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
+        self.assertIn("test_file_size_ratchet", discovered)
+
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/test_agent_navigation_hygiene.py"],
+                discovered,
+            ),
+            ["test_agent_navigation_hygiene", "test_file_size_ratchet"],
+        )
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/agent_navigation_hygiene_support.py"],
+                discovered,
+            ),
+            ["test_agent_navigation_hygiene", "test_file_size_ratchet"],
+        )
+
+    def test_omits_file_size_ratchet_for_untracked_paths(self) -> None:
+        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
+        selected_docs = run_tests.select_modules_for_paths(
+            ["README.md", "AGENTS.md"],
+            discovered,
+        )
+        self.assertNotIn("test_file_size_ratchet", selected_docs)
+        self.assertEqual(
+            selected_docs,
+            ["test_agent_navigation_hygiene", "test_stitch_snapshot"],
+        )
+
+        selected_workflow = run_tests.select_modules_for_paths(
+            ["README.md", ".github/workflows/privacy-guard.yml"],
+            discovered,
+        )
+        self.assertNotIn("test_file_size_ratchet", selected_workflow)
+        self.assertEqual(
+            selected_workflow,
+            ["test_required_checks", "test_workflow_concurrency"],
+        )
+
+    def test_does_not_fail_open_when_file_size_ratchet_not_in_discovered(self) -> None:
+        synthetic_discovered = ["test_one", "test_two"]
+        self.assertEqual(
+            run_tests.select_modules_for_paths(
+                ["scripts/automation/test_one.py"],
+                synthetic_discovered,
+            ),
+            ["test_one"],
+        )
+
+    def test_preserves_fail_open_behavior(self) -> None:
+        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
+        for paths in (
+            [],
+            [""],
+            ["scripts/automation/run_tests.py"],
+            ["scripts/automation/unmapped_helper.py"],
+            ["scripts/automation/test_deleted_module.py"],
+            ["README.md"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertEqual(
+                    run_tests.select_modules_for_paths(paths, discovered),
+                    discovered,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
