@@ -446,7 +446,7 @@ fn collect_status_with_store_and_view(
         })
         .collect();
     let lfs_missing = if let Some(lazy) = lazy_attrs.as_mut() {
-        if let Some((attrs, config)) = lazy.get(store)? {
+        if let Some((attrs, config)) = lazy.get_for_lfs(store)? {
             if attrs.has_lfs_filter() {
                 let lfs_git_dir = crate::git::colocate::resolve_git_dirs(repo.root())
                     .map(|d| d.common_dir)
