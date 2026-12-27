@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import re
+import sys
 from typing import Mapping, Sequence
 
 try:
@@ -12,6 +14,7 @@ try:
         CLI_COMMAND_DIRS,
         CLI_RS,
         CLI_SCAN_EXTENSIONS,
+        audit_cli_commands,
         collect_prototype_files,
         load_ord_cli_schema,
     )
@@ -20,6 +23,7 @@ except ModuleNotFoundError:
         CLI_COMMAND_DIRS,
         CLI_RS,
         CLI_SCAN_EXTENSIONS,
+        audit_cli_commands,
         collect_prototype_files,
         load_ord_cli_schema,
     )
@@ -103,3 +107,60 @@ def audit_cli_family_prototype_coverage(
         "uncategorized": uncategorized,
         "stale_exclusions": stale_exclusions,
     }
+
+
+def run_cli_only_audit(
+    prototype_dir: Path,
+    cli_rs: Path = CLI_RS,
+    cli_command_dirs: Path | Sequence[Path] = CLI_COMMAND_DIRS,
+    exec_ord_bin: Path | None = None,
+    emit_json: bool = False,
+) -> int:
+    """Run only CLI command syntax and CLI-family coverage audits (fast path for CLI edits)."""
+    cli_report = audit_cli_commands(
+        prototype_dir, cli_rs, cli_command_dirs, exec_ord_bin=exec_ord_bin
+    )
+    cli_family_report = audit_cli_family_prototype_coverage(
+        prototype_dir, cli_rs, cli_command_dirs
+    )
+    passed = bool(cli_report["passed"]) and bool(cli_family_report["passed"])
+    report: dict[str, object] = {
+        "passed": passed,
+        "cli_commands": cli_report,
+        "cli_family_prototype_coverage": cli_family_report,
+        "cli_error_count": cli_report["error_count"],
+        "cli_errors": cli_report["errors"],
+        "cli_family_uncategorized_count": cli_family_report["uncategorized_count"],
+    }
+    if emit_json:
+        print(json.dumps(report, indent=2))
+        return 0 if passed else 1
+
+    print(
+        f"CLI AUDIT: commands_checked={cli_report['checked_command_count']}, "
+        f"cli_errors={cli_report['error_count']}, "
+        f"families={cli_family_report['covered_count']}/{cli_family_report['total_families']} "
+        f"({cli_family_report['coverage_percent']}%), "
+        f"uncategorized={cli_family_report['uncategorized_count']}, "
+        f"stale_exclusions={len(cli_family_report['stale_exclusions'])}"
+    )
+    for err in cli_report["errors"]:  # type: ignore[union-attr]
+        if isinstance(err, dict):
+            loc = f"{err.get('file', '<unknown>')}:{err.get('line', '?')}"
+            print(f"  FAIL: {loc}: {err.get('error', err)}", file=sys.stderr)
+        else:
+            print(f"  FAIL: {err}", file=sys.stderr)
+    for fam in cli_family_report["uncategorized"]:  # type: ignore[union-attr]
+        print(f"  FAIL: uncategorized CLI family `{fam}` missing from prototypes or exclusions", file=sys.stderr)
+    for fam in cli_family_report["stale_exclusions"]:  # type: ignore[union-attr]
+        print(f"  FAIL: stale CLI family exclusion `{fam}`", file=sys.stderr)
+    if not passed:
+        print(
+            f"AUDIT FAILED: Prototype CLI-only audit failed: "
+            f"cli_errors={cli_report['error_count']}, "
+            f"uncategorized={cli_family_report['uncategorized_count']}, "
+            f"stale_exclusions={len(cli_family_report['stale_exclusions'])}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
