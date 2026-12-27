@@ -20,6 +20,8 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         editor: None,
         excludes_file: None,
         attributes_file: None,
+        attributes_file_exists: false,
+        info_attributes_exists: false,
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout: false,
@@ -31,6 +33,9 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         lfs_storage: None,
         hooks_path: None,
         partial_clone_remote: None,
+        branch_remotes: std::collections::BTreeMap::new(),
+        branch_merges: std::collections::BTreeMap::new(),
+        remote_fetches: std::collections::BTreeMap::new(),
     }
 }
 

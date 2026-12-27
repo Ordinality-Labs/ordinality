@@ -204,7 +204,9 @@ pub(super) fn split_pager_command(spec: &str) -> Option<(String, Vec<String>)> {
 /// Returns `Ok(true)` if the pager ran (including early `BrokenPipe` exit),
 /// `Ok(false)` if spawning failed so the caller can fall back to direct stdout.
 pub(super) fn try_run_pager(program: &str, args: &[String], text: &str) -> Result<bool, CliError> {
-    let mut command = crate::executable::command_for(OsStr::new(program), None);
+    let Ok(mut command) = crate::executable::command_for_script(OsStr::new(program), None) else {
+        return Ok(false);
+    };
     command.args(args).stdin(Stdio::piped());
 
     let Ok(mut child) = command.spawn() else {
@@ -301,9 +303,12 @@ impl PagedWriter {
         if let PagedSink::PendingPager { program, args } = &self.sink {
             let program_owned = program.clone();
             let args_owned = args.clone();
-            let mut command = crate::executable::command_for(OsStr::new(&program_owned), None);
-            command.args(&args_owned).stdin(Stdio::piped());
-            match command.spawn() {
+            match crate::executable::command_for_script(OsStr::new(&program_owned), None).and_then(
+                |mut command| {
+                    command.args(&args_owned).stdin(Stdio::piped());
+                    command.spawn()
+                },
+            ) {
                 Ok(mut child) => {
                     let stdin = child.stdin.take();
                     self.sink = PagedSink::RunningPager {

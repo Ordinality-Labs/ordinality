@@ -141,6 +141,7 @@ impl DeltaWindow {
         // We also allow slightly larger raw deltas that might beat `best_non_delta_len`
         // once LZ4-compressed, capped at `target.len()`.
         let max_raw_delta = target.len().min(best_non_delta_len.saturating_mul(2));
+        let payload_start = domain_payload_start(target);
         let mut best: Option<(SelectedDelta, usize)> = None;
 
         // Iterate newest-to-oldest deterministically so recent bases win ties.
@@ -163,7 +164,10 @@ impl DeltaWindow {
             let current_limit = best.as_ref().map_or(max_raw_delta, |(_, best_encoded)| {
                 best_encoded.saturating_mul(2).min(max_raw_delta)
             });
-            let Some(delta) = cand.index.encode(&cand.raw, target, current_limit) else {
+            let Some(delta) = cand
+                .index
+                .encode(&cand.raw, target, current_limit, payload_start)
+            else {
                 continue;
             };
             let raw_delta_len = delta.len();
@@ -333,6 +337,20 @@ pub(super) fn extract_domain_tag(raw: &[u8]) -> &[u8] {
     match prefix.iter().position(|&b| b == 0) {
         Some(nul_pos) => prefix.get(..nul_pos).unwrap_or(&[]),
         None => &[],
+    }
+}
+
+/// Returns the byte offset where payload data begins after a canonical
+/// `<domain_tag>\0<4-byte-prefix>` header, or `0` when `raw` has no leading
+/// domain tag.
+pub(super) fn domain_payload_start(raw: &[u8]) -> usize {
+    let tag = extract_domain_tag(raw);
+    if tag.is_empty() {
+        0
+    } else {
+        // Skip the domain tag, NUL terminator, and leading 4-byte big-endian
+        // length/count prefix shared by same-bucket canonical objects.
+        tag.len().saturating_add(5).min(raw.len())
     }
 }
 

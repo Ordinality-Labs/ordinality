@@ -18,6 +18,7 @@ pub mod refs;
 pub mod remotes;
 pub mod submodule;
 pub mod sync;
+pub(crate) mod tree_summary_cache;
 pub mod validate;
 
 pub use pqvcs_cli_bridge_api::GitUnavailablePolicy;

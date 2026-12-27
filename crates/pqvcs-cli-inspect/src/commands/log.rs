@@ -286,7 +286,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         json: ctx.is_json(),
         paths: &paths,
     };
-    let mut writer = ctx.paged_writer();
+    let mut writer: pqvcs_cli_runtime::term::PagedWriter = ctx.paged_writer();
     listing.stream_revisions(&query, &mut |chunk| writer.write_chunk(chunk))?;
     writer.finish()
 }

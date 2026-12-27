@@ -20,6 +20,7 @@ use clap::{
 };
 
 mod fast_path;
+mod top_level_help;
 
 use fast_path::{match_fast_path, FastPath};
 
@@ -726,6 +727,20 @@ fn finish_exit(
 }
 
 fn should_emit_clap_ansi(args: &[OsString], use_stderr: bool) -> bool {
+    should_emit_clap_ansi_with_tty(
+        args,
+        use_stderr,
+        || io::stdout().is_terminal(),
+        || io::stderr().is_terminal(),
+    )
+}
+
+fn should_emit_clap_ansi_with_tty(
+    args: &[OsString],
+    use_stderr: bool,
+    stdout_is_terminal: impl FnOnce() -> bool,
+    stderr_is_terminal: impl FnOnce() -> bool,
+) -> bool {
     let mut color = None;
     let mut is_json = false;
     let mut idx = 1usize;
@@ -782,9 +797,9 @@ fn should_emit_clap_ansi(args: &[OsString], use_stderr: bool) -> bool {
         return false;
     }
     if use_stderr {
-        io::stderr().is_terminal()
+        stderr_is_terminal()
     } else {
-        io::stdout().is_terminal()
+        stdout_is_terminal()
     }
 }
 
@@ -831,6 +846,13 @@ pub(crate) fn run_binary() -> ExitCode {
             false,
         );
     }
+    if let Some(help) = top_level_help::resolve_top_level_help(
+        &args,
+        || io::stdout().is_terminal(),
+        || io::stderr().is_terminal(),
+    ) {
+        return help.write_and_exit_code();
+    }
     match match_fast_path(args.get(1..).unwrap_or_default()) {
         Some(FastPath::Version(mode)) => {
             return finish_exit(version::version_with_mode(mode), "version", mode, false);
@@ -842,6 +864,25 @@ pub(crate) fn run_binary() -> ExitCode {
         }) => {
             let args = KeyArgs::plain(key_file, profile);
             return finish_exit(keys::key_with_mode(&args, mode), "key", mode, false);
+        }
+        Some(FastPath::Inspect { mode, args }) => {
+            return finish_exit(
+                verify::inspect_with_mode(&args, mode),
+                "inspect",
+                mode,
+                false,
+            );
+        }
+        Some(FastPath::Verify { mode, args }) => {
+            return finish_exit(verify::verify_with_mode(&args, mode), "verify", mode, true);
+        }
+        Some(FastPath::GitSigner { mode, args }) => {
+            return finish_exit(
+                git_signer::git_signer_with_mode(&args, mode),
+                "git-signer",
+                mode,
+                false,
+            );
         }
         None => {}
     }

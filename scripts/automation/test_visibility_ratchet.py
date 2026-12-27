@@ -352,6 +352,150 @@ publish.workspace = true
                 2,
             )
 
+    def _make_scoped_dep_workspace(self, tmp: Path) -> Path:
+        _write(
+            tmp / "Cargo.toml",
+            """[workspace]
+resolver = "2"
+members = ["crates/core-lib", "crates/consumer", "crates/unrelated"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+""",
+        )
+        _write(
+            tmp / "crates/core-lib/Cargo.toml",
+            """[package]
+name = "core-lib"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+""",
+        )
+        _write(
+            tmp / "crates/core-lib/src/lib.rs",
+            """pub fn used_by_consumer() {}
+pub fn used_by_example() {}
+pub fn unused_core() {}
+""",
+        )
+        _write(
+            tmp / "crates/consumer/Cargo.toml",
+            """[package]
+name = "consumer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+core-lib = { path = "../core-lib" }
+""",
+        )
+        _write(
+            tmp / "crates/consumer/src/lib.rs",
+            """pub fn consumer_api() {
+    core_lib::used_by_consumer();
+}
+""",
+        )
+        _write(
+            tmp / "crates/unrelated/Cargo.toml",
+            """[package]
+name = "unrelated"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+""",
+        )
+        _write(
+            tmp / "crates/unrelated/src/lib.rs",
+            """pub fn unrelated_unused() {}
+""",
+        )
+        _write(
+            tmp / "examples/demo.rs",
+            """fn main() {
+    core_lib::used_by_example();
+}
+""",
+        )
+        return tmp
+
+    def test_scoped_paths_audit_only_target_crate_and_scan_direct_reverse_deps(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = self._make_scoped_dep_workspace(Path(td))
+            scanned: list[tuple[str, bool]] = []
+            real_scan = MOD._scan_crate
+
+            def _recording_scan(args):
+                _, crate, collect_pub = args
+                scanned.append((crate.name, collect_pub))
+                return real_scan(args)
+
+            with mock.patch.object(MOD, "_scan_crate", side_effect=_recording_scan):
+                audits = MOD.audit_workspace(
+                    root, jobs=1, paths=[Path("crates/core-lib/src/lib.rs")]
+                )
+
+            self.assertEqual(list(audits.keys()), ["core-lib"])
+            self.assertEqual(
+                sorted(scanned),
+                [("consumer", False), ("core-lib", True)],
+                f"expected only target + direct reverse dep scanned: {scanned}",
+            )
+            core = audits["core-lib"]
+            self.assertEqual(core.external_pub, 2)  # used_by_consumer + used_by_example
+            self.assertEqual(core.unreferenced_pub, 1)
+            self.assertEqual([it.name for it in core.unreferenced_items], ["unused_core"])
+
+            # Non-crate path produces an empty scoped audit and passes cleanly.
+            baseline = root / "scripts" / "visibility-ratchet-baseline.json"
+            self.assertEqual(MOD.write_baseline(root, baseline, jobs=1), 0)
+            self.assertEqual(MOD.audit_workspace(root, jobs=1, paths=[Path("README.md")]), {})
+            self.assertEqual(
+                MOD.main(["--root", str(root), "--baseline", str(baseline), "--jobs", "1", "README.md"]),
+                0,
+            )
+
+    def test_scoped_paths_fall_back_to_full_workspace_on_manifest_baseline_or_script_edits(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = self._make_scoped_dep_workspace(Path(td))
+            baseline = root / "scripts" / "visibility-ratchet-baseline.json"
+            self.assertEqual(MOD.write_baseline(root, baseline, jobs=1), 0)
+
+            for trigger in (
+                "Cargo.toml",
+                "scripts/visibility-ratchet-baseline.json",
+                "scripts/check-visibility-ratchet.py",
+                "scripts/check_visibility_ratchet.py",
+            ):
+                with self.subTest(trigger=trigger):
+                    audits = MOD.audit_workspace(
+                        root, jobs=1, paths=[Path(trigger)], baseline_path=baseline
+                    )
+                    self.assertEqual(
+                        sorted(audits.keys()),
+                        ["consumer", "core-lib", "unrelated"],
+                    )
+
+    def test_scoped_paths_reject_write_tighten_and_check_slack_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = self._make_scoped_dep_workspace(Path(td))
+            baseline = root / "scripts" / "visibility-ratchet-baseline.json"
+            self.assertEqual(MOD.write_baseline(root, baseline, jobs=1), 0)
+
+            for flag in ("--write-baseline", "--tighten-baseline", "--check-slack"):
+                with self.subTest(flag=flag):
+                    rc = MOD.main([
+                        "--root", str(root),
+                        "--baseline", str(baseline),
+                        flag,
+                        "crates/core-lib/src/lib.rs",
+                    ])
+                    self.assertEqual(rc, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
