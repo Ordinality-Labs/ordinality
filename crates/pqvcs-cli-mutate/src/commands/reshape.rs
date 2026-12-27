@@ -57,6 +57,8 @@ pub(crate) enum ReshapeSummary {
         abandoned_count: usize,
         replayed_descendants: usize,
     },
+    /// No default summary (used by commands with custom output emitters such as `ord absorb`).
+    None,
 }
 
 impl ReshapeSummary {
@@ -177,6 +179,7 @@ impl ReshapeSummary {
                 }
                 out
             }
+            Self::None => String::new(),
         }
     }
 }
@@ -204,21 +207,73 @@ pub(crate) fn run_reshape<F>(
 where
     F: FnOnce(&Repo, &dyn ObjectStore, &OpIndex, &View) -> Result<ReshapePlan, CliError>,
 {
+    run_reshape_with_output(
+        ctx,
+        key_store,
+        force,
+        |repo, store, idx, view| compute(repo, store, idx, view).map(|plan| (Some(plan), ())),
+        |ctx, plan, _op, ()| {
+            let Some(plan) = plan else {
+                return Ok(());
+            };
+            let style = ctx.presentation().style();
+            let mut out = plan.summary.render(style);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            if !plan.conflicted_revs.is_empty() {
+                out.push_str(&format_conflict_summary(
+                    &plan.conflicted_revs,
+                    &plan.next_view.working_copy,
+                    style,
+                ));
+            }
+            ctx.print_human(&out)
+        },
+    )
+}
+
+/// Runs a reshaping command under `LockMode::Write` with custom human/JSON output
+/// rendering and optional noop short-circuiting when `compute` returns `None`
+/// for the [`ReshapePlan`].
+pub(crate) fn run_reshape_with_output<R, F, Emit>(
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    force: bool,
+    compute: F,
+    emit: Emit,
+) -> Result<(), CliError>
+where
+    F: FnOnce(
+        &Repo,
+        &dyn ObjectStore,
+        &OpIndex,
+        &View,
+    ) -> Result<(Option<ReshapePlan>, R), CliError>,
+    Emit: FnOnce(&RunContext, Option<&ReshapePlan>, Option<&ObjectId>, R) -> Result<(), CliError>,
+{
     let repo = ctx.open_repo(LockMode::Write)?;
+    super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer =
         LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
+    if !ctx.is_json() {
+        print_snapshot_warnings(ctx, &report);
+    }
     let snapshot_op = report.op.clone();
 
-    let plan = (|| -> Result<ReshapePlan, CliError> {
+    let (maybe_plan, extra) = (|| -> Result<(Option<ReshapePlan>, R), CliError> {
         let view = load_current_view(repo.store(), &idx)?;
         repo.with_store_batch(|batch| compute(&repo, batch, &idx, &view))
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+
+    let Some(plan) = maybe_plan else {
+        return emit(ctx, None, None, extra).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+    };
 
     let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
     if needs_checkout {
@@ -256,20 +311,7 @@ where
         bridge.set_wc_state(wc_state);
     }
 
-    let style = ctx.presentation().style();
-    let mut out = plan.summary.render(style);
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
-    if !plan.conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(
-            &plan.conflicted_revs,
-            &plan.next_view.working_copy,
-            style,
-        ));
-    }
-
-    ctx.print_human(&out)
+    emit(ctx, Some(&plan), Some(&op), extra)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -289,22 +331,53 @@ pub(crate) fn run_reshape_dry_run<F>(
 where
     F: FnOnce(&Repo, &dyn ObjectStore, &OpIndex, &View) -> Result<ReshapePlan, CliError>,
 {
+    run_reshape_dry_run_with_output(
+        ctx,
+        force,
+        command,
+        |repo, store, idx, view| compute(repo, store, idx, view).map(|plan| (Some(plan), ())),
+        |ctx, store, plan, ()| {
+            let Some(plan) = plan else {
+                return Ok(());
+            };
+            let style = ctx.presentation().style();
+            let mut out = plan.summary.render(style);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
+            out.push_str(&render_wc_diff(
+                store,
+                &plan.old_wc_tree,
+                &plan.new_wc_tree,
+                style,
+            )?);
+            write_stdout(ctx, &out)
+        },
+    )
+}
+
+/// Read-only `--dry-run` runner with custom human/JSON output rendering.
+pub(crate) fn run_reshape_dry_run_with_output<R, F, Emit>(
+    ctx: &RunContext,
+    force: bool,
+    command: &str,
+    compute: F,
+    emit: Emit,
+) -> Result<(), CliError>
+where
+    F: FnOnce(
+        &Repo,
+        &dyn ObjectStore,
+        &OpIndex,
+        &View,
+    ) -> Result<(Option<ReshapePlan>, R), CliError>,
+    Emit: FnOnce(&RunContext, &dyn ObjectStore, Option<&ReshapePlan>, R) -> Result<(), CliError>,
+{
     run_dry_run(ctx, force, command, |state| {
         let view = state.effective_view()?;
-        let plan = compute(state.repo, state.overlay, state.idx, &view)?;
-        let style = ctx.presentation().style();
-        let mut out = plan.summary.render(style);
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
-        out.push_str(&render_wc_diff(
-            state.overlay,
-            &plan.old_wc_tree,
-            &plan.new_wc_tree,
-            style,
-        )?);
-        write_stdout(ctx, &out)
+        let (plan, extra) = compute(state.repo, state.overlay, state.idx, &view)?;
+        emit(ctx, state.overlay, plan.as_ref(), extra)
     })
 }
 

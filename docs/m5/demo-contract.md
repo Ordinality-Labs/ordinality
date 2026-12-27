@@ -49,7 +49,7 @@ Every captured field must be unchanged. The harness also diffs operation-type co
 
 ## Offline isolation
 
-On Linux the runner first tries `unshare --user --map-root-user --net` and then `unshare --net`, probing that the selected isolation mechanism can execute a process. On Windows, or on Linux environments where neither form is available, the caller must supply `--offline-runner` or `ORD_M5_OFFLINE_RUNNER` with a command prefix that truly removes network access. Merely setting a proxy variable, hoping no network call occurs, or testing loopback-only behavior is not sufficient.
+On Linux the runner first tries `unshare --user --map-root-user --net` and then `unshare --net`, probing that the selected isolation mechanism can execute a process. On Windows, the `scripts/m5-demo-contract.ps1` wrapper automatically configures `scripts/m7-offline.py run` (Windows Sandbox or a zero-network AppContainer) when neither `--offline-runner` nor `ORD_M5_OFFLINE_RUNNER` is provided. When invoking `docs/m5/demo_contract.py` directly on Windows, or in environments where no built-in isolation mechanism is available, the caller must supply `--offline-runner` or `ORD_M5_OFFLINE_RUNNER` with a command prefix that truly removes network access. Merely setting a proxy variable, hoping no network call occurs, or testing loopback-only behavior is not sufficient.
 
 ## Determinism and transcript boundaries
 
