@@ -3,6 +3,7 @@
 
 mod bootstrap;
 mod iam;
+mod iam_license;
 mod iam_types;
 mod oidc;
 mod oidc_server;
@@ -13,6 +14,7 @@ pub use iam::{
     configure_oidc, export_audit_jsonl, load_iam_state, register_repository,
     revoke_user_credential, RegisterRepoOptions,
 };
+pub(crate) use iam_license::count_active_oidc_seats;
 pub use oidc::{
     generate_es256_signing_key, resolve_grants_for_groups, sign_es256_jwt, verify_oidc_jwt, JwkKey,
     OidcConfig, OidcGroupBinding,
@@ -101,6 +103,9 @@ pub struct BootstrapOptions {
     pub license_file: Option<PathBuf>,
     /// Optional pinned ML-DSA-87 license issuer public key file corresponding to `license_file`.
     pub license_issuer_public_key: Option<PathBuf>,
+    /// Explicit non-production evaluation mode allowing bootstrap to self-mint a
+    /// local 30-day pilot license when `license_file` is omitted.
+    pub local_evaluation_pilot: bool,
 }
 
 impl Default for BootstrapOptions {
@@ -129,6 +134,7 @@ impl Default for BootstrapOptions {
             repository_signature_profile: "pqvcs-profile-default-v1".to_owned(),
             license_file: None,
             license_issuer_public_key: None,
+            local_evaluation_pilot: false,
         }
     }
 }

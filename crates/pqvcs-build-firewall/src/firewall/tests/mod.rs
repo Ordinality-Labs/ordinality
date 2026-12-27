@@ -13,6 +13,7 @@ fn package(id: String, name: &str, version: &str) -> Package {
         source: registry
             .then(|| "registry+https://github.com/rust-lang/crates.io-index".to_owned()),
         license: Some("Apache-2.0".to_owned()),
+        license_file: None,
         dependencies: Vec::new(),
         features: BTreeMap::new(),
     }
@@ -809,4 +810,83 @@ struct RefFeatureActivation {
     packages: BTreeMap<String, BTreeSet<String>>,
     dependencies: BTreeMap<(String, String), BTreeSet<String>>,
     features: BTreeMap<(String, String), BTreeSet<String>>,
+}
+
+#[test]
+fn commercial_workspace_license_file_is_strictly_scoped() {
+    use crate::license::{validate_package_license, COMMERCIAL_WORKSPACE_LICENSE};
+    use crate::qualification::QualificationRefusal;
+
+    let approved: BTreeSet<String> = ["Apache-2.0", "MIT", "ISC", "Unicode-3.0"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert!(validate_package_license(
+        "pqvcs-hosted-service",
+        "0.1.0",
+        true,
+        None,
+        Some("../../LICENSE-COMMERCIAL"),
+        COMMERCIAL_WORKSPACE_LICENSE,
+        &approved,
+    )
+    .is_ok());
+    assert!(validate_package_license(
+        "pqvcs-hosted-service",
+        "0.1.0",
+        true,
+        None,
+        Some("..\\..\\LICENSE-COMMERCIAL"),
+        COMMERCIAL_WORKSPACE_LICENSE,
+        &approved,
+    )
+    .is_ok());
+    assert!(matches!(
+        validate_package_license(
+            "pqvcs-hosted-service",
+            "0.1.0",
+            true,
+            None,
+            Some("LICENSE-OTHER"),
+            COMMERCIAL_WORKSPACE_LICENSE,
+            &approved,
+        ),
+        Err(QualificationRefusal::LicenseMismatch { .. })
+    ));
+    assert!(matches!(
+        validate_package_license(
+            "pqvcs-hosted-service",
+            "0.1.0",
+            true,
+            Some("Apache-2.0"),
+            None,
+            COMMERCIAL_WORKSPACE_LICENSE,
+            &approved,
+        ),
+        Err(QualificationRefusal::LicenseMismatch { .. })
+    ));
+    assert!(matches!(
+        validate_package_license(
+            "third-party",
+            "1.0.0",
+            false,
+            None,
+            Some("../../LICENSE-COMMERCIAL"),
+            COMMERCIAL_WORKSPACE_LICENSE,
+            &approved,
+        ),
+        Err(QualificationRefusal::MissingLicense { .. })
+    ));
+    assert!(matches!(
+        validate_package_license(
+            "third-party",
+            "1.0.0",
+            false,
+            Some(COMMERCIAL_WORKSPACE_LICENSE),
+            None,
+            COMMERCIAL_WORKSPACE_LICENSE,
+            &approved,
+        ),
+        Err(QualificationRefusal::UnapprovedLicense { .. })
+    ));
 }
