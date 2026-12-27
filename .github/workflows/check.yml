@@ -5520,12 +5520,13 @@ jobs:
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration >> "$CARGO_ACTIVE_UNITS_FILE"
           fi
-      - name: Test fault injection (pqvcs-cli)
+      - name: Test fault injection (pqvcs-cli-fault-tests)
         if: matrix.lane == 'FaultInjection'
         run: |
-          cargo nextest run --locked --profile ci -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+          cargo build --locked -p pqvcs-cli --bin ord-fault --features fault-injection
+          ORD_FAULT_BIN="${CARGO_TARGET_DIR:-$PWD/target}/debug/ord-fault" cargo nextest run --locked --profile ci -p pqvcs-cli-fault-tests --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli-fault-tests -p pqvcs-cli --bin ord-fault --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
           fi
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))

@@ -18,20 +18,15 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use pqvcs_cli::commands::save::record_save_commit;
-use pqvcs_cli::commands::verify::verify_repo;
-use pqvcs_cli::commands::BridgeContext;
-use pqvcs_cli::git::binary::Git;
-use pqvcs_cli::git::config::GitConfig;
-use pqvcs_cli::git::{colocate, mapping, sync};
-use pqvcs_cli::keys::Signer;
-use pqvcs_cli::ops::{self, OpIndex};
-use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli::test_env::EnvGuard;
-use pqvcs_cli::wc::scan;
-use pqvcs_cli::BridgeContextGitExt;
-use pqvcs_cli_test_support::git::{git, git_ok, init_git_on_branch, ord_ok, RepoTemplate};
-use pqvcs_cli_test_support::{self as common, OrdHarness};
+use pqvcs_cli_core::keys::Signer;
+use pqvcs_cli_core::ops::{self, OpIndex};
+use pqvcs_cli_core::repo::{LockMode, Repo};
+use pqvcs_cli_core::test_env::EnvGuard;
+use pqvcs_cli_git::git::binary::Git;
+use pqvcs_cli_git::git::config::GitConfig;
+use pqvcs_cli_git::git::{colocate, mapping, sync};
+use pqvcs_cli_git::{BridgeContext, BridgeContextGitExt};
+use pqvcs_cli_wc::wc::scan;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -41,6 +36,11 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+
+use super::support::{
+    self as common, git, git_ok, init_git_on_branch, ord_ok, record_save_commit,
+    verify_repo_in_process, OrdHarness, RepoTemplate,
+};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -140,8 +140,7 @@ fn save_in_process(ord: &OrdHarness, signer: &Signer, git_config: &GitConfig, me
         &view.working_copy,
         &current,
         message,
-    )
-    .unwrap();
+    );
     drop(idx);
     drop(repo);
 }
@@ -149,12 +148,7 @@ fn save_in_process(ord: &OrdHarness, signer: &Signer, git_config: &GitConfig, me
 /// Verifies the repository in-process under a read lock and asserts a clean
 /// operation log tail, matching `ord verify`.
 fn verify_in_process(ord: &OrdHarness, seed: u64) {
-    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-    let summary = verify_repo(&repo).unwrap();
-    assert_eq!(
-        summary.report.unrecovered_tail_bytes, 0,
-        "seed {seed:#x}: unexpected unrecovered operation log tail"
-    );
+    verify_repo_in_process(ord, seed);
 }
 
 fn flatten_tree(

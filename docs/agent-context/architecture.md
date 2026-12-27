@@ -21,6 +21,7 @@
 - `crates/pqvcs-cli-mutate/` - history-mutating and working-copy commands (`resolve`, `apply`, `restore`, `merge`, `rebase`, `duplicate`, `init`, `git`).
 - `crates/pqvcs-cli/` - thin `ord` binary, top-level CLI parsing and dispatch, compatibility re-exports, and integration tests.
 - `crates/pqvcs-cli-test-support/` - dev-only shared integration test harness for `pqvcs-cli`.
+- `crates/pqvcs-cli-fault-tests/` - test-only workspace member housing `fault_integration` tests gated on `fault-injection` against `pqvcs-cli-wc` and `pqvcs-cli-git`.
 - `crates/pqvcs-hosted-client/` - standalone hosted mTLS client transport (`pqvcs-hosted-net` + `pqvcs-wire`) kept out of `pqvcs-cli`.
 - `crates/pqvcs-wire/` - sans-I/O portable wire, policy, and enrollment codecs.
 - `crates/pqvcs-wire-proofs/` - sans-I/O portable proof-carrying change, protected proof, offline bundle, and witness intake reconciliation codecs and verifiers.
