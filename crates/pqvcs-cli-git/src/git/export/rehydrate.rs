@@ -4,7 +4,7 @@ use super::{
     convert, git_hex, git_object_id, load, parse_commit_body, AttributeScratch, AttributesLoader,
     BuildError, Change, CliError, FilterReusePolicy, ForeignEntry, Git, GitCommitRecord, GitConfig,
     GitId, GitObjectType, KernelError, LooseWriter, Mapping, ObjectId, Objects, ParentDir, Repo,
-    TreeBuilder,
+    TreeBuilder, TreeCache,
 };
 
 /// Rehydrates missing Git commits named in `commit_records` (parents first)
@@ -26,6 +26,7 @@ pub fn rehydrate_commits(
     let mut objects = Objects {
         repo,
         store: repo.store(),
+        tree_cache: TreeCache::new(repo.store()),
         git,
         cfg,
         writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
@@ -144,9 +145,9 @@ pub fn rehydrate_commits(
             .as_ref()
             .filter(|_| parent_dir.is_some())
             .map_or(&[], GitCommitRecord::foreign_entries);
-        let attrs = attrs_loader.load(repo, &change.tree)?;
+        let attrs = attrs_loader.load_in_cached(&mut objects.tree_cache, &change.tree)?;
         let parent_attrs = match parent_dir.as_ref().and_then(|parent| parent.ord.as_ref()) {
-            Some(tree) => match attrs_loader.load(repo, tree) {
+            Some(tree) => match attrs_loader.load_in_cached(&mut objects.tree_cache, tree) {
                 Ok(parent_attrs) => Some(parent_attrs),
                 Err(CliError::Kernel(KernelError::NotFound(_))) => None,
                 Err(err) => return Err(err),

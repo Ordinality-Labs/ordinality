@@ -49,7 +49,7 @@ impl Repo {
 
     /// Reads the unsigned local workspace path registry from `.ord/workspaces`.
     /// Returns an empty map when the file does not exist yet.
-    pub fn read_workspace_registry(&self) -> Result<BTreeMap<String, PathBuf>, CliError> {
+    pub(crate) fn read_workspace_registry(&self) -> Result<BTreeMap<String, PathBuf>, CliError> {
         let path = self.dir().join(WORKSPACE_REGISTRY_FILE);
         let (file, _) = match open_file_nofollow(&path, FileAccess::Read) {
             Ok(opened) => opened,

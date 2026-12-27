@@ -432,10 +432,7 @@ fn parallel_worker_count(task_count: usize) -> usize {
     if task_count < PARALLEL_THRESHOLD {
         1
     } else {
-        std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(1)
-            .min(task_count)
+        crate::store::worker_budget(task_count)
     }
 }
 
