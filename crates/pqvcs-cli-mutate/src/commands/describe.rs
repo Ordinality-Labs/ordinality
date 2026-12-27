@@ -81,7 +81,7 @@ fn describe_with_terminal(
     }
     let message = match &args.message {
         Some(msg) => msg.clone(),
-        None if is_terminal => {
+        None if ctx.is_interactive(is_terminal) => {
             let (editor_spec, template) = {
                 let repo = ctx.open_repo(LockMode::Read)?;
                 super::bisect::refuse_bisect_in_progress(&repo)?;

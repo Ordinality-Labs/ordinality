@@ -228,10 +228,11 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
         "Git colocation",
         "coding-agent attribution",
         "offline proof verification",
+        "offline-first by default",
         "no remote server",
         "daemon",
-        "offline enrollment pins/policies by default",
-        "--features hosted-client",
+        "self-hosted",
+        "hosted",
     ] {
         assert!(
             top_stdout.contains(needle),
@@ -243,15 +244,20 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
     assert_eq!(hosted.status.code(), Some(0));
     let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
     for needle in [
-        "offline by default",
+        "enrollment pins",
+        "self-hosted appliance",
         "--features hosted-client",
-        "policy-pull",
-        "proof-push",
-        "sync-status",
         "--from-bundle",
         "disable-sync",
         "enable-sync",
     ] {
+        assert!(
+            hosted_stdout.contains(needle),
+            "expected {needle:?} in `ord hosted --help`:\n{hosted_stdout}"
+        );
+    }
+    #[cfg(feature = "hosted-client")]
+    for needle in ["login", "policy-pull", "proof-push", "sync-status"] {
         assert!(
             hosted_stdout.contains(needle),
             "expected {needle:?} in `ord hosted --help`:\n{hosted_stdout}"
@@ -298,9 +304,10 @@ fn help_copy_matches_preview_scope_and_subcommands() {
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
     assert!(
-        top_text.contains("offline enrollment pins/policies by default")
-            && top_text.contains("--features hosted-client"),
-        "ord --help must distinguish default offline hosted scope from opt-in hosted-client:\n{top_text}"
+        top_text.contains("offline-first by default")
+            && top_text.contains("no remote server")
+            && top_text.contains("self-hosted"),
+        "ord --help must state offline-first default with optional self-hosted appliance:\n{top_text}"
     );
     assert!(
         top_text.contains("Create, warrant, verify, protect, or show proof bundles"),
@@ -536,12 +543,12 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     assert_eq!(
         listed_commands.len(),
-        49,
-        "expected 49 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        51,
+        "expected 51 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
     assert!(
-        !listed_commands.contains(&"hosted"),
-        "expected `hosted` to be hidden from default Commands: list:\n{commands_section}"
+        listed_commands.contains(&"hosted"),
+        "expected `hosted` to be visible in default Commands: list:\n{commands_section}"
     );
     assert!(
         listed_commands.contains(&"rehearse"),
@@ -556,6 +563,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "branch",
         "switch",
         "stash",
+        "sparse",
         "describe",
         "squash",
         "absorb",
@@ -571,6 +579,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "provenance",
         "pr",
         "workspace",
+        "hosted",
         "completions",
         "bugreport",
     ] {
@@ -580,17 +589,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         );
     }
 
-    // Explicit hidden-command notice points opted-in users to the preview commands.
-    assert!(
-        top_text.contains("Experimental preview commands"),
-        "expected experimental preview notice in `ord --help`:\n{top_text}"
-    );
-    assert!(
-        top_text.contains("ord hosted --help") && !top_text.contains("ord rehearse --help"),
-        "expected hosted opt-in help pointer without rehearse hidden caveat in `ord --help`:\n{top_text}"
-    );
-
-    // Hidden preview commands remain fully invocable.
+    // Both hosted and rehearse are visible and fully invocable.
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0));
 

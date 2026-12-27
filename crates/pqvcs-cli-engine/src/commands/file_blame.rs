@@ -17,6 +17,7 @@ use crate::commands::file_search::is_binary_content;
 use crate::commands::integrate::load_change;
 use crate::error::CliError;
 use crate::tree_path::{self, TreeEntry};
+use crate::wc::portable::NameFolding;
 use crate::wc::tree::TreeCache;
 
 pub use blob_cache::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
@@ -65,8 +66,8 @@ impl PartialOrd for QueueItem {
 pub struct BlamePath<'a> {
     /// Repository-relative path segments.
     pub names: &'a [Vec<u8>],
-    /// Whether path lookups fold ASCII/Unicode case per repository config.
-    pub case_insensitive: bool,
+    /// Name folding rule from repository config.
+    pub folding: NameFolding,
 }
 
 /// Walks the revision DAG lazily in descending `(change.time, rev_id)` order
@@ -261,7 +262,7 @@ fn get_or_lookup_entry(
     if let Some(cached) = entry_cache.get(rev_id) {
         return Ok(cached.clone());
     }
-    let entry = tree_path::lookup_cached(tree_cache, tree_id, path.names, path.case_insensitive)?;
+    let entry = tree_path::lookup_cached(tree_cache, tree_id, path.names, path.folding)?;
     entry_cache.insert(rev_id.clone(), entry.clone());
     Ok(entry)
 }
