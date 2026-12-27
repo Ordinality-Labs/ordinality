@@ -26,16 +26,16 @@ use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
 use pqvcs_server_foundation::rec_codec::{put_b, Reader};
-use pqvcs_server_hosted::hosted_archive::{
+use pqvcs_server_hosted_runtime::hosted_archive::{
     preview_proof_set, ArchiveObjectInput, ArchiveObjectKind, ProofSetInput,
 };
-use pqvcs_server_hosted::hosted_scope::{
+use pqvcs_server_hosted_runtime::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_proofs::change_proof::{
+use pqvcs_server_proofs_change::change_proof::{
     self, canonical_policy_digest, object_closure_roots, ProofTrustAnchors, RecordKind,
 };
-use pqvcs_server_proofs::hosted_witness::{HostedWitnessReceipt, HostedWitnessRequest};
+use pqvcs_server_proofs_witness::hosted_witness::{HostedWitnessReceipt, HostedWitnessRequest};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,

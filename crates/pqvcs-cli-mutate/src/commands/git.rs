@@ -18,9 +18,12 @@ use crate::repo::{LockMode, Repo};
 use crate::CliError;
 
 mod clone_pull;
+mod pull_stack;
+mod setup_signing;
 use clone_pull::validate_git_arg;
 pub use clone_pull::{CloneArgs, PullArgs};
 use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
+pub use setup_signing::SetupSigningArgs;
 
 /// Commands for the colocated Git bridge.
 #[derive(Debug, Subcommand)]
@@ -33,7 +36,7 @@ pub enum GitCommand {
     Clone(CloneArgs),
     /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
     Fetch(FetchArgs),
-    /// Fetch from a Git remote and fast-forward or rebase the active branch onto its upstream.
+    /// Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged).
     Pull(PullArgs),
     /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
     Push(PushArgs),
@@ -43,6 +46,8 @@ pub enum GitCommand {
     Submodule(SubmoduleArgs),
     /// List every Git commit the Repository records, with its Revision.
     Mapping(MappingArgs),
+    /// Configure forge-compatible SSH (or dual SSH + .pqsig) Git commit and tag signing.
+    SetupSigning(SetupSigningArgs),
 }
 
 /// Arguments of `ord git colocate`.
@@ -76,8 +81,19 @@ pub struct FetchArgs {
 #[derive(Debug, Args)]
 pub struct PushArgs {
     /// Push all local branches in the current stack using `--force-with-lease`.
-    #[arg(long, conflicts_with = "refspecs")]
+    #[arg(long, conflicts_with_all = ["refspecs", "tags", "delete"])]
     pub stack: bool,
+    /// Push all local tags (`refs/tags/*`) to the remote.
+    #[arg(long, conflicts_with_all = ["stack", "delete"])]
+    pub tags: bool,
+    /// Delete the specified ref(s) on the remote.
+    #[arg(
+        short = 'd',
+        long = "delete",
+        value_name = "REF",
+        conflicts_with_all = ["stack", "tags", "set_upstream", "refspecs"]
+    )]
+    pub delete: Vec<String>,
     /// Force-update remote refs safely using `--force-with-lease`.
     #[arg(short = 'f', long)]
     pub force: bool,
@@ -184,6 +200,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
         GitCommand::Lfs(args) => git_lfs(args, ctx),
         GitCommand::Submodule(args) => git_submodule(args, ctx),
         GitCommand::Mapping(args) => mapping(args, ctx),
+        GitCommand::SetupSigning(args) => setup_signing::setup_signing(args, ctx),
     }
 }
 
@@ -227,7 +244,12 @@ fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
                 .collect();
         json_output::print_mapping_json(ctx, &entries, &warnings)
     } else {
-        pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
+        if !ctx.presentation().is_quiet()
+            && let Some(warning) =
+                pqvcs_cli_git::git::import::stale_git_warning_with_mapping(&repo, &idx, &mapping)
+        {
+            ctx.write_warning(warning);
+        }
         let mut lines = String::new();
         for (git, revision) in entries {
             lines.push_str(&format!("{git} {revision}\n"));
@@ -245,12 +267,18 @@ fn colocate(_args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         return super::save::write_stdout(ctx, "already colocated with Git; nothing to do\n");
     }
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    progress.phase("initializing Git colocation...");
     crate::git::colocate::colocate(&repo)?;
+    progress.phase("importing Git history and snapshotting working copy...");
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
+    progress.clear();
     super::save::print_snapshot_warnings(ctx, &report);
     let common_dir = bridge.git().map(|g| g.common_dir().to_path_buf());
     let git_config = bridge.config().cloned();
+    progress.phase("exporting repository to Git...");
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    progress.finish();
     if ctx.is_json() {
         return super::save::write_stdout(ctx, &json_output::format_colocate_json(false));
     }
@@ -274,8 +302,11 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         GitUnavailablePolicy::Fail
     };
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    progress.phase("importing from Git...");
     let (report, import_summary, mut bridge) =
         super::prepare_sync(&repo, &mut idx, &signer, &signer, policy)?;
+    progress.clear();
     super::save::print_snapshot_warnings(ctx, &report);
     let export_summary = if args.allow_unavailable && import_summary.unavailable {
         ExportSummary {
@@ -283,8 +314,10 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
             ..ExportSummary::default()
         }
     } else {
+        progress.phase("exporting to Git...");
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge), policy)?
     };
+    progress.finish();
     if ctx.is_json() {
         let out = json_output::format_sync_json(&import_summary, &export_summary);
         return super::save::write_stdout(ctx, &out);
@@ -380,6 +413,67 @@ struct PushPlan {
     remote: String,
     push_specs: Vec<String>,
     use_force_with_lease: bool,
+    push_tags: bool,
+    delete: bool,
+}
+
+impl PushPlan {
+    fn json_refspecs(&self) -> Vec<String> {
+        if self.delete {
+            return self
+                .push_specs
+                .iter()
+                .map(|spec| format!(":{spec}"))
+                .collect();
+        }
+        let mut specs = self.push_specs.clone();
+        if self.push_tags {
+            specs.push("refs/tags/*".to_owned());
+        }
+        specs
+    }
+}
+
+fn collect_bidirectional_stack_branches(
+    repo: &Repo,
+    idx: &OpIndex,
+    git: &Git,
+    remote: &str,
+    include_trunk: bool,
+) -> Result<Vec<String>, CliError> {
+    let Some(view_id) = idx.current_view() else {
+        return Ok(Vec::new());
+    };
+    let view = crate::helpers::load_view(repo.store(), view_id)?;
+    let active_wc = repo.workspace_working_copy(&view)?;
+    let mapping = crate::git::mapping::load_read_only(repo, idx)?;
+    let remote_trunk = pqvcs_cli_git::git::remotes::resolve_remote_trunk(git, remote);
+    let trunk_revs = pqvcs_cli_git::git::remotes::collect_trunk_revs(
+        &view,
+        &mapping,
+        remote,
+        remote_trunk.as_deref(),
+    );
+    let ordered = super::integrate::discover_stack_branches(
+        repo.store(),
+        &view,
+        active_wc,
+        &trunk_revs,
+        include_trunk,
+        |name_bytes| {
+            if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
+                return true;
+            }
+            if !include_trunk
+                && let Ok(branch) = std::str::from_utf8(name_bytes)
+                && pqvcs_cli_git::git::remotes::is_excluded_trunk(branch, remote_trunk.as_deref())
+            {
+                return true;
+            }
+            false
+        },
+    )?;
+    pqvcs_cli_git::git::remotes::filter_pushable_stack_branches(repo, idx, git, remote, &ordered)
 }
 
 fn resolve_push_plan(repo: &Repo, idx: &OpIndex, args: &PushArgs) -> Result<PushPlan, CliError> {
@@ -389,9 +483,18 @@ fn resolve_push_plan(repo: &Repo, idx: &OpIndex, args: &PushArgs) -> Result<Push
 
     let mut push_specs: Vec<String> = Vec::new();
     let use_force_with_lease;
+    let push_tags = args.tags;
+    let delete = !args.delete.is_empty();
     if args.stack {
         use_force_with_lease = true;
-        push_specs = collect_stack_branches(repo, idx, &git, &remote, args.include_trunk)?;
+        push_specs =
+            collect_bidirectional_stack_branches(repo, idx, &git, &remote, args.include_trunk)?;
+    } else if delete {
+        use_force_with_lease = args.force;
+        push_specs.extend(args.delete.iter().cloned());
+    } else if push_tags {
+        use_force_with_lease = args.force;
+        push_specs.extend(args.refspecs.iter().cloned());
     } else {
         use_force_with_lease = args.force;
         if !args.refspecs.is_empty() {
@@ -412,6 +515,8 @@ fn resolve_push_plan(repo: &Repo, idx: &OpIndex, args: &PushArgs) -> Result<Push
         remote,
         push_specs,
         use_force_with_lease,
+        push_tags,
+        delete,
     })
 }
 
@@ -421,17 +526,23 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
-    crate::git::import::warn_if_git_stale(&repo, &idx);
+    if !ctx.is_json()
+        && !ctx.presentation().is_quiet()
+        && let Some(warning) = crate::git::import::stale_git_warning(&repo, &idx)
+    {
+        ctx.write_warning(warning);
+    }
 
     let plan = resolve_push_plan(&repo, &idx, args)?;
     if ctx.is_json() {
         let up_to_date = args.stack && plan.push_specs.is_empty();
+        let json_specs = plan.json_refspecs();
         let out = json_output::format_push_json(
             true,
             up_to_date,
             &plan.remote,
             plan.use_force_with_lease,
-            &plan.push_specs,
+            &json_specs,
             0,
         );
         return super::save::write_stdout(ctx, &out);
@@ -439,7 +550,13 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.stack && plan.push_specs.is_empty() {
         return super::save::write_stdout(ctx, "Git push: stack is already up to date.\n");
     }
-    let output = format_push_dry_run(&plan.remote, &plan.push_specs, plan.use_force_with_lease);
+    let output = format_push_dry_run(
+        &plan.remote,
+        &plan.push_specs,
+        plan.use_force_with_lease,
+        plan.push_tags,
+        plan.delete,
+    );
     super::save::write_stdout(ctx, &output)
 }
 
@@ -452,6 +569,12 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     for refspec in &args.refspecs {
         validate_git_arg(refspec, "refspec must be non-empty and not start with '-'")?;
+    }
+    for target in &args.delete {
+        validate_git_arg(
+            target,
+            "delete ref must be non-empty and not start with '-'",
+        )?;
     }
     if args.dry_run {
         return push_dry_run(args, ctx);
@@ -483,12 +606,16 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         GitUnavailablePolicy::Fail,
     )?;
 
+    let plan = resolve_push_plan(&repo, &idx, args)?;
+    let json_specs = plan.json_refspecs();
     let PushPlan {
         git,
         remote,
         push_specs,
         use_force_with_lease,
-    } = resolve_push_plan(&repo, &idx, args)?;
+        push_tags,
+        delete,
+    } = plan;
     if args.stack && push_specs.is_empty() {
         if ctx.is_json() {
             let out = json_output::format_push_json(
@@ -511,11 +638,17 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.set_upstream {
         git_args.push(OsStr::new("--set-upstream"));
     }
+    if delete {
+        git_args.push(OsStr::new("--delete"));
+    }
     if args.no_verify {
         ctx.write_warning("skipping pre-push hooks (--no-verify)");
         git_args.push(OsStr::new("--no-verify"));
     }
     git_args.push(OsStr::new(remote.as_str()));
+    if push_tags {
+        git_args.push(OsStr::new("--tags"));
+    }
     for spec in &push_specs {
         git_args.push(OsStr::new(spec.as_str()));
     }
@@ -572,12 +705,19 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
             false,
             &remote,
             use_force_with_lease,
-            &push_specs,
+            &json_specs,
             export_summary.commits,
         );
         return super::save::write_stdout(ctx, &out);
     }
-    let output = format_push_summary(&remote, &push_specs, use_force_with_lease, &export_summary);
+    let output = format_push_summary(
+        &remote,
+        &push_specs,
+        use_force_with_lease,
+        push_tags,
+        delete,
+        &export_summary,
+    );
     super::save::write_stdout(ctx, &output)
 }
 
@@ -662,9 +802,7 @@ fn run_delegated_git_subcommand(
 pub(crate) use super::git_notices::format_colocation_interop_notices;
 #[cfg(test)]
 use pqvcs_cli_git::git::remotes::is_excluded_trunk;
-use pqvcs_cli_git::git::remotes::{
-    collect_stack_branches, current_attached_branch, resolve_push_remote,
-};
+use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_push_remote};
 
 mod format;
 mod json_output;

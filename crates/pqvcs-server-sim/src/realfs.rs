@@ -7,10 +7,11 @@
 //! process-exit hook exists only for the fault-runner helper process and is never armed in
 //! ordinary simulation tests.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use pqvcs_server_admission::real_os_fault_runner::RealOsWriteStage;
 use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
@@ -25,7 +26,115 @@ const HEADER_LEN: usize = 32;
 const HEADER_LEN_U64: u64 = 32;
 const LOCK_NAME: &str = ".orf-lock";
 const TEMP_PREFIX: &str = ".orf-tmp-";
+const MAX_SYNC_WORKERS: usize = 16;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct PendingTempWrite {
+    file: File,
+    temp: PathBuf,
+    host: PathBuf,
+}
+
+fn sync_worker_count(task_count: usize) -> usize {
+    if task_count <= 1 {
+        return task_count;
+    }
+    task_count.min(MAX_SYNC_WORKERS)
+}
+
+fn sync_files_parallel(pending: &[PendingTempWrite]) -> Result<(), StorageFailure> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    if let [only] = pending {
+        return only.file.sync_all().map_err(io_failure);
+    }
+    let workers = sync_worker_count(pending.len());
+    let next_index = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| -> Result<(), io::Error> {
+                loop {
+                    let idx = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = pending.get(idx) else {
+                        break;
+                    };
+                    item.file.sync_all()?;
+                }
+                Ok(())
+            }));
+        }
+        let mut first_error: Option<StorageFailure> = None;
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    if first_error.is_none() {
+                        first_error = Some(io_failure(error));
+                    }
+                }
+                Err(_) => {
+                    if first_error.is_none() {
+                        first_error = Some(backend(BackendErrorKind::Unavailable));
+                    }
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn sync_dirs_parallel(dirs: &[PathBuf]) -> Result<(), StorageFailure> {
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    if let [only] = dirs {
+        return sync_dir(only).map_err(io_failure);
+    }
+    let workers = sync_worker_count(dirs.len());
+    let next_index = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| -> Result<(), io::Error> {
+                loop {
+                    let idx = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(dir) = dirs.get(idx) else {
+                        break;
+                    };
+                    sync_dir(dir)?;
+                }
+                Ok(())
+            }));
+        }
+        let mut first_error: Option<StorageFailure> = None;
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    if first_error.is_none() {
+                        first_error = Some(io_failure(error));
+                    }
+                }
+                Err(_) => {
+                    if first_error.is_none() {
+                        first_error = Some(backend(BackendErrorKind::Unavailable));
+                    }
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    })
+}
 
 fn backend(kind: BackendErrorKind) -> StorageFailure {
     StorageFailure::Backend(BackendError::new(kind))
@@ -420,14 +529,60 @@ impl StorageFs for RealFs {
         let guard = self.acquire_lock()?;
         self.maybe_exit(0, RealOsWriteStage::LockAcquired);
         let mut outcomes = Vec::with_capacity(items.len());
-        for ((path, bytes), host) in items.iter().zip(hosts.iter()) {
-            if host.exists() {
-                outcomes.push(CreateExclusiveOutcome::AlreadyExists);
-                continue;
+        if self.exit_at.is_some() {
+            for ((path, bytes), host) in items.iter().zip(hosts.iter()) {
+                if host.exists() {
+                    outcomes.push(CreateExclusiveOutcome::AlreadyExists);
+                    continue;
+                }
+                self.write_object(path, bytes, 0, FenceToken::new(0))?;
+                self.last_target_version = 0;
+                outcomes.push(CreateExclusiveOutcome::Created);
             }
-            self.write_object(path, bytes, 0, FenceToken::new(0))?;
-            self.last_target_version = 0;
-            outcomes.push(CreateExclusiveOutcome::Created);
+        } else {
+            let mut seen_hosts = BTreeSet::new();
+            let mut created_parents = BTreeSet::new();
+            let mut pending = Vec::with_capacity(items.len());
+            for ((_, bytes), host) in items.iter().zip(hosts.iter()) {
+                if host.exists() || !seen_hosts.insert(host.clone()) {
+                    outcomes.push(CreateExclusiveOutcome::AlreadyExists);
+                    continue;
+                }
+                let Some(parent) = host.parent().map(Path::to_path_buf) else {
+                    return Err(StorageFailure::InvalidPath);
+                };
+                if created_parents.insert(parent.clone()) {
+                    fs::create_dir_all(&parent).map_err(io_failure)?;
+                }
+                let encoded = encode_object(0, FenceToken::new(0), bytes)?;
+                let temp = self.temp_path(&parent, 0)?;
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)
+                    .map_err(io_failure)?;
+                file.write_all(&encoded).map_err(io_failure)?;
+                self.bytes_written = self
+                    .bytes_written
+                    .saturating_add(u64::try_from(encoded.len()).unwrap_or(u64::MAX));
+                pending.push(PendingTempWrite {
+                    file,
+                    temp,
+                    host: host.clone(),
+                });
+                outcomes.push(CreateExclusiveOutcome::Created);
+            }
+
+            sync_files_parallel(&pending)?;
+
+            for PendingTempWrite { file, temp, host } in pending {
+                drop(file);
+                // Dev-only deterministic OS crash-injection adapter (`pqvcs-server-sim`
+                // does not depend on `pqvcs-kernel` in `[dependencies]`).
+                #[allow(clippy::disallowed_methods)]
+                fs::rename(&temp, &host).map_err(io_failure)?;
+                self.last_target_version = 0;
+            }
         }
         drop(guard);
         self.maybe_exit(0, RealOsWriteStage::OperationReturned);
@@ -497,6 +652,24 @@ impl StorageFs for RealFs {
         sync_dir(&host).map_err(io_failure)?;
         self.maybe_exit(self.last_target_version, RealOsWriteStage::DirectorySynced);
         Ok(())
+    }
+
+    fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        if self.exit_at.is_some() {
+            for path in paths {
+                self.sync_dir(path)?;
+            }
+            return Ok(());
+        }
+        let mut unique = BTreeSet::new();
+        for path in paths {
+            unique.insert(host_path(&self.root, path)?);
+        }
+        let dirs: Vec<PathBuf> = unique.into_iter().collect();
+        sync_dirs_parallel(&dirs)
     }
 
     fn list_prefix(

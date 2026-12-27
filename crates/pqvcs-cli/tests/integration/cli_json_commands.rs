@@ -137,7 +137,7 @@ fn stash_tag_and_key_mutations_json_envelopes() {
     assert_eq!(drop.status.code(), Some(0), "{}", stderr(&drop));
     let drop_text = stdout(&drop);
     assert_valid_envelope(&drop_text, "stash drop", true);
-    assert!(drop_text.contains("\"dropped_op_id\":\""), "{drop_text}");
+    assert!(drop_text.contains("\"dropped\":true"), "{drop_text}");
 
     // `ord tag set --json` and `ord tag delete --json`
     let tag_set = ord.run(["tag", "set", "v1.0", "--json"]);

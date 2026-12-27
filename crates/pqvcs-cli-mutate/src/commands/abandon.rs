@@ -18,7 +18,7 @@ use super::integrate::{
     reachable_children_cached, resolve_revisions, topo_sort_cached,
 };
 use super::rebase::replay_revision;
-use super::reshape::{run_reshape, run_reshape_dry_run, ReshapePlan};
+use super::reshape::{run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary};
 use super::RunContext;
 use crate::error::CliError;
 use crate::ops::OpIndex;
@@ -121,17 +121,9 @@ fn compute_abandon(
     let replay_order = topo_sort_cached(store, &to_replay, &mut changes)?;
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
     for rev_id in &replay_order {
         let change = load_change_cached(store, rev_id, &mut changes)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            change,
-            &view.working_copy,
-            "abandon",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, change, &view.working_copy, "abandon")?;
     }
 
     let now = SystemClock.now();
@@ -230,32 +222,11 @@ fn compute_abandon(
     let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
     let new_wc_change = load_change(store, &next_wc)?;
 
-    let verb = if dry_run {
-        "would abandon"
-    } else {
-        "abandoned"
+    let summary = ReshapeSummary::Abandon {
+        dry_run,
+        abandoned_count: abandoned.len(),
+        replayed_descendants: replay_order.len(),
     };
-    let mut summary = format!(
-        "{verb} {} {}",
-        abandoned.len(),
-        if abandoned.len() == 1 {
-            "revision"
-        } else {
-            "revisions"
-        }
-    );
-    if !replay_order.is_empty() {
-        summary.push_str(&format!(
-            "\n{} {} {}",
-            if dry_run { "would replay" } else { "replayed" },
-            replay_order.len(),
-            if replay_order.len() == 1 {
-                "descendant"
-            } else {
-                "descendants"
-            }
-        ));
-    }
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

@@ -19,6 +19,7 @@ use crate::commands::proof_show::ProofCommand;
 use crate::commands::provenance::ProvenanceFormat;
 use crate::commands::rehearse::RehearseCommand;
 use crate::commands::shelve::ShelveCommand;
+use crate::commands::sparse::SparseCommand;
 use crate::commands::stash::StashCommand;
 use crate::commands::tag::TagCommand;
 use crate::commands::workspace::WorkspaceCommand;
@@ -50,13 +51,12 @@ pub(super) fn apply_scoped_json_args_to_subcommand(sub: ClapCommand) -> ClapComm
             _ => child,
         }),
         "git" => sub.mut_subcommands(|child| match child.get_name() {
-            "colocate" | "sync" | "clone" | "fetch" | "pull" | "push" | "mapping" => {
-                child.arg(json_arg())
-            }
+            "colocate" | "sync" | "clone" | "fetch" | "pull" | "push" | "mapping"
+            | "setup-signing" => child.arg(json_arg()),
             _ => child,
         }),
         "op" | "config" | "proof" | "hosted" | "pr" | "tag" | "key" | "rehearse" | "bisect"
-        | "workspace" | "shelve" | "branch" | "stash" => attach_json_recursive(sub),
+        | "workspace" | "shelve" | "branch" | "stash" | "sparse" => attach_json_recursive(sub),
         _ => sub.arg(json_arg()),
     }
 }
@@ -204,8 +204,10 @@ pub(super) fn supports_json(command: &Command) -> bool {
                 StashCommand::List(_)
                 | StashCommand::Show(_)
                 | StashCommand::Push(_)
+                | StashCommand::Apply(_)
                 | StashCommand::Pop(_)
-                | StashCommand::Drop(_),
+                | StashCommand::Drop(_)
+                | StashCommand::Clear(_),
             ) => true,
         },
         Command::Shelve(cmd) => match cmd {
@@ -255,7 +257,8 @@ pub(super) fn supports_json(command: &Command) -> bool {
             | HostedCommand::DisableSync
             | HostedCommand::EnableSync => true,
             #[cfg(feature = "hosted-client")]
-            HostedCommand::PolicyPull(_)
+            HostedCommand::Login(_)
+            | HostedCommand::PolicyPull(_)
             | HostedCommand::ProofPush(_)
             | HostedCommand::SyncStatus(_) => true,
         },
@@ -266,7 +269,8 @@ pub(super) fn supports_json(command: &Command) -> bool {
             | GitCommand::Fetch(_)
             | GitCommand::Pull(_)
             | GitCommand::Push(_)
-            | GitCommand::Mapping(_) => true,
+            | GitCommand::Mapping(_)
+            | GitCommand::SetupSigning(_) => true,
             GitCommand::Lfs(lfs) => match &lfs.command {
                 LfsCommand::Pull(_)
                 | LfsCommand::Fetch(_)
@@ -282,11 +286,27 @@ pub(super) fn supports_json(command: &Command) -> bool {
                 | SubmoduleCommand::Add(_) => false,
             },
         },
+        Command::Sparse(cmd) => match cmd {
+            SparseCommand::Init(_)
+            | SparseCommand::Set(_)
+            | SparseCommand::Add(_)
+            | SparseCommand::List(_)
+            | SparseCommand::Disable(_) => true,
+        },
         Command::Pr(cmd) => match cmd {
             PrCommand::Check(_)
             | PrCommand::List(_)
             | PrCommand::View(_)
             | PrCommand::Create(_)
+            | PrCommand::Sync(_)
+            | PrCommand::Checkout(_)
+            | PrCommand::Checks(_)
+            | PrCommand::Edit(_)
+            | PrCommand::Close(_)
+            | PrCommand::Reopen(_)
+            | PrCommand::Ready(_)
+            | PrCommand::Diff(_)
+            | PrCommand::Status(_)
             | PrCommand::Review(_)
             | PrCommand::Merge(_) => true,
         },
