@@ -50,3 +50,4 @@ mod strict_witness;
 mod transport_negotiation;
 mod trusted_workflow;
 mod unpublished_work;
+mod unpublished_work_index_tests;
