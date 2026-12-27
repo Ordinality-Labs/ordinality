@@ -16,18 +16,18 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use pqvcs_kernel::crypto::{
     KeyId, KeyPair, Profile, PublicKey, SecretKey, SigAlgorithm, Signature,
 };
-use pqvcs_kernel::{KernelError, SigError};
+use pqvcs_kernel::KernelError;
 use zeroize::Zeroizing;
 
 use crate::error::KeyStoreError;
 use crate::file::read_private_key_file;
+use crate::helper_pool::HelperPool;
 
 /// Environment variable for a local OS-keychain vault directory (headless/CI/testing).
 const KEYCHAIN_STORE_DIR_VAR: &str = "PQVCS_KEYCHAIN_STORE_DIR";
@@ -48,7 +48,7 @@ const KMS_HELPER_VAR: &str = "PQVCS_KMS_HELPER";
 const KMS_MOCK_DIR_VAR: &str = "PQVCS_KMS_MOCK_DIR";
 
 /// Maximum helper stdout size in bytes (64 KiB).
-const MAX_HELPER_OUTPUT_LEN: usize = 64 * 1024;
+pub(crate) const MAX_HELPER_OUTPUT_LEN: usize = 64 * 1024;
 
 /// Which signer backend produced a signature or owns a key handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -403,12 +403,9 @@ impl SignerBackend for SoftwareSigner {
 enum BackendImpl {
     /// External executable helper protocol:
     /// - `<helper> public-key --uri <uri>` -> `<alg_id>\n<hex_public_key>\n`
-    /// - `<helper> sign --uri <uri>` (raw message on stdin) -> `<hex_signature>\n`
-    Helper {
-        program: PathBuf,
-        uri: String,
-        public: PublicKey,
-    },
+    /// - `<helper> sign-stream --uri <uri>` (persistent worker: `<hex_message>\n` -> `<hex_signature>\n`)
+    /// - `<helper> sign --uri <uri>` (legacy one-shot fallback: raw message on stdin -> `<hex_signature>\n`)
+    Helper { pool: HelperPool, public: PublicKey },
     /// Local vault / token / mock-KMS key pair loaded from a private backend directory.
     LocalVault { pair: KeyPair },
     /// Native PKCS#11 HSM / smart-card handle backed by `pqvcs-platform-signers`.
@@ -419,14 +416,9 @@ enum BackendImpl {
 impl fmt::Debug for BackendImpl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Helper {
-                program,
-                uri,
-                public,
-            } => f
+            Self::Helper { pool, public } => f
                 .debug_struct("Helper")
-                .field("program", program)
-                .field("uri", uri)
+                .field("pool", pool)
                 .field("key_id", &public.key_id())
                 .finish(),
             Self::LocalVault { pair } => f
@@ -454,37 +446,7 @@ impl BackendImpl {
             Self::LocalVault { pair } => pair.sign(message),
             #[cfg(feature = "pkcs11")]
             Self::NativePkcs11(handle) => handle.sign(message),
-            Self::Helper {
-                program,
-                uri,
-                public,
-            } => {
-                let mut child = Command::new(program)
-                    .args(["sign", "--uri", uri])
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .map_err(|_| {
-                        KernelError::InvalidParams("signer helper could not be started")
-                    })?;
-                if let Some(mut stdin) = child.stdin.take() {
-                    stdin.write_all(message).map_err(|_| {
-                        KernelError::InvalidParams("signer helper stdin write failed")
-                    })?;
-                }
-                let output = child
-                    .wait_with_output()
-                    .map_err(|_| KernelError::InvalidParams("signer helper wait failed"))?;
-                if !output.status.success() || output.stdout.len() > MAX_HELPER_OUTPUT_LEN {
-                    return Err(SigError::Malformed.into());
-                }
-                let text = std::str::from_utf8(&output.stdout)
-                    .map_err(|_| KernelError::from(SigError::Malformed))?;
-                let sig_bytes = decode_hex_strict(text.trim())
-                    .ok_or_else(|| KernelError::from(SigError::Malformed))?;
-                Ok(Signature::new(public.alg(), sig_bytes))
-            }
+            Self::Helper { pool, public } => pool.sign(message, public.alg()),
         }
     }
 }
@@ -543,8 +505,7 @@ fn open_helper(
         reason: "helper returned invalid encoded public key".to_owned(),
     })?;
     Ok(BackendImpl::Helper {
-        program,
-        uri: uri.to_owned(),
+        pool: HelperPool::new(program, uri.to_owned()),
         public,
     })
 }
@@ -563,7 +524,7 @@ fn load_vault_key_file(backend: &'static str, path: &Path) -> Result<KeyPair, Ke
     Ok(pair)
 }
 
-fn decode_hex_strict(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_hex_strict(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) || s.is_empty() {
         return None;
     }

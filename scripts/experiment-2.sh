@@ -14,7 +14,7 @@
 #
 # ORD_EXPERIMENT_2_BIN may name an existing ord binary; otherwise the harness
 # builds the release ord binary in the active Cargo target directory. The
-# export fault rows also need an ord built with `--features fault-injection`:
+# export fault rows also need an ord built with `--features fault-injection-bin`:
 # ORD_EXPERIMENT_2_FAULT_BIN may name one; otherwise the harness builds it
 # when it builds ord (only pqvcs-cli recompiles). With ORD_EXPERIMENT_2_BIN
 # set and no fault binary, those rows fail. E2E_SCENARIO_TIMEOUT (whole
@@ -169,8 +169,8 @@ if [ -n "$ord_bin" ]; then
     [ -n "$fault_bin" ] || e2e_error 'warning: ORD_EXPERIMENT_2_FAULT_BIN is not set; the export fault rows will fail'
 else
     if [ -z "$fault_bin" ]; then
-        e2e_log 'building ord-fault --release --features fault-injection'
-        cargo build --release --locked -p pqvcs-cli --bin ord-fault --features fault-injection
+        e2e_log 'building ord-fault --release --features fault-injection-bin'
+        cargo build --release --locked -p pqvcs-cli --bin ord-fault --features fault-injection-bin
         fault_bin="$(release_bin ord-fault)" || exit 1
     fi
     e2e_log 'building ord --release'

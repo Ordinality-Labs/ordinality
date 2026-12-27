@@ -169,3 +169,128 @@ fn find_matches_regex_spans_utf8_boundaries_and_zero_length() {
     assert_eq!(star.find_matches(b"baab"), vec![1..3]);
     assert!(star.find_matches(b"").is_empty());
 }
+
+#[test]
+fn reused_scratch_matches_stateless_results_across_patterns_and_lines() {
+    let patterns = [
+        (r"(foo|bar)\d+", false, false),
+        (r"a|ab", false, false),
+        (r"\bmain\b", false, false),
+        (r"café", false, true),
+        (r"^fn\s+[a-z_]+", false, false),
+        ("foo", true, false),
+        ("café", true, true),
+        ("", true, false),
+    ];
+    let lines: &[&[u8]] = &[
+        b"",
+        b"no match here",
+        b"xx foo12 and bar345 yy",
+        b"ab a ab",
+        b"main domain main",
+        "→ CAFÉ ← café".as_bytes(),
+        b"fn hello_world()",
+        b"\xfffoo12\xfebar3\x80",
+        b"\xffCAF\xc3\x89\xfe",
+    ];
+
+    let mut shared_scratch = PatternScratch::default();
+    let mut spans = Vec::new();
+    for (pattern, fixed, ignore_case) in patterns {
+        let matcher = PatternMatcher::compile(pattern, fixed, ignore_case).unwrap();
+        let mut dedicated_scratch = matcher.new_scratch();
+        for &line in lines {
+            let expected_match = matcher.is_match(line);
+            let expected_spans = matcher.find_matches(line);
+
+            assert_eq!(
+                matcher.is_match_with_scratch(line, &mut dedicated_scratch),
+                expected_match,
+                "pattern={pattern:?} line={line:?}"
+            );
+            assert_eq!(
+                matcher.is_match_with_scratch(line, &mut shared_scratch),
+                expected_match,
+                "shared scratch pattern={pattern:?} line={line:?}"
+            );
+
+            // Seed spans with stale data to verify match_and_find_spans clears it.
+            spans.push(99..100);
+            let got_match = matcher.match_and_find_spans(line, &mut dedicated_scratch, &mut spans);
+            assert_eq!(
+                got_match, expected_match,
+                "match_and_find_spans bool pattern={pattern:?} line={line:?}"
+            );
+            assert_eq!(
+                spans, expected_spans,
+                "match_and_find_spans spans pattern={pattern:?} line={line:?}"
+            );
+
+            let got_shared = matcher.match_and_find_spans(line, &mut shared_scratch, &mut spans);
+            assert_eq!(got_shared, expected_match);
+            assert_eq!(spans, expected_spans);
+        }
+    }
+}
+
+#[test]
+fn match_and_find_spans_handles_zero_length_patterns_and_utf8_boundaries() {
+    let mut spans = Vec::new();
+
+    // `^` matches every line (including empty) with empty spans.
+    let anchor = PatternMatcher::compile("^", false, false).unwrap();
+    let mut anchor_scratch = anchor.new_scratch();
+    for line in [&b""[..], b"hello", b"a b c"] {
+        assert!(anchor.match_and_find_spans(line, &mut anchor_scratch, &mut spans));
+        assert!(spans.is_empty());
+    }
+
+    // `a*` matches lines with or without `a`, returning non-empty spans only for `a+` runs.
+    let star = PatternMatcher::compile("a*", false, false).unwrap();
+    let mut star_scratch = star.new_scratch();
+    assert!(star.match_and_find_spans(b"bbb", &mut star_scratch, &mut spans));
+    assert!(spans.is_empty());
+    assert!(star.match_and_find_spans(b"baab", &mut star_scratch, &mut spans));
+    assert_eq!(spans, vec![1..3]);
+    assert!(star.match_and_find_spans(b"", &mut star_scratch, &mut spans));
+    assert!(spans.is_empty());
+
+    // `\b` matches only when a word boundary exists, with empty spans.
+    let wb = PatternMatcher::compile(r"\b", false, false).unwrap();
+    let mut wb_scratch = wb.new_scratch();
+    assert!(wb.match_and_find_spans(b"hello", &mut wb_scratch, &mut spans));
+    assert!(spans.is_empty());
+    assert!(!wb.match_and_find_spans(b"---", &mut wb_scratch, &mut spans));
+    assert!(spans.is_empty());
+    assert!(!wb.match_and_find_spans(b"", &mut wb_scratch, &mut spans));
+    assert!(spans.is_empty());
+
+    // Multi-byte UTF-8 and invalid UTF-8 bytes preserve exact byte spans.
+    let utf8 = PatternMatcher::compile(r"café", false, true).unwrap();
+    let mut utf8_scratch = utf8.new_scratch();
+    let mixed = b"\xff\xfeCAF\xc3\x89-\xf0\x9f\x9a\x80-caf\xc3\xa9\x80";
+    assert!(utf8.match_and_find_spans(mixed, &mut utf8_scratch, &mut spans));
+    assert_eq!(spans.len(), 2);
+    assert_eq!(&mixed[spans[0].clone()], "CAFÉ".as_bytes());
+    assert_eq!(&mixed[spans[1].clone()], "café".as_bytes());
+}
+
+#[test]
+fn nfa_scratch_handles_u64_generation_wraparound() {
+    let matcher = PatternMatcher::compile(r"(alpha|beta)\d+", false, false).unwrap();
+    let mut scratch = matcher.new_scratch();
+    let mut spans = Vec::new();
+
+    // Prime seen table near u64::MAX so the next steps wrap generation to 0.
+    scratch.set_nfa_generation_for_test(u64::MAX - 2);
+    assert!(matcher.is_match_with_scratch(b"xx alpha42 yy", &mut scratch));
+    assert!(!matcher.is_match_with_scratch(b"no match here", &mut scratch));
+    assert!(matcher.is_match_with_scratch(b"beta7", &mut scratch));
+
+    // Also verify wraparound inside find_matches_with_scratch.
+    scratch.set_nfa_generation_for_test(u64::MAX - 1);
+    assert!(matcher.match_and_find_spans(b"alpha1 and beta22", &mut scratch, &mut spans));
+    assert_eq!(spans, vec![0..6, 11..17]);
+    assert!(!matcher.match_and_find_spans(b"alpha only", &mut scratch, &mut spans));
+    assert!(spans.is_empty());
+}
