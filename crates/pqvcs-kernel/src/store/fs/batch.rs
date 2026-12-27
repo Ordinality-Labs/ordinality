@@ -607,6 +607,40 @@ impl ObjectWriteBatch for FsStoreBatch<'_> {
     }
 }
 
+impl FsStoreBatch<'_> {
+    fn stage_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+        mut reclaim: Option<&mut Vec<Vec<u8>>>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        for obj in &objects {
+            if obj.id().alg() != self.store.alg {
+                return Err(KernelError::InvalidParams(
+                    "the store's hash algorithm differs from the one requested",
+                ));
+            }
+            check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
+        }
+        if let Some(bufs) = reclaim.as_deref_mut() {
+            bufs.reserve(objects.len());
+        }
+        let mut ids = Vec::with_capacity(objects.len());
+        for obj in objects {
+            let (id, mut bytes) = obj.into_parts();
+            let target = self.store.object_path(&id);
+            ids.push(self.stage_prepared(id, target, &bytes)?);
+            if let Some(bufs) = reclaim.as_deref_mut() {
+                bytes.clear();
+                bufs.push(bytes);
+            }
+        }
+        Ok(ids)
+    }
+}
+
 impl ObjectStore for FsStoreBatch<'_> {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
         check_object_len(u64::try_from(encoded.len()).map_err(|_| object_too_large())?)?;
@@ -671,24 +705,16 @@ impl ObjectStore for FsStoreBatch<'_> {
         &self,
         objects: Vec<PreparedObject>,
     ) -> Result<Vec<ObjectId>, KernelError> {
-        if objects.is_empty() {
-            return Ok(Vec::new());
-        }
-        for obj in &objects {
-            if obj.id().alg() != self.store.alg {
-                return Err(KernelError::InvalidParams(
-                    "the store's hash algorithm differs from the one requested",
-                ));
-            }
-            check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
-        }
-        let mut ids = Vec::with_capacity(objects.len());
-        for obj in objects {
-            let (id, bytes) = obj.into_parts();
-            let target = self.store.object_path(&id);
-            ids.push(self.stage_prepared(id, target, &bytes)?);
-        }
-        Ok(ids)
+        self.stage_prepared_batch(objects, None)
+    }
+
+    fn put_prepared_batch_reclaim(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
+        let mut reclaimed = Vec::new();
+        let ids = self.stage_prepared_batch(objects, Some(&mut reclaimed))?;
+        Ok((ids, reclaimed))
     }
 
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {

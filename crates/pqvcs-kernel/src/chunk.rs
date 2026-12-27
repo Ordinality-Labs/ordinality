@@ -33,7 +33,8 @@ pub mod small_blob;
 use cdc::{CdcConfig, ReaderCdc, SliceCdc};
 use pipeline::{
     hash_chunk, peek_owned_chunks, peek_slice_chunks, prepare_encoded_chunk, run_pipelined_chunks,
-    run_pipelined_owned_chunks, slice_chunk, store_chunks_serial, store_owned_chunks_serial,
+    run_pipelined_owned_chunks_pooled, slice_chunk, store_chunks_serial, store_owned_chunks_serial,
+    store_reader_chunks_serial,
 };
 pub use reader::{open_file, read_file_prefix, FileReader};
 pub use small_blob::{read_blob_from_reader, read_small_file_blob, SmallFileBlob};
@@ -279,32 +280,49 @@ pub fn store_file_reader_with_prefix<R: io::Read>(
         let id = put_with(store, alg, &encoded)?;
         return Ok((id, len));
     }
-    let mut cdc = cdc.map(map_reader_chunk);
     let available = available_parallel_workers();
-    let (peeked, worker_count, hit_eof) =
-        peek_owned_chunks(&mut cdc, available, u64::from(params.max))?;
     let write_batch = store.begin_write_batch();
     let target: &dyn ObjectStore = match write_batch.as_deref() {
         Some(batch) => batch,
         None => store,
     };
-    let chunks = if peeked.is_empty() {
-        Vec::new()
-    } else if peeked.len() == 1 && hit_eof {
-        let mut iter = peeked.into_iter();
-        let Some((first_encoded, first_len)) = iter.next() else {
-            return Err(KernelError::InvalidParams("missing peeked chunk"));
-        };
-        let id = put_with(target, alg, &first_encoded)?;
-        vec![(id, first_len)]
+    let chunks = if available <= 1 {
+        store_reader_chunks_serial(target, alg, &mut cdc)?
     } else {
-        let iter = peeked.into_iter().map(Ok).chain(cdc);
-        if worker_count <= 1 {
+        let mut owned_cdc = (&mut cdc).map(map_reader_chunk);
+        let (peeked, worker_count, hit_eof) =
+            peek_owned_chunks(&mut owned_cdc, available, u64::from(params.max))?;
+        if peeked.is_empty() {
+            Vec::new()
+        } else if peeked.len() == 1 && hit_eof {
+            let mut iter = peeked.into_iter();
+            let Some((first_encoded, first_len)) = iter.next() else {
+                return Err(KernelError::InvalidParams("missing peeked chunk"));
+            };
+            let id = put_with(target, alg, &first_encoded)?;
+            vec![(id, first_len)]
+        } else if worker_count <= 1 {
+            let iter = peeked
+                .into_iter()
+                .map(Ok)
+                .chain((&mut cdc).map(map_reader_chunk));
             store_owned_chunks_serial(target, alg, iter)?
         } else {
-            run_pipelined_owned_chunks(target, alg, iter, worker_count, |_, encoded| {
-                Ok(prepare_encoded_chunk(alg, encoded))
-            })?
+            let mut peeked_iter = peeked.into_iter();
+            run_pipelined_owned_chunks_pooled(
+                target,
+                alg,
+                |take_buf| {
+                    if let Some(item) = peeked_iter.next() {
+                        return Some(Ok(item));
+                    }
+                    cdc.next_chunk_into(take_buf())
+                        .transpose()
+                        .map(map_reader_chunk)
+                },
+                worker_count,
+                |_, encoded| Ok(prepare_encoded_chunk(alg, encoded)),
+            )?
         }
     };
     let total_length = chunks.iter().try_fold(0u64, |acc, (_, len)| {

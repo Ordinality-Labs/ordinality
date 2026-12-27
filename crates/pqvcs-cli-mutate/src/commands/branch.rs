@@ -1,7 +1,7 @@
 //! `ord branch {list, set, delete}`: local named branches stored in `View`
 //! and synced with colocated Git `refs/heads/*`.
 
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::fmt::Write as _;
 
 use clap::{Args, Subcommand};
@@ -248,47 +248,57 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
         HashMap::new()
     };
 
+    let mut changes: HashMap<&ObjectId, Change> = HashMap::new();
+
     if ctx.is_json() {
-        let mut items = Vec::new();
-        if let Some(view) = &view {
-            for (name, rev) in view.branches() {
-                let change = load_change(repo.store(), rev)?;
-                let is_active = active.as_deref() == Some(name.as_slice());
-                let mut fields = vec![
-                    ("name", Json::text(escape(name))),
-                    ("revision", Json::text(format_object_id(rev))),
-                    ("change_id", Json::text(change.id.render())),
-                    ("active", Json::Bool(is_active)),
-                ];
-                if let Some(up) = upstreams.get(name.as_slice()) {
-                    fields.push((
-                        "upstream",
-                        Json::Object(vec![
-                            ("name", Json::text(escape(&up.name))),
-                            ("ahead", Json::Number(up.ahead)),
-                            ("behind", Json::Number(up.behind)),
-                            ("gone", Json::Bool(up.gone)),
-                        ]),
-                    ));
+        let branch_count = view.as_ref().map_or(0, |v| v.branches().len());
+        let capacity = 160usize.saturating_add(branch_count.saturating_mul(256));
+        let body = json::try_success_stream("branch list", capacity, |w| {
+            w.object(|obj| -> Result<(), CliError> {
+                obj.field_object("head", |head_obj| match &active {
+                    Some(name) => {
+                        let name_esc = crate::display::escape_cow(name);
+                        head_obj.field_str("state", "attached");
+                        head_obj.field_str("branch", &name_esc);
+                    }
+                    None => {
+                        head_obj.field_str("state", "detached");
+                        head_obj.field_null("branch");
+                    }
+                });
+                obj.field_array("branches", |arr| -> Result<(), CliError> {
+                    if let Some(view) = &view {
+                        for (name, rev) in view.branches() {
+                            let change = load_change_cached(repo.store(), &mut changes, rev)?;
+                            let is_active = active.as_deref() == Some(name.as_slice());
+                            let name_esc = crate::display::escape_cow(name);
+                            let rev_str = format_object_id(rev);
+                            let change_id = change.id.render();
+                            arr.object(|item| {
+                                item.field_str("name", &name_esc);
+                                item.field_str("revision", &rev_str);
+                                item.field_str("change_id", &change_id);
+                                item.field_bool("active", is_active);
+                                if let Some(up) = upstreams.get(name.as_slice()) {
+                                    let up_name = crate::display::escape_cow(&up.name);
+                                    item.field_object("upstream", |up_obj| {
+                                        up_obj.field_str("name", &up_name);
+                                        up_obj.field_u64("ahead", up.ahead);
+                                        up_obj.field_u64("behind", up.behind);
+                                        up_obj.field_bool("gone", up.gone);
+                                    });
+                                }
+                            });
+                        }
+                    }
+                    Ok(())
+                })?;
+                if let Some(warning) = &head_warning {
+                    obj.field_str("warning", warning);
                 }
-                items.push(Json::Object(fields));
-            }
-        }
-        let head_json = match &active {
-            Some(name) => Json::Object(vec![
-                ("state", Json::text("attached")),
-                ("branch", Json::text(escape(name))),
-            ]),
-            None => Json::Object(vec![
-                ("state", Json::text("detached")),
-                ("branch", Json::Null),
-            ]),
-        };
-        let mut fields = vec![("head", head_json), ("branches", Json::Array(items))];
-        if let Some(warning) = head_warning {
-            fields.push(("warning", Json::text(warning)));
-        }
-        let body = json::success("branch list", Json::Object(fields));
+                Ok(())
+            })
+        })?;
         return write_stdout(ctx, &body);
     }
 
@@ -298,12 +308,13 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let mut rows = Vec::new();
     if let Some(view) = &view {
+        rows.reserve(view.branches().len());
         for (name, rev) in view.branches() {
-            let change = load_change(repo.store(), rev)?;
+            let change = load_change_cached(repo.store(), &mut changes, rev)?;
             let is_active = active.as_deref() == Some(name.as_slice());
             let change_id = change.id.render();
             let rev_hex = hex::encode(rev.digest());
-            rows.push((name, is_active, change_id, rev_hex, change));
+            rows.push((name, is_active, change_id, rev_hex, rev));
         }
     }
     let change_unique = shortest_unique_prefixes(
@@ -319,7 +330,10 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let now_ms = SystemClock.now();
 
     let mut out = String::new();
-    for (name, is_active, change_id, rev_hex, change) in &rows {
+    for (name, is_active, change_id, rev_hex, rev) in &rows {
+        let Some(change) = changes.get(rev) else {
+            continue;
+        };
         let marker = if *is_active {
             format!("{} ", style.working_copy("*"))
         } else {
@@ -595,6 +609,17 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn load_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {
     Ok(Change::decode(&store.get(id)?).map_err(KernelError::from)?)
+}
+
+fn load_change_cached<'c, 'k>(
+    store: &dyn ObjectStore,
+    cache: &'c mut HashMap<&'k ObjectId, Change>,
+    id: &'k ObjectId,
+) -> Result<&'c Change, CliError> {
+    match cache.entry(id) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => Ok(entry.insert(load_change(store, id)?)),
+    }
 }
 
 fn format_object_id(id: &ObjectId) -> String {

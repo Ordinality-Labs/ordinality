@@ -2,13 +2,15 @@
 //! [`super::store_file`] and [`super::store_file_reader`].
 
 use std::collections::HashSet;
+use std::io;
 use std::sync::{Mutex, PoisonError};
 
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
-use crate::object::chunk_header;
+use crate::object::{chunk_header, CHUNK_HEADER_LEN};
 use crate::store::{ObjectStore, PreparedObject, StoreBatchPool};
 
+use super::cdc::ReaderCdc;
 use super::{encode_chunk, MAX_BATCH_BYTES, MAX_BATCH_CHUNKS};
 
 /// Computes the canonical chunk [`ObjectId`] directly from `content` without
@@ -49,21 +51,22 @@ pub fn slice_chunk(data: &[u8], offset: usize, length: usize) -> Result<(&[u8], 
     Ok((content, len))
 }
 
-/// Stores a batch of prepared objects and checks the store named every object with `alg`.
-fn put_prepared_batch_with(
+/// Stores a batch of prepared objects, reclaiming cleared payload buffers when
+/// supported, and checks the store named every object with `alg`.
+fn put_prepared_batch_reclaim_with(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
     objects: Vec<PreparedObject>,
-) -> Result<Vec<ObjectId>, KernelError> {
+) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
     let expected = objects.len();
-    let ids = store.put_prepared_batch(objects)?;
+    let (ids, reclaimed) = store.put_prepared_batch_reclaim(objects)?;
     if ids.len() != expected {
         return Err(KernelError::InvalidParams(
             "the store returned a different number of object IDs than requested",
         ));
     }
     if ids.iter().all(|id| id.alg() == alg) {
-        Ok(ids)
+        Ok((ids, reclaimed))
     } else {
         Err(KernelError::InvalidParams(
             "the store's hash algorithm differs from the one requested",
@@ -75,6 +78,56 @@ fn put_prepared_batch_with(
 /// the backing [`ObjectStore`] so streaming large files stays memory-bounded.
 const PREPARED_WINDOW_MAX_BYTES: u64 = 8 << 20;
 
+/// Maximum number of recycled chunk buffers retained on the calling thread.
+const MAX_RECYCLED_BUFFERS: usize = MAX_BATCH_CHUNKS;
+
+/// Maximum capacity of a single recycled chunk buffer (4 MiB + header slack)
+/// so one oversized chunk does not pin excess memory.
+const MAX_RECYCLED_BUFFER_CAP: usize = (4 << 20) + 64;
+
+/// Maximum aggregate capacity retained in [`ChunkBufferPool`].
+const MAX_RECYCLED_POOL_BYTES: usize = 16 << 20;
+
+/// Calling-thread-only bounded pool of cleared chunk encoding buffers.
+#[derive(Default)]
+struct ChunkBufferPool {
+    buffers: Vec<Vec<u8>>,
+    total_capacity: usize,
+}
+
+impl ChunkBufferPool {
+    fn take(&mut self) -> Vec<u8> {
+        match self.buffers.pop() {
+            Some(mut buf) => {
+                self.total_capacity = self.total_capacity.saturating_sub(buf.capacity());
+                buf.clear();
+                buf
+            }
+            None => Vec::new(),
+        }
+    }
+
+    fn recycle(&mut self, mut buf: Vec<u8>) {
+        let cap = buf.capacity();
+        if cap == 0
+            || cap > MAX_RECYCLED_BUFFER_CAP
+            || self.buffers.len() >= MAX_RECYCLED_BUFFERS
+            || self.total_capacity.saturating_add(cap) > MAX_RECYCLED_POOL_BYTES
+        {
+            return;
+        }
+        buf.clear();
+        self.total_capacity = self.total_capacity.saturating_add(cap);
+        self.buffers.push(buf);
+    }
+
+    fn recycle_all(&mut self, buffers: Vec<Vec<u8>>) {
+        for buf in buffers {
+            self.recycle(buf);
+        }
+    }
+}
+
 /// Deduplicates hashed chunks against the store and current window before
 /// encoding, then flushes bounded windows on the calling thread.
 struct PreparedWindowBatcher<'a> {
@@ -84,6 +137,7 @@ struct PreparedWindowBatcher<'a> {
     window_seen: HashSet<ObjectId>,
     window_bytes: u64,
     chunks: Vec<(ObjectId, u64)>,
+    pool: ChunkBufferPool,
 }
 
 impl<'a> PreparedWindowBatcher<'a> {
@@ -95,7 +149,12 @@ impl<'a> PreparedWindowBatcher<'a> {
             window_seen: HashSet::with_capacity(MAX_BATCH_CHUNKS),
             window_bytes: 0,
             chunks: Vec::new(),
+            pool: ChunkBufferPool::default(),
         }
+    }
+
+    fn take_buffer(&mut self) -> Vec<u8> {
+        self.pool.take()
     }
 
     fn flush(&mut self) -> Result<(), KernelError> {
@@ -106,7 +165,8 @@ impl<'a> PreparedWindowBatcher<'a> {
             &mut self.window_objects,
             Vec::with_capacity(MAX_BATCH_CHUNKS),
         );
-        let _ids = put_prepared_batch_with(self.store, self.alg, objects)?;
+        let (_ids, reclaimed) = put_prepared_batch_reclaim_with(self.store, self.alg, objects)?;
+        self.pool.recycle_all(reclaimed);
         self.window_seen.clear();
         self.window_bytes = 0;
         Ok(())
@@ -121,7 +181,16 @@ impl<'a> PreparedWindowBatcher<'a> {
             {
                 self.flush()?;
             }
-            let bytes = encode_chunk(content)?;
+            let header = chunk_header(content.len())?;
+            let needed = CHUNK_HEADER_LEN.saturating_add(content.len());
+            let mut bytes = self.pool.take();
+            if bytes.capacity() == 0 {
+                bytes.reserve_exact(needed);
+            } else {
+                bytes.reserve(needed);
+            }
+            bytes.extend_from_slice(&header);
+            bytes.extend_from_slice(content);
             self.window_seen.insert(id.clone());
             self.window_objects
                 .push(PreparedObject::new_validated(id.clone(), bytes));
@@ -135,9 +204,14 @@ impl<'a> PreparedWindowBatcher<'a> {
     }
 
     fn push_prepared(&mut self, prepared: PreparedObject, len: u64) -> Result<(), KernelError> {
-        let id = prepared.id().clone();
-        let duplicate = self.window_seen.contains(&id) || self.store.contains(&id)?;
-        if !duplicate {
+        let duplicate =
+            self.window_seen.contains(prepared.id()) || self.store.contains(prepared.id())?;
+        let id = if duplicate {
+            let (id, bytes) = prepared.into_parts();
+            self.pool.recycle(bytes);
+            id
+        } else {
+            let id = prepared.id().clone();
             if !self.window_objects.is_empty()
                 && (self.window_objects.len() >= MAX_BATCH_CHUNKS
                     || self.window_bytes.saturating_add(len) > PREPARED_WINDOW_MAX_BYTES)
@@ -147,7 +221,8 @@ impl<'a> PreparedWindowBatcher<'a> {
             self.window_seen.insert(id.clone());
             self.window_objects.push(prepared);
             self.window_bytes = self.window_bytes.saturating_add(len);
-        }
+            id
+        };
         self.chunks.push((id, len));
         if self.window_objects.len() >= MAX_BATCH_CHUNKS {
             self.flush()?;
@@ -159,6 +234,55 @@ impl<'a> PreparedWindowBatcher<'a> {
         self.flush()?;
         Ok(self.chunks)
     }
+}
+
+/// Streams chunks from `cdc` serially on the calling thread by hashing
+/// borrowed slices via [`hash_chunk`], avoiding duplicate chunk allocations
+/// while preserving direct `put` for single-chunk manifests.
+pub(super) fn store_reader_chunks_serial<R: io::Read>(
+    store: &dyn ObjectStore,
+    alg: HashAlgorithm,
+    cdc: &mut ReaderCdc<R>,
+) -> Result<Vec<(ObjectId, u64)>, KernelError> {
+    let buffered_before = cdc.buffered_len();
+    let Some(first_slice) = cdc.next_chunk_slice()? else {
+        return Ok(Vec::new());
+    };
+    let first_len = u64::try_from(first_slice.len())
+        .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
+    let mut batcher = PreparedWindowBatcher::new(store, alg);
+    if first_slice.len() < buffered_before {
+        let first_id = hash_chunk(alg, first_slice)?;
+        batcher.push(first_id, first_slice, first_len)?;
+    } else {
+        let first_encoded = encode_chunk(first_slice)?;
+        match cdc.next_chunk_slice()? {
+            None => {
+                let id = store.put(&first_encoded)?;
+                if id.alg() != alg {
+                    return Err(KernelError::InvalidParams(
+                        "the store's hash algorithm differs from the one requested",
+                    ));
+                }
+                return Ok(vec![(id, first_len)]);
+            }
+            Some(second_slice) => {
+                let second_len = u64::try_from(second_slice.len())
+                    .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
+                let second_id = hash_chunk(alg, second_slice)?;
+                let first_prepared = prepare_encoded_chunk(alg, first_encoded);
+                batcher.push_prepared(first_prepared, first_len)?;
+                batcher.push(second_id, second_slice, second_len)?;
+            }
+        }
+    }
+    while let Some(slice) = cdc.next_chunk_slice()? {
+        let len = u64::try_from(slice.len())
+            .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
+        let id = hash_chunk(alg, slice)?;
+        batcher.push(id, slice, len)?;
+    }
+    batcher.finish()
 }
 
 /// Hashes, deduplicates, encodes, and stores chunks serially without spawning any threads.
@@ -360,6 +484,28 @@ where
     I: Iterator<Item = Result<(Vec<u8>, u64), KernelError>>,
     F: Fn(usize, Vec<u8>) -> Result<PreparedObject, KernelError> + Sync,
 {
+    run_pipelined_owned_chunks_pooled(
+        store,
+        alg,
+        |_take_buf| chunks_iter.next(),
+        worker_count,
+        prepare_fn,
+    )
+}
+
+/// Pooled variant of [`run_pipelined_owned_chunks`] that lets the calling-thread
+/// producer reuse cleared chunk buffers recycled from duplicate and flushed writes.
+pub(super) fn run_pipelined_owned_chunks_pooled<N, F>(
+    store: &dyn ObjectStore,
+    alg: HashAlgorithm,
+    mut next_chunk: N,
+    worker_count: usize,
+    prepare_fn: F,
+) -> Result<Vec<(ObjectId, u64)>, KernelError>
+where
+    N: FnMut(&mut dyn FnMut() -> Vec<u8>) -> Option<Result<(Vec<u8>, u64), KernelError>>,
+    F: Fn(usize, Vec<u8>) -> Result<PreparedObject, KernelError> + Sync,
+{
     let mut batcher = PreparedWindowBatcher::new(store, alg);
     let mut window: Vec<(usize, Mutex<Vec<u8>>, u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
     let mut next_idx: usize = 0;
@@ -373,7 +519,7 @@ where
             if !window.is_empty() && window_bytes >= PREPARED_WINDOW_MAX_BYTES {
                 break;
             }
-            let Some(chunk_res) = chunks_iter.next() else {
+            let Some(chunk_res) = next_chunk(&mut || batcher.take_buffer()) else {
                 break;
             };
             let idx = next_idx;
