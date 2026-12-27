@@ -280,6 +280,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_scope_secondary_windows_test.py": ("test_ci_scope_secondary_lanes",),
     "scripts/automation/ci_scope_toolchain_contracts_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/ci_scope_worker_plan_test.py": ("test_ci_scope",),
+    "scripts/automation/ci_scope_macos_contracts_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/ci_scope_workflow_actions_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/githooks_binary_replay_test.py": (
         "test_githooks_pre_commit",
