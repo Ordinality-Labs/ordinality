@@ -339,7 +339,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 45 local commands covering everyday version control,
+The `ord` CLI ships 46 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -361,6 +361,11 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord apply` | Apply unified diff patches to the working copy. |
 | `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
 | `ord redo` | Redo the last undone operation, files included. |
+
+### Setup, maintenance, and diagnostics
+
+| Command | Description |
+| --- | --- |
 | `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
 | `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
 | `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
@@ -374,6 +379,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | --- | --- |
 | `ord describe` | Update the description of a revision. |
 | `ord squash` | Fold changes from one revision into another. |
+| `ord absorb` | Conservatively fold unambiguous hunks into their originating ancestor revisions. |
 | `ord split` | Partition a revision into two sequential revisions by path. |
 | `ord abandon` | Remove revisions from the active history and reparent their children. |
 | `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |

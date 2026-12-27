@@ -309,6 +309,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "LINUX_SHARD_RESULT": "skipped",
             "LINUX_REFUSALS_RESULT": "skipped",
             "LINUX_E5_RESULT": "skipped",
+            "LINUX_CLI_SMOKE_RESULT": "skipped",
             "LINUX_SIGN_ACTION_RESULT": "skipped",
             "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
@@ -331,6 +332,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 "LINUX_STATIC_RESULT": "success",
                 "LINUX_SHARD_RESULT": "success",
                 "LINUX_REFUSALS_RESULT": "success",
+                "LINUX_CLI_SMOKE_RESULT": "success",
                 "LINUX_SENTRY_SIDECAR_RESULT": "success",
             }, 0),
             ("rust_and_sidecar_fails_on_sidecar_error", {
@@ -346,6 +348,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 "LINUX_STATIC_RESULT": "success",
                 "LINUX_SHARD_RESULT": "success",
                 "LINUX_REFUSALS_RESULT": "success",
+                "LINUX_CLI_SMOKE_RESULT": "success",
                 "LINUX_SENTRY_SIDECAR_RESULT": "failure",
             }, 1),
         )

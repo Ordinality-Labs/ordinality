@@ -56,7 +56,8 @@ class CliDocsCoverageTests(unittest.TestCase):
             errors,
         ) = self.mod.check_coverage_details()
         self.assertEqual(errors, [], f"unexpected coverage errors: {errors}")
-        self.assertEqual(len(cli_commands), 48)
+        self.assertEqual(len(cli_commands), 49)
+        self.assertIn("absorb", cli_commands)
         self.assertIn("bisect", cli_commands)
         self.assertIn("clone", cli_commands)
         self.assertIn("pr", cli_commands)
@@ -66,12 +67,13 @@ class CliDocsCoverageTests(unittest.TestCase):
         for cmd in cli_commands:
             self.assertIn(cmd, documented)
 
-        self.assertEqual(len(visible_surface), 45)
+        self.assertEqual(len(visible_surface), 46)
         self.assertEqual(hidden_commands, {"hosted", "rehearse", "shelve"})
         self.assertNotIn("hosted", visible_surface)
         self.assertNotIn("rehearse", visible_surface)
         self.assertNotIn("shelve", visible_surface)
         for cmd in (
+            "absorb",
             "diff",
             "show",
             "range-diff",
