@@ -403,7 +403,7 @@ def find_repo_settings_drift(
 
 
 def find_community_health_drift(profile_data: dict[str, Any]) -> list[str]:
-    """Audit GitHub community profile health percentage and CODE_OF_CONDUCT.md."""
+    """Audit GitHub community profile health percentage, CODE_OF_CONDUCT.md, and issue_template."""
     drift: list[str] = []
     health = profile_data.get("health_percentage")
     if health != 100:
@@ -413,6 +413,11 @@ def find_community_health_drift(profile_data: dict[str, Any]) -> list[str]:
     coc = files.get("code_of_conduct") if isinstance(files, dict) else None
     if not coc:
         drift.append("community_profile: CODE_OF_CONDUCT.md not detected (code_of_conduct is null)")
+
+    if isinstance(files, dict) and "issue_template" in files and not files.get("issue_template"):
+        drift.append(
+            "community_profile: Markdown issue template not detected (issue_template is null)"
+        )
 
     return drift
 
