@@ -7,7 +7,7 @@
 //! `config::read` writes no cache file under `.ord`.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 
 use pqvcs_kernel::git::{parse_commit_body, GitId, GitObjectType, ObjectFormat};
@@ -28,6 +28,18 @@ const IMPORTABLE_MODES: [u64; 6] = [
 
 /// Maximum annotated-tag hops followed when peeling a tag object to a commit.
 const MAX_TAG_PEEL_DEPTH: usize = 16;
+
+/// Maximum commits visited during an in-process merge-base walk before falling
+/// back to `git merge-base`.
+const MAX_MERGE_BASE_VISITS: usize = 256;
+
+/// Maximum commits walked between `commit` and `base` in-process before falling
+/// back to `git rev-list --objects`.
+const MAX_NEW_OBJECT_COMMITS: usize = 64;
+
+/// Maximum tree/blob objects inspected during an in-process `new_objects` walk
+/// before falling back to `git rev-list --objects`.
+const MAX_NEW_OBJECTS: usize = 512;
 
 /// The Git side of a colocated repository, ready to answer probes.
 #[derive(Debug)]
@@ -209,13 +221,101 @@ impl GitCtx {
         if let Some(cached) = self.merge_bases.borrow().get(&key) {
             return Ok(cached.clone());
         }
-        let computed = match run(&self.git, &["merge-base", a, b]) {
-            Ok(out) => Some(text(&out)),
-            Err(error) if exit_status(&error) == Some(1) => None,
-            Err(error) => return Err(error),
+        let computed = if let Some(resolved) = self.try_merge_base_in_process(a, b) {
+            resolved
+        } else {
+            match run(&self.git, &["merge-base", a, b]) {
+                Ok(out) => Some(text(&out)),
+                Err(error) if exit_status(&error) == Some(1) => None,
+                Err(error) => return Err(error),
+            }
         };
         self.merge_bases.borrow_mut().insert(key, computed.clone());
         Ok(computed)
+    }
+
+    /// Resolves `merge_base(a, b)` in-process via `CatFile` and
+    /// `parse_commit_body` for shallow-free bounded ancestor walks with a unique
+    /// lowest common ancestor (or provably unrelated histories).
+    ///
+    /// Returns `None` to signal that the caller must fall back to
+    /// `git merge-base`.
+    fn try_merge_base_in_process(&self, a: &str, b: &str) -> Option<Option<String>> {
+        if !self.shallow.is_empty() {
+            return None;
+        }
+        let id_a = self.parse_git_id(a)?;
+        let id_b = self.parse_git_id(b)?;
+
+        let mut from_a = HashSet::new();
+        let mut from_b = HashSet::new();
+        let mut common = HashSet::new();
+        let mut queue_a = VecDeque::new();
+        let mut queue_b = VecDeque::new();
+
+        from_a.insert(id_a.clone());
+        queue_a.push_back(id_a);
+        from_b.insert(id_b.clone());
+        queue_b.push_back(id_b);
+
+        let mut visits = 0usize;
+        while !queue_a.is_empty() || !queue_b.is_empty() {
+            if let Some(current) = queue_a.pop_front()
+                && !common.contains(&current)
+            {
+                if visits >= MAX_MERGE_BASE_VISITS {
+                    return None;
+                }
+                visits = visits.saturating_add(1);
+                let Ok(Some((GitObjectType::Commit, body))) = self.read_object(&current) else {
+                    return None;
+                };
+                let Ok(parsed) = parse_commit_body(self.format, &body) else {
+                    return None;
+                };
+                for parent in parsed.parents {
+                    if from_b.contains(&parent) {
+                        common.insert(parent.clone());
+                        from_a.insert(parent);
+                    } else if from_a.insert(parent.clone()) {
+                        queue_a.push_back(parent);
+                    }
+                }
+            }
+            if let Some(current) = queue_b.pop_front()
+                && !common.contains(&current)
+            {
+                if visits >= MAX_MERGE_BASE_VISITS {
+                    return None;
+                }
+                visits = visits.saturating_add(1);
+                let Ok(Some((GitObjectType::Commit, body))) = self.read_object(&current) else {
+                    return None;
+                };
+                let Ok(parsed) = parse_commit_body(self.format, &body) else {
+                    return None;
+                };
+                for parent in parsed.parents {
+                    if from_a.contains(&parent) {
+                        common.insert(parent.clone());
+                        from_b.insert(parent);
+                    } else if from_b.insert(parent.clone()) {
+                        queue_b.push_back(parent);
+                    }
+                }
+            }
+        }
+
+        match common.len() {
+            0 => Some(None),
+            1 => {
+                let lca = common.into_iter().next()?;
+                Some(Some(hex::encode(lca.bytes())))
+            }
+            // Multiple common-ancestor frontiers (e.g. criss-cross merge): let
+            // `git merge-base` perform its exact tie-breaking.
+            _ => None,
+        }
     }
 
     /// Peels `id` through any annotated tags to a commit using the shared batch
@@ -453,8 +553,6 @@ impl GitCtx {
     }
 
     /// The objects the commit adds over its base, as `(missing, present)`.
-    // shortcut: walks every new object once; with no base that is the whole
-    // history. Upgrade to a bounded walk if a corpus repository makes it slow.
     fn new_objects(
         &self,
         commit: &str,
@@ -462,6 +560,11 @@ impl GitCtx {
     ) -> Result<(Vec<String>, Vec<String>), CliError> {
         if base == Some(commit) {
             return Ok((Vec::new(), Vec::new()));
+        }
+        if let Some(base_hex) = base
+            && let Some(found) = self.try_new_objects_in_process(commit, base_hex)
+        {
+            return Ok(found);
         }
         let exclude = base.map(|base| format!("^{base}"));
         let mut args = vec![
@@ -484,6 +587,152 @@ impl GitCtx {
             }
         }
         Ok((missing, present))
+    }
+
+    /// Walks commits and trees in `base..commit` in-process via `CatFile` and
+    /// `parse_tree` for bounded ranges with a known base.
+    ///
+    /// Returns `None` to signal that the caller must fall back to
+    /// `git rev-list --objects`.
+    fn try_new_objects_in_process(
+        &self,
+        commit: &str,
+        base: &str,
+    ) -> Option<(Vec<String>, Vec<String>)> {
+        if !self.shallow.is_empty() {
+            return None;
+        }
+        let commit_id = self.parse_git_id(commit)?;
+        let base_id = self.parse_git_id(base)?;
+
+        // 1. Collect all commits in `base..commit`, requiring every parent chain
+        //    to terminate at `base_id` within `MAX_NEW_OBJECT_COMMITS`.
+        let mut commit_queue = VecDeque::new();
+        let mut seen_commits = HashSet::new();
+        let mut new_commits: Vec<(GitId, GitId)> = Vec::new();
+        commit_queue.push_back(commit_id.clone());
+        seen_commits.insert(commit_id);
+
+        while let Some(cid) = commit_queue.pop_front() {
+            if cid == base_id {
+                continue;
+            }
+            if new_commits.len() >= MAX_NEW_OBJECT_COMMITS {
+                return None;
+            }
+            let Ok(Some((GitObjectType::Commit, body))) = self.read_object(&cid) else {
+                return None;
+            };
+            let Ok(parsed) = parse_commit_body(self.format, &body) else {
+                return None;
+            };
+            if parsed.parents.is_empty() {
+                // Reached a root commit without hitting `base_id`; fall back to
+                // `git rev-list` so ancestry exclusion is exact.
+                return None;
+            }
+            new_commits.push((cid, parsed.tree));
+            for parent in parsed.parents {
+                if parent != base_id && seen_commits.insert(parent.clone()) {
+                    commit_queue.push_back(parent);
+                }
+            }
+        }
+
+        // 2. Collect `base_id`'s root tree and reachable subtrees/blobs into
+        //    `excluded` so unchanged objects are not re-walked.
+        let Ok(Some((GitObjectType::Commit, base_body))) = self.read_object(&base_id) else {
+            return None;
+        };
+        let Ok(base_parsed) = parse_commit_body(self.format, &base_body) else {
+            return None;
+        };
+        let mut excluded = HashSet::new();
+        let mut base_trees = vec![base_parsed.tree];
+        while let Some(tree_id) = base_trees.pop() {
+            if !excluded.insert(tree_id.clone()) {
+                continue;
+            }
+            if excluded.len() > MAX_NEW_OBJECTS {
+                return None;
+            }
+            let Ok(Some((GitObjectType::Tree, body))) = self.read_object(&tree_id) else {
+                return None;
+            };
+            let Ok(entries) = parse_tree(self.format, &body) else {
+                return None;
+            };
+            for entry in entries {
+                if entry.mode == 0o160_000 {
+                    continue;
+                }
+                if entry.mode == 0o040_000 {
+                    base_trees.push(entry.id);
+                } else {
+                    excluded.insert(entry.id);
+                    if excluded.len() > MAX_NEW_OBJECTS {
+                        return None;
+                    }
+                }
+            }
+        }
+
+        // 3. Walk all trees and non-gitlink entries of `new_commits`.
+        let mut seen = HashSet::new();
+        let mut missing = Vec::new();
+        let mut present = Vec::new();
+        let mut tree_stack = Vec::new();
+
+        for (cid, root_tree) in new_commits {
+            if seen.insert(cid.clone()) {
+                present.push(hex::encode(cid.bytes()));
+            }
+            if !excluded.contains(&root_tree) && seen.insert(root_tree.clone()) {
+                tree_stack.push(root_tree);
+            }
+        }
+
+        while let Some(tree_id) = tree_stack.pop() {
+            if seen.len() > MAX_NEW_OBJECTS {
+                return None;
+            }
+            match self.read_object(&tree_id) {
+                Ok(None) => {
+                    missing.push(hex::encode(tree_id.bytes()));
+                }
+                Ok(Some((GitObjectType::Tree, body))) => {
+                    present.push(hex::encode(tree_id.bytes()));
+                    let Ok(entries) = parse_tree(self.format, &body) else {
+                        // Malformed tree: keep it in `present` so `refused_mode`
+                        // reports the exact malformed-tree refusal.
+                        continue;
+                    };
+                    for entry in entries {
+                        if entry.mode == 0o160_000 {
+                            continue;
+                        }
+                        if excluded.contains(&entry.id) || !seen.insert(entry.id.clone()) {
+                            continue;
+                        }
+                        if seen.len() > MAX_NEW_OBJECTS {
+                            return None;
+                        }
+                        if entry.mode == 0o040_000 {
+                            tree_stack.push(entry.id);
+                        } else {
+                            match self.check_object(&entry.id) {
+                                Ok(Some(_)) => present.push(hex::encode(entry.id.bytes())),
+                                Ok(None) => missing.push(hex::encode(entry.id.bytes())),
+                                Err(_) => return None,
+                            }
+                        }
+                    }
+                }
+                Ok(Some(_)) | Err(_) => return None,
+            }
+        }
+
+        Some((missing, present))
     }
 
     /// The first new tree with an entry import refuses. Git's own diff
@@ -535,23 +784,4 @@ fn parse_tag_target(format: ObjectFormat, body: &[u8]) -> Option<GitId> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_tag_target_extracts_valid_sha1_and_sha256_targets() {
-        let sha1_hex = "a".repeat(40);
-        let tag_body = format!("object {sha1_hex}\ntype commit\ntag v1\n\nmsg\n");
-        let parsed = parse_tag_target(ObjectFormat::Sha1, tag_body.as_bytes()).unwrap();
-        assert_eq!(hex::encode(parsed.bytes()), sha1_hex);
-        assert!(parse_tag_target(ObjectFormat::Sha256, tag_body.as_bytes()).is_none());
-
-        let sha256_hex = "b".repeat(64);
-        let tag_body_256 = format!("object {sha256_hex}\ntype commit\ntag v2\n\nmsg\n");
-        let parsed_256 = parse_tag_target(ObjectFormat::Sha256, tag_body_256.as_bytes()).unwrap();
-        assert_eq!(hex::encode(parsed_256.bytes()), sha256_hex);
-
-        assert!(parse_tag_target(ObjectFormat::Sha1, b"tree aaaa\n").is_none());
-        assert!(parse_tag_target(ObjectFormat::Sha1, b"object not-hex\n").is_none());
-    }
-}
+mod tests;
