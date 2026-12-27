@@ -489,13 +489,10 @@ class AwsLcPrefixTest(unittest.TestCase):
         self.assertNotIn("- name: Save mold cache", bench_body)
         self.assertNotIn("- name: Save AWS-LC static prefix cache", bench_body)
 
-        # Shared action wires mold@3.0.0 and read-only AWS-LC static prefix restore/verify with --allow-missing.
+        # Shared action delegates mold@3.0.0 to setup-ci-tools and wires read-only AWS-LC static prefix restore/verify.
         for needle in (
-            "- name: Restore mold cache",
-            "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
-            "- name: Check preinstalled mold",
-            "- name: Install mold",
-            "tool: mold@3.0.0",
+            "- name: Setup CI tools",
+            "uses: ./actions/setup-ci-tools",
             "- name: Configure mold",
             "-C link-arg=-fuse-ld=mold",
             "- name: Compute AWS-LC prefix cache key",
@@ -508,6 +505,8 @@ class AwsLcPrefixTest(unittest.TestCase):
             "--allow-missing",
         ):
             self.assertIn(needle, setup_action)
+        tools_action = (ROOT / "actions" / "setup-ci-tools" / "action.yml").read_text(encoding="utf-8")
+        self.assertIn("tool: mold@3.0.0", tools_action)
 
         # Target cache save output and prune_caches gating.
         self.assertIn("cache_saved: ${{ steps.save_target_cache.outcome == 'success' }}", bench_body)

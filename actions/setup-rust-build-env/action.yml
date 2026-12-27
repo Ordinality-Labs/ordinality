@@ -10,12 +10,16 @@ inputs:
     description: Whether to save the packed Cargo registry cache on a cache miss.
     required: false
     default: "false"
+  save-tools:
+    description: Whether to save the bundled CI tool binaries (sccache, cargo-nextest, mold, cargo-deny) to the GitHub Actions cache on a cache miss.
+    required: false
+    default: "false"
   enable-mold:
-    description: Whether to install and configure the mold linker on supported Linux GitHub-hosted runners.
+    description: Whether to configure the mold linker on supported Linux GitHub-hosted runners.
     required: false
     default: "true"
   enable-sccache:
-    description: Whether to install and probe sccache (with GitHub Actions cache backend on GitHub-hosted runners).
+    description: Whether to probe and configure sccache (with GitHub Actions cache backend on GitHub-hosted runners).
     required: false
     default: "true"
   enable-aws-lc-prefix:
@@ -47,44 +51,11 @@ runs:
       with:
         save: ${{ inputs.save-registry }}
 
-    - name: Restore mold cache
-      id: mold_cache
-      if: inputs.enable-mold == 'true' && runner.os == 'Linux' && runner.environment == 'github-hosted'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - name: Setup CI tools
+      if: inputs.enable-mold == 'true' || inputs.enable-sccache == 'true' || inputs.save-tools == 'true'
+      uses: ./actions/setup-ci-tools
       with:
-        path: |
-          ~/.install-action/bin/mold
-          ~/.install-action/bin/ld.mold
-        key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-
-    - name: Check preinstalled mold
-      id: preinstalled_mold
-      if: inputs.enable-mold == 'true' && runner.os == 'Linux' && runner.environment == 'github-hosted'
-      shell: bash
-      run: |
-        if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-          export PATH="$HOME/.install-action/bin:$PATH"
-          echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-        fi
-        if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-          echo "mold=true" >> "$GITHUB_OUTPUT"
-        fi
-
-    - name: Install mold
-      if: inputs.enable-mold == 'true' && runner.os == 'Linux' && runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-      uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-      with:
-        tool: mold@3.0.0
-
-    - name: Save mold cache
-      if: inputs.enable-mold == 'true' && runner.os == 'Linux' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mold_cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      continue-on-error: true
-      with:
-        path: |
-          ~/.install-action/bin/mold
-          ~/.install-action/bin/ld.mold
-        key: ${{ steps.mold_cache.outputs.cache-primary-key }}
+        save: ${{ inputs.save-tools }}
 
     - name: Configure mold
       if: inputs.enable-mold == 'true' && runner.os == 'Linux' && runner.environment == 'github-hosted'
@@ -103,71 +74,6 @@ runs:
         else
           echo "mold unavailable; using the default linker"
         fi
-
-    - name: Restore sccache cache
-      id: sccache_cache
-      if: inputs.enable-sccache == 'true' && runner.environment == 'github-hosted'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: |
-          ~/.cargo/bin/sccache*
-          ~/.install-action/bin/sccache*
-        key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-
-    - name: Check preinstalled sccache
-      id: preinstalled_sccache
-      if: inputs.enable-sccache == 'true' && runner.os != 'Windows' && runner.environment == 'github-hosted'
-      shell: bash
-      run: |
-        for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-          if [[ -x "$candidate_dir/sccache" ]]; then
-            export PATH="$candidate_dir:$PATH"
-            echo "$candidate_dir" >> "$GITHUB_PATH"
-            break
-          fi
-        done
-        if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-          echo "sccache=true" >> "$GITHUB_OUTPUT"
-        fi
-
-    - name: Check preinstalled sccache (Windows)
-      id: preinstalled_sccache_win
-      if: inputs.enable-sccache == 'true' && runner.os == 'Windows' && runner.environment == 'github-hosted'
-      shell: pwsh
-      run: |
-        $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-        foreach ($candidateDir in @(
-          (Join-Path $homeDir ".cargo\bin"),
-          (Join-Path $homeDir ".install-action\bin")
-        )) {
-          if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-            $env:PATH = "$candidateDir;$env:PATH"
-            $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-            break
-          }
-        }
-        $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-        $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-        if ($ver -like "sccache 0.21.0*") {
-          "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-        }
-
-    - name: Install sccache
-      if: inputs.enable-sccache == 'true' && runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true' && steps.preinstalled_sccache_win.outputs.sccache != 'true'
-      continue-on-error: true
-      uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-      with:
-        tool: sccache@0.21.0
-
-    - name: Save sccache cache
-      if: inputs.enable-sccache == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      continue-on-error: true
-      with:
-        path: |
-          ~/.cargo/bin/sccache*
-          ~/.install-action/bin/sccache*
-        key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
 
     - name: Export GitHub Actions cache env
       if: inputs.enable-sccache == 'true' && runner.environment == 'github-hosted'

@@ -259,6 +259,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_setup_rust_build_env",
         "test_workflow_cache_keys",
     ),
+    "actions/setup-ci-tools/action.yml": (
+        "test_ci_scope_workflow_contracts",
+        "test_gha_sccache_and_scoped_caches",
+        "test_workflow_cache_keys",
+    ),
     "actions/cargo-registry-cache/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),

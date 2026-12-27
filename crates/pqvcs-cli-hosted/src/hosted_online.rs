@@ -23,6 +23,7 @@ use super::RunContext;
 use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::repo::Repo;
+use pqvcs_cli_runtime::term::ProgressReporter;
 
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 const MAX_TRANSPORT_FILE_BYTES: u64 = 65_536;
@@ -158,6 +159,8 @@ pub(crate) fn policy_pull(
     args: &PolicyPullArgs,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase("loading hosted credentials...");
     let mut pin = read_pin(repo)?;
     let client = build_hosted_client(
         repo,
@@ -173,6 +176,7 @@ pub(crate) fn policy_pull(
         expected_revision: 0,
         payload: Vec::new(),
     };
+    progress.phase("pulling policy from hosted appliance...");
     let response = client
         .exchange_permitted(
             &pin,
@@ -195,6 +199,7 @@ pub(crate) fn policy_pull(
             "appliance returned no published policy release for this scope",
         ));
     }
+    progress.finish();
     verify_and_activate_policy_bytes(
         repo,
         &mut pin,
@@ -266,6 +271,8 @@ pub(crate) fn proof_push(
     args: &ProofPushArgs,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase("loading hosted credentials...");
     let pin = read_pin(repo)?;
     let client = build_hosted_client(
         repo,
@@ -274,6 +281,7 @@ pub(crate) fn proof_push(
         args.credentials.as_ref(),
         ctx,
     )?;
+    progress.phase("preparing proof bundle...");
     let proof_path = ctx.resolve_external(&args.proof);
     let proof_bytes = read_bounded(&proof_path, MAX_PROOF_PUSH_BYTES)?;
     change_proof::decode(&proof_bytes)
@@ -287,6 +295,7 @@ pub(crate) fn proof_push(
         expected_revision: 0,
         payload,
     };
+    progress.phase("uploading proof to hosted appliance...");
     let response = client
         .exchange_permitted(
             &pin,
@@ -295,6 +304,7 @@ pub(crate) fn proof_push(
             Duration::from_millis(args.timeout_ms),
         )
         .map_err(transport_error)?;
+    progress.finish();
     if !matches!(
         response.outcome.as_str(),
         "host-accepted" | "host-inert-retry"
@@ -334,6 +344,8 @@ pub(crate) fn sync_status(
     args: &SyncStatusArgs,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase("loading hosted credentials...");
     let pin = read_pin(repo)?;
     let client = build_hosted_client(
         repo,
@@ -349,6 +361,7 @@ pub(crate) fn sync_status(
         expected_revision: 0,
         payload: Vec::new(),
     };
+    progress.phase("querying hosted appliance...");
     let response = client
         .exchange_permitted(
             &pin,
@@ -357,6 +370,7 @@ pub(crate) fn sync_status(
             Duration::from_millis(args.timeout_ms),
         )
         .map_err(transport_error)?;
+    progress.finish();
     let remote_policy = if matches!(
         response.outcome.as_str(),
         "host-accepted" | "host-inert-retry"

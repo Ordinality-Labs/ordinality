@@ -862,7 +862,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         setup_action_text = by_rel["actions/setup-rust-build-env/action.yml"].read_text(encoding="utf-8")
         for expected in (
             f"uses: {CARGO_REGISTRY_CACHE_ACTION}",
-            "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
+            "uses: ./actions/setup-ci-tools",
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=",
             "-C link-arg=-fuse-ld=mold",
             "uses: ./actions/export-gha-cache-env",
