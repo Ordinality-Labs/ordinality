@@ -487,6 +487,54 @@ fn finish_dir_entry(
     }))
 }
 
+fn prefetch_merge_dir_children(
+    cache: &mut TreeCache<'_>,
+    b_entries: &[TreeEntry],
+    o_entries: &[TreeEntry],
+    t_entries: &[TreeEntry],
+) {
+    let mut candidates: Vec<&ObjectId> = Vec::new();
+    let (mut bi, mut oi, mut ti) = (0usize, 0usize, 0usize);
+    while let Some(UnionEntry { b, o, t, .. }) =
+        next_union_entry(b_entries, o_entries, t_entries, &mut bi, &mut oi, &mut ti)
+    {
+        if o == t {
+            if o != b
+                && let Some(entry) = o
+                && entry.kind == EntryKind::Directory
+                && !cache.is_clean_conflict_summary(&entry.target)
+            {
+                candidates.push(&entry.target);
+            }
+            continue;
+        }
+        if o == b {
+            if let Some(entry) = t
+                && entry.kind == EntryKind::Directory
+                && !cache.is_clean_conflict_summary(&entry.target)
+            {
+                candidates.push(&entry.target);
+            }
+            continue;
+        }
+        if t == b {
+            if let Some(entry) = o
+                && entry.kind == EntryKind::Directory
+                && !cache.is_clean_conflict_summary(&entry.target)
+            {
+                candidates.push(&entry.target);
+            }
+            continue;
+        }
+        for entry in [b, o, t].into_iter().flatten() {
+            if entry.kind == EntryKind::Directory {
+                candidates.push(&entry.target);
+            }
+        }
+    }
+    cache.prefetch_trees(&candidates);
+}
+
 fn merge_dir_entries(
     ctx: &mut MergeCtx<'_, '_>,
     base: Option<&Tree>,
@@ -501,6 +549,7 @@ fn merge_dir_entries(
     let b_entries = base.map_or(&[][..], Tree::entries);
     let o_entries = ours.map_or(&[][..], Tree::entries);
     let t_entries = theirs.map_or(&[][..], Tree::entries);
+    prefetch_merge_dir_children(ctx.cache, b_entries, o_entries, t_entries);
     let (mut bi, mut oi, mut ti) = (0usize, 0usize, 0usize);
     let mut out = Vec::new();
 
@@ -836,5 +885,7 @@ fn try_merge_text_sides(
 
 #[cfg(test)]
 mod conflict_memo_tests;
+#[cfg(test)]
+mod prefetch_tests;
 #[cfg(test)]
 mod tests;

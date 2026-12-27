@@ -146,6 +146,14 @@ pub fn validate_ord_tree_budget_cached(
                 stats.add_entry(entry.name.len(), None)?;
             }
         }
+        if budget.check_depth(depth.saturating_add(1)).is_ok() {
+            let candidates: Vec<&ObjectId> = pending_dirs
+                .iter()
+                .map(|(_, id)| id)
+                .filter(|id| !matches!(cache.stats.entries.get(*id), Some((Some(_), _))))
+                .collect();
+            cache.prefetch_trees(&candidates);
+        }
         pending_dirs.reverse();
         Ok(Frame {
             id,

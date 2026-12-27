@@ -9,6 +9,10 @@ use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use super::tree::{join, SubtreeConflictSummary, TreeBudget, TreeCache, TreeStats};
 use crate::error::CliError;
 
+/// Maximum leading child directories prefetched per level by early-exit
+/// conflict walkers so an early conflict hit does not over-fetch.
+const EARLY_EXIT_PREFETCH_LIMIT: usize = 16;
+
 enum FirstConflictOutcome {
     Found(Vec<u8>),
     Clean(TreeStats),
@@ -42,6 +46,50 @@ fn cmp_entry_path_order(a: &TreeEntry, b: &TreeEntry) -> Ordering {
 }
 
 impl TreeCache<'_> {
+    fn prefetch_conflict_probe_dirs(&mut self, entries: &[TreeEntry], stop_on_conflicted: bool) {
+        let mut candidates: Vec<&ObjectId> = Vec::with_capacity(EARLY_EXIT_PREFETCH_LIMIT);
+        for entry in entries {
+            if candidates.len() >= EARLY_EXIT_PREFETCH_LIMIT {
+                break;
+            }
+            match entry.kind {
+                EntryKind::Conflict => break,
+                EntryKind::Directory => match self.peek_conflict_summary(&entry.target) {
+                    Some(SubtreeConflictSummary::Conflicted) if stop_on_conflicted => break,
+                    Some(SubtreeConflictSummary::Clean(_)) => {}
+                    _ => candidates.push(&entry.target),
+                },
+                EntryKind::File
+                | EntryKind::Executable
+                | EntryKind::Symlink
+                | EntryKind::Submodule => {}
+            }
+        }
+        self.prefetch_trees(&candidates);
+    }
+
+    fn prefetch_conflict_probe_entry_refs(&mut self, entries: &[&TreeEntry]) {
+        let mut candidates: Vec<&ObjectId> = Vec::with_capacity(EARLY_EXIT_PREFETCH_LIMIT);
+        for &entry in entries {
+            if candidates.len() >= EARLY_EXIT_PREFETCH_LIMIT {
+                break;
+            }
+            match entry.kind {
+                EntryKind::Conflict => break,
+                EntryKind::Directory => {
+                    if !self.is_clean_conflict_summary(&entry.target) {
+                        candidates.push(&entry.target);
+                    }
+                }
+                EntryKind::File
+                | EntryKind::Executable
+                | EntryKind::Symlink
+                | EntryKind::Submodule => {}
+            }
+        }
+        self.prefetch_trees(&candidates);
+    }
+
     /// True when the tree rooted at `root` contains at least one
     /// [`EntryKind::Conflict`] entry, enforced under [`TreeBudget`] bounds
     /// with per-subtree conflict summary memoization in [`TreeCache`].
@@ -74,6 +122,7 @@ impl TreeCache<'_> {
             prefix_len,
             tree.entries().iter().map(|entry| entry.name.len()),
         )?;
+        self.prefetch_conflict_probe_dirs(tree.entries(), true);
         let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
         let child_depth = depth.saturating_add(1);
         let mut stats = TreeStats::default();
@@ -177,6 +226,7 @@ impl TreeCache<'_> {
 
         let mut stats = TreeStats::default();
         if is_sorted {
+            self.prefetch_conflict_probe_dirs(entries, false);
             for entry in entries {
                 if let Some(found) =
                     self.visit_first_conflict_entry(entry, prefix, depth, budget, &mut stats)?
@@ -191,6 +241,7 @@ impl TreeCache<'_> {
         } else {
             let mut ordered: Vec<&TreeEntry> = entries.iter().collect();
             ordered.sort_by(|a, b| cmp_entry_path_order(a, b));
+            self.prefetch_conflict_probe_entry_refs(&ordered);
             for entry in ordered {
                 if let Some(found) =
                     self.visit_first_conflict_entry(entry, prefix, depth, budget, &mut stats)?
@@ -309,6 +360,15 @@ impl TreeCache<'_> {
             prefix.len(),
             tree.entries().iter().map(|entry| entry.name.len()),
         )?;
+        let candidates: Vec<&ObjectId> = tree
+            .entries()
+            .iter()
+            .filter(|entry| {
+                entry.kind == EntryKind::Directory && !self.is_clean_conflict_summary(&entry.target)
+            })
+            .map(|entry| &entry.target)
+            .collect();
+        self.prefetch_trees(&candidates);
         let mut stats = Some(TreeStats::default());
         let child_depth = depth.saturating_add(1);
         let sep_prefix_len = prefix.len().saturating_add(usize::from(!prefix.is_empty()));
@@ -413,7 +473,17 @@ impl TreeCache<'_> {
         };
 
         let mut memo: HashMap<ObjectId, (TreeStats, usize)> = HashMap::new();
-        let mut stack = vec![make_frame(root.clone(), &root_tree, None, 0)?];
+        let root_frame = make_frame(root.clone(), &root_tree, None, 0)?;
+        {
+            let candidates: Vec<&ObjectId> = root_frame
+                .pending_dirs
+                .iter()
+                .rev()
+                .map(|(_, id)| id)
+                .collect();
+            self.prefetch_trees(&candidates);
+        }
+        let mut stack = vec![root_frame];
         loop {
             let mut next_child = None;
             {
@@ -447,12 +517,16 @@ impl TreeCache<'_> {
                 }
             }
             if let Some((name_len, child_id, sub_tree, child_depth)) = next_child {
-                stack.push(make_frame(
-                    child_id,
-                    &sub_tree,
-                    Some(name_len),
-                    child_depth,
-                )?);
+                let child_frame = make_frame(child_id, &sub_tree, Some(name_len), child_depth)?;
+                let candidates: Vec<&ObjectId> = child_frame
+                    .pending_dirs
+                    .iter()
+                    .rev()
+                    .map(|(_, id)| id)
+                    .filter(|id| !memo.contains_key(*id))
+                    .collect();
+                self.prefetch_trees(&candidates);
+                stack.push(child_frame);
                 continue;
             }
             let Some(frame) = stack.pop() else {
