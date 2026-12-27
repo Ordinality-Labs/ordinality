@@ -226,3 +226,159 @@ fn recovery_does_not_flag_unborn_head_after_prerequisite_delete_as_interference(
         "HEAD pointing to deleted branch Foo between split transactions must not be flagged as interference"
     );
 }
+
+#[test]
+fn export_exact_case_df_swaps_succeed_for_both_ignorecase_modes() {
+    for ignorecase in [false, true] {
+        let mut scratch = Scratch::new();
+        scratch.git(&[
+            "config",
+            "core.ignorecase",
+            if ignorecase { "true" } else { "false" },
+        ]);
+
+        let tree = store(&scratch.fixture.repo, &Tree::empty()).unwrap();
+        let tip = store(
+            &scratch.fixture.repo,
+            &Change {
+                id: ChangeId([31; 16]),
+                parents: vec![],
+                predecessors: vec![],
+                tree,
+                description: b"initial exact-case df\n".to_vec(),
+                time: 1_700_000_000_000,
+            },
+        )
+        .unwrap();
+        let save_only_branch = |scratch: &mut Scratch, tag: u8, branch: &[u8]| {
+            let wc = store(
+                &scratch.fixture.repo,
+                &Change {
+                    id: ChangeId([tag; 16]),
+                    parents: vec![tip.clone()],
+                    predecessors: vec![],
+                    tree: store(&scratch.fixture.repo, &Tree::empty()).unwrap(),
+                    description: b"working copy\n".to_vec(),
+                    time: 1_700_000_000_000,
+                },
+            )
+            .unwrap();
+            let view = View::new(wc.clone(), vec![(branch.to_vec(), tip.clone())]).unwrap();
+            record(
+                &scratch.fixture.repo,
+                &mut scratch.fixture.idx,
+                &scratch.fixture.device,
+                op_type::SAVE,
+                &view,
+                &[tip.clone(), wc],
+                None,
+            )
+            .unwrap();
+        };
+
+        scratch.git(&["symbolic-ref", "HEAD", "refs/heads/foo/bar"]);
+        save_only_branch(&mut scratch, 32, b"foo/bar");
+        scratch.export().unwrap();
+        let refs_initial =
+            String::from_utf8(scratch.git(&["for-each-ref", "--format=%(refname)", "refs/heads"]))
+                .unwrap();
+        assert_eq!(refs_initial.trim(), "refs/heads/foo/bar");
+
+        // Exact-case D/F swap: foo/bar -> foo.
+        save_only_branch(&mut scratch, 33, b"foo");
+        scratch.export().unwrap();
+        let refs_parent =
+            String::from_utf8(scratch.git(&["for-each-ref", "--format=%(refname)", "refs/heads"]))
+                .unwrap();
+        assert_eq!(
+            refs_parent.trim(),
+            "refs/heads/foo",
+            "ignorecase={ignorecase}"
+        );
+        assert!(
+            scratch.git_dir().join("logs/refs/heads/foo").is_file(),
+            "reflog file for refs/heads/foo must exist (ignorecase={ignorecase})"
+        );
+
+        // Reverse exact-case D/F swap: foo -> foo/bar.
+        save_only_branch(&mut scratch, 34, b"foo/bar");
+        scratch.export().unwrap();
+        let refs_child =
+            String::from_utf8(scratch.git(&["for-each-ref", "--format=%(refname)", "refs/heads"]))
+                .unwrap();
+        assert_eq!(
+            refs_child.trim(),
+            "refs/heads/foo/bar",
+            "ignorecase={ignorecase}"
+        );
+    }
+}
+
+#[test]
+fn resume_export_completes_interrupted_exact_case_df_swap() {
+    let mut scratch = Scratch::new();
+    scratch.git(&["config", "core.ignorecase", "false"]);
+
+    let tree = store(&scratch.fixture.repo, &Tree::empty()).unwrap();
+    let tip = store(
+        &scratch.fixture.repo,
+        &Change {
+            id: ChangeId([41; 16]),
+            parents: vec![],
+            predecessors: vec![],
+            tree,
+            description: b"initial resume df\n".to_vec(),
+            time: 1_700_000_000_000,
+        },
+    )
+    .unwrap();
+    let save_only_branch = |scratch: &mut Scratch, tag: u8, branch: &[u8]| {
+        let wc = store(
+            &scratch.fixture.repo,
+            &Change {
+                id: ChangeId([tag; 16]),
+                parents: vec![tip.clone()],
+                predecessors: vec![],
+                tree: store(&scratch.fixture.repo, &Tree::empty()).unwrap(),
+                description: b"working copy\n".to_vec(),
+                time: 1_700_000_000_000,
+            },
+        )
+        .unwrap();
+        let view = View::new(wc.clone(), vec![(branch.to_vec(), tip.clone())]).unwrap();
+        record(
+            &scratch.fixture.repo,
+            &mut scratch.fixture.idx,
+            &scratch.fixture.device,
+            op_type::SAVE,
+            &view,
+            &[tip.clone(), wc],
+            None,
+        )
+        .unwrap();
+    };
+
+    scratch.git(&["symbolic-ref", "HEAD", "refs/heads/foo/bar"]);
+    save_only_branch(&mut scratch, 42, b"foo/bar");
+    scratch.export().unwrap();
+
+    // Save replacement branch `foo` and interrupt export right after writing the pending marker.
+    save_only_branch(&mut scratch, 43, b"foo");
+    interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
+    let pending_path = scratch.fixture.repo.root().join(".ord/git/export-pending");
+    assert!(
+        pending_path.is_file(),
+        "export-pending marker must exist after interrupted export"
+    );
+
+    // Resuming the interrupted export must complete the D/F swap and remove export-pending.
+    scratch.resume().unwrap();
+    assert!(
+        !pending_path.exists(),
+        "export-pending marker must be removed after resume_export"
+    );
+    let refs_after_resume =
+        String::from_utf8(scratch.git(&["for-each-ref", "--format=%(refname)", "refs/heads"]))
+            .unwrap();
+    assert_eq!(refs_after_resume.trim(), "refs/heads/foo");
+}
