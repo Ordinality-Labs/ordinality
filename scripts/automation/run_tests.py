@@ -283,6 +283,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_githooks_pre_commit",
         "test_githooks_pre_push",
     ),
+    "scripts/automation/githooks_standalone_packages_test.py": (
+        "test_githooks_pre_commit",
+        "test_githooks_pre_push",
+    ),
     "scripts/automation/githooks_parallel_test.py": (
         "test_githooks_pre_commit",
         "test_githooks_pre_push",

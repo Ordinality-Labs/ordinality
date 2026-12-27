@@ -13,6 +13,9 @@ try:
     from scripts.automation.githooks_binary_replay_test import PreCommitBinaryReplayHooksMixin
     from scripts.automation.githooks_parallel_test import ParallelPreCommitHooksMixin
     from scripts.automation.githooks_rustfmt_test import RustfmtPreCommitHooksMixin
+    from scripts.automation.githooks_standalone_packages_test import (
+        PreCommitStandalonePackagesHooksMixin,
+    )
     from scripts.automation.githooks_test_support import (
         GitHooksTestBase,
         NOREPLY_EMAIL,
@@ -30,6 +33,7 @@ except ModuleNotFoundError:
     from githooks_binary_replay_test import PreCommitBinaryReplayHooksMixin
     from githooks_parallel_test import ParallelPreCommitHooksMixin
     from githooks_rustfmt_test import RustfmtPreCommitHooksMixin
+    from githooks_standalone_packages_test import PreCommitStandalonePackagesHooksMixin
     from githooks_test_support import (
         GitHooksTestBase,
         NOREPLY_EMAIL,
@@ -47,6 +51,7 @@ except ModuleNotFoundError:
 
 class PreCommitHooksTest(
     PreCommitBinaryReplayHooksMixin,
+    PreCommitStandalonePackagesHooksMixin,
     ParallelPreCommitHooksMixin,
     RustfmtPreCommitHooksMixin,
     GitHooksTestBase,
