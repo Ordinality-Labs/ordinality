@@ -36,6 +36,7 @@ use crate::error::CliError;
 use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::wc::state::WcState;
+use pqvcs_cli_runtime::term::ProgressReporter;
 
 mod temp_cleanup;
 use temp_cleanup::{
@@ -146,7 +147,15 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
         LockMode::Write
     };
     let repo = ctx.open_repo(lock_mode)?;
-    let summary = gc_repo_with_key_store(&repo, args, SystemClock.now(), ctx.key_store_dir())?;
+    let mut progress = ProgressReporter::new(ctx);
+    let summary = gc_repo_with_key_store(
+        &repo,
+        args,
+        SystemClock.now(),
+        ctx.key_store_dir(),
+        Some(&mut progress),
+    )?;
+    progress.finish();
     if ctx.is_json() {
         json::print_success_stream(ctx, "gc", |w| write_summary_json(w, &summary))?;
     } else {
@@ -157,7 +166,7 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Runs garbage collection and packfile compaction on an already-opened `repo`.
 pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, CliError> {
-    gc_repo_with_key_store(repo, args, now_ms, None)
+    gc_repo_with_key_store(repo, args, now_ms, None, None)
 }
 
 fn gc_repo_with_key_store(
@@ -165,12 +174,20 @@ fn gc_repo_with_key_store(
     args: &GcArgs,
     now_ms: u64,
     key_store_dir: Option<&Path>,
+    mut progress: Option<&mut ProgressReporter<'_>>,
 ) -> Result<GcSummary, CliError> {
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("checking garbage collection guard...");
+    }
     let guard::GuardOutcome {
         guard_blocked,
         blocking_orphans,
         rescued_revision,
     } = guard::evaluate_guard(repo, args, now_ms, key_store_dir)?;
+
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("reading operation log...");
+    }
 
     repo.verify_oplog_owner()?;
     let oplog_path = repo.dir().join("oplog");
@@ -200,6 +217,9 @@ fn gc_repo_with_key_store(
             .collect::<HashSet<ObjectId>>(),
     );
 
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("scanning reachable objects...");
+    }
     let ReachableWalk {
         reachable,
         order_meta,
@@ -211,6 +231,7 @@ fn gc_repo_with_key_store(
         &pack_snapshot,
         args.verify,
         !args.dry_run,
+        progress.as_deref_mut(),
     )?;
 
     let mut to_pack: Vec<ObjectId> = Vec::new();
@@ -342,6 +363,13 @@ fn gc_repo_with_key_store(
     let mut loose_bytes_removed: u64 = 0;
 
     if should_consolidate {
+        if let Some(p) = progress.as_deref_mut() {
+            p.phase_with_count(
+                "consolidating packfiles...",
+                to_u64(reachable_matching.len()),
+                None,
+            );
+        }
         let consolidation: PackConsolidationSummary =
             store.consolidate_packs(retained_loose, &reachable_matching)?;
         packed_objects = consolidation.pack.object_count;
@@ -359,6 +387,9 @@ fn gc_repo_with_key_store(
             loose_bytes_removed = loose_bytes_removed.saturating_add(stats.bytes_removed);
         }
     } else if !to_pack.is_empty() {
+        if let Some(p) = progress.as_deref_mut() {
+            p.phase_with_count("packing loose objects...", to_u64(to_pack.len()), None);
+        }
         let pack_summary = store.pack_prepared_objects(retained_loose, &to_pack)?;
         packed_objects = pack_summary.object_count;
         packed_uncompressed_bytes = pack_summary.uncompressed_bytes;
@@ -369,6 +400,10 @@ fn gc_repo_with_key_store(
         let stats = store.remove_loose_objects(&to_pack)?;
         loose_removed = loose_removed.saturating_add(stats.files_removed);
         loose_bytes_removed = loose_bytes_removed.saturating_add(stats.bytes_removed);
+    }
+
+    if let Some(p) = progress {
+        p.phase("pruning unreachable objects and temporary files...");
     }
 
     if !redundant_loose.is_empty() {
@@ -470,6 +505,7 @@ fn collect_reachable(
     pack_snapshot: &PackIndexSnapshot,
     verify: bool,
     retain_loose: bool,
+    mut progress: Option<&mut ProgressReporter<'_>>,
 ) -> Result<ReachableWalk, CliError> {
     let store = repo.store();
     let pool = BatchWorkerPool::new(MAX_OBJECT_WALK_WORKERS);
@@ -588,6 +624,9 @@ fn collect_reachable(
                     }
                 }
             }
+        }
+        if let Some(p) = progress.as_deref_mut() {
+            p.set_count(to_u64(seen.len()), None);
         }
     }
 
