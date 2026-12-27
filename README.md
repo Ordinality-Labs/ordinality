@@ -410,7 +410,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord rehearse` | Rehearse candidate branches and pull requests in memory without modifying the working copy or refs (`inventory`, `pairs`, `plan`, `package`, `pr`). |
 
 > **Experimental preview command (hidden from default `ord --help`):**
-> `ord hosted` (strictly local, offline enrollment pins, signed policies, and sync gates; never contacts a remote server) remains available for opted-in evaluation and qualification. Run `ord hosted --help` to inspect its subcommands.
+> `ord hosted` (offline enrollment pins, signed policies, and sync gates by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) remains available for opted-in evaluation and qualification. Run `ord hosted --help` to inspect its subcommands.
 
 ## Important limitations
 
