@@ -14,8 +14,10 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use pqvcs_bench::chunking::run_chunking;
-use pqvcs_bench::output::{write_results, Environment};
+use pqvcs_bench::output::{write_results_with_storage, Environment};
 use pqvcs_bench::runner::{run_all, BenchConfig, BenchError};
+use pqvcs_bench::storage::StorageReports;
+use pqvcs_bench::suites::{Suite, SuiteArg};
 use pqvcs_bench::workload::CHANGE_SIZES;
 
 /// Runs the Experiment 1 benchmark and writes results.md, results.csv and
@@ -38,6 +40,10 @@ struct Args {
     /// Size of the chunking report's file, in MiB.
     #[arg(long, default_value_t = 64)]
     chunking_file_mib: usize,
+    /// Benchmark suites to run, comma separated
+    /// (action-log, chunking, read, packfile, fs-batch, crc32c, all).
+    #[arg(long, value_delimiter = ',', value_enum, default_value = "all")]
+    suites: Vec<SuiteArg>,
     /// The workload seed.
     #[arg(long, default_value_t = 1)]
     seed: u64,
@@ -47,6 +53,7 @@ struct Args {
 }
 
 fn run(args: Args) -> Result<(), BenchError> {
+    let suites = Suite::resolve(&args.suites);
     let config = BenchConfig {
         seed: args.seed,
         writers: args.writers,
@@ -54,29 +61,43 @@ fn run(args: Args) -> Result<(), BenchError> {
         actions_per_config: args.actions_per_config,
         batch_size: args.batch_size,
         chunking_file_mib: args.chunking_file_mib,
+        suites,
         out: args.out,
     };
-    // Log files and chunking FsStore trials go in a scratch directory under --out,
+    // Log files and per-trial FsStore fixtures go in a scratch directory under --out,
     // removed afterwards.
     let scratch = config
         .out
         .join(format!(".bench-scratch-{}", std::process::id()));
     std::fs::create_dir_all(&scratch)?;
     let bench_result = (|| -> Result<_, BenchError> {
-        let results = run_all(&config, &scratch, &mut |line| eprintln!("running {line}"))?;
-        eprintln!("running chunking report ({} MiB)", config.chunking_file_mib);
-        let chunking = run_chunking(config.seed, config.chunking_file_mib, Some(&scratch))?;
-        Ok((results, chunking))
+        let results = if config.suites.contains(&Suite::ActionLog) {
+            run_all(&config, &scratch, &mut |line| eprintln!("running {line}"))?
+        } else {
+            Vec::new()
+        };
+        let chunking = if config.suites.contains(&Suite::Chunking) {
+            eprintln!("running chunking report ({} MiB)", config.chunking_file_mib);
+            run_chunking(config.seed, config.chunking_file_mib, Some(&scratch))?
+        } else {
+            Vec::new()
+        };
+        let storage =
+            StorageReports::run_selected(&config.suites, config.seed, &scratch, &mut |line| {
+                eprintln!("running {line}")
+            })?;
+        Ok((results, chunking, storage))
     })();
     // Only files this run created are removed.
     let _ = std::fs::remove_dir_all(&scratch);
-    let (results, chunking) = bench_result?;
-    write_results(
+    let (results, chunking, storage) = bench_result?;
+    write_results_with_storage(
         &config.out,
         &Environment::detect(config.seed),
         &config,
         &results,
         &chunking,
+        &storage,
     )?;
     eprintln!("wrote results to {}", config.out.display());
     Ok(())
