@@ -7,7 +7,9 @@ use std::rc::Rc;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
-use pqvcs_kernel::object::{check_object, Blob, ObjectKind};
+#[cfg(any(doc, test))]
+use pqvcs_kernel::object::Blob;
+use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::{DecodeError, KernelError};
 
@@ -32,6 +34,7 @@ const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 
 mod budget;
 pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
+mod prefetch;
 
 /// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
 /// DAG budget validation before performing per-path I/O.
@@ -563,51 +566,6 @@ impl<'a> TreeCache<'a> {
             }
             Err(e) => Err(KernelError::from(e).into()),
         }
-    }
-
-    /// Reads and validates an object once, returning either a cached [`Tree`]
-    /// or its [`ObjectKind`] (`None` for an unknown record tag).
-    pub fn inspect_object(&mut self, id: &ObjectId) -> Result<CachedObject, CliError> {
-        if let Some(Some(tree)) = self.trees.get(id) {
-            return Ok(CachedObject::Tree(Rc::clone(tree)));
-        }
-        if let Some(&kind) = self.kinds.get(id) {
-            return Ok(CachedObject::Other(kind));
-        }
-        let bytes = self.store.get(id)?;
-        let is_tree_tag = bytes
-            .strip_prefix(Tree::TAG.name().as_bytes())
-            .is_some_and(|rest| rest.first() == Some(&0));
-        if is_tree_tag {
-            let tree = Rc::new(Tree::decode(&bytes).map_err(KernelError::from)?);
-            self.trees.insert(id.clone(), Some(Rc::clone(&tree)));
-            return Ok(CachedObject::Tree(tree));
-        }
-        let kind = match check_object(&bytes) {
-            Ok(k) => Some(k),
-            Err(DecodeError::UnknownRecord { .. }) => None,
-            Err(e) => return Err(KernelError::from(e).into()),
-        };
-        if kind == Some(ObjectKind::Blob) && !self.blobs.contains_key(id) {
-            let header_len = Blob::TAG.name().len().saturating_add(5);
-            let est_len = bytes.len().saturating_sub(header_len);
-            if est_len <= self.max_blob_bytes
-                && self.blob_bytes.saturating_add(est_len) <= self.blob_budget
-                && let Ok(blob) = Blob::decode(&bytes)
-            {
-                let len = blob.content.len();
-                if len <= self.max_blob_bytes
-                    && self.blob_bytes.saturating_add(len) <= self.blob_budget
-                {
-                    self.blob_bytes = self.blob_bytes.saturating_add(len);
-                    self.peak_blob_bytes = self.peak_blob_bytes.max(self.blob_bytes);
-                    self.blobs.insert(id.clone(), Rc::from(blob.content));
-                }
-            }
-        }
-        self.trees.insert(id.clone(), None);
-        self.kinds.insert(id.clone(), kind);
-        Ok(CachedObject::Other(kind))
     }
 
     /// Classifies `entry` under [`EmptyDirs::Keep`] semantics.
