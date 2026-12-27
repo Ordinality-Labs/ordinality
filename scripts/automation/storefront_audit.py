@@ -103,7 +103,7 @@ GIT_WORKFLOW_DESCRIPTION_RE = re.compile(
 )
 NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 README_WALKTHROUGH_URL_RE = re.compile(
-    r"Launch hosted walkthrough:\*\*\s*\[[^\]]+\]\((https?://[^)\s]+)\)",
+    r"(?:Launch hosted walkthrough|Hosted docs and interactive walkthrough):\*\*[^\n]*?\[[^\]]+\]\((https?://[^)\s]+)\)",
     re.IGNORECASE,
 )
 
