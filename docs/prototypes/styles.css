@@ -3830,6 +3830,18 @@ input[type="range"].timeline-scrubber::-moz-range-thumb {
   color: var(--ink-subtle);
 }
 
+#view-action-log .card-top-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#view-action-log .card-proof-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  line-height: 1.4;
+}
+
 #view-action-log .card-time {
   color: var(--ink-subtle);
 }
@@ -4323,6 +4335,42 @@ input[type="range"].timeline-scrubber::-moz-range-thumb {
   border-top: 1px solid var(--hairline);
 }
 
+#view-action-log .checklist-row.is-refused {
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--del-num);
+  background-color: var(--del-bg);
+}
+
+#view-action-log .checklist-row.is-refused dt,
+#view-action-log .checklist-row.is-refused dd {
+  color: var(--del-fg);
+  font-weight: 600;
+}
+
+#view-action-log .checklist-row.is-incomplete {
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--warn-border);
+  background-color: var(--warn-tint);
+}
+
+#view-action-log .checklist-row.is-incomplete dt,
+#view-action-log .checklist-row.is-incomplete dd {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+#view-action-log .text-refused {
+  color: var(--del-fg);
+  font-weight: 600;
+}
+
+#view-action-log .text-incomplete {
+  color: var(--warn);
+  font-weight: 600;
+}
+
 #view-action-log .proof-run-status {
   margin-top: 10px;
   padding-top: 8px;
@@ -4330,6 +4378,24 @@ input[type="range"].timeline-scrubber::-moz-range-thumb {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--cobalt);
+}
+
+#view-action-log .proof-run-status.is-refused {
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--del-num);
+  background-color: var(--del-bg);
+  color: var(--del-fg);
+  font-weight: 600;
+}
+
+#view-action-log .proof-run-status.is-incomplete {
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--warn-border);
+  background-color: var(--warn-tint);
+  color: var(--warn);
+  font-weight: 600;
 }
 
 /* ── Compact Bottom Static Prototype Disclosure Footer ─────────────────── */

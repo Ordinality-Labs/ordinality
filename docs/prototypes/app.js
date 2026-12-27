@@ -39,140 +39,187 @@
     'hosted-policy-gates': 'Hosted Policy — Ordinality Prototype Suite'
   };
 
-  var ACTION_LOG_ITEMS = {
-    '4092': {
-      id: '4092',
-      title: 'Human Checkpoint',
-      actor: 'human',
-      node: 'human:dan',
-      proofId: 'pcc_1b049a12',
-      bridgeId: 'ord-change-4b20',
-      conflictId: 'session-rs',
-      subtitle: 'actor: human:dan · device-signed checkpoint · 1 file in src/auth/',
-      proof: {
-        pccHash: 'sha384:4d19a7c2...e14f',
-        sigStatus: 'Valid (Local Keyring)',
-        verifiedAt: '2025-05-12T14:25:18Z',
-        cliCmd: 'ord proof verify .ord/proofs/4092.ocp --json',
-        rootHash: '0x4092bc81e7f09a33d5c1',
-        parent: '#4091 (Agent Run #8f2a)'
-      },
-      warrant: {
-        title: 'Direct Human Device Key',
-        desc: 'Human checkpoints are signed directly by the local device key without a delegated agent warrant.',
-        delegatedBy: 'Local Device Owner (dan)',
-        assignee: 'human:dan',
-        paths: 'repo-wide (direct checkpoint)',
-        ttl: 'n/a (device key)'
-      },
-      files: [
-        {
-          path: 'src/auth/cookie.rs',
-          stats: '+2 -1',
-          lines: [
-            { kind: 'ctx', oldNo: '18', newNo: '18', code: '  pub fn is_cookie_expired(now: u64, expires_at: u64) -> bool {' },
-            { kind: 'del', oldNo: '19', newNo: '', code: '-     now > expires_at' },
-            { kind: 'add', oldNo: '', newNo: '19', code: '+     // Fail closed at the exact expiry boundary.' },
-            { kind: 'add', oldNo: '', newNo: '20', code: '+     now >= expires_at' },
-            { kind: 'ctx', oldNo: '20', newNo: '21', code: '  }' }
-          ]
-        }
-      ]
-    },
-    '4091': {
-      id: '4091',
-      title: 'Agent Run #8f2a',
-      actor: 'agent',
-      node: 'agent:refactor-bot',
-      proofId: 'pcc_8f2a9c41',
-      bridgeId: 'ord-change-3e90',
-      conflictId: 'token-rs',
-      subtitle: 'actor: agent:refactor-bot · warrant: #w-92 · 4 files in src/auth/',
-      proof: {
-        pccHash: 'sha384:9f82c1e4...7b0a',
-        sigStatus: 'Valid (Local Keyring)',
-        verifiedAt: '2025-05-12T14:22:09Z',
-        cliCmd: 'ord proof verify .ord/proofs/4091.ocp --json',
-        rootHash: '0x8f2a99c01b4e7d22a10f',
-        parent: '#4090 (.git Bridge)'
-      },
-      warrant: {
-        title: 'Warrant #w-92',
-        desc: 'Explicit scoped authorization binding agent mutations to declared paths.',
-        delegatedBy: 'Human: dan',
-        assignee: 'agent:refactor-bot',
-        paths: 'src/auth/*',
-        ttl: '42m'
-      },
-      files: [
-        {
-          path: 'src/auth/token.rs',
-          stats: '+3 -2',
-          lines: [
-            { kind: 'ctx', oldNo: '42', newNo: '42', code: '  pub fn verify_session(&self, token: &str) -> Result<Claims, AuthError> {' },
-            { kind: 'del', oldNo: '43', newNo: '', code: '-     if token.is_legacy() { return Ok(Claims::default()); }' },
-            { kind: 'del', oldNo: '44', newNo: '', code: '-     let ttl = self.config.max_age;' },
-            { kind: 'add', oldNo: '', newNo: '43', code: '+     if token.is_legacy() { return Err(AuthError::LegacyTokenRejected); }' },
-            { kind: 'add', oldNo: '', newNo: '44', code: '+     let ttl = self.config.sliding_refresh_window();' },
-            { kind: 'add', oldNo: '', newNo: '45', code: '+     self.audit_log.record_check(token.kid());' },
-            { kind: 'ctx', oldNo: '45', newNo: '46', code: '      self.decode_with_ttl(token, ttl)' }
-          ]
+  function createInitialActionLogSeed() {
+    return [
+      {
+        id: '4092',
+        opId: 'op_91f3a8',
+        runId: null,
+        changeId: 'ord-change-4b20',
+        title: 'Human Checkpoint',
+        actor: 'human',
+        actorType: 'human',
+        node: 'human:dan',
+        delegationNode: 'human:dan',
+        timeLabel: '2m ago',
+        summaryHtml:
+          '<span class="actor-human">dan</span> saved <span class="summary-strong">"Fix session cookie expiry check"</span>',
+        summaryMuted: false,
+        summary: 'dan saved "Fix session cookie expiry check"',
+        proofId: 'pcc_1b049a12',
+        bridgeId: 'ord-change-4b20',
+        conflictId: 'session-rs',
+        warrantTag: null,
+        reversible: true,
+        reverted: false,
+        preservedLabel: 'prior checkpoints',
+        paths: ['src/auth/cookie.rs'],
+        subtitle: 'actor: human:dan · device-signed checkpoint · 1 file in src/auth/',
+        proof: {
+          pccHash: 'sha384:4d19a7c2...e14f',
+          sigStatus: 'Valid (Local Keyring)',
+          verifiedAt: '2025-05-12T14:25:18Z',
+          cliCmd: 'ord proof verify .ord/proofs/pcc_1b049a12.ocp --json',
+          rootHash: '0x4092bc81e7f09a33d5c1',
+          parent: '#4091 (Agent Run #8f2a)'
         },
-        {
-          path: 'src/auth/session.rs',
-          stats: '+2 -1',
-          lines: [
-            { kind: 'ctx', oldNo: '11', newNo: '11', code: '  pub fn sliding_refresh_window(&self) -> u64 {' },
-            { kind: 'del', oldNo: '12', newNo: '', code: '-     self.max_age' },
-            { kind: 'add', oldNo: '', newNo: '12', code: '+     self.max_age.min(self.refresh_cap)' },
-            { kind: 'add', oldNo: '', newNo: '13', code: '+     // Bounded by warrant-reviewed auth policy.' },
-            { kind: 'ctx', oldNo: '13', newNo: '14', code: '  }' }
-          ]
-        }
-      ]
-    },
-    '4090': {
-      id: '4090',
-      title: '.git Bridge Synced',
-      actor: 'human',
-      node: 'root',
-      proofId: 'pcc_7c1b02e8',
-      bridgeId: 'ord-change-7c1b',
-      conflictId: 'token-rs',
-      subtitle: 'actor: repo-root · git bridge import · 1 ref synchronized',
-      proof: {
-        pccHash: 'sha384:2a71e09b...c318',
-        sigStatus: 'Valid (Local Keyring)',
-        verifiedAt: '2025-05-12T14:13:02Z',
-        cliCmd: 'ord proof verify .ord/proofs/4090.ocp --json',
-        rootHash: '0x409077a4d2c91b00e821',
-        parent: 'Git HEAD (refs/heads/main)'
+        warrant: {
+          title: 'Direct Human Device Key',
+          desc: 'Human checkpoints are signed directly by the local device key without a delegated agent warrant.',
+          delegatedBy: 'Local Device Owner (dan)',
+          assignee: 'human:dan',
+          paths: 'repo-wide (direct checkpoint)',
+          ttl: 'n/a (device key)'
+        },
+        files: [
+          {
+            path: 'src/auth/cookie.rs',
+            stats: '+2 -1',
+            lines: [
+              { kind: 'ctx', oldNo: '18', newNo: '18', code: '  pub fn is_cookie_expired(now: u64, expires_at: u64) -> bool {' },
+              { kind: 'del', oldNo: '19', newNo: '', code: '-     now > expires_at' },
+              { kind: 'add', oldNo: '', newNo: '19', code: '+     // Fail closed at the exact expiry boundary.' },
+              { kind: 'add', oldNo: '', newNo: '20', code: '+     now >= expires_at' },
+              { kind: 'ctx', oldNo: '20', newNo: '21', code: '  }' }
+            ]
+          }
+        ]
       },
-      warrant: {
-        title: 'Local .git Bridge Record',
-        desc: 'Bridge records attest the imported Git tree state; Git author fields remain unverified claims.',
-        delegatedBy: 'Repo Root (colocated .git)',
-        assignee: 'git-bridge',
-        paths: 'refs/ord/bridge/main',
-        ttl: 'n/a (bridge sync)'
+      {
+        id: '4091',
+        opId: 'op_91f4c2',
+        runId: '8f2a',
+        changeId: 'ord-change-3e90',
+        title: 'Agent Run #8f2a',
+        actor: 'agent',
+        actorType: 'agent',
+        node: 'agent:refactor-bot',
+        delegationNode: 'agent:refactor-bot',
+        timeLabel: '5m ago',
+        summaryHtml:
+          '<span class="actor-agent">agent:refactor-bot</span> modified <span class="summary-mono">4 files in src/auth/</span>',
+        summaryMuted: false,
+        summary: 'agent:refactor-bot modified 4 files in src/auth/',
+        proofId: 'pcc_8f2a9c41',
+        bridgeId: 'ord-change-3e90',
+        conflictId: 'token-rs',
+        warrantTag: 'Warrant #w-92',
+        reversible: true,
+        reverted: false,
+        preservedLabel: '#4092',
+        paths: ['src/auth/token.rs', 'src/auth/session.rs'],
+        subtitle: 'actor: agent:refactor-bot · warrant: #w-92 · 4 files in src/auth/',
+        proof: {
+          pccHash: 'sha384:9f82c1e4...7b0a',
+          sigStatus: 'Valid (Local Keyring)',
+          verifiedAt: '2025-05-12T14:22:09Z',
+          cliCmd: 'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json',
+          rootHash: '0x8f2a99c01b4e7d22a10f',
+          parent: '#4090 (.git Bridge)'
+        },
+        warrant: {
+          title: 'Warrant #w-92',
+          desc: 'Explicit scoped authorization binding agent mutations to declared paths.',
+          delegatedBy: 'Human: dan',
+          assignee: 'agent:refactor-bot',
+          paths: 'src/auth/*',
+          ttl: '42m'
+        },
+        files: [
+          {
+            path: 'src/auth/token.rs',
+            stats: '+3 -2',
+            lines: [
+              { kind: 'ctx', oldNo: '42', newNo: '42', code: '  pub fn verify_session(&self, token: &str) -> Result<Claims, AuthError> {' },
+              { kind: 'del', oldNo: '43', newNo: '', code: '-     if token.is_legacy() { return Ok(Claims::default()); }' },
+              { kind: 'del', oldNo: '44', newNo: '', code: '-     let ttl = self.config.max_age;' },
+              { kind: 'add', oldNo: '', newNo: '43', code: '+     if token.is_legacy() { return Err(AuthError::LegacyTokenRejected); }' },
+              { kind: 'add', oldNo: '', newNo: '44', code: '+     let ttl = self.config.sliding_refresh_window();' },
+              { kind: 'add', oldNo: '', newNo: '45', code: '+     self.audit_log.record_check(token.kid());' },
+              { kind: 'ctx', oldNo: '45', newNo: '46', code: '      self.decode_with_ttl(token, ttl)' }
+            ]
+          },
+          {
+            path: 'src/auth/session.rs',
+            stats: '+2 -1',
+            lines: [
+              { kind: 'ctx', oldNo: '11', newNo: '11', code: '  pub fn sliding_refresh_window(&self) -> u64 {' },
+              { kind: 'del', oldNo: '12', newNo: '', code: '-     self.max_age' },
+              { kind: 'add', oldNo: '', newNo: '12', code: '+     self.max_age.min(self.refresh_cap)' },
+              { kind: 'add', oldNo: '', newNo: '13', code: '+     // Bounded by warrant-reviewed auth policy.' },
+              { kind: 'ctx', oldNo: '13', newNo: '14', code: '  }' }
+            ]
+          }
+        ]
       },
-      files: [
-        {
-          path: '.ord/bridge/refs.json',
-          stats: '+2 -0',
-          lines: [
-            { kind: 'ctx', oldNo: '1', newNo: '1', code: '  {' },
-            { kind: 'add', oldNo: '', newNo: '2', code: '+   "ref": "refs/heads/main",' },
-            { kind: 'add', oldNo: '', newNo: '3', code: '+   "ord_change": "4090"' },
-            { kind: 'ctx', oldNo: '2', newNo: '4', code: '  }' }
-          ]
-        }
-      ]
-    }
-  };
+      {
+        id: '4090',
+        opId: 'op_91f1d0',
+        runId: null,
+        changeId: 'ord-change-7c1b',
+        title: '.git Bridge Synced',
+        actor: 'bridge',
+        actorType: 'bridge',
+        node: 'root',
+        delegationNode: 'root',
+        timeLabel: '14m ago',
+        summaryHtml: 'Imported existing Git history alongside <span class="summary-mono-ink">.git</span>',
+        summaryMuted: true,
+        summary: 'Imported existing Git history alongside .git',
+        proofId: 'pcc_7c1b02e8',
+        bridgeId: 'ord-change-7c1b',
+        conflictId: 'token-rs',
+        warrantTag: null,
+        reversible: true,
+        reverted: false,
+        preservedLabel: '.git HEAD',
+        paths: ['.ord/bridge/refs.json'],
+        subtitle: 'actor: repo-root · git bridge import · 1 ref synchronized',
+        proof: {
+          pccHash: 'sha384:2a71e09b...c318',
+          sigStatus: 'Valid (Local Keyring)',
+          verifiedAt: '2025-05-12T14:13:02Z',
+          cliCmd: 'ord proof verify .ord/proofs/pcc_7c1b02e8.ocp --json',
+          rootHash: '0x409077a4d2c91b00e821',
+          parent: 'Git HEAD (refs/heads/main)'
+        },
+        warrant: {
+          title: 'Local .git Bridge Record',
+          desc: 'Bridge records attest the imported Git tree state; Git author fields remain unverified claims.',
+          delegatedBy: 'Repo Root (colocated .git)',
+          assignee: 'git-bridge',
+          paths: 'refs/ord/bridge/main',
+          ttl: 'n/a (bridge sync)'
+        },
+        files: [
+          {
+            path: '.ord/bridge/refs.json',
+            stats: '+2 -0',
+            lines: [
+              { kind: 'ctx', oldNo: '1', newNo: '1', code: '  {' },
+              { kind: 'add', oldNo: '', newNo: '2', code: '+   "ref": "refs/heads/main",' },
+              { kind: 'add', oldNo: '', newNo: '3', code: '+   "ord_change": "4090"' },
+              { kind: 'ctx', oldNo: '2', newNo: '4', code: '  }' }
+            ]
+          }
+        ]
+      }
+    ];
+  }
 
   var CHANGE_TO_ACTION_ID = {
     'ord-change-4b20': '4092',
+    'ord-change-1b04': '4092',
     'ord-change-3e90': '4091',
     'ord-change-7c1b': '4090'
   };
@@ -206,12 +253,14 @@
 
   function createInitialState() {
     var initialData = cloneFixtures();
+    initialData.actionLog = createInitialActionLogSeed();
     var initialProofState = createInitialProofState(initialData);
     return {
       activeView: 'working-copy',
       repoId: 'my-team/app-repo@main',
       activeRevId: '4091',
       data: initialData,
+      nextActionLogId: 4093,
       selectedConflictId: 'token-rs',
       selectedHunkIndex: 0,
       proofRailCollapsed: false,
@@ -356,13 +405,113 @@
     return '#' + viewName + (qs ? '?' + qs : '');
   }
 
+  function findActionLogEntryById(id) {
+    var clean = String(id || '').replace(/^#/, '');
+    if (!clean) return null;
+    return (
+      (state.data.actionLog || []).find(function (entry) {
+        return entry.id === clean || entry.opId === clean || entry.changeId === clean;
+      }) || null
+    );
+  }
+
+  function getSelectedActionLogEntry() {
+    return (
+      findActionLogEntryById(state.actionLogSelectedId) ||
+      findActionLogEntryById('4091') ||
+      (state.data.actionLog && state.data.actionLog[0]) ||
+      null
+    );
+  }
+
+  function recordActionLogEntry(partial) {
+    var id = partial.id ? String(partial.id).replace(/^#/, '') : String(state.nextActionLogId++);
+    var opId = partial.opId || 'op_91f' + String(id).slice(-3);
+    var actor = partial.actor || partial.actorType || 'human';
+    var node =
+      partial.node ||
+      partial.delegationNode ||
+      (actor === 'agent' ? 'agent:refactor-bot' : actor === 'bridge' ? 'root' : 'human:dan');
+    var paths = Array.isArray(partial.paths) && partial.paths.length > 0 ? partial.paths : ['src/auth/token.rs'];
+    var proofId = partial.proofId || (actor === 'bridge' ? 'pcc_7c1b02e8' : 'pcc_8f2a9c41');
+    var linkedBundle = (state.data.proofBundles || []).find(function (b) {
+      return b.bundleId === proofId;
+    });
+    var files =
+      Array.isArray(partial.files) && partial.files.length > 0
+        ? partial.files
+        : [
+            {
+              path: paths[0],
+              stats: partial.stats || '+1 -0',
+              lines: [
+                { kind: 'ctx', oldNo: '1', newNo: '1', code: '  // Recorded local operation #' + id },
+                { kind: 'add', oldNo: '', newNo: '2', code: '+ ' + (partial.summary || partial.title || 'Local operation recorded') }
+              ]
+            }
+          ];
+    var normalized = {
+      id: id,
+      opId: opId,
+      runId: partial.runId || null,
+      changeId: partial.changeId || 'ord-change-' + id,
+      title: partial.title || 'Local Operation',
+      actor: actor,
+      actorType: actor,
+      node: node,
+      delegationNode: node,
+      timeLabel: partial.timeLabel || 'just now',
+      summaryHtml: partial.summaryHtml || escapeHtml(partial.summary || partial.title || 'Local operation'),
+      summaryMuted: Boolean(partial.summaryMuted),
+      summary: partial.summary || partial.title || 'Local operation',
+      proofId: proofId,
+      bridgeId: partial.bridgeId || partial.changeId || 'ord-change-7c1b',
+      conflictId: partial.conflictId || 'token-rs',
+      warrantTag: partial.warrantTag || null,
+      reversible: partial.reversible !== false,
+      reverted: Boolean(partial.reverted),
+      preservedLabel: partial.preservedLabel || 'prior checkpoints',
+      paths: paths,
+      subtitle:
+        partial.subtitle ||
+        'actor: ' + node + ' · ' + (actor === 'bridge' ? 'git bridge sync' : 'local signed operation') + ' · ' + paths.length + (paths.length === 1 ? ' file' : ' files'),
+      proof: partial.proof || {
+        pccHash: linkedBundle ? linkedBundle.treeDigest : 'sha384:9f82c1e4...7b0a',
+        sigStatus: 'Valid (Local Keyring)',
+        verifiedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        cliCmd:
+          'ord proof verify ' +
+          (linkedBundle ? linkedBundle.filePath : '.ord/proofs/' + proofId + '.ocp') +
+          ' --json',
+        rootHash: '0x' + id + 'a9c4e7f01b22d810',
+        parent: '#4092 (Human Checkpoint)'
+      },
+      warrant: partial.warrant || {
+        title: actor === 'bridge' ? 'Local .git Bridge Record' : 'Direct Human Device Key',
+        desc:
+          actor === 'bridge'
+            ? 'Bridge records attest the synchronized Git tree state; Git author fields remain unverified claims.'
+            : 'Human checkpoints and conflict resolutions are signed directly by the local device key.',
+        delegatedBy: actor === 'bridge' ? 'Repo Root (colocated .git)' : 'Local Device Owner (dan)',
+        assignee: actor === 'bridge' ? 'git-bridge' : node,
+        paths: paths.join(', '),
+        ttl: actor === 'bridge' ? 'n/a (bridge sync)' : 'n/a (device key)'
+      },
+      files: files
+    };
+    state.data.actionLog.unshift(normalized);
+    renderActionLog();
+    return normalized;
+  }
+
   function mapRevToActionId(revId, revIndex) {
     var clean = String(revId || '').replace(/^#/, '');
-    if (ACTION_LOG_ITEMS[clean]) return clean;
+    var direct = findActionLogEntryById(clean);
+    if (direct) return direct.id;
     if (CHANGE_TO_ACTION_ID[clean]) return CHANGE_TO_ACTION_ID[clean];
-    var ordered = ['4092', '4091', '4090'];
-    if (typeof revIndex === 'number' && revIndex >= 0) {
-      return ordered[revIndex % ordered.length];
+    var entries = state.data.actionLog || [];
+    if (typeof revIndex === 'number' && revIndex >= 0 && entries.length > 0) {
+      return entries[revIndex % entries.length].id;
     }
     return '4091';
   }
@@ -374,9 +523,10 @@
     state.activeRevId = cleanRev;
 
     var actionId = mapRevToActionId(cleanRev, opts.revIndex);
-    var action = ACTION_LOG_ITEMS[actionId];
+    var action = findActionLogEntryById(actionId);
     if (action) {
       state.actionLogSelectedId = action.id;
+      state.selectedOpId = action.opId;
       state.actionLogFileIndex = 0;
       if (action.proofId) {
         state.selectedProofId = action.proofId;
@@ -423,6 +573,15 @@
         panel.classList.remove('is-active');
       }
     });
+    if (viewName === 'conflict-resolver') {
+      renderConflictResolver();
+    } else if (viewName === 'action-log') {
+      renderActionLog();
+    } else if (viewName === 'offline-proofs') {
+      renderOfflineProofs();
+    } else if (viewName === 'git-bridge') {
+      renderGitBridge();
+    }
     if (VIEW_TITLES[viewName]) {
       document.title = VIEW_TITLES[viewName];
     }
@@ -977,7 +1136,12 @@
     if (proofCmdEl) {
       proofCmdEl.textContent = 'ord proof verify ' + file.proof.filePath;
     }
-    var proofVerification = state.proofVerifications[file.proof.bundleId];
+    var proofBundle = (state.data.proofBundles || []).find(function (b) {
+      return b.bundleId === file.proof.bundleId;
+    });
+    var proofVerification = proofBundle
+      ? evaluateLiveProofBundle(proofBundle)
+      : state.proofVerifications[file.proof.bundleId];
     var sigStatus = file.proof.signatureCheck;
     var hashStatus = file.proof.sha384TreeMatch;
     if (proofVerification && Array.isArray(proofVerification.checks)) {
@@ -989,10 +1153,10 @@
     document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
     var sigEl = document.getElementById('resolver-proof-sig');
     sigEl.textContent = sigStatus;
-    sigEl.className = 'badge badge-mono ' + (sigStatus === 'PASS' ? 'badge-accent' : 'badge-warn');
+    sigEl.className = checkBadgeClass(sigStatus);
     var hashEl = document.getElementById('resolver-proof-hash');
     hashEl.textContent = hashStatus;
-    hashEl.className = 'badge badge-mono ' + (hashStatus === 'PASS' ? 'badge-accent' : 'badge-warn');
+    hashEl.className = checkBadgeClass(hashStatus);
     document.getElementById('resolver-proof-scope').textContent = file.proof.warrantScope;
     document.getElementById('resolver-proof-signer').textContent = file.proof.signer;
     document.getElementById('resolver-proof-parent').textContent = file.proof.parent;
@@ -1492,6 +1656,23 @@
                 rev.ordRef +
                 ' -> ' +
                 rev.gitRef;
+              recordActionLogEntry({
+                title: '.git Bridge Re-parked',
+                actor: 'bridge',
+                node: 'root',
+                changeId: rev.changeId,
+                bridgeId: rev.changeId,
+                proofId: 'pcc_7c1b02e8',
+                paths: (rev.files || []).map(function (f) { return f.path; }),
+                summaryHtml:
+                  'Re-parked <span class="summary-mono-ink">' +
+                  escapeHtml(rev.changeId) +
+                  '</span> (' +
+                  escapeHtml(rev.gitSha) +
+                  ') in local preview',
+                summaryMuted: true,
+                summary: 'Re-parked ' + rev.changeId + ' (' + rev.gitSha + ') in local preview'
+              });
               appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
               announceStatus('Re-parked ' + rev.changeId + ' in local preview.');
             } else if (action === 'inspect-diff') {
@@ -1819,6 +2000,26 @@
       state.proofVerifications[bundle.bundleId] = evaluateProofBundle(bundle);
     }
     return state.proofVerifications[bundle.bundleId];
+  }
+
+  function evaluateLiveProofBundle(bundle) {
+    if (!bundle) return null;
+    if (state.proofDirty[bundle.bundleId]) {
+      return evaluateProofBundle(bundle);
+    }
+    return getBundleVerification(bundle);
+  }
+
+  function getProofContextForAction(action) {
+    if (!action || !action.proofId) return null;
+    var bundle = (state.data.proofBundles || []).find(function (b) {
+      return b.bundleId === action.proofId;
+    });
+    if (!bundle) return null;
+    return {
+      bundle: bundle,
+      verification: evaluateLiveProofBundle(bundle)
+    };
   }
 
   function verdictBadgeClass(verdict) {
@@ -2155,6 +2356,7 @@
     var verification = evaluateProofBundle(bundle);
     state.proofVerifications[bundle.bundleId] = verification;
     state.proofDirty[bundle.bundleId] = false;
+    delete state.resolverProofStatus[bundle.bundleId];
     if (verification.failingKey) {
       state.proofHighlightKey = verification.failingKey;
     }
@@ -2198,6 +2400,8 @@
     }
 
     renderOfflineProofs();
+    renderConflictResolver();
+    renderActionLog();
     if (verification.failingKey) {
       scrollHighlightedJsonIntoView();
     }
@@ -2376,6 +2580,7 @@
         state.data.proofBundles.forEach(function (b) {
           if (b.signer === selected.signer) {
             state.proofDirty[b.bundleId] = true;
+            delete state.resolverProofStatus[b.bundleId];
           }
         });
         var feedbackEl = document.getElementById('proof-verify-feedback');
@@ -2452,24 +2657,159 @@
     });
   }
 
+  function matchesActionLogFilters(entry) {
+    var actor = entry.actor || entry.actorType || 'human';
+    var node = entry.node || entry.delegationNode || 'root';
+    var matchesActor = state.actionLogFilter === 'all' || actor === state.actionLogFilter;
+    var matchesNode =
+      state.actionLogNode === 'all' ||
+      state.actionLogNode === 'root' ||
+      node === state.actionLogNode;
+    return matchesActor && matchesNode;
+  }
+
   function renderActionLogStream() {
     var panel = document.getElementById('view-action-log');
-    if (!panel) return 0;
-    var cards = Array.prototype.slice.call(panel.querySelectorAll('.action-card'));
+    var cardsContainer = document.getElementById('action-cards');
+    if (!panel || !cardsContainer) return 0;
     var streamCount = document.getElementById('stream-count');
     var emptyStream = document.getElementById('empty-stream');
+    var entries = state.data.actionLog || [];
     var visibleIds = [];
 
-    cards.forEach(function (card) {
-      var matchesActor =
-        state.actionLogFilter === 'all' || card.dataset.actor === state.actionLogFilter;
-      var matchesNode =
-        state.actionLogNode === 'all' ||
-        state.actionLogNode === 'root' ||
-        card.dataset.node === state.actionLogNode;
-      var visible = matchesActor && matchesNode;
-      card.classList.toggle('is-hidden', !visible);
-      if (visible) visibleIds.push(card.dataset.id);
+    entries.forEach(function (entry) {
+      if (matchesActionLogFilters(entry)) {
+        visibleIds.push(entry.id);
+      }
+    });
+
+    if (visibleIds.length > 0 && visibleIds.indexOf(state.actionLogSelectedId) === -1) {
+      state.actionLogSelectedId = visibleIds[0];
+      var selectedEntry = findActionLogEntryById(state.actionLogSelectedId);
+      if (selectedEntry) {
+        state.selectedOpId = selectedEntry.opId;
+      }
+      state.actionLogFileIndex = 0;
+    }
+
+    preserveFocus(cardsContainer, function () {
+      cardsContainer.innerHTML = entries
+        .map(function (entry) {
+          var actor = entry.actor || entry.actorType || 'human';
+          var node = entry.node || entry.delegationNode || 'root';
+          var visible = matchesActionLogFilters(entry);
+          var selected = entry.id === state.actionLogSelectedId;
+          var isAgent = actor === 'agent';
+          var isReverted = Boolean(entry.reverted);
+          var badgeTitle = entry.title + (isReverted ? ' (Reverted)' : '');
+          var kindBadgeCls =
+            'card-kind-badge' +
+            (isAgent ? ' card-kind-agent' : '') +
+            (isReverted ? ' card-kind-reverted' : '');
+          var badgeIdAttr = entry.id === '4091' ? ' id="card-4091-badge"' : '';
+
+          var proofCtx = getProofContextForAction(entry);
+          var proofBadgeHtml = '';
+          if (proofCtx && proofCtx.verification && proofCtx.verification.verdict === 'refused') {
+            proofBadgeHtml =
+              '<span class="badge badge-refused badge-mono card-proof-badge">REFUSED</span>';
+          } else if (
+            proofCtx &&
+            proofCtx.verification &&
+            proofCtx.verification.verdict === 'incomplete'
+          ) {
+            proofBadgeHtml =
+              '<span class="badge badge-incomplete badge-mono card-proof-badge">INCOMPLETE</span>';
+          }
+
+          var cardActionsHtml = '';
+          if (entry.id === '4091') {
+            cardActionsHtml =
+              '<div class="card-actions">' +
+              '<div class="card-actions-row">' +
+              '<button class="al-btn-primary" id="preview-undo-btn" type="button" aria-expanded="' +
+              String(state.actionLogDryRunOpen) +
+              '" aria-controls="dry-run-panel">Preview Undo Run #8f2a</button>' +
+              '<span class="warrant-tag">' +
+              escapeHtml(entry.warrantTag || 'Warrant #w-92') +
+              '</span>' +
+              '</div>' +
+              '<div class="dry-run-panel' +
+              (state.actionLogDryRunOpen ? '' : ' is-hidden') +
+              '" id="dry-run-panel" role="region" aria-label="Undo dry-run preview">' +
+              '<div class="dry-run-header">' +
+              '<span class="dry-run-status" id="dry-run-status">' +
+              (isReverted ? 'Undo applied' : 'Dry-run ready') +
+              '</span>' +
+              '<span class="dry-run-impact">2 files restored, #4092 preserved</span>' +
+              '</div>' +
+              '<ul class="dry-run-files" aria-label="Planned file operations">' +
+              '<li><span class="dry-run-op">revert</span><span>src/auth/token.rs</span></li>' +
+              '<li><span class="dry-run-op">revert</span><span>src/auth/session.rs</span></li>' +
+              '<li><span class="dry-run-op dry-run-op-keep">preserve</span><span>#4092 Human Checkpoint (untouched)</span></li>' +
+              '</ul>' +
+              '<div class="dry-run-controls">' +
+              '<button class="btn-confirm" id="confirm-undo-btn" type="button"' +
+              (isReverted ? ' disabled' : '') +
+              '>' +
+              (isReverted ? 'Undo Confirmed' : 'Confirm ord undo --run 8f2a') +
+              '</button>' +
+              '<button class="btn-ghost" id="cancel-undo-btn" type="button">Dismiss</button>' +
+              '</div>' +
+              '<div class="undo-feedback' +
+              (isReverted ? '' : ' is-hidden') +
+              '" id="undo-feedback">OK: Executed ord undo --run 8f2a (2 files restored, #4092 preserved)</div>' +
+              '</div>' +
+              '</div>';
+          }
+
+          return (
+            '<article class="action-card' +
+            (selected ? ' is-selected' : '') +
+            (visible ? '' : ' is-hidden') +
+            '" data-id="' +
+            escapeHtml(entry.id) +
+            '" data-op-id="' +
+            escapeHtml(entry.opId) +
+            '" data-actor="' +
+            escapeHtml(actor) +
+            '" data-node="' +
+            escapeHtml(node) +
+            '">' +
+            '<button class="action-card-select" type="button" aria-pressed="' +
+            String(selected) +
+            '">' +
+            '<span class="card-top">' +
+            '<span class="card-badges">' +
+            '<span class="card-id">#' +
+            escapeHtml(entry.id) +
+            '</span>' +
+            '<span class="' +
+            kindBadgeCls +
+            '"' +
+            badgeIdAttr +
+            '>' +
+            escapeHtml(badgeTitle) +
+            '</span>' +
+            '</span>' +
+            '<span class="card-top-meta">' +
+            proofBadgeHtml +
+            '<span class="card-time tabular-nums">' +
+            escapeHtml(entry.timeLabel || 'just now') +
+            '</span>' +
+            '</span>' +
+            '</span>' +
+            '<span class="card-summary' +
+            (entry.summaryMuted ? ' card-summary-muted' : '') +
+            '">' +
+            (entry.summaryHtml || escapeHtml(entry.summary || entry.title)) +
+            '</span>' +
+            '</button>' +
+            cardActionsHtml +
+            '</article>'
+          );
+        })
+        .join('');
     });
 
     if (streamCount) {
@@ -2485,20 +2825,6 @@
       emptyStream.classList.toggle('is-hidden', visibleIds.length > 0);
     }
 
-    if (visibleIds.length > 0 && visibleIds.indexOf(state.actionLogSelectedId) === -1) {
-      state.actionLogSelectedId = visibleIds[0];
-      state.actionLogFileIndex = 0;
-    }
-
-    cards.forEach(function (card) {
-      var selected = card.dataset.id === state.actionLogSelectedId;
-      card.classList.toggle('is-selected', selected);
-      var selectBtn = card.querySelector('.action-card-select');
-      if (selectBtn) {
-        selectBtn.setAttribute('aria-pressed', String(selected));
-      }
-    });
-
     return visibleIds.length;
   }
 
@@ -2512,16 +2838,19 @@
     var card4091Badge = document.getElementById('card-4091-badge');
     if (!previewUndoBtn || !dryRunPanel) return;
 
+    var op4091 = findActionLogEntryById('4091');
+    var undoConfirmed = Boolean(state.actionLogUndoConfirmed || (op4091 && op4091.reverted));
+
     if (!state.actionLogDryRunOpen && dryRunPanel.contains(document.activeElement)) {
       moveFocusSafely([previewUndoBtn]);
     }
     dryRunPanel.classList.toggle('is-hidden', !state.actionLogDryRunOpen);
     previewUndoBtn.setAttribute('aria-expanded', String(state.actionLogDryRunOpen));
     if (undoFeedback) {
-      undoFeedback.classList.toggle('is-hidden', !state.actionLogUndoConfirmed);
+      undoFeedback.classList.toggle('is-hidden', !undoConfirmed);
     }
 
-    if (state.actionLogUndoConfirmed) {
+    if (undoConfirmed) {
       if (dryRunStatus) dryRunStatus.textContent = 'Undo applied';
       if (confirmUndoBtn && document.activeElement === confirmUndoBtn) {
         moveFocusSafely([cancelUndoBtn, previewUndoBtn]);
@@ -2549,11 +2878,10 @@
 
   function renderActionLogInspector() {
     var panel = document.getElementById('view-action-log');
-    var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+    var action = getSelectedActionLogEntry();
     if (!panel || !action) return;
 
-    var titleSuffix =
-      state.actionLogSelectedId === '4091' && state.actionLogUndoConfirmed ? ' (Reverted)' : '';
+    var titleSuffix = action.reverted ? ' (Reverted)' : '';
     var inspectorId = document.getElementById('inspector-action-id');
     var inspectorTitle = document.getElementById('inspector-action-title');
     var inspectorSubtitle = document.getElementById('inspector-action-subtitle');
@@ -2587,9 +2915,9 @@
     var diffFilename = panel.querySelector('#diff-filename');
     var diffStats = panel.querySelector('#diff-stats');
     var diffLines = panel.querySelector('#diff-lines');
-    if (diffFilename) diffFilename.textContent = activeFile.path;
-    if (diffStats) diffStats.textContent = activeFile.stats;
-    if (diffLines) {
+    if (diffFilename && activeFile) diffFilename.textContent = activeFile.path;
+    if (diffStats && activeFile) diffStats.textContent = activeFile.stats;
+    if (diffLines && activeFile) {
       diffLines.setAttribute('aria-label', 'File diff code for ' + activeFile.path);
       diffLines.innerHTML = '';
       activeFile.lines.forEach(function (line) {
@@ -2613,18 +2941,54 @@
       });
     }
 
+    var proofCtx = getProofContextForAction(action);
+    var liveVer = proofCtx ? proofCtx.verification : null;
+    var liveBundle = proofCtx ? proofCtx.bundle : null;
+    var pccHashText =
+      (liveVer && liveVer.evaluatedTreeHash) || (action.proof && action.proof.pccHash) || '';
+    var sigStatusText = (action.proof && action.proof.sigStatus) || 'Valid (Local Keyring)';
+    var sigVerdict = 'accepted';
+    if (liveVer && liveVer.verdict === 'refused') {
+      sigVerdict = 'refused';
+      var refusalCode =
+        liveVer.firstRefusal && liveVer.firstRefusal.code
+          ? liveVer.firstRefusal.code
+          : 'PROOF_REFUSED';
+      sigStatusText = liveVer.badgeText + ' · ' + refusalCode;
+    } else if (liveVer && liveVer.verdict === 'incomplete') {
+      sigVerdict = 'incomplete';
+      sigStatusText = liveVer.badgeText + ' · MISSING_PARENT_OBJECT';
+    }
+    var proofCliCmd = liveBundle
+      ? 'ord proof verify ' + liveBundle.filePath + ' --json'
+      : action.proof.cliCmd;
+
     var setText = function (id, val) {
       var node = document.getElementById(id);
       if (node) node.textContent = val;
     };
-    setText('summary-pcc-hash', action.proof.pccHash);
-    setText('summary-sig-status', action.proof.sigStatus);
+    var applySigStatusStyle = function (id) {
+      var node = document.getElementById(id);
+      if (!node) return;
+      node.textContent = sigStatusText;
+      node.classList.toggle('text-cobalt', sigVerdict === 'accepted');
+      node.classList.toggle('text-refused', sigVerdict === 'refused');
+      node.classList.toggle('text-incomplete', sigVerdict === 'incomplete');
+      var row = node.closest('.checklist-row');
+      if (row) {
+        row.classList.toggle('is-refused', sigVerdict === 'refused');
+        row.classList.toggle('is-incomplete', sigVerdict === 'incomplete');
+      }
+    };
+
+    setText('summary-pcc-hash', pccHashText);
+    applySigStatusStyle('summary-sig-status');
     setText('summary-verified-at', action.proof.verifiedAt);
     setText('proof-title', 'Cryptographic Receipt (#' + action.id + ')');
-    setText('proof-pcc-hash', action.proof.pccHash);
-    setText('proof-sig-status', action.proof.sigStatus);
+    setText('proof-pcc-hash', pccHashText);
+    applySigStatusStyle('proof-sig-status');
     setText('proof-verified-at', action.proof.verifiedAt);
-    setText('proof-cli-cmd', action.proof.cliCmd);
+    setText('proof-cli-cmd', proofCliCmd);
     setText('proof-root-hash', action.proof.rootHash);
     setText('proof-parent', action.proof.parent);
     setText('warrant-title', action.warrant.title);
@@ -3675,19 +4039,48 @@
 
   function findActionLogOpByTarget(token) {
     if (!token) {
-      return state.data.actionLog.find(function (o) {
-        return o.opId === state.selectedOpId;
-      }) || state.data.actionLog[0];
-    }
-    var clean = token.replace(/^#/, '');
-    return state.data.actionLog.find(function (o) {
       return (
-        o.opId === clean ||
-        o.opId.indexOf(clean) === 0 ||
-        (o.runId && o.runId === clean) ||
-        o.changeId === clean
+        getSelectedActionLogEntry() ||
+        state.data.actionLog.find(function (o) {
+          return o.opId === state.selectedOpId;
+        }) ||
+        state.data.actionLog[0]
       );
-    });
+    }
+    var clean = String(token).replace(/^#/, '');
+    return (
+      state.data.actionLog.find(function (o) {
+        return (
+          o.id === clean ||
+          o.opId === clean ||
+          (o.opId && o.opId.indexOf(clean) === 0) ||
+          (o.runId && o.runId === clean) ||
+          o.changeId === clean
+        );
+      }) || null
+    );
+  }
+
+  function extractUndoTargetToken(args) {
+    for (var i = 0; i < args.length; i += 1) {
+      var arg = args[i];
+      if (arg === '--dry-run' || arg === '-n') {
+        continue;
+      }
+      if (arg === '--op' || arg === '--run') {
+        return args[i + 1] || null;
+      }
+      if (arg.indexOf('--op=') === 0) {
+        return arg.slice(5);
+      }
+      if (arg.indexOf('--run=') === 0) {
+        return arg.slice(6);
+      }
+      if (arg.indexOf('-') !== 0) {
+        return arg;
+      }
+    }
+    return null;
   }
 
   function executeCliCommand(rawInput) {
@@ -3728,10 +4121,13 @@
 
     if (cmdHead === 'log') {
       var authorIdx = args.indexOf('--author');
+      if (authorIdx === -1) {
+        authorIdx = args.indexOf('--actor');
+      }
       var nodeIdx = args.indexOf('--node');
       if (authorIdx !== -1 && args[authorIdx + 1]) {
         var reqAuthor = args[authorIdx + 1].toLowerCase();
-        if (['all', 'human', 'agent'].indexOf(reqAuthor) !== -1) {
+        if (['all', 'human', 'agent', 'bridge'].indexOf(reqAuthor) !== -1) {
           state.actionLogFilter = reqAuthor;
           state.actionLogNode = 'all';
         }
@@ -3743,25 +4139,21 @@
         state.actionLogNode = 'all';
       }
       var visibleCount = renderActionLog();
-      var matchingItems = Object.keys(ACTION_LOG_ITEMS)
-        .map(function (k) {
-          return ACTION_LOG_ITEMS[k];
-        })
-        .filter(function (item) {
-          var actorMatch =
-            state.actionLogFilter === 'all' || item.actor === state.actionLogFilter;
-          var nodeMatch =
-            state.actionLogNode === 'all' ||
-            state.actionLogNode === 'root' ||
-            item.node === state.actionLogNode;
-          return actorMatch && nodeMatch;
-        });
+      var matchingItems = (state.data.actionLog || []).filter(matchesActionLogFilters);
       var logOut =
         matchingItems.length === 0
           ? '0 matching action log events.'
           : matchingItems
               .map(function (item) {
-                return '#' + item.id + '  ' + item.node + '  ' + item.title;
+                return (
+                  '#' +
+                  item.id +
+                  '  ' +
+                  (item.node || item.delegationNode) +
+                  '  ' +
+                  item.title +
+                  (item.reverted ? ' (Reverted)' : '')
+                );
               })
               .join('\n');
       appendCliLog(displayCmd, logOut);
@@ -3771,19 +4163,60 @@
 
     if (cmdHead === 'undo') {
       var isDryRun = args.indexOf('--dry-run') !== -1 || args.indexOf('-n') !== -1;
-      syncSharedRevisionContext('4091', {});
-      state.actionLogDryRunOpen = true;
+      var targetToken = extractUndoTargetToken(args);
+      var targetOp = findActionLogOpByTarget(targetToken);
+      if (!targetOp) {
+        var notFoundMsg = 'error: no action log operation matched target "' + targetToken + '".';
+        appendCliLog(displayCmd, notFoundMsg);
+        announceAlert(notFoundMsg);
+        return;
+      }
+      syncSharedRevisionContext(targetOp.id, {});
+      if (targetOp.id === '4091') {
+        state.actionLogDryRunOpen = true;
+      }
+      var pathsList = (targetOp.paths && targetOp.paths.length > 0 ? targetOp.paths : ['working-copy']).join(', ');
+      var fileCount = targetOp.paths ? targetOp.paths.length : 1;
+      var fileWord = fileCount === 1 ? 'file' : 'files';
+      var preserved = targetOp.preservedLabel || 'prior checkpoints';
       if (isDryRun) {
         renderActionLog();
         var dryMsg =
-          'Dry-run ready: 2 files restored (src/auth/token.rs, src/auth/session.rs), #4092 preserved.';
+          'Dry-run ready for #' +
+          targetOp.id +
+          ' (' +
+          targetOp.opId +
+          '): ' +
+          fileCount +
+          ' ' +
+          fileWord +
+          ' restored (' +
+          pathsList +
+          '), ' +
+          preserved +
+          ' preserved.';
         appendCliLog(displayCmd, dryMsg);
         announceStatus(dryMsg);
       } else {
-        state.actionLogUndoConfirmed = true;
+        targetOp.reverted = true;
+        if (targetOp.id === '4091') {
+          state.actionLogUndoConfirmed = true;
+        }
         renderActionLog();
         var undoMsg =
-          'Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)';
+          'Executed undo for #' +
+          targetOp.id +
+          ' (' +
+          targetOp.opId +
+          '): ' +
+          fileCount +
+          ' ' +
+          fileWord +
+          ' restored (' +
+          pathsList +
+          '), ' +
+          preserved +
+          ' preserved.';
         appendCliLog(displayCmd, undoMsg);
         announceStatus(undoMsg);
       }
@@ -3791,26 +4224,81 @@
     }
 
     if (cmdHead === 'proof') {
-      var op = state.data.actionLog.find(function (o) {
-        return o.opId === state.selectedOpId;
+      var requestedBundle = null;
+      args.forEach(function (arg) {
+        if (requestedBundle || arg.indexOf('-') === 0) return;
+        var match = (state.data.proofBundles || []).find(function (b) {
+          return b.bundleId === arg || b.filePath === arg || arg.indexOf(b.bundleId) !== -1;
+        });
+        if (match) requestedBundle = match;
       });
-      var bundleId = (op && op.proofId) || state.selectedProofId || 'pcc_8f2a9c41';
+      var selectedAction = getSelectedActionLogEntry();
+      var bundleId =
+        (requestedBundle && requestedBundle.bundleId) ||
+        (selectedAction && selectedAction.proofId) ||
+        state.selectedProofId ||
+        'pcc_8f2a9c41';
       var bundle =
+        requestedBundle ||
         state.data.proofBundles.find(function (b) {
           return b.bundleId === bundleId;
-        }) || state.data.proofBundles[0];
-      var proofOut = bundle
-        ? bundle.bundleId +
-          ' (' +
-          bundle.changeId +
-          '): ' +
-          bundle.verdict +
-          ' | ML-DSA-87 + ECDSA P-384 ' +
-          bundle.signatureCheck +
-          ' | SHA-384 ' +
-          bundle.sha384TreeMatch +
-          ' | 0 network calls'
-        : 'ACCEPTED (EXIT 0) | 0 network calls';
+        }) ||
+        state.data.proofBundles[0];
+      var proofOut = 'ACCEPTED (EXIT 0) | 0 network calls';
+      if (bundle) {
+        var verification = evaluateProofBundle(bundle);
+        state.proofVerifications[bundle.bundleId] = verification;
+        state.proofDirty[bundle.bundleId] = false;
+        delete state.resolverProofStatus[bundle.bundleId];
+        renderOfflineProofs();
+        renderConflictResolver();
+        renderActionLog();
+        var sigCheck = verification.checks.find(function (c) { return c.key === 'signature'; });
+        var hashCheck = verification.checks.find(function (c) { return c.key === 'treeHash'; });
+        var sigStatus = sigCheck ? sigCheck.status : 'PASS';
+        var hashStatus = hashCheck ? hashCheck.status : 'PASS';
+        if (verification.verdict === 'refused') {
+          var code =
+            verification.firstRefusal && verification.firstRefusal.code
+              ? verification.firstRefusal.code
+              : 'PROOF_REFUSED';
+          proofOut =
+            bundle.bundleId +
+            ' (' +
+            bundle.changeId +
+            '): ' +
+            verification.badgeText +
+            ' | ' +
+            code +
+            ' | ML-DSA-87 + ECDSA P-384 ' +
+            sigStatus +
+            ' | SHA-384 ' +
+            hashStatus +
+            ' | 0 network calls';
+        } else if (verification.verdict === 'incomplete') {
+          proofOut =
+            bundle.bundleId +
+            ' (' +
+            bundle.changeId +
+            '): ' +
+            verification.badgeText +
+            ' | missing [' +
+            verification.missingObjects.join(', ') +
+            '] | 0 network calls';
+        } else {
+          proofOut =
+            bundle.bundleId +
+            ' (' +
+            bundle.changeId +
+            '): ' +
+            verification.badgeText +
+            ' | ML-DSA-87 + ECDSA P-384 ' +
+            sigStatus +
+            ' | SHA-384 ' +
+            hashStatus +
+            ' | 0 network calls';
+        }
+      }
       appendCliLog(displayCmd, proofOut);
       announceStatus(proofOut);
       return;
@@ -4135,24 +4623,47 @@
       var savedMsg = 'Saved ' + file.path + ' via ord save (' + opId + ').';
       feedback.textContent = savedMsg;
       announceStatus(savedMsg);
-      state.data.actionLog.unshift({
+      var resolvedDiffLines = [];
+      var lineCursor = 1;
+      (file.hunks || []).forEach(function (h) {
+        String(h.resolvedText || '')
+          .split('\n')
+          .forEach(function (ln) {
+            resolvedDiffLines.push({
+              kind: 'add',
+              oldNo: '',
+              newNo: String(lineCursor++),
+              code: '+ ' + ln
+            });
+          });
+      });
+      recordActionLogEntry({
         opId: opId,
-        command: 'ord resolve --mark-resolved ' + file.path + ' && ord save',
+        title: 'Conflict Resolved',
+        actor: 'human',
+        node: 'human:dan',
         changeId: 'ord-change-4093',
-        actorType: 'human',
-        actorLabel: 'Human #4092',
-        timestamp: 'just now',
-        status: 'Signed',
+        conflictId: file.id,
+        proofId: file.proof.bundleId,
         paths: [file.path],
+        summaryHtml:
+          '<span class="actor-human">dan</span> resolved and saved <span class="summary-mono-ink">' +
+          escapeHtml(file.path) +
+          '</span>',
         summary: 'Resolved all hunks in ' + file.path + ' and saved signed snapshot to .ord/objects.',
-        proofId: file.proof.bundleId
+        files: [
+          {
+            path: file.path,
+            stats: '+' + resolvedDiffLines.length + ' -0',
+            lines: resolvedDiffLines
+          }
+        ]
       });
       appendCliLog(
         '$ ord resolve --mark-resolved ' + file.path + ' && ord save',
         'Marked ' + file.path + ' resolved and recorded signed operation ' + opId
       );
       renderConflictResolver();
-      renderActionLog();
     });
 
     function announceSyncFeedback(spokenMessage) {
@@ -4222,6 +4733,22 @@
     document.getElementById('resolve-drift-btn').addEventListener('click', function () {
       var hadDrift = state.data.repo.uncommittedDrift > 0;
       state.data.repo.uncommittedDrift = 0;
+      recordActionLogEntry({
+        title: '.git Drift Resolved',
+        actor: 'bridge',
+        node: 'root',
+        changeId: 'ord-change-7c1b',
+        bridgeId: 'ord-change-7c1b',
+        proofId: 'pcc_7c1b02e8',
+        paths: ['src/git/bridge.rs', 'Cargo.toml'],
+        summaryHtml: hadDrift
+          ? 'Resolved working-copy drift via <span class="summary-mono-ink">ord git sync</span>'
+          : 'Verified clean colocated working copy via <span class="summary-mono-ink">ord git sync</span>',
+        summaryMuted: true,
+        summary: hadDrift
+          ? 'Resolved uncommitted working-copy drift via ord git sync'
+          : 'Verified clean colocated working copy via ord git sync'
+      });
       announceSyncFeedback(
         hadDrift
           ? 'Resolved uncommitted drift via ord git sync.'
@@ -4251,6 +4778,25 @@
         selected.ordRef +
         ' == ' +
         selected.gitRef;
+      recordActionLogEntry({
+        title: '.git Bridge Synced',
+        actor: 'bridge',
+        node: 'root',
+        changeId: selected.changeId,
+        bridgeId: selected.changeId,
+        proofId: 'pcc_7c1b02e8',
+        paths: (selected.files || []).map(function (f) { return f.path; }),
+        summaryHtml:
+          'Synchronized <span class="summary-mono-ink">' +
+          escapeHtml(selected.changeId) +
+          '</span> (' +
+          escapeHtml(selected.ordRef) +
+          ' → ' +
+          escapeHtml(selected.gitRef) +
+          ')',
+        summaryMuted: true,
+        summary: 'Synchronized ' + selected.changeId + ' via ord git sync'
+      });
       announceSyncFeedback('Synced ' + selected.changeId + ' via ord git sync.');
       appendCliLog(
         '$ ord git sync',
@@ -4289,6 +4835,18 @@
           rev.gitRef +
           '\nNo changes required.';
       });
+      recordActionLogEntry({
+        title: '.git Bridge Synced',
+        actor: 'bridge',
+        node: 'root',
+        changeId: 'ord-change-7c1b',
+        bridgeId: 'ord-change-7c1b',
+        proofId: 'pcc_7c1b02e8',
+        paths: ['.ord/bridge/refs.json'],
+        summaryHtml: 'Synchronized all colocated revisions alongside <span class="summary-mono-ink">.git</span>',
+        summaryMuted: true,
+        summary: 'Synchronized all colocated revisions via ord git sync'
+      });
       announceSyncFeedback('Synced just now via ord git sync.');
       appendCliLog(
         '$ ord git sync',
@@ -4320,6 +4878,7 @@
         }
 
         state.proofDirty[bundle.bundleId] = true;
+        delete state.resolverProofStatus[bundle.bundleId];
         var faultMsg =
           'Fault configuration updated for ' +
           bundle.bundleId +
@@ -4389,8 +4948,44 @@
         });
       });
 
-      actionLogPanel.querySelectorAll('.action-card').forEach(function (card) {
-        var selectCard = function () {
+      var actionCardsEl = document.getElementById('action-cards');
+      if (actionCardsEl) {
+        actionCardsEl.addEventListener('click', function (event) {
+          var target = event.target;
+          if (target.closest('#preview-undo-btn')) {
+            syncSharedRevisionContext('4091', {});
+            state.actionLogDryRunOpen = !state.actionLogDryRunOpen;
+            renderActionLog();
+            appendCliLog(
+              '$ ord undo --run 8f2a --dry-run',
+              'Dry-run ready: 2 files restored (src/auth/token.rs, src/auth/session.rs), #4092 preserved.'
+            );
+            return;
+          }
+          if (target.closest('#cancel-undo-btn')) {
+            state.actionLogDryRunOpen = false;
+            renderActionLogUndoPanel();
+            return;
+          }
+          if (target.closest('#confirm-undo-btn')) {
+            var op4091 = findActionLogEntryById('4091');
+            if (op4091) {
+              op4091.reverted = true;
+            }
+            state.actionLogUndoConfirmed = true;
+            state.actionLogDryRunOpen = true;
+            renderActionLog();
+            var feedbackEl = document.getElementById('undo-feedback');
+            var msg = feedbackEl
+              ? feedbackEl.textContent.trim()
+              : 'Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)';
+            announceStatus(msg);
+            appendCliLog('$ ord undo --run 8f2a', msg);
+            return;
+          }
+          var card = target.closest('.action-card');
+          if (!card) return;
+          if (target.closest('button') && !target.closest('.action-card-select')) return;
           var cardId = card.dataset.id;
           syncSharedRevisionContext(cardId, {});
           var proofRunStatus = document.getElementById('proof-run-status');
@@ -4400,16 +4995,8 @@
           renderGitBridge();
           renderOfflineProofs();
           window.history.replaceState(null, '', serializeHashRoute(state.activeView));
-        };
-        var selectBtn = card.querySelector('.action-card-select');
-        if (selectBtn) {
-          selectBtn.addEventListener('click', selectCard);
-        }
-        card.addEventListener('click', function (event) {
-          if (event.target.closest('button')) return;
-          selectCard();
         });
-      });
+      }
 
       var tablistEl = actionLogPanel.querySelector('.inspector-tabs');
       if (
@@ -4434,67 +5021,74 @@
         });
       }
 
-      var previewUndoBtn = document.getElementById('preview-undo-btn');
-      if (previewUndoBtn) {
-        previewUndoBtn.addEventListener('click', function () {
-          syncSharedRevisionContext('4091', {});
-          state.actionLogDryRunOpen = !state.actionLogDryRunOpen;
-          renderActionLog();
-          appendCliLog(
-            '$ ord undo --run 8f2a --dry-run',
-            'Dry-run ready: 2 files restored (src/auth/token.rs, src/auth/session.rs), #4092 preserved.'
-          );
-        });
-      }
-
-      var cancelUndoBtn = document.getElementById('cancel-undo-btn');
-      if (cancelUndoBtn) {
-        cancelUndoBtn.addEventListener('click', function () {
-          state.actionLogDryRunOpen = false;
-          renderActionLogUndoPanel();
-        });
-      }
-
-      var confirmUndoBtn = document.getElementById('confirm-undo-btn');
-      if (confirmUndoBtn) {
-        confirmUndoBtn.addEventListener('click', function () {
-          state.actionLogUndoConfirmed = true;
-          state.actionLogDryRunOpen = true;
-          renderActionLog();
-          var feedbackEl = document.getElementById('undo-feedback');
-          var msg = feedbackEl
-            ? feedbackEl.textContent.trim()
-            : 'Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)';
-          announceStatus(msg);
-          appendCliLog('$ ord undo --run 8f2a', msg);
-        });
-      }
-
       var reverifyProofBtn = document.getElementById('reverify-proof-btn');
       if (reverifyProofBtn) {
         reverifyProofBtn.addEventListener('click', function () {
           state.actionLogVerifyCount += 1;
-          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
-          var msg =
-            'OK: Local check #' +
-            state.actionLogVerifyCount +
-            ' passed: ' +
-            action.proof.cliCmd +
-            ' -> VERIFIED (0 network calls)';
+          var action = getSelectedActionLogEntry();
+          if (!action) return;
+          var proofCtx = getProofContextForAction(action);
+          var bundle = proofCtx ? proofCtx.bundle : null;
+          var cliCmd = bundle
+            ? 'ord proof verify ' + bundle.filePath + ' --json'
+            : action.proof.cliCmd;
+          var verification = bundle ? evaluateProofBundle(bundle) : null;
+          if (bundle && verification) {
+            state.proofVerifications[bundle.bundleId] = verification;
+            state.proofDirty[bundle.bundleId] = false;
+            delete state.resolverProofStatus[bundle.bundleId];
+          }
+          var msg = '';
+          var verdictKind = verification ? verification.verdict : 'accepted';
+          if (verdictKind === 'refused') {
+            var code =
+              verification.firstRefusal && verification.firstRefusal.code
+                ? verification.firstRefusal.code
+                : 'PROOF_REFUSED';
+            msg =
+              'REFUSED (EXIT 1): Local check #' +
+              state.actionLogVerifyCount +
+              ' failed: ' +
+              cliCmd +
+              ' -> ' +
+              code +
+              ' (0 network calls)';
+          } else if (verdictKind === 'incomplete') {
+            msg =
+              'INCOMPLETE (EXIT 2): Local check #' +
+              state.actionLogVerifyCount +
+              ': ' +
+              cliCmd +
+              ' -> missing [' +
+              verification.missingObjects.join(', ') +
+              '] (0 network calls)';
+          } else {
+            msg =
+              'OK: Local check #' +
+              state.actionLogVerifyCount +
+              ' passed: ' +
+              cliCmd +
+              ' -> ACCEPTED (EXIT 0) (0 network calls)';
+          }
+          renderActionLog();
+          renderConflictResolver();
+          renderOfflineProofs();
           var proofRunStatus = document.getElementById('proof-run-status');
           if (proofRunStatus) {
             proofRunStatus.textContent = msg;
             proofRunStatus.classList.remove('is-hidden');
+            proofRunStatus.classList.toggle('is-refused', verdictKind === 'refused');
+            proofRunStatus.classList.toggle('is-incomplete', verdictKind === 'incomplete');
           }
           announceStatus(msg);
-          appendCliLog('$ ' + action.proof.cliCmd, msg);
+          appendCliLog('$ ' + cliCmd, msg);
         });
       }
 
       var openOfflineProofsBtn = document.getElementById('al-open-offline-proofs-btn');
       if (openOfflineProofsBtn) {
         openOfflineProofsBtn.addEventListener('click', function () {
-          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+          var action = getSelectedActionLogEntry();
           if (action && action.proofId) {
             state.selectedProofId = action.proofId;
             renderOfflineProofs();
@@ -4506,8 +5100,9 @@
       var filterByWarrantBtn = document.getElementById('filter-by-warrant-btn');
       if (filterByWarrantBtn) {
         filterByWarrantBtn.addEventListener('click', function () {
-          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
-          state.actionLogNode = action.node;
+          var action = getSelectedActionLogEntry();
+          if (!action) return;
+          state.actionLogNode = action.node || action.delegationNode || 'all';
           state.actionLogFilter = 'all';
           var visibleCount = renderActionLog();
           announceStatus(formatActionStreamAnnouncement(visibleCount));
