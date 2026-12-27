@@ -460,7 +460,6 @@ class RequiredChecksContractTest(unittest.TestCase):
                     if job_id in {
                         "linux_secondary",
                         "windows_e5",
-                        "windows_secondary_fault_build",
                         "windows_secondary_no_default",
                         "macos_secondary",
                     }:

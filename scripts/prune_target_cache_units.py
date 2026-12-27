@@ -436,3 +436,80 @@ def prune_profile_top_level_artifacts(
     examples_dir = profile_dir / "examples"
     if examples_dir.is_dir() and not examples_dir.is_symlink():
         _prune_dir(examples_dir, active_example_names, skip_reserved=False, strip_hash=True)
+
+
+def entry_has_mtime_since(path: Path, build_start: float) -> bool:
+    """Return True if `path` (or any regular file beneath it) has st_mtime >= build_start."""
+    try:
+        if path.is_symlink():
+            return False
+        st = path.stat()
+    except OSError:
+        return False
+    if not os.path.isdir(path):
+        return st.st_mtime >= build_start
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            if entry.stat(follow_symlinks=False).st_mtime >= build_start:
+                                return True
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return False
+
+
+def mark_rebuilt_if_newer(path: Path, build_start: float | None, stats: Any) -> None:
+    """Set `stats.has_rebuilt_artifact = True` if `path` contains a file with mtime >= build_start."""
+    if build_start is not None and not stats.has_rebuilt_artifact:
+        if entry_has_mtime_since(path, build_start):
+            stats.has_rebuilt_artifact = True
+
+
+def compute_should_save(
+    *,
+    has_rebuilt_artifact: bool,
+    build_start: float | None,
+    cache_matched_key: str | None = None,
+    cache_key_prefix: str | None = None,
+) -> bool:
+    """Decide whether `actions/cache/save` should run after pruning."""
+    if build_start is None:
+        return True
+    if cache_key_prefix is not None:
+        if not cache_matched_key or not cache_matched_key.startswith(cache_key_prefix):
+            return True
+    return has_rebuilt_artifact
+
+
+def emit_should_save(
+    github_output: Path | None,
+    *,
+    has_rebuilt_artifact: bool,
+    build_start: float | None,
+    cache_matched_key: str | None = None,
+    cache_key_prefix: str | None = None,
+) -> bool:
+    """Compute `should_save`, log when skipping save, and append to `github_output` if set."""
+    should_save = compute_should_save(
+        has_rebuilt_artifact=has_rebuilt_artifact,
+        build_start=build_start,
+        cache_matched_key=cache_matched_key,
+        cache_key_prefix=cache_key_prefix,
+    )
+    if not should_save:
+        print("No target artifacts were rebuilt since build_start; skipping Save target cache.")
+    if github_output is not None:
+        with github_output.open("a", encoding="utf-8") as handle:
+            handle.write(f"should_save={'true' if should_save else 'false'}\n")
+    return should_save

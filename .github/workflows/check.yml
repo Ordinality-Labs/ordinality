@@ -2917,7 +2917,15 @@ jobs:
           CACHE_KEY_PREFIX: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
         run: |
           $markerPath = "$env:RUNNER_TEMP\target-cache-marker.json"
-          $pruneArgs = @("--target", "target", "--marker", $markerPath, "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl", "--max-age-days", "1")
+          $pruneArgs = @(
+            "--target", "target",
+            "--marker", $markerPath,
+            "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl",
+            "--max-age-days", "1",
+            "--cache-matched-key=$env:CACHE_MATCHED_KEY",
+            "--cache-key-prefix=$env:CACHE_KEY_PREFIX",
+            "--github-output=$env:GITHUB_OUTPUT"
+          )
           if ($env:EVENT_NAME -eq "pull_request") {
             $pruneArgs += "--dry-run"
           }
@@ -2925,59 +2933,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
-          $shouldSave = $true
-          if ($env:CACHE_MATCHED_KEY -and $env:CACHE_MATCHED_KEY.StartsWith($env:CACHE_KEY_PREFIX) -and (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
-            try {
-              $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
-              $buildStartUtc = [DateTimeOffset]::FromUnixTimeMilliseconds([long]([Math]::Floor([double]$marker.build_start * 1000))).UtcDateTime
-              $hasRebuiltArtifact = $false
-              if (Test-Path -LiteralPath "target" -PathType Container) {
-                $profileDirs = @()
-                foreach ($child in Get-ChildItem -LiteralPath "target" -Directory -ErrorAction SilentlyContinue) {
-                  $isProfile = $false
-                  foreach ($sub in @("deps", "build", ".fingerprint")) {
-                    if (Test-Path -LiteralPath (Join-Path $child.FullName $sub) -PathType Container) {
-                      $isProfile = $true
-                      break
-                    }
-                  }
-                  if ($isProfile) {
-                    $profileDirs += $child.FullName
-                  } else {
-                    foreach ($grandchild in Get-ChildItem -LiteralPath $child.FullName -Directory -ErrorAction SilentlyContinue) {
-                      foreach ($sub in @("deps", "build", ".fingerprint")) {
-                        if (Test-Path -LiteralPath (Join-Path $grandchild.FullName $sub) -PathType Container) {
-                          $profileDirs += $grandchild.FullName
-                          break
-                        }
-                      }
-                    }
-                  }
-                }
-                foreach ($profileDir in $profileDirs) {
-                  foreach ($sub in @("deps", "build", ".fingerprint")) {
-                    $subPath = Join-Path $profileDir $sub
-                    if (-not (Test-Path -LiteralPath $subPath -PathType Container)) { continue }
-                    $newer = Get-ChildItem -LiteralPath $subPath -Recurse -File -ErrorAction SilentlyContinue |
-                      Where-Object { $_.LastWriteTimeUtc -ge $buildStartUtc } |
-                      Select-Object -First 1
-                    if ($newer) {
-                      $hasRebuiltArtifact = $true
-                      break
-                    }
-                  }
-                  if ($hasRebuiltArtifact) { break }
-                }
-              }
-              if (-not $hasRebuiltArtifact) {
-                $shouldSave = $false
-                Write-Host "No target artifacts were rebuilt since build_start; skipping Save target cache."
-              }
-            } catch {
-              $shouldSave = $true
-            }
-          }
-          "should_save=$($shouldSave.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' && steps.prune_target_cache.outputs.should_save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3544,20 +3499,13 @@ jobs:
         if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
         shell: pwsh
         run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
-      - name: Compute lane target cache hash
-        id: lane_cache_key
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $hash = (python scripts/ci-scope-graph.py --repo-root . --lane-cache-hash FaultTests).Trim()
-          "source_hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.lane_cache_key.outputs.source_hash }}-${{ needs.scope.outputs.cache_bucket }}
+          key: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
@@ -3614,7 +3562,14 @@ jobs:
           CACHE_KEY_PREFIX: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
         run: |
           $markerPath = "$env:RUNNER_TEMP\target-cache-marker.json"
-          $pruneArgs = @("--target", "target", "--marker", $markerPath, "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
+          $pruneArgs = @(
+            "--target", "target",
+            "--marker", $markerPath,
+            "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl",
+            "--cache-matched-key=$env:CACHE_MATCHED_KEY",
+            "--cache-key-prefix=$env:CACHE_KEY_PREFIX",
+            "--github-output=$env:GITHUB_OUTPUT"
+          )
           if ($env:EVENT_NAME -eq "pull_request") {
             $pruneArgs += "--dry-run"
           }
@@ -3622,59 +3577,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
-          $shouldSave = $true
-          if ($env:CACHE_MATCHED_KEY -and $env:CACHE_MATCHED_KEY.StartsWith($env:CACHE_KEY_PREFIX) -and (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
-            try {
-              $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
-              $buildStartUtc = [DateTimeOffset]::FromUnixTimeMilliseconds([long]([Math]::Floor([double]$marker.build_start * 1000))).UtcDateTime
-              $hasRebuiltArtifact = $false
-              if (Test-Path -LiteralPath "target" -PathType Container) {
-                $profileDirs = @()
-                foreach ($child in Get-ChildItem -LiteralPath "target" -Directory -ErrorAction SilentlyContinue) {
-                  $isProfile = $false
-                  foreach ($sub in @("deps", "build", ".fingerprint")) {
-                    if (Test-Path -LiteralPath (Join-Path $child.FullName $sub) -PathType Container) {
-                      $isProfile = $true
-                      break
-                    }
-                  }
-                  if ($isProfile) {
-                    $profileDirs += $child.FullName
-                  } else {
-                    foreach ($grandchild in Get-ChildItem -LiteralPath $child.FullName -Directory -ErrorAction SilentlyContinue) {
-                      foreach ($sub in @("deps", "build", ".fingerprint")) {
-                        if (Test-Path -LiteralPath (Join-Path $grandchild.FullName $sub) -PathType Container) {
-                          $profileDirs += $grandchild.FullName
-                          break
-                        }
-                      }
-                    }
-                  }
-                }
-                foreach ($profileDir in $profileDirs) {
-                  foreach ($sub in @("deps", "build", ".fingerprint")) {
-                    $subPath = Join-Path $profileDir $sub
-                    if (-not (Test-Path -LiteralPath $subPath -PathType Container)) { continue }
-                    $newer = Get-ChildItem -LiteralPath $subPath -Recurse -File -ErrorAction SilentlyContinue |
-                      Where-Object { $_.LastWriteTimeUtc -ge $buildStartUtc } |
-                      Select-Object -First 1
-                    if ($newer) {
-                      $hasRebuiltArtifact = $true
-                      break
-                    }
-                  }
-                  if ($hasRebuiltArtifact) { break }
-                }
-              }
-              if (-not $hasRebuiltArtifact) {
-                $shouldSave = $false
-                Write-Host "No target artifacts were rebuilt since build_start; skipping Save target cache."
-              }
-            } catch {
-              $shouldSave = $true
-            }
-          }
-          "should_save=$($shouldSave.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' && steps.prune_target_cache.outputs.should_save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

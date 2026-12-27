@@ -121,6 +121,7 @@ class PruneStats:
     dirs_removed: int = 0
     bytes_freed: int = 0
     units_retained: int = 0
+    has_rebuilt_artifact: bool = False
 
 
 def probe_atime_support(directory: Path) -> bool:
@@ -303,7 +304,10 @@ def prune_modern_build_units(
             targets_by_pkg.setdefault(pkg_name, set()).add(fp_name)
 
     for pkg_dir in sorted(build_dir.iterdir()):
-        if not pkg_dir.is_dir() or pkg_dir.is_symlink():
+        if pkg_dir.is_symlink():
+            continue
+        if not pkg_dir.is_dir():
+            _units.mark_rebuilt_if_newer(pkg_dir, build_start, stats)
             continue
         # Classic layout uses `<pkg>-<16hex>` directly under `build/`; skip here.
         if CLASSIC_HASH_SUFFIX_RE.search(pkg_dir.name):
@@ -311,10 +315,11 @@ def prune_modern_build_units(
 
         unit_entries: list[tuple[Path, str]] = []
         for unit_dir in sorted(pkg_dir.iterdir()):
-            if not unit_dir.is_dir() or unit_dir.is_symlink():
+            if unit_dir.is_symlink():
                 continue
             unit_hash = unit_dir.name.lower()
-            if not HEX_HASH_RE.match(unit_hash):
+            if not unit_dir.is_dir() or not HEX_HASH_RE.match(unit_hash):
+                _units.mark_rebuilt_if_newer(unit_dir, build_start, stats)
                 continue
             unit_entries.append((unit_dir, unit_hash))
 
@@ -348,6 +353,7 @@ def prune_modern_build_units(
                 mtime_cutoff=mtime_cutoff,
             ):
                 stats.units_retained += 1
+                _units.mark_rebuilt_if_newer(unit_dir, build_start, stats)
             else:
                 remove_tree(unit_dir, stats, dry_run=dry_run)
 
@@ -380,10 +386,11 @@ def prune_classic_units(
     if fp_dir.is_dir():
         fp_entries: list[tuple[Path, str, str]] = []
         for entry in sorted(fp_dir.iterdir()):
-            if not entry.is_dir() or entry.is_symlink():
+            if entry.is_symlink():
                 continue
-            match = CLASSIC_HASH_SUFFIX_RE.search(entry.name.lower())
+            match = CLASSIC_HASH_SUFFIX_RE.search(entry.name.lower()) if entry.is_dir() else None
             if not match:
+                _units.mark_rebuilt_if_newer(entry, build_start, stats)
                 continue
             pkg_name = entry.name[: match.start()]
             unit_hash = match.group(1)
@@ -421,6 +428,7 @@ def prune_classic_units(
             ):
                 active_hashes.add(unit_hash)
                 stats.units_retained += 1
+                _units.mark_rebuilt_if_newer(entry, build_start, stats)
             else:
                 stale_hashes.add(unit_hash)
                 remove_tree(entry, stats, dry_run=dry_run)
@@ -434,6 +442,7 @@ def prune_classic_units(
                 continue
             unit_hash = match.group(1)
             if unit_hash in active_hashes:
+                _units.mark_rebuilt_if_newer(entry, build_start, stats)
                 continue
             if not use_cargo_units and unit_hash in stale_hashes:
                 remove_tree(entry, stats, dry_run=dry_run)
@@ -449,6 +458,7 @@ def prune_classic_units(
             ):
                 active_hashes.add(unit_hash)
                 stats.units_retained += 1
+                _units.mark_rebuilt_if_newer(entry, build_start, stats)
             else:
                 remove_tree(entry, stats, dry_run=dry_run)
 
@@ -458,12 +468,15 @@ def prune_classic_units(
                 continue
             is_dir = entry.is_dir()
             if (is_dir and not entry.name.lower().endswith(".dsym")) or (not is_dir and not entry.is_file()):
+                _units.mark_rebuilt_if_newer(entry, build_start, stats)
                 continue
             match = CLASSIC_HASH_SUFFIX_RE.search(entry.name.lower())
             if not match:
+                _units.mark_rebuilt_if_newer(entry, build_start, stats)
                 continue
             unit_hash = match.group(1)
             if unit_hash in active_hashes:
+                _units.mark_rebuilt_if_newer(entry, build_start, stats)
                 continue
             remove_fn = remove_tree if is_dir else remove_file
             if not use_cargo_units and unit_hash in stale_hashes:
@@ -479,6 +492,7 @@ def prune_classic_units(
                 mtime_cutoff=mtime_cutoff,
             )
             if retained:
+                _units.mark_rebuilt_if_newer(entry, build_start, stats)
                 if use_cargo_units:
                     active_hashes.add(unit_hash)
                     stats.units_retained += 1
@@ -789,6 +803,9 @@ def prune(
     repo: Path | None = None,
     active_units_paths: list[Path] | None = None,
     dry_run: bool = False,
+    github_output: Path | None = None,
+    cache_matched_key: str | None = None,
+    cache_key_prefix: str | None = None,
 ) -> int:
     start = time.monotonic()
     loaded_units: ActiveCargoUnits | None = None
@@ -811,12 +828,16 @@ def prune(
                 file=sys.stderr,
             )
 
-    if not target_dir.is_dir():
-        print(f"prune-target-cache: {target_dir} does not exist; nothing to prune.")
-        return 0
-
     stats = PruneStats()
     build_start, atime_supported = load_marker(marker_path)
+    if not target_dir.is_dir():
+        print(f"prune-target-cache: {target_dir} does not exist; nothing to prune.")
+        if github_output is not None:
+            _units.emit_should_save(
+                github_output, has_rebuilt_artifact=False, build_start=build_start,
+                cache_matched_key=cache_matched_key, cache_key_prefix=cache_key_prefix,
+            )
+        return 0
 
     active_unit_hashes = loaded_units.hashes if loaded_units is not None else None
     active_unhashed_targets = loaded_units.unhashed_targets if loaded_units is not None else None
@@ -885,6 +906,11 @@ def prune(
         f"{stats.dirs_removed} dirs ({freed_mib:.2f} MiB {freed_verb}, {mode_detail}) "
         f"in {elapsed:.2f}s"
     )
+    if github_output is not None:
+        _units.emit_should_save(
+            github_output, has_rebuilt_artifact=stats.has_rebuilt_artifact, build_start=build_start,
+            cache_matched_key=cache_matched_key, cache_key_prefix=cache_key_prefix,
+        )
     if dry_run:
         return 0
 
@@ -898,67 +924,18 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description="Prune non-reusable and stale artifacts from Cargo's target/ directory."
     )
-    parser.add_argument(
-        "--target",
-        type=Path,
-        default=Path("target"),
-        help="Path to the Cargo target directory (default: target).",
-    )
-    parser.add_argument(
-        "--repo",
-        type=Path,
-        default=None,
-        help="Path inside the git repository (defaults to parent of --target).",
-    )
-    parser.add_argument(
-        "--restore-mtimes",
-        action="store_true",
-        help="Restore tracked source file mtimes from target/.ci-source-mtimes.json.",
-    )
-    parser.add_argument(
-        "--prepare",
-        action="store_true",
-        help="Prepare atime tracking before the build and write the marker file.",
-    )
-    parser.add_argument(
-        "--skip-atime-rewind",
-        action="store_true",
-        help=(
-            "Skip probing atime and rewinding target/ files during --prepare "
-            "(for callers that prune with --active-units)."
-        ),
-    )
-    parser.add_argument(
-        "--marker",
-        type=Path,
-        default=None,
-        help="Path to the JSON build-start marker file.",
-    )
-    parser.add_argument(
-        "--active-units",
-        action="append",
-        type=Path,
-        default=[],
-        help=(
-            "Path to a Cargo JSON message stream or newline-delimited active-unit "
-            "manifest (may be passed multiple times)."
-        ),
-    )
-    parser.add_argument(
-        "--max-age-days",
-        type=float,
-        default=7.0,
-        help="Fallback age threshold in days when atime tracking is unavailable (default: 7).",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help=(
-            "Compute and print pruning statistics without deleting files or "
-            "writing target/.ci-source-mtimes.json; fails if --active-units "
-            "yields no valid Cargo units."
-        ),
-    )
+    parser.add_argument("--target", type=Path, default=Path("target"), help="Path to Cargo target/ (default: target).")
+    parser.add_argument("--repo", type=Path, default=None, help="Path inside the git repo (defaults to parent of --target).")
+    parser.add_argument("--restore-mtimes", action="store_true", help="Restore tracked source mtimes from target/.ci-source-mtimes.json.")
+    parser.add_argument("--prepare", action="store_true", help="Prepare atime tracking before the build and write the marker file.")
+    parser.add_argument("--skip-atime-rewind", action="store_true", help="Skip atime probe/rewind during --prepare.")
+    parser.add_argument("--marker", type=Path, default=None, help="Path to the JSON build-start marker file.")
+    parser.add_argument("--active-units", action="append", type=Path, default=[], help="Cargo JSON stream or unit manifest (repeatable).")
+    parser.add_argument("--max-age-days", type=float, default=7.0, help="Fallback age threshold in days (default: 7).")
+    parser.add_argument("--dry-run", action="store_true", help="Print pruning stats without deleting files or writing mtimes manifest.")
+    parser.add_argument("--github-output", type=str, default=None, help="Append should_save=true|false to this GitHub Actions output file.")
+    parser.add_argument("--cache-matched-key", type=str, default=None, help="Restored cache-matched-key for should_save gating.")
+    parser.add_argument("--cache-key-prefix", type=str, default=None, help="Cache key prefix required before skipping save on unchanged builds.")
     args = parser.parse_args(argv)
 
     if args.prepare and args.restore_mtimes:
@@ -977,6 +954,7 @@ def main(argv: list[str]) -> int:
             parser.error("--prepare requires --marker PATH")
         return prepare(args.target, args.marker, skip_atime_rewind=args.skip_atime_rewind)
 
+    github_output = Path(args.github_output) if args.github_output and args.github_output.strip() else None
     return prune(
         args.target,
         args.marker,
@@ -984,6 +962,9 @@ def main(argv: list[str]) -> int:
         repo=args.repo,
         active_units_paths=args.active_units or None,
         dry_run=args.dry_run,
+        github_output=github_output,
+        cache_matched_key=args.cache_matched_key,
+        cache_key_prefix=args.cache_key_prefix,
     )
 
 

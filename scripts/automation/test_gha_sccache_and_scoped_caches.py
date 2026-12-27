@@ -328,8 +328,8 @@ cat "{caches_file.as_posix()}"
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
         self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 2)
-        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
-        self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 5)
+        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 4)
+        self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 4)
 
         self.assertGreaterEqual(
             text.count("Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue"),
@@ -489,6 +489,40 @@ cat "{caches_file.as_posix()}"
         for family in ("sentry-sidecar", "cargo-registry-packed", "aws-lc-prefix"):
             self.assertIn(family, mod.FAMILY_ORDER)
             self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
+
+    def test_windows_build_and_fault_build_use_single_pass_prune_without_powershell_scan(self) -> None:
+        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name}")
+            assert match is not None
+            return match.group(1)
+
+        for job_name in ("windows_build", "windows_secondary_fault_build"):
+            with self.subTest(job_name=job_name):
+                body = job_body(job_name)
+                self.assertNotIn("Get-ChildItem -Recurse", body)
+                self.assertNotIn("hasRebuiltArtifact", body)
+                self.assertIn("--cache-matched-key=$env:CACHE_MATCHED_KEY", body)
+                self.assertIn("--cache-key-prefix=$env:CACHE_KEY_PREFIX", body)
+                self.assertIn("--github-output=$env:GITHUB_OUTPUT", body)
+                self.assertIn("steps.target_cache.outputs.cache-hit != 'true'", body)
+
+        fault_build = job_body("windows_secondary_fault_build")
+        self.assertNotIn("lane_cache_key", fault_build)
+        self.assertNotIn("source_hash", fault_build)
+        self.assertIn(
+            "key: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-"
+            "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-"
+            "${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-"
+            "${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}",
+            fault_build,
+        )
 
 
 if __name__ == "__main__":

@@ -15,9 +15,11 @@ from unittest import mock
 try:
     from scripts.automation.prune_target_cache_clippy_test import PruneTargetCacheClippyMixin
     from scripts.automation.prune_target_cache_macos_test import PruneTargetCacheMacosMixin
+    from scripts.automation.prune_target_cache_should_save_test import PruneTargetCacheShouldSaveMixin
 except ModuleNotFoundError:
     from prune_target_cache_clippy_test import PruneTargetCacheClippyMixin
     from prune_target_cache_macos_test import PruneTargetCacheMacosMixin
+    from prune_target_cache_should_save_test import PruneTargetCacheShouldSaveMixin
 
 from scripts import prune_target_cache as _prune_target_cache
 
@@ -28,19 +30,17 @@ SCRIPT = ROOT / "scripts" / "prune-target-cache.py"
 def _load_prune_module():
     return _prune_target_cache
 
-
 def _init_git_repo(repo: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
-
 
 def _git_commit_all(repo: Path, message: str) -> None:
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", message], cwd=repo, check=True)
 
 
-class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMixin, unittest.TestCase):
+class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMixin, PruneTargetCacheShouldSaveMixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
