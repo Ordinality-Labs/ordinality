@@ -1,18 +1,24 @@
 //! Streaming v2 offset-delta packfile writer (and v1 writer for test coverage).
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 
 use super::delta::DeltaIndex;
 #[cfg(debug_assertions)]
 use super::publish_hook;
+use super::window::{
+    extract_domain_tag, size_bucket, DeltaWindow, SelectedDelta, WindowKey, MAX_DELTA_OBJECT_LEN,
+    MAX_WINDOW_TOTAL_BYTES,
+};
 use super::{
     alg_to_byte, invalid_data, IndexEntry, PackSummary, COMP_LZ4, COMP_OFS_DELTA_LZ4,
     COMP_OFS_DELTA_RAW, COMP_RAW, ENTRY_HEADER_LEN, HEADER_LEN, IDX_MAGIC, IDX_RECORD_META_LEN,
-    MAX_DELTA_CHAIN_DEPTH, OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN, PACK_MAGIC,
-    PACK_MAGIC_V1, PACK_WRITE_BUF_CAPACITY, TRAILER_LEN,
+    OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN, PACK_MAGIC, PACK_MAGIC_V1,
+    PACK_WRITE_BUF_CAPACITY, TRAILER_LEN,
 };
 use crate::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
 use crate::error::KernelError;
@@ -20,208 +26,107 @@ use crate::hash::{HashAlgorithm, ObjectId};
 use crate::log::combine_prefix_crc;
 use crate::store::fs::{create_dirs_durably, create_temp, sync_dir, MAX_OBJECT_LEN};
 
-/// Maximum number of candidate base objects retained per `(domain_tag, size_bucket)` window.
-const DELTA_WINDOW_SIZE: usize = 16;
-/// Maximum total bytes of raw candidate payloads and delta index tables retained across all delta windows (16 MiB).
-const MAX_WINDOW_TOTAL_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum single object size eligible for delta encoding / window retention (2 MiB).
-const MAX_DELTA_OBJECT_LEN: usize = 2 * 1024 * 1024;
-/// Maximum canonical domain tag prefix bytes inspected when bucketing objects.
-const MAX_TAG_PREFIX_LEN: usize = 64;
+/// Minimum number of unique objects required before spawning worker threads.
+const PARALLEL_PACK_MIN_OBJECTS: usize = 32;
+/// Maximum total raw payload bytes allowed in flight across producer, worker,
+/// and emitter queues (16 MiB, matching `MAX_WINDOW_TOTAL_BYTES`).
+const MAX_IN_FLIGHT_BYTES: usize = MAX_WINDOW_TOTAL_BYTES;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct WindowKey {
-    tag: Vec<u8>,
-    size_bucket: u8,
-}
-
-struct WindowEntry {
-    offset: u64,
-    depth: usize,
-    raw: Vec<u8>,
-    index: DeltaIndex,
-    seq: u64,
-}
-
-impl WindowEntry {
-    fn retained_bytes(&self) -> usize {
-        self.raw.len().saturating_add(self.index.memory_bytes())
+fn default_worker_count(object_count: usize) -> usize {
+    if object_count < PARALLEL_PACK_MIN_OBJECTS {
+        return 1;
     }
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
 }
 
-struct SelectedDelta {
-    rel_offset: u64,
-    depth: usize,
-    comp: u8,
-    raw_delta_len: usize,
-    body: Vec<u8>,
+struct BudgetState {
+    in_flight: usize,
+    cancelled: bool,
 }
 
-struct DeltaWindow {
-    buckets: BTreeMap<WindowKey, VecDeque<WindowEntry>>,
-    total_bytes: usize,
-    max_total_bytes: usize,
-    next_seq: u64,
+struct InFlightBudget {
+    max_bytes: usize,
+    state: Mutex<BudgetState>,
+    changed: Condvar,
 }
 
-impl DeltaWindow {
-    fn new() -> Self {
-        Self::with_max_total_bytes(MAX_WINDOW_TOTAL_BYTES)
-    }
-
-    fn with_max_total_bytes(max_total_bytes: usize) -> Self {
+impl InFlightBudget {
+    fn new(max_bytes: usize) -> Self {
         Self {
-            buckets: BTreeMap::new(),
-            total_bytes: 0,
-            max_total_bytes,
-            next_seq: 0,
+            max_bytes,
+            state: Mutex::new(BudgetState {
+                in_flight: 0,
+                cancelled: false,
+            }),
+            changed: Condvar::new(),
         }
     }
 
-    fn find_best_delta(
-        &self,
-        key: &WindowKey,
-        target: &[u8],
-        entry_offset: u64,
-        best_non_delta_len: usize,
-    ) -> Option<SelectedDelta> {
-        let bucket = self.buckets.get(key)?;
-        if best_non_delta_len <= OFS_DELTA_HEADER_LEN {
+    fn acquire(self: &Arc<Self>, bytes: usize) -> Option<BudgetPermit> {
+        let charge = bytes.max(1);
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while !guard.cancelled
+            && guard.in_flight > 0
+            && guard.in_flight.saturating_add(charge) > self.max_bytes
+        {
+            guard = self
+                .changed
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        if guard.cancelled {
             return None;
         }
-        // Raw delta must beat `best_non_delta_len` after adding the 8-byte base_rel_offset.
-        // We also allow slightly larger raw deltas that might beat `best_non_delta_len`
-        // once LZ4-compressed, capped at `target.len()`.
-        let max_raw_delta = target.len().min(best_non_delta_len.saturating_mul(2));
-        let mut best: Option<(SelectedDelta, usize)> = None;
-
-        // Iterate newest-to-oldest deterministically so recent bases win ties.
-        for cand in bucket.iter().rev() {
-            if cand.depth >= MAX_DELTA_CHAIN_DEPTH {
-                continue;
-            }
-            let Some(rel_offset) = entry_offset.checked_sub(cand.offset) else {
-                continue;
-            };
-            if rel_offset == 0 {
-                continue;
-            }
-            // Limit search to bases within 4x size ratio.
-            if cand.raw.len().saturating_mul(4) < target.len()
-                || target.len().saturating_mul(4) < cand.raw.len()
-            {
-                continue;
-            }
-            let current_limit = best.as_ref().map_or(max_raw_delta, |(_, best_encoded)| {
-                best_encoded.saturating_mul(2).min(max_raw_delta)
-            });
-            let Some(delta) = cand.index.encode(&cand.raw, target, current_limit) else {
-                continue;
-            };
-            let raw_delta_len = delta.len();
-            let raw_stored = OFS_DELTA_HEADER_LEN.saturating_add(raw_delta_len);
-            let (comp, body, effective_len) = if raw_delta_len >= 32 {
-                let compressed = lz4_flex::block::compress(&delta);
-                let lz4_stored = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(compressed.len());
-                if lz4_stored < raw_stored {
-                    (COMP_OFS_DELTA_LZ4, compressed, lz4_stored)
-                } else {
-                    (COMP_OFS_DELTA_RAW, delta, raw_stored)
-                }
-            } else {
-                (COMP_OFS_DELTA_RAW, delta, raw_stored)
-            };
-            if effective_len < best_non_delta_len
-                && best
-                    .as_ref()
-                    .is_none_or(|(_, prev_len)| effective_len < *prev_len)
-            {
-                best = Some((
-                    SelectedDelta {
-                        rel_offset,
-                        depth: cand.depth.saturating_add(1),
-                        comp,
-                        raw_delta_len,
-                        body,
-                    },
-                    effective_len,
-                ));
-            }
-        }
-
-        best.map(|(selected, _)| selected)
+        guard.in_flight = guard.in_flight.saturating_add(charge);
+        Some(BudgetPermit {
+            budget: Arc::clone(self),
+            bytes: charge,
+        })
     }
 
-    fn insert(&mut self, key: WindowKey, offset: u64, depth: usize, raw: Vec<u8>) {
-        let len = raw.len();
-        if len > MAX_DELTA_OBJECT_LEN || len > self.max_total_bytes {
-            return;
-        }
-        // Only insert entries that can still serve as delta bases.
-        if depth >= MAX_DELTA_CHAIN_DEPTH {
-            return;
-        }
+    fn cancel(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.cancelled = true;
+        self.changed.notify_all();
+    }
 
-        let index = DeltaIndex::new(&raw);
-        let entry_bytes = len.saturating_add(index.memory_bytes());
-        if entry_bytes > self.max_total_bytes {
-            return;
-        }
-
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
-
-        let entry = WindowEntry {
-            offset,
-            depth,
-            raw,
-            index,
-            seq,
-        };
-
-        let bucket = self.buckets.entry(key).or_default();
-        if bucket.len() >= DELTA_WINDOW_SIZE
-            && let Some(evicted) = bucket.pop_front()
-        {
-            self.total_bytes = self.total_bytes.saturating_sub(evicted.retained_bytes());
-        }
-        bucket.push_back(entry);
-        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
-
-        while self.total_bytes > self.max_total_bytes {
-            let oldest_key = self
-                .buckets
-                .iter()
-                .filter_map(|(k, q)| q.front().map(|e| (e.seq, k.clone())))
-                .min_by_key(|(s, _)| *s)
-                .map(|(_, k)| k);
-            let Some(evict_k) = oldest_key else {
-                break;
-            };
-            if let Some(q) = self.buckets.get_mut(&evict_k) {
-                if let Some(evicted) = q.pop_front() {
-                    self.total_bytes = self.total_bytes.saturating_sub(evicted.retained_bytes());
-                }
-                if q.is_empty() {
-                    self.buckets.remove(&evict_k);
-                }
-            }
-        }
+    fn release(&self, bytes: usize) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.in_flight = guard.in_flight.saturating_sub(bytes);
+        self.changed.notify_all();
     }
 }
 
-fn extract_domain_tag(raw: &[u8]) -> &[u8] {
-    let probe_len = raw.len().min(MAX_TAG_PREFIX_LEN);
-    let prefix = raw.get(..probe_len).unwrap_or(&[]);
-    match prefix.iter().position(|&b| b == 0) {
-        Some(nul_pos) => prefix.get(..nul_pos).unwrap_or(&[]),
-        None => &[],
+struct BudgetPermit {
+    budget: Arc<InFlightBudget>,
+    bytes: usize,
+}
+
+impl Drop for BudgetPermit {
+    fn drop(&mut self) {
+        self.budget.release(self.bytes);
     }
 }
 
-fn size_bucket(len: usize) -> u8 {
-    let bits = usize::BITS.saturating_sub(len.leading_zeros());
-    u8::try_from(bits).unwrap_or(u8::MAX)
+struct WorkItem {
+    seq: usize,
+    id: ObjectId,
+    raw: Vec<u8>,
+    uncompressed_len: u32,
+    _permit: BudgetPermit,
+}
+
+struct PreparedEntry {
+    seq: usize,
+    id: ObjectId,
+    raw: Vec<u8>,
+    uncompressed_len: u32,
+    compressed: Vec<u8>,
+    window_key: Option<WindowKey>,
+    prebuilt_index: Option<DeltaIndex>,
+    _permit: Option<BudgetPermit>,
 }
 
 fn write_pack_chunk(
@@ -263,12 +168,400 @@ fn encode_delta_payload(selected: &SelectedDelta) -> Result<(u8, Vec<u8>), Kerne
     }
 }
 
-fn write_pack_stream_with_version<F>(
+fn validate_raw_object(raw: &[u8]) -> Result<u32, KernelError> {
+    if u64::try_from(raw.len()).map_or(true, |n| n > MAX_OBJECT_LEN) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB").into());
+    }
+    u32::try_from(raw.len())
+        .map_err(|_| invalid_data("object length exceeds u32"))
+        .map_err(KernelError::from)
+}
+
+fn build_window_key(raw: &[u8], use_v2_delta: bool) -> Option<WindowKey> {
+    if use_v2_delta && raw.len() <= MAX_DELTA_OBJECT_LEN {
+        Some(WindowKey {
+            tag: extract_domain_tag(raw).to_vec(),
+            size_bucket: size_bucket(raw.len()),
+        })
+    } else {
+        None
+    }
+}
+
+struct PackEmitter {
+    pack_writer: io::BufWriter<fs::File>,
+    hash_ctx: aws_lc_rs::digest::Context,
+    pack_crc: u32,
+    offset: u64,
+    index_entries: Vec<IndexEntry>,
+    total_uncompressed: u64,
+    delta_window: DeltaWindow,
+}
+
+impl PackEmitter {
+    fn new(
+        pack_file: fs::File,
+        alg: HashAlgorithm,
+        pack_header: &[u8; HEADER_LEN],
+        capacity: usize,
+    ) -> Result<Self, KernelError> {
+        let mut hash_ctx = aws_lc_rs::digest::Context::new(match alg {
+            HashAlgorithm::Sha384 => &aws_lc_rs::digest::SHA384,
+            HashAlgorithm::Sha512 => &aws_lc_rs::digest::SHA512,
+        });
+        let pack_crc = crc32c::crc32c(pack_header);
+        let mut offset: u64 = 0;
+        let mut pack_writer = io::BufWriter::with_capacity(PACK_WRITE_BUF_CAPACITY, pack_file);
+        write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, pack_header)?;
+        Ok(Self {
+            pack_writer,
+            hash_ctx,
+            pack_crc,
+            offset,
+            index_entries: Vec::with_capacity(capacity),
+            total_uncompressed: 0,
+            delta_window: DeltaWindow::new(),
+        })
+    }
+
+    fn emit(&mut self, entry: PreparedEntry) -> Result<(), KernelError> {
+        let PreparedEntry {
+            id,
+            raw,
+            uncompressed_len,
+            compressed,
+            window_key,
+            prebuilt_index,
+            ..
+        } = entry;
+
+        let entry_offset = self.offset;
+        let (base_comp, base_payload) = if compressed.len() < raw.len() {
+            (COMP_LZ4, compressed.as_slice())
+        } else {
+            (COMP_RAW, raw.as_slice())
+        };
+
+        let delta_choice = window_key.as_ref().and_then(|key| {
+            self.delta_window
+                .find_best_delta(key, &raw, entry_offset, base_payload.len())
+        });
+
+        let (comp, owned_delta, entry_depth) = if let Some(selected) = delta_choice {
+            let depth = selected.depth;
+            let (d_comp, d_payload) = encode_delta_payload(&selected)?;
+            if d_payload.len() < base_payload.len() {
+                (d_comp, Some(d_payload), depth)
+            } else {
+                (base_comp, None, 0)
+            }
+        } else {
+            (base_comp, None, 0)
+        };
+
+        let payload: &[u8] = match &owned_delta {
+            Some(buf) => buf.as_slice(),
+            None => base_payload,
+        };
+
+        let stored_len =
+            u32::try_from(payload.len()).map_err(|_| invalid_data("stored length exceeds u32"))?;
+
+        let mut entry_hdr = [0u8; ENTRY_HEADER_LEN];
+        if let Some(slot) = entry_hdr.get_mut(0) {
+            *slot = comp;
+        }
+        if let Some(slot) = entry_hdr.get_mut(1..5) {
+            slot.copy_from_slice(&uncompressed_len.to_be_bytes());
+        }
+        if let Some(slot) = entry_hdr.get_mut(5..9) {
+            slot.copy_from_slice(&stored_len.to_be_bytes());
+        }
+        let mut entry_crc = crc32c::crc32c(&entry_hdr);
+        entry_crc = crc32c::crc32c_append(entry_crc, payload);
+        let entry_crc_bytes = entry_crc.to_be_bytes();
+
+        self.total_uncompressed = self
+            .total_uncompressed
+            .saturating_add(u64::from(uncompressed_len));
+
+        write_pack_chunk(
+            &mut self.pack_writer,
+            &mut self.hash_ctx,
+            &mut self.offset,
+            &entry_hdr,
+        )?;
+        write_pack_chunk(
+            &mut self.pack_writer,
+            &mut self.hash_ctx,
+            &mut self.offset,
+            payload,
+        )?;
+        write_pack_chunk(
+            &mut self.pack_writer,
+            &mut self.hash_ctx,
+            &mut self.offset,
+            &entry_crc_bytes,
+        )?;
+
+        let entry_body_len = ENTRY_HEADER_LEN
+            .checked_add(payload.len())
+            .ok_or_else(|| invalid_data("pack entry length overflow"))?;
+        self.pack_crc = combine_prefix_crc(self.pack_crc, entry_crc, entry_body_len);
+        self.pack_crc = crc32c::crc32c_append(self.pack_crc, &entry_crc_bytes);
+
+        self.index_entries.push(IndexEntry {
+            digest: id.digest().to_vec(),
+            offset: entry_offset,
+            stored_len,
+            uncompressed_len,
+        });
+
+        if let Some(key) = window_key {
+            match prebuilt_index {
+                Some(index) => {
+                    self.delta_window
+                        .insert_indexed(key, entry_offset, entry_depth, raw, index);
+                }
+                None => {
+                    self.delta_window
+                        .insert(key, entry_offset, entry_depth, raw);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<PackBuildOutput, KernelError> {
+        let trailer = self.pack_crc.to_be_bytes();
+        self.pack_writer.write_all(&trailer)?;
+        self.hash_ctx.update(&trailer);
+        let pack_bytes = self
+            .offset
+            .checked_add(u64::try_from(TRAILER_LEN).unwrap_or(4))
+            .ok_or_else(|| invalid_data("pack total length overflow"))?;
+        let pack_file = self.pack_writer.into_inner().map_err(|e| e.into_error())?;
+        pack_file.sync_data()?;
+        Ok(PackBuildOutput {
+            index_entries: self.index_entries,
+            uncompressed_bytes: self.total_uncompressed,
+            pack_bytes,
+            pack_digest: self.hash_ctx.finish(),
+        })
+    }
+}
+
+struct PackBuildOutput {
+    index_entries: Vec<IndexEntry>,
+    uncompressed_bytes: u64,
+    pack_bytes: u64,
+    pack_digest: aws_lc_rs::digest::Digest,
+}
+
+fn build_pack_inline<F>(
+    pack_file: fs::File,
+    alg: HashAlgorithm,
+    pack_header: &[u8; HEADER_LEN],
+    ids: &[ObjectId],
+    load_object: &mut F,
+    use_v2_delta: bool,
+) -> Result<PackBuildOutput, KernelError>
+where
+    F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
+{
+    let mut emitter = PackEmitter::new(pack_file, alg, pack_header, ids.len())?;
+    for (seq, id) in ids.iter().enumerate() {
+        let raw = load_object(id)?;
+        let uncompressed_len = validate_raw_object(&raw)?;
+        let compressed = lz4_flex::block::compress(&raw);
+        let window_key = build_window_key(&raw, use_v2_delta);
+        emitter.emit(PreparedEntry {
+            seq,
+            id: id.clone(),
+            raw,
+            uncompressed_len,
+            compressed,
+            window_key,
+            prebuilt_index: None,
+            _permit: None,
+        })?;
+    }
+    emitter.finish()
+}
+
+fn build_pack_parallel<F>(
+    pack_file: fs::File,
+    alg: HashAlgorithm,
+    pack_header: &[u8; HEADER_LEN],
+    ids: &[ObjectId],
+    load_object: &mut F,
+    use_v2_delta: bool,
+    worker_count: usize,
+) -> Result<PackBuildOutput, KernelError>
+where
+    F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
+{
+    let workers = worker_count.max(1);
+    let queue_cap = workers.saturating_mul(2).clamp(4, 32);
+    let (work_tx, work_rx) = mpsc::sync_channel::<WorkItem>(queue_cap);
+    let (result_tx, result_rx) = mpsc::sync_channel::<PreparedEntry>(queue_cap);
+    let shared_work_rx = Arc::new(Mutex::new(work_rx));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let budget = Arc::new(InFlightBudget::new(MAX_IN_FLIGHT_BYTES));
+    let total_objects = ids.len();
+
+    std::thread::scope(|scope| {
+        // Stage 2: Parallel worker threads performing LZ4 compression and DeltaIndex::new.
+        for _ in 0..workers {
+            let rx = Arc::clone(&shared_work_rx);
+            let tx = result_tx.clone();
+            let cancel_w = Arc::clone(&cancel);
+            scope.spawn(move || loop {
+                if cancel_w.load(Ordering::Acquire) {
+                    break;
+                }
+                let next_item = {
+                    let guard = rx.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.recv()
+                };
+                let Ok(item) = next_item else {
+                    break;
+                };
+                if cancel_w.load(Ordering::Acquire) {
+                    break;
+                }
+                let compressed = lz4_flex::block::compress(&item.raw);
+                let window_key = build_window_key(&item.raw, use_v2_delta);
+                let prebuilt_index =
+                    if window_key.is_some() && item.raw.len() <= MAX_WINDOW_TOTAL_BYTES {
+                        Some(DeltaIndex::new(&item.raw))
+                    } else {
+                        None
+                    };
+                let prepared = PreparedEntry {
+                    seq: item.seq,
+                    id: item.id,
+                    raw: item.raw,
+                    uncompressed_len: item.uncompressed_len,
+                    compressed,
+                    window_key,
+                    prebuilt_index,
+                    _permit: Some(item._permit),
+                };
+                if tx.send(prepared).is_err() {
+                    break;
+                }
+            });
+        }
+        // Drop the producer-side sender clone so `result_rx` closes once all workers exit.
+        drop(result_tx);
+
+        // Stage 3: Ordered emitter thread reconstructing caller sequence and writing `.pack`.
+        let cancel_e = Arc::clone(&cancel);
+        let budget_e = Arc::clone(&budget);
+        let emitter_handle = scope.spawn(move || -> Result<PackBuildOutput, KernelError> {
+            let mut emitter = match PackEmitter::new(pack_file, alg, pack_header, total_objects) {
+                Ok(em) => em,
+                Err(e) => {
+                    cancel_e.store(true, Ordering::Release);
+                    budget_e.cancel();
+                    return Err(e);
+                }
+            };
+            let mut pending: BTreeMap<usize, PreparedEntry> = BTreeMap::new();
+            let mut expected_seq: usize = 0;
+
+            while let Ok(item) = result_rx.recv() {
+                if cancel_e.load(Ordering::Acquire) {
+                    break;
+                }
+                pending.insert(item.seq, item);
+                while let Some(ready) = pending.remove(&expected_seq) {
+                    if let Err(e) = emitter.emit(ready) {
+                        cancel_e.store(true, Ordering::Release);
+                        budget_e.cancel();
+                        drop(pending);
+                        drop(result_rx);
+                        return Err(e);
+                    }
+                    expected_seq = expected_seq.saturating_add(1);
+                }
+            }
+
+            if cancel_e.load(Ordering::Acquire) {
+                return Err(
+                    io::Error::new(io::ErrorKind::Interrupted, "pack build cancelled").into(),
+                );
+            }
+            if expected_seq != total_objects {
+                return Err(
+                    invalid_data("pack pipeline terminated before emitting all objects").into(),
+                );
+            }
+            emitter.finish()
+        });
+
+        // Stage 1: Producer on calling thread preserving `FnMut` `load_object` in caller order.
+        let mut producer_err: Option<KernelError> = None;
+        for (seq, id) in ids.iter().enumerate() {
+            if cancel.load(Ordering::Acquire) {
+                break;
+            }
+            let raw = match load_object(id) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    producer_err = Some(e);
+                    cancel.store(true, Ordering::Release);
+                    budget.cancel();
+                    break;
+                }
+            };
+            let uncompressed_len = match validate_raw_object(&raw) {
+                Ok(len) => len,
+                Err(e) => {
+                    producer_err = Some(e);
+                    cancel.store(true, Ordering::Release);
+                    budget.cancel();
+                    break;
+                }
+            };
+            let Some(permit) = budget.acquire(raw.len()) else {
+                break;
+            };
+            let item = WorkItem {
+                seq,
+                id: id.clone(),
+                raw,
+                uncompressed_len,
+                _permit: permit,
+            };
+            if work_tx.send(item).is_err() {
+                break;
+            }
+        }
+        // Close work channel so workers drain and exit cleanly.
+        drop(work_tx);
+
+        let emitter_res = match emitter_handle.join() {
+            Ok(res) => res,
+            Err(_) => Err(io::Error::other("pack emitter thread failed").into()),
+        };
+
+        if let Some(err) = producer_err {
+            Err(err)
+        } else {
+            emitter_res
+        }
+    })
+}
+
+fn write_pack_stream_with_options<F>(
     packs_dir: &Path,
     alg: HashAlgorithm,
     mut ids: Vec<ObjectId>,
     mut load_object: F,
     use_v2_delta: bool,
+    worker_count: Option<usize>,
 ) -> Result<PackSummary, KernelError>
 where
     F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
@@ -309,127 +602,34 @@ where
         slot.copy_from_slice(&count_u32.to_be_bytes());
     }
 
-    let mut hash_ctx = aws_lc_rs::digest::Context::new(match alg {
-        HashAlgorithm::Sha384 => &aws_lc_rs::digest::SHA384,
-        HashAlgorithm::Sha512 => &aws_lc_rs::digest::SHA512,
-    });
-    let mut pack_crc: u32 = crc32c::crc32c(&pack_header);
-    let mut offset: u64 = 0;
+    let effective_workers = worker_count.unwrap_or_else(|| default_worker_count(ids.len()));
+    let build_result = if effective_workers <= 1 {
+        build_pack_inline(
+            pack_file,
+            alg,
+            &pack_header,
+            &ids,
+            &mut load_object,
+            use_v2_delta,
+        )
+    } else {
+        build_pack_parallel(
+            pack_file,
+            alg,
+            &pack_header,
+            &ids,
+            &mut load_object,
+            use_v2_delta,
+            effective_workers,
+        )
+    };
 
-    let build_result: Result<(Vec<IndexEntry>, u64, u64), KernelError> = (|| {
-        let mut pack_writer = io::BufWriter::with_capacity(PACK_WRITE_BUF_CAPACITY, pack_file);
-        write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, &pack_header)?;
-
-        let mut index_entries = Vec::with_capacity(ids.len());
-        let mut total_uncompressed: u64 = 0;
-        let mut delta_window = DeltaWindow::new();
-
-        for id in &ids {
-            let raw = load_object(id)?;
-            if u64::try_from(raw.len()).map_or(true, |n| n > MAX_OBJECT_LEN) {
-                return Err(
-                    io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB").into(),
-                );
-            }
-            let uncompressed_len =
-                u32::try_from(raw.len()).map_err(|_| invalid_data("object length exceeds u32"))?;
-            let entry_offset = offset;
-
-            let compressed = lz4_flex::block::compress(&raw);
-            let (base_comp, base_payload) = if compressed.len() < raw.len() {
-                (COMP_LZ4, compressed.as_slice())
-            } else {
-                (COMP_RAW, raw.as_slice())
-            };
-
-            let window_key = if use_v2_delta && raw.len() <= MAX_DELTA_OBJECT_LEN {
-                Some(WindowKey {
-                    tag: extract_domain_tag(&raw).to_vec(),
-                    size_bucket: size_bucket(raw.len()),
-                })
-            } else {
-                None
-            };
-
-            let delta_choice = window_key.as_ref().and_then(|key| {
-                delta_window.find_best_delta(key, &raw, entry_offset, base_payload.len())
-            });
-
-            let (comp, owned_delta, entry_depth) = if let Some(selected) = delta_choice {
-                let depth = selected.depth;
-                let (d_comp, d_payload) = encode_delta_payload(&selected)?;
-                if d_payload.len() < base_payload.len() {
-                    (d_comp, Some(d_payload), depth)
-                } else {
-                    (base_comp, None, 0)
-                }
-            } else {
-                (base_comp, None, 0)
-            };
-
-            let payload: &[u8] = match &owned_delta {
-                Some(buf) => buf.as_slice(),
-                None => base_payload,
-            };
-
-            let stored_len = u32::try_from(payload.len())
-                .map_err(|_| invalid_data("stored length exceeds u32"))?;
-
-            let mut entry_hdr = [0u8; ENTRY_HEADER_LEN];
-            if let Some(slot) = entry_hdr.get_mut(0) {
-                *slot = comp;
-            }
-            if let Some(slot) = entry_hdr.get_mut(1..5) {
-                slot.copy_from_slice(&uncompressed_len.to_be_bytes());
-            }
-            if let Some(slot) = entry_hdr.get_mut(5..9) {
-                slot.copy_from_slice(&stored_len.to_be_bytes());
-            }
-            let mut entry_crc = crc32c::crc32c(&entry_hdr);
-            entry_crc = crc32c::crc32c_append(entry_crc, payload);
-            let entry_crc_bytes = entry_crc.to_be_bytes();
-
-            total_uncompressed = total_uncompressed.saturating_add(u64::from(uncompressed_len));
-
-            write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, &entry_hdr)?;
-            write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, payload)?;
-            write_pack_chunk(
-                &mut pack_writer,
-                &mut hash_ctx,
-                &mut offset,
-                &entry_crc_bytes,
-            )?;
-
-            let entry_body_len = ENTRY_HEADER_LEN
-                .checked_add(payload.len())
-                .ok_or_else(|| invalid_data("pack entry length overflow"))?;
-            pack_crc = combine_prefix_crc(pack_crc, entry_crc, entry_body_len);
-            pack_crc = crc32c::crc32c_append(pack_crc, &entry_crc_bytes);
-
-            index_entries.push(IndexEntry {
-                digest: id.digest().to_vec(),
-                offset: entry_offset,
-                stored_len,
-                uncompressed_len,
-            });
-
-            if let Some(key) = window_key {
-                delta_window.insert(key, entry_offset, entry_depth, raw);
-            }
-        }
-
-        let trailer = pack_crc.to_be_bytes();
-        pack_writer.write_all(&trailer)?;
-        hash_ctx.update(&trailer);
-        let pack_bytes = offset
-            .checked_add(u64::try_from(TRAILER_LEN).unwrap_or(4))
-            .ok_or_else(|| invalid_data("pack total length overflow"))?;
-        let pack_file = pack_writer.into_inner().map_err(|e| e.into_error())?;
-        pack_file.sync_data()?;
-        Ok((index_entries, total_uncompressed, pack_bytes))
-    })();
-
-    let (mut index_entries, uncompressed_bytes, pack_bytes) = match build_result {
+    let PackBuildOutput {
+        mut index_entries,
+        uncompressed_bytes,
+        pack_bytes,
+        pack_digest,
+    } = match build_result {
         Ok(res) => res,
         Err(e) => {
             let _ = fs::remove_file(&pack_temp);
@@ -438,7 +638,6 @@ where
     };
     index_entries.sort_by(|a, b| a.digest.cmp(&b.digest));
 
-    let pack_digest = hash_ctx.finish();
     let id_slice = pack_digest
         .as_ref()
         .get(..16)
@@ -532,7 +731,31 @@ pub fn write_pack_stream<F>(
 where
     F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
 {
-    write_pack_stream_with_version(packs_dir, alg, ids, load_object, true)
+    write_pack_stream_with_options(packs_dir, alg, ids, load_object, true, None)
+}
+
+/// Test-only helper exposing explicit worker-count selection for byte-for-byte
+/// parity and error-handling tests.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn write_pack_stream_with_workers<F>(
+    packs_dir: &Path,
+    alg: HashAlgorithm,
+    ids: Vec<ObjectId>,
+    load_object: F,
+    worker_count: usize,
+) -> Result<PackSummary, KernelError>
+where
+    F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
+{
+    write_pack_stream_with_options(
+        packs_dir,
+        alg,
+        ids,
+        load_object,
+        true,
+        Some(worker_count.max(1)),
+    )
 }
 
 /// Writes `objects` into a new v2 delta-compressed `.pack` and sorted `.idx`
@@ -577,7 +800,7 @@ pub fn write_v1_pack(
         payloads.entry(id).or_insert(bytes);
     }
     ids.sort_by(|a, b| a.digest().cmp(b.digest()));
-    write_pack_stream_with_version(
+    write_pack_stream_with_options(
         packs_dir,
         alg,
         ids,
@@ -587,6 +810,7 @@ pub fn write_v1_pack(
                 .ok_or_else(|| KernelError::NotFound(id.clone()))
         },
         false,
+        None,
     )
 }
 
@@ -696,20 +920,15 @@ mod tests {
             };
             window.insert(key, 1_000 + i * 1_000, 0, sample.clone());
             assert!(
-                window.total_bytes <= MAX_WINDOW_TOTAL_BYTES,
+                window.total_bytes() <= MAX_WINDOW_TOTAL_BYTES,
                 "window exceeded cap at entry {i}: total_bytes={}",
-                window.total_bytes
+                window.total_bytes()
             );
         }
 
-        let retained_count: usize = window.buckets.values().map(|q| q.len()).sum();
-        let computed_bytes: usize = window
-            .buckets
-            .values()
-            .flat_map(|q| q.iter())
-            .map(|e| e.retained_bytes())
-            .sum();
-        assert_eq!(window.total_bytes, computed_bytes);
+        let retained_count = window.retained_count();
+        let computed_bytes = window.computed_bytes();
+        assert_eq!(window.total_bytes(), computed_bytes);
         assert!(
             retained_count < 64,
             "expected eviction due to DeltaIndex memory, retained {retained_count}"
@@ -724,7 +943,7 @@ mod tests {
             size_bucket: size_bucket(raw_len),
         };
         tight_window.insert(key, 1_000, 0, sample);
-        assert_eq!(tight_window.total_bytes, 0);
-        assert!(tight_window.buckets.is_empty());
+        assert_eq!(tight_window.total_bytes(), 0);
+        assert!(tight_window.is_empty());
     }
 }
