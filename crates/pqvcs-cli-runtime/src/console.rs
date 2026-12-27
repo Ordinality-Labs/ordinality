@@ -2,12 +2,13 @@
 //!
 //! This module is one of the small FFI-isolated modules in `pqvcs-cli` allowed
 //! to use `unsafe`. On Windows, it enables `ENABLE_VIRTUAL_TERMINAL_PROCESSING`
-//! on the standard output console handle so ANSI SGR escape sequences render as
-//! colors rather than raw escape bytes in Windows conhost.
+//! on the standard output and standard error console handles so ANSI escape
+//! sequences render properly rather than as raw escape bytes in Windows conhost.
 
 #![allow(unsafe_code)]
 
-/// Outcome of attempting to enable virtual terminal processing on stdout.
+/// Outcome of attempting to enable virtual terminal processing on a standard
+/// console handle (stdout or stderr).
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VtEnableResult {

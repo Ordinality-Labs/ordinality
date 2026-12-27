@@ -305,6 +305,13 @@ fn resume_export_with_policy(
         write_marker(repo, &marker)?;
     } else {
         remove_marker(repo)?;
+        super::super::import::ref_state_cache::refresh_after_write(
+            repo,
+            idx,
+            git.git_dir(),
+            git.common_dir(),
+            cfg.object_format,
+        );
     }
     if let Some(ctx) = ctx {
         ctx.invalidate_after_export();
