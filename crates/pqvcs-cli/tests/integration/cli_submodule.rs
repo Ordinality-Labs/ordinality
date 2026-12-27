@@ -9,8 +9,10 @@ mod tests {
     use std::process::Command;
     use std::sync::LazyLock;
 
-    use pqvcs_cli_test_support::git::{colocated_repo, ok, ord_command, RepoTemplate};
-    use pqvcs_cli_test_support::git::{git, git_executable, init_git, isolate_git};
+    use pqvcs_cli_test_support::git::{
+        colocated_repo, git, git_executable, init_git, isolate_git, ok, ok_ord_in_process,
+        ord_command, RepoTemplate,
+    };
     use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness};
 
     fn git_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> String {
@@ -150,7 +152,7 @@ mod tests {
 
     #[test]
     fn a_nested_submodule_keeps_only_the_outer_pointer() {
-        let ord = OrdHarness::new("submodule-nested");
+        let ord = OrdHarness::shared("submodule-nested");
         let inner = ord.dir().join("innersrc");
         fs::create_dir_all(&inner).unwrap();
         git_in(&ord, &inner, &["init", "--quiet", "-b", "main"]);
@@ -241,7 +243,7 @@ mod tests {
         let attributes = "*.bin filter=lfs diff=lfs merge=lfs -text\n";
         fs::write(ord.work().join(".gitattributes"), attributes).unwrap();
         fs::write(ord.work().join("a.bin"), pointer()).unwrap();
-        ok(ord_command(&ord, &["save", "-m", "pointer"]));
+        ok_ord_in_process(&ord, &["save", "-m", "pointer"]);
 
         // Configure an absolute custom lfs.storage path.
         let custom_dir = ord.dir().join("custom-lfs-cache");
@@ -252,7 +254,7 @@ mod tests {
         );
 
         // Object is not yet in custom_dir -> still reported missing.
-        let before = stdout(&ok(ord_command(&ord, &["status"])));
+        let before = stdout(&ok_ord_in_process(&ord, &["status"]));
         assert!(before.contains("lfs objects missing"), "{before}");
 
         // Store the object under <custom_dir>/objects/<aa>/<aa>/<oid>.
@@ -260,7 +262,7 @@ mod tests {
         fs::create_dir_all(object.parent().unwrap()).unwrap();
         fs::write(&object, b"large-custom").unwrap();
 
-        let after = stdout(&ok(ord_command(&ord, &["status"])));
+        let after = stdout(&ok_ord_in_process(&ord, &["status"]));
         assert!(
             !after.contains("lfs objects missing"),
             "expected no false-positive missing LFS object with custom lfs.storage:\n{after}"
@@ -268,14 +270,14 @@ mod tests {
 
         // Relative lfs.storage path is resolved against the working tree root.
         git_in(&ord, &ord.work(), &["config", "lfs.storage", ".rel-lfs"]);
-        let rel_missing = stdout(&ok(ord_command(&ord, &["status"])));
+        let rel_missing = stdout(&ok_ord_in_process(&ord, &["status"]));
         assert!(rel_missing.contains("lfs objects missing"), "{rel_missing}");
 
         let rel_object = ord.work().join(".rel-lfs/objects/aa/aa").join(OID);
         fs::create_dir_all(rel_object.parent().unwrap()).unwrap();
         fs::write(&rel_object, b"large-rel").unwrap();
 
-        let rel_after = stdout(&ok(ord_command(&ord, &["status"])));
+        let rel_after = stdout(&ok_ord_in_process(&ord, &["status"]));
         assert!(
             !rel_after.contains("lfs objects missing"),
             "expected no false-positive missing LFS object with relative lfs.storage:\n{rel_after}"
@@ -297,7 +299,7 @@ mod tests {
             &["submodule", "deinit", "--quiet", "-f", "libs/sub"],
         );
 
-        let before = stdout(&ok(ord_command(&ord, &["status"])));
+        let before = stdout(&ok_ord_in_process(&ord, &["status"]));
         assert!(
             before.contains("run: ord git submodule update --init"),
             "{before}"
@@ -305,15 +307,15 @@ mod tests {
 
         // Run `ord git submodule update --init` — must check out the submodule
         // and automatically sync so `ord status` reports no mismatch.
-        ok(ord_command(&ord, &["git", "submodule", "update", "--init"]));
+        ok_ord_in_process(&ord, &["git", "submodule", "update", "--init"]);
         assert!(ord.work().join("libs/sub/f.txt").is_file());
-        let after = stdout(&ok(ord_command(&ord, &["status"])));
+        let after = stdout(&ok_ord_in_process(&ord, &["status"]));
         assert!(
             !after.contains("submodules"),
             "expected submodule to be aligned after ord git submodule update --init:\n{after}"
         );
 
-        // `ord git submodule status` delegates cleanly and prints the recorded commit.
+        // `ord git submodule status` delegates cleanly with inherited stdout and prints the recorded commit.
         let sub_status = stdout(&ok(ord_command(&ord, &["git", "submodule", "status"])));
         assert!(
             sub_status.contains(&first[..12]),
@@ -330,7 +332,7 @@ mod tests {
         let attributes = "*.bin filter=lfs diff=lfs merge=lfs -text\n";
         fs::write(ord.work().join(".gitattributes"), attributes).unwrap();
         fs::write(ord.work().join("a.bin"), pointer()).unwrap();
-        ok(ord_command(&ord, &["save", "-m", "pointer"]));
+        ok_ord_in_process(&ord, &["save", "-m", "pointer"]);
 
         // Create a fake `git-lfs` on PATH that verifies `.ord/lock` is released
         // (by running a concurrent read-only `ord log` while executing), records
@@ -376,13 +378,13 @@ mod tests {
         assert!(recorded.contains("pull\n"), "{recorded}");
 
         // After `ord git lfs pull`, the object is present and `ord status` is clean.
-        let status = stdout(&ok(ord_command(&ord, &["status"])));
+        let status = stdout(&ok_ord_in_process(&ord, &["status"]));
         assert!(!status.contains("lfs objects missing"), "{status}");
     }
 
     #[test]
     fn init_and_colocate_surface_detected_submodules_and_lfs_pointers() {
-        let ord = OrdHarness::new("init-interop-notices");
+        let ord = OrdHarness::shared("init-interop-notices");
         let sub_src = ord.dir().join("subsrc");
         fs::create_dir_all(&sub_src).unwrap();
         git_in(&ord, &sub_src, &["init", "--quiet", "-b", "main"]);
@@ -401,7 +403,7 @@ mod tests {
         git_in(&ord, &ord.work(), &["add", "-A"]);
         git_in(&ord, &ord.work(), &["commit", "--quiet", "-m", "seed"]);
 
-        let init_out = stdout(&ok(ord_command(&ord, &["init"])));
+        let init_out = stdout(&ok_ord_in_process(&ord, &["init"]));
         assert!(
             init_out.contains("ord git submodule update --init"),
             "expected submodule notice in ord init:\n{init_out}"

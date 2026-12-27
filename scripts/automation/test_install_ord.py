@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import functools
+import hashlib
+import http.server
 import os
+import platform
 import shutil
+import socketserver
 import stat
 import subprocess
+import tarfile
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -55,6 +62,87 @@ def _make_sign_stub(path: Path, tag: str = "v1") -> Path:
         "fi\n"
         "exit 1\n",
     )
+
+
+def _host_target_triple() -> str:
+    sys_name = platform.system()
+    machine = platform.machine().lower()
+    if sys_name == "Linux":
+        return "aarch64-unknown-linux-gnu" if machine in ("aarch64", "arm64") else "x86_64-unknown-linux-gnu"
+    if sys_name == "Darwin":
+        return "aarch64-apple-darwin" if machine in ("aarch64", "arm64") else "x86_64-apple-darwin"
+    raise unittest.SkipTest(f"unsupported host platform for tar.gz archive test: {sys_name}/{machine}")
+
+
+def _create_tar_gz(archive_path: Path, files: dict[str, Path]) -> str:
+    with tarfile.open(archive_path, "w:gz") as tf:
+        for arcname, src in files.items():
+            tf.add(src, arcname=arcname)
+    return hashlib.sha256(archive_path.read_bytes()).hexdigest()
+
+
+def _make_fake_gh(bin_dir: Path, log_path: Path) -> Path:
+    return _write_exec(
+        bin_dir / "gh",
+        "#!/bin/sh\n"
+        f'printf \'ARGS=%s\\n\' "$*" >> "{log_path}"\n'
+        f'printf \'PQVCS_SIGNING_KEY=%s\\n\' "${{PQVCS_SIGNING_KEY-UNSET}}" >> "{log_path}"\n'
+        f'printf \'INPUT_KEY=%s\\n\' "${{INPUT_KEY-UNSET}}" >> "{log_path}"\n'
+        f'printf \'ACTIONS_ID_TOKEN_REQUEST_TOKEN=%s\\n\' "${{ACTIONS_ID_TOKEN_REQUEST_TOKEN-UNSET}}" >> "{log_path}"\n'
+        'if [ "${FAIL_ATTESTATION-0}" = "1" ]; then\n'
+        '  echo "mock attestation failure" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'echo "Verified attestation"\n'
+        "exit 0\n",
+    )
+
+
+def _make_path_without_gh(bin_dir: Path, *, include_pwsh: str | None = None) -> str:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for cmd in (
+        "awk",
+        "basename",
+        "bash",
+        "cat",
+        "chmod",
+        "cmp",
+        "curl",
+        "dirname",
+        "env",
+        "gzip",
+        "ln",
+        "mkdir",
+        "mktemp",
+        "mv",
+        "rm",
+        "sh",
+        "sha256sum",
+        "shasum",
+        "tar",
+        "uname",
+        "unzip",
+    ):
+        resolved = shutil.which(cmd, path="/usr/bin:/bin")
+        if resolved and not (bin_dir / cmd).exists():
+            (bin_dir / cmd).symlink_to(resolved)
+    if include_pwsh and not (bin_dir / "pwsh").exists():
+        (bin_dir / "pwsh").symlink_to(include_pwsh)
+    return str(bin_dir)
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def _start_file_server(directory: Path) -> tuple[socketserver.TCPServer, str]:
+    handler = functools.partial(_QuietHandler, directory=str(directory))
+    server = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{port}"
 
 
 class InstallOrdShellTests(unittest.TestCase):
@@ -195,6 +283,205 @@ class InstallOrdShellTests(unittest.TestCase):
             self.assertEqual(res.returncode, 1)
             self.assertIn("does not identify as Ordinality's pqvcs-sign", res.stderr)
 
+    def test_help_documents_skip_attestation(self) -> None:
+        res = self._run_sh(["--help"], path_env="/usr/bin:/bin")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("--skip-attestation", res.stdout)
+
+    def test_prebuilt_enforces_attestation_strips_secrets_and_honors_custom_repo(self) -> None:
+        target = _host_target_triple()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release_dir = root / "release"
+            release_dir.mkdir()
+            prefix = root / "prefix"
+            gh_dir = root / "fake-gh"
+            gh_log = root / "gh.log"
+            _make_fake_gh(gh_dir, gh_log)
+
+            ord_bin = _make_ord_stub(root / "src" / "ord")
+            sign_bin = _make_sign_stub(root / "src" / "pqvcs-sign")
+            ord_archive = release_dir / f"ord-v0.1.0-{target}.tar.gz"
+            sign_archive = release_dir / f"pqvcs-sign-v0.1.0-{target}.tar.gz"
+            ord_sha = _create_tar_gz(ord_archive, {"ord": ord_bin})
+            sign_sha = _create_tar_gz(sign_archive, {"pqvcs-sign": sign_bin})
+            (release_dir / "SHA256SUMS").write_text(
+                f"{ord_sha}  {ord_archive.name}\n{sign_sha}  {sign_archive.name}\n",
+                encoding="utf-8",
+            )
+
+            env = {
+                "PATH": f"{gh_dir}:/usr/bin:/bin",
+                "HOME": str(root),
+                "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
+                "ORD_RELEASE_REPO": "Example-Org/custom-ordinality",
+                "PQVCS_SIGNING_KEY": "secret-signing-key",
+                "INPUT_KEY": "secret-input-key",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "secret-oidc-token",
+            }
+            res = subprocess.run(
+                [
+                    "bash",
+                    str(SH_INSTALLER),
+                    "--with-sign",
+                    "--version",
+                    "v0.1.0",
+                    "--prefix",
+                    str(prefix),
+                ],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue((prefix / "ord").is_file())
+            self.assertTrue((prefix / "ordinality").is_file())
+            self.assertTrue((prefix / "pqvcs-sign").is_file())
+
+            log_text = gh_log.read_text(encoding="utf-8")
+            self.assertIn(f"{ord_archive.name} --repo Example-Org/custom-ordinality", log_text)
+            self.assertIn(f"{sign_archive.name} --repo Example-Org/custom-ordinality", log_text)
+            self.assertEqual(log_text.count("PQVCS_SIGNING_KEY=UNSET"), 2)
+            self.assertEqual(log_text.count("INPUT_KEY=UNSET"), 2)
+            self.assertEqual(log_text.count("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET"), 2)
+            self.assertNotIn("secret-signing-key", log_text)
+            self.assertNotIn("secret-input-key", log_text)
+            self.assertNotIn("secret-oidc-token", log_text)
+
+    def test_prebuilt_missing_gh_fails_closed_with_remediation(self) -> None:
+        target = _host_target_triple()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release_dir = root / "release"
+            release_dir.mkdir()
+            prefix = root / "prefix"
+
+            ord_bin = _make_ord_stub(root / "src" / "ord")
+            ord_archive = release_dir / f"ord-v0.1.0-{target}.tar.gz"
+            ord_sha = _create_tar_gz(ord_archive, {"ord": ord_bin})
+            (release_dir / "SHA256SUMS").write_text(f"{ord_sha}  {ord_archive.name}\n", encoding="utf-8")
+
+            env = {
+                "PATH": _make_path_without_gh(root / "no-gh-bin"),
+                "HOME": str(root),
+                "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
+            }
+            res = subprocess.run(
+                ["bash", str(SH_INSTALLER), "--version", "v0.1.0", "--prefix", str(prefix)],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("gh", res.stderr)
+            self.assertIn("--from-source", res.stderr)
+            self.assertIn("--skip-attestation", res.stderr)
+            self.assertFalse(prefix.exists())
+
+    def test_prebuilt_failed_attestation_aborts_before_execution_or_write(self) -> None:
+        target = _host_target_triple()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release_dir = root / "release"
+            release_dir.mkdir()
+            prefix = root / "prefix"
+            marker = root / "executed.marker"
+            gh_dir = root / "fake-gh"
+            _make_fake_gh(gh_dir, root / "gh.log")
+
+            trapped_ord = _write_exec(
+                root / "src" / "ord",
+                f"#!/bin/sh\necho ran > '{marker}'\nprintf '%s\\n' '{ORD_VERSION_JSON}'\n",
+            )
+            ord_archive = release_dir / f"ord-v0.1.0-{target}.tar.gz"
+            ord_sha = _create_tar_gz(ord_archive, {"ord": trapped_ord})
+            (release_dir / "SHA256SUMS").write_text(f"{ord_sha}  {ord_archive.name}\n", encoding="utf-8")
+
+            env = {
+                "PATH": f"{gh_dir}:/usr/bin:/bin",
+                "HOME": str(root),
+                "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
+                "FAIL_ATTESTATION": "1",
+            }
+            res = subprocess.run(
+                ["bash", str(SH_INSTALLER), "--version", "v0.1.0", "--prefix", str(prefix)],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("attestation verification failed", res.stderr)
+            self.assertFalse(marker.exists(), "unverified archive binary must never be executed")
+            self.assertFalse(prefix.exists())
+
+    def test_skip_attestation_allows_no_gh_but_still_enforces_sha256(self) -> None:
+        target = _host_target_triple()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release_dir = root / "release"
+            release_dir.mkdir()
+            prefix = root / "prefix"
+
+            ord_bin = _make_ord_stub(root / "src" / "ord")
+            ord_archive = release_dir / f"ord-v0.1.0-{target}.tar.gz"
+            ord_sha = _create_tar_gz(ord_archive, {"ord": ord_bin})
+            (release_dir / "SHA256SUMS").write_text(f"{ord_sha}  {ord_archive.name}\n", encoding="utf-8")
+
+            env = {
+                "PATH": _make_path_without_gh(root / "no-gh-bin"),
+                "HOME": str(root),
+                "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
+            }
+            ok_res = subprocess.run(
+                ["bash", str(SH_INSTALLER), "--version", "v0.1.0", "--prefix", str(prefix), "--skip-attestation"],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+            self.assertTrue((prefix / "ord").is_file())
+
+            # Tampered checksum still fails closed even with --skip-attestation.
+            (release_dir / "SHA256SUMS").write_text(f"{'0' * 64}  {ord_archive.name}\n", encoding="utf-8")
+            bad_prefix = root / "prefix-bad-sha"
+            bad_res = subprocess.run(
+                ["bash", str(SH_INSTALLER), "--version", "v0.1.0", "--prefix", str(bad_prefix), "--skip-attestation"],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_res.returncode, 1)
+            self.assertIn("SHA-256 checksum mismatch", bad_res.stderr)
+            self.assertFalse(bad_prefix.exists())
+
+
+class InstallOrdPowerShellContractTests(unittest.TestCase):
+    def test_ps1_enforces_attestation_and_strips_secrets_before_extraction(self) -> None:
+        text = PS1_INSTALLER.read_text(encoding="utf-8")
+        self.assertIn("[switch]$SkipAttestation", text)
+        self.assertIn("-SkipAttestation", text)
+        self.assertIn("-FromSource", text)
+        self.assertIn("gh CLI is required for build provenance attestation verification", text)
+        self.assertIn("attestation verify $ArchivePath --repo $Repo", text)
+        for secret in ("PQVCS_SIGNING_KEY", "INPUT_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
+            self.assertIn(secret, text)
+
+        sha_idx = text.index("SHA-256 checksum mismatch")
+        att_idx = text.index("Test-ArchiveAttestation $archivePath $archiveName $repo")
+        extract_idx = text.index('$extractDir = Join-Path $stagePath ("extract-$Tool")')
+        self.assertLess(sha_idx, att_idx)
+        self.assertLess(att_idx, extract_idx)
+
 
 @unittest.skipUnless(shutil.which("pwsh"), "pwsh is not installed")
 class InstallOrdPowerShellTests(unittest.TestCase):
@@ -230,6 +517,142 @@ class InstallOrdPowerShellTests(unittest.TestCase):
             self.assertTrue((prefix / "ord").is_file())
             self.assertTrue((prefix / "ordinality").is_file())
             self.assertTrue((prefix / "pqvcs-sign").is_file())
+
+    def test_ps1_prebuilt_attestation_enforcement_and_opt_out(self) -> None:
+        target = _host_target_triple()
+        pwsh_bin = shutil.which("pwsh")
+        assert pwsh_bin is not None
+        pwsh_dir = str(Path(pwsh_bin).parent)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release_dir = root / "release"
+            release_dir.mkdir()
+            gh_dir = root / "fake-gh"
+            gh_log = root / "gh.log"
+            _make_fake_gh(gh_dir, gh_log)
+
+            ord_bin = _make_ord_stub(root / "src" / "ord")
+            sign_bin = _make_sign_stub(root / "src" / "pqvcs-sign")
+            ord_archive = release_dir / f"ord-v0.1.0-{target}.tar.gz"
+            sign_archive = release_dir / f"pqvcs-sign-v0.1.0-{target}.tar.gz"
+            ord_sha = _create_tar_gz(ord_archive, {"ord": ord_bin})
+            sign_sha = _create_tar_gz(sign_archive, {"pqvcs-sign": sign_bin})
+            (release_dir / "SHA256SUMS").write_text(
+                f"{ord_sha}  {ord_archive.name}\n{sign_sha}  {sign_archive.name}\n",
+                encoding="utf-8",
+            )
+
+            server, base_url = _start_file_server(release_dir)
+            try:
+                base_env = {
+                    "HOME": str(root),
+                    "ORD_RELEASE_BASE_URL": base_url,
+                    "PQVCS_SIGNING_KEY": "dummy-signing-value",
+                    "INPUT_KEY": "dummy-input-value",
+                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "dummy-oidc-value",
+                }
+                prefix_ok = root / "prefix-ok"
+                res_ok = subprocess.run(
+                    [
+                        "pwsh",
+                        "-NoProfile",
+                        "-File",
+                        str(PS1_INSTALLER),
+                        "-WithSign",
+                        "-Version",
+                        "v0.1.0",
+                        "-Prefix",
+                        str(prefix_ok),
+                    ],
+                    cwd=REPO_ROOT,
+                    env=dict(base_env, PATH=f"{gh_dir}:/usr/bin:/bin:{pwsh_dir}"),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+                self.assertTrue((prefix_ok / "ord").is_file())
+                self.assertTrue((prefix_ok / "pqvcs-sign").is_file())
+                log_text = gh_log.read_text(encoding="utf-8")
+                self.assertIn(f"{ord_archive.name} --repo Ordinality-Labs/ordinality", log_text)
+                self.assertIn(f"{sign_archive.name} --repo Ordinality-Labs/ordinality", log_text)
+                self.assertEqual(log_text.count("PQVCS_SIGNING_KEY=UNSET"), 2)
+                self.assertEqual(log_text.count("INPUT_KEY=UNSET"), 2)
+                self.assertEqual(log_text.count("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET"), 2)
+
+                # Missing gh fails closed with remediation guidance.
+                no_gh_path = _make_path_without_gh(root / "no-gh-bin", include_pwsh=pwsh_bin)
+                prefix_no_gh = root / "prefix-no-gh"
+                res_no_gh = subprocess.run(
+                    [
+                        "pwsh",
+                        "-NoProfile",
+                        "-File",
+                        str(PS1_INSTALLER),
+                        "-Version",
+                        "v0.1.0",
+                        "-Prefix",
+                        str(prefix_no_gh),
+                    ],
+                    cwd=REPO_ROOT,
+                    env=dict(base_env, PATH=no_gh_path),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_no_gh.returncode, 1)
+                self.assertIn("-FromSource", res_no_gh.stderr)
+                self.assertIn("-SkipAttestation", res_no_gh.stderr)
+                self.assertFalse(prefix_no_gh.exists())
+
+                # Failing gh fails closed before writing to prefix.
+                prefix_fail = root / "prefix-fail"
+                res_fail = subprocess.run(
+                    [
+                        "pwsh",
+                        "-NoProfile",
+                        "-File",
+                        str(PS1_INSTALLER),
+                        "-Version",
+                        "v0.1.0",
+                        "-Prefix",
+                        str(prefix_fail),
+                    ],
+                    cwd=REPO_ROOT,
+                    env=dict(base_env, PATH=f"{gh_dir}:/usr/bin:/bin:{pwsh_dir}", FAIL_ATTESTATION="1"),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_fail.returncode, 1)
+                self.assertIn("attestation verification failed", res_fail.stderr)
+                self.assertFalse(prefix_fail.exists())
+
+                # -SkipAttestation succeeds without gh.
+                prefix_skip = root / "prefix-skip"
+                res_skip = subprocess.run(
+                    [
+                        "pwsh",
+                        "-NoProfile",
+                        "-File",
+                        str(PS1_INSTALLER),
+                        "-Version",
+                        "v0.1.0",
+                        "-Prefix",
+                        str(prefix_skip),
+                        "-SkipAttestation",
+                    ],
+                    cwd=REPO_ROOT,
+                    env=dict(base_env, PATH=no_gh_path),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_skip.returncode, 0, res_skip.stderr)
+                self.assertTrue((prefix_skip / "ord").is_file())
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

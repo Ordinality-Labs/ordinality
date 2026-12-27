@@ -74,7 +74,7 @@ pub(super) const LINUX_SYNCFS_WRITE_THRESHOLD: usize = 32;
 /// `flush_dirty_dirs` switches from `flush_dir_raw()` / [`SyncPool::flush_dirs`]
 /// to whole-filesystem `syncfs(2)` barriers.
 #[cfg(target_os = "linux")]
-pub(super) const LINUX_SYNCFS_DIR_THRESHOLD: usize = 16;
+pub(super) const LINUX_SYNCFS_DIR_THRESHOLD: usize = 4;
 
 #[cfg(all(test, target_os = "linux"))]
 fn configured_syncfs_wave_limits() -> (usize, usize) {

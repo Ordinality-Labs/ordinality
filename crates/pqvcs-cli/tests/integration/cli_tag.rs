@@ -17,7 +17,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::git::{
-    append_git_config, colocated_repo, git_ok, git_text as git_stdout, RepoTemplate,
+    append_git_config, colocated_repo, git_executable, git_ok, git_text as git_stdout, RepoTemplate,
 };
 use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
 
@@ -27,7 +27,7 @@ fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
 
 #[test]
 fn standalone_tag_lifecycle_revset_log_undo_and_verify() {
-    let ord = OrdHarness::new("tag-standalone");
+    let ord = OrdHarness::shared("tag-standalone");
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("hello.txt"), b"v1\n").unwrap();
@@ -283,7 +283,10 @@ fn colocated_git_sync_exports_imports_and_preserves_annotated_tags() {
 }
 
 fn git_supports_reftable() -> bool {
-    let version_out = Command::new("git").arg("version").output().unwrap();
+    let version_out = Command::new(git_executable())
+        .arg("version")
+        .output()
+        .unwrap();
     assert!(version_out.status.success(), "{version_out:?}");
     let version_text = String::from_utf8_lossy(&version_out.stdout);
     let version = version_text.strip_prefix("git version ").unwrap();
@@ -452,116 +455,116 @@ fn tag_set_rejects_df_collisions_on_reftable_backend() {
     assert_tag_df_collisions_rejected("tag-df-reftable", "reftable");
 }
 
+fn assert_recovery_from_wedged_export_pending_via_undo(name: &str, ref_format: &str) {
+    let ord = colocated_with_backend(&format!("{name}-undo"), ref_format);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "v1"]);
+    seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
+
+    // Normal sync is blocked by the unexportable pending export.
+    let blocked = run_ord(&ord, &["git", "sync"]);
+    assert_eq!(blocked.status.code(), Some(1), "{ref_format}");
+
+    // `ord undo` reports the deferred blocked export, undoes the conflict,
+    // and clears `.ord/git/export-pending`.
+    let undo_out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
+    assert!(
+        stderr(&undo_out).contains("deferred blocked pending Git export"),
+        "{ref_format}: {}",
+        stderr(&undo_out)
+    );
+    assert!(
+        !ord.work().join(".ord/git/export-pending").exists(),
+        "{ref_format}: export-pending must be cleared after undo recovery"
+    );
+    let tags = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
+        &ord,
+        &["tag", "list"],
+    ));
+    assert!(tags.contains("v1"), "{ref_format}: {tags}");
+    assert!(!tags.contains("v1/rc1"), "{ref_format}: {tags}");
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
+}
+
+fn assert_recovery_from_wedged_export_pending_via_delete_child_tag(name: &str, ref_format: &str) {
+    let ord = colocated_with_backend(&format!("{name}-delete-child"), ref_format);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "v1"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "keep-other"]);
+    seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
+
+    // Deleting an unrelated tag still fails export and must NOT clear export-pending.
+    let still_blocked = run_ord(&ord, &["tag", "delete", "keep-other"]);
+    assert_eq!(still_blocked.status.code(), Some(1), "{ref_format}");
+    assert!(
+        ord.work().join(".ord/git/export-pending").is_file(),
+        "{ref_format}: export-pending must remain while replacement export fails"
+    );
+
+    // Concurrent non-conflicting Git-side commit on `main`.
+    fs::write(ord.work().join("app.txt"), b"two-from-git\n").unwrap();
+    git_ok(&ord, &["add", "app.txt"]);
+    git_ok(&ord, &["commit", "-q", "-m", "commit two from git"]);
+    let git_main = git_stdout(&ord, &["rev-parse", "refs/heads/main"]);
+
+    let del_out =
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "delete", "v1/rc1"]);
+    assert!(
+        stderr(&del_out).contains("deferred blocked pending Git export"),
+        "{ref_format}: {}",
+        stderr(&del_out)
+    );
+    assert!(
+        !ord.work().join(".ord/git/export-pending").exists(),
+        "{ref_format}: export-pending must be cleared after tag delete recovery"
+    );
+    assert_eq!(
+        git_stdout(&ord, &["rev-parse", "refs/heads/main"]),
+        git_main,
+        "{ref_format}: concurrent Git-side branch commit must be preserved"
+    );
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
+}
+
+fn assert_recovery_from_wedged_export_pending_via_delete_parent_tag(name: &str, ref_format: &str) {
+    let ord = colocated_with_backend(&format!("{name}-delete-parent"), ref_format);
+    let commit_one = git_stdout(&ord, &["rev-parse", "HEAD"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "v1"]);
+    seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
+
+    let del_out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "delete", "v1"]);
+    assert!(
+        stderr(&del_out).contains("deferred blocked pending Git export"),
+        "{ref_format}: {}",
+        stderr(&del_out)
+    );
+    assert!(
+        !ord.work().join(".ord/git/export-pending").exists(),
+        "{ref_format}: export-pending must be cleared after parent tag delete recovery"
+    );
+    assert!(
+        git_stdout(&ord, &["tag", "-l", "v1"]).is_empty(),
+        "{ref_format}: v1 should be deleted from Git"
+    );
+    assert_eq!(
+        git_stdout(&ord, &["rev-parse", "refs/tags/v1/rc1"]),
+        commit_one,
+        "{ref_format}: v1/rc1 should now be exported to Git"
+    );
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
+}
+
 fn assert_recovery_from_wedged_export_pending(name: &str, ref_format: &str) {
     // 1. Recovery via `ord undo`.
-    {
-        let ord = colocated_with_backend(&format!("{name}-undo"), ref_format);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "v1"]);
-        seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
-
-        // Normal sync is blocked by the unexportable pending export.
-        let blocked = run_ord(&ord, &["git", "sync"]);
-        assert_eq!(blocked.status.code(), Some(1), "{ref_format}");
-
-        // `ord undo` reports the deferred blocked export, undoes the conflict,
-        // and clears `.ord/git/export-pending`.
-        let undo_out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
-        assert!(
-            stderr(&undo_out).contains("deferred blocked pending Git export"),
-            "{ref_format}: {}",
-            stderr(&undo_out)
-        );
-        assert!(
-            !ord.work().join(".ord/git/export-pending").exists(),
-            "{ref_format}: export-pending must be cleared after undo recovery"
-        );
-        let tags = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
-            &ord,
-            &["tag", "list"],
-        ));
-        assert!(tags.contains("v1"), "{ref_format}: {tags}");
-        assert!(!tags.contains("v1/rc1"), "{ref_format}: {tags}");
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
-    }
-
-    // 2. Recovery via `ord tag delete <colliding>` while preserving a concurrent
-    //    Git-side update on a non-conflicting ref, and keeping export-pending
-    //    when an unrelated tag deletion does not resolve the conflict.
-    {
-        let ord = colocated_with_backend(&format!("{name}-delete-child"), ref_format);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "v1"]);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "keep-other"]);
-        seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
-
-        // Deleting an unrelated tag still fails export and must NOT clear export-pending.
-        let still_blocked = run_ord(&ord, &["tag", "delete", "keep-other"]);
-        assert_eq!(still_blocked.status.code(), Some(1), "{ref_format}");
-        assert!(
-            ord.work().join(".ord/git/export-pending").is_file(),
-            "{ref_format}: export-pending must remain while replacement export fails"
-        );
-
-        // Concurrent non-conflicting Git-side commit on `main`.
-        fs::write(ord.work().join("app.txt"), b"two-from-git\n").unwrap();
-        git_ok(&ord, &["add", "app.txt"]);
-        git_ok(&ord, &["commit", "-q", "-m", "commit two from git"]);
-        let git_main = git_stdout(&ord, &["rev-parse", "refs/heads/main"]);
-
-        let del_out =
-            pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "delete", "v1/rc1"]);
-        assert!(
-            stderr(&del_out).contains("deferred blocked pending Git export"),
-            "{ref_format}: {}",
-            stderr(&del_out)
-        );
-        assert!(
-            !ord.work().join(".ord/git/export-pending").exists(),
-            "{ref_format}: export-pending must be cleared after tag delete recovery"
-        );
-        assert_eq!(
-            git_stdout(&ord, &["rev-parse", "refs/heads/main"]),
-            git_main,
-            "{ref_format}: concurrent Git-side branch commit must be preserved"
-        );
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
-    }
-
-    // 3. Recovery via `ord tag delete <existing>` (deleting the parent tag in
-    //    Git so the pending child tag can be exported via D/F swap).
-    {
-        let ord = colocated_with_backend(&format!("{name}-delete-parent"), ref_format);
-        let commit_one = git_stdout(&ord, &["rev-parse", "HEAD"]);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "v1"]);
-        seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
-
-        let del_out =
-            pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "delete", "v1"]);
-        assert!(
-            stderr(&del_out).contains("deferred blocked pending Git export"),
-            "{ref_format}: {}",
-            stderr(&del_out)
-        );
-        assert!(
-            !ord.work().join(".ord/git/export-pending").exists(),
-            "{ref_format}: export-pending must be cleared after parent tag delete recovery"
-        );
-        assert!(
-            git_stdout(&ord, &["tag", "-l", "v1"]).is_empty(),
-            "{ref_format}: v1 should be deleted from Git"
-        );
-        assert_eq!(
-            git_stdout(&ord, &["rev-parse", "refs/tags/v1/rc1"]),
-            commit_one,
-            "{ref_format}: v1/rc1 should now be exported to Git"
-        );
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
-    }
+    assert_recovery_from_wedged_export_pending_via_undo(name, ref_format);
+    // 2. Recovery via `ord tag delete <colliding>`.
+    assert_recovery_from_wedged_export_pending_via_delete_child_tag(name, ref_format);
+    // 3. Recovery via `ord tag delete <existing>` (parent tag D/F swap).
+    assert_recovery_from_wedged_export_pending_via_delete_parent_tag(name, ref_format);
 }
 
 #[test]
@@ -592,10 +595,34 @@ fn recovery_from_wedged_export_pending_on_ignorecase_files_backend() {
 }
 
 #[test]
-fn recovery_from_wedged_export_pending_on_reftable_backend() {
+fn recovery_from_wedged_export_pending_via_undo_on_reftable_backend() {
     if !git_supports_reftable() {
         eprintln!("skipping reftable tag recovery test: installed git is older than 2.45");
         return;
     }
-    assert_recovery_from_wedged_export_pending("tag-recover-reftable", "reftable");
+    assert_recovery_from_wedged_export_pending_via_undo("tag-recover-reftable", "reftable");
+}
+
+#[test]
+fn recovery_from_wedged_export_pending_via_delete_child_tag_on_reftable_backend() {
+    if !git_supports_reftable() {
+        eprintln!("skipping reftable tag recovery test: installed git is older than 2.45");
+        return;
+    }
+    assert_recovery_from_wedged_export_pending_via_delete_child_tag(
+        "tag-recover-reftable",
+        "reftable",
+    );
+}
+
+#[test]
+fn recovery_from_wedged_export_pending_via_delete_parent_tag_on_reftable_backend() {
+    if !git_supports_reftable() {
+        eprintln!("skipping reftable tag recovery test: installed git is older than 2.45");
+        return;
+    }
+    assert_recovery_from_wedged_export_pending_via_delete_parent_tag(
+        "tag-recover-reftable",
+        "reftable",
+    );
 }
