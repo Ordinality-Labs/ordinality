@@ -204,6 +204,36 @@ fn read_head_link_raw(git_dir: &Path, format: ObjectFormat) -> Result<Option<Hea
     }
 }
 
+/// Removes empty ancestor directories of `leaf_path` under `base_dir` using
+/// non-recursive `fs::remove_dir`, stopping strictly before the top-level
+/// namespace roots (`base_dir`, `refs`, `refs/heads`, `refs/tags`,
+/// `refs/remotes`).
+fn prune_empty_ref_dirs(base_dir: &Path, leaf_path: &Path) {
+    let refs_dir = base_dir.join("refs");
+    let heads_dir = refs_dir.join("heads");
+    let tags_dir = refs_dir.join("tags");
+    let remotes_dir = refs_dir.join("remotes");
+
+    let mut current = leaf_path.parent();
+    while let Some(dir) = current {
+        if !dir.starts_with(base_dir)
+            || dir == base_dir
+            || dir == refs_dir
+            || dir == heads_dir
+            || dir == tags_dir
+            || dir == remotes_dir
+        {
+            break;
+        }
+        match fs::remove_dir(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => break,
+        }
+        current = dir.parent();
+    }
+}
+
 /// Checks whether creating `name` would collide with an existing directory
 /// entry or ancestor regular file under `common_dir` (Git D/F conflict).
 fn has_loose_df_conflict(common_dir: &Path, name: &[u8]) -> Result<bool, CliError> {
@@ -563,14 +593,14 @@ pub(super) fn try_apply_files_transaction(
     let mut ref_locks: Vec<(&RefUpdate, LockFile)> = Vec::with_capacity(sorted_updates.len());
     for &update in &sorted_updates {
         if has_loose_df_conflict(common_dir, &update.name).map_err(RefError::Cli)? {
-            return Err(RefError::Moved);
+            return Ok(FilesTxnOutcome::FallbackToGit);
         }
         if update.old.is_none() {
             let Some(packed) = packed_loader.packed().map_err(RefError::Cli)? else {
                 return Ok(FilesTxnOutcome::FallbackToGit);
             };
             if has_packed_df_conflict(packed, &update.name) {
-                return Err(RefError::Moved);
+                return Ok(FilesTxnOutcome::FallbackToGit);
             }
         }
         let target_path = loose_ref_path(common_dir, &update.name).map_err(RefError::Cli)?;
@@ -581,7 +611,7 @@ pub(super) fn try_apply_files_transaction(
                 e.kind(),
                 io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory
             ) {
-                return Err(RefError::Moved);
+                return Ok(FilesTxnOutcome::FallbackToGit);
             }
             return Err(RefError::Cli(CliError::io(parent, e)));
         }
@@ -704,6 +734,7 @@ pub(super) fn try_apply_files_transaction(
                     Err(e) => return Err(RefError::Cli(CliError::io(&target, e))),
                 }
                 lock.release();
+                prune_empty_ref_dirs(common_dir, &target);
             }
             (None, None) => {
                 lock.release();
@@ -746,8 +777,10 @@ pub(super) fn try_apply_files_transaction(
                 }
             }
             None if update.old.is_some() => {
-                if let Ok(log_path) = loose_ref_path(&common_dir.join("logs"), &update.name) {
+                let logs_dir = common_dir.join("logs");
+                if let Ok(log_path) = loose_ref_path(&logs_dir, &update.name) {
                     let _ = fs::remove_file(&log_path);
+                    prune_empty_ref_dirs(&logs_dir, &log_path);
                 }
             }
             None => {}
@@ -895,6 +928,9 @@ fn append_reflog_entry(
     };
     if let Some(parent) = log_path.parent() {
         fs::create_dir_all(parent)?;
+    }
+    if fs::symlink_metadata(&log_path).is_ok_and(|meta| meta.is_dir()) {
+        fs::remove_dir(&log_path)?;
     }
     let zero_len = format.digest_len().saturating_mul(2);
     let old_hex = old_id.map_or_else(|| "0".repeat(zero_len), |id| hex::encode(id.bytes()));
