@@ -283,6 +283,7 @@ fn apply_merge_locked(
         out.push_str(&format_conflict_summary(
             &conflicted_revs,
             &next_view.working_copy,
+            ctx.presentation().style(),
         ));
     }
 
@@ -358,12 +359,13 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
 
         let mut out = summary;
-        out.push_str(&format_dry_run_conflicts(&conflicted_revs));
+        let style = ctx.presentation().style();
+        out.push_str(&format_dry_run_conflicts(&conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &old_wc_tree,
             &new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })
