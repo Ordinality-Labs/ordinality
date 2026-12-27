@@ -11,7 +11,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::json::{
     parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
@@ -25,7 +24,7 @@ use crate::json::{JsonObject, JsonSink, JsonWriter};
 use crate::repo::{flush_dir, Repo};
 
 /// Schema identifier recorded in every shelf manifest.
-pub const SHELF_SCHEMA: &str = "pqvcs/shelf/v1";
+const SHELF_SCHEMA: &str = "pqvcs/shelf/v1";
 
 /// Subdirectory under `.ord/` holding local shelf manifests.
 pub const SHELVES_DIR: &str = "shelves";
@@ -344,29 +343,6 @@ pub fn shelf_exists(repo: &Repo, name: &str) -> Result<bool, CliError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(source) => Err(CliError::Io { path, source }),
     }
-}
-
-/// Atomically writes `manifest` to `.ord/shelves/<name>.json` using a sibling
-/// temporary file, `sync_all`, `rename`, and parent directory flush.
-pub fn write_shelf(repo: &Repo, manifest: &ShelfManifest) -> Result<PathBuf, CliError> {
-    let target = shelf_path(repo, &manifest.name)?;
-    let dir = shelves_dir(repo);
-    fs::create_dir_all(&dir).map_err(|source| CliError::Io {
-        path: dir.clone(),
-        source,
-    })?;
-
-    let payload = manifest.encode();
-    atomic_publish_file(
-        &target,
-        payload.as_bytes(),
-        AtomicPublishOptions::default()
-            .with_temp_prefix(".tmp")
-            .with_sync_parent_dir(false),
-    )
-    .map_err(|err| CliError::io(err.path, err.source))?;
-    flush_dir(&dir)?;
-    Ok(target)
 }
 
 /// Deletes the shelf manifest for `name` and flushes `.ord/shelves/`.

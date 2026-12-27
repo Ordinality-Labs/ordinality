@@ -15,7 +15,7 @@ Local-first signed, undoable version control with Git colocation, coding-agent a
 Early developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and opt-in `--features hosted-client` sync. Every change is recorded as a signed operation, and `ord undo` takes it back.";
 
 pub(super) const CLI_SHORT_AFTER_HELP: &str =
-    "Run `ord --help` or `ord help --all` for all 46 commands and additional help topics.";
+    "Run `ord --help` or `ord help --all` for all 48 commands and additional help topics.";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
@@ -92,6 +92,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "bisect",
             "git",
             "pr",
+            "rehearse",
         ],
     },
 ];
@@ -190,7 +191,7 @@ Additional help topics:
   ord help templates   Complete log template placeholders, escapes, and styling rules
 
 Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (offline enrollment pins/policies by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
+  Run `ord hosted --help` (offline enrollment pins/policies by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) to opt in.";
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide

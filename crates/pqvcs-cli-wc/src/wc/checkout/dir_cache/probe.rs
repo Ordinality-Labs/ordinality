@@ -151,6 +151,8 @@ pub(in crate::wc::checkout) mod checkout_probe {
         static NEXT_DIR_OPEN_ERRNO: Cell<Option<Errno>> = const { Cell::new(None) };
         #[cfg(any(unix, windows))]
         static NOW_NS_OFFSET: Cell<u64> = const { Cell::new(0) };
+        #[cfg(any(unix, windows))]
+        static NOW_NS_OVERRIDE: Cell<Option<u64>> = const { Cell::new(None) };
     }
 
     #[cfg(any(unix, windows))]
@@ -160,6 +162,16 @@ pub(in crate::wc::checkout) mod checkout_probe {
     impl Drop for NowNsOffsetGuard {
         fn drop(&mut self) {
             NOW_NS_OFFSET.with(|c| c.set(self.0));
+        }
+    }
+
+    #[cfg(unix)]
+    pub(in crate::wc::checkout) struct NowNsOverrideGuard(Option<u64>);
+
+    #[cfg(unix)]
+    impl Drop for NowNsOverrideGuard {
+        fn drop(&mut self) {
+            NOW_NS_OVERRIDE.with(|c| c.set(self.0));
         }
     }
 
@@ -263,6 +275,23 @@ pub(in crate::wc::checkout) mod checkout_probe {
     #[cfg(any(unix, windows))]
     pub(in crate::wc::checkout::dir_cache) fn now_ns_offset() -> u64 {
         NOW_NS_OFFSET.with(Cell::get)
+    }
+
+    #[cfg(unix)]
+    pub(in crate::wc::checkout) fn set_now_ns_override(
+        override_ns: Option<u64>,
+    ) -> NowNsOverrideGuard {
+        let prev = NOW_NS_OVERRIDE.with(|c| {
+            let old = c.get();
+            c.set(override_ns);
+            old
+        });
+        NowNsOverrideGuard(prev)
+    }
+
+    #[cfg(any(unix, windows))]
+    pub(in crate::wc::checkout::dir_cache) fn now_ns_override() -> Option<u64> {
+        NOW_NS_OVERRIDE.with(Cell::get)
     }
 
     pub(in crate::wc::checkout) fn counts() -> Counts {

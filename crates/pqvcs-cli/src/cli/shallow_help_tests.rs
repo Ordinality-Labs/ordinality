@@ -25,7 +25,7 @@ fn shallow_top_level_help_has_no_nested_subcommands_or_extra_args() {
     for sub in shallow.get_subcommands() {
         assert_eq!(count_subcommands(sub), 0, "sub={:?}", sub.get_name());
         assert_eq!(sub.get_arguments().count(), 0, "sub={:?}", sub.get_name());
-        let expect_hidden = matches!(sub.get_name(), "hosted" | "rehearse" | "shelve");
+        let expect_hidden = matches!(sub.get_name(), "hosted" | "shelve");
         assert_eq!(sub.is_hide_set(), expect_hidden, "sub={:?}", sub.get_name());
     }
     for yes in [
