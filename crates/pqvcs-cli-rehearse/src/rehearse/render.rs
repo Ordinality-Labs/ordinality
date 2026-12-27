@@ -111,24 +111,7 @@ pub(crate) fn write_json<S: JsonSink>(w: &mut JsonObject<'_, S>, inventory: &Inv
 mod tests {
     use super::*;
     use crate::rehearse::types::{Probe, Source};
-
-    fn strip_ansi(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut chars = s.chars().peekable();
-        while let Some(ch) = chars.next() {
-            if ch == '\x1b' && chars.peek() == Some(&'[') {
-                chars.next();
-                for c in chars.by_ref() {
-                    if c == 'm' {
-                        break;
-                    }
-                }
-            } else {
-                out.push(ch);
-            }
-        }
-        out
-    }
+    use crate::term::strip_ansi;
 
     #[test]
     fn inventory_text_plain_matches_legacy_and_colored_strips_cleanly() {
