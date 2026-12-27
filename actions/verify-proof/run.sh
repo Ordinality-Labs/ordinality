@@ -251,8 +251,13 @@ for f in "${files[@]}"; do
         verified_count=$((verified_count + 1))
         ;;
     1)
-        file_status="refused"
-        has_refused=true
+        if jq -e '.schema == "pqvcs/proof-refusal/v1"' "$out_file" >/dev/null 2>&1; then
+            file_status="refused"
+            has_refused=true
+        else
+            file_status="error"
+            has_error=true
+        fi
         ;;
     3)
         if jq -e '.schema == "pqvcs/proof-incomplete/v1"' "$out_file" >/dev/null 2>&1; then
