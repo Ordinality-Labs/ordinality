@@ -15,6 +15,7 @@ doctest = false
 name = "ord"
 path = "src/main.rs"
 test = false
+bench = false
 
 # Fault-injection binary for Experiment 2 export fault rows. Keeping it as a
 # separate target lets `target/release/ord` and `target/release/ord-fault`

@@ -6,11 +6,13 @@
 
 use std::fmt::Write as _;
 
+use super::hunk_select::SelectedFile;
 use crate::commands::apply_core::hunk::apply_hunks_exact;
 use crate::commands::apply_core::parser::{Hunk, HunkLine, HunkLineKind};
 use crate::commands::editor::{prompt_raw_with, resolve_editor_command};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::term::Style;
 
 const NO_NEWLINE_MARKER: &str = "\\ No newline at end of file";
 
@@ -174,6 +176,97 @@ pub(super) fn edit_hunk_in_editor(
         ))
     })?;
     Ok(edited)
+}
+
+/// Formats the bracketed prompt key list for an interactive hunk prompt.
+pub(super) fn format_hunk_options(
+    can_split: bool,
+    can_back: bool,
+    can_undo: bool,
+    can_goto: bool,
+) -> String {
+    let mut opts = String::from("y,n");
+    if can_split {
+        opts.push_str(",s");
+    }
+    opts.push_str(",e");
+    if can_back {
+        opts.push_str(",k");
+    }
+    if can_goto {
+        opts.push_str(",g");
+    }
+    if can_undo {
+        opts.push_str(",u");
+    }
+    opts.push_str(",a,d,q,?");
+    opts
+}
+
+fn plural_word(count: usize, singular: &'static str, plural: &'static str) -> &'static str {
+    if count == 1 {
+        singular
+    } else {
+        plural
+    }
+}
+
+/// Formats the final `done:` or `quit:` selection summary line.
+pub(super) fn format_selection_summary(
+    selected_files: &[SelectedFile],
+    quit: bool,
+    eof: bool,
+    style: Style,
+) -> String {
+    let mut accepted_hunks = 0usize;
+    let mut skipped_hunks = 0usize;
+    let mut accepted_files = 0usize;
+    let mut skipped_files = 0usize;
+
+    for file in selected_files {
+        match file {
+            SelectedFile::TextHunks {
+                accepted, rejected, ..
+            } => {
+                accepted_hunks = accepted_hunks.saturating_add(accepted.len());
+                skipped_hunks = skipped_hunks.saturating_add(rejected.len());
+            }
+            SelectedFile::WholeFile { accepted, .. } => {
+                if *accepted {
+                    accepted_files = accepted_files.saturating_add(1);
+                } else {
+                    skipped_files = skipped_files.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    let has_hunks = accepted_hunks.saturating_add(skipped_hunks) > 0;
+    let has_whole_files = accepted_files.saturating_add(skipped_files) > 0;
+    let body = match (has_hunks, has_whole_files) {
+        (true, true) => format!(
+            "{accepted_hunks} {} selected, {skipped_hunks} skipped; {accepted_files} {} selected, {skipped_files} skipped",
+            plural_word(accepted_hunks, "hunk", "hunks"),
+            plural_word(accepted_files, "file", "files"),
+        ),
+        (true, false) => format!(
+            "{accepted_hunks} {} selected, {skipped_hunks} skipped",
+            plural_word(accepted_hunks, "hunk", "hunks"),
+        ),
+        (false, true) => format!(
+            "{accepted_files} {} selected, {skipped_files} skipped",
+            plural_word(accepted_files, "file", "files"),
+        ),
+        (false, false) => "0 hunks selected, 0 skipped".to_owned(),
+    };
+
+    if eof {
+        format!("\n{} {body}\n", style.warning("quit:"))
+    } else if quit {
+        format!("{} {body}\n", style.warning("quit:"))
+    } else {
+        format!("{} {body}\n", style.ok("done:"))
+    }
 }
 
 #[cfg(test)]

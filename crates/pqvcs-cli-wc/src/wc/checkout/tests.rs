@@ -427,7 +427,7 @@ fn canonical_wc_state(f: &Fixture) -> Vec<u8> {
 
 /// Reopens the fixture's repository with `folding` in its config, as if
 /// the probes had found a disk that compares names that way.
-fn with_folding(f: Fixture, folding: NameFolding) -> Fixture {
+pub(super) fn with_folding(f: Fixture, folding: NameFolding) -> Fixture {
     let Fixture {
         _dir,
         repo,
@@ -889,11 +889,11 @@ fn resumed_checkout_flushes_directories_of_already_visible_writes_and_removals()
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        ord_flushes.len() >= 3,
-        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
+        ord_flushes.len() >= 2,
+        "resume must flush .ord for marker durability and marker removal: {flushed:?}"
     );
     let marker_flush = ord_flushes[0];
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     for expected in [
         root(&f),
         root(&f).join("keep_dir"),
@@ -902,8 +902,8 @@ fn resumed_checkout_flushes_directories_of_already_visible_writes_and_removals()
     ] {
         let position = flushed.iter().position(|dir| *dir == expected);
         assert!(
-            position.is_some_and(|position| marker_flush < position && position < state_flush),
-            "{expected:?} was not flushed between marker barrier and WC_State on resume: {flushed:?}"
+            position.is_some_and(|position| marker_flush < position && position < commit_flush),
+            "{expected:?} was not flushed between marker barrier and marker removal on resume: {flushed:?}"
         );
     }
 }
@@ -963,14 +963,14 @@ fn resumed_checkout_succeeds_beneath_unchanged_search_only_ancestor() {
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        ord_flushes.len() >= 3,
-        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
+        ord_flushes.len() >= 2,
+        "resume must flush .ord for marker durability and marker removal: {flushed:?}"
     );
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     let docs_flush = flushed.iter().position(|dir| dir == &docs);
     assert!(
-        docs_flush.is_some_and(|position| position < state_flush),
-        "{docs:?} was not flushed before WC_State on resume: {flushed:?}"
+        docs_flush.is_some_and(|position| position < commit_flush),
+        "{docs:?} was not flushed before marker removal on resume: {flushed:?}"
     );
     assert!(
         !flushed.contains(&private),
@@ -1041,15 +1041,15 @@ fn resumed_checkout_fails_closed_when_changed_parent_is_unreadable() {
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        ord_flushes.len() >= 3,
-        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
+        ord_flushes.len() >= 2,
+        "resume must flush .ord for marker durability and marker removal: {flushed:?}"
     );
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     for expected in [private.clone(), private.join("sub")] {
         let position = flushed.iter().position(|dir| *dir == expected);
         assert!(
-            position.is_some_and(|position| position < state_flush),
-            "{expected:?} was not flushed before WC_State on retry: {flushed:?}"
+            position.is_some_and(|position| position < commit_flush),
+            "{expected:?} was not flushed before marker removal on retry: {flushed:?}"
         );
     }
 }
@@ -1105,15 +1105,15 @@ fn resumed_checkout_flushes_parent_of_directory_recreated_after_plan() {
         .filter_map(|(idx, d)| (d == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        ord_flushes.len() >= 3,
-        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
+        ord_flushes.len() >= 2,
+        "resume must flush .ord for marker durability and marker removal: {flushed:?}"
     );
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     for expected in [root(&f), dir, sub] {
         let position = flushed.iter().position(|d| *d == expected);
         assert!(
-            position.is_some_and(|position| position < state_flush),
-            "{expected:?} was not flushed before WC_State on resume: {flushed:?}"
+            position.is_some_and(|position| position < commit_flush),
+            "{expected:?} was not flushed before marker removal on resume: {flushed:?}"
         );
     }
 }
@@ -1898,10 +1898,10 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
         .filter_map(|(idx, d)| (d == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        ord_flushes.len() >= 3,
-        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
+        ord_flushes.len() >= 2,
+        "resume must flush .ord for marker durability and marker removal: {flushed:?}"
     );
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     for expected in [
         root(&f).join("d1"),
         root(&f).join("d2"),
@@ -1909,8 +1909,8 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
     ] {
         let position = flushed.iter().position(|d| *d == expected);
         assert!(
-            position.is_some_and(|position| position < state_flush),
-            "{expected:?} was not flushed before WC_State on resume: {flushed:?}"
+            position.is_some_and(|position| position < commit_flush),
+            "{expected:?} was not flushed before marker removal on resume: {flushed:?}"
         );
     }
 
@@ -1966,14 +1966,14 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
 fn linux_syncfs_batches_writes_and_dirty_dirs_into_two_barriers() {
     let mut f = setup();
     let mut map = current_flat(&f);
-    // 80 same-depth files across 16 subdirectories (>= WRITE_BATCH_SIZE and
-    // >= LINUX_SYNCFS_WRITE_THRESHOLD, with 17 surviving dirty dirs >=
-    // LINUX_SYNCFS_DIR_THRESHOLD) should stage in a single byte-bounded wave
-    // and require only 2 syncfs calls: one pre-rename barrier and one
-    // dirty-directory barrier.
+    // 64 same-depth files across 4 subdirs (>= WRITE_BATCH_SIZE and
+    // >= LINUX_SYNCFS_WRITE_THRESHOLD; 5 dirty dirs >= LINUX_SYNCFS_DIR_THRESHOLD)
+    // stage in one wave and need 2 syncfs barriers: pre-rename + dirty dirs.
+    let dirs = super::sync::LINUX_SYNCFS_DIR_THRESHOLD;
+    let files_per_dir = super::sync::WRITE_BATCH_SIZE.div_ceil(dirs).max(5);
     let mut paths = Vec::new();
-    for d in 0..super::sync::LINUX_SYNCFS_DIR_THRESHOLD {
-        for i in 0..5 {
+    for d in 0..dirs {
+        for i in 0..files_per_dir {
             let p = format!("d{d:02}/file{i:02}.txt");
             map = with(map, &p, Some(file(&f, format!("payload-{p}").as_bytes())));
             paths.push(p);
@@ -2140,14 +2140,14 @@ fn checkout_flushes_changed_working_tree_directories_before_committing() {
         .collect();
     assert!(
         ord_flushes.len() >= 2,
-        "WC_State and marker removal must flush .ord: {flushed:?}"
+        "marker write and marker removal must flush .ord: {flushed:?}"
     );
-    let state_flush = ord_flushes[ord_flushes.len() - 2];
+    let commit_flush = *ord_flushes.last().unwrap();
     for expected in [root(&f), root(&f).join("dir"), root(&f).join("new")] {
         let position = flushed.iter().position(|dir| *dir == expected);
         assert!(
-            position.is_some_and(|position| position < state_flush),
-            "{expected:?} was not flushed before WC_State: {flushed:?}"
+            position.is_some_and(|position| position < commit_flush),
+            "{expected:?} was not flushed before marker removal: {flushed:?}"
         );
     }
 }
@@ -2617,115 +2617,6 @@ fn ancestor_lookups_scale_with_unique_directories() {
 
 #[cfg(unix)]
 #[test]
-fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
-    let mut f = setup();
-    let paths = [
-        "a/b/c/f0.txt",
-        "a/b/c/f1.txt",
-        "a/b/c/f2.txt",
-        "a/b/c/f3.txt",
-    ];
-    for p in paths {
-        write(&f, p, b"v1-data");
-    }
-    assert!(snap(&mut f));
-
-    // Part 1: files just created are inside the racy-clean window, so Step 4
-    // must re-read every file instead of reusing Step 3.
-    let mut map_v2 = current_flat(&f);
-    for p in paths {
-        map_v2 = with(map_v2, p, Some(file(&f, b"v2-data")));
-    }
-    let to_v2 = tree_of(&f, &map_v2);
-    checkout_probe::reset();
-    let r1 = go(&mut f, &to_v2);
-    let c1 = checkout_probe::counts();
-    assert_eq!(r1.written.len(), 4);
-    assert_eq!(
-        c1.recheck_hits, 0,
-        "racy files must not skip Step 4 re-read: {c1:?}"
-    );
-    assert_eq!(
-        c1.file_reads, 8,
-        "racy files must be read in both Step 3 and Step 4: {c1:?}"
-    );
-
-    // Part 2: once observed_ns is strictly past ctime + FAST_PATH_MARGIN_NS (2s),
-    // Step 4 verifies the fstat fingerprint via statat and reuses Step 3.
-    let _clock =
-        checkout_probe::set_now_ns_offset(crate::wc::state::FAST_PATH_MARGIN_NS + 1_000_000_000);
-    let mut map_v3 = current_flat(&f);
-    for p in paths {
-        map_v3 = with(map_v3, p, Some(file(&f, b"v3-data")));
-    }
-    let to_v3 = tree_of(&f, &map_v3);
-    checkout_probe::reset();
-    let r2 = go(&mut f, &to_v3);
-    let c2 = checkout_probe::counts();
-    assert_eq!(r2.written.len(), 4);
-    assert_eq!(
-        c2.recheck_hits, 4,
-        "non-racy files should reuse Step 3 reads: {c2:?}"
-    );
-    assert_eq!(
-        c2.file_reads, 4,
-        "non-racy files should be read only once (Step 3): {c2:?}"
-    );
-
-    // Part 3: even outside the racy-clean window, a same-size same-mtime
-    // rewrite at BeforeReplace updates ctime, forcing a re-read and rescue.
-    let mut map_v4 = current_flat(&f);
-    for p in paths {
-        map_v4 = with(map_v4, p, Some(file(&f, b"v4-data")));
-    }
-    let to_v4 = tree_of(&f, &map_v4);
-    let target = root(&f).join("a/b/c/f1.txt");
-    fault::set(move |p| {
-        use std::os::unix::fs::MetadataExt;
-        if *p == Point::BeforeReplace(b"a/b/c/f1.txt".to_vec()) {
-            let before = fs::metadata(&target).unwrap();
-            let time = before.modified().unwrap();
-            let before_ctime = (before.ctime(), before.ctime_nsec());
-            fs::write(&target, b"late-ed").unwrap();
-            let file = File::options().write(true).open(&target).unwrap();
-            file.set_modified(time).unwrap();
-            // On Linux filesystems with coarse kernel timestamp ticks (1–4 ms),
-            // Part 2 and Part 3 can execute in the same tick; re-apply
-            // set_modified until the real filesystem ctime advances.
-            let deadline = std::time::Instant::now() + Duration::from_secs(1);
-            while std::time::Instant::now() < deadline {
-                let after = fs::metadata(&target).unwrap();
-                if (after.ctime(), after.ctime_nsec()) != before_ctime {
-                    break;
-                }
-                std::thread::yield_now();
-                file.set_modified(time).unwrap();
-            }
-        }
-        false
-    });
-    checkout_probe::reset();
-    let r3 = go(&mut f, &to_v4);
-    fault::clear();
-    let c3 = checkout_probe::counts();
-    assert_eq!(r3.written.len(), 4);
-    assert_eq!(r3.rescues.len(), 1, "late edit must be rescued: {r3:?}");
-    assert_eq!(
-        content_in(&f, &r3.rescues[0].revision, "a/b/c/f1.txt").unwrap(),
-        b"late-ed"
-    );
-    assert_eq!(
-        c3.recheck_hits, 3,
-        "unchanged siblings reuse Step 3 while edited file forces re-read: {c3:?}"
-    );
-    assert_eq!(
-        c3.file_reads, 5,
-        "4 Step 3 reads + 1 forced Step 4 re-read for the edited file: {c3:?}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
 fn dir_fd_cache_eviction_and_invalidation_preserve_safety_and_symlink_rejection() {
     struct CapReset;
     impl Drop for CapReset {
@@ -2987,196 +2878,6 @@ fn blob_handoff_reuses_planning_reads_and_respects_budget_and_manifests() {
     assert_eq!(read(&f, "manifest.bin").unwrap(), chunked_payload);
 }
 
-#[cfg(unix)]
-#[test]
-fn settled_prepass_skips_step3_read_and_falls_back_on_racy_or_modified_or_missing_object() {
-    let mut f = setup();
-    let initial_files = [
-        ("a.txt", b"alpha-01".as_slice()),
-        ("b.txt", b"bravo-02".as_slice()),
-        ("c.txt", b"charl-03".as_slice()),
-        ("d.txt", b"delta-04".as_slice()),
-        ("e.txt", b"echoo-05".as_slice()),
-        ("f.txt", b"foxtr-06".as_slice()),
-    ];
-    for (p, data) in initial_files {
-        write(&f, p, data);
-    }
-    // Let files settle past FAST_PATH_MARGIN_NS (2s), then snapshot (like `ord status`)
-    // so `.ord/wc-state` records settled Unix fingerprints with `written_ms > ctime_ns + 2s`.
-    std::thread::sleep(Duration::from_millis(2200));
-    assert!(snap(&mut f));
-
-    // Part 1: Settled regular files with matching wc-state fingerprints and
-    // present store objects skip Step 3 disk reads AND reuse Step 3 in Step 4.
-    let mut map1 = current_flat(&f);
-    map1 = with(map1, "a.txt", Some(file(&f, b"alpha-v2")));
-    map1 = with(map1, "b.txt", Some(file(&f, b"bravo-v2")));
-    let to1 = tree_of(&f, &map1);
-    checkout_probe::reset();
-    let r1 = go(&mut f, &to1);
-    let c1 = checkout_probe::counts();
-    assert_eq!(r1.written.len(), 2);
-    assert!(r1.rescues.is_empty());
-    assert_eq!(
-        c1.settled_prepass_hits, 2,
-        "settled files should hit Step 3 fast path: {c1:?}"
-    );
-    assert_eq!(
-        c1.recheck_hits, 2,
-        "settled files should also reuse Step 3 in Step 4: {c1:?}"
-    );
-    assert_eq!(
-        c1.file_reads, 0,
-        "settled files should require zero working-copy file reads: {c1:?}"
-    );
-    assert_eq!(read(&f, "a.txt").unwrap(), b"alpha-v2");
-    assert_eq!(read(&f, "b.txt").unwrap(), b"bravo-v2");
-
-    // Part 2: A file just written by Part 1 has a racy ctime_ns within
-    // FAST_PATH_MARGIN_NS, so it must fall back to full disk reads in Step 3
-    // and Step 4.
-    let mut map2 = current_flat(&f);
-    map2 = with(map2, "a.txt", Some(file(&f, b"alpha-v3")));
-    let to2 = tree_of(&f, &map2);
-    checkout_probe::reset();
-    let r2 = go(&mut f, &to2);
-    let c2 = checkout_probe::counts();
-    assert_eq!(r2.written.len(), 1);
-    assert_eq!(
-        c2.settled_prepass_hits, 0,
-        "racy file must not hit Step 3 settled fast path: {c2:?}"
-    );
-    assert_eq!(
-        c2.file_reads, 2,
-        "racy file must be read in both Step 3 and Step 4: {c2:?}"
-    );
-
-    // Part 3: Modified content with preserved mtime_ns and size still updates
-    // ctime_ns on Unix, forcing Step 3 fallback and rescue.
-    let c_path = root(&f).join("c.txt");
-    let c_mtime = fs::metadata(&c_path).unwrap().modified().unwrap();
-    fs::write(&c_path, b"MODIF-03").unwrap();
-    File::options()
-        .write(true)
-        .open(&c_path)
-        .unwrap()
-        .set_modified(c_mtime)
-        .unwrap();
-    let mut map3 = current_flat(&f);
-    map3 = with(map3, "c.txt", Some(file(&f, b"charl-v2")));
-    let to3 = tree_of(&f, &map3);
-    checkout_probe::reset();
-    let r3 = go(&mut f, &to3);
-    let c3 = checkout_probe::counts();
-    assert_eq!(c3.settled_prepass_hits, 0);
-    assert!(c3.file_reads >= 1);
-    assert_eq!(
-        r3.rescues.len(),
-        1,
-        "modified c.txt must be rescued: {r3:?}"
-    );
-    assert_eq!(
-        content_in(&f, &r3.rescues[0].revision, "c.txt").unwrap(),
-        b"MODIF-03"
-    );
-
-    // Part 4: Changed inode (atomic rename replacement with same size & mtime)
-    // must miss Step 3 settled fast path and rescue the replacement bytes.
-    let d_path = root(&f).join("d.txt");
-    let d_mtime = fs::metadata(&d_path).unwrap().modified().unwrap();
-    let d_tmp = root(&f).join(".tmp-replace-d");
-    fs::write(&d_tmp, b"INODE-04").unwrap();
-    File::options()
-        .write(true)
-        .open(&d_tmp)
-        .unwrap()
-        .set_modified(d_mtime)
-        .unwrap();
-    #[allow(clippy::disallowed_methods)]
-    fs::rename(&d_tmp, &d_path).unwrap();
-    let mut map4 = current_flat(&f);
-    map4 = with(map4, "d.txt", Some(file(&f, b"delta-v2")));
-    let to4 = tree_of(&f, &map4);
-    checkout_probe::reset();
-    let r4 = go(&mut f, &to4);
-    let c4 = checkout_probe::counts();
-    assert_eq!(c4.settled_prepass_hits, 0);
-    assert!(c4.file_reads >= 1);
-    assert_eq!(
-        r4.rescues.len(),
-        1,
-        "replaced-inode d.txt must be rescued: {r4:?}"
-    );
-    assert_eq!(
-        content_in(&f, &r4.rescues[0].revision, "d.txt").unwrap(),
-        b"INODE-04"
-    );
-
-    // Part 5: Missing store object forces Step 3 fallback even when the disk
-    // fingerprint is settled and unchanged, re-storing the missing blob.
-    let old_e_id = WcState::load(&f.repo)
-        .unwrap()
-        .records
-        .get(b"e.txt".as_slice())
-        .unwrap()
-        .state
-        .disk_content()
-        .unwrap()
-        .clone();
-    let digest_hex = hex::encode(old_e_id.digest());
-    let obj_path = f
-        .repo
-        .dir()
-        .join("objects")
-        .join(old_e_id.alg().name())
-        .join(&digest_hex[..2])
-        .join(&digest_hex[2..]);
-    assert!(obj_path.exists(), "expected object file at {obj_path:?}");
-    fs::remove_file(&obj_path).unwrap();
-    assert!(!f.repo.store().contains(&old_e_id).unwrap());
-
-    let mut map5 = current_flat(&f);
-    map5 = with(map5, "e.txt", Some(file(&f, b"echoo-v2")));
-    let to5 = tree_of(&f, &map5);
-    checkout_probe::reset();
-    let r5 = go(&mut f, &to5);
-    let c5 = checkout_probe::counts();
-    assert_eq!(r5.written.len(), 1);
-    assert_eq!(
-        c5.settled_prepass_hits, 0,
-        "missing store object must disable Step 3 fast path: {c5:?}"
-    );
-    assert!(c5.file_reads >= 1);
-    assert!(
-        f.repo.store().contains(&old_e_id).unwrap(),
-        "fallback Step 3 read must re-store the missing object before replacing e.txt"
-    );
-
-    // Part 6: Older wc-state record without fingerprint metadata falls back to
-    // reading from disk in Step 3.
-    let mut state = WcState::load(&f.repo).unwrap();
-    state
-        .records
-        .get_mut(b"f.txt".as_slice())
-        .unwrap()
-        .fingerprint = None;
-    state.save(&f.repo).unwrap();
-
-    let mut map6 = current_flat(&f);
-    map6 = with(map6, "f.txt", Some(file(&f, b"foxtr-v2")));
-    let to6 = tree_of(&f, &map6);
-    checkout_probe::reset();
-    let r6 = go(&mut f, &to6);
-    let c6 = checkout_probe::counts();
-    assert_eq!(r6.written.len(), 1);
-    assert_eq!(c6.settled_prepass_hits, 0);
-    assert_eq!(
-        c6.file_reads, 1,
-        "record without fingerprint must read in Step 3 (and reuse in Step 4): {c6:?}"
-    );
-}
-
 #[test]
 fn macos_rejects_non_utf8_names_as_not_utf8_while_linux_allows_raw_bytes() {
     assert_eq!(
@@ -3208,5 +2909,6 @@ fn macos_rejects_non_utf8_names_as_not_utf8_while_linux_allows_raw_bytes() {
     }
 }
 
+mod prepass_tests;
 mod sync_pool_tests;
 mod windows_fast_path_tests;

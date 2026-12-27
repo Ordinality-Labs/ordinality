@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use pqvcs_cli_core::wc::tree::{join, TreeBudget, TreeStats};
+use pqvcs_cli_core::wc::tree::{join, TreeBudget, TreeCache, TreeStats};
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -75,6 +75,31 @@ pub(super) fn scan_ord_tree(
             Ok(Rc::new(
                 Tree::decode(&store.get(id)?).map_err(KernelError::from)?,
             ))
+        },
+        root_id,
+        prefix,
+        cache,
+    )
+}
+
+/// Like [`scan_ord_tree`], loading [`Tree`] objects through `tree_cache` so
+/// trees already decoded during the working-copy scan (or earlier in the same
+/// export) are reused without re-decoding from `store`, while still falling
+/// back to `store.get` on LRU cache miss.
+pub(super) fn scan_ord_tree_cached(
+    tree_cache: &mut TreeCache<'_>,
+    root_id: &ObjectId,
+    prefix: &[u8],
+    cache: &mut HashMap<ObjectId, OrdTreeAttrScan>,
+) -> Result<(), CliError> {
+    scan_ord_tree_with(
+        &mut |id| {
+            if let Some(tree) = tree_cache.get_cached(id) {
+                return Ok(tree);
+            }
+            #[cfg(debug_assertions)]
+            record_ord_attr_tree_decode();
+            tree_cache.load(id)
         },
         root_id,
         prefix,

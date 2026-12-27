@@ -18,8 +18,7 @@ pub(crate) use pqvcs_cli_engine::commands::restore_paths::{
 };
 
 use super::file_diff::hunk_select::{
-    build_candidates, materialize_selected_tree, prompt_select_hunks_styled, HunkSelection,
-    SelectedFile,
+    build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection, SelectedFile,
 };
 
 use crate::commands::dry_run::{
@@ -149,12 +148,12 @@ fn restore_with_terminal_and_input(
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
-        let selection = prompt_select_hunks_styled(
+        let selection = prompt_select_hunks(
             &candidates,
             "Restore",
-            ctx.presentation().style(),
             input,
             &mut out_writer,
+            ctx.presentation().style(),
         )?;
         if !selection.has_accepted() {
             return write_stdout(ctx, "no hunks selected to restore\n");

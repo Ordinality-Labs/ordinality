@@ -12,13 +12,20 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::diff::{
+    compute_tree_diffs, render_patches_styled_with_options, render_stat_entries_styled,
+    render_stat_summary_styled, write_diff_files, write_diff_summary, DiffDetail, DiffOptions,
+    PatchRenderMode,
+};
 use super::integrate::{after_snapshot, load_change};
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::shelve_store::{
     delete_shelf, load_all_shelves, load_shelf, shelf_exists, validate_shelf_name, ShelfManifest,
 };
-use super::stash::{active_stashes, ActiveStash, StashClearArgs, StashDropArgs, StashListArgs};
+use super::stash::{
+    active_stashes, ActiveStash, StashClearArgs, StashDropArgs, StashListArgs, StashShowArgs,
+};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::display::escape;
@@ -28,6 +35,8 @@ use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
+use crate::term::format_timestamp;
+use crate::wc::tree::TreeCache;
 
 const STASH_NAME_PREFIX: &str = "ord-stash-name: ";
 
@@ -308,15 +317,35 @@ pub(crate) fn list_stashes(_args: &StashListArgs, ctx: &RunContext) -> Result<()
         return write_stdout(ctx, &body);
     }
 
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    if stashes.is_empty() && legacy_shelves.is_empty() {
+        return ctx.print_paged(&format!("{}\n", style.dim("no stashes")));
+    }
+
+    let now_ms = SystemClock.now();
+    let mut cache = TreeCache::new(repo.store());
     let mut out = String::new();
     for (i, entry) in stashes.iter().enumerate() {
         let change = load_change(repo.store(), &entry.revision)?;
         let (name, message) = parse_stash_description(&change.description);
+        let base_tree = stash_base_tree(&repo, repo.store(), &change)?;
+        let file_count = cache.diff_trees(&base_tree, &change.tree)?.len();
+        let files = if file_count == 1 {
+            "1 file".to_owned()
+        } else {
+            format!("{file_count} files")
+        };
+        let label = format!("stash@{{{i}}}");
+        let ts = format_timestamp(change.time, presentation.time, now_ms);
         let _ = write!(
             out,
-            "stash@{{{i}}}  {} {}",
-            prefix(&change.id.render(), CHANGE_PREFIX),
-            hex_prefix(entry.revision.digest(), HEX_PREFIX),
+            "{}  {} {}  {}  {}",
+            style.branch_badge(&label),
+            style.change_id_unique(prefix(&change.id.render(), CHANGE_PREFIX)),
+            style.revision_id_unique(&hex_prefix(entry.revision.digest(), HEX_PREFIX)),
+            style.timestamp(&ts),
+            style.dim(&files),
         );
         if let Some(n) = name {
             out.push_str("  [");
@@ -330,7 +359,12 @@ pub(crate) fn list_stashes(_args: &StashListArgs, ctx: &RunContext) -> Result<()
         out.push('\n');
     }
     for shelf in &legacy_shelves {
-        let _ = write!(out, "{}  (legacy shelf)", escape(shelf.name.as_bytes()));
+        let _ = write!(
+            out,
+            "{}  {}",
+            style.branch_badge(&escape(shelf.name.as_bytes())),
+            style.dim("(legacy shelf)")
+        );
         if let Some(msg) = &shelf.message
             && !msg.is_empty()
         {
@@ -339,7 +373,7 @@ pub(crate) fn list_stashes(_args: &StashListArgs, ctx: &RunContext) -> Result<()
         }
         out.push('\n');
     }
-    write_stdout(ctx, &out)
+    ctx.print_paged(&out)
 }
 
 pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -420,7 +454,12 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
                     hex_prefix(entry.revision.digest(), HEX_PREFIX),
                 )
             };
-            write_stdout(ctx, &text)
+            let write_res = if ctx.is_json() {
+                write_stdout(ctx, &text)
+            } else {
+                ctx.print_human(&text)
+            };
+            write_res
                 .and_then(|()| {
                     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
                 })
@@ -447,7 +486,12 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
             } else {
                 format!("dropped shelf {}\n", escape(manifest.name.as_bytes()))
             };
-            write_stdout(ctx, &text).and_then(|()| {
+            let write_res = if ctx.is_json() {
+                write_stdout(ctx, &text)
+            } else {
+                ctx.print_human(&text)
+            };
+            write_res.and_then(|()| {
                 super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
             })
         }
@@ -518,7 +562,12 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
         } else {
             "no stashes to clear\n".to_owned()
         };
-        return write_stdout(ctx, &text).and_then(|()| {
+        let write_res = if ctx.is_json() {
+            write_stdout(ctx, &text)
+        } else {
+            ctx.print_human(&text)
+        };
+        return write_res.and_then(|()| {
             super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         });
     }
@@ -555,7 +604,12 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
             if count == 1 { "stash" } else { "stashes" }
         )
     };
-    let res = write_stdout(ctx, &text)
+    let write_res = if ctx.is_json() {
+        write_stdout(ctx, &text)
+    } else {
+        ctx.print_human(&text)
+    };
+    let res = write_res
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)));
     match (res, last_op) {
         (Ok(()), _) => Ok(()),
@@ -565,6 +619,92 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
         }),
         (Err(source), None) => Err(source),
     }
+}
+
+pub(crate) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Read)?;
+    let idx = super::open_index_read_only(&repo)?;
+    let resolved = resolve_unified_stash(&repo, repo.store(), &idx, args.stash.as_deref())?;
+
+    let include_patch = !args.stat;
+    let options = DiffOptions {
+        context: args.context,
+        detail: if include_patch {
+            DiffDetail::FullPatch
+        } else {
+            DiffDetail::StatsOnly
+        },
+        word_diff: false,
+        find_renames: None,
+        find_copies: None,
+    };
+    let diffs = compute_tree_diffs(
+        repo.store(),
+        Some(resolved.base_tree()),
+        resolved.stash_tree(),
+        &[],
+        repo.config().case_insensitive,
+        options,
+    )?;
+
+    let label = resolved.display_label();
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "stash show", |w| {
+            w.object(|obj| {
+                obj.field_str("label", &label);
+                obj.field_str("name", resolved.name().unwrap_or(&label));
+                obj.field_str("message", resolved.message());
+                obj.field_bool("legacy", matches!(resolved, ResolvedStash::Legacy(_)));
+                obj.field_u64("time", resolved.created_at());
+                obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
+                obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+            });
+        });
+    }
+
+    let now_ms = SystemClock.now();
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let ts = format_timestamp(resolved.created_at(), presentation.time, now_ms);
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{}    {}",
+        style.header("Stash:"),
+        style.branch_badge(&label)
+    );
+    let _ = writeln!(
+        out,
+        "{}  {}",
+        style.header("Created:"),
+        style.timestamp(&ts)
+    );
+    if !resolved.message().is_empty() {
+        let _ = writeln!(
+            out,
+            "{}  {}",
+            style.header("Message:"),
+            escape(resolved.message().as_bytes())
+        );
+    }
+    out.push('\n');
+    if args.stat {
+        if diffs.is_empty() {
+            let _ = writeln!(out, "{}", style.dim("no changes"));
+        } else {
+            render_stat_entries_styled(&mut out, &diffs, "", style);
+            render_stat_summary_styled(&mut out, &diffs, style);
+        }
+    } else {
+        render_patches_styled_with_options(
+            &mut out,
+            &diffs,
+            style,
+            false,
+            PatchRenderMode::from_context(ctx),
+        );
+    }
+    ctx.print_paged(&out)
 }
 
 #[cfg(test)]

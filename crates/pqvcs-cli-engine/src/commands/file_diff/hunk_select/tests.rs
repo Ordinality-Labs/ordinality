@@ -1,0 +1,381 @@
+use std::io::Cursor;
+
+use super::*;
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn dummy_entry() -> Entry {
+    Entry {
+        kind: EntryKind::File,
+        target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"dummy"),
+    }
+}
+
+fn text_candidate(path: &[u8], before: &[u8], after: &[u8]) -> FileDiffCandidate {
+    let hunks = diff_text_hunks(before, after, DEFAULT_CONTEXT_LINES);
+    FileDiffCandidate {
+        path: path.to_vec(),
+        kind: FileDiffKind::TextHunks {
+            base_bytes: before.to_vec(),
+            base_entry: dummy_entry(),
+            target_kind: EntryKind::File,
+            hunks,
+        },
+    }
+}
+
+#[test]
+fn split_hunk_splits_compound_hunk_into_non_overlapping_subhunks() {
+    let before = b"a\nb\nc\nd\ne\n";
+    let after = b"a\nB\nc\nD\ne\n";
+    let hunks = diff_text_hunks(before, after, DEFAULT_CONTEXT_LINES);
+    assert_eq!(hunks.len(), 1, "expected one compound hunk");
+
+    let parts = split_hunk(&hunks[0]).expect("compound hunk must be splittable");
+    assert_eq!(parts.len(), 2);
+
+    // First sub-hunk only
+    assert_eq!(
+        apply_hunks_exact(before, &[parts[0].clone()]).unwrap(),
+        b"a\nB\nc\nd\ne\n"
+    );
+    // Second sub-hunk only
+    assert_eq!(
+        apply_hunks_exact(before, &[parts[1].clone()]).unwrap(),
+        b"a\nb\nc\nD\ne\n"
+    );
+    // Both sub-hunks together
+    assert_eq!(apply_hunks_exact(before, &parts).unwrap(), after);
+}
+
+#[test]
+fn split_hunk_returns_none_for_atomic_hunk() {
+    let before = b"line1\nline2\nline3\n";
+    let after = b"line1\nLINE2\nline3\n";
+    let hunks = diff_text_hunks(before, after, DEFAULT_CONTEXT_LINES);
+    assert_eq!(hunks.len(), 1);
+    assert!(split_hunk(&hunks[0]).is_none());
+}
+
+#[test]
+fn prompt_select_hunks_handles_split_accept_skip_all_drop_quit_help() {
+    let before = b"a\nb\nc\nd\ne\n";
+    let after = b"a\nB\nc\nD\ne\n";
+    let candidates = vec![text_candidate(b"file.txt", before, after)];
+
+    let mut input = Cursor::new(b"?\ns\ny\nn\n");
+    let mut out = Vec::new();
+    let selection =
+        prompt_select_hunks(&candidates, "Save", &mut input, &mut out, Style::plain()).unwrap();
+    assert!(selection.has_accepted());
+    let SelectedFile::TextHunks {
+        accepted, rejected, ..
+    } = &selection.files[0]
+    else {
+        panic!("expected TextHunks");
+    };
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(
+        apply_hunks_exact(before, accepted).unwrap(),
+        b"a\nB\nc\nd\ne\n"
+    );
+    assert_eq!(
+        apply_hunks_exact(before, rejected).unwrap(),
+        b"a\nb\nc\nD\ne\n"
+    );
+
+    let output = String::from_utf8(out).unwrap();
+    assert!(!output.contains('\x1b'));
+    assert!(output.contains("k - go back to the previous hunk"));
+    assert!(output.contains("u - undo the last decision (including splits)"));
+    assert!(output.contains("[1/1] Save this hunk"));
+    assert!(output.contains("[1/2] Save this hunk"));
+    assert!(output.contains("[2/2] Save this hunk"));
+    assert!(output.contains("done: 1 hunk selected, 1 skipped\n"));
+}
+
+#[test]
+fn styled_output_matches_plain_after_strip_ansi_and_emits_intraline_emphasis() {
+    let before = b"let count = 1;\nno_newline_old";
+    let after = b"let count = 2;\nno_newline_new";
+
+    let added_lines: String = (1..=25).map(|i| format!("added line {i}\n")).collect();
+    let added_preview = format_whole_file_preview(added_lines.as_bytes(), '+');
+    let deleted_preview = format_whole_file_preview(b"goodbye\nworld\n", '-');
+
+    let candidates = vec![
+        text_candidate(b"src/lib.rs", before, after),
+        FileDiffCandidate {
+            path: b"new.txt".to_vec(),
+            kind: FileDiffKind::WholeFile {
+                before: None,
+                after: Some(dummy_entry()),
+                summary: "new file (100644)".to_owned(),
+                preview: added_preview,
+            },
+        },
+        FileDiffCandidate {
+            path: b"old.txt".to_vec(),
+            kind: FileDiffKind::WholeFile {
+                before: Some(dummy_entry()),
+                after: None,
+                summary: "deleted file (100644)".to_owned(),
+                preview: deleted_preview,
+            },
+        },
+    ];
+
+    let script = b"y\ny\nn\n";
+    let mut plain_in = Cursor::new(script);
+    let mut plain_out = Vec::new();
+    prompt_select_hunks(
+        &candidates,
+        "Save",
+        &mut plain_in,
+        &mut plain_out,
+        Style::plain(),
+    )
+    .unwrap();
+
+    let mut color_in = Cursor::new(script);
+    let mut color_out = Vec::new();
+    prompt_select_hunks(
+        &candidates,
+        "Save",
+        &mut color_in,
+        &mut color_out,
+        Style::colored(),
+    )
+    .unwrap();
+
+    let plain = String::from_utf8(plain_out).unwrap();
+    let colored = String::from_utf8(color_out).unwrap();
+
+    assert!(
+        !plain.contains('\x1b'),
+        "Style::plain() must emit zero ANSI escapes:\n{plain}"
+    );
+    assert_eq!(strip_ansi(&colored), plain);
+
+    // Semantic headers and markers
+    assert!(colored.contains("\x1b[1m--- a/src/lib.rs\x1b[0m"));
+    assert!(colored.contains("\x1b[1m+++ b/src/lib.rs\x1b[0m"));
+    assert!(colored.contains("\x1b[1;36m@@ "));
+    assert!(colored.contains("\x1b[2m\\ No newline at end of file\x1b[0m"));
+
+    // Bounded intraline emphasis on paired -/+ lines (`1` -> `2`)
+    assert!(
+        colored.contains("\x1b[1;7;31m1\x1b[0m"),
+        "expected deleted intraline emphasis:\n{colored}"
+    );
+    assert!(
+        colored.contains("\x1b[1;7;32m2\x1b[0m"),
+        "expected added intraline emphasis:\n{colored}"
+    );
+
+    // Whole-file previews and truncation marker
+    assert!(colored.contains("\x1b[32m+added line 1\x1b[0m"));
+    assert!(colored.contains("\x1b[2m  ... (truncated)\x1b[0m"));
+    assert!(colored.contains("\x1b[31m-goodbye\x1b[0m"));
+
+    // Progress counters and final summary
+    assert!(colored.contains("\x1b[1m[1/1]\x1b[0m Save this hunk"));
+    assert!(colored.contains("\x1b[1m[2/3]\x1b[0m Save this file"));
+    assert!(colored.contains("\x1b[1m[3/3]\x1b[0m Save this file"));
+    assert!(colored.contains(
+        "\x1b[1;32mdone:\x1b[0m 1 hunk selected, 0 skipped; 1 file selected, 1 skipped\n"
+    ));
+}
+
+#[test]
+fn untrusted_ansi_bytes_are_escaped_before_styling() {
+    let before = b"safe \x1b[31mred\n";
+    let after = b"safe \x1b[32mgreen\n";
+    let candidates = vec![text_candidate(b"evil\x1b[2J.txt", before, after)];
+
+    let mut plain_in = Cursor::new(b"y\n");
+    let mut plain_out = Vec::new();
+    prompt_select_hunks(
+        &candidates,
+        "Save",
+        &mut plain_in,
+        &mut plain_out,
+        Style::plain(),
+    )
+    .unwrap();
+
+    let mut color_in = Cursor::new(b"y\n");
+    let mut color_out = Vec::new();
+    prompt_select_hunks(
+        &candidates,
+        "Save",
+        &mut color_in,
+        &mut color_out,
+        Style::colored(),
+    )
+    .unwrap();
+
+    let plain = String::from_utf8(plain_out).unwrap();
+    let colored = String::from_utf8(color_out).unwrap();
+
+    assert!(!plain.contains('\x1b'));
+    assert!(!colored.contains("\x1b[2J"));
+    assert_eq!(strip_ansi(&colored), plain);
+}
+
+#[test]
+fn back_and_undo_navigation_updates_progress_and_undoes_splits() {
+    let before = b"a\nb\nc\nd\ne\n";
+    let after = b"a\nB\nc\nD\ne\n";
+    let candidates = vec![text_candidate(b"compound.txt", before, after)];
+
+    // 1. Try `k` and `u` at index 1 (no-ops with feedback).
+    // 2. Split (`s`) -> [1/2], accept sub-hunk 1 (`y`) -> [2/2].
+    // 3. Step back (`k`) -> [1/2], change mind to skip (`n`) -> [2/2].
+    // 4. Undo (`u`) -> back to [1/2], undo (`u`) -> back to [1/2] (before first `y`),
+    //    undo (`u`) -> collapses split back to [1/1]!
+    // 5. Accept whole compound hunk (`y`).
+    let script = b"k\nu\ns\ny\nk\nn\nu\nu\nu\ny\n";
+    let mut input = Cursor::new(script);
+    let mut out = Vec::new();
+    let selection =
+        prompt_select_hunks(&candidates, "Include", &mut input, &mut out, Style::plain()).unwrap();
+
+    let SelectedFile::TextHunks {
+        accepted, rejected, ..
+    } = &selection.files[0]
+    else {
+        panic!("expected TextHunks");
+    };
+    assert_eq!(accepted.len(), 1);
+    assert!(rejected.is_empty());
+    assert_eq!(apply_hunks_exact(before, accepted).unwrap(), after);
+
+    let output = String::from_utf8(out).unwrap();
+    assert!(output.contains("No previous hunk.\n"));
+    assert!(output.contains("Nothing to undo.\n"));
+    assert!(output.contains("Split into 2 hunks.\n"));
+    assert!(output.contains("[1/2] Include this hunk"));
+    assert!(output.contains("[2/2] Include this hunk"));
+    // After undoing the split, progress returns to [1/1]
+    assert!(
+        output.matches("[1/1] Include this hunk").count() >= 2,
+        "expected [1/1] prompt before split and after undoing split:\n{output}"
+    );
+    assert!(output.contains("done: 1 hunk selected, 0 skipped\n"));
+}
+
+#[test]
+fn progress_updates_across_multi_hunk_all_drop_and_invalid_hint() {
+    let before: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+    let after = before
+        .replacen("line 1\n", "ONE\n", 1)
+        .replacen("line 10\n", "TEN\n", 1)
+        .replacen("line 20\n", "TWENTY\n", 1);
+    let candidates = vec![text_candidate(
+        b"multi.txt",
+        before.as_bytes(),
+        after.as_bytes(),
+    )];
+
+    // Invalid input -> hint mentions k and u; accept hunk 1 (`y`), step back (`k`),
+    // skip hunk 1 (`n`), accept remaining (`a`).
+    let mut input = Cursor::new(b"x\ny\nk\nn\na\n");
+    let mut out = Vec::new();
+    let selection =
+        prompt_select_hunks(&candidates, "Squash", &mut input, &mut out, Style::plain()).unwrap();
+
+    let SelectedFile::TextHunks {
+        accepted, rejected, ..
+    } = &selection.files[0]
+    else {
+        panic!("expected TextHunks");
+    };
+    assert_eq!(accepted.len(), 2);
+    assert_eq!(rejected.len(), 1);
+
+    let output = String::from_utf8(out).unwrap();
+    assert!(output.contains("Invalid response; enter y, n, s, e, k, g, u, a, d, q, or ?.\n"));
+    assert!(output.contains("[1/3] Squash this hunk"));
+    assert!(output.contains("[2/3] Squash this hunk"));
+    assert!(output.contains("done: 2 hunks selected, 1 skipped\n"));
+
+    // Test `d` (drop remaining)
+    let mut input_d = Cursor::new(b"y\nd\n");
+    let mut out_d = Vec::new();
+    let sel_d = prompt_select_hunks(
+        &candidates,
+        "Squash",
+        &mut input_d,
+        &mut out_d,
+        Style::plain(),
+    )
+    .unwrap();
+    let SelectedFile::TextHunks {
+        accepted: acc_d,
+        rejected: rej_d,
+        ..
+    } = &sel_d.files[0]
+    else {
+        panic!("expected TextHunks");
+    };
+    assert_eq!(acc_d.len(), 1);
+    assert_eq!(rej_d.len(), 2);
+    assert!(String::from_utf8(out_d)
+        .unwrap()
+        .contains("done: 1 hunk selected, 2 skipped\n"));
+}
+
+#[test]
+fn quit_and_eof_emit_styled_selection_summary() {
+    let before: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+    let after = before
+        .replacen("line 1\n", "ONE\n", 1)
+        .replacen("line 10\n", "TEN\n", 1);
+    let candidates = vec![text_candidate(
+        b"notes.txt",
+        before.as_bytes(),
+        after.as_bytes(),
+    )];
+
+    // Explicit `q` after accepting hunk 1
+    let mut q_in = Cursor::new(b"y\nq\n");
+    let mut q_out = Vec::new();
+    let q_sel =
+        prompt_select_hunks(&candidates, "Save", &mut q_in, &mut q_out, Style::colored()).unwrap();
+    assert!(q_sel.has_accepted());
+    let q_text = String::from_utf8(q_out).unwrap();
+    assert!(q_text.contains("\x1b[1;33mquit:\x1b[0m 1 hunk selected, 1 skipped\n"));
+
+    // EOF on first hunk
+    let mut eof_in = Cursor::new(b"");
+    let mut eof_out = Vec::new();
+    let eof_sel = prompt_select_hunks(
+        &candidates,
+        "Save",
+        &mut eof_in,
+        &mut eof_out,
+        Style::plain(),
+    )
+    .unwrap();
+    assert!(!eof_sel.has_accepted());
+    let eof_text = String::from_utf8(eof_out).unwrap();
+    assert!(eof_text.contains("\nquit: 0 hunks selected, 2 skipped\n"));
+}

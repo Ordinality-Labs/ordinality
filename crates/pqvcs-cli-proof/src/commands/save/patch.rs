@@ -8,9 +8,7 @@ use pqvcs_kernel::store::FsStoreBatch;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use super::super::file_diff::hunk_select::{
-    build_candidates, prompt_select_hunks_styled, HunkSelection,
-};
+use super::super::file_diff::hunk_select::{build_candidates, prompt_select_hunks, HunkSelection};
 use super::super::integrate::load_change;
 use super::super::{open_index_read_only, RunContext};
 use super::paths::paths_for_repo;
@@ -92,12 +90,12 @@ pub(super) fn prompt_save_hunk_selection<'a>(
     };
     // `repo` and its read lock are dropped before interactive hunk prompting.
     let mut out_writer = ctx.stdout_writer();
-    let selection = prompt_select_hunks_styled(
+    let selection = prompt_select_hunks(
         &candidates,
         "Save",
-        ctx.presentation().style(),
         input,
         &mut out_writer,
+        ctx.presentation().style(),
     )?;
     if !selection.has_accepted() && !args.allow_empty {
         return Err(CliError::NothingToSave);
