@@ -66,8 +66,8 @@
         "path": "supply-chain/approved-graph.toml",
         "role": "approved-graph",
         "required": true,
-        "bytes": 46603,
-        "sha384": "sha384:49986ada3a89637338cb4b1b8d4d3e28761df6b0fa3ecc74b87c3d998b1558986f215faf650a463cc5af9985161db83f",
+        "bytes": 46657,
+        "sha384": "sha384:9192b803568864bd5c67585113a71e143e3b68ec16e9eeeca8818b7226dc513e568290c4fe2a7d6472f9b3e43918a417",
         "notes": "approved package/version/checksum/license/feature universe"
       },
       {
@@ -75,8 +75,8 @@
         "path": "crates/pqvcs-kernel/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1519,
-        "sha384": "sha384:7fcb33782f268aff2e21e8cb3c96a0448e80f47e04e0acdf958e92c057f96761ac704e8193b44ccfa638e11488ae12ee",
+        "bytes": 1805,
+        "sha384": "sha384:ef4c631aac0b8b4ccf88fe80ce9cf93bff6bd25a2378789c38525a1e841781a9f652445f56b266ff8cc8d8fbe8a6c1b0",
         "notes": "integrator-owned manifest for pqvcs-kernel"
       },
       {
@@ -156,8 +156,8 @@
         "path": "crates/pqvcs-server-sim/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1590,
-        "sha384": "sha384:a6ec1cfdc19f03d4d60d8ed8211ef95f85987daca0008cb8a5c72b21ebb1057d736cb4278c63ae9c9170c6933f3220f9",
+        "bytes": 1669,
+        "sha384": "sha384:f140d7e9148f0e915f34a0fa8666da609b79f447d1a7eeb1b9abebc41884ae19cae982b46366eaa97fd7c6fb668e26d4",
         "notes": "integrator-owned manifest for pqvcs-server-sim"
       },
       {
@@ -201,8 +201,8 @@
         "path": "crates/pqvcs-hosted-net/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 392,
-        "sha384": "sha384:878dd7f3bf627724e7d90ff44f0d774f47d8168520928fdc4a8e0b63ba26b9d49b586e04bc546ff5ff45978d10f94412",
+        "bytes": 637,
+        "sha384": "sha384:dae472129cfe76d1f75fed5c3cca70505f054cdd68b0c59bc32df7d5d340e50df465ecd2fa9609c38392e1e1bb8acbe7",
         "notes": "integrator-owned manifest for pqvcs-hosted-net"
       },
       {
@@ -545,8 +545,8 @@
       "packageCount": 226,
       "pin": {
         "path": "supply-chain/approved-graph.toml",
-        "bytes": 46603,
-        "sha384": "sha384:49986ada3a89637338cb4b1b8d4d3e28761df6b0fa3ecc74b87c3d998b1558986f215faf650a463cc5af9985161db83f"
+        "bytes": 46657,
+        "sha384": "sha384:9192b803568864bd5c67585113a71e143e3b68ec16e9eeeca8818b7226dc513e568290c4fe2a7d6472f9b3e43918a417"
       }
     },
     "lockfile": {
