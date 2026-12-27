@@ -345,7 +345,7 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
             w.object(|obj| write_preview_json(obj, &preview, digest));
         })?;
     } else {
-        ctx.print_human(&preview_text(&preview, digest))?;
+        ctx.print_human(&preview_text(&preview, digest, ctx.presentation().style()))?;
     }
     Ok(())
 }
@@ -468,7 +468,7 @@ fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliEr
                     w.object(|obj| write_status_json(obj, &pin));
                 })?;
             } else {
-                ctx.print_human(&status_text(&pin))?;
+                ctx.print_human(&status_text(&pin, ctx.presentation().style()))?;
             }
         }
         None => {
@@ -477,7 +477,7 @@ fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliEr
                     w.object(write_status_unenrolled_json);
                 })?;
             } else {
-                ctx.print_human(&status_unenrolled_text())?;
+                ctx.print_human(&status_unenrolled_text(ctx.presentation().style()))?;
             }
         }
     }

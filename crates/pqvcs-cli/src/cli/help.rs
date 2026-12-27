@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use clap::Command as ClapCommand;
 
 pub(super) const CLI_SHORT_AFTER_HELP: &str =
-    "Run `ord --help` or `ord help --all` for all 46 commands and additional help topics.";
+    "Run `ord --help` or `ord help --all` for all 48 commands and additional help topics.";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
@@ -86,6 +86,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "bisect",
             "git",
             "pr",
+            "rehearse",
         ],
     },
 ];
@@ -207,7 +208,7 @@ Additional help topics:
   ord help templates   Complete log template placeholders, escapes, and styling rules
 
 Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (local-only offline enrollment pins/policies in default builds; no remote server; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
+  Run `ord hosted --help` (local-only offline enrollment pins/policies in default builds; no remote server; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) to opt in.";
 
 #[cfg(feature = "hosted-client")]
 pub(super) const CLI_AFTER_HELP: &str = "\
@@ -216,7 +217,7 @@ Additional help topics:
   ord help templates   Complete log template placeholders, escapes, and styling rules
 
 Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (local enrollment pins/policies and opt-in TLS appliance sync enabled via `--features hosted-client`) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
+  Run `ord hosted --help` (local enrollment pins/policies and opt-in TLS appliance sync enabled via `--features hosted-client`) to opt in.";
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide

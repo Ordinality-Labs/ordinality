@@ -70,11 +70,28 @@ pub mod reason {
 pub const FAST_PATH_MARGIN_NS: u64 = 2_000_000_000;
 
 /// Minimum margin (1 ms) that `written_ms` must be past both `mtime_ns` and
-/// `ctime_ns` before Snapshot trusts a matching sub-second Unix
+/// `ctime_ns` before Snapshot or Checkout trusts a matching sub-second Unix
 /// [`WcFingerprint`] without reading the file.
 pub const FINGERPRINT_FAST_PATH_MARGIN_NS: u64 = 1_000_000;
 
 const NANOS_PER_SEC: u64 = 1_000_000_000;
+
+/// Computes the Unix settled threshold (`max(mtime_ns, ctime_ns) + margin`)
+/// for a regular file with strong Unix fingerprint metadata.
+///
+/// Uses [`FINGERPRINT_FAST_PATH_MARGIN_NS`] (1 ms) when `ctime_ns` is nonzero
+/// and either `mtime_ns` or `ctime_ns` has sub-second precision; otherwise
+/// falls back to [`FAST_PATH_MARGIN_NS`] (2 s). Returns `None` on overflow.
+pub fn unix_fingerprint_settled_threshold_ns(mtime_ns: u64, ctime_ns: u64) -> Option<u64> {
+    let margin = if ctime_ns != 0
+        && (!mtime_ns.is_multiple_of(NANOS_PER_SEC) || !ctime_ns.is_multiple_of(NANOS_PER_SEC))
+    {
+        FINGERPRINT_FAST_PATH_MARGIN_NS
+    } else {
+        FAST_PATH_MARGIN_NS
+    };
+    mtime_ns.max(ctime_ns).checked_add(margin)
+}
 
 /// A Tree_Entry without its name: what a path holds in a Tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -313,9 +330,9 @@ pub fn path(repo: &Repo) -> PathBuf {
     repo.workspace_dir().join(FILE_NAME)
 }
 
-/// The path of `.ord/wc-state.journal`.
+/// The path of `.ord/wc-state.journal` for this workspace.
 pub fn journal_path(repo: &Repo) -> PathBuf {
-    repo.dir().join(JOURNAL_FILE_NAME)
+    repo.workspace_dir().join(JOURNAL_FILE_NAME)
 }
 
 /// The journal path corresponding to an explicit base `wc-state` file path.
@@ -413,6 +430,13 @@ impl WcState {
         Ok(Some(state))
     }
 
+    /// Whether this [`WcState`] is backed by an on-disk `.ord/wc-state` base
+    /// snapshot (loaded from disk or previously persisted via
+    /// [`save_with_delta`](Self::save_with_delta)).
+    pub fn has_on_disk_base(&self) -> bool {
+        self.journal_meta.is_some()
+    }
+
     /// Whether the active `.ord/wc-state.journal` had a truncated or damaged
     /// tail frame that was discarded during replay and needs compaction on the
     /// next write.
@@ -476,7 +500,7 @@ impl WcState {
         repo: &Repo,
         delta: Option<&WcStateDelta>,
     ) -> Result<(), CliError> {
-        self.save_with_delta_to(repo.dir(), delta)
+        self.save_with_delta_to(repo.workspace_dir(), delta)
     }
 
     /// [`save_with_delta`](Self::save_with_delta) into the directory `dir`.
@@ -572,14 +596,8 @@ impl WcState {
                     return false;
                 }
                 match recorded {
-                    WcFingerprint::Unix { ctime_ns, .. }
-                        if ctime_ns != 0
-                            && (!rec.mtime_ns.is_multiple_of(NANOS_PER_SEC)
-                                || !ctime_ns.is_multiple_of(NANOS_PER_SEC)) =>
-                    {
-                        let latest = rec.mtime_ns.max(ctime_ns);
-                        latest
-                            .checked_add(FINGERPRINT_FAST_PATH_MARGIN_NS)
+                    WcFingerprint::Unix { ctime_ns, .. } => {
+                        unix_fingerprint_settled_threshold_ns(rec.mtime_ns, ctime_ns)
                             .is_some_and(|needed| taken >= needed)
                     }
                     _ => rec
@@ -859,3 +877,5 @@ pub fn load_count() -> usize {
 mod tests;
 #[cfg(test)]
 mod tests_fingerprints;
+#[cfg(test)]
+mod tests_workspace_journal;

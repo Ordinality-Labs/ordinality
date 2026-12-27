@@ -20,8 +20,12 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
         .collect();
 
     assert!(
-        hidden.contains(&"hosted") && hidden.contains(&"rehearse"),
-        "expected hosted and rehearse to remain hidden, got {hidden:?}"
+        hidden.contains(&"hosted") && !hidden.contains(&"rehearse"),
+        "expected hosted to remain hidden and rehearse to be visible, got hidden={hidden:?}"
+    );
+    assert!(
+        visible.contains(&"rehearse"),
+        "expected rehearse in visible top-level commands, got {visible:?}"
     );
 
     assert_eq!(
