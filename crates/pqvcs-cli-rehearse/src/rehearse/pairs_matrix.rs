@@ -158,24 +158,7 @@ mod tests {
     use super::*;
     use crate::rehearse::pairs_types::{BasePin, Completion, ConflictInfo, PairRow};
     use crate::rehearse::types::{Source, State};
-
-    fn strip_ansi(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut chars = s.chars().peekable();
-        while let Some(ch) = chars.next() {
-            if ch == '\x1b' && chars.peek() == Some(&'[') {
-                chars.next();
-                for c in chars.by_ref() {
-                    if c == 'm' {
-                        break;
-                    }
-                }
-            } else {
-                out.push(ch);
-            }
-        }
-        out
-    }
+    use crate::term::strip_ansi;
 
     fn candidate(name: &str, state: CandidateState) -> CandidateRow {
         CandidateRow {
