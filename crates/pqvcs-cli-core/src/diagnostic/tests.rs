@@ -609,6 +609,14 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         (
+            "InvalidPath",
+            CliError::invalid_path(
+                "../other\x1b[31m\n.rs",
+                InvalidPathReason::OutsideRepository,
+            ),
+            true,
+        ),
+        (
             "RestoreFromWorkingCopy",
             CliError::RestoreFromWorkingCopy,
             true,
@@ -623,6 +631,30 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             CliError::BinaryFile(b"image.png".to_vec()),
             true,
         ),
+        (
+            "InvalidUsage",
+            CliError::InvalidUsage("bad flag".to_owned()),
+            true,
+        ),
+        (
+            "AmbiguousPath",
+            CliError::AmbiguousPath(b"readme.md".to_vec()),
+            true,
+        ),
+        (
+            "UnknownOperation",
+            CliError::UnknownOperation("deadbeef".to_owned()),
+            true,
+        ),
+        (
+            "AmbiguousOperation",
+            CliError::AmbiguousOperation {
+                prefix: "ab12cd".to_owned(),
+                candidates: vec!["sha384:ab12cd01".to_owned(), "sha384:ab12cd02".to_owned()],
+            },
+            true,
+        ),
+        ("NotAFile", CliError::NotAFile(b"subdir".to_vec()), true),
         (
             "UnknownRevision",
             CliError::UnknownRevision("nope".to_owned()),
@@ -700,6 +732,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         ("Resolve", CliError::Resolve("bad side".to_owned()), true),
+        ("DiffTool", CliError::DiffTool("bad".to_owned()), true),
         (
             "Integrate",
             CliError::Integrate("rebase conflict".to_owned()),
@@ -899,7 +932,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ),
     ];
 
-    assert_eq!(cases.len(), 76);
+    assert_eq!(cases.len(), 83);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

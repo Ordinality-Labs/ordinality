@@ -114,6 +114,43 @@ fn get_batch_shares_one_pack_snapshot_and_discovers_external_pack_on_miss() {
 }
 
 #[test]
+fn get_with_snapshot_checks_pack_snapshot_before_loose_path() {
+    let dir = TestDir::new("fs-get-with-snapshot-pack-first");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let packed_a = encoded_blob(b"pack-first-a");
+    let packed_b = encoded_blob(b"pack-first-b");
+    let id_a = store.put(&packed_a).unwrap();
+    let id_b = store.put(&packed_b).unwrap();
+    store.pack_objects(&[id_a.clone(), id_b.clone()]).unwrap();
+    store
+        .remove_loose_objects(&[id_a.clone(), id_b.clone()])
+        .unwrap();
+
+    // Corrupt the loose object path by placing a directory where the loose file
+    // would live. If snapshot lookups probed loose paths first, reading would fail
+    // with an I/O error instead of returning the verified packed bytes.
+    let loose_a = store.object_path(&id_a);
+    std::fs::create_dir_all(&loose_a).unwrap();
+
+    let snapshot = store.pack_cache().read_snapshot().unwrap();
+    assert_eq!(store.get_with_snapshot(&id_a, &snapshot).unwrap(), packed_a);
+    assert_eq!(
+        store.get_batch(&[&id_a, &id_b]).unwrap(),
+        vec![packed_a.clone(), packed_b.clone()]
+    );
+
+    // A loose object absent from the snapshot still falls back cleanly to loose reads.
+    let loose_only = encoded_blob(b"loose-fallback-after-snapshot");
+    let loose_id = store.put(&loose_only).unwrap();
+    assert!(snapshot.get(&loose_id).unwrap().is_none());
+    assert_eq!(
+        store.get_with_snapshot(&loose_id, &snapshot).unwrap(),
+        loose_only
+    );
+}
+
+#[test]
 fn warm_fs_store_get_serves_packed_and_loose_objects_with_zero_dir_stats() {
     let dir = TestDir::new("fs-warm-get-zero-dir-stats");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);

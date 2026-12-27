@@ -108,7 +108,7 @@ pub fn verify_bundle_bytes_for_repo(
     };
     let mut trust_anchors =
         proof_trust::load_verify_trust_anchors(options.trust_anchors, Some(repo_root), ctx)
-            .map_err(map_proof_error_to_pr_proof)?;
+            .map_err(|err| map_proof_error_to_pr_proof(err.into_cli_error()))?;
     if let Some(witness_anchors) = loaded_witness_anchors {
         trust_anchors = trust_anchors.with_witness_anchors(witness_anchors);
     }

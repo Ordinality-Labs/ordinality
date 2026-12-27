@@ -394,10 +394,10 @@ fn assert_run_index_parity(repo: &Repo, idx: &OpIndex) {
         let legacy_open = idx.run_is_open(&legacy_start.op_id);
         assert_eq!(indexed_open, legacy_open);
 
-        let indexed_status =
-            classify_run_status_with_open(repo, entry.start, indexed_end, indexed_open).unwrap();
-        let legacy_status = classify_run_status(repo, idx, legacy_start, legacy_end).unwrap();
-        assert_eq!(indexed_status, legacy_status);
+        assert_eq!(
+            classify_run_status_with_open(repo, entry.start, indexed_end, indexed_open).unwrap(),
+            classify_run_status_with_open(repo, legacy_start, legacy_end, legacy_open).unwrap()
+        );
 
         let indexed_ops = run_index.operation_count(entry.start, indexed_end);
         let indexed_undone = run_index.is_undone(entry.start);
@@ -1013,11 +1013,11 @@ fn changed_summary_by_run_aggregates_multi_step_binary_symlink_and_oversized() {
     .unwrap();
 
     let start = resolve_run(&f.idx, &hex::encode(run)).unwrap();
-    let end = run_end(&f.idx, start);
+    let (end, s) = (run_end(&f.idx, start), f.repo.store());
     let summary = changed_summary_by_run(&f.repo, &f.idx, start, end).unwrap();
-    let legacy_paths = changed_by_run(&f.repo, &f.idx, start, end).unwrap();
+    let legacy = changed_by_run_with_cache(s, &f.idx, start, end, &mut TreeCache::new(s)).unwrap();
     let summary_paths: BTreeSet<Vec<u8>> = summary.iter().map(|s| s.path.clone()).collect();
-    assert_eq!(summary_paths, legacy_paths);
+    assert_eq!(summary_paths, legacy);
 
     let by_path: HashMap<&[u8], &FileChangeSummary> =
         summary.iter().map(|s| (s.path.as_slice(), s)).collect();
@@ -1111,56 +1111,45 @@ fn filter_changed_paths_handles_files_dirs_excludes_and_case_sensitivity() {
     .into_iter()
     .collect();
 
+    let s = crate::wc::portable::NameFolding::default();
+    let c = crate::wc::portable::NameFolding { case: true, ..s };
     // Directory prefix + exclude.
     let filtered = filter_changed_paths(
         &changed,
         &[b"src".to_vec()],
         &[b"src/lib.rs".to_vec()],
-        false,
+        s,
         "abcd",
     )
     .unwrap();
     assert_eq!(filtered, BTreeSet::from([b"src/app.rs".to_vec()]));
-
     // Empty include (`.`) matches all, minus exclude.
     let filtered =
-        filter_changed_paths(&changed, &[Vec::new()], &[b"src".to_vec()], false, "abcd").unwrap();
+        filter_changed_paths(&changed, &[Vec::new()], &[b"src".to_vec()], s, "abcd").unwrap();
     assert_eq!(
         filtered,
         BTreeSet::from([b"Docs/Guide.md".to_vec(), b"config.toml".to_vec()])
     );
-
     // Requested path not changed by run errors clearly.
     let err =
-        filter_changed_paths(&changed, &[b"missing.rs".to_vec()], &[], false, "abcd").unwrap_err();
+        filter_changed_paths(&changed, &[b"missing.rs".to_vec()], &[], s, "abcd").unwrap_err();
     assert!(matches!(
         err,
         CliError::PathNotChangedByRun { ref path, ref run }
             if path == b"missing.rs" && run == "abcd"
     ));
-
     // Case-sensitive rejects wrong case; case-insensitive resolves unambiguously.
-    assert!(
-        filter_changed_paths(&changed, &[b"docs/guide.md".to_vec()], &[], false, "abcd",).is_err()
-    );
-    let ci =
-        filter_changed_paths(&changed, &[b"docs/guide.md".to_vec()], &[], true, "abcd").unwrap();
+    assert!(filter_changed_paths(&changed, &[b"docs/guide.md".to_vec()], &[], s, "abcd").is_err());
+    let ci = filter_changed_paths(&changed, &[b"docs/guide.md".to_vec()], &[], c, "abcd").unwrap();
     assert_eq!(ci, BTreeSet::from([b"Docs/Guide.md".to_vec()]));
-
     // Case-insensitive rejects ambiguous spellings.
     let ambiguous_changed: BTreeSet<Vec<u8>> = [b"Notes.txt".to_vec(), b"notes.txt".to_vec()]
         .into_iter()
         .collect();
-    let err = filter_changed_paths(
-        &ambiguous_changed,
-        &[b"NOTES.TXT".to_vec()],
-        &[],
-        true,
-        "abcd",
-    )
-    .unwrap_err();
+    let err = filter_changed_paths(&ambiguous_changed, &[b"NOTES.TXT".to_vec()], &[], c, "abcd")
+        .unwrap_err();
     assert!(
-        matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
+        matches!(err, CliError::AmbiguousPath(_)),
         "unexpected error: {err:?}"
     );
 }

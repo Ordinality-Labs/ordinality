@@ -129,12 +129,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
             time: SystemClock.now(),
         };
         let next_wc_id = repo.store().put(&next_wc.encode()?)?;
-        let next_view = View::new_with_workspaces(
-            view.working_copy.clone(),
-            plan.next_branches.clone(),
-            view.tags().to_vec(),
-            view.workspaces().to_vec(),
-        )?;
+        let next_view = view.with_branches(plan.next_branches.clone())?;
         let next_view = repo.with_workspace_revision(&next_view, next_wc_id.clone())?;
         checkout::begin(&repo, &plan.current.tree, &plan.next_tree)?;
         Ok((plan, before_head, next_wc_id, next_view))
@@ -175,6 +170,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn refuse_dirty_before_prepare(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
+    super::bisect::refuse_bisect_in_progress(&repo)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let idx = super::open_index_read_only(&repo)?;
     let Some(view_id) = idx.current_view() else {

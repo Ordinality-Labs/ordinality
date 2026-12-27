@@ -123,13 +123,20 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
         bridge.set_wc_state(wc_state);
     }
 
+    let next_wc = repo
+        .workspace_working_copy(&plan.next_view)
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })?;
+
     if ctx.is_json() {
         let out = json::success_stream("duplicate", 384, |w| {
             w.object(|obj| {
                 obj.field_str("schema", DUPLICATE_JSON_SCHEMA);
                 obj.field_bool("dry_run", false);
                 obj.field_str("op_id", &op.render());
-                obj.field_str("working_copy", &plan.next_view.working_copy.render());
+                obj.field_str("working_copy", &next_wc.render());
                 obj.field_array("created_revisions", |arr| {
                     for rev in &plan.created {
                         arr.str(&rev.render());
@@ -144,7 +151,7 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
                     for (rev, paths) in &plan.conflicted_revs {
                         arr.object(|c| {
                             c.field_str("revision", &rev.render());
-                            c.field_bool("is_working_copy", *rev == plan.next_view.working_copy);
+                            c.field_bool("is_working_copy", rev == next_wc);
                             c.field_array("paths", |p_arr| {
                                 for p in paths {
                                     p_arr.str(&String::from_utf8_lossy(p));
@@ -171,7 +178,8 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
     if !plan.conflicted_revs.is_empty() {
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
-            &plan.next_view.working_copy,
+            next_wc,
+            ctx.presentation().style(),
         ));
     }
 
@@ -225,12 +233,13 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
             out.push_str(line);
             out.push('\n');
         }
-        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs));
+        let style = ctx.presentation().style();
+        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })
@@ -245,7 +254,8 @@ fn compute_duplicate(
     dry_run: bool,
 ) -> Result<DuplicatePlan, CliError> {
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let old_wc_change = load_change(store, active_wc)?;
     let targets =
         dedup_preserving_order(resolve_revisions(repo, store, idx, view, &args.revisions)?);
     if targets.is_empty() {
@@ -255,7 +265,6 @@ fn compute_duplicate(
     }
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     let destinations = if args.destination.is_empty() {
         None
@@ -276,10 +285,9 @@ fn compute_duplicate(
             let dest_change = load_change(store, dest_id)?;
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 dest_id,
                 &dest_change,
-                &view.working_copy,
+                active_wc,
                 "duplicate onto",
             )?;
         }
@@ -291,14 +299,7 @@ fn compute_duplicate(
 
     for rev_id in &order {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            &change,
-            &view.working_copy,
-            "duplicate",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, active_wc, "duplicate")?;
     }
 
     let now = SystemClock.now();

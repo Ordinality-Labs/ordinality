@@ -3,7 +3,7 @@
 //! the original `ChangeId` with the selected paths and the second receives a
 //! new `ChangeId` with the remaining changes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 
@@ -24,7 +24,9 @@ use super::integrate::{
     topo_sort_cached,
 };
 use super::rebase::replay_revision;
-use super::reshape::{change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan};
+use super::reshape::{
+    change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
+};
 use super::restore::{apply_restore_paths, resolve_restore_path};
 use super::save::paths_for_repo;
 use super::undo::refuse_git_in_progress;
@@ -93,7 +95,7 @@ fn split_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !is_terminal {
+    if args.patch && !ctx.is_interactive(is_terminal) {
         return Err(CliError::Editor(
             "ord split -p/--patch requires an interactive terminal".to_owned(),
         ));
@@ -102,6 +104,7 @@ fn split_with_terminal_and_input(
     let interactive = if args.patch {
         let (candidates, expected_target_tree) = {
             let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -115,17 +118,16 @@ fn split_with_terminal_and_input(
                 Some(view) => view,
                 None => load_current_view(&overlay, &idx)?,
             };
+            let active_wc = repo.workspace_working_copy(&view)?;
             let rev_expr = args.revision.as_deref().unwrap_or("@");
             let target_id = resolve_single(&repo, &overlay, &idx, &view, rev_expr)?;
             let target_change = load_change(&overlay, &target_id)?;
             let mut cache = TreeCache::new(&overlay);
-            let mut clean_trees = HashSet::new();
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 &target_id,
                 &target_change,
-                &view.working_copy,
+                active_wc,
                 "split",
             )?;
             let parent_tree = parents_tree(
@@ -141,7 +143,7 @@ fn split_with_terminal_and_input(
                 &parent_tree,
                 &target_change.tree,
                 &repo_paths,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )?;
             if candidates.is_empty() {
                 return Err(CliError::Integrate(
@@ -217,35 +219,21 @@ fn compute_split(
     }
 
     let hash_alg = repo.config().hash;
+    let active_wc = repo.workspace_working_copy(view)?;
     let mut changes: HashMap<ObjectId, Change> = HashMap::new();
-    let old_wc_change = load_change_cached(store, &view.working_copy, &mut changes)?.clone();
+    let old_wc_change = load_change_cached(store, active_wc, &mut changes)?.clone();
     let rev_expr = args.revision.as_deref().unwrap_or("@");
     let target_id = resolve_single(repo, store, idx, view, rev_expr)?;
     let target_change = load_change_cached(store, &target_id, &mut changes)?.clone();
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
-    ensure_no_existing_conflicts(
-        &mut cache,
-        &mut clean_trees,
-        &target_id,
-        &target_change,
-        &view.working_copy,
-        "split",
-    )?;
+    ensure_no_existing_conflicts(&mut cache, &target_id, &target_change, active_wc, "split")?;
 
     let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
     for desc_id in &desc_order {
         let desc_change = load_change_cached(store, desc_id, &mut changes)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            desc_id,
-            desc_change,
-            &view.working_copy,
-            "split",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, desc_id, desc_change, active_wc, "split")?;
     }
 
     let parent_tree = parents_tree(
@@ -350,30 +338,18 @@ fn compute_split(
         }
     }
 
-    let next_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-    let new_wc_change = load_change(store, &next_wc)?;
+    let next_view =
+        view.remap_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()));
+    let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
-    let verb = if dry_run { "would split" } else { "split" };
-    let summary = format!(
-        "{verb} {} into {} ({}) and {} ({})",
-        change_prefix(&target_change.id),
-        change_prefix(&first_change.id),
-        rev_prefix(&first_id),
-        change_prefix(&second_change_id),
-        rev_prefix(&second_id),
-    );
+    let summary = ReshapeSummary::Split {
+        dry_run,
+        target_change_prefix: change_prefix(&target_change.id),
+        first_change_prefix: change_prefix(&first_change.id),
+        first_rev_prefix: rev_prefix(&first_id),
+        second_change_prefix: change_prefix(&second_change_id),
+        second_rev_prefix: rev_prefix(&second_id),
+    };
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

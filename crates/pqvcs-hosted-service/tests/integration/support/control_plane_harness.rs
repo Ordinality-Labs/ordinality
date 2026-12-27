@@ -22,8 +22,8 @@ use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::rec_codec::Reader;
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_hosted::hosted_archive::HostedArchiveStore;
-use pqvcs_server_proofs::change_proof::{decode as proof_decode, sha384, RecordKind};
+use pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveStore;
+use pqvcs_server_proofs_change::change_proof::{decode as proof_decode, sha384, RecordKind};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,

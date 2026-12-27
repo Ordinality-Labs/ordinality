@@ -69,28 +69,67 @@ pub enum ProofCheckOutcome {
     },
 }
 
-pub(super) fn append_proof_summary(body: &mut String, summary: &ProofReceiptSummary) {
-    if !body.trim().is_empty() {
-        body.push_str("\n\n");
-    }
-    let _ = writeln!(body, "---");
-    let _ = writeln!(body, "Ordinality Proof Receipt (.ocp)");
-    let _ = writeln!(body, "Status: verified offline");
-    let _ = writeln!(body, "Schema: {}", summary.schema);
-    let _ = writeln!(body, "Proof Digest: {}", summary.proof_digest);
+const PROOF_BEGIN_MARKER: &str = "<!-- ord-proof:begin -->";
+const PROOF_END_MARKER: &str = "<!-- ord-proof:end -->";
+const LEGACY_PROOF_HEADER: &str = "---\nOrdinality Proof Receipt (.ocp)";
+
+pub(super) fn format_proof_block(summary: &ProofReceiptSummary) -> String {
+    let mut block = String::new();
+    let _ = writeln!(block, "{PROOF_BEGIN_MARKER}");
+    let _ = writeln!(block, "---");
+    let _ = writeln!(block, "Ordinality Proof Receipt (.ocp)");
+    let _ = writeln!(block, "Status: verified offline");
+    let _ = writeln!(block, "Schema: {}", summary.schema);
+    let _ = writeln!(block, "Proof Digest: {}", summary.proof_digest);
     if !summary.bundle_id.is_empty() {
-        let _ = writeln!(body, "Bundle ID: {}", summary.bundle_id);
+        let _ = writeln!(block, "Bundle ID: {}", summary.bundle_id);
     }
     if !summary.change_id.is_empty() {
-        let _ = writeln!(body, "Change ID: {}", summary.change_id);
+        let _ = writeln!(block, "Change ID: {}", summary.change_id);
     }
     if !summary.proposal_digest.is_empty() {
-        let _ = writeln!(body, "Proposal Digest: {}", summary.proposal_digest);
+        let _ = writeln!(block, "Proposal Digest: {}", summary.proposal_digest);
     }
     if !summary.capsule_digest.is_empty() {
-        let _ = writeln!(body, "Capsule Digest: {}", summary.capsule_digest);
+        let _ = writeln!(block, "Capsule Digest: {}", summary.capsule_digest);
     }
-    let _ = write!(body, "Artifact: {}", summary.display_path);
+    let _ = writeln!(block, "Artifact: {}", summary.display_path);
+    let _ = write!(block, "{PROOF_END_MARKER}");
+    block
+}
+
+pub(super) fn upsert_proof_summary(body: &mut String, summary: &ProofReceiptSummary) {
+    let block = format_proof_block(summary);
+    if let Some(start) = body.find(PROOF_BEGIN_MARKER)
+        && let Some(end_rel) = body.get(start..).and_then(|s| s.find(PROOF_END_MARKER))
+    {
+        let end = start
+            .saturating_add(end_rel)
+            .saturating_add(PROOF_END_MARKER.len());
+        body.replace_range(start..end, &block);
+        return;
+    }
+    if let Some(legacy_start) = body.find(LEGACY_PROOF_HEADER) {
+        let prefix = body.get(..legacy_start).unwrap_or_default().trim_end();
+        let mut rebuilt = String::new();
+        if !prefix.is_empty() {
+            rebuilt.push_str(prefix);
+            rebuilt.push_str("\n\n");
+        }
+        rebuilt.push_str(&block);
+        *body = rebuilt;
+        return;
+    }
+    if !body.trim().is_empty() {
+        let trimmed = body.trim_end().to_owned();
+        *body = trimmed;
+        body.push_str("\n\n");
+    }
+    body.push_str(&block);
+}
+
+pub(super) fn append_proof_summary(body: &mut String, summary: &ProofReceiptSummary) {
+    upsert_proof_summary(body, summary);
 }
 
 fn branch_match_score(

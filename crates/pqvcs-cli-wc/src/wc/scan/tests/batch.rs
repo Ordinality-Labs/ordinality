@@ -337,24 +337,26 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         batch: store,
         alg,
         params,
-        max_new: 0,
-        include: &include,
-        path_scope: Vec::new(),
-        scope_folded: Vec::new(),
-        old: &old,
-        old_state: &old_state,
-        started: 0,
+        input: ScanInput {
+            max_new: 0,
+            include: &include,
+            path_scope: Vec::new(),
+            scope_folded: Vec::new(),
+            old: OldTree::Flattened(&old),
+            old_state: &old_state,
+            started: 0,
+            symlinks_as_files: false,
+            folding: NameFolding::default(),
+            skip_paths: BTreeSet::new(),
+            skip_folded: BTreeSet::new(),
+            watch_seen: HashSet::new(),
+        },
         rules: IgnoreRules::new(),
-        symlinks_as_files: false,
-        folding: NameFolding::default(),
-        skip_paths: BTreeSet::new(),
-        skip_folded: BTreeSet::new(),
         visited_old: Vec::new(),
         entry_delta: BTreeMap::new(),
         visited_records: Vec::new(),
         upserts: BTreeMap::new(),
         gains_freshness: false,
-        watch_seen: HashSet::new(),
         seen: HashSet::new(),
         kept: Vec::new(),
         small_batch: Vec::new(),
@@ -375,7 +377,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
     .unwrap();
     scan.flush_small_batch().unwrap();
     assert_eq!(
-        scan.logical_get(b"grown.bin").unwrap().target,
+        *scan.logical_get_ref(b"grown.bin").unwrap().1,
         expected_grown_id
     );
     assert_eq!(
