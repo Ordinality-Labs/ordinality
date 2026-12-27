@@ -4,7 +4,7 @@ use std::fs;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
+use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
 use super::{materialize_tree_diff, materialize_tree_full, validate_path_for_platform};
@@ -302,6 +302,8 @@ fn materialize_refuses_same_tree_symlink_ancestor_escape() {
 fn materialize_supports_valid_non_utf8_unix_paths() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
+
+    use pqvcs_kernel::history::TreeEntry;
 
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let empty = empty_tree(&store);
