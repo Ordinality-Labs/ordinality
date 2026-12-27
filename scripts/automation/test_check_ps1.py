@@ -115,6 +115,19 @@ class CheckPs1ActiveUnitsTest(
         self.assertIn('[string]$ActiveUnitsFile = ""', text)
         self.assertIn("function Record-CargoJsonUnits", text)
 
+    def test_check_ps1_clippy_bypasses_rustc_wrapper_while_preserving_build_wrapper(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn('$clippyWrapperArgs = @("--config", "build.rustc-wrapper=\'\'")', text)
+        self.assertIn("function Invoke-WithoutRustcWrapper([scriptblock]$cmd)", text)
+        clippy_lines = [line for line in text.splitlines() if "cargo clippy " in line and "Write-Host" not in line and not line.lstrip().startswith("#")]
+        self.assertGreaterEqual(len(clippy_lines), 10, clippy_lines)
+        for line in clippy_lines:
+            self.assertIn("Invoke-WithoutRustcWrapper", line)
+            self.assertIn("cargo clippy @clippyWrapperArgs", line)
+            self.assertNotIn("@cargoWrapperArgs", line)
+        self.assertIn("cargo test @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter", text)
+        self.assertIn("cargo build @cargoWrapperArgs --locked", text)
+
     def test_check_ps1_ci_build_uses_fast_zstd_level_1_for_nextest_archives(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn(

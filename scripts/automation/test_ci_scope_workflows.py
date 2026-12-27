@@ -208,8 +208,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         rust_guarded_steps = (
             "Setup pinned Rust toolchain",
             "Setup CI tools",
-            "Export GitHub Actions cache env",
-            "Configure sccache",
             "Cache Cargo registry and tools",
             "Configure mold",
             "Compute AWS-LC prefix cache key",

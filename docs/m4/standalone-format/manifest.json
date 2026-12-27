@@ -16,9 +16,9 @@
       "sha256": "549e6d398ad259851ca8120100fece147ac1be65b8c0ba99150d6e6bdf53c951"
     },
     {
-      "byteLength": 7584,
+      "byteLength": 7649,
       "path": "docs/m4/standalone-format/proof-sections.json",
-      "sha256": "a36a68306196b0c0bff7c2530aa63911b24e18e219152c16ce49cd2e713bb378"
+      "sha256": "d0f93185f953c340e0fcf8379d6d2fa2ed0666fbb3c733d68c4394d3e6e9cf38"
     },
     {
       "byteLength": 5349,
@@ -88,14 +88,14 @@
       },
       {
         "byteLength": 25538,
-        "path": "crates/pqvcs-server-proofs/src/offline_bundle.rs",
+        "path": "crates/pqvcs-server-proofs-change/src/offline_bundle.rs",
         "sha256": "4a5b606e94d03fd984ca51553587ab2c8d29f8629d10836bb71ce3d93819768a",
         "task": "4.11"
       },
       {
-        "byteLength": 32041,
-        "path": "crates/pqvcs-server-hosted/src/artifact_warm.rs",
-        "sha256": "3323b7ac87c46679d0cdfcc5c2758d21dbbd310d4b339e60300df42fb1e0305a",
+        "byteLength": 32143,
+        "path": "crates/pqvcs-server-hosted-lifecycle/src/artifact_warm.rs",
+        "sha256": "bb7b5fda80f5d7a296b1e9d9b51ab8c33cb640bbefc5ef81b1ebf04b8f69d71a",
         "task": "4.32"
       },
       {
@@ -112,7 +112,7 @@
     ]
   },
   "proofSectionCount": 12,
-  "publicationDigest": "63c678d5e8b18b7d8aef3300578ff227fc2e8493dd3dd88cf30ab3652b6dfb22",
+  "publicationDigest": "b36d8f180d6a339607721bd2d096e7441ec78283dfd212ae182694477d436e73",
   "requirements": [
     "2.6",
     "14.3"
