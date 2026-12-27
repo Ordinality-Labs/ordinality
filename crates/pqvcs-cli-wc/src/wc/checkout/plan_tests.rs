@@ -1,19 +1,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+#[cfg(unix)]
+use std::time::Duration;
 
+use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitLink, ObjectFormat};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{ConflictOrigin, ConflictSide, EntryKind, MultiConflict};
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 
+#[cfg(unix)]
+use super::dir_cache::checkout_probe;
+use super::plan::{plan_and_diff_trees, Plan};
 use super::tests::{current_flat, tree_of, with};
 use super::{checkout_with_state, conflict_render_probe, Ctx};
 use crate::wc::state::{self, Entry, PathState, WcRecord, WcState};
 use crate::wc::test_support::{
     blob, current_tree, file, go, read, record_restore, root, setup, snap_changed as snap, write,
 };
-use crate::wc::tree::TreeCache;
+use crate::wc::tree::{build_tree, TreeCache};
 
 #[test]
 fn conflict_entry_renders_at_most_once_per_checkout() {
@@ -212,4 +221,201 @@ fn checkout_with_state_reuses_preloaded_state_without_reloading() {
     assert_eq!(report.written, vec![b"a.txt".to_vec()]);
     assert!(updated.records.contains_key(b"a.txt".as_slice()));
     assert_eq!(read(&f, "a.txt").unwrap(), b"v2");
+}
+
+#[test]
+fn plan_and_diff_trees_prefetches_uncached_targets_via_get_batch_with_deterministic_errors() {
+    use std::cell::RefCell;
+
+    struct BatchTrackingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        single_gets: RefCell<Vec<ObjectId>>,
+        batch_calls: RefCell<Vec<usize>>,
+    }
+    impl ObjectStore for BatchTrackingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.single_gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+        fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+            self.batch_calls.borrow_mut().push(ids.len());
+            self.inner.get_batch(ids)
+        }
+    }
+
+    let store = pqvcs_kernel::store::MemoryStore::new(pqvcs_kernel::hash::HashAlgorithm::Sha384);
+    let mk_file = |content: &[u8]| {
+        let blob = pqvcs_kernel::object::Blob {
+            content: content.to_vec(),
+        };
+        Entry {
+            kind: EntryKind::File,
+            target: store.put(&blob.encode().unwrap()).unwrap(),
+        }
+    };
+
+    let mut to_map = BTreeMap::new();
+    for i in 0..80 {
+        let p = format!("file_{i:03}.txt").into_bytes();
+        to_map.insert(p.clone(), mk_file(&p));
+    }
+    let to_id = build_tree(&store, &to_map).unwrap();
+
+    let tracking = BatchTrackingStore {
+        inner: &store,
+        single_gets: RefCell::new(Vec::new()),
+        batch_calls: RefCell::new(Vec::new()),
+    };
+    let mut cache = TreeCache::new(&tracking);
+    let to_root = cache.load(&to_id).unwrap();
+    tracking.single_gets.borrow_mut().clear();
+
+    let mut plan = Plan::default();
+    plan_and_diff_trees(
+        &mut cache,
+        None,
+        &to_root,
+        b"",
+        0,
+        NameFolding::default(),
+        &BTreeSet::new(),
+        false,
+        false,
+        false,
+        &mut plan,
+    )
+    .unwrap();
+
+    assert_eq!(plan.wanted.len(), 80);
+    assert!(
+        tracking.single_gets.borrow().is_empty(),
+        "planning should not issue per-file get() calls when get_batch succeeds: {:?}",
+        tracking.single_gets.borrow().len()
+    );
+    let batches = tracking.batch_calls.borrow();
+    assert_eq!(
+        batches.as_slice(),
+        &[64, 16],
+        "expected bounded 64-entry prefetch windows: {batches:?}"
+    );
+
+    // Deterministic error precedence: when a batch contains multiple missing
+    // targets, planning must still report the first missing entry in traversal order.
+    let missing_a = ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"missing-a");
+    let missing_z = ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"missing-z");
+    let mut err_map = BTreeMap::new();
+    err_map.insert(b"00_ok.txt".to_vec(), mk_file(b"ok"));
+    err_map.insert(
+        b"01_first_missing.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: missing_a.clone(),
+        },
+    );
+    err_map.insert(
+        b"02_second_missing.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: missing_z,
+        },
+    );
+    let err_tree_id = build_tree(&store, &err_map).unwrap();
+    let mut err_cache = TreeCache::new(&store);
+    let err_root = err_cache.load(&err_tree_id).unwrap();
+    let mut err_plan = Plan::default();
+    let err = plan_and_diff_trees(
+        &mut err_cache,
+        None,
+        &err_root,
+        b"",
+        0,
+        NameFolding::default(),
+        &BTreeSet::new(),
+        false,
+        false,
+        false,
+        &mut err_plan,
+    )
+    .unwrap_err();
+    match err {
+        CliError::Kernel(KernelError::NotFound(id)) => assert_eq!(id, missing_a),
+        other => panic!("expected NotFound(missing_a), got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn settled_prepass_reuses_one_pack_index_snapshot_for_packed_files() {
+    let mut f = setup();
+    let file_count = 32usize;
+    for i in 0..file_count {
+        let name = format!("f_{i:02}.txt");
+        let data = format!("packed-settled-v1-{i:02}");
+        write(&f, &name, data.as_bytes());
+    }
+    std::thread::sleep(Duration::from_millis(2200));
+    assert!(snap(&mut f));
+
+    // Pack all recorded file objects and remove their loose copies.
+    let wc = WcState::load(&f.repo).unwrap();
+    let packed_ids: Vec<ObjectId> = wc
+        .records
+        .values()
+        .filter_map(|r| r.state.disk_content().cloned())
+        .collect();
+    assert_eq!(packed_ids.len(), file_count);
+    f.repo.store().pack_objects(&packed_ids).unwrap();
+    f.repo.store().remove_loose_objects(&packed_ids).unwrap();
+
+    // Build target tree changing all 32 files and pack those target objects too.
+    let mut next_map = current_flat(&f);
+    let mut target_ids = Vec::with_capacity(file_count);
+    for i in 0..file_count {
+        let name = format!("f_{i:02}.txt");
+        let data = format!("packed-settled-v2-{i:02}");
+        let entry = file(&f, data.as_bytes());
+        target_ids.push(entry.target.clone());
+        next_map = with(next_map, &name, Some(entry));
+    }
+    let to = tree_of(&f, &next_map);
+    f.repo.store().pack_objects(&target_ids).unwrap();
+    f.repo.store().remove_loose_objects(&target_ids).unwrap();
+
+    // Warm the pack cache once, then measure packs-dir stats across the entire checkout.
+    let _ = f.repo.store().pack_index_snapshot().unwrap();
+    let dir_stats_before = f.repo.store().pack_cache().dir_stat_count();
+    checkout_probe::reset();
+    let report = go(&mut f, &to);
+    let counts = checkout_probe::counts();
+    let dir_stats_delta = f
+        .repo
+        .store()
+        .pack_cache()
+        .dir_stat_count()
+        .saturating_sub(dir_stats_before);
+
+    assert_eq!(report.written.len(), file_count);
+    assert!(report.rescues.is_empty());
+    assert_eq!(
+        counts.settled_prepass_hits,
+        u64::try_from(file_count).unwrap(),
+        "all packed settled files must hit Step 3 fast path: {counts:?}"
+    );
+    assert_eq!(
+        counts.file_reads, 0,
+        "settled packed files must not be read from disk: {counts:?}"
+    );
+    // At most a small constant number of packs-dir stats (setup/tree loads +
+    // prefetch snapshot + single Step 3 PackIndexSnapshot), never O(file_count)
+    // per-file stats.
+    assert!(
+        dir_stats_delta <= 6,
+        "expected O(1) packs-dir stats across {file_count} settled packed files, got {dir_stats_delta}"
+    );
 }
