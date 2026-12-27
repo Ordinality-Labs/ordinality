@@ -25,7 +25,9 @@ fn text_config_accepts_repeated_lists_and_rejects_malformed_lines() {
 #[test]
 fn hex_fixed_arrays_are_strict() {
     assert_eq!(hex_array::<2>("00ff", "test").unwrap(), [0, 255]);
+    assert_eq!(hex_array::<2>("00FF", "test").unwrap(), [0, 255]);
     assert!(hex_array::<2>("00f", "test").is_err());
+    assert!(hex_array::<2>("00ff00", "test").is_err());
     assert!(hex_array::<2>("00gg", "test").is_err());
 }
 
