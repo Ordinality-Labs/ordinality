@@ -6,6 +6,7 @@ use std::fs;
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -42,24 +43,6 @@ fn inspect_ops(ord: &OrdHarness) -> Vec<pqvcs_cli::ops::IndexedOp> {
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     idx.ops().to_vec()
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[test]

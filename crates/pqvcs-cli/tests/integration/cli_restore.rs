@@ -790,3 +790,42 @@ fn restore_on_fresh_repo_falls_back_to_empty_tree_while_explicit_parent_still_fa
     assert_eq!(stdout(&all), "restored all paths\n");
     assert!(!ord.work().join("keep.txt").exists());
 }
+
+#[test]
+fn single_file_restore_appends_wc_state_journal_without_rewriting_base() {
+    let ord = OrdHarness::new("restore-delta-journal");
+    ok(ord.run(["init", "--no-git"]));
+    for i in 0..60usize {
+        write(
+            &ord,
+            &format!("f{i:03}.txt"),
+            format!("v1-{i:03}\n").as_bytes(),
+        );
+    }
+    ok(ord.run(["save", "-m", "base"]));
+
+    let base_path = ord.work().join(".ord/wc-state");
+    let jpath = ord.work().join(".ord/wc-state.journal");
+    let base_bytes = fs::read(&base_path).unwrap();
+    assert!(
+        !jpath.exists(),
+        "initial save writes clean base without journal"
+    );
+
+    write(&ord, "f000.txt", b"dirty-edit\n");
+    let out = ok(ord.run(["restore", "f000.txt"]));
+    assert_eq!(stdout(&out), "restored f000.txt\n");
+    assert_eq!(read(&ord, "f000.txt"), b"v1-000\n");
+
+    assert_eq!(
+        fs::read(&base_path).unwrap(),
+        base_bytes,
+        "single-file ord restore must not rewrite base .ord/wc-state"
+    );
+    assert!(
+        jpath.exists(),
+        "single-file ord restore must append to .ord/wc-state.journal"
+    );
+    ok(ord.run(["status"]));
+    ok(ord.run(["verify"]));
+}

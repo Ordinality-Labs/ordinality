@@ -2,6 +2,7 @@
 //! bounded multi-sided previews.
 
 use pqvcs_cli::ops::record;
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -14,27 +15,6 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::cli_resolve::create_two_text_conflicts;
 use pqvcs_cli_test_support::{init_repo, text, with_write_repo, OrdHarness};
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if let Some(next) = chars.next()
-                && next == '['
-            {
-                for seq in chars.by_ref() {
-                    if seq.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
 
 #[test]
 fn resolve_all_without_mergetool_and_revision_notice_flag_parity() {

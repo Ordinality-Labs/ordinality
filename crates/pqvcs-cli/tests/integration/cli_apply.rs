@@ -637,6 +637,167 @@ fn apply_roundtrips_ord_diff_and_json_patch_with_crlf_backslashes_and_no_trailin
     assert_eq!(read(&ord, "nonl.txt"), no_nl_v2);
 }
 
+#[test]
+fn apply_crlf_patch_with_stripped_empty_context_line_applies_cleanly() {
+    let ord = OrdHarness::shared("apply-crlf-empty-ctx");
+    init_repo(&ord);
+    let original = b"line1\r\n\r\nline3\r\n";
+    let expected = b"line1\r\n\r\nLINE3\r\n";
+    write(&ord, "win.txt", original);
+    ok(ord.run_in_process(["save", "-m", "base"]));
+
+    // Stripped empty CRLF context line (`\r\n` with no leading space).
+    let patch = concat!(
+        "diff --git a/win.txt b/win.txt\r\n",
+        "--- a/win.txt\r\n",
+        "+++ b/win.txt\r\n",
+        "@@ -1,3 +1,3 @@\r\n",
+        " line1\r\n",
+        "\r\n",
+        "-line3\r\n",
+        "+LINE3\r\n",
+    )
+    .as_bytes();
+
+    ok(run_stdin(&ord, &["apply", "-"], patch));
+    assert_eq!(read(&ord, "win.txt"), expected);
+
+    // `--reverse` restores original CRLF bytes cleanly as well.
+    ok(run_stdin(&ord, &["apply", "--reverse", "-"], patch));
+    assert_eq!(read(&ord, "win.txt"), original);
+}
+
+#[test]
+fn apply_reports_actionable_crlf_vs_lf_mismatch_diagnostics() {
+    let ord = OrdHarness::shared("apply-crlf-lf-diag");
+    init_repo(&ord);
+    write(&ord, "lf.txt", b"one\ntwo\nthree\n");
+    write(&ord, "crlf.txt", b"one\r\ntwo\r\nthree\r\n");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    ok(ord.run_in_process(["save", "-m", "base"]));
+    let before = snapshot_tree_bytes(&ord.work());
+
+    // 1. CRLF modify patch applied to LF working copy.
+    let crlf_mod_patch = concat!(
+        "--- a/lf.txt\r\n",
+        "+++ b/lf.txt\r\n",
+        "@@ -1,3 +1,3 @@\r\n",
+        " one\r\n",
+        "-two\r\n",
+        "+TWO\r\n",
+        " three\r\n",
+    )
+    .as_bytes();
+    let out = run_stdin(&ord, &["apply", "-"], crlf_mod_patch);
+    assert!(
+        !out.status.success(),
+        "expected CRLF-to-LF mismatch failure"
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("patch uses CRLF while working copy uses LF"),
+        "{err}"
+    );
+    assert!(err.contains("--3way"), "{err}");
+    assert_eq!(snapshot_tree_bytes(&ord.work()), before);
+
+    // 2. LF modify patch applied to CRLF working copy.
+    let lf_mod_patch = concat!(
+        "--- a/crlf.txt\n",
+        "+++ b/crlf.txt\n",
+        "@@ -1,3 +1,3 @@\n",
+        " one\n",
+        "-two\n",
+        "+TWO\n",
+        " three\n",
+    )
+    .as_bytes();
+    let out = run_stdin(&ord, &["apply", "-"], lf_mod_patch);
+    assert!(
+        !out.status.success(),
+        "expected LF-to-CRLF mismatch failure"
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("patch uses LF while working copy uses CRLF"),
+        "{err}"
+    );
+    assert!(err.contains("--3way"), "{err}");
+    assert_eq!(snapshot_tree_bytes(&ord.work()), before);
+
+    // 3. CRLF delete patch applied to LF working copy.
+    let crlf_del_patch = concat!(
+        "diff --git a/lf.txt b/lf.txt\r\n",
+        "deleted file mode 100644\r\n",
+        "--- a/lf.txt\r\n",
+        "+++ /dev/null\r\n",
+        "@@ -1,3 +0,0 @@\r\n",
+        "-one\r\n",
+        "-two\r\n",
+        "-three\r\n",
+    )
+    .as_bytes();
+    let out = run_stdin(&ord, &["apply", "-"], crlf_del_patch);
+    assert!(
+        !out.status.success(),
+        "expected CRLF-to-LF delete mismatch failure"
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("patch uses CRLF while working copy uses LF"),
+        "{err}"
+    );
+    assert!(err.contains("--3way"), "{err}");
+
+    // 4. LF rename+modify patch applied to CRLF working copy.
+    let lf_rename_patch = concat!(
+        "diff --git a/crlf.txt b/renamed.txt\n",
+        "similarity index 66%\n",
+        "rename from crlf.txt\n",
+        "rename to renamed.txt\n",
+        "--- a/crlf.txt\n",
+        "+++ b/renamed.txt\n",
+        "@@ -1,3 +1,3 @@\n",
+        " one\n",
+        "-two\n",
+        "+TWO\n",
+        " three\n",
+    )
+    .as_bytes();
+    let out = run_stdin(&ord, &["apply", "-"], lf_rename_patch);
+    assert!(
+        !out.status.success(),
+        "expected LF-to-CRLF rename mismatch failure"
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("patch uses LF while working copy uses CRLF"),
+        "{err}"
+    );
+    assert!(err.contains("--3way"), "{err}");
+
+    // 5. Genuine content mismatch does not emit a false line-ending hint.
+    let content_mismatch = concat!(
+        "--- a/lf.txt\r\n",
+        "+++ b/lf.txt\r\n",
+        "@@ -1,3 +1,3 @@\r\n",
+        " one\r\n",
+        "-different\r\n",
+        "+TWO\r\n",
+        " three\r\n",
+    )
+    .as_bytes();
+    let out = run_stdin(&ord, &["apply", "-"], content_mismatch);
+    assert!(!out.status.success(), "expected genuine content mismatch");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("context or deleted lines do not match working copy"),
+        "{err}"
+    );
+    assert!(!err.contains("line endings differ"), "{err}");
+    assert_eq!(snapshot_tree_bytes(&ord.work()), before);
+}
+
 fn extract_json_patch_fields(json: &str) -> String {
     let mut out = String::new();
     let mut rest = json;

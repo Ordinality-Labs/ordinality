@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -933,20 +934,6 @@ fn redo_dry_run_warns_with_command_name_and_respects_git_in_progress() {
     let forced = run_isolated(&["redo", "--dry-run", "--force"]);
     assert_eq!(forced.status.code(), Some(0));
     assert_eq!(ord_store_snapshot(&ord), state_before);
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            let _ = chars.by_ref().find(|&ch| ch == 'm');
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 #[test]

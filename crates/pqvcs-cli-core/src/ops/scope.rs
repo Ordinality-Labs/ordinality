@@ -238,6 +238,7 @@ fn check_agent_scope(
                 paths: rejected_paths,
                 allow_patterns: allow.iter().map(|p| escape(p)).collect(),
                 deny_patterns: deny.iter().map(|p| escape(p)).collect(),
+                reverted: false,
             })
         }
         Err(err) => Err(KernelError::Delegation(err).into()),
