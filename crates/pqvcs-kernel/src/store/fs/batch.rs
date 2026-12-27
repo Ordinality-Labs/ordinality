@@ -311,6 +311,96 @@ impl<'a> FsStoreBatch<'a> {
         }
     }
 
+    /// Runs Phase 1 `syncfs(2)` on Linux, publishes all staged objects and
+    /// calls `publish_extra` (such as renaming a same-mount marker), and
+    /// defers the Phase 2 directory-entry barrier to the caller's immediately
+    /// following coalesced `syncfs(2)` (e.g. `record_batch_coalesced`).
+    ///
+    /// Returns `Ok(true)` if Phase 1 `syncfs(2)` succeeded and both staged
+    /// objects and `publish_extra` were published, or `Ok(false)` if
+    /// `syncfs(2)` returned `ENOSYS`/`EPERM` (in which case staged objects
+    /// were flushed via targeted `sync_data` + `sync_dir` and `publish_extra`
+    /// was not called).
+    #[cfg(target_os = "linux")]
+    pub fn finish_phase1_with_same_mount_publish<E, F>(
+        self,
+        has_extra: bool,
+        publish_extra: F,
+    ) -> Result<bool, E>
+    where
+        E: From<KernelError>,
+        F: FnOnce() -> Result<(), E>,
+    {
+        let (staged, touched_dirs, parents) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.staged.is_empty() && !has_extra {
+                return Ok(true);
+            }
+            state.staged_paths.clear();
+            (
+                std::mem::take(&mut state.staged),
+                std::mem::take(&mut state.touched_dirs),
+                state.created_parents.drain().collect::<Vec<_>>(),
+            )
+        };
+
+        let objects_path = self.store.root.join("objects");
+        let sync_dir_handle = File::open(&objects_path).or_else(|_| File::open(&self.store.root));
+        let objects_dir = match sync_dir_handle {
+            Ok(dir) => dir,
+            Err(e) => {
+                cleanup_staged(staged);
+                return Err(KernelError::from(e).into());
+            }
+        };
+
+        // Phase 1: make all staged object payloads and any same-mount staged
+        // temp files durable before renaming any entry into place.
+        match syncfs_dir(&objects_dir) {
+            Ok(()) => {}
+            Err(e) if is_syncfs_unsupported(&e) => {
+                if !staged.is_empty() {
+                    let (published_count, published_bytes) =
+                        finish_targeted_linux(staged, touched_dirs, parents)?;
+                    self.store
+                        .record_loose_objects_added(published_count, published_bytes);
+                }
+                return Ok(false);
+            }
+            Err(e) => {
+                cleanup_staged(staged);
+                return Err(KernelError::from(e).into());
+            }
+        }
+
+        let mut published_count: u64 = 0;
+        let mut published_bytes: u64 = 0;
+        let mut iter = staged.into_iter();
+        while let Some(item) = iter.next() {
+            let StagedWrite {
+                temp,
+                target,
+                dir: _,
+                len,
+                file,
+            } = item;
+            drop(file);
+            if let Err(e) = publish_immutable_object(&temp, &target) {
+                cleanup_staged(iter);
+                return Err(KernelError::from(e).into());
+            }
+            published_count = published_count.saturating_add(1);
+            published_bytes = published_bytes.saturating_add(len);
+        }
+
+        if has_extra {
+            publish_extra()?;
+        }
+        self.store
+            .record_loose_objects_added(published_count, published_bytes);
+        Ok(true)
+    }
+
     /// Flushes any remaining staged objects (`sync_data` + `rename`) and syncs
     /// each touched 2-hex shard directory once, along with any parent
     /// directories whose entries were lazily created during the batch.
