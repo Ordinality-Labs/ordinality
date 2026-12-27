@@ -515,10 +515,40 @@ fn git_pull_fast_forward_rebase_ff_only_dry_run_and_verify() {
         stderr(&ff_fail)
     );
 
-    // Dry-run previews rebase after fetch.
+    // Fetch upstream so dry-run can detect divergence without network I/O.
     let fetch2 = run_ord_in(&local, key_dir, &["git", "fetch"]);
     assert!(fetch2.status.success(), "{}", stderr(&fetch2));
-    let dry_rebase = run_ord_in(&local, key_dir, &["git", "pull", "--dry-run"]);
+
+    let head_before_pull = git_in(&local, &["rev-parse", "HEAD"]);
+
+    // Bare `ord git pull --dry-run` and `--dry-run --json` refuse diverged branches by default.
+    let dry_default = run_ord_in(&local, key_dir, &["git", "pull", "--dry-run"]);
+    assert_eq!(dry_default.status.code(), Some(1));
+    let dry_default_err = stderr(&dry_default);
+    assert!(
+        dry_default_err.contains("diverged")
+            && dry_default_err.contains("ord pull --rebase")
+            && dry_default_err.contains("ord pull --merge"),
+        "{dry_default_err}"
+    );
+    assert!(!local.join("remote2.txt").exists());
+
+    let dry_default_json = run_ord_in(&local, key_dir, &["git", "pull", "--dry-run", "--json"]);
+    assert_eq!(dry_default_json.status.code(), Some(1));
+    let dry_json_combined = format!(
+        "{}\n{}",
+        stdout(&dry_default_json),
+        stderr(&dry_default_json)
+    );
+    assert!(
+        dry_json_combined.contains("diverged")
+            && dry_json_combined.contains("ord pull --rebase")
+            && dry_json_combined.contains("ord pull --merge"),
+        "{dry_json_combined}"
+    );
+
+    // Explicit `ord git pull --rebase --dry-run` previews rebase.
+    let dry_rebase = run_ord_in(&local, key_dir, &["git", "pull", "--rebase", "--dry-run"]);
     assert!(dry_rebase.status.success(), "{}", stderr(&dry_rebase));
     assert!(
         stdout(&dry_rebase).contains("rebase"),
@@ -527,8 +557,21 @@ fn git_pull_fast_forward_rebase_ff_only_dry_run_and_verify() {
     );
     assert!(!local.join("remote2.txt").exists());
 
-    // Default `ord git pull` (and `--rebase`) rebases local work onto origin/main.
-    let pull_rebase = run_ord_in(&local, key_dir, &["git", "pull"]);
+    // Bare `ord git pull` refuses diverged branches and preserves local commit ID.
+    let pull_default = run_ord_in(&local, key_dir, &["git", "pull"]);
+    assert_eq!(pull_default.status.code(), Some(1));
+    let pull_default_err = stderr(&pull_default);
+    assert!(
+        pull_default_err.contains("diverged")
+            && pull_default_err.contains("ord pull --rebase")
+            && pull_default_err.contains("ord pull --merge"),
+        "{pull_default_err}"
+    );
+    assert_eq!(git_in(&local, &["rev-parse", "HEAD"]), head_before_pull);
+    assert!(!local.join("remote2.txt").exists());
+
+    // Explicit `ord git pull --rebase` rebases local work onto origin/main.
+    let pull_rebase = run_ord_in(&local, key_dir, &["git", "pull", "--rebase"]);
     assert!(pull_rebase.status.success(), "{}", stderr(&pull_rebase));
     assert_eq!(fs::read(local.join("remote2.txt")).unwrap(), b"remote 2\n");
     assert_eq!(fs::read(local.join("local.txt")).unwrap(), b"local work\n");
@@ -744,7 +787,23 @@ fn top_level_pull_ff_undo_diverge_merge_rebase_conflict_and_json() {
     );
     assert!(clone_out.status.success(), "{}", stderr(&clone_out));
 
-    // 1. Push a remote commit and fast-forward with top-level `ord pull --json`.
+    // 1. Verify `ord pull --help` and `ord git pull --help` document `--ff-only` default.
+    for help_args in [&["pull", "--help"][..], &["git", "pull", "--help"][..]] {
+        let help = run_ord_in(&local, key_dir, help_args);
+        assert!(help.status.success(), "{}", stderr(&help));
+        let help_text = stdout(&help);
+        let summary_line = help_text.lines().next().unwrap_or("");
+        assert!(
+            summary_line.contains("--ff-only")
+                && summary_line.contains("default")
+                && summary_line.contains("--rebase")
+                && summary_line.contains("--merge"),
+            "expected --ff-only default and --rebase/--merge in summary line of `ord {}`, got:\n{help_text}",
+            help_args.join(" ")
+        );
+    }
+
+    // 2. Push a remote commit and fast-forward with top-level `ord pull --json`.
     fs::write(seed.join("ff.txt"), b"fast-forward\n").unwrap();
     git_in(&seed, &["add", "ff.txt"]);
     git_in(&seed, &["commit", "-m", "remote ff"]);
@@ -785,6 +844,24 @@ fn top_level_pull_ff_undo_diverge_merge_rebase_conflict_and_json() {
     fs::write(local.join("local-merge.txt"), b"from local\n").unwrap();
     let save_local = run_ord_in(&local, key_dir, &["save", "-m", "local diverge"]);
     assert!(save_local.status.success(), "{}", stderr(&save_local));
+
+    let head_before_bare_pull = git_in(&local, &["rev-parse", "HEAD"]);
+    let bare_pull_err = run_ord_in(&local, key_dir, &["pull"]);
+    assert_eq!(bare_pull_err.status.code(), Some(1));
+    let bare_err_text = stderr(&bare_pull_err);
+    assert!(
+        bare_err_text.contains("ord pull --rebase") && bare_err_text.contains("ord pull --merge"),
+        "expected next-step guidance in bare `ord pull` error, got:\n{bare_err_text}"
+    );
+    assert_eq!(
+        git_in(&local, &["rev-parse", "HEAD"]),
+        head_before_bare_pull
+    );
+
+    let bare_dry_err = run_ord_in(&local, key_dir, &["pull", "--dry-run"]);
+    assert_eq!(bare_dry_err.status.code(), Some(1));
+    let bare_dry_json_err = run_ord_in(&local, key_dir, &["pull", "--dry-run", "--json"]);
+    assert_eq!(bare_dry_json_err.status.code(), Some(1));
 
     let ff_only_err = run_ord_in(&local, key_dir, &["pull", "--ff-only"]);
     assert_eq!(ff_only_err.status.code(), Some(1));

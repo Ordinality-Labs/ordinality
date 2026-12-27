@@ -319,7 +319,7 @@ impl TopCommand {
                 .about("Clone a Git repository and initialize Ordinality colocation in one step")
                 .long_about(None),
             Self::Pull => cmd
-                .about("Fetch from a Git remote and integrate upstream commits into the active branch")
+                .about("Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)")
                 .long_about(None),
             Self::Status => cmd
                 .about("Show what changed in the working copy")
