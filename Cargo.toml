@@ -180,6 +180,7 @@ strip = "none"
 
 [profile.release-dist]
 inherits = "release"
+strip = "symbols"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
@@ -191,8 +192,11 @@ panic = "abort"
 # Cargo per-package profile overrides do not propagate to transitive
 # dependencies, so `clap_builder`, its runtime formatting/parsing crates, and
 # cold workspace crates linked into `ord` are listed explicitly.
+# Binary crates with per-package overrides must repeat `strip = "symbols"` so
+# Cargo does not fall back to `strip = "debuginfo"` and retain `.symtab`/`.strtab`.
 [profile.release-dist.package.pqvcs-cli]
 opt-level = "s"
+strip = "symbols"
 
 [profile.release-dist.package.pqvcs-cli-core]
 opt-level = "s"
@@ -232,6 +236,7 @@ opt-level = "s"
 
 [profile.release-dist.package.pqvcs-sign]
 opt-level = "s"
+strip = "symbols"
 
 [profile.release-dist.package.pqvcs-wire]
 opt-level = "s"
@@ -248,10 +253,10 @@ opt-level = "s"
 [profile.release-dist.package.clap]
 opt-level = "s"
 
-[profile.release-dist.package.clap_complete]
+[profile.release-dist.package.clap_builder]
 opt-level = "s"
 
-[profile.release-dist.package.clap_builder]
+[profile.release-dist.package.clap_complete]
 opt-level = "s"
 
 [profile.release-dist.package.anstream]
