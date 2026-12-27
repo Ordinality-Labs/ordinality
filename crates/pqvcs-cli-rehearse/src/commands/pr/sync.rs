@@ -34,6 +34,7 @@ use pqvcs_kernel::store::ObjectStore;
 use super::stack::{collect_ordered_stack, compute_sync_plan, SyncBranchPlan};
 use super::ForgeOverrideArgs;
 use crate::error::CliError;
+use crate::forge::parallel::{run_bounded_parallel, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
     adapter_for, validate_branch_name, validate_remote_name, ChangeRequestSummary, ForgeTarget,
@@ -121,11 +122,14 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         return render_sync_output(ctx, &target, &remote, &trunk, &[], &[], &[], &[], &[]);
     }
 
-    // Query forge PR/MR states for every branch in the local stack (no lock held).
+    // Query forge PR/MR states for every branch in the local stack in bounded
+    // parallel (no lock held).
     let adapter = adapter_for(target.kind);
+    let lookup_results = run_bounded_parallel(&stack, DEFAULT_FORGE_CONCURRENCY, |entry| {
+        adapter.find_by_head(&target, &entry.head_ref, "all")
+    })?;
     let mut forge_state_by_head: BTreeMap<String, (u64, String, String)> = BTreeMap::new();
-    for entry in &stack {
-        let matches = adapter.find_by_head(&target, &entry.head_ref, "all")?;
+    for (entry, matches) in stack.iter().zip(lookup_results) {
         if let Some(best) = select_best_pr(&matches) {
             forge_state_by_head.insert(
                 entry.head_ref.clone(),
@@ -175,22 +179,26 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         pushed.extend(surviving_heads.iter().cloned());
     }
 
-    let mut retargeted = Vec::new();
-    for item in &plan {
-        if item.merged {
-            continue;
-        }
-        if let Some(number) = item.pr_number
-            && item.pr_base_ref.as_deref() != Some(item.new_base_ref.as_str())
-        {
-            let _ = adapter.update_base(&target, number, &item.new_base_ref)?;
-            retargeted.push(RetargetOutcome {
+    let retargeted: Vec<RetargetOutcome> = plan
+        .iter()
+        .filter_map(|item| {
+            if item.merged {
+                return None;
+            }
+            let number = item.pr_number?;
+            if item.pr_base_ref.as_deref() == Some(item.new_base_ref.as_str()) {
+                return None;
+            }
+            Some(RetargetOutcome {
                 number,
                 head_ref: item.head_ref.clone(),
                 base_ref: item.new_base_ref.clone(),
-            });
-        }
-    }
+            })
+        })
+        .collect();
+    let _ = run_bounded_parallel(&retargeted, DEFAULT_FORGE_CONCURRENCY, |item| {
+        adapter.update_base(&target, item.number, &item.base_ref)
+    })?;
 
     render_sync_output(
         ctx,

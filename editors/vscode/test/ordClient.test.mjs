@@ -147,3 +147,50 @@ test("OrdClient integrates with a live .ord repository over ordinality.cli.v1 JS
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("OrdClient terminates options before leading-dash filenames", async () => {
+  assert.ok(fs.existsSync(ORD_BIN), `expected built ord binary at ${ORD_BIN}`);
+
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-vscode-leading-dash-"));
+  const repoDir = path.join(base, "repo");
+  const keyDir = path.join(base, "keys");
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(keyDir, { recursive: true });
+  if (process.platform !== "win32") {
+    fs.chmodSync(keyDir, 0o700);
+  }
+
+  const env = { ...process.env, PQVCS_KEY_DIR: keyDir };
+  const runOrd = (args) =>
+    execFileSync(ORD_BIN, args, { cwd: repoDir, env, encoding: "utf8" });
+
+  try {
+    runOrd(["init", "--no-git", "--non-interactive"]);
+    fs.writeFileSync(path.join(repoDir, "--help"), "canary line\n");
+    runOrd(["save", "-m", "add leading-dash filename", "--non-interactive"]);
+
+    const client = new OrdClient({
+      executablePath: ORD_BIN,
+      repoDir,
+      lockTimeout: "5s",
+      env,
+    });
+
+    const content = await client.fileShow("--help", "@");
+    assert.equal(content, "canary line\n");
+
+    const blame = await client.blame("--help");
+    assert.ok(blame.lines.some((line) => line.content.includes("canary line")));
+
+    await assert.rejects(
+      () => client.proofShow("--help"),
+      (err) => {
+        assert.ok(err instanceof OrdClientError);
+        assert.equal(err.kind, "invalid_proof_bundle");
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

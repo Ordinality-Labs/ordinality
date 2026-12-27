@@ -18,7 +18,9 @@ use pqvcs_cli_engine::commands::integrate::{
     discover_stack_branches_with_cache, load_change_cached,
 };
 use pqvcs_cli_engine::revset::ancestors_of_bounded_cached;
-use pqvcs_cli_git::git::remotes::{collect_trunk_revs, is_excluded_trunk, resolve_remote_trunk};
+use pqvcs_cli_git::git::remotes::{
+    collect_branch_ref_oids, collect_trunk_revs, is_excluded_trunk, resolve_remote_trunk,
+};
 
 /// One branch in a topologically ordered local branch stack.
 #[derive(Debug, Clone)]
@@ -156,11 +158,14 @@ pub(super) fn collect_ordered_stack_from_view(
     }
 
     let ordered_pairs = order_stack_topologically(&ancestors_by_branch, trunk);
+    let ref_oids = git.map(|g| collect_branch_ref_oids(g, None));
     let mut entries = Vec::with_capacity(ordered_pairs.len());
     for (head_ref, base_ref, revision) in ordered_pairs {
         let change = load_change_cached(store, &revision, &mut discovered.changes)?;
         let description = String::from_utf8_lossy(&change.description).into_owned();
-        let git_head = git.and_then(|g| git_rev_parse_head(g, &head_ref));
+        let git_head = ref_oids
+            .as_ref()
+            .and_then(|oids| oids.local_oid(&head_ref).map(str::to_owned));
         entries.push(StackEntry {
             head_ref,
             base_ref,
