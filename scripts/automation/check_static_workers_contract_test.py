@@ -182,7 +182,7 @@ class CheckStaticWorkersContractMixin:
         record_block = _extract_block(
             text,
             "    function Record-CargoJsonUnits(",
-            "    $isDeferred8WayArchiveShard =",
+            "    $isDeferredWeightedArchiveShard =",
         )
         self.assertNotIn("ForEach-Object", record_block)
         self.assertIn("[IO.File]::AppendAllLines($ActiveUnitsFile", record_block)

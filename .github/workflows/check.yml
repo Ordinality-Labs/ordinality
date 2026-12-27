@@ -11,6 +11,10 @@ on:
         description: Runner label for the Linux job (for example ord-local)
         required: false
         default: ""
+      windows_runner:
+        description: Runner label for Windows shard jobs (for example windows-latest-8-cores)
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -56,6 +60,12 @@ jobs:
       linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}
       macos_secondary_lanes: ${{ steps.scope.outputs.macos_secondary_lanes }}
       windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
+      windows_shard_count: ${{ steps.windows_plan.outputs.windows_shard_count }}
+      windows_shards: ${{ steps.windows_plan.outputs.windows_shards }}
+      windows_pr_core_shard_count: ${{ steps.windows_plan.outputs.windows_pr_core_shard_count }}
+      windows_pr_core_shards: ${{ steps.windows_plan.outputs.windows_pr_core_shards }}
+      windows_fault_shard_count: ${{ steps.windows_plan.outputs.windows_fault_shard_count }}
+      windows_fault_shards: ${{ steps.windows_plan.outputs.windows_fault_shards }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -75,6 +85,59 @@ jobs:
         if: steps.gate.outputs.skip != 'true'
         shell: bash
         run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - name: Resolve Windows shard plan
+        id: windows_plan
+        if: steps.gate.outputs.skip != 'true'
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          INPUT_WINDOWS_RUNNER: ${{ inputs.windows_runner }}
+          VAR_WINDOWS_RUNNER: ${{ vars.ORD_WINDOWS_RUNNER }}
+          VAR_WINDOWS_SHARD_COUNT: ${{ vars.ORD_WINDOWS_SHARD_COUNT }}
+          VAR_WINDOWS_PR_CORE_SHARD_COUNT: ${{ vars.ORD_WINDOWS_PR_CORE_SHARD_COUNT }}
+          VAR_WINDOWS_FAULT_SHARD_COUNT: ${{ vars.ORD_WINDOWS_FAULT_SHARD_COUNT }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+          event_name = (os.environ.get("EVENT_NAME") or "").strip()
+          head_repo = (os.environ.get("HEAD_REPO") or "").strip()
+          base_repo = (os.environ.get("BASE_REPO") or "").strip()
+          is_fork_pr = event_name == "pull_request" and head_repo != base_repo
+
+          configured_runner = (
+              (os.environ.get("INPUT_WINDOWS_RUNNER") or "").strip()
+              or (os.environ.get("VAR_WINDOWS_RUNNER") or "").strip()
+          )
+          use_larger = (not is_fork_pr) and bool(configured_runner) and configured_runner != "windows-latest"
+
+          def resolve_count(env_key: str, default_val: int, max_val: int) -> int:
+              raw = (os.environ.get(env_key) or "").strip()
+              if raw.isdigit():
+                  val = int(raw)
+                  if 1 <= val <= max_val:
+                      return val
+              return default_val
+
+          if use_larger:
+              main_count = resolve_count("VAR_WINDOWS_SHARD_COUNT", 4, 8)
+              pr_core_count = resolve_count("VAR_WINDOWS_PR_CORE_SHARD_COUNT", 2, 4)
+              fault_count = resolve_count("VAR_WINDOWS_FAULT_SHARD_COUNT", 2, 4)
+          else:
+              main_count = 8
+              pr_core_count = 3
+              fault_count = 2
+
+          print(f"windows_shard_count={main_count}")
+          print(f"windows_shards={json.dumps(list(range(1, main_count + 1)))}")
+          print(f"windows_pr_core_shard_count={pr_core_count}")
+          print(f"windows_pr_core_shards={json.dumps(list(range(1, pr_core_count + 1)))}")
+          print(f"windows_fault_shard_count={fault_count}")
+          print(f"windows_fault_shards={json.dumps(list(range(1, fault_count + 1)))}")
+          PY
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -3688,15 +3751,15 @@ jobs:
         run: sccache --show-stats
 
   windows_secondary_fault_shard:
-    name: check (windows FaultTests shard ${{ matrix.shard }}/2)
+    name: check (windows FaultTests shard ${{ matrix.shard }}/${{ needs.scope.outputs.windows_fault_shard_count || 2 }})
     needs: [scope, windows_secondary_fault_build]
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
-    runs-on: windows-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.windows_runner || vars.ORD_WINDOWS_RUNNER) || 'windows-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: ${{ fromJSON(needs.scope.outputs.windows_fault_shards || '[1,2]') }}
     env:
       CARGO_INCREMENTAL: 0
     steps:
@@ -3756,9 +3819,17 @@ jobs:
         with:
           name: windows-FaultTests-archive
           path: ${{ runner.temp }}
-      - name: Run scripts/check.ps1 (-CiLane FaultTests shard ${{ matrix.shard }}/2)
+      - name: Run scripts/check.ps1 (-CiLane FaultTests shard ${{ matrix.shard }}/${{ needs.scope.outputs.windows_fault_shard_count || 2 }})
         shell: pwsh
-        run: ./scripts/check.ps1 -CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 2 -ArchiveFile "$env:RUNNER_TEMP\windows-FaultTests-archive.tar.zst"
+        run: ./scripts/check.ps1 -CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount ${{ needs.scope.outputs.windows_fault_shard_count || 2 }} -ArchiveFile "$env:RUNNER_TEMP\windows-FaultTests-archive.tar.zst" -JunitOutput "$env:RUNNER_TEMP\windows-fault-shard-${{ matrix.shard }}-junit.xml"
+      - name: Upload Windows FaultTests shard JUnit XML (shard ${{ matrix.shard }})
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-fault-shard-junit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/windows-fault-shard-${{ matrix.shard }}-junit.xml
+          retention-days: 14
+          if-no-files-found: warn
 
   windows_secondary_no_default:
     name: check (windows NoDefaultTests)
@@ -4033,12 +4104,12 @@ jobs:
     name: check (windows shard ${{ matrix.shard }})
     needs: [scope, windows_build]
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
-    runs-on: windows-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.windows_runner || vars.ORD_WINDOWS_RUNNER) || 'windows-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: ${{ fromJSON(needs.scope.outputs.windows_shards || '[1,2,3,4,5,6,7,8]') }}
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
@@ -4104,7 +4175,7 @@ jobs:
         shell: pwsh
         env:
           PQVCS_FIREWALL_PRECOMPUTED_GRAPH: ${{ runner.temp }}\windows-firewall-graph.json
-        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -JunitOutput "$env:RUNNER_TEMP\windows-shard-${{ matrix.shard }}-junit.xml"
+        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount ${{ needs.scope.outputs.windows_shard_count || 8 }} -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -JunitOutput "$env:RUNNER_TEMP\windows-shard-${{ matrix.shard }}-junit.xml"
       - name: Upload Windows shard JUnit XML (shard ${{ matrix.shard }})
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -4415,15 +4486,15 @@ jobs:
         run: sccache --show-stats
 
   windows_pr_core_shard:
-    name: check (windows pr core shard ${{ matrix.shard }}/3)
+    name: check (windows pr core shard ${{ matrix.shard }}/${{ needs.scope.outputs.windows_pr_core_shard_count || 3 }})
     needs: [scope, windows_pr_core_build]
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
-    runs-on: windows-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.windows_runner || vars.ORD_WINDOWS_RUNNER) || 'windows-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: ${{ fromJSON(needs.scope.outputs.windows_pr_core_shards || '[1,2,3]') }}
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
@@ -4485,9 +4556,17 @@ jobs:
         with:
           name: windows-pr-core-archive
           path: ${{ runner.temp }}
-      - name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/3)
+      - name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/${{ needs.scope.outputs.windows_pr_core_shard_count || 3 }})
         shell: pwsh
-        run: ./scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount 3 -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-pr-core-list.json"
+        run: ./scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount ${{ needs.scope.outputs.windows_pr_core_shard_count || 3 }} -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-pr-core-list.json" -JunitOutput "$env:RUNNER_TEMP\windows-pr-core-shard-${{ matrix.shard }}-junit.xml"
+      - name: Upload Windows PR core shard JUnit XML (shard ${{ matrix.shard }})
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-pr-core-shard-junit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/windows-pr-core-shard-${{ matrix.shard }}-junit.xml
+          retention-days: 14
+          if-no-files-found: warn
 
   windows:
     name: check (windows)

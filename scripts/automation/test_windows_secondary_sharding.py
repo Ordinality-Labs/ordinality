@@ -112,6 +112,9 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             '$faultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")',
             text,
         )
+        self.assertIn('-LogLabel "FaultTests shard"', text)
+        self.assertIn('-BaseProfile "ci-fault"', text)
+        self.assertIn("-OrdTestWorkers $faultTestWorkers", text)
         self.assertIn("$env:ORD_TEST_WORKERS = $faultTestWorkers", text)
 
     @unittest.skipUnless(
@@ -233,6 +236,115 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
         self.assertIn("--partition", invocations[0])
         self.assertIn("count:2/2", invocations[0])
         self.assertIn("test(backend_)", invocations[0])
+
+    @unittest.skipUnless(
+        shutil.which("pwsh"),
+        "pwsh is required to execute scripts/check.ps1",
+    )
+    def test_ci_lane_fault_tests_archive_shard_uses_weighted_partition_and_ci_fault_profile(self) -> None:
+        bin_dir = self.tmp_root / "fault_shard_bin"
+        bin_dir.mkdir()
+        test_names = [
+            "prop_checkout_safety::case_0",
+            "prop_checkout_safety::case_1",
+            "backend_prop_git_crash::case_0",
+            "export_fault_env::case_0",
+        ]
+        list_payload = json.dumps(
+            {
+                "rust-suites": {
+                    "pqvcs-cli::fault_integration": {
+                        "package-name": "pqvcs-cli",
+                        "binary-id": "pqvcs-cli::fault_integration",
+                        "status": "listed",
+                        "testcases": {
+                            name: {"filter-match": {"status": "matches"}}
+                            for name in test_names
+                        },
+                    }
+                }
+            }
+        )
+        list_file = self.tmp_root / "fault-list-stub.json"
+        list_file.write_text(list_payload, encoding="utf-8")
+
+        nextest_stub = textwrap.dedent(
+            f"""\
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            log_file = Path(os.environ["STUB_CARGO_LOG"])
+            if len(args) >= 2 and args[0] == "nextest" and args[1] == "list":
+                with log_file.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps({{"op": "list", "args": args}}) + "\\n")
+                print(Path({str(list_file)!r}).read_text(encoding="utf-8"))
+                raise SystemExit(0)
+
+            cfg_idx = args.index("--config-file")
+            cfg_text = Path(args[cfg_idx + 1]).read_text(encoding="utf-8")
+            if "--target-dir-remap" in args:
+                td = Path(args[args.index("--target-dir-remap") + 1])
+                junit_path = td / "nextest" / "ci-windows-shard-combined" / "junit.xml"
+                junit_path.parent.mkdir(parents=True, exist_ok=True)
+                junit_path.write_text(
+                    '<?xml version="1.0" encoding="UTF-8"?><testsuites name="nextest-run"></testsuites>\\n',
+                    encoding="utf-8",
+                )
+            with log_file.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({{
+                    "op": "run",
+                    "args": args,
+                    "config": cfg_text,
+                    "ord_test_workers": os.environ.get("ORD_TEST_WORKERS"),
+                }}) + "\\n")
+            print("Summary [ 0.010s] 1 test run: 1 passed, 0 skipped")
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo-nextest", nextest_stub)
+        archive_path = self.tmp_root / "fault-shard.tar.zst"
+        archive_path.write_bytes(b"stub-fault-archive")
+
+        assigned: list[str] = []
+        for shard in (1, 2):
+            log_path = self.tmp_root / f"fault-shard-{shard}.jsonl"
+            junit_out = self.tmp_root / f"fault-shard-{shard}-junit.xml"
+            proc = self._run_check_ps1(
+                bin_dir,
+                log_path,
+                [
+                    "-CiLane",
+                    "FaultTests",
+                    "-CiShard",
+                    str(shard),
+                    "-CiShardCount",
+                    "2",
+                    "-ArchiveFile",
+                    str(archive_path),
+                    "-JunitOutput",
+                    str(junit_out),
+                ],
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn(f"FaultTests shard {shard}/2 bin-packed:", proc.stdout)
+            self.assertTrue(junit_out.is_file(), f"expected JUnit output at {junit_out}")
+            records = [
+                json.loads(line)
+                for line in log_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual([r["op"] for r in records], ["list", "run"])
+            self.assertIn("ci-fault", records[0]["args"])
+            self.assertEqual(records[1]["ord_test_workers"], "2")
+            self.assertIn('inherits = "ci-fault"', records[1]["config"])
+            for name in test_names:
+                if f"test(={name})" in records[1]["config"]:
+                    assigned.append(name)
+
+        self.assertEqual(sorted(assigned), sorted(test_names))
 
 
 @unittest.skipUnless(
@@ -358,19 +470,30 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         )
 
         fault_shard = _job_body(workflow_text, "windows_secondary_fault_shard")
-        self.assertIn("name: check (windows FaultTests shard ${{ matrix.shard }}/2)", fault_shard)
+        self.assertIn(
+            "name: check (windows FaultTests shard ${{ matrix.shard }}/${{ needs.scope.outputs.windows_fault_shard_count || 2 }})",
+            fault_shard,
+        )
         self.assertIn("needs: [scope, windows_secondary_fault_build]", fault_shard)
         self.assertNotIn("windows_secondary_no_default", fault_shard)
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             fault_shard,
         )
-        self.assertIn("shard: [1, 2]", fault_shard)
-        self.assertIn("name: windows-FaultTests-archive", fault_shard)
         self.assertIn(
-            'run: ./scripts/check.ps1 -CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 2 -ArchiveFile "$env:RUNNER_TEMP\\windows-FaultTests-archive.tar.zst"',
+            "runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.windows_runner || vars.ORD_WINDOWS_RUNNER) || 'windows-latest' }}",
             fault_shard,
         )
+        self.assertIn(
+            "shard: ${{ fromJSON(needs.scope.outputs.windows_fault_shards || '[1,2]') }}",
+            fault_shard,
+        )
+        self.assertIn("name: windows-FaultTests-archive", fault_shard)
+        self.assertIn(
+            'run: ./scripts/check.ps1 -CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount ${{ needs.scope.outputs.windows_fault_shard_count || 2 }} -ArchiveFile "$env:RUNNER_TEMP\\windows-FaultTests-archive.tar.zst" -JunitOutput "$env:RUNNER_TEMP\\windows-fault-shard-${{ matrix.shard }}-junit.xml"',
+            fault_shard,
+        )
+        self.assertIn("name: windows-fault-shard-junit-${{ matrix.shard }}", fault_shard)
         self.assertNotIn("Swatinem/rust-cache", fault_shard)
         self.assertNotIn("./actions/setup-rust-toolchain", fault_shard)
 

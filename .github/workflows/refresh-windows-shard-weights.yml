@@ -13,6 +13,10 @@ on:
         description: Minimum max absolute weight drift in seconds required to open a PR
         required: false
         default: '5.0'
+      prop_aggregate:
+        description: Tail-aware aggregation mode for high-variance property tests (median, p75, p90, mean, max)
+        required: false
+        default: 'p75'
       dry_run:
         description: Compute drift and step summary without opening or updating a PR
         required: false
@@ -28,7 +32,7 @@ concurrency:
 
 jobs:
   refresh:
-    name: Refresh .config/windows-shard-weights.json from main JUnit artifacts
+    name: Refresh .config/windows-shard-weights.json from Windows JUnit artifacts
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -40,7 +44,7 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Download recent main windows-shard-junit artifacts
+      - name: Download recent Windows shard JUnit artifacts
         id: download
         shell: bash
         env:
@@ -51,7 +55,7 @@ jobs:
           junit_dir="${RUNNER_TEMP}/windows-shard-junits"
           mkdir -p "$junit_dir"
 
-          mapfile -t run_ids < <(
+          mapfile -t main_run_ids < <(
             gh api \
               "repos/${GITHUB_REPOSITORY}/actions/workflows/check.yml/runs?branch=main&event=push&status=completed&per_page=30" \
               --jq '.workflow_runs[] | select(.conclusion == "success") | .id' \
@@ -59,16 +63,43 @@ jobs:
           )
 
           downloaded_runs=0
-          for run_id in "${run_ids[@]}"; do
+          for run_id in "${main_run_ids[@]}"; do
             [[ -n "$run_id" ]] || continue
-            dest="${junit_dir}/run-${run_id}"
+            dest="${junit_dir}/main-run-${run_id}"
+            mkdir -p "$dest"
+            gh run download "$run_id" \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern "windows-shard-junit-*" \
+              --dir "$dest" 2>/dev/null || true
+            gh run download "$run_id" \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern "windows-fault-shard-junit-*" \
+              --dir "$dest" 2>/dev/null || true
+            if find "$dest" -type f -name '*.xml' | grep -q .; then
+              downloaded_runs=$((downloaded_runs + 1))
+            else
+              rm -rf "$dest"
+            fi
+          done
+
+          mapfile -t pr_run_ids < <(
+            gh api \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/check.yml/runs?event=pull_request&status=completed&per_page=30" \
+              --jq --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[] | select(.conclusion == "success" and (.head_repository.full_name // "") == $repo) | .id' \
+              | head -n "$MAX_RUNS"
+          )
+
+          downloaded_pr_runs=0
+          for run_id in "${pr_run_ids[@]}"; do
+            [[ -n "$run_id" ]] || continue
+            dest="${junit_dir}/pr-run-${run_id}"
             mkdir -p "$dest"
             if gh run download "$run_id" \
               --repo "$GITHUB_REPOSITORY" \
-              --pattern "windows-shard-junit-*" \
+              --pattern "windows-pr-core-shard-junit-*" \
               --dir "$dest" 2>/dev/null; then
               if find "$dest" -type f -name '*.xml' | grep -q .; then
-                downloaded_runs=$((downloaded_runs + 1))
+                downloaded_pr_runs=$((downloaded_pr_runs + 1))
               else
                 rm -rf "$dest"
               fi
@@ -80,6 +111,7 @@ jobs:
           xml_count="$(find "$junit_dir" -type f -name '*.xml' | wc -l | tr -d ' ')"
           echo "junit_dir=${junit_dir}" >> "$GITHUB_OUTPUT"
           echo "downloaded_runs=${downloaded_runs}" >> "$GITHUB_OUTPUT"
+          echo "downloaded_pr_runs=${downloaded_pr_runs}" >> "$GITHUB_OUTPUT"
           echo "xml_count=${xml_count}" >> "$GITHUB_OUTPUT"
           if [[ "$xml_count" -gt 0 ]]; then
             echo "has_junits=true" >> "$GITHUB_OUTPUT"
@@ -88,7 +120,7 @@ jobs:
             {
               echo "## Windows Shard Weights Refresh (SKIPPED)"
               echo ""
-              echo "No \`windows-shard-junit-1..8\` XML artifacts were found across the last ${MAX_RUNS} successful \`main\` \`check.yml\` runs."
+              echo "No \`windows-shard-junit-*\`, \`windows-fault-shard-junit-*\`, or \`windows-pr-core-shard-junit-*\` XML artifacts were found across the last ${MAX_RUNS} successful \`check.yml\` runs."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -99,7 +131,9 @@ jobs:
         env:
           JUNIT_DIR: ${{ steps.download.outputs.junit_dir }}
           DRIFT_THRESHOLD_SECS: ${{ inputs.drift_threshold_secs || '5.0' }}
+          PROP_AGGREGATE: ${{ inputs.prop_aggregate || 'p75' }}
           DOWNLOADED_RUNS: ${{ steps.download.outputs.downloaded_runs }}
+          DOWNLOADED_PR_RUNS: ${{ steps.download.outputs.downloaded_pr_runs }}
           XML_COUNT: ${{ steps.download.outputs.xml_count }}
         run: |
           set -euo pipefail
@@ -107,10 +141,11 @@ jobs:
           python3 scripts/update-windows-shard-weights.py \
             "$JUNIT_DIR" \
             --output .config/windows-shard-weights.json \
+            --prop-aggregate "$PROP_AGGREGATE" \
             --drift-threshold-secs "$DRIFT_THRESHOLD_SECS" \
             --drift-report "$drift_report"
 
-          python3 - "$drift_report" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" "$DOWNLOADED_RUNS" "$XML_COUNT" <<'PY'
+          python3 - "$drift_report" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" "$DOWNLOADED_RUNS" "$DOWNLOADED_PR_RUNS" "$XML_COUNT" "$PROP_AGGREGATE" <<'PY'
           import json
           import sys
           from pathlib import Path
@@ -119,7 +154,9 @@ jobs:
           gh_out = Path(sys.argv[2])
           gh_summary = Path(sys.argv[3])
           runs = sys.argv[4]
-          xmls = sys.argv[5]
+          pr_runs = sys.argv[5]
+          xmls = sys.argv[6]
+          prop_agg = sys.argv[7]
 
           exceeded = bool(report.get("drift_exceeded", False))
           max_delta = report.get("max_abs_delta_secs", 0.0)
@@ -134,7 +171,7 @@ jobs:
           lines = [
               "## Windows Shard Weights Refresh",
               "",
-              f"- Aggregated **{xmls}** JUnit XML file(s) from **{runs}** recent `main` `check.yml` run(s).",
+              f"- Aggregated **{xmls}** JUnit XML file(s) from **{runs}** recent `main` run(s) and **{pr_runs}** non-fork PR run(s) (`prop_*` aggregation: `{prop_agg}`).",
               f"- Max absolute weight drift: **{max_delta}s** (threshold: **{threshold}s**, changed keys: **{changed}**).",
               f"- Drift exceeds threshold: **{'yes' if exceeded else 'no'}**.",
               "",
@@ -160,8 +197,10 @@ jobs:
           MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
           CHANGED_KEYS: ${{ steps.refresh.outputs.changed_keys }}
           DOWNLOADED_RUNS: ${{ steps.download.outputs.downloaded_runs }}
+          DOWNLOADED_PR_RUNS: ${{ steps.download.outputs.downloaded_pr_runs }}
           XML_COUNT: ${{ steps.download.outputs.xml_count }}
           DRIFT_THRESHOLD_SECS: ${{ inputs.drift_threshold_secs || '5.0' }}
+          PROP_AGGREGATE: ${{ inputs.prop_aggregate || 'p75' }}
         run: |
           set -euo pipefail
           if git diff --quiet -- .config/windows-shard-weights.json; then
@@ -174,14 +213,15 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$branch"
           git add .config/windows-shard-weights.json
-          git commit -m "chore(ci): refresh windows shard weights from recent main JUnit runs"
+          git commit -m "chore(ci): refresh windows shard weights from recent Windows JUnit runs"
           git push --force-with-lease origin "HEAD:refs/heads/${branch}"
 
           pr_title="chore(ci): refresh Windows shard weights (max drift ${MAX_DELTA}s)"
           pr_body=$(cat <<EOF
           Automated refresh of \`.config/windows-shard-weights.json\` generated by \`scripts/update-windows-shard-weights.py\`.
 
-          - Aggregated **${XML_COUNT}** \`windows-shard-junit-*\` XML artifact(s) from **${DOWNLOADED_RUNS}** recent successful \`main\` \`check.yml\` run(s).
+          - Aggregated **${XML_COUNT}** JUnit XML artifact(s) (\`windows-shard-junit-*\`, \`windows-fault-shard-junit-*\`, \`windows-pr-core-shard-junit-*\`) from **${DOWNLOADED_RUNS}** recent \`main\` run(s) and **${DOWNLOADED_PR_RUNS}** non-fork PR run(s).
+          - Property test aggregation mode: **\`${PROP_AGGREGATE}\`** (non-property tests: \`median\`).
           - Max absolute weight drift: **${MAX_DELTA}s** (threshold: **${DRIFT_THRESHOLD_SECS}s**).
           - Changed weight entries: **${CHANGED_KEYS}**.
           EOF

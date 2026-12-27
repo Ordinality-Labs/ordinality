@@ -569,7 +569,7 @@ try {
     if ($CiShard -ne 0) {
         # Combine all tests for this shard into a single cargo nextest run so
         # fast workspace tests can backfill idle cores during long property
-        # tails. When CiShardCount is 8:
+        # tails. Whenever CiShardCount > 1:
         # 1. List all workspace tests without `--partition`.
         # 2. Pre-load each shard with its configured overhead (such as
         #    EvidenceGate on shard 1).
@@ -578,12 +578,11 @@ try {
         #    bin-packing using `.config/windows-shard-weights.json` and the
         #    nextest test-group `max-threads` limits from `.config/nextest.toml`
         #    (with deterministic hash tie-breaking for unlisted tests), and emit
-        #    the exact per-shard `default-filter` so the union across all 8
-        #    shards covers 100% of workspace tests with zero overlap or
-        #    omissions.
-        # When CiShardCount is not 8, run a single hash-partitioned pass.
-        if ($CiShardCount -ne 8) {
-            $nextestShardPartitionArgs = @("--partition", "hash:${CiShard}/${CiShardCount}")
+        #    the exact per-shard `default-filter` so the union across all shards
+        #    covers 100% of workspace tests with zero overlap or omissions.
+        # When CiShardCount is 1, run all tests in a single unpartitioned pass.
+        if ($CiShardCount -le 1) {
+            $nextestShardPartitionArgs = @()
         }
         $nextestShardSuffix = " (shard $CiShard/$CiShardCount)"
     }
@@ -935,7 +934,7 @@ try {
         }
     }
 
-    $isDeferred8WayArchiveShard = ($CiShard -ne 0 -and $CiLane -eq "" -and -not $CiPrCore -and $ArchiveFile -ne "" -and $CiShardCount -eq 8)
+    $isDeferredWeightedArchiveShard = ($CiShard -ne 0 -and $CiLane -eq "" -and -not $CiPrCore -and $ArchiveFile -ne "" -and $CiShardCount -gt 1)
     $hasPrecomputedFirewallGraph = $false
     if ($CiShard -ne 0 -and $CiLane -eq "" -and -not $CiPrCore) {
         if ($FirewallGraphJson -ne "") {
@@ -1108,7 +1107,7 @@ try {
         }
     }
 
-    if (-not $isDeferred8WayArchiveShard -and -not $CiPrCore) {
+    if (-not $isDeferredWeightedArchiveShard -and -not $CiPrCore) {
         Invoke-M7OfflinePreflightProbe
     }
 
@@ -1336,83 +1335,52 @@ try {
         return [long]$weights.DefaultWeightMs
     }
 
-    function Get-WindowsShardTestGroupConfig([string]$workspaceRoot) {
+    function Get-WindowsShardTestGroupConfig([string]$workspaceRoot, [int]$runnerThreads = 4) {
         $groupLimits = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
-        $rules = [System.Collections.Generic.List[object]]::new()
+        $baseRules = [System.Collections.Generic.List[object]]::new()
+        $largeRules = [System.Collections.Generic.List[object]]::new()
         $nextestConfigPath = Join-Path (Join-Path $workspaceRoot ".config") "nextest.toml"
+        $useLargeProfile = ($runnerThreads -ge 8)
 
         if (Test-Path -LiteralPath $nextestConfigPath -PathType Leaf) {
-            $section = ""
-            $pendingFilter = ""
-            $pendingGroup = ""
+            $section = ""; $pendingFilter = ""; $pendingGroup = ""
             $flushOverride = {
-                if (-not [string]::IsNullOrEmpty($pendingFilter) -and -not [string]::IsNullOrEmpty($pendingGroup)) {
-                    if ($pendingFilter -match 'package\(=([^)]+)\)\s*&\s*test\(/(.+)/\)') {
-                        $rules.Add([PSCustomObject]@{
-                            Package = $Matches[1]
-                            TestRegex = $Matches[2]
-                            Group = $pendingGroup
-                        })
-                    }
+                if (-not [string]::IsNullOrEmpty($pendingFilter) -and -not [string]::IsNullOrEmpty($pendingGroup) -and ($pendingFilter -match 'package\(=([^)]+)\)\s*&\s*test\(/(.+)/\)')) {
+                    $ruleObj = [PSCustomObject]@{ Package = $Matches[1]; TestRegex = $Matches[2]; Group = $pendingGroup }
+                    if ($section -eq "ci-windows-shard-large-override") { $largeRules.Add($ruleObj) } elseif ($section -eq "ci-windows-shard-override") { $baseRules.Add($ruleObj) }
                 }
-                $pendingFilter = ""
-                $pendingGroup = ""
+                $pendingFilter = ""; $pendingGroup = ""
             }
             foreach ($rawLine in [IO.File]::ReadLines($nextestConfigPath)) {
                 $line = $rawLine.Trim()
-                if ([string]::IsNullOrEmpty($line) -or $line.StartsWith("#")) {
-                    continue
-                }
-                if ($line -eq "[[profile.ci-windows-shard.overrides]]") {
-                    & $flushOverride
-                    $section = "ci-windows-shard-override"
-                    continue
-                }
-                if ($line.StartsWith("[")) {
-                    & $flushOverride
-                    $section = $line
-                    continue
-                }
+                if ([string]::IsNullOrEmpty($line) -or $line.StartsWith("#")) { continue }
+                if ($line -eq "[[profile.ci-windows-shard.overrides]]") { & $flushOverride; $section = "ci-windows-shard-override"; continue }
+                if ($line -eq "[[profile.ci-windows-shard-large.overrides]]") { & $flushOverride; $section = "ci-windows-shard-large-override"; continue }
+                if ($line.StartsWith("[")) { & $flushOverride; $section = $line; continue }
                 if ($section -eq "[test-groups]") {
-                    if ($line -match '^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*max-threads\s*=\s*(\d+)') {
-                        $groupLimits[$Matches[1]] = [Math]::Max(1, [int]$Matches[2])
-                    }
-                } elseif ($section -eq "ci-windows-shard-override") {
-                    if ($line -match "^filter\s*=\s*'([^']+)'") {
-                        $pendingFilter = $Matches[1]
-                    } elseif ($line -match '^filter\s*=\s*"([^"]+)"') {
-                        $pendingFilter = $Matches[1]
-                    } elseif ($line -match '^test-group\s*=\s*"([^"]+)"') {
-                        $pendingGroup = $Matches[1]
-                    } elseif ($line -match "^test-group\s*=\s*'([^']+)'") {
-                        $pendingGroup = $Matches[1]
-                    }
+                    if ($line -match '^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*max-threads\s*=\s*(\d+)') { $groupLimits[$Matches[1]] = [Math]::Max(1, [int]$Matches[2]) }
+                } elseif ($section -eq "ci-windows-shard-override" -or $section -eq "ci-windows-shard-large-override") {
+                    if ($line -match "^filter\s*=\s*'([^']+)'" -or $line -match '^filter\s*=\s*"([^"]+)"') { $pendingFilter = $Matches[1] }
+                    elseif ($line -match '^test-group\s*=\s*"([^"]+)"' -or $line -match "^test-group\s*=\s*'([^']+)'") { $pendingGroup = $Matches[1] }
                 }
             }
             & $flushOverride
         }
 
+        $rules = if ($useLargeProfile -and $largeRules.Count -gt 0) { $largeRules } else { $baseRules }
         if ($groupLimits.Count -eq 0 -or $rules.Count -eq 0) {
-            $groupLimits.Clear()
-            $rules.Clear()
-            $groupLimits["windows-subprocess-heavy"] = 3
-            $groupLimits["windows-ord-property"] = 3
+            $groupLimits.Clear(); $rules = [System.Collections.Generic.List[object]]::new()
+            $fallbackLimit = if ($useLargeProfile) { 6 } else { 3 }
+            $groupLimits["windows-subprocess-heavy"] = $fallbackLimit
+            $groupLimits["windows-ord-property"] = $fallbackLimit
+            $rules.Add([PSCustomObject]@{ Package = "pqvcs-cli"; TestRegex = '^(backend_prop_git_crash|prop_git_(agent|clean|drift|export|ignore|import|index|no_panic|objects|smudge|undo|verify|wc))::'; Group = "windows-subprocess-heavy" })
             $rules.Add([PSCustomObject]@{
                 Package = "pqvcs-cli"
-                TestRegex = '^(backend_prop_git_crash|prop_git_(agent|clean|drift|export|ignore|import|index|no_panic|objects|smudge|undo|verify|wc))::'
-                Group = "windows-subprocess-heavy"
-            })
-            $rules.Add([PSCustomObject]@{
-                Package = "pqvcs-cli"
-                TestRegex = '^(backend_prop_no_panic|prop_undo|prop_undo_run)::'
+                TestRegex = '^(backend_prop_no_panic|prop_no_escape|prop_undo|prop_undo_run)::'
                 Group = "windows-ord-property"
             })
         }
-
-        return @{
-            GroupLimits = $groupLimits
-            Rules = $rules
-        }
+        return @{ GroupLimits = $groupLimits; Rules = $rules }
     }
 
     function Resolve-WindowsShardTestGroup([string]$packageName, [string]$binaryId, [string]$testName, [hashtable]$groupConfig) {
@@ -1436,14 +1404,14 @@ try {
             $parsed = 0
             if (-not [string]::IsNullOrWhiteSpace($rawValue) -and [int]::TryParse($rawValue.Trim(), [ref]$parsed) -and $parsed -ge 1) { return $parsed }
         }
-        return [Math]::Max(1, [Environment]::ProcessorCount)
+        return [Math]::Min(12, [Math]::Max(1, [Environment]::ProcessorCount))
     }
 
     function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$shardCount, [string]$workspaceRoot, [int]$runnerThreads = 4) {
         $weights = Get-WindowsShardWeights -workspaceRoot $workspaceRoot
-        $groupConfig = Get-WindowsShardTestGroupConfig -workspaceRoot $workspaceRoot
-        $listed = $listJson | ConvertFrom-Json
         $effectiveRunnerThreads = [Math]::Max(1, $runnerThreads)
+        $groupConfig = Get-WindowsShardTestGroupConfig -workspaceRoot $workspaceRoot -runnerThreads $effectiveRunnerThreads
+        $listed = $listJson | ConvertFrom-Json
         $groupNames = @($groupConfig.GroupLimits.Keys | Sort-Object)
         $m7ProbeOverheadMs = if ($null -ne $weights.M7ProbeOverheadMs) { [long]$weights.M7ProbeOverheadMs } else { [long]0 }
 
@@ -1658,7 +1626,9 @@ try {
             [string]$listJson = "",
             [string]$shardedPropertyFilter = "",
             [string]$workspaceRoot,
-            [string]$outputPath
+            [string]$outputPath,
+            [string]$baseProfile = "ci-windows-shard",
+            [int]$runnerThreads = 0
         )
         $clauses = [System.Collections.Generic.List[string]]::new()
         if ($null -ne $AssignedTests) {
@@ -1719,7 +1689,9 @@ try {
         $escapedTomlFilter = $combinedFilter.Replace('\', '\\').Replace('"', '\"')
         $baseConfigPath = Join-Path (Join-Path $workspaceRoot ".config") "nextest.toml"
         $baseConfig = [IO.File]::ReadAllText($baseConfigPath)
-        $profileBlock = "`n[profile.ci-windows-shard-combined]`ninherits = `"ci-windows-shard`"`ndefault-filter = `"$escapedTomlFilter`"`n"
+        $resolvedBaseProfile = if ($baseProfile -eq "ci-windows-shard" -and $runnerThreads -ge 8) { "ci-windows-shard-large" } else { $baseProfile }
+        $threadsLine = if ($runnerThreads -gt 0) { "test-threads = $runnerThreads`n" } else { "" }
+        $profileBlock = "`n[profile.ci-windows-shard-combined]`ninherits = `"$resolvedBaseProfile`"`n${threadsLine}default-filter = `"$escapedTomlFilter`"`n"
         [IO.File]::WriteAllText($outputPath, $baseConfig + $profileBlock, [Text.UTF8Encoding]::new($false))
     }
 
@@ -2148,7 +2120,7 @@ try {
             $localMetadataHandles = $null
             $localMetadataPool = $null
         }
-    } elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $CiPrCore -and -not $isDeferred8WayArchiveShard -and -not $hasPrecomputedFirewallGraph) {
+    } elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $CiPrCore -and -not $isDeferredWeightedArchiveShard -and -not $hasPrecomputedFirewallGraph) {
         Ensure-OfflineCargoMetadata
     }
 
@@ -2535,7 +2507,8 @@ try {
     }
     function Invoke-WeightedArchiveShard(
         [string]$WorkPrefix, [string]$ConfigName, [string]$LogLabel, [string]$StepLabel,
-        [string]$ListFailLabel, [string[]]$ListFilterArgs = @(), [switch]$CheckPreflight, [string]$OrdTestWorkers = ""
+        [string]$ListFailLabel, [string[]]$ListFilterArgs = @(), [switch]$CheckPreflight,
+        [string]$OrdTestWorkers = "", [string]$BaseProfile = "ci-windows-shard"
     ) {
         if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
         $workspaceRoot = (Get-Location).Path
@@ -2554,7 +2527,7 @@ try {
                 $listJson = [IO.File]::ReadAllText($TestListJson)
                 $usedPrecomputedTestList = $true
             } else {
-                $listJson = (cargo-nextest nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @ListFilterArgs --message-format json | Out-String)
+                $listJson = (cargo-nextest nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile $BaseProfile @ListFilterArgs --message-format json | Out-String)
                 if ($LASTEXITCODE -ne 0) { Write-Host "FAILED: $ListFailLabel" -ForegroundColor Red; exit $LASTEXITCODE }
             }
             $shardRunnerThreads = Resolve-WindowsShardRunnerThreads
@@ -2572,7 +2545,7 @@ try {
                 else { Write-Host "==> shard $CiShard/$CiShardCount has no pqvcs-server-sim offline tests; skipping M7 offline isolation preflight probe" -ForegroundColor Cyan }
             }
             $shardConfigPath = Join-Path $shardWorkDir $ConfigName
-            New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
+            New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath -baseProfile $BaseProfile -runnerThreads $shardRunnerThreads
             $hadWorkers = Test-Path Env:ORD_TEST_WORKERS
             $origWorkers = $env:ORD_TEST_WORKERS
             try {
@@ -2662,12 +2635,14 @@ try {
             $prCoreShardSuffix = " (shard ${CiShard}/${CiShardCount})"
         }
         if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
+            $prCoreTestWorkers = Resolve-OrdTestWorkers -DefaultWorkers "1" -CurrentValue $env:ORD_TEST_WORKERS
             Invoke-WeightedArchiveShard `
                 -WorkPrefix "nextest-pr-core-extract-" -ConfigName "nextest-pr-core-shard.toml" `
                 -LogLabel "PR core shard" `
                 -StepLabel "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" `
                 -ListFailLabel "cargo nextest list (archive, Windows PR core crates)$prCoreShardSuffix" `
-                -ListFilterArgs @("-E", "not test(/prop_/)")
+                -ListFilterArgs @("-E", "not test(/prop_/)") `
+                -OrdTestWorkers $prCoreTestWorkers
         } elseif ($ArchiveFile -ne "") {
             if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
             $workspaceRoot = (Get-Location).Path
@@ -2715,7 +2690,16 @@ try {
             if ($CiShard -ne 0) {
                 $faultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
             }
-            if ($ArchiveFile -ne "") {
+            if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
+                Invoke-WeightedArchiveShard `
+                    -WorkPrefix "nextest-fault-extract-" -ConfigName "nextest-fault-shard.toml" `
+                    -LogLabel "FaultTests shard" `
+                    -StepLabel "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" `
+                    -ListFailLabel "cargo nextest list (archive, checkout, bridge and export fault injection)$nextestShardSuffix" `
+                    -ListFilterArgs @("-E", "test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)") `
+                    -BaseProfile "ci-fault" `
+                    -OrdTestWorkers $faultTestWorkers
+            } elseif ($ArchiveFile -ne "") {
                 if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
                     throw "Nextest archive not found: $ArchiveFile"
                 }
@@ -2753,7 +2737,7 @@ try {
         $workspaceRoot = (Get-Location).Path
         $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
         if ($ArchiveFile -ne "") {
-            if ($CiShardCount -eq 8) {
+            if ($CiShardCount -gt 1) {
                 Invoke-WeightedArchiveShard `
                     -WorkPrefix "nextest-extract-" -ConfigName "nextest-shard.toml" `
                     -LogLabel "shard" -StepLabel "cargo nextest run (archive)$nextestShardSuffix" `
@@ -2782,7 +2766,7 @@ try {
         } else {
             $shardConfigDir = $null
             try {
-                if ($CiShardCount -eq 8) {
+                if ($CiShardCount -gt 1) {
                     $shardConfigDir = Join-Path $extractBase ("nextest-shard-config-" + [Guid]::NewGuid().ToString("N"))
                     New-Item -ItemType Directory -Force -Path $shardConfigDir | Out-Null
                     if ($TestListJson -ne "") {
@@ -2803,7 +2787,7 @@ try {
                     $estSpreadSecs = [Math]::Round($partition.EstimatedSpreadMs / 1000.0, 2)
                     Write-Host "==> shard $CiShard/$CiShardCount bin-packed: $($partition.AssignedTests.Count) tests (est. ${estLoadSecs}s; spread est. ${estSpreadSecs}s across $CiShardCount shards)" -ForegroundColor Cyan
                     $shardConfigPath = Join-Path $shardConfigDir "nextest-shard.toml"
-                    New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
+                    New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath -runnerThreads $shardRunnerThreads
                     $env:ORD_TEST_WORKERS = $shardTestWorkers
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --config-file $shardConfigPath --profile ci-windows-shard-combined @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
                 } else {

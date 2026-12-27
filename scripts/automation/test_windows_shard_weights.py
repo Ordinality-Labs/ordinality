@@ -304,6 +304,59 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertEqual(drift2["max_abs_delta_secs"], 0.0)
         self.assertFalse(drift2["drift_exceeded"])
 
+    def test_tail_aware_percentile_and_prop_aggregate_modes(self) -> None:
+        junit_dir = self.tmp_root / "tail-junits"
+        # 5 runs: prop test spikes on run 5 (10, 20, 30, 40, 100);
+        # non-prop test is steady with one outlier (2, 2, 2, 2, 10).
+        prop_times = [10.0, 20.0, 30.0, 40.0, 100.0]
+        plain_times = [2.0, 2.0, 2.0, 2.0, 10.0]
+        for idx, (pt, st) in enumerate(zip(prop_times, plain_times), start=1):
+            self._write_junit(
+                f"tail-junits/run{idx}/shard-1.xml",
+                f"""
+                <?xml version="1.0" encoding="UTF-8"?>
+                <testsuites name="nextest-run" tests="2" failures="0" errors="0" time="{pt + st}">
+                  <testsuite name="pqvcs-cli::cli_core_integration" tests="2">
+                    <testcase name="prop_undo_run::reverts_shard_0" classname="pqvcs-cli::cli_core_integration" time="{pt}" />
+                    <testcase name="cli_git_import::imports_repo" classname="pqvcs-cli::cli_core_integration" time="{st}" />
+                  </testsuite>
+                </testsuites>
+                """,
+            )
+
+        out_p75 = self.tmp_root / "out-p75.json"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(UPDATE_SCRIPT),
+                str(junit_dir),
+                "--output",
+                str(out_p75),
+                "--aggregate",
+                "median",
+                "--prop-aggregate",
+                "p75",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        manifest = json.loads(out_p75.read_text(encoding="utf-8"))
+        # p75 of [10, 20, 30, 40, 100] is 40.0; median of [2, 2, 2, 2, 10] is 2.0.
+        self.assertEqual(
+            manifest["test_weights_secs"]["pqvcs-cli::cli_core_integration::prop_undo_run::reverts_shard_0"],
+            40.0,
+        )
+        self.assertEqual(
+            manifest["test_weights_secs"]["pqvcs-cli::cli_core_integration::cli_git_import::imports_repo"],
+            2.0,
+        )
+
+        # Verify p90 directly via module API: pos = 4 * 0.9 = 3.6 -> 40 + 0.6 * 60 = 76.0.
+        mod = _load_update_module()
+        self.assertEqual(mod._aggregate(prop_times, "p90"), 76.0)
+        self.assertEqual(mod._aggregate([12.5], "p75"), 12.5)
+
     def test_scheduled_refresh_workflow_contract(self) -> None:
         self.assertTrue(REFRESH_WORKFLOW.is_file(), f"Missing {REFRESH_WORKFLOW}")
         text = REFRESH_WORKFLOW.read_text(encoding="utf-8")
@@ -311,6 +364,9 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "schedule:",
             "workflow_dispatch:",
             "windows-shard-junit-*",
+            "windows-fault-shard-junit-*",
+            "windows-pr-core-shard-junit-*",
+            "--prop-aggregate",
             "scripts/update-windows-shard-weights.py",
             "--drift-threshold-secs",
             "steps.refresh.outputs.drift_exceeded == 'true'",

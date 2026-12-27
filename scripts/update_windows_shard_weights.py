@@ -91,6 +91,18 @@ def parse_junit_xml(path: Path) -> list[tuple[str, str, float]]:
     return records
 
 
+def _percentile(values: list[float], pct: float) -> float:
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    pos = (len(ordered) - 1) * (pct / 100.0)
+    lo = math.floor(pos)
+    hi = math.ceil(pos)
+    if lo == hi:
+        return ordered[lo]
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
+
+
 def _aggregate(values: list[float], mode: str) -> float:
     if mode == "median":
         return statistics.median(values)
@@ -98,7 +110,15 @@ def _aggregate(values: list[float], mode: str) -> float:
         return statistics.fmean(values)
     if mode == "max":
         return max(values)
+    if mode == "p75":
+        return _percentile(values, 75.0)
+    if mode == "p90":
+        return _percentile(values, 90.0)
     raise ValueError(f"Unsupported aggregation mode: {mode}")
+
+
+def _is_property_weight_key(key: str) -> bool:
+    return "prop_" in key
 
 
 def load_existing_overhead(path: Path) -> dict[str, float]:
@@ -183,6 +203,7 @@ def build_weights_manifest(
     records: Iterable[tuple[str, str, float]],
     *,
     aggregate_mode: str = "median",
+    prop_aggregate_mode: str | None = None,
     min_test_weight_secs: float = DEFAULT_MIN_TEST_WEIGHT_SECS,
     min_module_weight_secs: float = DEFAULT_MIN_MODULE_WEIGHT_SECS,
     default_weight_secs: float = DEFAULT_WEIGHT_SECS,
@@ -201,15 +222,19 @@ def build_weights_manifest(
             if top_module:
                 per_module[f"{binary_id}::{top_module}"].append(duration)
 
+    effective_prop_mode = prop_aggregate_mode or aggregate_mode
+
     test_weights: dict[str, float] = {}
     for key in sorted(per_test):
-        agg = round(_aggregate(per_test[key], aggregate_mode), 3)
+        mode = effective_prop_mode if _is_property_weight_key(key) else aggregate_mode
+        agg = round(_aggregate(per_test[key], mode), 3)
         if agg >= min_test_weight_secs:
             test_weights[key] = agg
 
     module_weights: dict[str, float] = {}
     for key in sorted(per_module):
-        agg = round(_aggregate(per_module[key], aggregate_mode), 3)
+        mode = effective_prop_mode if _is_property_weight_key(key) else aggregate_mode
+        agg = round(_aggregate(per_module[key], mode), 3)
         if agg >= min_module_weight_secs:
             module_weights[key] = agg
 
@@ -263,9 +288,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--aggregate",
-        choices=("median", "mean", "max"),
+        choices=("median", "mean", "max", "p75", "p90"),
         default="median",
         help="Aggregation mode across multiple runs of the same test (default: median).",
+    )
+    parser.add_argument(
+        "--prop-aggregate",
+        choices=("median", "mean", "max", "p75", "p90"),
+        default=None,
+        help="Optional tail-aware aggregation mode for high-variance property tests/modules (keys containing 'prop_').",
     )
     parser.add_argument(
         "--min-test-weight",
@@ -368,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     manifest = build_weights_manifest(
         all_records,
         aggregate_mode=args.aggregate,
+        prop_aggregate_mode=args.prop_aggregate,
         min_test_weight_secs=args.min_test_weight,
         min_module_weight_secs=args.min_module_weight,
         default_weight_secs=args.default_weight,

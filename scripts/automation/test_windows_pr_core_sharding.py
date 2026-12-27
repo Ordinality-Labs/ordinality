@@ -108,14 +108,26 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
             shard_body,
         )
-        self.assertIn("shard: [1, 2, 3]", shard_body)
+        self.assertIn(
+            "runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.windows_runner || vars.ORD_WINDOWS_RUNNER) || 'windows-latest' }}",
+            shard_body,
+        )
+        self.assertIn(
+            "shard: ${{ fromJSON(needs.scope.outputs.windows_pr_core_shards || '[1,2,3]') }}",
+            shard_body,
+        )
         self.assertIn('RUSTC_WRAPPER: ""', shard_body)
         self.assertIn("PROPTEST_CASES: 32", shard_body)
         self.assertIn("- name: Restore cargo-nextest cache", shard_body)
         self.assertIn("cargo-nextest nextest --version", shard_body)
         self.assertIn("name: windows-pr-core-archive", shard_body)
         self.assertIn(
-            './scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount 3 -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
+            './scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount ${{ needs.scope.outputs.windows_pr_core_shard_count || 3 }} -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json" -JunitOutput "$env:RUNNER_TEMP\\windows-pr-core-shard-${{ matrix.shard }}-junit.xml"',
+            shard_body,
+        )
+        self.assertIn("name: windows-pr-core-shard-junit-${{ matrix.shard }}", shard_body)
+        self.assertIn(
+            "if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository",
             shard_body,
         )
         for forbidden_in_shard in (
@@ -142,17 +154,103 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("WINDOWS_PR_CORE_BUILD_RESULT: ${{ needs.windows_pr_core_build.result }}", windows_gate)
         self.assertIn("WINDOWS_PR_CORE_SHARD_RESULT: ${{ needs.windows_pr_core_shard.result }}", windows_gate)
 
+    def test_windows_shard_plan_and_runner_selector_are_fork_safe(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        expected_runs_on = "runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.windows_runner || vars.ORD_WINDOWS_RUNNER) || 'windows-latest' }}"
+        for job_name in ("windows_shard", "windows_pr_core_shard", "windows_secondary_fault_shard"):
+            self.assertIn(expected_runs_on, _job_body(workflow_text, job_name))
+
+        scope_body = _job_body(workflow_text, "scope")
+        plan_match = re.search(
+            r"python3 - <<'PY' >> \"\$GITHUB_OUTPUT\"\n(.*?)\n          PY",
+            scope_body,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(plan_match, "missing Resolve Windows shard plan python snippet in scope job")
+        assert plan_match is not None
+        plan_script = textwrap.dedent(plan_match.group(1))
+
+        def eval_plan(extra_env: dict[str, str]) -> dict[str, str]:
+            env = {
+                "EVENT_NAME": "push",
+                "HEAD_REPO": "",
+                "BASE_REPO": "Ordinality-Labs/ordinality",
+                "INPUT_WINDOWS_RUNNER": "",
+                "VAR_WINDOWS_RUNNER": "",
+                "VAR_WINDOWS_SHARD_COUNT": "",
+                "VAR_WINDOWS_PR_CORE_SHARD_COUNT": "",
+                "VAR_WINDOWS_FAULT_SHARD_COUNT": "",
+                **extra_env,
+            }
+            proc = subprocess.run(
+                [sys.executable, "-c", plan_script],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return dict(line.split("=", 1) for line in proc.stdout.strip().splitlines() if "=" in line)
+
+        # Unset runner falls back to 8 / 3 / 2.
+        unset = eval_plan({})
+        self.assertEqual(unset["windows_shard_count"], "8")
+        self.assertEqual(json.loads(unset["windows_shards"]), [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual(unset["windows_pr_core_shard_count"], "3")
+        self.assertEqual(unset["windows_fault_shard_count"], "2")
+
+        # Larger runner on push reduces defaults to 4 / 2 / 2.
+        larger_push = eval_plan({"VAR_WINDOWS_RUNNER": "windows-latest-8-cores"})
+        self.assertEqual(larger_push["windows_shard_count"], "4")
+        self.assertEqual(json.loads(larger_push["windows_shards"]), [1, 2, 3, 4])
+        self.assertEqual(larger_push["windows_pr_core_shard_count"], "2")
+        self.assertEqual(json.loads(larger_push["windows_pr_core_shards"]), [1, 2])
+        self.assertEqual(larger_push["windows_fault_shard_count"], "2")
+
+        # Fork PR must NEVER use larger runner counts even when VAR_WINDOWS_RUNNER is set.
+        fork_pr = eval_plan(
+            {
+                "EVENT_NAME": "pull_request",
+                "HEAD_REPO": "external-fork/ordinality",
+                "VAR_WINDOWS_RUNNER": "windows-latest-8-cores",
+                "VAR_WINDOWS_SHARD_COUNT": "2",
+                "VAR_WINDOWS_PR_CORE_SHARD_COUNT": "1",
+            }
+        )
+        self.assertEqual(fork_pr["windows_shard_count"], "8")
+        self.assertEqual(fork_pr["windows_pr_core_shard_count"], "3")
+        self.assertEqual(fork_pr["windows_fault_shard_count"], "2")
+
+        # Non-fork PR with explicit count overrides honors overrides.
+        same_repo_pr = eval_plan(
+            {
+                "EVENT_NAME": "pull_request",
+                "HEAD_REPO": "Ordinality-Labs/ordinality",
+                "VAR_WINDOWS_RUNNER": "windows-latest-16-cores",
+                "VAR_WINDOWS_SHARD_COUNT": "2",
+                "VAR_WINDOWS_PR_CORE_SHARD_COUNT": "1",
+                "VAR_WINDOWS_FAULT_SHARD_COUNT": "1",
+            }
+        )
+        self.assertEqual(same_repo_pr["windows_shard_count"], "2")
+        self.assertEqual(same_repo_pr["windows_pr_core_shard_count"], "1")
+        self.assertEqual(same_repo_pr["windows_fault_shard_count"], "1")
+
     def test_check_ps1_pr_core_archive_and_weighted_sharding_contracts(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn('$isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq "")', text)
         self.assertIn(
-            "if (-not $isDeferred8WayArchiveShard -and -not $CiPrCore) {",
+            "if (-not $isDeferredWeightedArchiveShard -and -not $CiPrCore) {",
             text,
         )
         self.assertIn(
-            '} elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $CiPrCore -and -not $isDeferred8WayArchiveShard -and -not $hasPrecomputedFirewallGraph) {',
+            '} elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $CiPrCore -and -not $isDeferredWeightedArchiveShard -and -not $hasPrecomputedFirewallGraph) {',
             text,
         )
+        self.assertIn(
+            '$prCoreTestWorkers = Resolve-OrdTestWorkers -DefaultWorkers "1" -CurrentValue $env:ORD_TEST_WORKERS',
+            text,
+        )
+        self.assertIn("-OrdTestWorkers $prCoreTestWorkers", text)
         self.assertIn(
             'Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }',
             text,
@@ -261,7 +359,11 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             cfg_text = Path(args[cfg_idx + 1]).read_text(encoding="utf-8")
             log_file = Path(os.environ["STUB_CARGO_LOG"])
             with log_file.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps({"args": args, "config": cfg_text}) + "\\n")
+                handle.write(json.dumps({
+                    "args": args,
+                    "config": cfg_text,
+                    "ord_test_workers": os.environ.get("ORD_TEST_WORKERS"),
+                }) + "\\n")
             print("Summary [ 0.010s] 1 test run: 1 passed, 0 skipped")
             raise SystemExit(0)
             """
@@ -326,6 +428,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                 if line.strip()
             ]
             self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["ord_test_workers"], "1")
             for name in test_names:
                 if f"test(={name})" in records[0]["config"]:
                     assigned.append(name)

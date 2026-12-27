@@ -850,7 +850,17 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             self.assertIn(needle, pr_core_build_body)
 
         pr_core_shard_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_shard")
-        for needle in ("needs: [scope, windows_pr_core_build]", "runs-on: windows-latest", pr_core_if, "PROPTEST_CASES: 32", "name: windows-pr-core-archive", "./scripts/check.ps1 -CiPrCore", "-ArchiveFile", "-TestListJson"):
+        for needle in (
+            "needs: [scope, windows_pr_core_build]",
+            "runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.windows_runner || vars.ORD_WINDOWS_RUNNER) || 'windows-latest' }}",
+            pr_core_if,
+            "PROPTEST_CASES: 32",
+            "name: windows-pr-core-archive",
+            "./scripts/check.ps1 -CiPrCore",
+            "-ArchiveFile",
+            "-TestListJson",
+            "-JunitOutput",
+        ):
             self.assertIn(needle, pr_core_shard_body)
 
         toolchain_action = (

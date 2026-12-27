@@ -28,11 +28,22 @@ class CheckPs1PartitionerModelingMixin:
             text,
         )
 
-        # Both 8-shard call sites must explicitly pass -runnerThreads.
+        # Both weighted partition call sites must explicitly pass -runnerThreads.
         call_sites = re.findall(r"Resolve-WindowsShardPartition\s+[^\n]+", text)
         self.assertEqual(len(call_sites), 2, call_sites)
         for call in call_sites:
             self.assertIn("-runnerThreads", call, call)
+
+        # Generalized weighted partitioning for any CiShardCount > 1, vCPU cap,
+        # large-runner concurrency group scaling, and prop_no_escape fallback regex.
+        self.assertIn("if ($CiShardCount -gt 1) {", text)
+        self.assertNotIn("if ($CiShardCount -eq 8) {", text)
+        self.assertIn("return [Math]::Min(12, [Math]::Max(1, [Environment]::ProcessorCount))", text)
+        self.assertIn(
+            "TestRegex = '^(backend_prop_no_panic|prop_no_escape|prop_undo|prop_undo_run)::'",
+            text,
+        )
+        self.assertIn("ci-windows-shard-large", text)
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_coupled_group_global_slot_scheduling_prevents_hidden_queueing(self) -> None:
@@ -166,3 +177,65 @@ class CheckPs1PartitionerModelingMixin:
 
         # Both M7 tests co-locate onto one shard so the 10s probe is only paid once.
         self.assertEqual(len(m7_shards), 1, f"expected M7 tests to co-locate on 1 shard, got {m7_shards}")
+
+    @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
+    def test_generalized_4_shard_weighted_partitioning_and_large_runner_profile(self) -> None:
+        m = {"ignored": False, "filter-match": {"status": "matches"}}
+        test_names = [f"prop_no_escape::case_{i}" for i in range(8)] + [
+            f"cli_git_import::case_{i}" for i in range(8)
+        ]
+        payload = {
+            "rust-suites": {
+                "pqvcs-cli::cli_core_integration": {
+                    "package-name": "pqvcs-cli",
+                    "binary-id": "pqvcs-cli::cli_core_integration",
+                    "status": "listed",
+                    "testcases": {name: m for name in test_names},
+                }
+            }
+        }
+        weights_path = self.tmp_root / "four-shard-weights.json"
+        weights_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "default_weight_secs": 0.25,
+                    "m7_probe_overhead_secs": 0.0,
+                    "shard_overhead_secs": {"1": 0.0},
+                    "module_weights_secs": {
+                        "pqvcs-cli::prop_no_escape": 30.0,
+                        "pqvcs-cli::cli_git_import": 10.0,
+                    },
+                    "test_weights_secs": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        bin_dir, _log_path, capture_dir = self._install_shard_stubs(payload)
+        archive_path = self.tmp_root / "four-shard-archive.tar.zst"
+        archive_path.write_bytes(b"stub-archive")
+
+        assigned: list[str] = []
+        for shard in range(1, 5):
+            cfg_out = capture_dir / f"four-shard-{shard}.toml"
+            proc = self._run_shard(
+                bin_dir,
+                self.tmp_root / f"four-shard-{shard}.jsonl",
+                cfg_out,
+                shard,
+                shard_count=4,
+                archive_path=archive_path,
+                weights_file=weights_path,
+                runner_threads=8,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn(f"shard {shard}/4 bin-packed:", proc.stdout)
+            self.assertIn("across 4 shards", proc.stdout)
+            cfg_text = cfg_out.read_text(encoding="utf-8")
+            self.assertIn('inherits = "ci-windows-shard-large"', cfg_text)
+            self.assertIn("test-threads = 8", cfg_text)
+            for name in test_names:
+                if f"test(={name})" in cfg_text:
+                    assigned.append(name)
+
+        self.assertEqual(sorted(assigned), sorted(test_names))

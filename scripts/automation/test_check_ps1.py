@@ -386,7 +386,7 @@ def _parse_combined_default_filter(toml_text: str) -> set[tuple[str, str]]:
 
     parsed = tomllib.loads(toml_text)
     profile = parsed["profile"]["ci-windows-shard-combined"]
-    assert profile["inherits"] == "ci-windows-shard"
+    assert profile["inherits"] in ("ci-windows-shard", "ci-windows-shard-large")
     filter_expr = profile["default-filter"]
     if filter_expr == "none()":
         return set()
@@ -580,6 +580,7 @@ class CheckPs1WindowsShardBinPackingTest(CheckPs1PartitionerModelingMixin, unitt
         capture_config: Path,
         shard: int,
         *,
+        shard_count: int = 8,
         archive_path: Path | None = None,
         weights_file: Path | None = None,
         firewall_graph: Path | None = None,
@@ -607,7 +608,7 @@ class CheckPs1WindowsShardBinPackingTest(CheckPs1PartitionerModelingMixin, unitt
         else:
             env.pop("ORD_WINDOWS_SHARD_WEIGHTS_FILE", None)
 
-        ps1_args = ["-CiShard", str(shard), "-CiShardCount", "8"]
+        ps1_args = ["-CiShard", str(shard), "-CiShardCount", str(shard_count)]
         if archive_path is not None:
             ps1_args.extend(["-ArchiveFile", str(archive_path)])
         if firewall_graph is not None:
