@@ -749,3 +749,91 @@ fn cached_trees_handoff_preserves_stats_and_conflict_summaries() {
         "restored TreeCache should reuse preserved trees, stats, and conflict_summaries with zero reads"
     );
 }
+
+#[test]
+fn flatten_entries_scoped_decodes_only_ancestor_and_target_subtrees() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob = |tag: &[u8]| {
+        let obj = pqvcs_kernel::object::Blob {
+            content: tag.to_vec(),
+        };
+        store.put(&obj.encode().unwrap()).unwrap()
+    };
+    let mut flat = BTreeMap::new();
+    for d in 0..10u8 {
+        for s in 0..3u8 {
+            for f in 0..4u8 {
+                let path = format!("pkg_{d:02}/sub_{s}/mod_{f:03}.rs").into_bytes();
+                flat.insert(
+                    path,
+                    Entry {
+                        kind: EntryKind::File,
+                        target: blob(&[d, s, f]),
+                    },
+                );
+            }
+        }
+    }
+    let root = build_tree(&store, &flat).unwrap();
+
+    // Single-file scope: should open ONLY root, pkg_00, and pkg_00/sub_1 (3 trees total).
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    let mut entries = crate::wc::state::FlatEntries::new();
+    cache
+        .flatten_entries_scoped(
+            &root,
+            &[b"pkg_00/sub_1/mod_002.rs".to_vec()],
+            NameFolding::default(),
+            &mut entries,
+            None,
+            EmptyDirs::Keep,
+        )
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries.contains_key(b"pkg_00/sub_1/mod_002.rs".as_slice()));
+    assert_eq!(
+        counting.read_ids().len(),
+        3,
+        "single-file flatten_entries_scoped should open only root + ancestor trees"
+    );
+
+    // Case-insensitive NameFolding scope: should match mixed-case directory and skip siblings.
+    let mut ci_flat = BTreeMap::new();
+    ci_flat.insert(
+        b"Src/Sub/App.rs".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob(b"app"),
+        },
+    );
+    ci_flat.insert(
+        b"Other/Sibling.rs".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob(b"other"),
+        },
+    );
+    let ci_root = build_tree(&store, &ci_flat).unwrap();
+    let ci_counting = CountingStore::new(&store);
+    let mut ci_cache = TreeCache::new(&ci_counting);
+    let mut ci_entries = crate::wc::state::FlatEntries::new();
+    let folding = NameFolding {
+        case: true,
+        normalization: crate::wc::portable::Normalization::None,
+    };
+    ci_cache
+        .flatten_entries_scoped(
+            &ci_root,
+            &[b"src/sub/app.rs".to_vec()],
+            folding,
+            &mut ci_entries,
+            None,
+            EmptyDirs::Keep,
+        )
+        .unwrap();
+    assert_eq!(ci_entries.len(), 1);
+    assert!(ci_entries.contains_key(b"Src/Sub/App.rs".as_slice()));
+    // Only ci_root, Src, and Src/Sub opened — Other is never opened.
+    assert_eq!(ci_counting.read_ids().len(), 3);
+}
