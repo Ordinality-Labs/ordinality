@@ -802,19 +802,10 @@ mod tests {
     use serde_json::json;
 
     use super::super::common::{unsupported_assertion, validate_distinct_endpoint_identities};
-    use super::super::test_support::empty_runtime;
+    use super::super::test_support::{
+        assert_unknown_case_fails_closed, empty_runtime, test_case, FOUR_ENDPOINT_TOPOLOGY_REFS,
+    };
     use super::*;
-
-    fn test_case(case_id: &str) -> Value {
-        json!({
-            "caseId": case_id,
-            "suite": "rollout",
-            "topologyRefs": ["SVC-HOSTED-01", "STORE-PG-01", "BACKUP-CUSTODY-01", "TELEMETRY-01"],
-            "assertions": [
-                {"id": "positive-exact-effect", "expect": "exact positive effect"}
-            ]
-        })
-    }
 
     #[test]
     fn rollout_pin_constants_match_frozen_profile() {
@@ -856,7 +847,7 @@ mod tests {
             "M8Q-ROLL-005",
         ] {
             let err = execute(
-                &test_case(case_id),
+                &test_case("rollout", case_id, FOUR_ENDPOINT_TOPOLOGY_REFS),
                 &json!({"runId": "r1"}),
                 &empty_runtime(),
             )
@@ -871,10 +862,12 @@ mod tests {
 
     #[test]
     fn unknown_rollout_case_and_assertion_fail_closed() {
-        let err = execute(&test_case("M8Q-ROLL-999"), &json!({}), &empty_runtime())
-            .expect_err("unknown rollout case must fail closed");
-        assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
-        assert!(err.contains("M8Q-ROLL-999"));
+        assert_unknown_case_fails_closed(
+            execute,
+            "rollout",
+            "M8Q-ROLL-999",
+            FOUR_ENDPOINT_TOPOLOGY_REFS,
+        );
 
         let err = unsupported_assertion("rollout", "unknown-assertion-id")
             .expect_err("unknown assertion must fail closed");
