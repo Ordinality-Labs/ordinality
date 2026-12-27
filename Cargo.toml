@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/pqvcs-path-guard", "crates/pqvcs-kernel", "crates/pqvcs-kernel-test-support", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-sign-test-support", "crates/pqvcs-cli-core", "crates/pqvcs-cli-bridge-api", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli-runtime", "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-engine", "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-agent", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate", "crates/pqvcs-cli", "crates/pqvcs-cli-test-support", "crates/pqvcs-hosted-client", "crates/pqvcs-platform-signers", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs", "crates/pqvcs-wire-test-support", "crates/pqvcs-proof-verifier", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-hosted-types", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-proofs", "crates/pqvcs-server-sim", "crates/pqvcs-server-sim-test-support", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
+members = ["crates/pqvcs-path-guard", "crates/pqvcs-kernel", "crates/pqvcs-kernel-test-support", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-sign-test-support", "crates/pqvcs-cli-core", "crates/pqvcs-cli-bridge-api", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli-runtime", "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-engine", "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-agent", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate", "crates/pqvcs-cli", "crates/pqvcs-cli-test-support", "crates/pqvcs-hosted-client", "crates/pqvcs-platform-signers", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs", "crates/pqvcs-wire-test-support", "crates/pqvcs-proof-verifier", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-hosted-lifecycle", "crates/pqvcs-server-hosted-ops", "crates/pqvcs-server-hosted-runtime", "crates/pqvcs-server-hosted-types", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-ops-core", "crates/pqvcs-server-ops-workflows", "crates/pqvcs-server-proofs", "crates/pqvcs-server-proofs-aux", "crates/pqvcs-server-proofs-change", "crates/pqvcs-server-proofs-core", "crates/pqvcs-server-proofs-custody", "crates/pqvcs-server-proofs-witness", "crates/pqvcs-server-sim", "crates/pqvcs-server-sim-test-support", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
 default-members = [
     "crates/pqvcs-path-guard",
     "crates/pqvcs-kernel",
@@ -26,11 +26,14 @@ default-members = [
     "crates/pqvcs-wire-proofs",
     "crates/pqvcs-proof-verifier",
     "crates/pqvcs-server-foundation",
-    "crates/pqvcs-server-hosted",
-    "crates/pqvcs-server-hosted-types",
+    "crates/pqvcs-server-hosted-ops",
+    "crates/pqvcs-server-hosted-runtime",
     "crates/pqvcs-server-identity",
-    "crates/pqvcs-server-ops",
-    "crates/pqvcs-server-proofs",
+    "crates/pqvcs-server-ops-core",
+    "crates/pqvcs-server-proofs-change",
+    "crates/pqvcs-server-proofs-core",
+    "crates/pqvcs-server-proofs-custody",
+    "crates/pqvcs-server-proofs-witness",
     "crates/pqvcs-hosted-store",
     "crates/pqvcs-hosted-net",
     "crates/pqvcs-hosted-service",
@@ -155,10 +158,20 @@ pqvcs-server-concealment = { path = "crates/pqvcs-server-concealment" }
 pqvcs-server-foundation = { path = "crates/pqvcs-server-foundation" }
 pqvcs-server-governance = { path = "crates/pqvcs-server-governance" }
 pqvcs-server-hosted = { path = "crates/pqvcs-server-hosted" }
+pqvcs-server-hosted-lifecycle = { path = "crates/pqvcs-server-hosted-lifecycle" }
+pqvcs-server-hosted-ops = { path = "crates/pqvcs-server-hosted-ops" }
+pqvcs-server-hosted-runtime = { path = "crates/pqvcs-server-hosted-runtime" }
 pqvcs-server-hosted-types = { path = "crates/pqvcs-server-hosted-types" }
 pqvcs-server-identity = { path = "crates/pqvcs-server-identity" }
 pqvcs-server-ops = { path = "crates/pqvcs-server-ops" }
+pqvcs-server-ops-core = { path = "crates/pqvcs-server-ops-core" }
+pqvcs-server-ops-workflows = { path = "crates/pqvcs-server-ops-workflows" }
 pqvcs-server-proofs = { path = "crates/pqvcs-server-proofs" }
+pqvcs-server-proofs-aux = { path = "crates/pqvcs-server-proofs-aux" }
+pqvcs-server-proofs-change = { path = "crates/pqvcs-server-proofs-change" }
+pqvcs-server-proofs-core = { path = "crates/pqvcs-server-proofs-core" }
+pqvcs-server-proofs-custody = { path = "crates/pqvcs-server-proofs-custody" }
+pqvcs-server-proofs-witness = { path = "crates/pqvcs-server-proofs-witness" }
 pqvcs-server-error = { path = "crates/pqvcs-server-error" }
 pqvcs-server-qualification = { path = "crates/pqvcs-server-qualification" }
 pqvcs-hosted-net = { path = "crates/pqvcs-hosted-net" }

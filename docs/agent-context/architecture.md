@@ -32,11 +32,21 @@
 - `crates/pqvcs-server-concealment/` - sans-I/O server concealment ACL and borrow-checked `ScopePermit`.
 - `crates/pqvcs-server-foundation/` - sans-I/O server foundation types: identities, time, record codec, wire constants, config, seams, and storage.
 - `crates/pqvcs-server-governance/` - sans-I/O server governance workflows: reviews, carry-forward, holds, conflict resolution, detectors, and harnesses.
-- `crates/pqvcs-server-hosted/` - sans-I/O server hosted archive, exit, review, scope, backup, disposal, tombstones, and stop observation.
+- `crates/pqvcs-server-hosted/` - sans-I/O server hosted facade re-exporting `hosted-runtime`, `hosted-lifecycle`, and `hosted-types`.
+- `crates/pqvcs-server-hosted-lifecycle/` - sans-I/O server hosted lifecycle: artifact ingest/export, backup, disposal, tombstones, and stop observation.
+- `crates/pqvcs-server-hosted-ops/` - sans-I/O server hosted incident, operations telemetry, and terms.
+- `crates/pqvcs-server-hosted-runtime/` - sans-I/O server hosted runtime slice: archive, exit, review, and scope.
 - `crates/pqvcs-server-hosted-types/` - sans-I/O shared hosted core types (`stop_priority`, `prepare`, `git_closure_privacy`, `LandNextAction`) used by `pqvcs-server-hosted` and `pqvcs-server-admission`.
 - `crates/pqvcs-server-identity/` - sans-I/O server identity replay, certificates, signing, delegations, and hard authorization.
-- `crates/pqvcs-server-ops/` - sans-I/O server foundation-only operations: CAS, envelopes, merge, quota, holds, hosted incident, and operations.
-- `crates/pqvcs-server-proofs/` - sans-I/O server proof composition, change proofs, offline bundles, merkle projection, and witness quorum.
+- `crates/pqvcs-server-ops/` - sans-I/O server operations facade re-exporting `ops-core`, `hosted-ops`, and `ops-workflows`.
+- `crates/pqvcs-server-ops-core/` - sans-I/O server core operations imported by proofs: CAS, envelopes, merge, legal holds, redaction, and strict witness.
+- `crates/pqvcs-server-ops-workflows/` - sans-I/O server workflow operations: checkpoints, CI, quota, scan, scheduler, and unpublished work.
+- `crates/pqvcs-server-proofs/` - sans-I/O server proofs facade re-exporting `custody`, `core`, `change`, `witness`, and `aux` proof crates.
+- `crates/pqvcs-server-proofs-aux/` - sans-I/O server auxiliary proof harnesses, proof serving, merkle projection, marker verifier, and checkpoints.
+- `crates/pqvcs-server-proofs-change/` - sans-I/O server change proofs, durable acceptance, and offline bundles.
+- `crates/pqvcs-server-proofs-core/` - sans-I/O server core proof composition, preimages, role paths, and note time.
+- `crates/pqvcs-server-proofs-custody/` - sans-I/O server custody proofs: genesis container, external pins, intake fence, and floor custody.
+- `crates/pqvcs-server-proofs-witness/` - sans-I/O server publication pairs, witness quorum, hosted witness, and intake reconciliation.
 - `crates/pqvcs-server-error/` - shared server error types.
 - `crates/pqvcs-server-qualification/` - server qualification contracts.
 - `crates/pqvcs-server-sim/` - integration simulation and scenarios.
