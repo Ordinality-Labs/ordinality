@@ -305,6 +305,23 @@ pub(super) fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
     }
 }
 
+pub(super) fn try_run_top_level_help(raw_args: &[OsString]) -> Option<std::process::ExitCode> {
+    let top_help = resolve_top_level_help(
+        raw_args,
+        || std::io::IsTerminal::is_terminal(&std::io::stdout()),
+        || std::io::IsTerminal::is_terminal(&std::io::stderr()),
+    )?;
+    match top_help.stream {
+        TopLevelHelpStream::Stdout => {
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), top_help.text.as_bytes());
+        }
+        TopLevelHelpStream::Stderr => {
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), top_help.text.as_bytes());
+        }
+    }
+    Some(std::process::ExitCode::from(top_help.exit_code))
+}
+
 mod top_level;
 
 #[cfg(test)]
