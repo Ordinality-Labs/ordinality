@@ -773,11 +773,14 @@ cat "{caches_file.as_posix()}"
             ("sentry-sidecar-cargo-registry-Linux-X64-tc1-lock1", "sentry-sidecar-cargo-registry-Linux-X64"),
             ("sentry-sidecar-cargo-registry-Linux-X64-src-tc1-lock1", "sentry-sidecar-cargo-registry-Linux-X64"),
             ("sentry-sidecar-cargo-registry-Windows-X64-src-tc1-lock1", "sentry-sidecar-cargo-registry-Windows-X64"),
+            ("sentry-sidecar-cargo-registry-packed-Linux-X64-tc1-lock1", "sentry-sidecar-cargo-registry-packed-Linux-X64"),
+            ("sentry-sidecar-cargo-registry-packed-Windows-X64-tc1-lock1", "sentry-sidecar-cargo-registry-packed-Windows-X64"),
         ):
             self.assertEqual(mod.classify_cache_key(key), ("sentry-sidecar", expected_group))
         for unmanaged in (
             "sentry-sidecar-target-Linux-X64",
             "sentry-sidecar-cargo-registry-Linux-X64",
+            "sentry-sidecar-cargo-registry-packed-Linux-X64",
             "sentry-sidecar-other-Linux-X64-abc",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)

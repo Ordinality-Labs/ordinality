@@ -65,7 +65,8 @@ ACTION_BUILD_KEY_RE = re.compile(
 )
 ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
 SENTRY_SIDECAR_KEY_RE = re.compile(
-    r"^(sentry-sidecar-(?:target|cargo-registry)-[^-]+-[^-]+)-"
+    r"^(sentry-sidecar-(?:target|cargo-registry-packed|cargo-registry)-(?:Linux|Windows|macOS)-[^-]+)-",
+    re.IGNORECASE,
 )
 AWS_LC_PREFIX_KEY_RE = re.compile(
     r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-",
