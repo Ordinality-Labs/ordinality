@@ -340,7 +340,13 @@ pub mod smoke {
         let line = ok(&env.run(["--version"]));
         assert!(line.starts_with("pqvcs-sign "), "{line}");
         assert!(
-            line.contains("(default build; signs with id-MLDSA87-ECDSA-P384-SHA512)"),
+            line.contains(
+                "(default build; signs with id-MLDSA87-ECDSA-P384-SHA512; https-transport "
+            ),
+            "{line}"
+        );
+        assert!(
+            line.contains("https-transport enabled)") || line.contains("https-transport disabled)"),
             "{line}"
         );
     }
