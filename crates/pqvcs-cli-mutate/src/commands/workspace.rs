@@ -20,7 +20,9 @@ use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::worktree::{prepare_linked_worktree, remove_linked_worktree};
+use crate::git::worktree::{
+    prepare_linked_worktree, remove_linked_worktree, LinkedWorktreeOutcome,
+};
 use crate::json::{self, Json};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
@@ -122,8 +124,11 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
         &ws_root,
         args.revision.as_deref(),
         |repo, idx, path, base_rev| {
-            let outcome = prepare_linked_worktree(repo, idx, path, base_rev)?;
-            Ok((outcome.attached_or_created, outcome.created_new))
+            let LinkedWorktreeOutcome {
+                attached_or_created,
+                created_new,
+            } = prepare_linked_worktree(repo, idx, path, base_rev)?;
+            Ok((attached_or_created, created_new))
         },
         remove_linked_worktree,
     )?;

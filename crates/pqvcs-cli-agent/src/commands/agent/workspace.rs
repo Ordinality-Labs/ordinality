@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use pqvcs_cli_engine::commands::workspace_lifecycle::{
     forget_secondary_workspace, provision_secondary_workspace,
 };
-use pqvcs_cli_git::git::worktree::{prepare_linked_worktree, remove_linked_worktree};
+use pqvcs_cli_git::git::worktree::{
+    prepare_linked_worktree, remove_linked_worktree, LinkedWorktreeOutcome,
+};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
@@ -129,8 +131,11 @@ pub(super) fn acquire_agent_workspace(
         &ws_root,
         args.base.as_deref(),
         |repo, idx, path, base_rev| {
-            let outcome = prepare_linked_worktree(repo, idx, path, base_rev)?;
-            Ok((outcome.attached_or_created, outcome.created_new))
+            let LinkedWorktreeOutcome {
+                attached_or_created,
+                created_new,
+            } = prepare_linked_worktree(repo, idx, path, base_rev)?;
+            Ok((attached_or_created, created_new))
         },
         remove_linked_worktree,
     )?;
