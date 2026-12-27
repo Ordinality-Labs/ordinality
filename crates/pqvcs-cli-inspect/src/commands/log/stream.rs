@@ -21,12 +21,14 @@ use super::super::rev_order::{
 };
 use super::super::tree_path::TreeEntry;
 use super::format::{classify_node, revision_patch_lines};
+use super::template::TemplateState;
 use super::{
     empty_revisions_output, matches_paths, revision_file_details, Listing, RevisionQuery,
     RowDecorations,
 };
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
+use crate::prefs::LogPlaceholder;
 use crate::term::MIN_UNIQUE_PREFIX;
 use crate::wc::tree::TreeCache;
 
@@ -179,6 +181,24 @@ impl<S: ObjectStore> Listing<'_, S> {
             tag_map,
             patch_filters,
         };
+        let empty_conflicts: HashMap<ObjectId, bool> = HashMap::new();
+        let mut tpl_state = query
+            .template
+            .map(|t| {
+                self.prepare_template_state(
+                    t,
+                    &[],
+                    changes,
+                    view,
+                    (
+                        &decorations.branch_map,
+                        &decorations.tag_map,
+                        &empty_conflicts,
+                        decorations.working_copy,
+                    ),
+                )
+            })
+            .transpose()?;
 
         let grep_needle = query.grep.map(str::to_lowercase);
         let author_needle = query.author.map(str::to_lowercase);
@@ -246,6 +266,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                             parents,
                             false,
                             &decorations,
+                            tpl_state.as_mut(),
                             query,
                             changes,
                             &mut tree_cache,
@@ -270,6 +291,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                             Vec::new(),
                             true,
                             &decorations,
+                            tpl_state.as_mut(),
                             query,
                             changes,
                             &mut tree_cache,
@@ -296,6 +318,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                 Vec::new(),
                 true,
                 &decorations,
+                tpl_state.as_mut(),
                 query,
                 changes,
                 &mut tree_cache,
@@ -374,6 +397,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         parents: Vec<ObjectId>,
         is_last: bool,
         decorations: &StreamDecorations<'_>,
+        tpl_state: Option<&mut TemplateState<'_>>,
         query: &RevisionQuery<'_>,
         changes: &mut HashMap<ObjectId, Change>,
         tree_cache: &mut TreeCache<'_>,
@@ -425,6 +449,17 @@ impl<S: ObjectStore> Listing<'_, S> {
             .get(id)
             .map_or(&[][..], Vec::as_slice);
         let tags = decorations.tag_map.get(id).map_or(&[][..], Vec::as_slice);
+        let tpl_pair = if let Some((template, state)) = query.template.zip(tpl_state) {
+            state.set_stream_conflict(has_conflict);
+            if template.uses_placeholder(LogPlaceholder::Empty)
+                && self.is_revision_empty(id, changes)?
+            {
+                state.mark_empty(id.clone());
+            }
+            Some((template, state))
+        } else {
+            None
+        };
 
         if let Some(renderer) = graph {
             let remotes = decorations
@@ -433,10 +468,10 @@ impl<S: ObjectStore> Listing<'_, S> {
                 .map_or(&[][..], Vec::as_slice);
             let is_agent = self.idx.creator(id).is_some_and(|op| op.run.is_some());
             let kind = classify_node(is_wc, has_conflict, is_agent);
-            let row = match query.template {
-                Some(template) => self.render_template(
-                    template, id, &change, branches, tags, is_wc, change_u, rev_u,
-                )?,
+            let row = match tpl_pair {
+                Some((template, state)) => {
+                    self.render_template(template, state, id, &change, change_u, rev_u)?
+                }
                 None => self.revision_row_with_prefixes(
                     id,
                     &change,
@@ -460,10 +495,8 @@ impl<S: ObjectStore> Listing<'_, S> {
             };
             renderer.render_node(&node, is_last, out);
         } else {
-            if let Some(template) = query.template {
-                let row = self.render_template(
-                    template, id, &change, branches, tags, is_wc, change_u, rev_u,
-                )?;
+            if let Some((template, state)) = tpl_pair {
+                let row = self.render_template(template, state, id, &change, change_u, rev_u)?;
                 let _ = writeln!(out, "{row}");
             } else {
                 let marker = if is_wc {

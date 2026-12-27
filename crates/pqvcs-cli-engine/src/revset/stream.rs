@@ -839,7 +839,17 @@ impl StreamPlanner<'_> {
                     Ok(None)
                 }
             }
-            RevsetExpr::Descendants(_) | RevsetExpr::Children(_) | RevsetExpr::Heads(_) => Ok(None),
+            RevsetExpr::Descendants(_)
+            | RevsetExpr::Children(_)
+            | RevsetExpr::Heads(_)
+            | RevsetExpr::Roots(_)
+            | RevsetExpr::ForkPoint(_)
+            | RevsetExpr::WorkingCopies
+            | RevsetExpr::Trunk
+            | RevsetExpr::Mutable
+            | RevsetExpr::Immutable
+            | RevsetExpr::Bookmarks(_)
+            | RevsetExpr::DagRange { .. } => Ok(None),
         }
     }
 
@@ -965,6 +975,7 @@ pub fn plan_log_stream<'a>(
         return Ok(LogStreamPlan::Lazy(Box::new(stream)));
     }
 
+    let revset_prefs = super::RevsetPrefs::load_if_needed(repo.dir(), &combined)?;
     let mut eval = Evaluator {
         store,
         hash: repo.config().hash,
@@ -975,6 +986,8 @@ pub fn plan_log_stream<'a>(
         remotes: &remotes,
         ctx,
         aliases,
+        revset_prefs,
+        config_depth: 0,
         all_cache: None,
         changes,
         children_cache: None,

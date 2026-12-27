@@ -17,7 +17,7 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::pack::write_pack_stream;
 #[cfg(debug_assertions)]
-use pqvcs_kernel::store::pack::write_v1_pack;
+use pqvcs_kernel::store::pack::{write_v1_pack, write_v2_pack_stream};
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 
 use crate::reference::hash::digest_by_name;
@@ -193,28 +193,31 @@ fn verify_pack_case(case: &Case, expected_version: u8) {
     }
 
     if expected_version == 2 {
-        let summary = write_pack_stream(&write_packs, k_alg, ids, |id| {
-            Ok(map.get(id).unwrap().clone())
-        })
-        .unwrap();
-        assert_eq!(
-            summary.pack_path.file_stem().unwrap().to_str().unwrap(),
-            pack_name,
-            "{}: kernel v2 pack_name",
-            case.id
-        );
-        assert_eq!(
-            fs::read(&summary.pack_path).unwrap().as_slice(),
-            pack_bytes,
-            "{}: kernel v2 pack bytes",
-            case.id
-        );
-        assert_eq!(
-            fs::read(&summary.idx_path).unwrap().as_slice(),
-            idx_bytes,
-            "{}: kernel v2 idx bytes",
-            case.id
-        );
+        #[cfg(debug_assertions)]
+        {
+            let summary = write_v2_pack_stream(&write_packs, k_alg, ids, |id| {
+                Ok(map.get(id).unwrap().clone())
+            })
+            .unwrap();
+            assert_eq!(
+                summary.pack_path.file_stem().unwrap().to_str().unwrap(),
+                pack_name,
+                "{}: kernel v2 pack_name",
+                case.id
+            );
+            assert_eq!(
+                fs::read(&summary.pack_path).unwrap().as_slice(),
+                pack_bytes,
+                "{}: kernel v2 pack bytes",
+                case.id
+            );
+            assert_eq!(
+                fs::read(&summary.idx_path).unwrap().as_slice(),
+                idx_bytes,
+                "{}: kernel v2 idx bytes",
+                case.id
+            );
+        }
     } else {
         #[cfg(debug_assertions)]
         {
