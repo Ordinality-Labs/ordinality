@@ -472,6 +472,124 @@ fn workspace_add_and_rollback_succeed_with_ord_git_and_nonexistent_path() {
 }
 
 #[test]
+fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
+    let ord = OrdHarness::new("linked-wt-bridge");
+    git_ok(&ord, &["init", "--quiet", "--template=", "-b", "main"]);
+    fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
+    git_ok(&ord, &["add", "base.txt"]);
+    git_ok(&ord, &["commit", "-m", "initial"]);
+
+    // Add a shared ignore pattern in primary `.git/info/exclude`.
+    let common_exclude = ord.work().join(".git/info/exclude");
+    fs::create_dir_all(common_exclude.parent().unwrap()).unwrap();
+    let mut exclude_content = fs::read_to_string(&common_exclude).unwrap_or_default();
+    exclude_content.push_str("\n*.ignored-by-common\n");
+    fs::write(&common_exclude, exclude_content).unwrap();
+
+    // Install a shared executable `pre-commit` hook in primary `.git/hooks`.
+    let hook_marker_name = "shared-hook-ran.ignored-by-common";
+    #[cfg(windows)]
+    let shared_hook = ord.work().join(".git/hooks/pre-commit.cmd");
+    #[cfg(not(windows))]
+    let shared_hook = ord.work().join(".git/hooks/pre-commit");
+    fs::create_dir_all(shared_hook.parent().unwrap()).unwrap();
+    #[cfg(windows)]
+    {
+        fs::write(
+            &shared_hook,
+            format!("@echo off\r\necho ran> {hook_marker_name}\r\nexit /b 0\r\n"),
+        )
+        .unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(
+            &shared_hook,
+            format!("#!/bin/sh\necho ran > {hook_marker_name}\nexit 0\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&shared_hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // 1. `ord init` inside a linked Git worktree reports shared hooks in common_dir/hooks.
+    let wt_init = ord.work().parent().unwrap().join("wt-init");
+    git_ok(
+        &ord,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-init-branch",
+            wt_init.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let init_out = ok(ord_in(&ord, &wt_init, &["init"]));
+    let init_text = stdout(&init_out);
+    assert!(
+        init_text.contains("note: detected Git hooks (pre-commit)"),
+        "expected shared hook onboarding notice in ord init output:\n{init_text}"
+    );
+
+    // 2. Snapshots in the linked worktree honor `common_dir/info/exclude` and
+    //    bridged `pre-commit` hooks run without missing-config errors.
+    ok(ord_in(
+        &ord,
+        &wt_init,
+        &["config", "set", "git_hooks", "true"],
+    ));
+    fs::write(wt_init.join("keep.txt"), b"tracked\n").unwrap();
+    fs::write(wt_init.join("skip.ignored-by-common"), b"ignored\n").unwrap();
+
+    let status_before = ok(ord_in(&ord, &wt_init, &["status"]));
+    let status_before_text = stdout(&status_before);
+    assert!(
+        status_before_text.contains("keep.txt"),
+        "expected keep.txt in status:\n{status_before_text}"
+    );
+    assert!(
+        !status_before_text.contains("skip.ignored-by-common"),
+        "common_dir/info/exclude pattern must be ignored in linked worktree:\n{status_before_text}"
+    );
+
+    ok(ord_in(&ord, &wt_init, &["save", "-m", "linked wt save"]));
+    assert!(
+        wt_init.join(hook_marker_name).is_file(),
+        "expected bridged shared pre-commit hook to run during ord save in linked worktree"
+    );
+
+    // `ord status` on the clean linked worktree succeeds (using common_dir/config fast path).
+    let status_after = ok(ord_in(&ord, &wt_init, &["status"]));
+    assert!(
+        !stdout(&status_after).contains("skip.ignored-by-common"),
+        "{}",
+        stdout(&status_after)
+    );
+
+    // 3. `ord git colocate` inside a linked Git worktree reports shared hooks in common_dir/hooks.
+    let wt_colocate = ord.work().parent().unwrap().join("wt-colocate");
+    git_ok(
+        &ord,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-colocate-branch",
+            wt_colocate.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    ok(ord_in(&ord, &wt_colocate, &["init", "--no-git"]));
+    let colocate_out = ok(ord_in(&ord, &wt_colocate, &["git", "colocate"]));
+    let colocate_text = stdout(&colocate_out);
+    assert!(
+        colocate_text.contains("note: detected Git hooks (pre-commit)"),
+        "expected shared hook onboarding notice in ord git colocate output:\n{colocate_text}"
+    );
+}
+
+#[test]
 fn secondary_workspace_switch_and_restore_isolate_wc_state_journal() {
     let ord = OrdHarness::new("ws-secondary-journal-isolation");
     ok(ord_command(&ord, &["init", "--no-git"]));
