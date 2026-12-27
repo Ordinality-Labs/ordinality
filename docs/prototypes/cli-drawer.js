@@ -7,9 +7,11 @@
     var announceAlert = ctx.announceAlert;
     var announceStatus = ctx.announceStatus;
     var appendCliLog = ctx.appendCliLog;
+    var cliEnvelope = ctx.cliEnvelope;
     var escapeHtml = ctx.escapeHtml;
     var evaluateProofBundle = ctx.evaluateProofBundle;
     var formatActionStreamAnnouncement = ctx.formatActionStreamAnnouncement;
+    var getActionLogUndo = ctx.getActionLogUndo || function () { return null; };
     var getParkedCount = ctx.getParkedCount;
     var getSelectedActionLogEntry = ctx.getSelectedActionLogEntry;
     var matchesActionLogFilters = ctx.matchesActionLogFilters;
@@ -17,6 +19,7 @@
     var renderActionLog = ctx.renderActionLog;
     var renderConflictResolver = ctx.renderConflictResolver;
     var renderOfflineProofs = ctx.renderOfflineProofs;
+    var shellBus = ctx.shellBus || {};
     var syncSharedRevisionContext = ctx.syncSharedRevisionContext;
 
     /* ── CLI Drawer Rendering & Local Command Execution ───────────────────── */
@@ -93,6 +96,7 @@
       var cmdHead = tokens[0] === 'ord' ? tokens[1] || '' : tokens[0];
       var args = tokens[0] === 'ord' ? tokens.slice(2) : tokens.slice(1);
       var displayCmd = '$ ' + (tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed);
+      var repoLabel = state.data.repo.name + ' @ ' + state.data.repo.branch;
 
       if (cmdHead === 'status') {
         var unresolvedConflicts = state.data.conflicts.filter(function (c) {
@@ -100,24 +104,45 @@
         }).length;
         var parked = getParkedCount();
         var drift = state.data.repo.uncommittedDrift || 0;
+        var wantsJson = args.indexOf('--json') !== -1;
         var out =
-          'colocated .ord <-> .git (' +
-          (drift > 0 ? 'drift detected' : 'synced') +
-          ') | ' +
-          unresolvedConflicts +
-          ' conflicted ' +
-          (unresolvedConflicts === 1 ? 'file' : 'files') +
-          ' | ' +
-          parked +
-          ' parked ' +
-          (parked === 1 ? 'revision' : 'revisions') +
-          ' | ' +
-          drift +
-          ' uncommitted drift | ' +
-          state.data.actionLog.length +
-          ' operations';
+          wantsJson && typeof cliEnvelope === 'function'
+            ? cliEnvelope('status', {
+                repo: repoLabel,
+                head: '#' + state.activeRevId,
+                colocated: drift > 0 ? 'drift detected' : 'synced',
+                unresolved_conflicts: unresolvedConflicts,
+                parked_revisions: parked,
+                uncommitted_drift: drift,
+                operations: state.data.actionLog.length
+              })
+            : 'repo: ' +
+              repoLabel +
+              ' | colocated .ord <-> .git (' +
+              (drift > 0 ? 'drift detected' : 'synced') +
+              ') | ' +
+              unresolvedConflicts +
+              ' conflicted ' +
+              (unresolvedConflicts === 1 ? 'file' : 'files') +
+              ' | ' +
+              parked +
+              ' parked ' +
+              (parked === 1 ? 'revision' : 'revisions') +
+              ' | ' +
+              drift +
+              ' uncommitted drift | ' +
+              state.data.actionLog.length +
+              ' operations';
         appendCliLog(displayCmd, out);
-        announceStatus(out);
+        announceStatus(
+          'ord status exited 0 for ' +
+            repoLabel +
+            '. ' +
+            unresolvedConflicts +
+            ' conflicted, ' +
+            parked +
+            ' parked.'
+        );
         return;
       }
 
@@ -127,43 +152,35 @@
           authorIdx = args.indexOf('--actor');
         }
         var nodeIdx = args.indexOf('--node');
+        var hasExplicitFilter = false;
         if (authorIdx !== -1 && args[authorIdx + 1]) {
           var reqAuthor = args[authorIdx + 1].toLowerCase();
           if (['all', 'human', 'agent', 'bridge'].indexOf(reqAuthor) !== -1) {
             state.actionLogFilter = reqAuthor;
             state.actionLogNode = 'all';
+            hasExplicitFilter = true;
           }
         } else if (nodeIdx !== -1 && args[nodeIdx + 1]) {
           state.actionLogNode = args[nodeIdx + 1];
           state.actionLogFilter = 'all';
+          hasExplicitFilter = true;
         } else if (args.length === 0) {
           state.actionLogFilter = 'all';
           state.actionLogNode = 'all';
         }
         var visibleCount = renderActionLog();
-        var matchingItems = (state.data.actionLog || []).filter(matchesActionLogFilters);
-        var logOut =
-          matchingItems.length === 0
-            ? '0 matching action log events.'
-            : matchingItems
-                .map(function (item) {
-                  return (
-                    '#' +
-                    item.id +
-                    '  ' +
-                    (item.node || item.delegationNode) +
-                    '  ' +
-                    item.title +
-                    (item.reverted ? ' (Reverted)' : '')
-                  );
-                })
-                .join('\n');
+        var logOut = shellBus.formatCliLogOutput
+          ? shellBus.formatCliLogOutput(state, repoLabel, hasExplicitFilter, matchesActionLogFilters)
+          : 'repo: ' + repoLabel;
         appendCliLog(displayCmd, logOut);
-        announceStatus(formatActionStreamAnnouncement(visibleCount));
+        announceStatus(
+          'ord log exited 0 for ' + repoLabel + '. ' + formatActionStreamAnnouncement(visibleCount)
+        );
         return;
       }
 
       if (cmdHead === 'undo') {
+        var undoCfg = getActionLogUndo();
         var isDryRun = args.indexOf('--dry-run') !== -1 || args.indexOf('-n') !== -1;
         var targetToken = extractUndoTargetToken(args);
         var targetOp = findActionLogOpByTarget(targetToken);
@@ -174,7 +191,8 @@
           return;
         }
         syncSharedRevisionContext(targetOp.id, {});
-        if (targetOp.id === '4091') {
+        var isUndoTarget = undoCfg ? targetOp.id === undoCfg.targetRevId : targetOp.id === '4091';
+        if (isUndoTarget) {
           state.actionLogDryRunOpen = true;
         }
         var pathsList = (targetOp.paths && targetOp.paths.length > 0 ? targetOp.paths : ['working-copy']).join(', ');
@@ -201,7 +219,7 @@
           announceStatus(dryMsg);
         } else {
           targetOp.reverted = true;
-          if (targetOp.id === '4091') {
+          if (isUndoTarget) {
             state.actionLogUndoConfirmed = true;
           }
           renderActionLog();
@@ -239,14 +257,14 @@
           (requestedBundle && requestedBundle.bundleId) ||
           (selectedAction && selectedAction.proofId) ||
           state.selectedProofId ||
-          'pcc_8f2a9c41';
+          (state.data.proofBundles[0] && state.data.proofBundles[0].bundleId);
         var bundle =
           requestedBundle ||
           state.data.proofBundles.find(function (b) {
             return b.bundleId === bundleId;
           }) ||
           state.data.proofBundles[0];
-        var proofOut = 'ACCEPTED (EXIT 0) | 0 network calls';
+        var proofOut = 'repo: ' + repoLabel + ' | ACCEPTED (EXIT 0) | 0 network calls';
         if (bundle) {
           var verification = evaluateProofBundle(bundle);
           state.proofVerifications[bundle.bundleId] = verification;
@@ -259,16 +277,14 @@
           var hashCheck = verification.checks.find(function (c) { return c.key === 'treeHash'; });
           var sigStatus = sigCheck ? sigCheck.status : 'PASS';
           var hashStatus = hashCheck ? hashCheck.status : 'PASS';
+          var prefix = 'repo: ' + repoLabel + ' | ' + bundle.bundleId + ' (' + bundle.changeId + '): ';
           if (verification.verdict === 'refused') {
             var code =
               verification.firstRefusal && verification.firstRefusal.code
                 ? verification.firstRefusal.code
                 : 'PROOF_REFUSED';
             proofOut =
-              bundle.bundleId +
-              ' (' +
-              bundle.changeId +
-              '): ' +
+              prefix +
               verification.badgeText +
               ' | ' +
               code +
@@ -279,20 +295,14 @@
               ' | 0 network calls';
           } else if (verification.verdict === 'incomplete') {
             proofOut =
-              bundle.bundleId +
-              ' (' +
-              bundle.changeId +
-              '): ' +
+              prefix +
               verification.badgeText +
               ' | missing [' +
               verification.missingObjects.join(', ') +
               '] | 0 network calls';
           } else {
             proofOut =
-              bundle.bundleId +
-              ' (' +
-              bundle.changeId +
-              '): ' +
+              prefix +
               verification.badgeText +
               ' | ML-DSA-87 + ECDSA P-384 ' +
               sigStatus +
