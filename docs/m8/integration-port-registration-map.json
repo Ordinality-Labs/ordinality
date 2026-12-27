@@ -48,8 +48,8 @@
         "path": "Cargo.lock",
         "role": "lockfile",
         "required": true,
-        "bytes": 51096,
-        "sha384": "sha384:837fd2e4d80a67f0e5833098fc66d76aacd3140ea5a90aa602670fb9933e8d19689af46ec0165d1a107989061d5abccb",
+        "bytes": 51116,
+        "sha384": "sha384:0a2db72681f2560979eb8a89b1272043412e42a9b96ad0ce7d6c6337ec9ef0319ba3b22d031b4d4cf4da40f22da31cfb",
         "notes": "locked dependency resolution; any mutation requires integrator review"
       },
       {
@@ -440,8 +440,8 @@
         "path": "crates/pqvcs-cli-rehearse/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1425,
-        "sha384": "sha384:15e8976a65e24f3a27c67e6acb6ba81c037badca791aa44ffbc6905898848f3eb1b65d39a84c5830cb4144f9d18ec410",
+        "bytes": 1623,
+        "sha384": "sha384:e3f03ef03e311ba09cda2f1f618875cb01f0be1b133b678505f3236d61f49354c9280947375dfc72ad053d5e73e812c9",
         "notes": "integrator-owned manifest for pqvcs-cli-rehearse"
       },
       {
@@ -556,8 +556,8 @@
       "registryPackageCount": 176,
       "pin": {
         "path": "Cargo.lock",
-        "bytes": 51096,
-        "sha384": "sha384:837fd2e4d80a67f0e5833098fc66d76aacd3140ea5a90aa602670fb9933e8d19689af46ec0165d1a107989061d5abccb"
+        "bytes": 51116,
+        "sha384": "sha384:0a2db72681f2560979eb8a89b1272043412e42a9b96ad0ce7d6c6337ec9ef0319ba3b22d031b4d4cf4da40f22da31cfb"
       }
     },
     "workspaceManifest": {
