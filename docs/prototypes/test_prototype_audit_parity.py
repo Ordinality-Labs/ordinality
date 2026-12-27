@@ -7,14 +7,20 @@ import unittest
 from pathlib import Path
 
 try:
-    from docs.prototypes.prototype_audit import audit_live_prototype_execution, audit_walkthrough_pages
+    from docs.prototypes.prototype_audit import (
+        audit_live_prototype_execution,
+        audit_walkthrough_pages,
+    )
     from docs.prototypes.prototype_content_audit import (
         audit_cli_commands,
         audit_distribution_honesty,
         extract_ord_commands_from_text,
     )
 except ModuleNotFoundError:
-    from prototype_audit import audit_live_prototype_execution, audit_walkthrough_pages  # type: ignore[import-not-found,no-redef]
+    from prototype_audit import (  # type: ignore[import-not-found,no-redef]
+        audit_live_prototype_execution,
+        audit_walkthrough_pages,
+    )
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         audit_cli_commands,
         audit_distribution_honesty,
