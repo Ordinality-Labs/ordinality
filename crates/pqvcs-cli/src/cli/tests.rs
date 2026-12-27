@@ -702,6 +702,9 @@ fn unified_short_flags_output_aliases_quiet_and_provenance_json_parse() {
         &["rebase", "-f", "-d", "@"][..],
         &["merge", "-f", "@", "@-"],
         &["duplicate", "-f", "@"],
+        &["cherry-pick", "-f", "@"],
+        &["cherry-pick", "-n", "--no-commit", "@"],
+        &["pick", "-f", "@"],
         &["resolve", "-f", "--all"],
         &["restore", "-f", "a.txt"],
         &["apply", "-f", "patch.diff"],
@@ -842,4 +845,9 @@ fn builtin_commands_matches_clap_subcommands_without_duplicates() {
         builtin_commands, clap_commands,
         "prefs::BUILTIN_COMMANDS drifted from clap top-level subcommands"
     );
+}
+
+#[test]
+fn prerendered_top_level_help_matches_build_cli_command_byte_for_byte() {
+    super::help::tests::assert_prerendered_top_level_help_parity();
 }
