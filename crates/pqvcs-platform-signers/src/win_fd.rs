@@ -80,6 +80,7 @@ pub fn open_status_fd(fd: u32) -> io::Result<File> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]
