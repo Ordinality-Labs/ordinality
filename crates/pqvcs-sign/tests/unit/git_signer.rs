@@ -1,9 +1,9 @@
 #[cfg(debug_assertions)]
 use std::sync::{Arc, Mutex};
 
-use pqvcs_sign::git_signer::{armor_signature, dearmor_signature, PGP_BEGIN, PGP_END};
 #[cfg(debug_assertions)]
 use pqvcs_sign::git_signer::StatusSink;
+use pqvcs_sign::git_signer::{armor_signature, dearmor_signature, PGP_BEGIN, PGP_END};
 
 #[test]
 fn armor_and_dearmor_round_trip() {
