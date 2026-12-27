@@ -431,3 +431,90 @@ fn symlink_or_foreign_owned_lock_file_is_still_refused() {
         );
     }
 }
+
+#[test]
+fn single_workspace_skips_oplog_lock_and_secondary_workspace_creates_and_serializes_it() {
+    let dir = TempDir::new();
+    let mut repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let mut cfg = repo.config().clone();
+    cfg.lock_timeout_ms = Some(25);
+    repo.write_config(cfg).unwrap();
+    let primary_ord = repo.dir().to_path_buf();
+    let oplog_lock = primary_ord.join(crate::repo_workspace::OPLOG_LOCK_FILE);
+
+    // Newly initialized single-workspace repository does not create `.ord/oplog.lock`.
+    assert!(
+        !oplog_lock.exists(),
+        "single-workspace init must not eagerly create .ord/oplog.lock"
+    );
+
+    // Primary workspace holding exclusive `.ord/lock` skips `.ord/oplog.lock`.
+    let write_guard = repo.lock_oplog(LockMode::Write).unwrap();
+    assert!(!write_guard.is_holding_lock());
+    drop(write_guard);
+    let read_guard = repo.lock_oplog(LockMode::Read).unwrap();
+    assert!(!read_guard.is_holding_lock());
+    drop(read_guard);
+    let (_idx, _report) = crate::ops::OpIndex::open(&repo).unwrap();
+    assert!(
+        !oplog_lock.exists(),
+        "single-workspace OpIndex::open must not create .ord/oplog.lock"
+    );
+
+    // Non-blocking read-only probe while writer holds `.ord/lock` has `_lock: None`
+    // and must NOT take the no-op `lock_oplog` path.
+    let (probe_repo, status) = Repo::open_read_only_nonblocking(&dir.0).unwrap();
+    assert_eq!(status, crate::repo::LockProbeStatus::WriterActive);
+    if std::env::var_os(LOCK_WAIT_ENV).is_none() {
+        let err = probe_repo.lock_oplog(LockMode::Read).unwrap_err();
+        assert!(
+            matches!(err, CliError::Locked { .. }),
+            "non-blocking probe without _lock must not skip lock_oplog, got {err:?}"
+        );
+    }
+    drop(probe_repo);
+    drop(repo);
+
+    // Primary workspace holding shared `.ord/lock` skips `.ord/oplog.lock` for reads.
+    let reader = Repo::open(&dir.0, LockMode::Read).unwrap();
+    let read_guard = reader.lock_oplog(LockMode::Read).unwrap();
+    assert!(!read_guard.is_holding_lock());
+    drop(read_guard);
+    let (_idx, _report) = crate::ops::OpIndex::open_read_only(&reader).unwrap();
+    assert!(
+        !oplog_lock.exists(),
+        "single-workspace OpIndex::open_read_only must not create .ord/oplog.lock"
+    );
+    drop(reader);
+
+    // Creating a secondary workspace lazily creates `<primary>/.ord/oplog.lock`.
+    let ws2 = TempDir::new();
+    let dummy_rev = pqvcs_kernel::hash::ObjectId::of_encoded(HashAlgorithm::Sha384, b"rev");
+    let ws2_repo = Repo::init_secondary_workspace(&ws2.0, "ws2", &primary_ord, &dummy_rev).unwrap();
+    assert!(
+        oplog_lock.is_file(),
+        "init_secondary_workspace must create primary .ord/oplog.lock"
+    );
+
+    // Both primary and secondary workspaces now serialize on `.ord/oplog.lock`.
+    let primary_writer = Repo::open(&dir.0, LockMode::Write).unwrap();
+    let primary_guard = primary_writer.lock_oplog(LockMode::Write).unwrap();
+    assert!(primary_guard.is_holding_lock());
+    if std::env::var_os(LOCK_WAIT_ENV).is_none() {
+        let err = ws2_repo.lock_oplog(LockMode::Write).unwrap_err();
+        assert!(
+            matches!(err, CliError::Locked { .. }),
+            "secondary workspace must block on .ord/oplog.lock while primary holds it, got {err:?}"
+        );
+        let err = ws2_repo.lock_oplog(LockMode::Read).unwrap_err();
+        assert!(
+            matches!(err, CliError::Locked { .. }),
+            "secondary workspace reader must block on .ord/oplog.lock while primary holds write lock, got {err:?}"
+        );
+    }
+    drop(primary_guard);
+
+    let ws2_guard = ws2_repo.lock_oplog(LockMode::Write).unwrap();
+    assert!(ws2_guard.is_holding_lock());
+    drop(ws2_guard);
+}

@@ -137,8 +137,7 @@ pub struct VerifyArgs {
     pub yes: bool,
 }
 
-/// Checks the repository around the resolved context directory under the read
-/// lock, without a Snapshot, and prints the summary (Requirement 16).
+/// Checks the repository under the read lock, without a Snapshot, and prints the summary (Req 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.repair {
         return super::verify_repair::repair(args, ctx);
@@ -359,6 +358,7 @@ impl<'a> Verify<'a> {
     /// Step 1 variant that also returns `(corrupt_index, valid_prefix_bytes)`
     /// when a mid-file oplog corruption boundary was encountered.
     fn open_log_with_prefix(&mut self) -> Result<OpenedLog, CliError> {
+        self.repo.verify_oplog_owner()?;
         let path = self.repo.dir().join("oplog");
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => {}
