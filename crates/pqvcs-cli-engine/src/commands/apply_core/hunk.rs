@@ -113,6 +113,134 @@ pub fn apply_hunks_exact(original: &[u8], hunks: &[Hunk]) -> Result<Vec<u8>, Hun
     Ok(join_lines(&output))
 }
 
+/// Incremental exact zero-fuzz hunk validator over a single target file.
+///
+/// Splits `original` into line byte ranges once and validates hunks in order
+/// by advancing `(cursor, line_delta)` on each match without copying or
+/// reconstructing the file buffer. Rejected hunks leave the validator state
+/// unchanged so subsequent validations remain identical to re-running
+/// [`apply_hunks_exact`] on only the accepted hunks.
+#[derive(Debug, Clone)]
+pub struct ExactHunkValidator {
+    bytes: Vec<u8>,
+    line_ranges: Vec<(usize, usize)>,
+    cursor: usize,
+    line_delta: isize,
+    accepted_count: usize,
+}
+
+impl ExactHunkValidator {
+    /// Creates a validator for `original`, splitting it into line ranges once.
+    pub fn new(original: Vec<u8>) -> Self {
+        let line_ranges = split_line_ranges(&original);
+        Self {
+            bytes: original,
+            line_ranges,
+            cursor: 0,
+            line_delta: 0,
+            accepted_count: 0,
+        }
+    }
+
+    /// Validates the next `hunk` against the current `(cursor, line_delta)`
+    /// state using a single exact-match search.
+    ///
+    /// On success, advances `(cursor, line_delta)` as [`apply_hunks_exact`]
+    /// would. On failure, leaves all internal state unchanged.
+    pub fn validate_next(&mut self, hunk: &Hunk) -> Result<(), HunkFailure> {
+        let old_expected = hunk_old_lines(hunk);
+        let nominal = nominal_index(
+            hunk.old_start,
+            hunk.old_count,
+            self.line_delta,
+            self.line_ranges.len(),
+        );
+
+        let match_pos = find_match_with(
+            self.line_ranges.len(),
+            old_expected.len(),
+            self.cursor,
+            nominal,
+            |pos| self.matches_expected_at(&old_expected, pos),
+        )
+        .ok_or_else(|| HunkFailure {
+            hunk_index: self.accepted_count.saturating_add(1),
+            header: hunk.header.clone(),
+            reason: "context or deleted lines do not match working copy".to_owned(),
+        })?;
+
+        self.cursor = match_pos.saturating_add(old_expected.len());
+        let old_len_i = isize::try_from(hunk.old_count).unwrap_or(isize::MAX);
+        let new_len_i = isize::try_from(hunk.new_count).unwrap_or(isize::MAX);
+        self.line_delta = self
+            .line_delta
+            .saturating_add(new_len_i)
+            .saturating_sub(old_len_i);
+        self.accepted_count = self.accepted_count.saturating_add(1);
+        Ok(())
+    }
+
+    /// Counts how many times the contiguous `needle` line sequence occurs
+    /// verbatim in the validated file, reusing the pre-split line ranges.
+    pub fn count_exact_occurrences(&self, needle: &[&[u8]]) -> usize {
+        if needle.is_empty() || needle.len() > self.line_ranges.len() {
+            return 0;
+        }
+        let max_start = self.line_ranges.len().saturating_sub(needle.len());
+        let mut count = 0usize;
+        for pos in 0..=max_start {
+            if self.matches_slices_at(needle, pos) {
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    }
+
+    fn line(&self, idx: usize) -> Option<&[u8]> {
+        let &(start, end) = self.line_ranges.get(idx)?;
+        self.bytes.get(start..end)
+    }
+
+    fn matches_expected_at(&self, needle: &[Vec<u8>], pos: usize) -> bool {
+        let end = pos.saturating_add(needle.len());
+        if end > self.line_ranges.len() {
+            return false;
+        }
+        (pos..end)
+            .zip(needle.iter())
+            .all(|(idx, expected)| self.line(idx) == Some(expected.as_slice()))
+    }
+
+    fn matches_slices_at(&self, needle: &[&[u8]], pos: usize) -> bool {
+        let end = pos.saturating_add(needle.len());
+        if end > self.line_ranges.len() {
+            return false;
+        }
+        (pos..end)
+            .zip(needle.iter())
+            .all(|(idx, expected)| self.line(idx) == Some(*expected))
+    }
+}
+
+fn split_line_ranges(bytes: &[u8]) -> Vec<(usize, usize)> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut start = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            let end = idx.saturating_add(1);
+            ranges.push((start, end));
+            start = end;
+        }
+    }
+    if start < bytes.len() {
+        ranges.push((start, bytes.len()));
+    }
+    ranges
+}
+
 /// Checks whether the first hunk that fails exact matching in `hunks` would
 /// match `original` after normalizing CRLF (`\r\n`) and LF (`\n`) line endings.
 ///
@@ -325,7 +453,9 @@ fn find_exact_match(
     min_pos: usize,
     nominal: usize,
 ) -> Option<usize> {
-    find_match_with(haystack, needle, min_pos, nominal, matches_at)
+    find_match_with(haystack.len(), needle.len(), min_pos, nominal, |pos| {
+        matches_at(haystack, needle, pos)
+    })
 }
 
 fn find_normalized_match(
@@ -334,32 +464,35 @@ fn find_normalized_match(
     min_pos: usize,
     nominal: usize,
 ) -> Option<usize> {
-    find_match_with(haystack, needle, min_pos, nominal, matches_at_normalized)
+    find_match_with(haystack.len(), needle.len(), min_pos, nominal, |pos| {
+        matches_at_normalized(haystack, needle, pos)
+    })
 }
 
-type LineMatcher = fn(&[&[u8]], &[Vec<u8>], usize) -> bool;
-
-fn find_match_with(
-    haystack: &[&[u8]],
-    needle: &[Vec<u8>],
+fn find_match_with<F>(
+    haystack_len: usize,
+    needle_len: usize,
     min_pos: usize,
     nominal: usize,
-    matcher: LineMatcher,
-) -> Option<usize> {
-    if needle.is_empty() {
-        let clamped = nominal.max(min_pos).min(haystack.len());
+    mut matcher: F,
+) -> Option<usize>
+where
+    F: FnMut(usize) -> bool,
+{
+    if needle_len == 0 {
+        let clamped = nominal.max(min_pos).min(haystack_len);
         return Some(clamped);
     }
-    if needle.len() > haystack.len() {
+    if needle_len > haystack_len {
         return None;
     }
-    let max_start = haystack.len().saturating_sub(needle.len());
+    let max_start = haystack_len.saturating_sub(needle_len);
     if min_pos > max_start {
         return None;
     }
 
     let start = nominal.clamp(min_pos, max_start);
-    if matcher(haystack, needle, start) {
+    if matcher(start) {
         return Some(start);
     }
 
@@ -369,12 +502,12 @@ fn find_match_with(
     for offset in 1..=max_offset {
         if let Some(before) = start.checked_sub(offset)
             && before >= min_pos
-            && matcher(haystack, needle, before)
+            && matcher(before)
         {
             return Some(before);
         }
         let after = start.saturating_add(offset);
-        if after <= max_start && matcher(haystack, needle, after) {
+        if after <= max_start && matcher(after) {
             return Some(after);
         }
     }
@@ -453,3 +586,7 @@ fn join_lines(lines: &[Vec<u8>]) -> Vec<u8> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "hunk_tests.rs"]
+mod tests;
