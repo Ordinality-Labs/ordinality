@@ -13,7 +13,7 @@ use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_push_remote};
 /// Explicit CLI overrides for forge detection (supporting self-hosted GitHub
 /// Enterprise and GitLab instances).
 #[derive(Debug, Clone, Default)]
-pub struct ForgeOverrides {
+pub(crate) struct ForgeOverrides {
     /// Explicit forge override (`github` or `gitlab`).
     pub forge: Option<ForgeKind>,
     /// Explicit Git remote name override (defaults to branch remote or `origin`).

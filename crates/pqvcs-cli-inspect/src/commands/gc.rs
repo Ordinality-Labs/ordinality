@@ -21,7 +21,8 @@ use pqvcs_kernel::store::{
 use pqvcs_kernel::{DecodeError, KernelError};
 
 mod guard;
-mod render;
+#[doc(hidden)]
+pub mod render;
 
 pub(crate) use render::write_summary_json;
 pub use render::{render, summary_json};
@@ -126,7 +127,8 @@ pub struct GcSummary {
     /// Whether the pre-prune orphan safety guard would block (or blocked) a non-`--force` run.
     pub guard_blocked: bool,
     /// Blocking orphan items reported by the shared read-only orphan scanner.
-    pub(crate) blocking_orphans: Vec<OrphanItem>,
+    #[doc(hidden)]
+    pub blocking_orphans: Vec<OrphanItem>,
     /// Revision ID prefix of the `RESCUE` (9) operation recorded under `--force`, if any.
     pub rescued_revision: Option<String>,
 }
@@ -146,7 +148,7 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         json::print_success_stream(ctx, "gc", |w| write_summary_json(w, &summary))?;
     } else {
-        ctx.print_human(&render(&summary))?;
+        ctx.print_human(&render(&summary, ctx.presentation().style()))?;
     }
     Ok(())
 }

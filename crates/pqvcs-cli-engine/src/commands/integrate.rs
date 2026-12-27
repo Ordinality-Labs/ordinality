@@ -59,6 +59,22 @@ pub fn load_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, Cli
     crate::helpers::load_change_from_store(store, id)
 }
 
+/// Loads one [`Change`] object from `cache`, falling back to `store` and
+/// inserting the decoded change into `cache` on a miss.
+pub fn load_change_cached<'a>(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    cache: &'a mut HashMap<ObjectId, Change>,
+) -> Result<&'a Change, CliError> {
+    if !cache.contains_key(id) {
+        let change = load_change(store, id)?;
+        cache.insert(id.clone(), change);
+    }
+    cache
+        .get(id)
+        .ok_or_else(|| KernelError::NotFound(id.clone()).into())
+}
+
 /// Returns the canonical empty [`Tree`] ID, storing it in `store` if needed.
 pub fn empty_tree_id(store: &dyn ObjectStore) -> Result<ObjectId, CliError> {
     let encoded = Tree::empty().encode()?;
@@ -264,18 +280,58 @@ pub fn format_dry_run_conflicts(conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)]) ->
     out
 }
 
+/// Returns `true` when every reachability root in `view` (`working_copy`,
+/// `workspaces`, `branches`, and `tags`) equals `target`.
+///
+/// In a content-addressed DAG, if every root equals `target`, `target` can have
+/// no reachable strict descendants, allowing single-target rewrites to skip
+/// full-history traversal in O(1).
+#[doc(hidden)]
+pub fn all_view_roots_equal(view: &View, target: &ObjectId) -> bool {
+    &view.working_copy == target
+        && view.workspaces().iter().all(|(_, rev)| rev == target)
+        && view.branches().iter().all(|(_, rev)| rev == target)
+        && view.tags().iter().all(|(_, rev)| rev == target)
+}
+
 /// Builds a deterministic parent -> sorted-children map for all revisions
 /// reachable from `view`.
 pub fn reachable_children(
     store: &dyn ObjectStore,
     view: &View,
 ) -> Result<HashMap<ObjectId, Vec<ObjectId>>, CliError> {
-    let reachable = revset::all_reachable_with(store, Some(view))?;
+    let mut cache = HashMap::new();
+    reachable_children_cached(store, view, &mut cache)
+}
+
+/// Builds a deterministic parent -> sorted-children map for all revisions
+/// reachable from `view`, populating and reusing `cache` so each reachable
+/// [`Change`] is read and decoded at most once.
+pub fn reachable_children_cached(
+    store: &dyn ObjectStore,
+    view: &View,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashMap<ObjectId, Vec<ObjectId>>, CliError> {
+    let reachable = revset::all_reachable_with_remotes_cached(
+        store,
+        Some(view),
+        &std::collections::BTreeMap::new(),
+        cache,
+    )?;
     let mut children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for rev in &reachable {
-        let change = load_change(store, rev)?;
-        for parent in change.parents {
-            children.entry(parent).or_default().push(rev.clone());
+        if let Some(change) = cache.get(rev) {
+            for parent in &change.parents {
+                children
+                    .entry(parent.clone())
+                    .or_default()
+                    .push(rev.clone());
+            }
+        } else {
+            let parents = load_change_cached(store, rev, cache)?.parents.clone();
+            for parent in parents {
+                children.entry(parent).or_default().push(rev.clone());
+            }
         }
     }
     for list in children.values_mut() {
@@ -283,6 +339,24 @@ pub fn reachable_children(
         list.dedup();
     }
     Ok(children)
+}
+
+/// Returns all strict descendants of a single `target` revision reachable from
+/// `view`, populating `cache` with any decoded [`Change`] objects.
+///
+/// Uses an O(1) fast path without scanning history when every root in `view`
+/// equals `target`.
+pub fn descendants_of_target_cached(
+    store: &dyn ObjectStore,
+    view: &View,
+    target: &ObjectId,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    if all_view_roots_equal(view, target) {
+        return Ok(HashSet::new());
+    }
+    let children = reachable_children_cached(store, view, cache)?;
+    Ok(descendants_of([target.clone()], &children))
 }
 
 /// Returns all strict descendants of `seeds` within `children`.
@@ -311,6 +385,19 @@ pub fn topo_sort(
     revs: &HashSet<ObjectId>,
 ) -> Result<Vec<ObjectId>, CliError> {
     topo_sort_with(revs, |rev| Ok(load_change(store, rev)?.parents))
+}
+
+/// Topologically sorts `revs` (parents before children) with deterministic
+/// tie-breaking by revision digest, reusing decoded [`Change`] objects from
+/// `cache`.
+pub fn topo_sort_cached(
+    store: &dyn ObjectStore,
+    revs: &HashSet<ObjectId>,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<Vec<ObjectId>, CliError> {
+    topo_sort_with(revs, |rev| {
+        Ok(load_change_cached(store, rev, cache)?.parents.clone())
+    })
 }
 
 #[doc(hidden)]

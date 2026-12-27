@@ -45,7 +45,8 @@ const SHORT_ID_LEN: usize = 8;
 
 /// The seven M9b R13 orphan classes detected by the shared read-only scanner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum OrphanClass {
+#[doc(hidden)]
+pub enum OrphanClass {
     /// An agent run whose `RUN_START` is open in the oplog while its
     /// `.ord/runs/<run>/active` lock is not held.
     DeadAgentRun,
@@ -137,7 +138,8 @@ impl RecoveryGuidance {
 
 /// One orphaned or stranded item discovered by the read-only scanner.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OrphanItem {
+#[doc(hidden)]
+pub struct OrphanItem {
     /// One of the seven M9b R13 orphan classes.
     pub class: OrphanClass,
     /// Stable identifier (run ID prefix, revision prefix, ref name, or path).
@@ -179,7 +181,8 @@ impl OrphanItem {
 
 /// Health status of local working-copy metadata observed during [`scan_repo`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum WorkingCopyMetadataStatus {
+#[doc(hidden)]
+pub enum WorkingCopyMetadataStatus {
     /// Local working-copy metadata is healthy.
     Ok,
     /// `.ord/wc-state.journal` had a truncated or damaged tail frame that was
@@ -191,7 +194,8 @@ pub(crate) enum WorkingCopyMetadataStatus {
 
 /// Read-only diagnostic report produced by [`scan_repo`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OrphanReport {
+#[doc(hidden)]
+pub struct OrphanReport {
     /// Repository root path.
     pub root: PathBuf,
     /// Whether the repository is colocated with Git.

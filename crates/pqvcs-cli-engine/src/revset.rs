@@ -626,7 +626,7 @@ pub fn all_reachable_cached(
     all_reachable_with_remotes_cached(store, view.as_ref(), &remotes, cache)
 }
 
-fn all_reachable_with_remotes_cached(
+pub(crate) fn all_reachable_with_remotes_cached(
     store: &dyn ObjectStore,
     view: Option<&View>,
     remotes: &BTreeMap<Vec<u8>, ObjectId>,

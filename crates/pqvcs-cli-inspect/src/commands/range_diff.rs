@@ -33,6 +33,9 @@ use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod render;
+mod summary;
+
+pub use self::summary::{summarize_compare, summarize_predecessors, RangeDiffSummary};
 
 /// Maximum edit-distance percentage (out of 100) allowed for fallback patch
 /// similarity pairing (matching Git's default 60% creation factor).
@@ -110,6 +113,7 @@ impl PairStatus {
     }
 }
 
+#[derive(Debug)]
 struct RevisionData {
     id: ObjectId,
     change: Change,
@@ -132,6 +136,7 @@ pub struct RawPair {
     pub matched_by: Option<MatchMethod>,
 }
 
+#[derive(Debug)]
 struct MetadataDelta {
     change_id_changed: bool,
     description_changed: bool,
@@ -139,6 +144,7 @@ struct MetadataDelta {
     signer_changed: bool,
 }
 
+#[derive(Debug)]
 struct RangeDiffEntry {
     status: PairStatus,
     matched_by: Option<MatchMethod>,

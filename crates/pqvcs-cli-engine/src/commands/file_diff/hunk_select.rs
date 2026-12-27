@@ -7,7 +7,7 @@
 //! internal context lines, handles whole-file prompts for added/deleted/binary/
 //! mode-changed files, and materializes partial trees via `apply_hunks_exact`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
@@ -18,9 +18,11 @@ use pqvcs_kernel::store::ObjectStore;
 use crate::commands::apply_core::hunk::apply_hunks_exact;
 use crate::commands::apply_core::parser::{Hunk, HunkLineKind};
 use crate::commands::diff_core::plan_tree_diffs;
+use crate::commands::diff_core::render::render_hunk_styled;
 use crate::commands::file_diff::{diff_text_hunks, DEFAULT_CONTEXT_LINES};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::term::Style;
 use crate::wc::merge::{is_utf8_text, looks_binary};
 use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
@@ -126,7 +128,8 @@ fn kind_label(kind: EntryKind) -> &'static str {
     }
 }
 
-fn format_whole_file_preview(bytes: &[u8], prefix: char) -> Option<String> {
+#[doc(hidden)]
+pub fn format_whole_file_preview(bytes: &[u8], prefix: char) -> Option<String> {
     if bytes.is_empty() || looks_binary(bytes) || !is_utf8_text(bytes) {
         return None;
     }
@@ -144,6 +147,23 @@ fn format_whole_file_preview(bytes: &[u8], prefix: char) -> Option<String> {
         count = count.saturating_add(1);
     }
     Some(out)
+}
+
+fn style_whole_file_preview(preview: &str, style: Style) -> String {
+    let mut out = String::with_capacity(preview.len());
+    for line in preview.lines() {
+        if line == "  ... (truncated)" {
+            out.push_str(&style.dim(line));
+        } else if line.starts_with('+') {
+            out.push_str(&style.added(line));
+        } else if line.starts_with('-') {
+            out.push_str(&style.deleted(line));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// Builds interactive hunk-selection candidates between `base_tree` and
@@ -421,23 +441,10 @@ pub fn split_hunk(hunk: &Hunk) -> Option<Vec<Hunk>> {
     }
 }
 
-fn write_hunk_display<W: Write>(writer: &mut W, hunk: &Hunk) -> Result<(), CliError> {
-    writeln!(writer, "{}", hunk.header)
-        .map_err(|source| CliError::io(std::path::Path::new("<stdout>"), source))?;
-    for line in &hunk.lines {
-        let prefix = match line.kind {
-            HunkLineKind::Context => ' ',
-            HunkLineKind::Delete => '-',
-            HunkLineKind::Add => '+',
-        };
-        writeln!(writer, "{prefix}{}", escape(&line.content))
-            .map_err(|source| CliError::io(std::path::Path::new("<stdout>"), source))?;
-        if !line.has_newline {
-            writeln!(writer, "\\ No newline at end of file")
-                .map_err(|source| CliError::io(std::path::Path::new("<stdout>"), source))?;
-        }
-    }
-    Ok(())
+fn write_hunk_display<W: Write>(writer: &mut W, hunk: &Hunk, style: Style) -> Result<(), CliError> {
+    let mut rendered = String::new();
+    render_hunk_styled(&mut rendered, hunk, style);
+    write_text(writer, &rendered)
 }
 
 fn write_text<W: Write>(writer: &mut W, text: &str) -> Result<(), CliError> {
@@ -445,6 +452,98 @@ fn write_text<W: Write>(writer: &mut W, text: &str) -> Result<(), CliError> {
         .write_all(text.as_bytes())
         .and_then(|()| writer.flush())
         .map_err(|source| CliError::io(std::path::Path::new("<stdout>"), source))
+}
+
+enum UndoAction {
+    Decision {
+        index: usize,
+        prev_decision: Option<bool>,
+    },
+    Split {
+        index: usize,
+        original: Hunk,
+        split_count: usize,
+    },
+}
+
+fn format_hunk_options(can_split: bool, can_back: bool, can_undo: bool) -> String {
+    let mut opts = String::from("y,n");
+    if can_split {
+        opts.push_str(",s");
+    }
+    if can_back {
+        opts.push_str(",k");
+    }
+    if can_undo {
+        opts.push_str(",u");
+    }
+    opts.push_str(",a,d,q,?");
+    opts
+}
+
+fn plural_word(count: usize, singular: &'static str, plural: &'static str) -> &'static str {
+    if count == 1 {
+        singular
+    } else {
+        plural
+    }
+}
+
+fn format_selection_summary(
+    selected_files: &[SelectedFile],
+    quit: bool,
+    eof: bool,
+    style: Style,
+) -> String {
+    let mut accepted_hunks = 0usize;
+    let mut skipped_hunks = 0usize;
+    let mut accepted_files = 0usize;
+    let mut skipped_files = 0usize;
+
+    for file in selected_files {
+        match file {
+            SelectedFile::TextHunks {
+                accepted, rejected, ..
+            } => {
+                accepted_hunks = accepted_hunks.saturating_add(accepted.len());
+                skipped_hunks = skipped_hunks.saturating_add(rejected.len());
+            }
+            SelectedFile::WholeFile { accepted, .. } => {
+                if *accepted {
+                    accepted_files = accepted_files.saturating_add(1);
+                } else {
+                    skipped_files = skipped_files.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    let has_hunks = accepted_hunks.saturating_add(skipped_hunks) > 0;
+    let has_whole_files = accepted_files.saturating_add(skipped_files) > 0;
+    let body = match (has_hunks, has_whole_files) {
+        (true, true) => format!(
+            "{accepted_hunks} {} selected, {skipped_hunks} skipped; {accepted_files} {} selected, {skipped_files} skipped",
+            plural_word(accepted_hunks, "hunk", "hunks"),
+            plural_word(accepted_files, "file", "files"),
+        ),
+        (true, false) => format!(
+            "{accepted_hunks} {} selected, {skipped_hunks} skipped",
+            plural_word(accepted_hunks, "hunk", "hunks"),
+        ),
+        (false, true) => format!(
+            "{accepted_files} {} selected, {skipped_files} skipped",
+            plural_word(accepted_files, "file", "files"),
+        ),
+        (false, false) => "0 hunks selected, 0 skipped".to_owned(),
+    };
+
+    if eof {
+        format!("\n{} {body}\n", style.warning("quit:"))
+    } else if quit {
+        format!("{} {body}\n", style.warning("quit:"))
+    } else {
+        format!("{} {body}\n", style.ok("done:"))
+    }
 }
 
 /// Runs the interactive line-oriented hunk selection loop.
@@ -455,12 +554,15 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
     verb: &str,
     reader: &mut R,
     writer: &mut W,
+    style: Style,
 ) -> Result<HunkSelection, CliError> {
     let mut selected_files = Vec::with_capacity(candidates.len());
     let mut quit = false;
+    let mut eof = false;
     let mut line_buf = String::new();
+    let total_files = candidates.len();
 
-    for candidate in candidates {
+    for (file_index, candidate) in candidates.iter().enumerate() {
         let path_display = escape(&candidate.path);
         match &candidate.kind {
             FileDiffKind::TextHunks {
@@ -482,67 +584,147 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
                 }
                 write_text(
                     writer,
-                    &format!("--- a/{path_display}\n+++ b/{path_display}\n"),
+                    &format!(
+                        "{}\n{}\n",
+                        style.header(&format!("--- a/{path_display}")),
+                        style.header(&format!("+++ b/{path_display}")),
+                    ),
                 )?;
-                let mut pending: VecDeque<Hunk> = hunks.iter().cloned().collect();
-                let mut accepted: Vec<Hunk> = Vec::new();
-                let mut rejected: Vec<Hunk> = Vec::new();
 
-                while let Some(hunk) = pending.pop_front() {
-                    write_hunk_display(writer, &hunk)?;
-                    let can_split = split_hunk(&hunk).is_some();
-                    let options = if can_split {
-                        "y,n,s,a,d,q,?"
-                    } else {
-                        "y,n,a,d,q,?"
+                let mut items: Vec<Hunk> = hunks.clone();
+                let mut decisions: Vec<Option<bool>> = vec![None; items.len()];
+                let mut history: Vec<UndoAction> = Vec::new();
+                let mut idx = 0usize;
+
+                while idx < items.len() {
+                    let Some(hunk) = items.get(idx).cloned() else {
+                        break;
                     };
+                    write_hunk_display(writer, &hunk, style)?;
+                    let can_split = split_hunk(&hunk).is_some();
+                    let progress = format!("[{}/{}]", idx.saturating_add(1), items.len());
+                    let options = format_hunk_options(can_split, idx > 0, !history.is_empty());
+
                     loop {
-                        write_text(writer, &format!("{verb} this hunk [{options}]? "))?;
+                        write_text(
+                            writer,
+                            &format!("{} {verb} this hunk [{options}]? ", style.header(&progress)),
+                        )?;
                         line_buf.clear();
                         let n = reader.read_line(&mut line_buf).map_err(|source| {
                             CliError::io(std::path::Path::new("<stdin>"), source)
                         })?;
                         if n == 0 {
-                            rejected.push(hunk);
-                            rejected.extend(pending.drain(..));
+                            for slot in decisions.iter_mut().skip(idx) {
+                                *slot = Some(false);
+                            }
                             quit = true;
+                            eof = true;
                             break;
                         }
                         match line_buf.trim().to_ascii_lowercase().as_str() {
                             "y" => {
-                                accepted.push(hunk);
+                                let prev_decision = decisions.get(idx).copied().flatten();
+                                history.push(UndoAction::Decision {
+                                    index: idx,
+                                    prev_decision,
+                                });
+                                if let Some(slot) = decisions.get_mut(idx) {
+                                    *slot = Some(true);
+                                }
+                                idx = idx.saturating_add(1);
                                 break;
                             }
                             "n" => {
-                                rejected.push(hunk);
+                                let prev_decision = decisions.get(idx).copied().flatten();
+                                history.push(UndoAction::Decision {
+                                    index: idx,
+                                    prev_decision,
+                                });
+                                if let Some(slot) = decisions.get_mut(idx) {
+                                    *slot = Some(false);
+                                }
+                                idx = idx.saturating_add(1);
                                 break;
                             }
                             "s" => {
                                 if let Some(parts) = split_hunk(&hunk) {
+                                    let split_count = parts.len();
                                     write_text(
                                         writer,
-                                        &format!("Split into {} hunks.\n", parts.len()),
+                                        &format!("Split into {split_count} hunks.\n"),
                                     )?;
-                                    for part in parts.into_iter().rev() {
-                                        pending.push_front(part);
-                                    }
+                                    history.push(UndoAction::Split {
+                                        index: idx,
+                                        original: hunk,
+                                        split_count,
+                                    });
+                                    let next_idx = idx.saturating_add(1);
+                                    items.splice(idx..next_idx, parts);
+                                    decisions.splice(
+                                        idx..next_idx,
+                                        std::iter::repeat_n(None, split_count),
+                                    );
                                     break;
                                 }
                                 write_text(writer, "Sorry, cannot split this hunk.\n")?;
                             }
+                            "k" => {
+                                if idx > 0 {
+                                    idx = idx.saturating_sub(1);
+                                    break;
+                                }
+                                write_text(writer, "No previous hunk.\n")?;
+                            }
+                            "u" => {
+                                if let Some(action) = history.pop() {
+                                    match action {
+                                        UndoAction::Decision {
+                                            index,
+                                            prev_decision,
+                                        } => {
+                                            if let Some(slot) = decisions.get_mut(index) {
+                                                *slot = prev_decision;
+                                            }
+                                            idx = index;
+                                        }
+                                        UndoAction::Split {
+                                            index,
+                                            original,
+                                            split_count,
+                                        } => {
+                                            let end =
+                                                index.saturating_add(split_count).min(items.len());
+                                            items.splice(index..end, std::iter::once(original));
+                                            let dec_end = index
+                                                .saturating_add(split_count)
+                                                .min(decisions.len());
+                                            decisions.splice(index..dec_end, std::iter::once(None));
+                                            idx = index;
+                                        }
+                                    }
+                                    break;
+                                }
+                                write_text(writer, "Nothing to undo.\n")?;
+                            }
                             "a" => {
-                                accepted.push(hunk);
-                                accepted.extend(pending.drain(..));
+                                for slot in decisions.iter_mut().skip(idx) {
+                                    *slot = Some(true);
+                                }
+                                idx = items.len();
                                 break;
                             }
                             "d" => {
-                                rejected.push(hunk);
-                                rejected.extend(pending.drain(..));
+                                for slot in decisions.iter_mut().skip(idx) {
+                                    *slot = Some(false);
+                                }
+                                idx = items.len();
                                 break;
                             }
                             "q" => {
-                                rejected.push(hunk);
-                                rejected.extend(pending.drain(..));
+                                for slot in decisions.iter_mut().skip(idx) {
+                                    *slot = Some(false);
+                                }
                                 quit = true;
                                 break;
                             }
@@ -552,6 +734,8 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
                                     "y - select this hunk\n\
                                      n - skip this hunk\n\
                                      s - split the current hunk into smaller hunks\n\
+                                     k - go back to the previous hunk\n\
+                                     u - undo the last decision (including splits)\n\
                                      a - select this hunk and all remaining hunks in this file\n\
                                      d - skip this hunk and all remaining hunks in this file\n\
                                      q - quit; do not select this hunk or any remaining hunks\n\
@@ -561,13 +745,23 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
                             _ => {
                                 write_text(
                                     writer,
-                                    "Invalid response; enter y, n, s, a, d, q, or ?.\n",
+                                    "Invalid response; enter y, n, s, k, u, a, d, q, or ?.\n",
                                 )?;
                             }
                         }
                     }
                     if quit {
                         break;
+                    }
+                }
+
+                let mut accepted = Vec::new();
+                let mut rejected = Vec::new();
+                for (hunk, decision) in items.into_iter().zip(decisions) {
+                    if decision == Some(true) {
+                        accepted.push(hunk);
+                    } else {
+                        rejected.push(hunk);
                     }
                 }
 
@@ -596,18 +790,26 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
                     });
                     continue;
                 }
-                write_text(writer, &format!("{path_display} ({summary})\n"))?;
+                write_text(
+                    writer,
+                    &format!("{} ({})\n", style.header(&path_display), style.dim(summary)),
+                )?;
                 if let Some(preview_text) = preview {
-                    write_text(writer, preview_text)?;
+                    write_text(writer, &style_whole_file_preview(preview_text, style))?;
                 }
+                let progress = format!("[{}/{}]", file_index.saturating_add(1), total_files);
                 let accepted = loop {
-                    write_text(writer, &format!("{verb} this file [y,n,q,?]? "))?;
+                    write_text(
+                        writer,
+                        &format!("{} {verb} this file [y,n,q,?]? ", style.header(&progress)),
+                    )?;
                     line_buf.clear();
                     let n = reader
                         .read_line(&mut line_buf)
                         .map_err(|source| CliError::io(std::path::Path::new("<stdin>"), source))?;
                     if n == 0 {
                         quit = true;
+                        eof = true;
                         break false;
                     }
                     match line_buf.trim().to_ascii_lowercase().as_str() {
@@ -640,6 +842,11 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
             }
         }
     }
+
+    write_text(
+        writer,
+        &format_selection_summary(&selected_files, quit, eof, style),
+    )?;
 
     Ok(HunkSelection {
         files: selected_files,

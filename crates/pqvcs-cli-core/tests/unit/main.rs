@@ -30,4 +30,6 @@ mod wc_tree;
 mod wc_tree_budget_memo;
 mod wc_tree_stats_cache;
 #[cfg(windows)]
+mod windows_file_info;
+#[cfg(windows)]
 mod windows_owner;

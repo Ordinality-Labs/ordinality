@@ -110,3 +110,62 @@ fn literal_occurrence_counter_is_non_overlapping() {
     let re = PatternMatcher::compile("a+", false, false).unwrap();
     assert_eq!(re.count_literal_occurrences(b"aaa"), 0);
 }
+
+#[test]
+fn find_matches_fixed_strings_case_sensitive_and_insensitive() {
+    let m = PatternMatcher::compile("aa", true, false).unwrap();
+    assert_eq!(m.find_matches(b"baaaabaa"), vec![1..3, 3..5, 6..8]);
+    assert!(m.find_matches(b"aba").is_empty());
+
+    let ci = PatternMatcher::compile("café", true, true).unwrap();
+    let line = "pre CAFÉ mid Café end".as_bytes();
+    let spans = ci.find_matches(line);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(&line[spans[0].clone()], "CAFÉ".as_bytes());
+    assert_eq!(&line[spans[1].clone()], "Café".as_bytes());
+
+    // Invalid UTF-8 bytes preserve original byte offsets.
+    let inv = b"\xffFOO\xfeFoo";
+    let ci_ascii = PatternMatcher::compile("foo", true, true).unwrap();
+    let inv_spans = ci_ascii.find_matches(inv);
+    assert_eq!(inv_spans, vec![1..4, 5..8]);
+
+    // Empty fixed string returns no highlight spans.
+    let empty = PatternMatcher::compile("", true, false).unwrap();
+    assert!(empty.is_match(b"hello"));
+    assert!(empty.find_matches(b"hello").is_empty());
+}
+
+#[test]
+fn find_matches_regex_spans_utf8_boundaries_and_zero_length() {
+    let m = PatternMatcher::compile(r"(foo|bar)\d+", false, false).unwrap();
+    let line = b"xx foo12 and bar345 yy";
+    assert_eq!(m.find_matches(line), vec![3..8, 13..19]);
+
+    // Leftmost-longest on alternation.
+    let alt = PatternMatcher::compile(r"a|ab", false, false).unwrap();
+    assert_eq!(alt.find_matches(b"ab a"), vec![0..2, 3..4]);
+
+    // Word boundary across multiple hits on one line.
+    let wb = PatternMatcher::compile(r"\bmain\b", false, false).unwrap();
+    assert_eq!(wb.find_matches(b"main domain main"), vec![0..4, 12..16]);
+
+    // Multi-byte UTF-8 and case-insensitive regex.
+    let utf8 = PatternMatcher::compile(r"café", false, true).unwrap();
+    let utf8_line = "→ CAFÉ ← café".as_bytes();
+    let spans = utf8.find_matches(utf8_line);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(&utf8_line[spans[0].clone()], "CAFÉ".as_bytes());
+    assert_eq!(&utf8_line[spans[1].clone()], "café".as_bytes());
+
+    // Zero-length matches terminate without emitting empty spans.
+    let anchor = PatternMatcher::compile("^", false, false).unwrap();
+    assert!(anchor.is_match(b"hello"));
+    assert!(anchor.find_matches(b"hello").is_empty());
+
+    let star = PatternMatcher::compile("a*", false, false).unwrap();
+    assert!(star.is_match(b"bbb"));
+    assert!(star.find_matches(b"bbb").is_empty());
+    assert_eq!(star.find_matches(b"baab"), vec![1..3]);
+    assert!(star.find_matches(b"").is_empty());
+}

@@ -4,8 +4,6 @@
 use std::ffi::OsStr;
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
-#[cfg(windows)]
-use std::path::Path;
 
 #[cfg(unix)]
 use rustix::fs::{statat, AtFlags, FileType};
@@ -125,18 +123,17 @@ impl<'a> Ctx<'a> {
         Ok(Some(disk))
     }
 
-    /// Attempts to satisfy Step 3 regular-file inspection on Windows via a
-    /// single `GetFileInformationByHandle` metadata query (without reading
-    /// file bytes or following reparse points) when `.ord/wc-state` recorded a
-    /// settled strong Windows fingerprint and the recorded object exists in
-    /// the store.
+    /// Attempts to satisfy Step 3 regular-file inspection on Windows using an
+    /// already-captured [`pqvcs_cli_core::windows_file_info::WindowsFileInfo`]
+    /// (without reading file bytes) when `.ord/wc-state` recorded a settled
+    /// strong Windows fingerprint and the recorded object exists in the store.
     #[cfg(windows)]
     pub(super) fn try_settled_prepass_windows(
         repo: &Repo,
         old: &WcState,
         observed_ns: u64,
         prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
-        abs: &Path,
+        info: &pqvcs_cli_core::windows_file_info::WindowsFileInfo,
         path: &[u8],
     ) -> Result<Option<Disk>, CliError> {
         let Some(rec) = old.records.get(path) else {
@@ -179,10 +176,6 @@ impl<'a> Ctx<'a> {
         if !settled {
             return Ok(None);
         }
-        let Ok(Some(info)) = pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
-        else {
-            return Ok(None);
-        };
         if info.volume_serial != volume_serial
             || info.file_index != file_index
             || info.size != rec.size
@@ -202,7 +195,7 @@ impl<'a> Ctx<'a> {
             mtime: info.mtime_ns,
             readonly: info.is_readonly(),
         };
-        let fp = FileFingerprint::from_windows_info(&info);
+        let fp = FileFingerprint::from_windows_info(info);
         let disk = Disk::File {
             stat,
             content: Some(recorded_id),
