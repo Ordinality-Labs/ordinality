@@ -958,6 +958,7 @@ class CheckPs1WindowsShardBinPackingTest(CheckPs1PartitionerModelingMixin, unitt
                 capture_dir / f"group-shard-{shard}.toml", shard,
                 archive_path=archive_path, weights_file=weights_path,
                 junit_output=junit_out if shard == 1 else None,
+                runner_threads=4,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertIn("est. 60s; spread est. 0s across 8 shards", proc.stdout)
