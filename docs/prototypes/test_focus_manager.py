@@ -205,8 +205,8 @@ def verify_home_workbench(browser, port: int, screenshots_dir: Path | None) -> N
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
     page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-    page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
-    assert_focus_manager_loaded(page, "Home.html")
+    page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+    assert_focus_manager_loaded(page, "index.html#working-copy")
 
     # Flow 6a: Revert Hunk preserves focus on #btn-revert-hunk
     info = activate_with_keyboard(page, page.locator("#btn-revert-hunk"), "Enter")
@@ -235,8 +235,8 @@ def verify_home_workbench(browser, port: int, screenshots_dir: Path | None) -> N
     assert info["dataFile"] == file_path, f"Expected file tree button focus on {file_path}, got {info}"
     assert info["hasIndicator"], f"Missing visible focus indicator on file-select-btn: {info}"
 
-    assert not console_errors, f"Home.html console errors: {console_errors}"
-    assert not page_errors, f"Home.html page errors: {page_errors}"
+    assert not console_errors, f"index.html#working-copy console errors: {console_errors}"
+    assert not page_errors, f"index.html#working-copy page errors: {page_errors}"
     page.close()
 
 

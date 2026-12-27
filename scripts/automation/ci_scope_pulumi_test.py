@@ -14,9 +14,12 @@ LINUX_GATE_BASE_ENV = {
     "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
     "SCOPE_PULUMI": "false",
     "LINUX_PULUMI_RESULT": "skipped",
+    "SCOPE_APPLIANCE_CONTAINER": "false",
+    "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
     "SCOPE_SENTRY_SIDECAR": "false",
     "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",
+    "LINUX_CLI_SMOKE_RESULT": "skipped",
     "SCOPE_DOCTEST": "false",
 }
 
@@ -149,6 +152,7 @@ class PulumiCiScopeMixin:
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
                 "LINUX_REFUSALS_RESULT": "skipped",
+                "LINUX_CLI_SMOKE_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             }
@@ -169,6 +173,7 @@ class PulumiCiScopeMixin:
                 LINUX_SHARD_RESULT="success",
                 LINUX_REFUSALS_RESULT="success",
                 LINUX_E5_RESULT="success",
+                LINUX_CLI_SMOKE_RESULT="success",
             )
             env.update(overrides)
             return env
