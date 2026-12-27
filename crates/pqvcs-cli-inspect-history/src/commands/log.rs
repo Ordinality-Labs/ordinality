@@ -735,7 +735,7 @@ fn render_revisions<S: ObjectStore>(
 
     let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
     if query.format != LogFormat::Text {
-        return Ok(render_export_format(&ExportInput {
+        let input = ExportInput {
             format: query.format,
             ordered,
             displayed_set: &displayed_set,
@@ -746,8 +746,8 @@ fn render_revisions<S: ObjectStore>(
             tag_map: &tag_map,
             remote_map: &remote_map,
             working_copy,
-            idx: listing.idx,
-        }));
+        };
+        return Ok(render_export_format(&input, listing));
     }
 
     if query.no_graph {
