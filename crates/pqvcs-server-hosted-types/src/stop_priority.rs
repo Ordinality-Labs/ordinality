@@ -39,14 +39,14 @@ use pqvcs_server_identity::identity_replay::NativeDigest;
 use pqvcs_server_identity::lineage_stop::{
     LineageStops, StopEdgeId, StopError, StopLineage, StopRequest,
 };
-use pqvcs_server_ops::envelope_v2::NativeHash;
-use pqvcs_server_ops::group_boundary::Tuple;
-use pqvcs_server_proofs::floor_custody::{
+use pqvcs_server_ops_core::envelope_v2::NativeHash;
+use pqvcs_server_ops_core::group_boundary::Tuple;
+use pqvcs_server_proofs_custody::floor_custody::{
     deny_entry_digest, validate_exact_prefix, verify_empty_floor_read, verify_signed_floor,
     FloorCustodyError, FloorQuorum, FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome,
     FloorSignatureVerifier, FloorStorageFs,
 };
-use pqvcs_server_proofs::intake_fence::{
+use pqvcs_server_proofs_custody::intake_fence::{
     DenyEntry, DenyPackage, FloorChallenge, FloorReadResponse, Signed,
 };
 
@@ -865,15 +865,15 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
     /// `Received`.
     pub fn confirm_floor<D, V>(
         &mut self,
-        statements: &[pqvcs_server_proofs::intake_fence::Signed<
-            pqvcs_server_proofs::intake_fence::FloorStatement,
+        statements: &[pqvcs_server_proofs_custody::intake_fence::Signed<
+            pqvcs_server_proofs_custody::intake_fence::FloorStatement,
         >],
         digester: &D,
         verifier: &V,
     ) -> Result<StopIntakeReceipt, StopPriorityError>
     where
         D: NativeDigest + ?Sized,
-        V: pqvcs_server_proofs::floor_custody::FloorSignatureVerifier + ?Sized,
+        V: pqvcs_server_proofs_custody::floor_custody::FloorSignatureVerifier + ?Sized,
     {
         self.ensure_usable()?;
         let tip = self
