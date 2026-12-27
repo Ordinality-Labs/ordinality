@@ -33,7 +33,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
-use pqvcs_cli_test_support::git::git_executable;
+use pqvcs_cli_test_support::git::{append_git_config_at, git_executable};
 use pqvcs_cli_test_support::{checked, load, TestDir};
 
 const CASES: u32 = 100;
@@ -328,13 +328,10 @@ fn prepare_git_fixture(work: &Path, scratch: &Path) {
         work,
         &["init", "--quiet", "--template=", "--initial-branch=main"],
     );
-    for args in [
-        &["config", "--local", "core.autocrlf", "false"][..],
-        &["config", "--local", "core.symlinks", "false"][..],
-        &["config", "--local", "core.filemode", "true"][..],
-    ] {
-        git(work, args);
-    }
+    append_git_config_at(
+        work,
+        "\n[core]\n\tautocrlf = false\n\tsymlinks = false\n\tfilemode = true\n",
+    );
 
     let files = fixture_files();
     for (path, bytes) in &files {
@@ -392,7 +389,7 @@ fn child_drop_bytes(path: &str) -> Vec<u8> {
     format!("{path} child\n").into_bytes()
 }
 
-fn child_commit(work: &Path, mode: DropMode) {
+fn apply_drop_worktree(work: &Path, mode: DropMode) {
     for path in ["drop-u.txt", "drop-p.txt"] {
         match mode {
             DropMode::Remove => {
@@ -404,8 +401,18 @@ fn child_commit(work: &Path, mode: DropMode) {
             DropMode::Change => write(work, path, &child_drop_bytes(path)),
         }
     }
-    git(work, &["add", "-A", "--", "drop-u.txt", "drop-p.txt"]);
-    git(work, &["commit", "--quiet", "-m", "move HEAD"]);
+}
+
+fn child_commit(work: &Path, template: &FixtureTemplate, mode: DropMode) {
+    apply_drop_worktree(work, mode);
+    let probed = template.probed(mode);
+    fs::write(work.join(".git/refs/heads/main"), &probed.main_ref).unwrap();
+    fs::write(work.join(".git/index"), &probed.index).unwrap();
+}
+
+struct ProbedChild {
+    main_ref: Vec<u8>,
+    index: Vec<u8>,
 }
 
 /// A fixture whose `.git` and `.ord` already hold the base import and the
@@ -417,15 +424,32 @@ struct FixtureTemplate {
     work: PathBuf,
     home: PathBuf,
     signer: Signer,
+    probed_remove: ProbedChild,
+    probed_change: ProbedChild,
 }
 
-fn probe_child_objects(clean: &Path, probe: &Path, signer: &Signer, mode: DropMode) {
+impl FixtureTemplate {
+    fn probed(&self, mode: DropMode) -> &ProbedChild {
+        match mode {
+            DropMode::Remove => &self.probed_remove,
+            DropMode::Change => &self.probed_change,
+        }
+    }
+}
+
+fn probe_child_objects(clean: &Path, probe: &Path, signer: &Signer, mode: DropMode) -> ProbedChild {
     copy_dir_linking_objects(clean, probe);
     let (repo, mut idx) = open_ord(probe);
-    child_commit(probe, mode);
+    apply_drop_worktree(probe, mode);
+    git(probe, &["add", "-A", "--", "drop-u.txt", "drop-p.txt"]);
+    git(probe, &["commit", "--quiet", "-m", "move HEAD"]);
     import::import(&repo, &mut idx, signer).unwrap();
     copy_missing(&probe.join(".ord/objects"), &clean.join(".ord/objects"));
     copy_missing(&probe.join(".git/objects"), &clean.join(".git/objects"));
+    ProbedChild {
+        main_ref: fs::read(probe.join(".git/refs/heads/main")).unwrap(),
+        index: fs::read(probe.join(".git/index")).unwrap(),
+    }
 }
 
 fn make_fixture(key_dir: &Path) -> FixtureTemplate {
@@ -452,18 +476,26 @@ fn make_fixture(key_dir: &Path) -> FixtureTemplate {
     // object stores. The clean oplog and WC_State stay at the pre-import state,
     // so every case still performs and checks its own real HEAD-moving import;
     // existing content-addressed objects only remove repeated durable writes.
-    for (name, mode) in [
-        ("probe-remove", DropMode::Remove),
-        ("probe-change", DropMode::Change),
-    ] {
-        probe_child_objects(&clean, &dir.path().join(name), &signer, mode);
-    }
+    let probed_remove = probe_child_objects(
+        &clean,
+        &dir.path().join("probe-remove"),
+        &signer,
+        DropMode::Remove,
+    );
+    let probed_change = probe_child_objects(
+        &clean,
+        &dir.path().join("probe-change"),
+        &signer,
+        DropMode::Change,
+    );
 
     FixtureTemplate {
         _dir: dir,
         work: clean,
         home,
         signer,
+        probed_remove,
+        probed_change,
     }
 }
 
@@ -642,7 +674,7 @@ fn run_case(template: &FixtureTemplate, case: &Case) -> Result<(), TestCaseError
     // sequence. Move HEAD on the Git side: the child keeps keep-* entries
     // bit-for-bit and removes or changes drop-*.
     let expected_special = expected_special_paths();
-    child_commit(&work, case.drop_mode);
+    child_commit(&work, template, case.drop_mode);
     import::import(&repo, &mut idx, signer).unwrap();
     let after_import = current_flat(&repo, &idx);
     prop_assert_eq!(
@@ -713,8 +745,7 @@ fn git_working_copy_states_are_never_recorded_as_changes_shard(shard: usize) {
     // The fixture is built once per shard, with the same environment lock and
     // scratch isolation as the cases. Every later Git operation still runs real
     // Git in the case's own copied scratch repository.
-    let key_root = TestDir::new("git-wc-keys");
-    let key_dir = key_root.path().join("device-keys");
+    let key_dir = pqvcs_cli_test_support::shared_keys().key_dir();
     let template = make_fixture(&key_dir);
     let mut runner = TestRunner::new(wc_config(shard, cases));
     runner

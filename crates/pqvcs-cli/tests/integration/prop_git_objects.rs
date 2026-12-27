@@ -9,6 +9,7 @@
 //! then passes `git fsck --strict`, and a second write must leave the existing
 //! object file alone.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -25,10 +26,17 @@ use std::io::Write;
 use pqvcs_cli_test_support::git::{cat_file_batch, git, git_executable, isolate_git};
 use pqvcs_cli_test_support::OrdHarness;
 
+#[derive(Default)]
+struct CollectedObjects {
+    seen: HashSet<GitId>,
+    objects: Vec<Written>,
+}
+
 struct ScratchRepo {
     ord: OrdHarness,
     format: ObjectFormat,
     fixture_parents: Vec<GitId>,
+    collected: RefCell<CollectedObjects>,
 }
 
 impl ScratchRepo {
@@ -56,11 +64,27 @@ impl ScratchRepo {
             ord,
             format,
             fixture_parents: vec![first, second],
+            collected: RefCell::new(CollectedObjects::default()),
         }
     }
 
     fn writer(&self) -> LooseWriter {
         LooseWriter::new(self.ord.work().join(".git").join("objects"), self.format)
+    }
+
+    fn record_written(&self, objects: Vec<Written>) {
+        let mut collected = self.collected.borrow_mut();
+        for object in objects {
+            if collected.seen.insert(object.id.clone()) {
+                collected.objects.push(object);
+            }
+        }
+    }
+
+    fn take_collected(&self) -> Vec<Written> {
+        let mut collected = self.collected.borrow_mut();
+        collected.seen.clear();
+        std::mem::take(&mut collected.objects)
     }
 }
 
@@ -183,15 +207,16 @@ impl Drop for TempDirCleanup {
     }
 }
 
-fn write_loose(repo: &ScratchRepo, ty: GitObjectType, body: &[u8]) -> Result<Written, String> {
-    let writer = repo.writer();
+fn write_loose(
+    writer: &LooseWriter,
+    format: ObjectFormat,
+    ty: GitObjectType,
+    body: &[u8],
+) -> Result<Written, String> {
     let id = writer
         .write(ty, body)
         .map_err(|error| format!("LooseWriter::write {} failed: {error:?}", ty.as_str()))?;
-    writer
-        .flush()
-        .map_err(|error| format!("LooseWriter::flush {} failed: {error:?}", ty.as_str()))?;
-    let kernel_id = git_object_id(repo.format, ty, body);
+    let kernel_id = git_object_id(format, ty, body);
     if id != kernel_id {
         return Err(format!(
             "LooseWriter ID differs from kernel git_object_id for {}",
@@ -312,7 +337,8 @@ fn verify_written_objects(repo: &ScratchRepo, written: &[Written]) -> Result<(),
 }
 
 fn write_once(
-    repo: &ScratchRepo,
+    writer: &LooseWriter,
+    format: ObjectFormat,
     ty: GitObjectType,
     body: &[u8],
     written: &mut Vec<Written>,
@@ -323,7 +349,7 @@ fn write_once(
     {
         return Ok(existing.id.clone());
     }
-    let object = write_loose(repo, ty, body)?;
+    let object = write_loose(writer, format, ty, body)?;
     let id = object.id.clone();
     written.push(object);
     Ok(id)
@@ -599,12 +625,27 @@ fn run_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), TestCaseError>
 
 fn run_object_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), String> {
     let repo = repos.get(case.format);
+    let writer = repo.writer();
     let mut written = Vec::new();
-    let primary = write_once(repo, GitObjectType::Blob, &case.primary_blob, &mut written)?;
+    let primary = write_once(
+        &writer,
+        repo.format,
+        GitObjectType::Blob,
+        &case.primary_blob,
+        &mut written,
+    )?;
     let secondary = case
         .secondary_blob
         .as_deref()
-        .map(|body| write_once(repo, GitObjectType::Blob, body, &mut written))
+        .map(|body| {
+            write_once(
+                &writer,
+                repo.format,
+                GitObjectType::Blob,
+                body,
+                &mut written,
+            )
+        })
         .transpose()?;
 
     let mut root_names = HashSet::new();
@@ -624,7 +665,13 @@ fn run_object_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), String>
         );
         let nested_body = tree_body(&nested_entries)
             .map_err(|error| format!("nested tree_body failed: {error:?}"))?;
-        let nested_id = write_once(repo, GitObjectType::Tree, &nested_body, &mut written)?;
+        let nested_id = write_once(
+            &writer,
+            repo.format,
+            GitObjectType::Tree,
+            &nested_body,
+            &mut written,
+        )?;
         entries.push(GitTreeEntry {
             mode: 0o040000,
             name: unique_name(&nested.name, &mut root_names),
@@ -633,7 +680,13 @@ fn run_object_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), String>
     }
     let root_body =
         tree_body(&entries).map_err(|error| format!("root tree_body failed: {error:?}"))?;
-    let tree = write_once(repo, GitObjectType::Tree, &root_body, &mut written)?;
+    let tree = write_once(
+        &writer,
+        repo.format,
+        GitObjectType::Tree,
+        &root_body,
+        &mut written,
+    )?;
 
     let parents = repo
         .fixture_parents
@@ -653,12 +706,21 @@ fn run_object_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), String>
         ord_agent_run: None,
     })
     .map_err(|error| format!("commit_body failed: {error:?}"))?;
-    write_once(repo, GitObjectType::Commit, &commit, &mut written)?;
+    write_once(
+        &writer,
+        repo.format,
+        GitObjectType::Commit,
+        &commit,
+        &mut written,
+    )?;
 
-    verify_written_objects(repo, &written)?;
+    writer
+        .flush()
+        .map_err(|error| format!("LooseWriter::flush failed: {error:?}"))?;
     for object in &written {
         check_second_write_does_not_replace(repo, object)?;
     }
+    repo.record_written(written);
     Ok(())
 }
 
@@ -669,21 +731,30 @@ fn run_blob_edge_examples(repos: &ScratchRepos) {
         large.push(byte);
     }
     for repo in [&repos.sha1, &repos.sha256] {
+        let writer = repo.writer();
         let mut written = Vec::new();
         for body in [
             Vec::new(),
             b"not UTF-8: \xff\xc3\x28".to_vec(),
             large.clone(),
         ] {
-            write_once(repo, GitObjectType::Blob, &body, &mut written)
-                .unwrap_or_else(|error| panic!("blob edge example: {error}"));
+            write_once(
+                &writer,
+                repo.format,
+                GitObjectType::Blob,
+                &body,
+                &mut written,
+            )
+            .unwrap_or_else(|error| panic!("blob edge example: {error}"));
         }
-        verify_written_objects(repo, &written)
-            .unwrap_or_else(|error| panic!("blob edge verify: {error}"));
+        writer
+            .flush()
+            .unwrap_or_else(|error| panic!("blob edge flush: {error:?}"));
         for object in &written {
             check_second_write_does_not_replace(repo, object)
                 .unwrap_or_else(|error| panic!("blob edge rewrite: {error}"));
         }
+        repo.record_written(written);
     }
 }
 
@@ -731,6 +802,10 @@ fn git_object_ids_and_loose_objects_match_git_shard(shard: usize) {
             .run(&object_case(), |case| run_case(&repos, case))
             .unwrap();
     }
+    verify_written_objects(&repos.sha1, &repos.sha1.take_collected())
+        .unwrap_or_else(|error| panic!("sha1 shard verify: {error}"));
+    verify_written_objects(&repos.sha256, &repos.sha256.take_collected())
+        .unwrap_or_else(|error| panic!("sha256 shard verify: {error}"));
     check_fsck(&repos.sha1).unwrap_or_else(|error| panic!("sha1 shard fsck: {error}"));
     check_fsck(&repos.sha256).unwrap_or_else(|error| panic!("sha256 shard fsck: {error}"));
 }

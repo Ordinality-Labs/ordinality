@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 
@@ -29,7 +29,7 @@ use pqvcs_cli_test_support::fixture::{
     copy_dir_linking_objects, disk_files as read_disk_files, tree_in_view as read_tree_in_view,
     DiskSkip,
 };
-use pqvcs_cli_test_support::git::{git_executable, init_git};
+use pqvcs_cli_test_support::git::{git_executable, init_git, test_git_shim};
 use pqvcs_cli_test_support::git::{
     git_ok, init_default_in_process, ord_command, run_agent_in_process, save_message_in_process,
     undo_run_in_process,
@@ -426,22 +426,38 @@ fn template() -> &'static Template {
     &TEMPLATE
 }
 
-fn run_agent_case(ord: &OrdHarness, plan: &Path) {
-    let helper = std::env::current_exe().unwrap();
-    let mut command: Vec<OsString> = vec![helper.into_os_string()];
-    for arg in [
-        "prop_git_agent::child_helper",
-        "--exact",
-        "--ignored",
-        "--nocapture",
-    ] {
-        command.push(OsString::from(arg));
-    }
+fn agent_plan_helper() -> &'static Path {
+    static HELPER: LazyLock<PathBuf> = LazyLock::new(|| test_git_shim("agent_plan_helper"));
+    HELPER.as_path()
+}
+
+fn run_agent_case(ord: &OrdHarness, plan: &Path, steps: &[PlanStep]) {
+    let needs_ord_status = steps
+        .iter()
+        .any(|step| matches!(step, PlanStep::OrdStatus | PlanStep::SubprocessStatus));
+    let command: Vec<OsString> = if needs_ord_status {
+        let helper = std::env::current_exe().unwrap();
+        let mut command = vec![helper.into_os_string()];
+        for arg in [
+            "prop_git_agent::child_helper",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ] {
+            command.push(OsString::from(arg));
+        }
+        command
+    } else {
+        vec![agent_plan_helper().as_os_str().to_os_string()]
+    };
     let mut args = AgentArgs::for_command(command);
     args.name = Some("prop14".to_owned());
     args.hours = Some(1);
     let status = run_agent_in_process(ord, &args, |env| {
         env.set("ORD_PROP14_PLAN", plan);
+        if !needs_ord_status {
+            env.set("ORD_PROP14_GIT", git_executable());
+        }
     })
     .unwrap_or_else(|error| panic!("ord agent with Git commits failed: {error}"));
     assert_eq!(
@@ -607,7 +623,7 @@ fn run_case(case: u64, template: &Template) {
     let plan = ord.dir().join("prop14-plan");
     write_plan(&plan, &steps);
 
-    run_agent_case(&ord, &plan);
+    run_agent_case(&ord, &plan, &steps);
     assert_eq!(
         disk_files(&ord.work()),
         scenario.after,

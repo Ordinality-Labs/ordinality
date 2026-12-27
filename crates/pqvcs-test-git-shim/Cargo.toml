@@ -30,5 +30,11 @@ path = "src/filter_process.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "agent_plan_helper"
+path = "src/agent_plan_helper.rs"
+test = false
+bench = false
+
 [lints]
 workspace = true

@@ -49,9 +49,9 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             0,
             f"expected repo tree to pass:\nstdout={result.stdout}\nstderr={result.stderr}",
         )
-        self.assertIn("11 allowlisted binaries", result.stdout)
+        self.assertIn("12 allowlisted binaries", result.stdout)
 
-    def test_allowlist_contains_expected_eleven_binaries_and_omits_unreferenced(self) -> None:
+    def test_allowlist_contains_expected_twelve_binaries_and_omits_unreferenced(self) -> None:
         entries = [
             line.split("#", 1)[0].strip()
             for line in ALLOWLIST_FILE.read_text(encoding="utf-8").splitlines()
@@ -71,6 +71,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
                 "fake_git",
                 "probe_git",
                 "filter_process",
+                "agent_plan_helper",
             ],
         )
         for omitted in (

@@ -14,3 +14,4 @@ race_git
 fake_git
 probe_git
 filter_process
+agent_plan_helper
