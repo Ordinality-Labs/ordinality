@@ -18,7 +18,7 @@ use crate::git::refs::{GitState, RefError, RefUpdate};
 use crate::git::{git_unavailable_error, GitUnavailablePolicy};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
-use pqvcs_cli_core::ops::{record, record_batch_coalesced, OpIndex, PendingOp};
+use pqvcs_cli_core::ops::{record, record_batch_coalesced, CheckpointPolicy, OpIndex, PendingOp};
 use pqvcs_cli_core::repo::Repo;
 
 pub(super) fn resolve_git_and_config(
@@ -367,6 +367,32 @@ fn ref_error(error: RefError) -> CliError {
     }
 }
 
+pub(super) fn working_copy_matches_first_parent(
+    repo: &Repo,
+    idx: &OpIndex,
+    pre_commit_view: Option<&View>,
+) -> Result<bool, CliError> {
+    let loaded;
+    let view = match pre_commit_view {
+        Some(view) => view,
+        None => {
+            loaded = current_view(repo, idx)?;
+            &loaded
+        }
+    };
+    let working: pqvcs_kernel::history::Change = load(repo, repo.workspace_working_copy(view)?)?;
+    working.parents.first().map_or(Ok(false), |parent_id| {
+        Ok(load::<pqvcs_kernel::history::Change>(repo, parent_id)?.tree == working.tree)
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum IndexUpdateOutcome {
+    Complete,
+    Pending,
+    NeedsRescue,
+}
+
 pub(super) enum ApplyRefsError {
     Refs(RefError),
     Head(RefError),
@@ -581,7 +607,15 @@ pub(super) fn record_export_operation_with_barrier(
             created: std::slice::from_ref(&sync_id),
             second_input: None,
         }];
-        record_batch_coalesced(repo, idx, signer.resolve()?, &pending, None, true)?;
+        record_batch_coalesced(
+            repo,
+            idx,
+            signer.resolve()?,
+            &pending,
+            None,
+            true,
+            CheckpointPolicy::Write,
+        )?;
     } else {
         record(
             repo,
