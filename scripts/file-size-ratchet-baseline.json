@@ -3,7 +3,7 @@
   "allowlist": {
     ".opencode/plugin/entire.ts": 1262,
     "crates/pqvcs-build-firewall/src/firewall.rs": 1460,
-    "crates/pqvcs-build-firewall/src/qualification.rs": 1175,
+    "crates/pqvcs-build-firewall/src/qualification.rs": 1162,
     "crates/pqvcs-cli-agent/src/commands/agent.rs": 1490,
     "crates/pqvcs-cli-core/src/ops.rs": 1074,
     "crates/pqvcs-cli-core/src/repo.rs": 1026,

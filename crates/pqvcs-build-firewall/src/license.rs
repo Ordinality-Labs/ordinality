@@ -195,6 +195,70 @@ pub(crate) fn license_expression_is_approved(
         .is_some_and(|parsed| evaluate(&parsed, approved_licenses, &approved_exceptions))
 }
 
+/// Commercial license identifier pinned in `supply-chain/approved-graph.toml`
+/// for unpublished enterprise workspace crates declaring `license-file`.
+pub(crate) const COMMERCIAL_WORKSPACE_LICENSE: &str = "LicenseRef-Ordinality-Commercial";
+
+fn is_commercial_workspace_license_file(path: &str) -> bool {
+    path == "../../LICENSE-COMMERCIAL" || path == "..\\..\\LICENSE-COMMERCIAL"
+}
+
+/// Validates a resolved package's license against `approved_licenses` and its
+/// pinned `approved_license` in `supply-chain/approved-graph.toml`.
+pub(crate) fn validate_package_license(
+    name: &str,
+    version: &str,
+    workspace: bool,
+    license: Option<&str>,
+    license_file: Option<&str>,
+    approved_license: &str,
+    approved_licenses: &std::collections::BTreeSet<String>,
+) -> Result<(), crate::qualification::QualificationRefusal> {
+    if workspace && license.is_none() && approved_license == COMMERCIAL_WORKSPACE_LICENSE {
+        return match license_file {
+            Some(path) if is_commercial_workspace_license_file(path) => Ok(()),
+            Some(path) => Err(
+                crate::qualification::QualificationRefusal::LicenseMismatch {
+                    name: name.to_owned(),
+                    version: version.to_owned(),
+                    actual: format!("license-file:{path}"),
+                    expected: approved_license.to_owned(),
+                },
+            ),
+            None => Err(crate::qualification::QualificationRefusal::MissingLicense {
+                name: name.to_owned(),
+                version: version.to_owned(),
+            }),
+        };
+    }
+    let Some(license) = license else {
+        return Err(crate::qualification::QualificationRefusal::MissingLicense {
+            name: name.to_owned(),
+            version: version.to_owned(),
+        });
+    };
+    if !license_expression_is_approved(license, approved_licenses) {
+        return Err(
+            crate::qualification::QualificationRefusal::UnapprovedLicense {
+                name: name.to_owned(),
+                version: version.to_owned(),
+                license: license.to_owned(),
+            },
+        );
+    }
+    if license != approved_license {
+        return Err(
+            crate::qualification::QualificationRefusal::LicenseMismatch {
+                name: name.to_owned(),
+                version: version.to_owned(),
+                actual: license.to_owned(),
+                expected: approved_license.to_owned(),
+            },
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

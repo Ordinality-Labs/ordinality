@@ -25,6 +25,24 @@ allow = [
     "MIT",
     "Unicode-3.0",
 ]
+exceptions = [
+    { allow = ["LicenseRef-Ordinality-Commercial"], crate = "pqvcs-hosted-service" },
+    { allow = ["LicenseRef-Ordinality-Commercial"], crate = "pqvcs-m8-production-service" },
+]
+
+[[licenses.clarify]]
+crate = "pqvcs-hosted-service"
+expression = "LicenseRef-Ordinality-Commercial"
+license-files = [
+    { path = "../../LICENSE-COMMERCIAL", hash = 0xa562fe52 },
+]
+
+[[licenses.clarify]]
+crate = "pqvcs-m8-production-service"
+expression = "LicenseRef-Ordinality-Commercial"
+license-files = [
+    { path = "../../LICENSE-COMMERCIAL", hash = 0xa562fe52 },
+]
 
 [bans]
 multiple-versions = "warn"

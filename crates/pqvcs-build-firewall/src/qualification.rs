@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::license::license_expression_is_approved;
+use crate::license::validate_package_license;
 use crate::lockfile::{parse_cargo_lock, CargoLock, LockedPackage};
 use crate::metadata::{parse_metadata, Metadata, Node, Package};
 use crate::policy::{
@@ -964,28 +964,15 @@ fn validate_license(
     approved: &ApprovedPackage,
     policy: &ApprovedPolicy,
 ) -> Result<(), QualificationRefusal> {
-    let Some(license) = candidate.package.license.as_deref() else {
-        return Err(QualificationRefusal::MissingLicense {
-            name: candidate.key.0.clone(),
-            version: candidate.key.1.clone(),
-        });
-    };
-    if !license_expression_is_approved(license, &policy.approved_licenses) {
-        return Err(QualificationRefusal::UnapprovedLicense {
-            name: candidate.key.0.clone(),
-            version: candidate.key.1.clone(),
-            license: license.to_owned(),
-        });
-    }
-    if license != approved.license {
-        return Err(QualificationRefusal::LicenseMismatch {
-            name: candidate.key.0.clone(),
-            version: candidate.key.1.clone(),
-            actual: license.to_owned(),
-            expected: approved.license.clone(),
-        });
-    }
-    Ok(())
+    validate_package_license(
+        &candidate.key.0,
+        &candidate.key.1,
+        candidate.workspace,
+        candidate.package.license.as_deref(),
+        candidate.package.license_file.as_deref(),
+        &approved.license,
+        &policy.approved_licenses,
+    )
 }
 
 fn validate_features(

@@ -926,7 +926,7 @@ features = []
 name = "pqvcs-hosted-service"
 version = "0.1.0"
 kind = "workspace"
-license = "Apache-2.0"
+license = "LicenseRef-Ordinality-Commercial"
 features = ["default", "mldsa-context", "postgres"]
 
 [[package]]
@@ -961,7 +961,7 @@ features = ["default", "mldsa-context", "postgres"]
 name = "pqvcs-m8-production-service"
 version = "0.1.0"
 kind = "workspace"
-license = "Apache-2.0"
+license = "LicenseRef-Ordinality-Commercial"
 features = ["default", "mldsa-context", "postgres"]
 
 [[package]]
