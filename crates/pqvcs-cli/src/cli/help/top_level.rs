@@ -309,7 +309,7 @@ Usage: ord [OPTIONS] <COMMAND>
 Core commands:
   init    Create a repository in the current or target directory
   clone   Clone a Git repository and initialize Ordinality colocation in one step
-  pull    Fetch from a Git remote and integrate upstream commits into the active branch
+  pull    Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   status  Show what changed in the working copy
   diff    Show line-level changes in the working copy or between revisions
   save    Describe the current change and start a new one
@@ -349,7 +349,7 @@ Usage: ord [OPTIONS] <COMMAND>
 Repository and everyday workflow:
   init         Create a repository in the current or target directory
   clone        Clone a Git repository and initialize Ordinality colocation in one step
-  pull         Fetch from a Git remote and integrate upstream commits into the active branch
+  pull         Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   workspace    Add, list, forget, or update linked workspaces sharing this repository
   status       Show what changed in the working copy
   diff         Show line-level changes in the working copy or between revisions
@@ -468,7 +468,7 @@ Local-first signed, undoable version control with Git colocation, coding-agent a
 Core commands:
   init    Create a repository in the current or target directory
   clone   Clone a Git repository and initialize Ordinality colocation in one step
-  pull    Fetch from a Git remote and integrate upstream commits into the active branch
+  pull    Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   status  Show what changed in the working copy
   diff    Show line-level changes in the working copy or between revisions
   save    Describe the current change and start a new one
@@ -508,7 +508,7 @@ Early developer preview: runs locally with no remote server or daemon, contactin
 Repository and everyday workflow:
   init         Create a repository in the current or target directory
   clone        Clone a Git repository and initialize Ordinality colocation in one step
-  pull         Fetch from a Git remote and integrate upstream commits into the active branch
+  pull         Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   workspace    Add, list, forget, or update linked workspaces sharing this repository
   status       Show what changed in the working copy
   diff         Show line-level changes in the working copy or between revisions
