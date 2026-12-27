@@ -125,6 +125,8 @@ fn sample_cache() -> Cache {
             editor: None,
             excludes_file: None,
             attributes_file: None,
+            attributes_file_exists: false,
+            info_attributes_exists: false,
             object_format: ObjectFormat::Sha1,
             ref_storage: RefStorage::Files,
             sparse_checkout: false,
@@ -136,6 +138,9 @@ fn sample_cache() -> Cache {
             lfs_storage: None,
             hooks_path: None,
             partial_clone_remote: None,
+            branch_remotes: BTreeMap::new(),
+            branch_merges: BTreeMap::new(),
+            remote_fetches: BTreeMap::new(),
         },
     }
 }

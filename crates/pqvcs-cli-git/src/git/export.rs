@@ -20,8 +20,8 @@ use super::convert::{self, AttributeScratch, Cleaned, FilterReusePolicy, FilterS
 use super::drift::{ref_for_branch, ref_for_tag};
 use super::mapping::Mapping;
 use super::objects::{
-    check_object_type, commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body,
-    CatFile, CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
+    check_object_type_or_loose, commit_body, parse_tree, read_blob_source, tree_body, CatFile,
+    CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::RefUpdate;
 use crate::bridge_context::DesiredHead;
@@ -420,6 +420,18 @@ pub struct Objects<'a> {
     pub reader: Option<CatFile>,
     #[doc(hidden)]
     pub checker: Option<CatFileCheck>,
+    #[doc(hidden)]
+    pub verified_types: HashMap<GitId, GitObjectType>,
+}
+
+fn expect_type(actual: GitObjectType, expected: GitObjectType) -> Result<(), CliError> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(CliError::GitData(
+            "unexpected Git object type during export",
+        ))
+    }
 }
 
 impl Objects<'_> {
@@ -430,22 +442,26 @@ impl Objects<'_> {
             ));
         }
         if let Some(kind) = self.writer.contains_staged(id) {
-            return if kind == expected {
-                Ok(true)
-            } else {
-                Err(CliError::GitData(
-                    "unexpected Git object type during export",
-                ))
-            };
-        }
-        if loose_object_exists(self.git, id) {
+            expect_type(kind, expected)?;
             return Ok(true);
         }
-        match check_object_type(self.git, self.cfg, &mut self.reader, &mut self.checker, id)? {
-            Some(kind) if kind == expected => Ok(true),
-            Some(_) => Err(CliError::GitData(
-                "unexpected Git object type during export",
-            )),
+        if let Some(&kind) = self.verified_types.get(id) {
+            expect_type(kind, expected)?;
+            return Ok(true);
+        }
+        match check_object_type_or_loose(
+            self.git,
+            self.cfg,
+            &mut self.reader,
+            &mut self.checker,
+            id,
+            expected,
+        )? {
+            Some(kind) => {
+                self.verified_types.insert(id.clone(), kind);
+                expect_type(kind, expected)?;
+                Ok(true)
+            }
             None => Ok(false),
         }
     }
@@ -461,84 +477,25 @@ impl Objects<'_> {
             record_export_git_tree_read();
         }
         if let Some((kind, body)) = self.writer.read_staged(id)? {
-            return if kind == expected {
-                Ok(Some(body))
-            } else {
-                Err(CliError::GitData(
-                    "unexpected Git object type during export",
-                ))
-            };
+            expect_type(kind, expected)?;
+            return Ok(Some(body));
         }
         let reader = match &mut self.reader {
             Some(reader) => reader,
             slot => slot.insert(CatFile::start_with_config(self.git, self.cfg)?),
         };
         match reader.read(id)? {
-            Some((kind, body)) if kind == expected => Ok(Some(body)),
-            Some(_) => Err(CliError::GitData(
-                "unexpected Git object type during export",
-            )),
+            Some((kind, body)) => {
+                self.verified_types.insert(id.clone(), kind);
+                expect_type(kind, expected)?;
+                Ok(Some(body))
+            }
             None => Ok(None),
         }
     }
-
-    fn require_foreign(&mut self, entry: &ForeignEntry) -> BuildResult<()> {
-        let mut budget = TreeBudget::default();
-        let initial_depth = if entry.path.is_empty() {
-            0
-        } else {
-            entry.path.split(|&b| b == b'/').count()
-        };
-        let mut work = vec![(
-            initial_depth,
-            entry.path.len(),
-            u64::from(entry.mode),
-            entry.id.clone(),
-        )];
-        let mut visited = HashSet::new();
-        while let Some((depth, prefix_len, mode, id)) = work.pop() {
-            let kind = match mode & 0o170000 {
-                0o160000 => continue,
-                0o040000 => GitObjectType::Tree,
-                _ => GitObjectType::Blob,
-            };
-            if kind == GitObjectType::Tree {
-                budget.check_depth(depth)?;
-            }
-            if !visited.insert((kind, id.clone())) {
-                continue;
-            }
-            if kind == GitObjectType::Tree {
-                let Some(body) = self.read(&id, GitObjectType::Tree)? else {
-                    return Err(BuildError::Missing(format!(
-                        "Git object {} for foreign entry {} is missing",
-                        git_hex(&id),
-                        escape(&entry.path)
-                    )));
-                };
-                let entries = parse_tree(self.cfg.object_format, &body)?;
-                budget.enter_raw(
-                    depth,
-                    prefix_len,
-                    entries.iter().map(|entry| entry.name.len()),
-                )?;
-                let child_depth = depth.saturating_add(1);
-                let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
-                for child in entries.into_iter().rev() {
-                    let child_prefix_len = sep_prefix_len.saturating_add(child.name.len());
-                    work.push((child_depth, child_prefix_len, child.mode, child.id));
-                }
-            } else if !self.exists(&id, kind)? {
-                return Err(BuildError::Missing(format!(
-                    "Git object {} for foreign entry {} is missing",
-                    git_hex(&id),
-                    escape(&entry.path)
-                )));
-            }
-        }
-        Ok(())
-    }
 }
+
+mod foreign;
 
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]

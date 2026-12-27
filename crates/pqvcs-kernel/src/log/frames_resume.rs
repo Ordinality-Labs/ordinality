@@ -1,15 +1,513 @@
 //! Offset-resumable frame scanning and refresh helpers for [`super::frames`].
 
 use std::fs::{File, Metadata};
-use std::io;
+use std::io::{self, BufReader, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use crate::error::KernelError;
 use crate::regular_file;
 
 use super::frames::{
-    read_report, save_tail, scan_checked_from, Frame, OpenReport, Opened, ReadOnly, Scan, TailRule,
+    all_zero_from_file, frame_index, frame_size, read_report, save_tail, scan_checked_from,
+    strict_tail_ok, Frame, OpenReport, Opened, OpenedFrames, ReadOnly, Scan, TailRule, PREFIX_LEN,
+    SCAN_READ_BUF_CAPACITY,
 };
+
+/// Minimum read size in bytes before fanning out Unix `pread` calls across
+/// scoped worker threads.
+#[cfg(unix)]
+const PARALLEL_READ_MIN_BYTES: usize = 256 * 1024;
+
+/// Minimum frames in one batch before running CRC32C and `process_body` across
+/// scoped worker threads.
+const PARALLEL_PROCESS_THRESHOLD: usize = 64;
+
+#[derive(Clone, Copy)]
+struct RawFrameSpan {
+    offset: u64,
+    len: u32,
+    body_start: usize,
+    body_end: usize,
+    expected_crc: u32,
+    frame_end: u64,
+}
+
+enum BatchOutcome<T> {
+    Valid(T),
+    BadCrc,
+    BadDecode,
+    Err(KernelError),
+}
+
+enum FoldControl {
+    Continue,
+    StopTail,
+}
+
+#[cfg(unix)]
+fn read_chunk_parallel(
+    file: &File,
+    file_offset: u64,
+    dest: &mut [u8],
+    workers: usize,
+) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+
+    let worker_count = workers.max(1);
+    let chunk_size = dest.len().div_ceil(worker_count).max(1);
+    let mut chunks: Vec<(u64, &mut [u8])> = Vec::with_capacity(worker_count);
+    let mut offset = file_offset;
+    for slice in dest.chunks_mut(chunk_size) {
+        let slice_offset = offset;
+        let slice_len = u64::try_from(slice.len()).unwrap_or(u64::MAX);
+        offset = offset.saturating_add(slice_len);
+        chunks.push((slice_offset, slice));
+    }
+    let last_chunk = chunks.pop();
+    let mut first_err: Option<io::Error> = None;
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(chunks.len());
+        for (slice_offset, slice) in chunks {
+            handles.push(scope.spawn(move || file.read_exact_at(slice, slice_offset)));
+        }
+        if let Some((slice_offset, slice)) = last_chunk
+            && let Err(err) = file.read_exact_at(slice, slice_offset)
+        {
+            first_err = Some(err);
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+                Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some(io::Error::other("parallel frame reader panicked"));
+                    }
+                }
+            }
+        }
+    });
+
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+fn read_chunk_into(
+    file: &File,
+    seq_reader: &mut Option<BufReader<&File>>,
+    file_offset: u64,
+    dest: &mut [u8],
+    workers: usize,
+) -> io::Result<()> {
+    if dest.is_empty() {
+        return Ok(());
+    }
+    if let Some(reader) = seq_reader.as_mut() {
+        return reader.read_exact(dest);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        if dest.len() >= PARALLEL_READ_MIN_BYTES && workers > 1 {
+            read_chunk_parallel(file, file_offset, dest, workers)
+        } else {
+            file.read_exact_at(dest, file_offset)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, file_offset, workers);
+        Err(io::Error::other("sequential reader missing on non-Unix"))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refill_chunk_buf(
+    file: &File,
+    seq_reader: &mut Option<BufReader<&File>>,
+    file_len: u64,
+    pos: u64,
+    target_bytes: usize,
+    workers: usize,
+    buf: &mut Vec<u8>,
+    buf_cursor: &mut usize,
+    buf_len: &mut usize,
+) -> io::Result<()> {
+    let leftover = buf_len.saturating_sub(*buf_cursor);
+    if leftover > 0 && *buf_cursor > 0 {
+        buf.copy_within(*buf_cursor..*buf_len, 0);
+    }
+    *buf_cursor = 0;
+    *buf_len = leftover;
+
+    let remaining_file = file_len.saturating_sub(pos);
+    let max_available = usize::try_from(remaining_file).unwrap_or(usize::MAX);
+    let desired_total = target_bytes.min(max_available);
+    if desired_total <= leftover {
+        return Ok(());
+    }
+    let read_offset = pos.saturating_add(u64::try_from(leftover).unwrap_or(u64::MAX));
+    buf.resize(desired_total, 0);
+    if let Some(dest) = buf.get_mut(leftover..desired_total) {
+        read_chunk_into(file, seq_reader, read_offset, dest, workers)?;
+    }
+    *buf_len = desired_total;
+    Ok(())
+}
+
+fn eval_frame<T>(
+    buf: &[u8],
+    span: RawFrameSpan,
+    index: u64,
+    process_body: &(impl Fn(u64, &[u8]) -> Result<Option<T>, KernelError> + Sync),
+) -> BatchOutcome<T> {
+    let Some(body) = buf.get(span.body_start..span.body_end) else {
+        return BatchOutcome::Err(KernelError::Corrupt { index });
+    };
+    if crc32c::crc32c(body) != span.expected_crc {
+        return BatchOutcome::BadCrc;
+    }
+    match process_body(index, body) {
+        Ok(Some(val)) => BatchOutcome::Valid(val),
+        Ok(None) => BatchOutcome::BadDecode,
+        Err(err) => BatchOutcome::Err(err),
+    }
+}
+
+fn eval_batch_parallel<T: Send + Sync>(
+    buf: &[u8],
+    raw_batch: &[RawFrameSpan],
+    base_index: u64,
+    workers: usize,
+    process_body: &(impl Fn(u64, &[u8]) -> Result<Option<T>, KernelError> + Sync),
+) -> Vec<OnceLock<BatchOutcome<T>>> {
+    let next = AtomicUsize::new(0);
+    let first_err_idx = AtomicUsize::new(usize::MAX);
+    let slots: Vec<OnceLock<BatchOutcome<T>>> =
+        (0..raw_batch.len()).map(|_| OnceLock::new()).collect();
+
+    let run_worker = || loop {
+        let idx = next.fetch_add(1, Ordering::Relaxed);
+        if idx >= first_err_idx.load(Ordering::Relaxed) {
+            break;
+        }
+        let (Some(&span), Some(slot)) = (raw_batch.get(idx), slots.get(idx)) else {
+            break;
+        };
+        let index = u64::try_from(idx)
+            .ok()
+            .and_then(|d| base_index.checked_add(d))
+            .unwrap_or(u64::MAX);
+        let outcome = eval_frame(buf, span, index, process_body);
+        if !matches!(outcome, BatchOutcome::Valid(_)) {
+            first_err_idx.fetch_min(idx, Ordering::Relaxed);
+            let _ = slot.set(outcome);
+            break;
+        }
+        let _ = slot.set(outcome);
+    };
+
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(run_worker);
+        }
+        run_worker();
+    });
+
+    slots
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fold_outcome<T>(
+    file: &File,
+    file_len: u64,
+    buf: &[u8],
+    span: RawFrameSpan,
+    index: u64,
+    outcome: BatchOutcome<T>,
+    frames: &mut Vec<Frame>,
+    good_end: &mut u64,
+    fold_frame: &mut impl FnMut(u64, &[u8], T) -> Result<(), KernelError>,
+) -> Result<FoldControl, KernelError> {
+    match outcome {
+        BatchOutcome::Valid(val) => {
+            let body = buf
+                .get(span.body_start..span.body_end)
+                .ok_or(KernelError::Corrupt { index })?;
+            fold_frame(index, body, val)?;
+            frames.push(Frame {
+                offset: span.offset,
+                len: span.len,
+            });
+            *good_end = span.frame_end;
+            Ok(FoldControl::Continue)
+        }
+        BatchOutcome::BadCrc => {
+            if span.frame_end == file_len || all_zero_from_file(file, span.offset)? {
+                Ok(FoldControl::StopTail)
+            } else {
+                Err(KernelError::Corrupt { index })
+            }
+        }
+        BatchOutcome::BadDecode => {
+            if all_zero_from_file(file, span.offset)? {
+                Ok(FoldControl::StopTail)
+            } else {
+                Err(KernelError::Corrupt { index })
+            }
+        }
+        BatchOutcome::Err(err) => Err(err),
+    }
+}
+
+/// Opens the frame file at `path`, calls `verify_file`, and streams frames in
+/// bounded batches capped by `max_batch_entries` and `max_batch_bytes`.
+///
+/// For each batch, CRC32C and `process_body` run in parallel across scoped
+/// worker threads when the batch meets [`PARALLEL_PROCESS_THRESHOLD`], and
+/// `fold_frame` runs sequentially in exact index order. Torn-tail sidecar
+/// creation, truncation, and `sync_data` run only after all batches scan and
+/// fold cleanly, so any frame or replay error leaves the file untouched.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_verified_chunked<T: Send + Sync>(
+    path: &Path,
+    rule: TailRule,
+    max_batch_entries: usize,
+    max_batch_bytes: usize,
+    verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
+    process_body: impl Fn(u64, &[u8]) -> Result<Option<T>, KernelError> + Sync,
+    mut fold_frame: impl FnMut(u64, &[u8], T) -> Result<(), KernelError>,
+) -> Result<OpenedFrames, KernelError> {
+    let (file, metadata) = regular_file::open_with_metadata(path, true)?;
+    verify_file(&file, &metadata)?;
+    let file_len = metadata.len();
+
+    let max_entries = max_batch_entries.max(1);
+    let max_bytes = max_batch_bytes.max(1);
+    let max_workers = crate::store::worker_budget(max_entries);
+
+    let mut seq_reader = {
+        #[cfg(unix)]
+        {
+            if file_len < PARALLEL_READ_MIN_BYTES as u64 || max_workers <= 1 {
+                Some(BufReader::with_capacity(SCAN_READ_BUF_CAPACITY, &file))
+            } else {
+                None
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Some(BufReader::with_capacity(SCAN_READ_BUF_CAPACITY, &file))
+        }
+    };
+
+    let mut frames = Vec::new();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut buf_cursor: usize = 0;
+    let mut buf_len: usize = 0;
+    let mut scan_pos: u64 = 0;
+    let mut good_end: u64 = 0;
+    let mut raw_batch: Vec<RawFrameSpan> = Vec::with_capacity(max_entries.min(1024));
+
+    'outer: loop {
+        raw_batch.clear();
+        let mut batch_bytes: usize = 0;
+        let base_index = frame_index(&frames);
+
+        while raw_batch.len() < max_entries {
+            let remaining_file = file_len.saturating_sub(scan_pos);
+            if remaining_file < PREFIX_LEN {
+                break;
+            }
+            if buf_len.saturating_sub(buf_cursor) < 4 {
+                if !raw_batch.is_empty() {
+                    break;
+                }
+                refill_chunk_buf(
+                    &file,
+                    &mut seq_reader,
+                    file_len,
+                    scan_pos,
+                    max_bytes,
+                    max_workers,
+                    &mut buf,
+                    &mut buf_cursor,
+                    &mut buf_len,
+                )?;
+            }
+
+            let cur_index = base_index.saturating_add(u64::try_from(raw_batch.len()).unwrap_or(0));
+            let prefix_end = buf_cursor.saturating_add(4);
+            let prefix_bytes = buf
+                .get(buf_cursor..prefix_end)
+                .and_then(|s| <[u8; 4]>::try_from(s).ok())
+                .ok_or(KernelError::Corrupt { index: cur_index })?;
+            let len = u32::from_be_bytes(prefix_bytes);
+            let size = frame_size(len);
+            if size > remaining_file {
+                break;
+            }
+            let frame_len_usize =
+                usize::try_from(size).map_err(|_| KernelError::Corrupt { index: cur_index })?;
+            let body_len =
+                usize::try_from(len).map_err(|_| KernelError::Corrupt { index: cur_index })?;
+
+            if !raw_batch.is_empty() && batch_bytes.saturating_add(frame_len_usize) > max_bytes {
+                break;
+            }
+
+            if buf_len.saturating_sub(buf_cursor) < frame_len_usize {
+                if !raw_batch.is_empty() {
+                    break;
+                }
+                let target = max_bytes.max(frame_len_usize);
+                refill_chunk_buf(
+                    &file,
+                    &mut seq_reader,
+                    file_len,
+                    scan_pos,
+                    target,
+                    max_workers,
+                    &mut buf,
+                    &mut buf_cursor,
+                    &mut buf_len,
+                )?;
+            }
+
+            let body_start = buf_cursor.saturating_add(4);
+            let body_end = body_start.saturating_add(body_len);
+            let crc_end = body_end.saturating_add(4);
+            let crc_bytes = buf
+                .get(body_end..crc_end)
+                .and_then(|s| <[u8; 4]>::try_from(s).ok())
+                .ok_or(KernelError::Corrupt { index: cur_index })?;
+            let expected_crc = u32::from_be_bytes(crc_bytes);
+            let frame_end = scan_pos.saturating_add(size);
+
+            raw_batch.push(RawFrameSpan {
+                offset: scan_pos,
+                len,
+                body_start,
+                body_end,
+                expected_crc,
+                frame_end,
+            });
+            batch_bytes = batch_bytes.saturating_add(frame_len_usize);
+            buf_cursor = crc_end;
+            scan_pos = frame_end;
+
+            if batch_bytes >= max_bytes {
+                break;
+            }
+        }
+
+        if raw_batch.is_empty() {
+            break;
+        }
+
+        let batch_workers = if raw_batch.len() < PARALLEL_PROCESS_THRESHOLD {
+            1
+        } else {
+            crate::store::worker_budget(raw_batch.len())
+        };
+
+        if batch_workers <= 1 {
+            for (i, &span) in raw_batch.iter().enumerate() {
+                let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
+                let outcome = eval_frame(&buf, span, index, &process_body);
+                if matches!(
+                    fold_outcome(
+                        &file,
+                        file_len,
+                        &buf,
+                        span,
+                        index,
+                        outcome,
+                        &mut frames,
+                        &mut good_end,
+                        &mut fold_frame,
+                    )?,
+                    FoldControl::StopTail
+                ) {
+                    break 'outer;
+                }
+            }
+        } else {
+            let slots =
+                eval_batch_parallel(&buf, &raw_batch, base_index, batch_workers, &process_body);
+            for (i, (&span, slot)) in raw_batch.iter().zip(slots).enumerate() {
+                let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
+                let outcome = slot.into_inner().ok_or(KernelError::Corrupt { index })?;
+                if matches!(
+                    fold_outcome(
+                        &file,
+                        file_len,
+                        &buf,
+                        span,
+                        index,
+                        outcome,
+                        &mut frames,
+                        &mut good_end,
+                        &mut fold_frame,
+                    )?,
+                    FoldControl::StopTail
+                ) {
+                    break 'outer;
+                }
+            }
+        }
+
+        // Release excess capacity if an oversized single frame grew `buf` above `max_bytes`.
+        if buf_cursor == buf_len && buf.capacity() > max_bytes {
+            buf.clear();
+            buf.shrink_to(max_bytes);
+            buf_cursor = 0;
+            buf_len = 0;
+        }
+    }
+
+    if let TailRule::Strict {
+        max_tail,
+        body_prefix,
+    } = rule
+        && file_len > good_end
+        && !strict_tail_ok(&file, good_end, file_len, max_tail, body_prefix)?
+    {
+        return Err(KernelError::Corrupt {
+            index: frame_index(&frames),
+        });
+    }
+
+    let discarded_tail_bytes = file_len.saturating_sub(good_end);
+    let sidecar = if discarded_tail_bytes > 0 {
+        let sidecar = save_tail(&file, path, good_end, discarded_tail_bytes)?;
+        file.set_len(good_end)?;
+        file.sync_data()?;
+        Some(sidecar)
+    } else {
+        None
+    };
+
+    Ok(OpenedFrames {
+        file,
+        frames,
+        end: good_end,
+        report: OpenReport {
+            discarded_tail_bytes,
+            discarded_tail_offset: good_end,
+            sidecar,
+        },
+    })
+}
 
 /// Opens the frame file at `path`, calls `verify_file` on the opened handle
 /// and its metadata before reading any frames, and scans every frame from byte 0.
