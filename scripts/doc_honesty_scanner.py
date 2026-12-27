@@ -162,7 +162,7 @@ UNQUALIFIED_KEYCHAIN_RE = re.compile(r"(?:\bOS\s+keychain\b|\boperating-system\s
 KEYCHAIN_QUALIFICATION_RE = re.compile(
     r"(?:\bmacOS\s+and\s+Linux\s+only\b|\bmacOS/Linux\s+only\b|\bUnix-only\b"
     r"|\bno\s+native\s+Windows\b[^.\n]{0,40}\bkeychain\b|\bunsupported\s+on\s+Windows\b"
-    r"|\bexternal\s+helper\s+on\s+Windows\b)",
+    r"|\bexternal\s+helper\s+on\s+Windows\b|\bWindows\s+Credential\s+Manager\b)",
     re.IGNORECASE,
 )
 UNSHIPPED_CERT_RE = re.compile(r"\b(?:SOC\s*2|ISO\s*27001|FedRAMP|Common\s+Criteria)\b", re.IGNORECASE)

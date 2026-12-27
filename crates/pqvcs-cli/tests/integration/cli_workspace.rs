@@ -471,6 +471,267 @@ fn workspace_add_and_rollback_succeed_with_ord_git_and_nonexistent_path() {
     );
 }
 
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn workspace_presentation_styling_time_quiet_escaping_and_json_parity() {
+    let ord = OrdHarness::new("ws-presentation");
+    ok(ord_command(&ord, &["init", "--no-git"]));
+
+    fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "base"]));
+    ok(ord_command(
+        &ord,
+        &["describe", "-m", "wc \x1b[31mhostile\ndesc"],
+    ));
+
+    let ws2 = ord.work().parent().unwrap().join("ws-pres-2");
+    let add_colored = ok(ord_command(
+        &ord,
+        &[
+            "--color=always",
+            "workspace",
+            "add",
+            ws2.to_str().unwrap(),
+            "--name",
+            "worker",
+        ],
+    ));
+    let add_text = stdout(&add_colored);
+    assert!(add_text.contains("\x1b[1;32madded\x1b[0m"), "{add_text:?}");
+    assert!(add_text.contains("\x1b[1;36mworker\x1b[0m"), "{add_text:?}");
+    assert!(
+        strip_ansi(&add_text).contains("added workspace worker at "),
+        "{add_text:?}"
+    );
+
+    // `workspace list` styled vs plain parity, timestamps, dim `(no description)`, escaping.
+    let colored = ok(ord_command(
+        &ord,
+        &[
+            "--color=always",
+            "--time=utc",
+            "--no-pager",
+            "workspace",
+            "list",
+        ],
+    ));
+    let plain = ok(ord_command(
+        &ord,
+        &[
+            "--color=never",
+            "--time=utc",
+            "--no-pager",
+            "workspace",
+            "list",
+        ],
+    ));
+    let colored_text = stdout(&colored);
+    let plain_text = stdout(&plain);
+    assert!(
+        colored_text.contains("\x1b[1;32m*\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(
+        colored_text.contains("\x1b[1;36mdefault\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(
+        colored_text.contains("\x1b[2m(no description)\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(colored_text.contains("\x1b[36m"), "{colored_text:?}");
+    assert!(!plain_text.contains('\x1b'), "{plain_text:?}");
+    assert_eq!(strip_ansi(&colored_text), plain_text);
+    assert!(
+        plain_text.contains("wc \\x1b[31mhostile\\x0adesc"),
+        "{plain_text}"
+    );
+
+    let rel = stdout(&ok(ord_command(
+        &ord,
+        &["--color=never", "--time=relative", "workspace", "list"],
+    )));
+    assert!(rel.contains("just now") || rel.contains("ago"), "{rel}");
+
+    let quiet_list = ok(ord_command(&ord, &["--quiet", "workspace", "list"]));
+    assert!(stdout(&quiet_list).is_empty(), "{}", stdout(&quiet_list));
+
+    // Snapshot warnings and mutation stdout suppressed by `--quiet`.
+    fs::create_dir_all(ord.work().join("nested")).unwrap();
+    fs::write(ord.work().join("nested/keep.txt"), b"x\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "track nested"]));
+    fs::create_dir_all(ord.work().join("nested/.git")).unwrap();
+    let ws3 = ord.work().parent().unwrap().join("ws-pres-3");
+    let warn_normal = ok(ord_command(
+        &ord,
+        &[
+            "workspace",
+            "add",
+            ws3.to_str().unwrap(),
+            "--name",
+            "warnws",
+        ],
+    ));
+    assert!(
+        stderr(&warn_normal).contains("ord: warning:"),
+        "{}",
+        stderr(&warn_normal)
+    );
+    let warn_quiet = ok(ord_command(
+        &ord,
+        &["--quiet", "workspace", "forget", "warnws"],
+    ));
+    assert!(stdout(&warn_quiet).is_empty(), "{}", stdout(&warn_quiet));
+    assert!(stderr(&warn_quiet).is_empty(), "{}", stderr(&warn_quiet));
+
+    // `--json` parity under `--color=always`.
+    let json_colored = stdout(&ok(ord_command(
+        &ord,
+        &["--color=always", "workspace", "list", "--json"],
+    )));
+    let json_plain = stdout(&ok(ord_command(
+        &ord,
+        &["--color=never", "workspace", "list", "--json"],
+    )));
+    assert!(!json_colored.contains('\x1b'), "{json_colored:?}");
+    assert_eq!(json_colored, json_plain);
+}
+
+#[test]
+fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
+    let ord = OrdHarness::new("linked-wt-bridge");
+    git_ok(&ord, &["init", "--quiet", "--template=", "-b", "main"]);
+    fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
+    git_ok(&ord, &["add", "base.txt"]);
+    git_ok(&ord, &["commit", "-m", "initial"]);
+
+    // Add a shared ignore pattern in primary `.git/info/exclude`.
+    let common_exclude = ord.work().join(".git/info/exclude");
+    fs::create_dir_all(common_exclude.parent().unwrap()).unwrap();
+    let mut exclude_content = fs::read_to_string(&common_exclude).unwrap_or_default();
+    exclude_content.push_str("\n*.ignored-by-common\n");
+    fs::write(&common_exclude, exclude_content).unwrap();
+
+    // Install a shared executable `pre-commit` hook in primary `.git/hooks`.
+    let hook_marker_name = "shared-hook-ran.ignored-by-common";
+    #[cfg(windows)]
+    let shared_hook = ord.work().join(".git/hooks/pre-commit.cmd");
+    #[cfg(not(windows))]
+    let shared_hook = ord.work().join(".git/hooks/pre-commit");
+    fs::create_dir_all(shared_hook.parent().unwrap()).unwrap();
+    #[cfg(windows)]
+    {
+        fs::write(
+            &shared_hook,
+            format!("@echo off\r\necho ran> {hook_marker_name}\r\nexit /b 0\r\n"),
+        )
+        .unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(
+            &shared_hook,
+            format!("#!/bin/sh\necho ran > {hook_marker_name}\nexit 0\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&shared_hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // 1. `ord init` inside a linked Git worktree reports shared hooks in common_dir/hooks.
+    let wt_init = ord.work().parent().unwrap().join("wt-init");
+    git_ok(
+        &ord,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-init-branch",
+            wt_init.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let init_out = ok(ord_in(&ord, &wt_init, &["init"]));
+    let init_text = stdout(&init_out);
+    assert!(
+        init_text.contains("note: detected Git hooks (pre-commit)"),
+        "expected shared hook onboarding notice in ord init output:\n{init_text}"
+    );
+
+    // 2. Snapshots in the linked worktree honor `common_dir/info/exclude` and
+    //    bridged `pre-commit` hooks run without missing-config errors.
+    ok(ord_in(
+        &ord,
+        &wt_init,
+        &["config", "set", "git_hooks", "true"],
+    ));
+    fs::write(wt_init.join("keep.txt"), b"tracked\n").unwrap();
+    fs::write(wt_init.join("skip.ignored-by-common"), b"ignored\n").unwrap();
+
+    let status_before = ok(ord_in(&ord, &wt_init, &["status"]));
+    let status_before_text = stdout(&status_before);
+    assert!(
+        status_before_text.contains("keep.txt"),
+        "expected keep.txt in status:\n{status_before_text}"
+    );
+    assert!(
+        !status_before_text.contains("skip.ignored-by-common"),
+        "common_dir/info/exclude pattern must be ignored in linked worktree:\n{status_before_text}"
+    );
+
+    ok(ord_in(&ord, &wt_init, &["save", "-m", "linked wt save"]));
+    assert!(
+        wt_init.join(hook_marker_name).is_file(),
+        "expected bridged shared pre-commit hook to run during ord save in linked worktree"
+    );
+
+    // `ord status` on the clean linked worktree succeeds (using common_dir/config fast path).
+    let status_after = ok(ord_in(&ord, &wt_init, &["status"]));
+    assert!(
+        !stdout(&status_after).contains("skip.ignored-by-common"),
+        "{}",
+        stdout(&status_after)
+    );
+
+    // 3. `ord git colocate` inside a linked Git worktree reports shared hooks in common_dir/hooks.
+    let wt_colocate = ord.work().parent().unwrap().join("wt-colocate");
+    git_ok(
+        &ord,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-colocate-branch",
+            wt_colocate.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    ok(ord_in(&ord, &wt_colocate, &["init", "--no-git"]));
+    let colocate_out = ok(ord_in(&ord, &wt_colocate, &["git", "colocate"]));
+    let colocate_text = stdout(&colocate_out);
+    assert!(
+        colocate_text.contains("note: detected Git hooks (pre-commit)"),
+        "expected shared hook onboarding notice in ord git colocate output:\n{colocate_text}"
+    );
+}
+
 #[test]
 fn secondary_workspace_switch_and_restore_isolate_wc_state_journal() {
     let ord = OrdHarness::new("ws-secondary-journal-isolation");
