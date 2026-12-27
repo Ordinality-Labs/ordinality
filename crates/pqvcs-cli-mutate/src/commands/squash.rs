@@ -131,6 +131,7 @@ fn squash_with_terminal_and_input(
     let interactive = if args.patch {
         let (candidates, expected_source_tree) = {
             let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -216,6 +217,7 @@ fn squash_with_terminal_and_input(
     let message = if args.message.is_none() && args.paths.is_empty() && !args.patch && is_terminal {
         let prompt = {
             let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);

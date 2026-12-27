@@ -84,6 +84,7 @@ fn describe_with_terminal(
         None if is_terminal => {
             let (editor_spec, template) = {
                 let repo = ctx.open_repo(LockMode::Read)?;
+                super::bisect::refuse_bisect_in_progress(&repo)?;
                 refuse_git_in_progress(&repo, args.force)?;
                 let idx = super::open_index_read_only(&repo)?;
                 let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
