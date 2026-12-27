@@ -239,6 +239,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/install-ord.ps1": ("test_install_ord",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/cargo-registry-cache/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
+    "actions/save-target-cache/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
     "actions/sign/action.yml": ("test_workflow_cache_keys",),

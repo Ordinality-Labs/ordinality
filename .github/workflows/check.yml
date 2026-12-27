@@ -565,59 +565,18 @@ jobs:
           path: target/debug/pqvcs-e5-test-adapter
           retention-days: 1
           if-no-files-found: error
-      - name: Prune stale target artifacts
-        id: prune_target_cache
+      - name: Save target cache
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          CACHE_MATCHED_KEY: ${{ steps.target_cache.outputs.cache-matched-key }}
-          CACHE_KEY_PREFIX: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-        run: |
-          marker_path="${RUNNER_TEMP}/target-cache-marker.json"
-          prune_args=(--target target --marker "$marker_path" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            prune_args+=(--dry-run)
-          fi
-          python3 scripts/prune-target-cache.py "${prune_args[@]}"
-          should_save="true"
-          if [[ -n "$CACHE_MATCHED_KEY" && "$CACHE_MATCHED_KEY" == "${CACHE_KEY_PREFIX}"* && -f "$marker_path" ]]; then
-            if ! python3 - "$marker_path" <<'PY'
-          import json, os, sys
-          from pathlib import Path
-          marker = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-          build_start = float(marker["build_start"])
-          target = Path("target")
-          profile_dirs = []
-          if target.is_dir():
-              for child in target.iterdir():
-                  if not child.is_dir():
-                      continue
-                  if any((child / sub).is_dir() for sub in ("deps", "build", ".fingerprint")):
-                      profile_dirs.append(child)
-                  else:
-                      for grandchild in child.iterdir():
-                          if grandchild.is_dir() and any((grandchild / sub).is_dir() for sub in ("deps", "build", ".fingerprint")):
-                              profile_dirs.append(grandchild)
-          for profile_dir in profile_dirs:
-              for sub in ("deps", "build", ".fingerprint"):
-                  sub_path = profile_dir / sub
-                  if not sub_path.is_dir():
-                      continue
-                  for root, _, files in os.walk(sub_path):
-                      for fname in files:
-                          try:
-                              if os.stat(os.path.join(root, fname)).st_mtime >= build_start:
-                                  raise SystemExit(0)
-                          except OSError:
-                              continue
-          raise SystemExit(1)
-          PY
-            then
-              should_save="false"
-              echo "No target artifacts were rebuilt since build_start; skipping Save target cache."
-            fi
-          fi
-          echo "should_save=${should_save}" >> "$GITHUB_OUTPUT"
+        uses: ./actions/save-target-cache
+        with:
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}
       - name: Extract AWS-LC static prefix
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
         run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
@@ -627,12 +586,6 @@ jobs:
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' && steps.prune_target_cache.outputs.should_save == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -832,22 +785,18 @@ jobs:
       - name: Run Linux doctests
         if: needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.doctest == 'true'
         run: scripts/check.sh --ci-doctests
-      - name: Prune stale target artifacts
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            prune_args+=(--dry-run)
-          fi
-          python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        uses: ./actions/save-target-cache
         with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}
       - name: Save cargo-deny advisory-db cache
         if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1041,22 +990,18 @@ jobs:
           path: ${{ runner.temp }}/qualification-evidence
           retention-days: 1
           if-no-files-found: error
-      - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            prune_args+=(--dry-run)
-          fi
-          python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        uses: ./actions/save-target-cache
         with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -2230,7 +2175,11 @@ jobs:
       - name: Prepare sidecar target cache pruning
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
         shell: bash
-        run: python3 scripts/prune-target-cache.py --prepare --target sidecars/sentry-telemetry/target --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json"
+        run: |
+          active_units="${RUNNER_TEMP}/sidecar-cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/sentry-telemetry/target --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Restore cargo-nextest cache
         id: nextest_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2261,9 +2210,16 @@ jobs:
         run: |
           set -euo pipefail
           cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
-          cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
-          cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
-          cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+            cargo test --locked --no-run --manifest-path sidecars/sentry-telemetry/Cargo.toml --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+          else
+            cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+            cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+            cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+          fi
       - name: Save sidecar Cargo registry cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_registry_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2275,17 +2231,20 @@ jobs:
             ~/.cargo/registry/src
             ~/.cargo/git/db
           key: ${{ steps.sidecar_registry_cache.outputs.cache-primary-key }}
-      - name: Prune stale sidecar target artifacts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: python3 scripts/prune-target-cache.py --target sidecars/sentry-telemetry/target --repo . --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json"
       - name: Save sidecar target cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
+        uses: ./actions/save-target-cache
         with:
-          path: sidecars/sentry-telemetry/target
-          key: ${{ steps.sidecar_target_cache.outputs.cache-primary-key }}
+          target: sidecars/sentry-telemetry/target
+          repo: .
+          marker: ${{ runner.temp }}/sidecar-target-cache-marker.json
+          active-units: ${{ runner.temp }}/sidecar-cargo-active-units.jsonl
+          max-age-days: "1"
+          cache-primary-key: ${{ steps.sidecar_target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.sidecar_target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: "true"
+          continue-on-error: "true"
 
   linux:
     name: check (linux)
@@ -2990,83 +2949,19 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
-      - name: Prune stale target artifacts
-        id: prune_target_cache
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        shell: pwsh
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          CACHE_MATCHED_KEY: ${{ steps.target_cache.outputs.cache-matched-key }}
-          CACHE_KEY_PREFIX: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-        run: |
-          $markerPath = "$env:RUNNER_TEMP\target-cache-marker.json"
-          $pruneArgs = @("--target", "target", "--marker", $markerPath, "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl", "--max-age-days", "1")
-          if ($env:EVENT_NAME -eq "pull_request") {
-            $pruneArgs += "--dry-run"
-          }
-          python scripts/prune-target-cache.py @pruneArgs
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-          $shouldSave = $true
-          if ($env:CACHE_MATCHED_KEY -and $env:CACHE_MATCHED_KEY.StartsWith($env:CACHE_KEY_PREFIX) -and (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
-            try {
-              $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
-              $buildStartUtc = [DateTimeOffset]::FromUnixTimeMilliseconds([long]([Math]::Floor([double]$marker.build_start * 1000))).UtcDateTime
-              $hasRebuiltArtifact = $false
-              if (Test-Path -LiteralPath "target" -PathType Container) {
-                $profileDirs = @()
-                foreach ($child in Get-ChildItem -LiteralPath "target" -Directory -ErrorAction SilentlyContinue) {
-                  $isProfile = $false
-                  foreach ($sub in @("deps", "build", ".fingerprint")) {
-                    if (Test-Path -LiteralPath (Join-Path $child.FullName $sub) -PathType Container) {
-                      $isProfile = $true
-                      break
-                    }
-                  }
-                  if ($isProfile) {
-                    $profileDirs += $child.FullName
-                  } else {
-                    foreach ($grandchild in Get-ChildItem -LiteralPath $child.FullName -Directory -ErrorAction SilentlyContinue) {
-                      foreach ($sub in @("deps", "build", ".fingerprint")) {
-                        if (Test-Path -LiteralPath (Join-Path $grandchild.FullName $sub) -PathType Container) {
-                          $profileDirs += $grandchild.FullName
-                          break
-                        }
-                      }
-                    }
-                  }
-                }
-                foreach ($profileDir in $profileDirs) {
-                  foreach ($sub in @("deps", "build", ".fingerprint")) {
-                    $subPath = Join-Path $profileDir $sub
-                    if (-not (Test-Path -LiteralPath $subPath -PathType Container)) { continue }
-                    $newer = Get-ChildItem -LiteralPath $subPath -Recurse -File -ErrorAction SilentlyContinue |
-                      Where-Object { $_.LastWriteTimeUtc -ge $buildStartUtc } |
-                      Select-Object -First 1
-                    if ($newer) {
-                      $hasRebuiltArtifact = $true
-                      break
-                    }
-                  }
-                  if ($hasRebuiltArtifact) { break }
-                }
-              }
-              if (-not $hasRebuiltArtifact) {
-                $shouldSave = $false
-                Write-Host "No target artifacts were rebuilt since build_start; skipping Save target cache."
-              }
-            } catch {
-              $shouldSave = $true
-            }
-          }
-          "should_save=$($shouldSave.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' && steps.prune_target_cache.outputs.should_save == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        uses: ./actions/save-target-cache
         with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          max-age-days: "1"
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -3241,23 +3136,18 @@ jobs:
         if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.doctest == 'true'
         shell: pwsh
         run: ./scripts/check.ps1 -CiDoctests -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
-      - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        shell: pwsh
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          $pruneArgs = @("--target", "target", "--marker", "$env:RUNNER_TEMP\target-cache-marker.json", "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
-          if ($env:EVENT_NAME -eq "pull_request") {
-            $pruneArgs += "--dry-run"
-          }
-          python scripts/prune-target-cache.py @pruneArgs
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        uses: ./actions/save-target-cache
         with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}
       - name: Save packed Cargo registry cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_registry_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3469,23 +3359,18 @@ jobs:
       - name: Run Windows E5 checks
         shell: pwsh
         run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
-      - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        shell: pwsh
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          $pruneArgs = @("--target", "target", "--marker", "$env:RUNNER_TEMP\target-cache-marker.json", "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
-          if ($env:EVENT_NAME -eq "pull_request") {
-            $pruneArgs += "--dry-run"
-          }
-          python scripts/prune-target-cache.py @pruneArgs
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        uses: ./actions/save-target-cache
         with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-E5-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -3687,83 +3572,18 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
-      - name: Prune stale target artifacts
-        id: prune_target_cache
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        shell: pwsh
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          CACHE_MATCHED_KEY: ${{ steps.target_cache.outputs.cache-matched-key }}
-          CACHE_KEY_PREFIX: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-        run: |
-          $markerPath = "$env:RUNNER_TEMP\target-cache-marker.json"
-          $pruneArgs = @("--target", "target", "--marker", $markerPath, "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
-          if ($env:EVENT_NAME -eq "pull_request") {
-            $pruneArgs += "--dry-run"
-          }
-          python scripts/prune-target-cache.py @pruneArgs
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-          $shouldSave = $true
-          if ($env:CACHE_MATCHED_KEY -and $env:CACHE_MATCHED_KEY.StartsWith($env:CACHE_KEY_PREFIX) -and (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
-            try {
-              $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
-              $buildStartUtc = [DateTimeOffset]::FromUnixTimeMilliseconds([long]([Math]::Floor([double]$marker.build_start * 1000))).UtcDateTime
-              $hasRebuiltArtifact = $false
-              if (Test-Path -LiteralPath "target" -PathType Container) {
-                $profileDirs = @()
-                foreach ($child in Get-ChildItem -LiteralPath "target" -Directory -ErrorAction SilentlyContinue) {
-                  $isProfile = $false
-                  foreach ($sub in @("deps", "build", ".fingerprint")) {
-                    if (Test-Path -LiteralPath (Join-Path $child.FullName $sub) -PathType Container) {
-                      $isProfile = $true
-                      break
-                    }
-                  }
-                  if ($isProfile) {
-                    $profileDirs += $child.FullName
-                  } else {
-                    foreach ($grandchild in Get-ChildItem -LiteralPath $child.FullName -Directory -ErrorAction SilentlyContinue) {
-                      foreach ($sub in @("deps", "build", ".fingerprint")) {
-                        if (Test-Path -LiteralPath (Join-Path $grandchild.FullName $sub) -PathType Container) {
-                          $profileDirs += $grandchild.FullName
-                          break
-                        }
-                      }
-                    }
-                  }
-                }
-                foreach ($profileDir in $profileDirs) {
-                  foreach ($sub in @("deps", "build", ".fingerprint")) {
-                    $subPath = Join-Path $profileDir $sub
-                    if (-not (Test-Path -LiteralPath $subPath -PathType Container)) { continue }
-                    $newer = Get-ChildItem -LiteralPath $subPath -Recurse -File -ErrorAction SilentlyContinue |
-                      Where-Object { $_.LastWriteTimeUtc -ge $buildStartUtc } |
-                      Select-Object -First 1
-                    if ($newer) {
-                      $hasRebuiltArtifact = $true
-                      break
-                    }
-                  }
-                  if ($hasRebuiltArtifact) { break }
-                }
-              }
-              if (-not $hasRebuiltArtifact) {
-                $shouldSave = $false
-                Write-Host "No target artifacts were rebuilt since build_start; skipping Save target cache."
-              }
-            } catch {
-              $shouldSave = $true
-            }
-          }
-          "should_save=$($shouldSave.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' && steps.prune_target_cache.outputs.should_save == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        uses: ./actions/save-target-cache
         with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -4029,83 +3849,18 @@ jobs:
       - name: Run scripts/check.ps1 (-CiLane NoDefaultTests)
         shell: pwsh
         run: ./scripts/check.ps1 -CiLane NoDefaultTests -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
-      - name: Prune stale target artifacts
-        id: prune_target_cache
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        shell: pwsh
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          CACHE_MATCHED_KEY: ${{ steps.target_cache.outputs.cache-matched-key }}
-          CACHE_KEY_PREFIX: rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-        run: |
-          $markerPath = "$env:RUNNER_TEMP\target-cache-marker.json"
-          $pruneArgs = @("--target", "target", "--marker", $markerPath, "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
-          if ($env:EVENT_NAME -eq "pull_request") {
-            $pruneArgs += "--dry-run"
-          }
-          python scripts/prune-target-cache.py @pruneArgs
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-          $shouldSave = $true
-          if ($env:CACHE_MATCHED_KEY -and $env:CACHE_MATCHED_KEY.StartsWith($env:CACHE_KEY_PREFIX) -and (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
-            try {
-              $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
-              $buildStartUtc = [DateTimeOffset]::FromUnixTimeMilliseconds([long]([Math]::Floor([double]$marker.build_start * 1000))).UtcDateTime
-              $hasRebuiltArtifact = $false
-              if (Test-Path -LiteralPath "target" -PathType Container) {
-                $profileDirs = @()
-                foreach ($child in Get-ChildItem -LiteralPath "target" -Directory -ErrorAction SilentlyContinue) {
-                  $isProfile = $false
-                  foreach ($sub in @("deps", "build", ".fingerprint")) {
-                    if (Test-Path -LiteralPath (Join-Path $child.FullName $sub) -PathType Container) {
-                      $isProfile = $true
-                      break
-                    }
-                  }
-                  if ($isProfile) {
-                    $profileDirs += $child.FullName
-                  } else {
-                    foreach ($grandchild in Get-ChildItem -LiteralPath $child.FullName -Directory -ErrorAction SilentlyContinue) {
-                      foreach ($sub in @("deps", "build", ".fingerprint")) {
-                        if (Test-Path -LiteralPath (Join-Path $grandchild.FullName $sub) -PathType Container) {
-                          $profileDirs += $grandchild.FullName
-                          break
-                        }
-                      }
-                    }
-                  }
-                }
-                foreach ($profileDir in $profileDirs) {
-                  foreach ($sub in @("deps", "build", ".fingerprint")) {
-                    $subPath = Join-Path $profileDir $sub
-                    if (-not (Test-Path -LiteralPath $subPath -PathType Container)) { continue }
-                    $newer = Get-ChildItem -LiteralPath $subPath -Recurse -File -ErrorAction SilentlyContinue |
-                      Where-Object { $_.LastWriteTimeUtc -ge $buildStartUtc } |
-                      Select-Object -First 1
-                    if ($newer) {
-                      $hasRebuiltArtifact = $true
-                      break
-                    }
-                  }
-                  if ($hasRebuiltArtifact) { break }
-                }
-              }
-              if (-not $hasRebuiltArtifact) {
-                $shouldSave = $false
-                Write-Host "No target artifacts were rebuilt since build_start; skipping Save target cache."
-              }
-            } catch {
-              $shouldSave = $true
-            }
-          }
-          "should_save=$($shouldSave.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' && steps.prune_target_cache.outputs.should_save == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        uses: ./actions/save-target-cache
         with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -4242,7 +3997,11 @@ jobs:
       - name: Prepare sidecar target cache pruning
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: python scripts/prune-target-cache.py --prepare --target sidecars/sentry-telemetry/target --marker "$env:RUNNER_TEMP\sidecar-target-cache-marker.json"
+        run: |
+          $activeUnits = Join-Path $env:RUNNER_TEMP "sidecar-cargo-active-units.jsonl"
+          Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
+          python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target sidecars/sentry-telemetry/target --marker "$env:RUNNER_TEMP\sidecar-target-cache-marker.json"
+          "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Restore cargo-nextest cache
         id: nextest_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -4273,9 +4032,16 @@ jobs:
         run: |
           set -euo pipefail
           cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
-          cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
-          cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
-          cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+            cargo test --locked --no-run --manifest-path sidecars/sentry-telemetry/Cargo.toml --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+          else
+            cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+            cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+            cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml
+          fi
       - name: Save sidecar Cargo registry cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_registry_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -4287,17 +4053,20 @@ jobs:
             ~/.cargo/registry/src
             ~/.cargo/git/db
           key: ${{ steps.sidecar_registry_cache.outputs.cache-primary-key }}
-      - name: Prune stale sidecar target artifacts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: python scripts/prune-target-cache.py --target sidecars/sentry-telemetry/target --repo . --marker "$env:RUNNER_TEMP\sidecar-target-cache-marker.json" --max-age-days 1
       - name: Save sidecar target cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
+        uses: ./actions/save-target-cache
         with:
-          path: sidecars/sentry-telemetry/target
-          key: ${{ steps.sidecar_target_cache.outputs.cache-primary-key }}
+          target: sidecars/sentry-telemetry/target
+          repo: .
+          marker: ${{ runner.temp }}/sidecar-target-cache-marker.json
+          active-units: ${{ runner.temp }}/sidecar-cargo-active-units.jsonl
+          max-age-days: "1"
+          cache-primary-key: ${{ steps.sidecar_target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.sidecar_target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: "true"
+          continue-on-error: "true"
 
   windows_pr_core_build:
     name: check (windows pr core build)
@@ -5082,16 +4851,18 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
-      - name: Prune stale target artifacts
+      - name: Save target cache
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            prune_args+=(--dry-run)
-          fi
-          python3 scripts/prune-target-cache.py "${prune_args[@]}"
+        uses: ./actions/save-target-cache
+        with:
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}
       - name: Extract AWS-LC static prefix
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
         run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
@@ -5101,12 +4872,6 @@ jobs:
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -5246,22 +5011,18 @@ jobs:
             cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples -- -D warnings
             cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
           fi
-      - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            prune_args+=(--dry-run)
-          fi
-          python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        uses: ./actions/save-target-cache
         with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -5420,22 +5181,18 @@ jobs:
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
           fi
-      - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            prune_args+=(--dry-run)
-          fi
-          python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        uses: ./actions/save-target-cache
         with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true

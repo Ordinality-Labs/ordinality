@@ -136,21 +136,21 @@ jobs:
         with:
           category: "/language:rust"
           upload-database: false
-      - name: Prune stale target artifacts
-        if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          steps.codeql_rust_target_cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/codeql-rust-target" --marker "${RUNNER_TEMP}/codeql-target-cache-marker.json" --repo .
       - name: Save CodeQL Rust extraction target cache
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           steps.codeql_rust_target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
+        uses: ./actions/save-target-cache
         with:
-          path: ${{ runner.temp }}/codeql-rust-target
-          key: ${{ steps.codeql_rust_target_cache.outputs.cache-primary-key }}
+          target: ${{ runner.temp }}/codeql-rust-target
+          repo: .
+          marker: ${{ runner.temp }}/codeql-target-cache-marker.json
+          max-age-days: "1"
+          cache-primary-key: ${{ steps.codeql_rust_target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.codeql_rust_target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+          save-enabled: "true"
+          continue-on-error: "true"
 
   codeql:
     name: CodeQL

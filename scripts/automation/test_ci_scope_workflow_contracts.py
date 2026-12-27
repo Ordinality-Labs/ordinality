@@ -35,6 +35,7 @@ class CiScopeWorkflowContractsTest(
     def test_classify_stdin_cache_pruning_scope(self) -> None:
         trigger_paths = (
             ".github/workflows/check.yml",
+            "actions/save-target-cache/action.yml",
             "scripts/check.ps1",
             "scripts/check.sh",
             "scripts/prune-target-cache.py",
@@ -111,17 +112,6 @@ class CiScopeWorkflowContractsTest(
                 if job_name.startswith("macos_"):
                     self.assertIn("--message-format=json-render-diagnostics", body)
 
-                prune_match = re.search(
-                    r"^      - name: Prune stale target artifacts\n(.*?)(?=^      - |\Z)",
-                    body,
-                    flags=re.MULTILINE | re.DOTALL,
-                )
-                self.assertIsNotNone(prune_match, f"{job_name} missing Prune stale target artifacts")
-                assert prune_match is not None
-                self.assertIn(pr_clause, prune_match.group(1))
-                self.assertIn("--active-units", prune_match.group(1))
-                self.assertIn("--dry-run", prune_match.group(1))
-
                 save_match = re.search(
                     r"^      - name: Save target cache\n(.*?)(?=^      - |\Z)",
                     body,
@@ -129,23 +119,30 @@ class CiScopeWorkflowContractsTest(
                 )
                 self.assertIsNotNone(save_match, f"{job_name} missing Save target cache")
                 assert save_match is not None
+                save_body = save_match.group(1)
+                self.assertIn("uses: ./actions/save-target-cache", save_body)
+                self.assertIn(pr_clause, save_body)
+                self.assertIn("active-units:", save_body)
+                self.assertIn("dry-run: ${{ github.event_name == 'pull_request' }}", save_body)
+                self.assertIn(
+                    "save-enabled: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' }}",
+                    save_body,
+                )
                 save_if = next(
                     (
                         line.strip()
-                        for line in save_match.group(1).splitlines()
+                        for line in save_body.splitlines()
                         if line.strip().startswith("if:")
                     ),
                     "",
                 )
                 expected_save_if = (
-                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'"
+                    "if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))"
                 )
                 if job_name == "linux_static":
                     expected_save_if = (
-                        "if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'"
+                        "if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))"
                     )
-                if job_name in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default"):
-                    expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
 
         pr_core_build_prune_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_build")
@@ -160,7 +157,7 @@ class CiScopeWorkflowContractsTest(
         self.assertNotIn("- name: Save target cache", pr_core_build_prune_body)
 
         bencher_text = (ROOT / ".github" / "workflows" / "bencher.yml").read_text(encoding="utf-8")
-        for needle in ("--prepare --skip-atime-rewind", "CARGO_ACTIVE_UNITS_FILE=", "--message-format=json-render-diagnostics", "--active-units"):
+        for needle in ("--prepare --skip-atime-rewind", "CARGO_ACTIVE_UNITS_FILE=", "--message-format=json-render-diagnostics", "uses: ./actions/save-target-cache", "active-units:"):
             self.assertIn(needle, bencher_text)
 
         # Read-only PR dry-run cache pruning job must not request actions: write.

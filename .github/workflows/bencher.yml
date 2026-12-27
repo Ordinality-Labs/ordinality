@@ -12,6 +12,7 @@ on:
       - '.cargo/**'
       - 'actions/setup-rust-toolchain/**'
       - 'actions/cargo-registry-cache/**'
+      - 'actions/save-target-cache/**'
       - 'scripts/prune-target-cache.py'
       - 'scripts/prune_target_cache_units.py'
       - '.github/workflows/bencher.yml'
@@ -27,6 +28,7 @@ on:
       - '.cargo/**'
       - 'actions/setup-rust-toolchain/**'
       - 'actions/cargo-registry-cache/**'
+      - 'actions/save-target-cache/**'
       - 'scripts/prune-target-cache.py'
       - 'scripts/prune_target_cache_units.py'
       - '.github/workflows/bencher.yml'
@@ -108,15 +110,17 @@ jobs:
           with open("/tmp/bench-out/bmf.json", "w") as out:
               json.dump(bmf, out, indent=2)
           PY
-      - name: Prune stale target artifacts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl"
       - name: Save target cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./actions/save-target-cache
         with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          target: target
+          marker: ${{ runner.temp }}/target-cache-marker.json
+          active-units: ${{ runner.temp }}/cargo-active-units.jsonl
+          cache-primary-key: ${{ steps.target_cache.outputs.cache-primary-key }}
+          cache-matched-key: ${{ steps.target_cache.outputs.cache-matched-key }}
+          cache-key-prefix: rust-target-bench-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+          save-enabled: "true"
       - name: Publish to Bencher (when BENCHER_API_TOKEN is configured)
         env:
           BENCHER_API_TOKEN: ${{ secrets.BENCHER_API_TOKEN }}

@@ -7,16 +7,22 @@ try:
     from scripts.automation.workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
+        SAVE_TARGET_CACHE_ACTION,
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
+        assert_save_target_cache_contract,
+        assert_save_target_cache_runtime_should_save,
         assert_secondary_jobs_restore_cargo_nextest_cache,
     )
 except ImportError:
     from workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
+        SAVE_TARGET_CACHE_ACTION,
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
+        assert_save_target_cache_contract,
+        assert_save_target_cache_runtime_should_save,
         assert_secondary_jobs_restore_cargo_nextest_cache,
     )
 
@@ -392,6 +398,12 @@ class WorkflowCacheKeysTest(unittest.TestCase):
     def test_cargo_registry_cache_action_and_consumer_contract(self) -> None:
         assert_cargo_registry_cache_contract(self)
 
+    def test_save_target_cache_action_and_consumer_contract(self) -> None:
+        assert_save_target_cache_contract(self, extract_steps, iter_workflow_and_action_files)
+
+    def test_save_target_cache_action_runtime_should_save_guard(self) -> None:
+        assert_save_target_cache_runtime_should_save(self, extract_steps)
+
     def test_all_workflows_and_actions_use_canonical_rust_cache_and_actions_cache_v6_1_0(
         self,
     ) -> None:
@@ -549,11 +561,8 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn("${{ runner.temp }}/windows-nextest-list.json", windows_build)
         for guarded_job in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default"):
             body = job_body(guarded_job)
-            self.assertIn("id: prune_target_cache", body)
-            self.assertIn(
-                "steps.prune_target_cache.outputs.should_save == 'true'",
-                body,
-            )
+            self.assertIn(f"uses: {SAVE_TARGET_CACHE_ACTION}", body)
+            self.assertIn("cache-key-prefix:", body)
 
         windows_shard = job_body("windows_shard")
         self.assertIn(
@@ -621,19 +630,6 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             ),
             None,
         )
-        prune_idx = next(
-            (
-                i
-                for i, s in enumerate(steps)
-                if s.run
-                and "scripts/prune-target-cache.py" in s.run
-                and "--restore-mtimes" not in s.run
-                and "--prepare" not in s.run
-                and "codeql-rust-target" in s.run
-                and "--repo ." in s.run
-            ),
-            None,
-        )
         save_idx = next(
             (
                 i
@@ -646,19 +642,24 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIsNotNone(restore_mtimes_idx, "codeql.yml missing --restore-mtimes step")
         self.assertIsNotNone(prepare_idx, "codeql.yml missing --prepare step")
         self.assertIsNotNone(analyze_idx, "codeql.yml missing Rust CodeQL analyze step")
-        self.assertIsNotNone(prune_idx, "codeql.yml missing target cache prune step")
         self.assertIsNotNone(save_idx, "codeql.yml missing Save CodeQL Rust extraction target cache step")
         assert (
             restore_mtimes_idx is not None
             and prepare_idx is not None
             and analyze_idx is not None
-            and prune_idx is not None
             and save_idx is not None
         )
         self.assertLess(restore_mtimes_idx, analyze_idx)
         self.assertLess(prepare_idx, analyze_idx)
-        self.assertLess(analyze_idx, prune_idx)
-        self.assertLess(prune_idx, save_idx)
+        self.assertLess(analyze_idx, save_idx)
+        save_step = steps[save_idx]
+        self.assertEqual(save_step.uses_raw, SAVE_TARGET_CACHE_ACTION)
+        self.assertEqual(save_step.with_inputs.get("target"), "${{ runner.temp }}/codeql-rust-target")
+        self.assertEqual(save_step.with_inputs.get("repo"), ".")
+        self.assertEqual(save_step.with_inputs.get("max-age-days"), "1")
+        self.assertEqual(save_step.with_inputs.get("continue-on-error"), "true")
+        self.assertNotIn("active-units", save_step.with_inputs)
+        self.assertNotIn("--skip-atime-rewind", steps[prepare_idx].run or "")
 
     def test_validator_catches_drifted_rust_cache_and_old_actions_cache_pins(self) -> None:
         drifted_yaml = (
@@ -893,16 +894,19 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertEqual(len(tgt_restore), 1)
                 self.assertEqual(len(tgt_save), 1)
                 self.assertTrue(tgt_restore[0].uses_raw and tgt_restore[0].uses_raw.startswith("actions/cache/restore@"))
-                self.assertTrue(tgt_save[0].uses_raw and tgt_save[0].uses_raw.startswith("actions/cache/save@"))
+                self.assertEqual(tgt_save[0].uses_raw, SAVE_TARGET_CACHE_ACTION)
                 tgt_key = tgt_restore[0].with_inputs.get("key", "")
                 self.assertIn("hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')", tgt_key)
                 self.assertIn("hashFiles('sidecars/sentry-telemetry/Cargo.toml')", tgt_key)
                 self.assertIn("needs.scope.outputs.cache_bucket", tgt_key)
                 self.assertNotIn("src/**/*.rs", tgt_key)
                 self.assertEqual(
-                    tgt_save[0].with_inputs.get("key"),
+                    tgt_save[0].with_inputs.get("cache-primary-key"),
                     "${{ steps.sidecar_target_cache.outputs.cache-primary-key }}",
                 )
+                self.assertEqual(tgt_save[0].with_inputs.get("max-age-days"), "1")
+                self.assertEqual(tgt_save[0].with_inputs.get("continue-on-error"), "true")
+                self.assertIn("sidecar-cargo-active-units.jsonl", tgt_save[0].with_inputs.get("active-units", ""))
 
                 self.assertIn(
                     "if: steps.sidecar_target_cache.outputs.cache-matched-key != ''",
@@ -917,12 +921,10 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     body,
                 )
                 self.assertIn("--restore-mtimes --target sidecars/sentry-telemetry/target --repo .", body)
-                self.assertIn("--prepare --target sidecars/sentry-telemetry/target --marker", body)
+                self.assertIn("--prepare --skip-atime-rewind --target sidecars/sentry-telemetry/target --marker", body)
+                self.assertIn('--message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"', body)
                 if job_name == "windows_sentry_sidecar":
-                    self.assertIn("--max-age-days 1", body)
                     self.assertIn("shell: cmd", body)
-                else:
-                    self.assertNotIn("--max-age-days 1", body)
 
 
 if __name__ == "__main__":

@@ -344,7 +344,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
             'run: ./scripts/check.ps1 -CiBuild -CiLane FaultTests -ArchiveFile "$env:RUNNER_TEMP\\windows-FaultTests-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
             fault_build,
         )
-        self.assertIn("steps.prune_target_cache.outputs.should_save == 'true'", fault_build)
+        self.assertIn("uses: ./actions/save-target-cache", fault_build)
         fault_upload_match = re.search(
             r"^      - name: Upload Windows FaultTests nextest archive\n(.*?)(?=^      - |\Z)",
             fault_build,
@@ -389,7 +389,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
             'run: ./scripts/check.ps1 -CiLane NoDefaultTests -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
             no_default,
         )
-        self.assertIn("steps.prune_target_cache.outputs.should_save == 'true'", no_default)
+        self.assertIn("uses: ./actions/save-target-cache", no_default)
         self.assertNotIn("-CiBuild", no_default)
         self.assertNotIn("upload-artifact", no_default)
         self.assertNotIn("download-artifact", no_default)

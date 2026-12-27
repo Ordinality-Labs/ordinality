@@ -231,7 +231,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "Save cargo-deny cache",
             "Restore cargo-deny advisory-db cache",
             "Run Linux doctests",
-            "Prune stale target artifacts",
             "Save target cache",
             "Save cargo-deny advisory-db cache",
         )

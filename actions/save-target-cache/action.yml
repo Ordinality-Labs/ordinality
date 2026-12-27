@@ -1,0 +1,175 @@
+name: Prune and save target cache
+description: Prune stale Cargo target artifacts, evaluate whether rebuilt artifacts warrant saving, and save the target cache on GitHub Actions.
+
+inputs:
+  target:
+    description: Path to the Cargo target directory to prune and save.
+    required: false
+    default: "target"
+  repo:
+    description: Optional repository root path passed via --repo to scripts/prune-target-cache.py.
+    required: false
+    default: ""
+  marker:
+    description: Path to the JSON marker file created by scripts/prune-target-cache.py --prepare.
+    required: true
+  active-units:
+    description: Optional path to the Cargo JSON active-units manifest passed via --active-units.
+    required: false
+    default: ""
+  max-age-days:
+    description: Fallback maximum age in days passed via --max-age-days.
+    required: false
+    default: "1"
+  dry-run:
+    description: Whether to run scripts/prune-target-cache.py in --dry-run mode without saving.
+    required: false
+    default: "false"
+  cache-primary-key:
+    description: Primary cache key from actions/cache/restore to save under.
+    required: true
+  cache-matched-key:
+    description: Matched cache key from actions/cache/restore.
+    required: false
+    default: ""
+  cache-key-prefix:
+    description: Cache key prefix indicating the restored cache shares toolchain, lockfile, and pruner inputs.
+    required: false
+    default: ""
+  save-enabled:
+    description: Whether saving the target cache is enabled for this run.
+    required: false
+    default: "false"
+  continue-on-error:
+    description: Whether to continue on error if actions/cache/save fails.
+    required: false
+    default: "false"
+
+outputs:
+  should_save:
+    description: Whether rebuilt target artifacts warrant saving the target cache.
+    value: ${{ steps.prune_target_cache.outputs.should_save }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prune stale target artifacts and evaluate save guard
+      id: prune_target_cache
+      shell: bash
+      env:
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_MARKER: ${{ inputs.marker }}
+        INPUT_ACTIVE_UNITS: ${{ inputs.active-units }}
+        INPUT_MAX_AGE_DAYS: ${{ inputs.max-age-days }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_CACHE_MATCHED_KEY: ${{ inputs.cache-matched-key }}
+        INPUT_CACHE_KEY_PREFIX: ${{ inputs.cache-key-prefix }}
+      run: |
+        if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
+          py="python"
+        else
+          py="python3"
+        fi
+        "$py" - <<'PY'
+        import json
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        target = os.environ.get("INPUT_TARGET", "target") or "target"
+        repo = os.environ.get("INPUT_REPO", "")
+        marker_path = os.environ.get("INPUT_MARKER", "")
+        active_units = os.environ.get("INPUT_ACTIVE_UNITS", "")
+        max_age_days = os.environ.get("INPUT_MAX_AGE_DAYS", "1")
+        dry_run = os.environ.get("INPUT_DRY_RUN", "false").lower() == "true"
+        cache_matched_key = os.environ.get("INPUT_CACHE_MATCHED_KEY", "")
+        cache_key_prefix = os.environ.get("INPUT_CACHE_KEY_PREFIX", "")
+
+        prune_cmd = [sys.executable, "scripts/prune-target-cache.py", "--target", target]
+        if repo:
+            prune_cmd.extend(["--repo", repo])
+        if marker_path:
+            prune_cmd.extend(["--marker", marker_path])
+        if active_units:
+            prune_cmd.extend(["--active-units", active_units])
+        if max_age_days:
+            prune_cmd.extend(["--max-age-days", max_age_days])
+        if dry_run:
+            prune_cmd.append("--dry-run")
+
+        proc = subprocess.run(prune_cmd, check=False)
+        if proc.returncode != 0:
+            raise SystemExit(proc.returncode)
+
+        should_save = True
+        if (
+            cache_matched_key
+            and cache_key_prefix
+            and cache_matched_key.startswith(cache_key_prefix)
+            and marker_path
+            and Path(marker_path).is_file()
+        ):
+            try:
+                marker = json.loads(Path(marker_path).read_text(encoding="utf-8"))
+                build_start = float(marker["build_start"])
+                target_path = Path(target)
+                profile_dirs: list[Path] = []
+                if target_path.is_dir():
+                    for child in target_path.iterdir():
+                        if not child.is_dir():
+                            continue
+                        if any((child / sub).is_dir() for sub in ("deps", "build", ".fingerprint")):
+                            profile_dirs.append(child)
+                        else:
+                            for grandchild in child.iterdir():
+                                if grandchild.is_dir() and any(
+                                    (grandchild / sub).is_dir()
+                                    for sub in ("deps", "build", ".fingerprint")
+                                ):
+                                    profile_dirs.append(grandchild)
+
+                has_rebuilt = False
+                for profile_dir in profile_dirs:
+                    for sub in ("deps", "build", ".fingerprint"):
+                        sub_path = profile_dir / sub
+                        if not sub_path.is_dir():
+                            continue
+                        for root, _, files in os.walk(sub_path):
+                            for fname in files:
+                                try:
+                                    if os.stat(os.path.join(root, fname)).st_mtime >= build_start:
+                                        has_rebuilt = True
+                                        break
+                                except OSError:
+                                    continue
+                            if has_rebuilt:
+                                break
+                        if has_rebuilt:
+                            break
+                    if has_rebuilt:
+                        break
+
+                if not has_rebuilt:
+                    should_save = False
+                    print("No target artifacts were rebuilt since build_start; skipping Save target cache.")
+            except (OSError, ValueError, KeyError, TypeError):
+                should_save = True
+
+        github_output = os.environ.get("GITHUB_OUTPUT", "")
+        if github_output:
+            with open(github_output, "a", encoding="utf-8") as handle:
+                handle.write(f"should_save={'true' if should_save else 'false'}\n")
+        PY
+
+    - name: Save target cache
+      if: >-
+        inputs.save-enabled == 'true' &&
+        inputs.dry-run != 'true' &&
+        steps.prune_target_cache.outputs.should_save == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: ${{ inputs.continue-on-error == 'true' }}
+      with:
+        path: ${{ inputs.target }}
+        key: ${{ inputs.cache-primary-key }}
