@@ -39,7 +39,11 @@ class CargoEnvConfigTest(GitHooksTestBase):
         )
         self.assertEqual(
             targets.get("x86_64-unknown-linux-gnu", {}).get("rustflags"),
-            ["-C", "link-arg=-fuse-ld=lld"],
+            ["-C", "link-arg=-fuse-ld=lld", "-C", "link-arg=-Wl,-z,pack-relative-relocs"],
+        )
+        self.assertEqual(
+            targets.get("aarch64-unknown-linux-gnu", {}).get("rustflags"),
+            ["-C", "link-arg=-Wl,-z,pack-relative-relocs"],
         )
 
         cargo_env = ROOT / "scripts" / "cargo-env.sh"

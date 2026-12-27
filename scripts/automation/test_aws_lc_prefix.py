@@ -170,6 +170,45 @@ class AwsLcPrefixTest(unittest.TestCase):
         self.assertEqual(env_override["no_jitter_entropy"], "0")
         self.assertEqual(env_override["key"], base["key"])
 
+    def test_cache_key_changes_with_small_config_and_env(self) -> None:
+        import os
+        from unittest import mock
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "AWS_LC_SYS_SMALL"}
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            base = self.mod.compute_cache_key(
+                cargo_lock=self.cargo_lock,
+                cargo_toml=self.cargo_toml,
+                runner_os="Linux",
+                runner_arch="X64",
+                compiler_version="cc (Ubuntu 13.3.0) 13.3.0",
+            )
+            self.assertEqual(base["small"], "0")
+
+            cargo_config = self.root / ".cargo" / "config.toml"
+            cargo_config.parent.mkdir(parents=True, exist_ok=True)
+            cargo_config.write_text('[env]\nAWS_LC_SYS_SMALL = "1"\n', encoding="utf-8")
+            small = self.mod.compute_cache_key(
+                cargo_lock=self.cargo_lock,
+                cargo_toml=self.cargo_toml,
+                runner_os="Linux",
+                runner_arch="X64",
+                compiler_version="cc (Ubuntu 13.3.0) 13.3.0",
+            )
+            self.assertEqual(small["small"], "1")
+            self.assertNotEqual(base["key"], small["key"])
+
+        with mock.patch.dict(os.environ, {"AWS_LC_SYS_SMALL": "0"}):
+            env_override = self.mod.compute_cache_key(
+                cargo_lock=self.cargo_lock,
+                cargo_toml=self.cargo_toml,
+                runner_os="Linux",
+                runner_arch="X64",
+                compiler_version="cc (Ubuntu 13.3.0) 13.3.0",
+            )
+        self.assertEqual(env_override["small"], "0")
+        self.assertEqual(env_override["key"], base["key"])
+
     def test_extract_and_verify_linux_and_windows_layouts(self) -> None:
         for layout in ("nested", "legacy"):
             for target_os, runner_os, expected_archive in (
