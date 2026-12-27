@@ -716,6 +716,30 @@ class ResolveSchema(unittest.TestCase):
             )
             with self.subTest(mode=mode):
                 self.assertEqual(self.errors(mutate_doc), [])
+            dry_run_doc = resolve_envelope(
+                {
+                    "schema": "pqvcs/resolve/v1",
+                    "mode": mode,
+                    "dry_run": True,
+                    "revision": rev,
+                    "is_working_copy": True,
+                    "op_id": None,
+                    "resolved_revision": "sha384:" + "c" * 96,
+                    "created_revisions": ["sha384:" + "c" * 96],
+                    "replayed_descendants": 0,
+                    "replay_conflicts": [],
+                    "resolved": [{"path": "notes.txt", "action": "took ours"}],
+                    "working_copy_changes": [{"action": "revert", "path": "notes.txt"}],
+                    "working_copy_summary": {
+                        "total": 1,
+                        "revert": 1,
+                        "remove": 0,
+                        "restore": 0,
+                    },
+                }
+            )
+            with self.subTest(mode=f"{mode}-dry-run"):
+                self.assertEqual(self.errors(dry_run_doc), [])
         for name, doc in (("list", list_doc), ("show", show_doc), ("extract", extract_doc)):
             with self.subTest(mode=name):
                 self.assertEqual(self.errors(doc), [])
