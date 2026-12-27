@@ -9,7 +9,6 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
-use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::stash::{
     stash, StashApplyArgs, StashArgs, StashCommand, StashDropArgs, StashListArgs, StashPopArgs,
     StashPushArgs, StashShowArgs,
@@ -70,14 +69,9 @@ pub struct ShelveShowArgs {
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
     pub(crate) stat: bool,
-    /// Number of unchanged context lines around each unified diff hunk.
-    #[arg(
-        short = 'U',
-        long = "context",
-        value_name = "N",
-        default_value_t = DEFAULT_CONTEXT_LINES
-    )]
-    pub(crate) context: usize,
+    /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
+    #[arg(short = 'U', long = "context", value_name = "N")]
+    pub(crate) context: Option<usize>,
 }
 
 /// Arguments of `ord shelve apply`.

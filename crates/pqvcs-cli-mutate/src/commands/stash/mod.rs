@@ -16,7 +16,6 @@ use pqvcs_kernel::history::Change;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::integrate::load_change;
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::save::write_stdout;
@@ -89,14 +88,9 @@ pub struct StashShowArgs {
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
     pub(crate) stat: bool,
-    /// Number of unchanged context lines around each unified diff hunk.
-    #[arg(
-        short = 'U',
-        long = "context",
-        value_name = "N",
-        default_value_t = DEFAULT_CONTEXT_LINES
-    )]
-    pub(crate) context: usize,
+    /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
+    #[arg(short = 'U', long = "context", value_name = "N")]
+    pub(crate) context: Option<usize>,
 }
 
 /// Arguments of `ord stash apply`.

@@ -206,17 +206,19 @@ pub(super) fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliErro
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
-    checkout::checkout(
+    let (_, wc_state) = checkout::checkout_with_state(
         &repo,
         &mut idx,
         &signer,
         &plan.current.tree,
         &plan.restore_target_tree,
+        bridge.take_wc_state(),
     )
     .map_err(|source| CliError::RecordedThenFailed {
         op: id_prefix(&op),
         source: Box::new(source),
     })?;
+    bridge.set_wc_state(wc_state);
 
     let print_res = if ctx.is_json() {
         let msg_text = args.message.as_deref().unwrap_or("");
@@ -454,17 +456,19 @@ fn apply_or_pop(
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
         if needs_checkout {
-            checkout::checkout(
+            let (_, wc_state) = checkout::checkout_with_state(
                 &repo,
                 &mut idx,
                 &signer,
                 &plan.current_wc.tree,
                 &plan.merged_tree,
+                bridge.take_wc_state(),
             )
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
             })?;
+            bridge.set_wc_state(wc_state);
         }
         recorded_op = Some(op);
     }

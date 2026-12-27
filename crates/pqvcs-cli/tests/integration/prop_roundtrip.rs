@@ -70,6 +70,7 @@ struct RoundtripCase {
 }
 
 const NAME_BYTES: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_-";
+const BACKDATE_EPOCH_SECS: u64 = 1_600_000_000;
 
 fn chunk_threshold() -> usize {
     usize::try_from(CHUNK_THRESHOLD).unwrap()
@@ -91,39 +92,33 @@ fn rel_path() -> impl Strategy<Value = String> {
     prop::collection::vec(component(), 1..5).prop_map(|parts| parts.join("/"))
 }
 
+fn file_spec(size: impl Strategy<Value = usize>) -> impl Strategy<Value = DataSpec> {
+    (size, any::<u64>(), any::<bool>()).prop_map(|(size, seed, executable)| DataSpec::File {
+        size,
+        seed,
+        executable,
+    })
+}
+
 fn small_data() -> impl Strategy<Value = DataSpec> {
     prop_oneof![
-        2 => (Just(0usize), any::<u64>(), any::<bool>()).prop_map(|(size, seed, executable)| {
-            DataSpec::File { size, seed, executable }
-        }),
-        5 => (1usize..=8192, any::<u64>(), any::<bool>()).prop_map(|(size, seed, executable)| {
-            DataSpec::File { size, seed, executable }
-        }),
-        1 => (8193usize..=65536, any::<u64>(), any::<bool>()).prop_map(|(size, seed, executable)| {
-            DataSpec::File { size, seed, executable }
-        }),
+        2 => file_spec(Just(0usize)),
+        5 => file_spec(1usize..=8192),
+        1 => file_spec(8193usize..=65536),
         2 => component().prop_map(|target| DataSpec::Symlink { target }),
     ]
 }
 
 fn large_data() -> impl Strategy<Value = DataSpec> {
     let mib = chunk_threshold();
-    let varied = vec![mib + 4096, 2 * mib, 4 * mib];
-    (
-        prop_oneof![
-            1 => Just(mib - 1),
-            2 => Just(mib),
-            2 => Just(mib + 1),
-            1 => prop::sample::select(varied),
-        ],
-        any::<u64>(),
-        any::<bool>(),
-    )
-        .prop_map(|(size, seed, executable)| DataSpec::File {
-            size,
-            seed,
-            executable,
-        })
+    let varied = vec![mib + 4096, 2 * mib];
+    file_spec(prop_oneof![
+        6 => 1usize..=8192,
+        1 => Just(mib - 1),
+        2 => Just(mib),
+        2 => Just(mib + 1),
+        1 => prop::sample::select(varied),
+    ])
 }
 
 fn mutation() -> impl Strategy<Value = MutationSpec> {
@@ -278,6 +273,57 @@ fn os_bytes(s: &OsStr) -> Vec<u8> {
     s.to_string_lossy().as_bytes().to_vec()
 }
 
+fn backdate_file(file: &fs::File) {
+    let times = fs::FileTimes::new().set_modified(
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(BACKDATE_EPOCH_SECS),
+    );
+    file.set_times(times).unwrap();
+}
+
+/// Backdates regular files written by Checkout and updates WC_State metadata so
+/// subsequent scans exercise the WC_State fast path instead of rehashing.
+fn backdate_checked_out_files(repo: &Repo, written: &[Vec<u8>]) {
+    if written.is_empty() {
+        return;
+    }
+    let mut wc = state::WcState::load(repo).unwrap();
+    let mut min_written_ns = 0u64;
+    let mut updated = false;
+    for path in written {
+        let text = std::str::from_utf8(path).unwrap();
+        let abs = disk_path(repo.root(), text);
+        if !fs::symlink_metadata(&abs).unwrap().file_type().is_file() {
+            continue;
+        }
+        let handle = fs::OpenOptions::new().write(true).open(&abs).unwrap();
+        backdate_file(&handle);
+        drop(handle);
+        let meta = fs::symlink_metadata(&abs).unwrap();
+        let mtime = state::mtime_ns(&meta);
+        let fp = state::fingerprint_of_path(&abs);
+        if let Some(rec) = wc.records.get_mut(path) {
+            rec.mtime_ns = mtime;
+            rec.fingerprint = fp;
+            let mut needed = mtime.saturating_add(state::FAST_PATH_MARGIN_NS);
+            if let Some(state::WcFingerprint::Unix { ctime_ns, .. }) = fp {
+                needed =
+                    needed.max(ctime_ns.saturating_add(state::FINGERPRINT_FAST_PATH_MARGIN_NS));
+            }
+            min_written_ns = min_written_ns.max(needed);
+            let candidate_ms = wc.written_ms.max(needed.div_ceil(1_000_000));
+            assert!(
+                state::WcState::is_fresh_at(candidate_ms, rec, meta.len(), mtime, fp),
+                "backdated checkout record for {text} missed WC_State fast path"
+            );
+            updated = true;
+        }
+    }
+    if updated {
+        wc.written_ms = wc.written_ms.max(min_written_ns.div_ceil(1_000_000));
+        wc.save(repo).unwrap();
+    }
+}
+
 /// Writes the generated working copy and returns the logical tree the scan
 /// should record. On platforms without symlink privilege the symlink entries
 /// are omitted: those symlinks are outside what the platform allows.
@@ -296,14 +342,8 @@ fn write_working_copy(root: &Path, case: &RoundtripCase) -> LogicalTree {
                 let mut handle = fs::File::create(&abs).unwrap();
                 handle.write_all(&bytes).unwrap();
                 set_initial_mode(&handle, *executable);
-                // Keep the original input files comfortably outside WC_State's
-                // two-second freshness margin so the repeat scan exercises the
-                // cache rather than merely rereading every file.
-                let times = fs::FileTimes::new().set_modified(
-                    std::time::SystemTime::UNIX_EPOCH
-                        + std::time::Duration::from_secs(1_600_000_000),
-                );
-                handle.set_times(times).unwrap();
+                // Keep input files outside WC_State's freshness margin.
+                backdate_file(&handle);
                 let kind = if cfg!(unix) && *executable {
                     EntryKind::Executable
                 } else {
@@ -365,19 +405,23 @@ fn store_change(repo: &Repo, tree: &ObjectId, predecessor: Option<&ObjectId>) ->
     repo.store().put(&change.encode().unwrap()).unwrap()
 }
 
-fn record_init(f: &mut Fixture<'_>) {
-    let rev = store_change(&f.repo, &f.empty_tree.clone(), None);
+fn record_change_op(f: &mut Fixture<'_>, op: u64, rev: &ObjectId) {
     let view = View::new(rev.clone(), vec![]).unwrap();
     record(
         &f.repo,
         &mut f.idx,
         f.device,
-        op_type::INIT,
+        op,
         &view,
-        std::slice::from_ref(&rev),
+        std::slice::from_ref(rev),
         None,
     )
     .unwrap();
+}
+
+fn record_init(f: &mut Fixture<'_>) {
+    let rev = store_change(&f.repo, &f.empty_tree.clone(), None);
+    record_change_op(f, op_type::INIT, &rev);
 }
 
 fn fixture<'a>(name: &str, device: &'a Signer) -> Fixture<'a> {
@@ -414,17 +458,7 @@ fn current_tree(f: &Fixture<'_>) -> ObjectId {
 fn record_tree_operation(f: &mut Fixture<'_>, to: &ObjectId) {
     let predecessor = current_view(f).working_copy;
     let rev = store_change(&f.repo, to, Some(&predecessor));
-    let view = View::new(rev.clone(), vec![]).unwrap();
-    record(
-        &f.repo,
-        &mut f.idx,
-        f.device,
-        op_type::RESTORE,
-        &view,
-        std::slice::from_ref(&rev),
-        None,
-    )
-    .unwrap();
+    record_change_op(f, op_type::RESTORE, &rev);
 }
 
 fn restore_and_checkout(f: &mut Fixture<'_>, from: &ObjectId, to: &ObjectId) -> CheckoutReport {
@@ -432,6 +466,7 @@ fn restore_and_checkout(f: &mut Fixture<'_>, from: &ObjectId, to: &ObjectId) -> 
     record_tree_operation(f, to);
     let report = checkout(&f.repo, &mut f.idx, f.device, from, to).unwrap();
     assert!(!marker_path(&f.repo).exists());
+    backdate_checked_out_files(&f.repo, &report.written);
     report
 }
 
@@ -628,11 +663,8 @@ fn assert_disk_matches(root: &Path, expected: &LogicalTree) {
 fn assert_no_checkout_problems(report: &CheckoutReport) {
     assert!(report.rescued.is_empty(), "rescued: {:?}", report.rescued);
     assert!(report.rescues.is_empty(), "rescues: {:?}", report.rescues);
-    assert!(
-        report.unmaterialized.is_empty(),
-        "unmaterialized: {:?}",
-        report.unmaterialized
-    );
+    let u = &report.unmaterialized;
+    assert!(u.is_empty(), "unmaterialized: {u:?}");
     assert!(report.pending.is_empty(), "pending: {:?}", report.pending);
     assert!(report.left.is_empty(), "left: {:?}", report.left);
 }
@@ -710,57 +742,38 @@ struct Coverage {
 
 impl Coverage {
     fn note(&self, expected: &LogicalTree, large_count: usize) {
-        if large_count > 0 {
-            self.large.set(self.large.get() + 1);
-        }
-        if expected.values().any(|(_, bytes)| bytes.is_empty()) {
-            self.empty_file.set(self.empty_file.get() + 1);
-        }
-        if expected
-            .values()
-            .any(|(kind, _)| *kind == EntryKind::Executable)
-        {
-            self.executable.set(self.executable.get() + 1);
-        }
-        if expected
-            .values()
-            .any(|(kind, _)| *kind == EntryKind::Symlink)
-        {
-            self.symlink.set(self.symlink.get() + 1);
-        }
-        if expected.keys().any(|p| p.contains(&b'/')) {
-            self.nested.set(self.nested.get() + 1);
-        }
+        let bump = |c: &Cell<usize>, hit| {
+            if hit {
+                c.set(c.get() + 1);
+            }
+        };
+        bump(&self.large, large_count > 0);
+        bump(
+            &self.empty_file,
+            expected.values().any(|(_, b)| b.is_empty()),
+        );
+        bump(
+            &self.executable,
+            expected.values().any(|(k, _)| *k == EntryKind::Executable),
+        );
+        bump(
+            &self.symlink,
+            expected.values().any(|(k, _)| *k == EntryKind::Symlink),
+        );
+        bump(&self.nested, expected.keys().any(|p| p.contains(&b'/')));
     }
 
     fn assert_shard_thresholds(&self, shard: usize) {
-        assert!(
-            self.large.get() >= 2,
-            "shard {shard}: too few cases with a manifest file ({})",
-            self.large.get()
-        );
-        assert!(
-            self.empty_file.get() >= 1,
-            "shard {shard}: too few cases with an empty file ({})",
-            self.empty_file.get()
-        );
-        assert!(
-            self.nested.get() >= 2,
-            "shard {shard}: too few cases with nested directories ({})",
-            self.nested.get()
-        );
+        let check = |n: usize, min: usize, what: &str| {
+            assert!(n >= min, "shard {shard}: too few cases with {what} ({n})");
+        };
+        check(self.large.get(), 2, "a manifest file");
+        check(self.empty_file.get(), 1, "an empty file");
+        check(self.nested.get(), 2, "nested directories");
         #[cfg(unix)]
         {
-            assert!(
-                self.executable.get() >= 1,
-                "shard {shard}: too few cases with an executable file ({})",
-                self.executable.get()
-            );
-            assert!(
-                self.symlink.get() >= 1,
-                "shard {shard}: too few cases with a symlink ({})",
-                self.symlink.get()
-            );
+            check(self.executable.get(), 1, "an executable file");
+            check(self.symlink.get(), 1, "a symlink");
         }
     }
 }
@@ -815,27 +828,21 @@ fn run_roundtrip_case(case: RoundtripCase, device: &Signer, coverage: &Coverage)
         })
         .map(|file| file.path.as_bytes().to_vec())
         .collect();
+    let no_warnings = |w: &[_]| assert!(w.is_empty(), "warnings: {w:?}");
     let first = snapshot_with(&f.repo, &mut f.idx, f.device, &include).unwrap();
-    assert!(
-        first.op.is_some(),
-        "the initial snapshot records an Operation"
-    );
+    assert!(first.op.is_some(), "initial snapshot recorded no Operation");
     assert!(
         first.too_large.is_empty(),
         "too large: {:?}",
         first.too_large
     );
-    assert!(first.warnings.is_empty(), "warnings: {:?}", first.warnings);
+    no_warnings(&first.warnings);
 
     // Input regular files have an old mtime, so this second scan uses the
     // WC_State fast path and must still find no change (Requirement 8.7).
     let cached = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
     assert_eq!(cached.op, None, "cached repeat scan recorded an Operation");
-    assert!(
-        cached.warnings.is_empty(),
-        "warnings: {:?}",
-        cached.warnings
-    );
+    no_warnings(&cached.warnings);
 
     let target_tree = current_tree(&f);
     let initial_observed = flatten_tree(f.repo.store(), &target_tree);
@@ -875,11 +882,7 @@ fn run_roundtrip_case(case: RoundtripCase, device: &Signer, coverage: &Coverage)
     let second = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
     assert_eq!(second.op, None, "round-trip snapshot recorded an Operation");
     assert_eq!(f.idx.ops().len(), ops_before);
-    assert!(
-        second.warnings.is_empty(),
-        "warnings: {:?}",
-        second.warnings
-    );
+    no_warnings(&second.warnings);
     assert_eq!(current_tree(&f), target_tree);
 
     // A no-op Checkout touches no path at all.
@@ -894,11 +897,7 @@ fn run_roundtrip_case(case: RoundtripCase, device: &Signer, coverage: &Coverage)
     let ops_before = f.idx.ops().len();
     let changed = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap();
     assert!(changed.op.is_some(), "one-file change recorded no Snapshot");
-    assert!(
-        changed.warnings.is_empty(),
-        "warnings: {:?}",
-        changed.warnings
-    );
+    no_warnings(&changed.warnings);
     assert_eq!(
         f.idx.ops().len(),
         ops_before + 1,

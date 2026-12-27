@@ -19,11 +19,14 @@ use super::{resolve_stash, ResolvedStash, StashShowArgs};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
+use crate::prefs::{resolve_diff_context, LayeredPreferences};
 use crate::repo::{LockMode, Repo};
-use crate::term::{format_timestamp, print_paged};
+use crate::term::format_timestamp;
 
 pub(super) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+    let context = resolve_diff_context(args.context, &prefs)?;
     let idx = super::super::open_index_read_only(&repo)?;
     let resolved = resolve_stash(&repo, repo.store(), &idx, args.stash.as_deref())?;
 
@@ -41,7 +44,7 @@ pub(super) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliErro
 
     let include_patch = !args.stat;
     let options = DiffOptions {
-        context: args.context,
+        context,
         detail: if include_patch {
             DiffDetail::FullPatch
         } else {
@@ -176,5 +179,5 @@ pub(super) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliErro
             PatchRenderMode::from_context(ctx),
         );
     }
-    print_paged(&out, presentation)
+    ctx.print_paged(&out)
 }
