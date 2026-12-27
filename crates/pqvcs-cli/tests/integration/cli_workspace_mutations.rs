@@ -537,7 +537,17 @@ fn mutation_commands_do_not_access_view_working_copy_field_directly() {
             } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
                 let text = fs::read_to_string(&path).unwrap();
                 for (i, line) in text.lines().enumerate() {
-                    if line.contains(".working_copy") {
+                    let has_field_access = line.match_indices(".working_copy").any(|(idx, _)| {
+                        let rest = line
+                            .get(idx..)
+                            .and_then(|s| s.strip_prefix(".working_copy"))
+                            .unwrap_or("");
+                        !rest
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c == '(' || c == '_' || c.is_ascii_alphanumeric())
+                    });
+                    if has_field_access {
                         hits.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
                     }
                 }
