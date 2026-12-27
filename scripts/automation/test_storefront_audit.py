@@ -287,6 +287,34 @@ class StorefrontAuditLogicTests(unittest.TestCase):
         )
         self.assertEqual(len(profile_drift), 2)
 
+        missing_template_drift = storefront_audit.find_community_health_drift(
+            {
+                "health_percentage": 87,
+                "files": {
+                    "code_of_conduct": {"key": "other", "name": "Other"},
+                    "issue_template": None,
+                },
+            }
+        )
+        self.assertEqual(len(missing_template_drift), 2)
+        self.assertTrue(
+            any("issue_template is null" in item for item in missing_template_drift),
+            missing_template_drift,
+        )
+
+        complete_profile_drift = storefront_audit.find_community_health_drift(
+            {
+                "health_percentage": 100,
+                "files": {
+                    "code_of_conduct": {"key": "other", "name": "Other"},
+                    "issue_template": {
+                        "html_url": "https://github.com/Ordinality-Labs/ordinality/blob/main/.github/ISSUE_TEMPLATE/documentation.md"
+                    },
+                },
+            }
+        )
+        self.assertEqual(complete_profile_drift, [])
+
         runs = make_clean_workflow_runs()
         runs["repro.yml"] = [
             {"id": 51397033708, "status": "completed", "conclusion": "cancelled"}
@@ -482,6 +510,26 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
             wf_concurrency.check_workflow_main_push_safety("storefront-drift.yml", text),
             [],
         )
+
+    def test_issue_templates_preserve_yaml_forms_and_include_markdown_template(self) -> None:
+        template_dir = ROOT / ".github" / "ISSUE_TEMPLATE"
+        self.assertTrue((template_dir / "config.yml").is_file())
+        self.assertTrue((template_dir / "bug_report.yml").is_file())
+        self.assertTrue((template_dir / "feature_request.yml").is_file())
+
+        md_templates = sorted(template_dir.glob("*.md"))
+        self.assertTrue(
+            md_templates,
+            "At least one Markdown issue template is required in .github/ISSUE_TEMPLATE/ for GitHub community/profile parity",
+        )
+        for md_path in md_templates:
+            text = md_path.read_text(encoding="utf-8")
+            self.assertTrue(
+                text.startswith("---\n"),
+                f"{md_path.name} must start with YAML frontmatter",
+            )
+            self.assertRegex(text, r"(?m)^name:\s+\S+")
+            self.assertRegex(text, r"(?m)^about:\s+\S+")
 
     def test_repro_workflow_disables_cancel_in_progress_for_main_push_and_dispatch(self) -> None:
         text = REPRO_WORKFLOW.read_text(encoding="utf-8")
