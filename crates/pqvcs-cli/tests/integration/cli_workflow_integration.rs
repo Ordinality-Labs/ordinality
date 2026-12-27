@@ -5,6 +5,7 @@ mod cli_agent_metadata;
 mod cli_apply;
 mod cli_bisect;
 mod cli_branch_switch;
+mod cli_dry_run_save_resolve_tag;
 mod cli_evolog_op;
 mod cli_evolog_op_presentation;
 mod cli_hunk_select;
