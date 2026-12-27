@@ -1,0 +1,99 @@
+# Ordinality (`ord`) CLI command reference
+
+> **Early developer preview.** Ordinality is local-first preview software under
+> active development with no server, no background daemon, and no multi-user
+> landing service. File formats are drafts and not frozen, Git author and
+> committer identities are unverified claims, and neither the default composite
+> profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0
+> compliant, with no FIPS-validated build or cryptographic certification
+> offered.
+
+For installation, quickstart examples, and overview, see the
+[repository README](../../README.md) or the [documentation hub](../README.md).
+For detailed flags and examples for each command, see the
+[Local CLI user guide](../m2/README.md),
+[Agent workflows and parallel workspaces guide](../guides/agent-workflows.md),
+[Git colocation user guide](../m3/README.md),
+[Revision integration and conflict resolution guide](../guides/integration-and-conflicts.md),
+and [Proof bundles and local hosted-policy guide](../guides/proofs-and-hosted.md).
+
+## Command reference
+
+The `ord` CLI ships 48 local commands covering everyday version control,
+history editing, agent attribution, portable proofs, and Git colocation.
+
+### Repository and everyday workflow
+
+| Command | Description |
+| --- | --- |
+| `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
+| `ord clone` | Clone a Git repository and initialize Ordinality colocation in one step (supports `--branch`, `--depth`, `--recursive`, and `--json`). |
+| `ord pull` | Fetch from a Git remote and integrate upstream changes into the current branch (`--ff-only` by default, or `--rebase` / `--merge`, plus `--dry-run` and `--json`). |
+| `ord workspace` | Manage linked working copies sharing one `.ord` object store and signed operation log (`add`, `list`, `forget`, `update-stale`). |
+| `ord status` | Show what changed in the working copy. |
+| `ord diff` | Show line-level changes in the working copy or between revisions. |
+| `ord save` | Describe the current change and start a new one (supports `--amend` and path-scoped saves). |
+| `ord branch` | Create, list, move, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `delete`); also aliased as `ord bookmark`. |
+| `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
+| `ord stash` | Save, list, reapply, or drop uncommitted working-copy changes as signed stashes (`push`, `list`, `pop`, `drop`). |
+| `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
+| `ord restore` | Take files back from another revision. |
+| `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
+| `ord apply` | Apply unified diff patches to the working copy. |
+| `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
+| `ord redo` | Redo the last undone operation, files included. |
+
+### Setup, maintenance, and diagnostics
+
+| Command | Description |
+| --- | --- |
+| `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
+| `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
+| `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
+| `ord version` | Identify this Ordinality binary (supports `--json`). |
+| `ord completions` | Generate shell completion scripts for `bash`, `zsh`, `fish`, or `powershell`. |
+| `ord bugreport` | Generate a sanitized diagnostic bundle for bug reports (read-only). |
+
+### History editing and conflict resolution
+
+| Command | Description |
+| --- | --- |
+| `ord describe` | Update the description of a revision. |
+| `ord squash` | Fold changes from one revision into another. |
+| `ord absorb` | Conservatively fold unambiguous hunks into their originating ancestor revisions. |
+| `ord split` | Partition a revision into two sequential revisions by path. |
+| `ord abandon` | Remove revisions from the active history and reparent their children. |
+| `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
+| `ord merge` | Merge two or more revisions into a multi-parent change. |
+| `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
+| `ord resolve` | Inspect and resolve working-copy conflicts. |
+
+### Agent control, proofs, and verification
+
+| Command | Description |
+| --- | --- |
+| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`). |
+| `ord proof` | Create, warrant, verify, protect, or inspect portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
+| `ord verify` | Verify the entire repository history and Git bridge records offline. |
+| `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
+| `ord who` | Show this computer's device key, or who changed a path. |
+| `ord key` | Export, list, label, rotate, revoke, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`). |
+
+### Inspection and Git colocation
+
+| Command | Description |
+| --- | --- |
+| `ord show` | Inspect one revision's metadata, optional file stats, and unified patch (defaults to `@`). |
+| `ord range-diff` | Compare two revision ranges or a revision against its predecessor using `Change_ID`s. |
+| `ord log` | List revisions or signed operations. |
+| `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
+| `ord op` | Inspect signed operations, compare repository views between operations, and restore prior views (`log`, `show`, `diff`, `restore`). |
+| `ord file` | Inspect files at any revision without modifying the working copy (`annotate`, `show`, `list`, `search`). |
+| `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
+| `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
+| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`, `mapping`, and drift handling). |
+| `ord pr` | Check readiness offline, or list, view, create (single or stacked with optional verified `.ocp` proof receipts), review, or merge pull or merge requests on GitHub or GitLab via `gh`/`glab` (`check`, `list`, `view`, `create`, `review`, `merge`). |
+| `ord rehearse` | Rehearse candidate branches and pull requests in memory without modifying the working copy or refs (`inventory`, `pairs`, `plan`, `package`, `pr`). |
+
+> **Experimental preview command (hidden from default `ord --help`):**
+> `ord hosted` (offline enrollment pins, signed policies, and sync gates by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) remains available for opted-in evaluation and qualification. Run `ord hosted --help` to inspect its subcommands.
