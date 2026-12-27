@@ -858,6 +858,7 @@ fn load_index_binary_search_unreachable_and_zero_entry_index() {
 
 mod locality;
 mod parallel;
+mod raw_frame;
 
 #[test]
 fn v2_ancestor_frames_under_over_4kib_near_eof_and_truncated() {
