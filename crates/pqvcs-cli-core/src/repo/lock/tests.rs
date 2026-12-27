@@ -462,16 +462,17 @@ fn single_workspace_skips_oplog_lock_and_secondary_workspace_creates_and_seriali
     );
 
     // Non-blocking read-only probe while writer holds `.ord/lock` has `_lock: None`
-    // and must NOT take the no-op `lock_oplog` path.
+    // and must NOT block on `.ord/lock` or create `.ord/oplog.lock`.
     let (probe_repo, status) = Repo::open_read_only_nonblocking(&dir.0).unwrap();
     assert_eq!(status, crate::repo::LockProbeStatus::WriterActive);
-    if std::env::var_os(LOCK_WAIT_ENV).is_none() {
-        let err = probe_repo.lock_oplog(LockMode::Read).unwrap_err();
-        assert!(
-            matches!(err, CliError::Locked { .. }),
-            "non-blocking probe without _lock must not skip lock_oplog, got {err:?}"
-        );
-    }
+    let probe_guard = probe_repo.lock_oplog(LockMode::Read).unwrap();
+    assert!(!probe_guard.is_holding_lock());
+    drop(probe_guard);
+    let (_idx, _report) = crate::ops::OpIndex::open_read_only(&probe_repo).unwrap();
+    assert!(
+        !oplog_lock.exists(),
+        "non-blocking probe OpIndex::open_read_only must not create .ord/oplog.lock"
+    );
     drop(probe_repo);
     drop(repo);
 

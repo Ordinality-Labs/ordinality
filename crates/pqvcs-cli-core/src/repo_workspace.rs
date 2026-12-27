@@ -675,12 +675,12 @@ impl Repo {
         Ok(())
     }
 
-    /// Whether this handle already holds `.ord/lock` on the primary `.ord`
-    /// directory in a mode compatible with `mode`, allowing single-workspace
-    /// callers to skip `.ord/oplog.lock` when it does not exist.
+    /// Whether this primary-workspace handle can skip `.ord/oplog.lock` when it
+    /// does not exist: either it already holds `.ord/lock` in a mode compatible
+    /// with `mode`, or it is a non-blocking read-only probe (`_lock: None`,
+    /// `LockMode::Read`) that must not block on or require `.ord/lock`.
     fn can_skip_missing_oplog_lock(&self, mode: LockMode) -> bool {
         !self.is_secondary_workspace()
-            && self._lock.is_some()
             && matches!(
                 (self.mode, mode),
                 (LockMode::Write, _) | (LockMode::Read, LockMode::Read)
@@ -715,8 +715,8 @@ impl Repo {
                         .map_err(|oe| io_err(&path, oe))?
                         .0
                 } else {
-                    // Older read-only repository or non-blocking probe without
-                    // oplog.lock: fall back to shared lock on primary `.ord/lock`.
+                    // Secondary workspace without oplog.lock: fall back to shared
+                    // lock on primary `.ord/lock`.
                     let fallback = self.dir.join("lock");
                     let (f, _) = open_file_nofollow(&fallback, FileAccess::Read)
                         .map_err(|oe| io_err(&fallback, oe))?;
