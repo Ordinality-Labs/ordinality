@@ -285,6 +285,8 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         git.run_interactive(&fetch_args)?;
     }
 
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    progress.phase("importing fetched Git commits...");
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::super::open_index_write(&repo)?;
     let signer = LazySigner::from_verified(&repo, verified_key_store, SystemClock.now())?
@@ -296,8 +298,10 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         &signer,
         &mut bridge,
     )?;
+    progress.phase("snapshotting working copy...");
     let report =
         crate::wc::scan::snapshot_with_context(&repo, &mut idx, &signer, &[], &mut bridge)?;
+    progress.clear();
     super::super::save::print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
@@ -423,6 +427,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         )));
 
         if needs_checkout {
+            progress.phase("updating working copy...");
             checkout::checkout(
                 &repo,
                 &mut idx,
@@ -435,6 +440,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                 source: Box::new(source),
             })?;
         }
+        progress.finish();
         let out = if ctx.is_json() {
             let rev_str = upstream_rev.render();
             json_output::format_pull_json(
@@ -473,6 +479,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     }
 
     // Diverged: release our write lock and delegate to native `ord merge` or `ord rebase`.
+    progress.finish();
     drop(bridge);
     drop(signer);
     drop(idx);

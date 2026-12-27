@@ -977,5 +977,8 @@ fn try_run_pager(program: &str, args: &[String], text: &str) -> Result<bool, Cli
     Ok(true)
 }
 
+mod progress;
+pub use progress::{format_elapsed, ProgressReporter};
+
 #[cfg(test)]
 mod tests;

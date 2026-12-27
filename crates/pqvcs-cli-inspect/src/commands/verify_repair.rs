@@ -44,6 +44,7 @@ use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::state::{self as wc_state, Entry, WcState};
 use crate::wc::tree::{build_tree, EmptyDirs, TreeCache};
+use pqvcs_cli_runtime::term::ProgressReporter;
 
 const MAX_BACKUP_ATTEMPTS: u32 = 1000;
 
@@ -191,10 +192,13 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
         return repair_dry_run(args, ctx);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase("diagnosing repository...");
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
             let issues = inspect_local_metadata(&repo);
+            progress.finish();
             if !issues.is_empty() {
                 return apply_local_metadata_repair(&repo, args, ctx, &issues);
             }
@@ -214,10 +218,13 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
             print_stdout("repository is already valid; nothing to repair\n", ctx)?;
             print_stdout(&render_styled(&summary, ctx.presentation().style()), ctx)
         }
-        RepairDiagnosis::Unrepairable { position, reason } => Err(CliError::Verify {
-            position,
-            reason: format!("cannot safely repair: {reason} (.ord was not modified)"),
-        }),
+        RepairDiagnosis::Unrepairable { position, reason } => {
+            progress.finish();
+            Err(CliError::Verify {
+                position,
+                reason: format!("cannot safely repair: {reason} (.ord was not modified)"),
+            })
+        }
         RepairDiagnosis::SalvageableOplog {
             corrupt_position,
             valid_ops,
@@ -226,6 +233,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
             last_valid_op,
             last_valid_view,
         } => {
+            progress.clear();
             let confirmed = confirm_repair(
                 ctx,
                 args.yes,
@@ -236,14 +244,22 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
                 &last_valid_op,
             )?;
             if !confirmed {
+                progress.finish();
                 return Ok(());
             }
 
+            progress.phase("backing up .ord...");
             let backup_dir = backup_dot_ord(&repo)?;
+            progress.phase("truncating operation log...");
             truncate_oplog(&repo, valid_prefix_bytes)?;
+            progress.phase("syncing working copy...");
             sync_working_copy_to_view(&repo, &last_valid_view, ctx)?;
 
-            let verified = verify_repo_with_progress(&repo, args.local_trust_only, &mut |_| {})?;
+            let verified =
+                verify_repo_with_progress(&repo, args.local_trust_only, &mut |step, count| {
+                    progress.set_phase(step, count.map(|n| (n, None)));
+                })?;
+            progress.finish();
             if ctx.is_json() {
                 return print_stdout(
                     &json::success(
@@ -286,7 +302,10 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
 
 fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase("diagnosing repository...");
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
+    progress.finish();
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
             let issues = inspect_local_metadata(&repo);
@@ -642,6 +661,8 @@ fn apply_local_metadata_repair(
     if !confirm_local_metadata_repair(ctx, args.yes, issues)? {
         return Ok(());
     }
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase("backing up .ord...");
     let backup_dir = backup_dot_ord(repo)?;
     let backup_display = escape(backup_dir.as_os_str().as_encoded_bytes());
     let mut repaired_items = Vec::new();
@@ -686,11 +707,13 @@ fn apply_local_metadata_repair(
             }
         }
         Some(WcStateIssue::Corrupt(_)) => {
+            progress.clear();
             if !ctx.is_json() {
                 ctx.write_warning(&format!(
                     "rebuilding .ord/wc-state from scratch (backup saved at {backup_display}); any unmaterialized, pending, or conflict-written cache records cannot be recovered from the damaged cache"
                 ));
             }
+            progress.phase("rebuilding working-copy state...");
             rebuild_wc_state_from_view_and_disk(repo, &idx, current_view.as_ref())?;
             repaired_items.push(
                 "rebuilt .ord/wc-state atomically from current view and working copy".to_owned(),
@@ -699,7 +722,10 @@ fn apply_local_metadata_repair(
         None => {}
     }
 
-    let verified = verify_repo_with_progress(repo, args.local_trust_only, &mut |_| {})?;
+    let verified = verify_repo_with_progress(repo, args.local_trust_only, &mut |step, count| {
+        progress.set_phase(step, count.map(|n| (n, None)));
+    })?;
+    progress.finish();
     if ctx.is_json() {
         return print_stdout(
             &json::success(

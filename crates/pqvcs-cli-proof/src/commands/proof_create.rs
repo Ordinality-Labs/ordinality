@@ -464,6 +464,7 @@ fn capture_working_copy_for_proof<'a>(
 /// newly scanned object is still memory-only, so a refusal cannot mutate the log,
 /// object store or Git publication state.
 pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
@@ -538,6 +539,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
     let change_time = preloaded_agent_warrant
         .as_ref()
         .map(|(_, warrant, _)| warrant.fields.not_before);
+    progress.phase("scanning working copy...");
     let (captured, overlay) = capture_working_copy_for_proof(
         &repo,
         &idx,
@@ -552,6 +554,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         error => CliError::Proof(error.to_string()),
     })?;
     let snapshot = &captured.snapshot;
+    progress.phase("verifying warrant and policy...");
     let policy = policy_snapshot(&repo)?;
     let (signed_warrant, warrant) = match preloaded_agent_warrant {
         None => {
@@ -703,6 +706,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
     if let Some(output_path) = &resolved_output {
         validate_output_target(output_path)?;
     }
+    progress.phase("recording operation and objects...");
     let batch = repo.store().batch();
     overlay.persist_into(&batch)?;
     if let Some(signed_warrant) = &signed_warrant {
@@ -736,7 +740,8 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         .map(|op| op.position as u64)
         .unwrap_or(0);
 
-    (|| -> Result<String, CliError> {
+    progress.phase("assembling proof bundle...");
+    let rendered = (|| -> Result<String, CliError> {
         let mut bridge = super::BridgeContext::default();
         captured.scan.state.save(&repo)?;
         bridge.set_wc_state(captured.scan.state);
@@ -1065,26 +1070,21 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                 },
             ))
         } else {
-            let style = ctx.presentation().style();
-            let escaped_path = crate::display::escape(proof_path.as_os_str().as_encoded_bytes());
-            Ok(format!(
-                "{} {}\n",
-                style.ok("proof"),
-                style.path(&escaped_path)
-            ))
+            let s = ctx.presentation().style();
+            let p = crate::display::escape(proof_path.as_os_str().as_encoded_bytes());
+            Ok(format!("{} {}\n", s.ok("proof"), s.path(&p)))
         }
     })()
-    .and_then(|rendered| {
-        if ctx.is_json() {
-            ctx.print_stdout(&rendered)
-        } else {
-            ctx.print_human(&rendered)
-        }
-    })
     .map_err(|source| CliError::RecordedThenFailed {
         op: super::save::id_prefix(&save_op),
         source: Box::new(source),
-    })
+    })?;
+    progress.finish();
+    if ctx.is_json() {
+        ctx.print_stdout(&rendered)
+    } else {
+        ctx.print_human(&rendered)
+    }
 }
 
 #[cfg(test)]
