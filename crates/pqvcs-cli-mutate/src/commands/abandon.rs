@@ -46,15 +46,23 @@ pub fn abandon(args: &AbandonArgs, ctx: &RunContext) -> Result<(), CliError> {
         return abandon_dry_run(args, ctx);
     }
     let key_store = crate::keys::device_key_store()?;
-    run_reshape(ctx, &key_store, args.force, |repo, store, idx, view| {
-        compute_abandon(repo, store, idx, view, args, false)
-    })
+    run_reshape(
+        ctx,
+        &key_store,
+        args.force,
+        "abandon",
+        |repo, store, idx, view| compute_abandon(repo, store, idx, view, args, false),
+    )
 }
 
 fn abandon_dry_run(args: &AbandonArgs, ctx: &RunContext) -> Result<(), CliError> {
-    run_reshape_dry_run(ctx, args.force, "ord abandon", |repo, store, idx, view| {
-        compute_abandon(repo, store, idx, view, args, true)
-    })
+    run_reshape_dry_run(
+        ctx,
+        args.force,
+        "ord abandon",
+        "abandon",
+        |repo, store, idx, view| compute_abandon(repo, store, idx, view, args, true),
+    )
 }
 
 fn compute_abandon(

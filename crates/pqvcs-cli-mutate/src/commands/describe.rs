@@ -80,6 +80,12 @@ fn describe_with_terminal(
     }
     let message = match &args.message {
         Some(msg) => msg.clone(),
+        None if ctx.is_json() => {
+            return Err(CliError::Editor(
+                "describe --json requires -m <MESSAGE> (cannot open an interactive editor in JSON mode)"
+                    .to_owned(),
+            ));
+        }
         None if is_terminal => {
             let (editor_spec, template) = {
                 let repo = ctx.open_repo(LockMode::Read)?;
@@ -113,16 +119,24 @@ fn describe_with_terminal(
         }
     };
 
-    run_reshape(ctx, key_store, args.force, |repo, store, idx, view| {
-        compute_describe(repo, store, idx, view, args, &message, false)
-    })
+    run_reshape(
+        ctx,
+        key_store,
+        args.force,
+        "describe",
+        |repo, store, idx, view| compute_describe(repo, store, idx, view, args, &message, false),
+    )
 }
 
 fn describe_dry_run(args: &DescribeArgs, ctx: &RunContext) -> Result<(), CliError> {
     let preview_msg = args.message.as_deref().unwrap_or("");
-    run_reshape_dry_run(ctx, args.force, "ord describe", |repo, store, idx, view| {
-        compute_describe(repo, store, idx, view, args, preview_msg, true)
-    })
+    run_reshape_dry_run(
+        ctx,
+        args.force,
+        "ord describe",
+        "describe",
+        |repo, store, idx, view| compute_describe(repo, store, idx, view, args, preview_msg, true),
+    )
 }
 
 fn describe_editor_template(target_id: &ObjectId, target_change: &Change) -> String {

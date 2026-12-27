@@ -348,6 +348,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     let path = pin_path(repo);
     let mut installed_status = "hosted enrollment pinned; sync enabled\n";
+    let mut replaced = false;
     if path.exists() {
         let existing_bytes = read_bounded(&path, MAX_PIN_BYTES)?;
         match LocalEnrollmentPin::decode(&existing_bytes) {
@@ -362,12 +363,30 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
                     crate::keys::ensure_signer_file(repo, &key_file.key)?;
                     write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
                 }
-                ctx.print_human("hosted enrollment already pinned\n")?;
+                if ctx.is_json() {
+                    let digest_hex = hex::encode(existing.preview_digest);
+                    let team_hex = hex::encode(existing.preview.scope.team_id);
+                    let repo_hex = hex::encode(existing.preview.scope.repository.repository_id);
+                    json::print_success_stream(ctx, "hosted enroll", |w| {
+                        w.object(|obj| {
+                            obj.field_bool("enrolled", true);
+                            obj.field_bool("already_pinned", true);
+                            obj.field_bool("replaced", false);
+                            obj.field_str("preview_digest", &digest_hex);
+                            obj.field_str("team", &team_hex);
+                            obj.field_str("repository", &repo_hex);
+                            obj.field_bool("sync_enabled", existing.sync_enabled);
+                        });
+                    })?;
+                } else {
+                    ctx.print_human("hosted enrollment already pinned\n")?;
+                }
                 return Ok(());
             }
             Ok(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
                 installed_status = "hosted enrollment replaced; sync enabled\n";
+                replaced = true;
             }
             Ok(_) => {
                 return Err(hosted_error(
@@ -377,6 +396,7 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
             Err(_) if args.replace => {
                 write_atomic(&path, &bytes)?;
                 installed_status = "hosted enrollment replaced; sync enabled\n";
+                replaced = true;
             }
             Err(error) => {
                 return Err(hosted_error(&format!("invalid enrollment pin: {error}")));
@@ -391,7 +411,24 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         crate::keys::ensure_signer_file(repo, &key_file.key)?;
         write_transport_profile(repo, bundle, args.client_credentials.as_ref(), ctx)?;
     }
-    ctx.print_human(installed_status)?;
+    if ctx.is_json() {
+        let digest_hex = hex::encode(pin.preview_digest);
+        let team_hex = hex::encode(pin.preview.scope.team_id);
+        let repo_hex = hex::encode(pin.preview.scope.repository.repository_id);
+        json::print_success_stream(ctx, "hosted enroll", |w| {
+            w.object(|obj| {
+                obj.field_bool("enrolled", true);
+                obj.field_bool("already_pinned", false);
+                obj.field_bool("replaced", replaced);
+                obj.field_str("preview_digest", &digest_hex);
+                obj.field_str("team", &team_hex);
+                obj.field_str("repository", &repo_hex);
+                obj.field_bool("sync_enabled", pin.sync_enabled);
+            });
+        })?;
+    } else {
+        ctx.print_human(installed_status)?;
+    }
     Ok(())
 }
 
@@ -415,7 +452,17 @@ fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), Cl
         _ => Path::new("."),
     };
     flush_dir(parent)?;
-    ctx.print_human("hosted enrollment removed; local policy and proofs unchanged\n")?;
+    if ctx.is_json() {
+        let digest_hex = hex::encode(pin.preview_digest);
+        json::print_success_stream(ctx, "hosted unenroll", |w| {
+            w.object(|obj| {
+                obj.field_bool("enrolled", false);
+                obj.field_str("removed_preview_digest", &digest_hex);
+            });
+        })?;
+    } else {
+        ctx.print_human("hosted enrollment removed; local policy and proofs unchanged\n")?;
+    }
     Ok(())
 }
 
@@ -456,10 +503,17 @@ fn trust_publisher(
     fs::create_dir_all(&signers_dir)
         .map_err(|source| CliError::io(signers_dir.as_path(), source))?;
     crate::keys::ensure_signer_file(repo, &key_file.key)?;
-    ctx.print_human(&format!(
-        "trusted publisher key installed: {}\n",
-        hex::encode(key_file.key.key_id().as_bytes())
-    ))?;
+    let key_id_hex = hex::encode(key_file.key.key_id().as_bytes());
+    if ctx.is_json() {
+        json::print_success_stream(ctx, "hosted trust-publisher", |w| {
+            w.object(|obj| {
+                obj.field_str("key_id", &key_id_hex);
+                obj.field_bool("installed", true);
+            });
+        })?;
+    } else {
+        ctx.print_human(&format!("trusted publisher key installed: {key_id_hex}\n"))?;
+    }
     Ok(())
 }
 
@@ -474,7 +528,20 @@ fn set_sync(repo: &Repo, enabled: bool, ctx: &RunContext) -> Result<(), CliError
         .encode_vec()
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     write_atomic(&pin_path(repo), &bytes)?;
-    if enabled {
+    if ctx.is_json() {
+        let cmd_name = if enabled {
+            "hosted enable-sync"
+        } else {
+            "hosted disable-sync"
+        };
+        let digest_hex = hex::encode(pin.preview_digest);
+        json::print_success_stream(ctx, cmd_name, |w| {
+            w.object(|obj| {
+                obj.field_bool("sync_enabled", pin.sync_enabled);
+                obj.field_str("preview_digest", &digest_hex);
+            });
+        })?;
+    } else if enabled {
         ctx.print_human("hosted sync enabled\n")?;
     } else {
         ctx.print_human("hosted sync disabled; local policy and proofs unchanged\n")?;

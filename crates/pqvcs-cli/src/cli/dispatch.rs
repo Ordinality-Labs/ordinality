@@ -695,7 +695,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Bugreport => BugreportArgs::augment_args(base),
         }
     };
-    top.apply_about(cmd)
+    super::apply_scoped_json_args_to_subcommand(top.apply_about(cmd))
 }
 
 pub(super) fn build_shallow_top_level_command() -> ClapCommand {
@@ -815,20 +815,21 @@ pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
 pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     let clap_color = resolve_clap_color_choice(args);
     if let Some(stage_one) = scan_stage_one(args) {
-        let cmd = apply_clap_color(build_scoped_command(stage_one), clap_color);
-        let matches = cmd.try_get_matches_from(args)?;
+        let mut cmd = apply_clap_color(build_scoped_command(stage_one), clap_color);
+        let matches = cmd.try_get_matches_from_mut(args)?;
         let global = GlobalArgs::from_arg_matches(&matches)?;
         if let Some((_, sub_matches)) = matches.subcommand()
             && let Some(command) = extract_top_command(stage_one, sub_matches)?
         {
-            return Ok(Cli { global, command });
+            return super::finalize_cli_from_matches(&mut cmd, &matches, Cli { global, command });
         }
     }
     if is_top_level_help_request(args) {
         let cmd = apply_clap_color(build_shallow_top_level_command(), clap_color);
         let _matches = cmd.try_get_matches_from(args)?;
     }
-    let matches =
-        apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;
-    Cli::from_arg_matches(&matches)
+    let mut cmd = apply_clap_color(super::build_cli_command(), clap_color);
+    let matches = cmd.try_get_matches_from_mut(args)?;
+    let cli = Cli::from_arg_matches(&matches)?;
+    super::finalize_cli_from_matches(&mut cmd, &matches, cli)
 }

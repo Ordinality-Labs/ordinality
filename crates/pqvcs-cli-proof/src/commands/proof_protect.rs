@@ -9,6 +9,7 @@ use pqvcs_wire_proofs::change_proof::PCC_V2_MAX_BYTES;
 
 use super::proof_trust;
 use super::RunContext;
+use crate::json;
 use crate::protected_compose::{compose_protected_v2, ProtectedComposeInput};
 use crate::CliError;
 
@@ -108,10 +109,23 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
             source,
         })?;
     output.sync_all().map_err(|source| CliError::Io {
-        path: output_path,
+        path: output_path.clone(),
         source,
     })?;
-    ctx.print_human("protected proof written\n")?;
+    if ctx.is_json() {
+        let output_str = output_path.display().to_string();
+        let byte_len = u64::try_from(protected.len()).unwrap_or(u64::MAX);
+        json::print_success_stream(ctx, "proof protect", |w| {
+            w.object(|obj| {
+                obj.field_str("output", &output_str);
+                obj.field_u64("bytes", byte_len);
+                obj.field_u64("evaluation_time", args.evaluation_time);
+                obj.field_bool("strict_witness", !args.non_strict_witness);
+            });
+        })?;
+    } else {
+        ctx.print_human("protected proof written\n")?;
+    }
     Ok(())
 }
 

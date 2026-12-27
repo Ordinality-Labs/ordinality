@@ -149,8 +149,22 @@ pub enum SubmoduleCommand {
 #[derive(Debug, Args)]
 pub struct GitPassthroughArgs {
     /// Additional arguments forwarded directly to Git.
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_parser = parse_git_passthrough_arg
+    )]
     pub args: Vec<String>,
+}
+
+fn parse_git_passthrough_arg(arg: &str) -> Result<String, String> {
+    if arg == "--json" {
+        return Err(
+            "unexpected argument '--json' found: this interactive git passthrough command does not support --json"
+                .to_owned(),
+        );
+    }
+    Ok(arg.to_owned())
 }
 
 /// Arguments of `ord git mapping`.

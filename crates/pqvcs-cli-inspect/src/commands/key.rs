@@ -128,14 +128,39 @@ fn export(args: &KeyExportArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         None => load_active_device_public_key(ctx)?,
     };
+    let key_id_hex = hex::encode(public_key.key_id().as_bytes());
     let bytes = PublicKeyFile { key: public_key }.encode()?;
+    let byte_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     match &args.output {
         Some(path) => {
             let dest = ctx.resolve_external(path);
             write_atomic(&dest, &bytes, false)?;
+            if ctx.is_json() {
+                let output_str = dest.display().to_string();
+                return json::print_success_stream(ctx, "key export", |w| {
+                    w.object(|obj| {
+                        obj.field_str("key_id", &key_id_hex);
+                        obj.field_opt_str("output", Some(&output_str));
+                        obj.field_u64("bytes", byte_len);
+                    });
+                });
+            }
             Ok(())
         }
-        None => write_stdout_bytes(ctx, &bytes),
+        None => {
+            if ctx.is_json() {
+                let public_key_hex = hex::encode(&bytes);
+                return json::print_success_stream(ctx, "key export", |w| {
+                    w.object(|obj| {
+                        obj.field_str("key_id", &key_id_hex);
+                        obj.field_opt_str("output", None);
+                        obj.field_u64("bytes", byte_len);
+                        obj.field_str("public_key_hex", &public_key_hex);
+                    });
+                });
+            }
+            write_stdout_bytes(ctx, &bytes)
+        }
     }
 }
 
@@ -303,10 +328,19 @@ fn label(args: &KeyLabelArgs, ctx: &RunContext) -> Result<(), CliError> {
         store.save(&path, true)?;
         "global"
     };
+    let id_hex = hex::encode(id.as_bytes());
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "key label", |w| {
+            w.object(|obj| {
+                obj.field_str("key_id", &id_hex);
+                obj.field_str("label", &args.label);
+                obj.field_str("scope", scope_name);
+            });
+        });
+    }
     print(
         &format!(
-            "labeled {} as {} ({scope_name})\n",
-            hex::encode(id.as_bytes()),
+            "labeled {id_hex} as {} ({scope_name})\n",
             escape(args.label.as_bytes())
         ),
         ctx,
@@ -334,14 +368,17 @@ fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
 
-    if let (Some(repo), Some(key)) = (&repo_for_write, &public_key) {
+    let installed_in_repository = if let (Some(repo), Some(key)) = (&repo_for_write, &public_key) {
         let signers_dir = repo.dir().join("signers");
         fs::create_dir_all(&signers_dir).map_err(|source| CliError::Io {
             path: signers_dir,
             source,
         })?;
         ensure_signer_file(repo, key)?;
-    }
+        true
+    } else {
+        false
+    };
 
     let scope_name = if let Some(repo) = &repo_for_write {
         if args.local {
@@ -368,6 +405,17 @@ fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     let id_hex = hex::encode(id.as_bytes());
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "key trust", |w| {
+            w.object(|obj| {
+                obj.field_str("key_id", &id_hex);
+                obj.field_bool("trusted", true);
+                obj.field_opt_str("label", args.label.as_deref());
+                obj.field_str("scope", scope_name);
+                obj.field_bool("installed_in_repository", installed_in_repository);
+            });
+        });
+    }
     let msg = match &args.label {
         Some(label) => format!(
             "trusted {id_hex} ({}) ({scope_name})\n",
@@ -428,10 +476,17 @@ fn untrust(args: &KeyUntrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         "global"
     };
-    print(
-        &format!("untrusted {} ({scope_name})\n", hex::encode(id.as_bytes())),
-        ctx,
-    )
+    let id_hex = hex::encode(id.as_bytes());
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "key untrust", |w| {
+            w.object(|obj| {
+                obj.field_str("key_id", &id_hex);
+                obj.field_bool("trusted", false);
+                obj.field_str("scope", scope_name);
+            });
+        });
+    }
+    print(&format!("untrusted {id_hex} ({scope_name})\n"), ctx)
 }
 
 fn write_stdout_bytes(ctx: &RunContext, bytes: &[u8]) -> Result<(), CliError> {

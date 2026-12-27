@@ -92,6 +92,11 @@ fn split_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
+    if args.patch && ctx.is_json() {
+        return Err(CliError::Editor(
+            "ord split -p/--patch cannot be combined with --json".to_owned(),
+        ));
+    }
     if args.patch && !is_terminal {
         return Err(CliError::Editor(
             "ord split -p/--patch requires an interactive terminal".to_owned(),
@@ -163,7 +168,32 @@ fn split_with_terminal_and_input(
     };
 
     if args.dry_run {
-        return run_reshape_dry_run(ctx, args.force, "ord split", |repo, store, idx, view| {
+        return run_reshape_dry_run(
+            ctx,
+            args.force,
+            "ord split",
+            "split",
+            |repo, store, idx, view| {
+                let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
+                compute_split(
+                    repo,
+                    store,
+                    idx,
+                    view,
+                    args,
+                    &repo_paths,
+                    interactive.as_ref(),
+                    true,
+                )
+            },
+        );
+    }
+    run_reshape(
+        ctx,
+        key_store,
+        args.force,
+        "split",
+        |repo, store, idx, view| {
             let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
             compute_split(
                 repo,
@@ -173,23 +203,10 @@ fn split_with_terminal_and_input(
                 args,
                 &repo_paths,
                 interactive.as_ref(),
-                true,
+                false,
             )
-        });
-    }
-    run_reshape(ctx, key_store, args.force, |repo, store, idx, view| {
-        let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
-        compute_split(
-            repo,
-            store,
-            idx,
-            view,
-            args,
-            &repo_paths,
-            interactive.as_ref(),
-            false,
-        )
-    })
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
