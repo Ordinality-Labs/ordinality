@@ -18,7 +18,7 @@ use super::integrate::{
     reachable_children_cached, resolve_revisions, topo_sort_cached,
 };
 use super::rebase::replay_revision;
-use super::reshape::{run_reshape, run_reshape_dry_run, ReshapePlan};
+use super::reshape::{run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary};
 use super::RunContext;
 use crate::error::CliError;
 use crate::ops::OpIndex;
@@ -229,32 +229,11 @@ fn compute_abandon(
         });
     let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
-    let verb = if dry_run {
-        "would abandon"
-    } else {
-        "abandoned"
+    let summary = ReshapeSummary::Abandon {
+        dry_run,
+        abandoned_count: abandoned.len(),
+        replayed_descendants: replay_order.len(),
     };
-    let mut summary = format!(
-        "{verb} {} {}",
-        abandoned.len(),
-        if abandoned.len() == 1 {
-            "revision"
-        } else {
-            "revisions"
-        }
-    );
-    if !replay_order.is_empty() {
-        summary.push_str(&format!(
-            "\n{} {} {}",
-            if dry_run { "would replay" } else { "replayed" },
-            replay_order.len(),
-            if replay_order.len() == 1 {
-                "descendant"
-            } else {
-                "descendants"
-            }
-        ));
-    }
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

@@ -4,7 +4,10 @@
 
 mod interactive;
 mod splice;
+mod stack;
 mod todo;
+
+pub(crate) use stack::execute_stack_rebase;
 
 use std::collections::{HashMap, HashSet};
 
@@ -120,7 +123,6 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         return rebase_dry_run(args, ctx);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
-    super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
@@ -272,7 +274,11 @@ pub(super) fn record_and_emit_rebase_plan(
         }
     );
     if !plan.conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(&plan.conflicted_revs, next_wc));
+        out.push_str(&format_conflict_summary(
+            &plan.conflicted_revs,
+            next_wc,
+            ctx.presentation().style(),
+        ));
     }
 
     write_stdout(ctx, &out)
@@ -340,12 +346,13 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "revisions"
             }
         );
-        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs));
+        let style = ctx.presentation().style();
+        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })

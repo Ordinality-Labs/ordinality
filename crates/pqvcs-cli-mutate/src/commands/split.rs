@@ -24,7 +24,9 @@ use super::integrate::{
     topo_sort_cached,
 };
 use super::rebase::replay_revision;
-use super::reshape::{change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan};
+use super::reshape::{
+    change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
+};
 use super::restore::{apply_restore_paths, resolve_restore_path};
 use super::save::paths_for_repo;
 use super::undo::refuse_git_in_progress;
@@ -102,6 +104,7 @@ fn split_with_terminal_and_input(
     let interactive = if args.patch {
         let (candidates, expected_target_tree) = {
             let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -339,15 +342,14 @@ fn compute_split(
         view.remap_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()));
     let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
-    let verb = if dry_run { "would split" } else { "split" };
-    let summary = format!(
-        "{verb} {} into {} ({}) and {} ({})",
-        change_prefix(&target_change.id),
-        change_prefix(&first_change.id),
-        rev_prefix(&first_id),
-        change_prefix(&second_change_id),
-        rev_prefix(&second_id),
-    );
+    let summary = ReshapeSummary::Split {
+        dry_run,
+        target_change_prefix: change_prefix(&target_change.id),
+        first_change_prefix: change_prefix(&first_change.id),
+        first_rev_prefix: rev_prefix(&first_id),
+        second_change_prefix: change_prefix(&second_change_id),
+        second_rev_prefix: rev_prefix(&second_id),
+    };
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

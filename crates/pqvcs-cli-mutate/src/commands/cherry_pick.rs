@@ -172,6 +172,7 @@ pub fn cherry_pick(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), CliErr
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
             &plan.next_wc,
+            ctx.presentation().style(),
         ));
     }
 
@@ -227,7 +228,10 @@ fn cherry_pick_dry_run(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), Cl
             out.push_str(line);
             out.push('\n');
         }
-        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs));
+        out.push_str(&format_dry_run_conflicts(
+            &plan.conflicted_revs,
+            ctx.presentation().style(),
+        ));
         out.push_str(&render_wc_diff(
             state.overlay,
             &plan.old_wc_tree,
