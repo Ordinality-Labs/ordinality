@@ -56,6 +56,7 @@ use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
 use crate::commands::op::{self, OpCommand};
 use crate::commands::pr::{self, PrCommand};
+use crate::commands::pr_check;
 use crate::commands::proof_show::{self, ProofCommand};
 use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
 use crate::commands::range_diff::{self, RangeDiffArgs};
@@ -306,7 +307,7 @@ enum Command {
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
-    /// List, view, create, review, or merge pull/merge requests across GitHub and GitLab.
+    /// Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab.
     #[command(subcommand)]
     Pr(PrCommand),
     /// Inspect files at any revision without modifying the working copy.
@@ -321,7 +322,7 @@ enum Command {
     #[command(subcommand)]
     Key(KeyCommand),
     /// Rehearse integrating several candidates without changing anything.
-    #[command(subcommand, hide = true)]
+    #[command(subcommand)]
     Rehearse(RehearseCommand),
     /// Binary-search revision history to isolate a regression without recording operations.
     #[command(subcommand)]
@@ -442,6 +443,7 @@ fn command_name(command: &Command) -> &'static str {
             GitCommand::Mapping(_) => "git mapping",
         },
         Command::Pr(cmd) => match cmd {
+            PrCommand::Check(_) => "pr check",
             PrCommand::List(_) => "pr list",
             PrCommand::View(_) => "pr view",
             PrCommand::Create(_) => "pr create",
@@ -650,7 +652,14 @@ fn run_with_sinks(
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
         Command::Git(command) => git::git(command, &ctx),
-        Command::Pr(command) => pr::pr(command, &ctx),
+        Command::Pr(command) => match command {
+            PrCommand::Check(args) => pr_check::pr_check(args, &ctx),
+            PrCommand::Create(args) if args.check => {
+                pr_check::preflight_for_create(args, &ctx)?;
+                pr::pr(command, &ctx)
+            }
+            _ => pr::pr(command, &ctx),
+        },
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),

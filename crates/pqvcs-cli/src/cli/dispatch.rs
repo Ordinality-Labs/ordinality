@@ -280,7 +280,7 @@ impl TopCommand {
     }
 
     pub(super) fn is_hidden(self) -> bool {
-        matches!(self, Self::Hosted | Self::Rehearse)
+        matches!(self, Self::Hosted)
     }
 
     pub(super) fn is_group(self) -> bool {
@@ -427,7 +427,7 @@ impl TopCommand {
                 .about("Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository")
                 .long_about(None),
             Self::Pr => cmd
-                .about("List, view, create, review, or merge pull/merge requests across GitHub and GitLab")
+                .about("Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab")
                 .long_about(None),
             Self::File => cmd
                 .about("Inspect files at any revision without modifying the working copy")
