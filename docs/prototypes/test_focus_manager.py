@@ -483,6 +483,138 @@ def verify_extended_views(browser, port: int, screenshots_dir: Path | None) -> N
     page.close()
 
 
+def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path | None) -> None:
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    page.goto(f"http://127.0.0.1:{port}/index.html#offline-proofs", wait_until="load")
+    assert_focus_manager_loaded(page, "index.html#offline-proofs (more-views)")
+
+    menu = page.locator("#more-views-menu")
+    summary = page.locator("#more-views-menu > summary")
+    proof_link = page.locator("a#proof-link-change-id")
+    assert proof_link.count() == 1, "Expected a#proof-link-change-id on #offline-proofs"
+
+    def is_element_unobscured(selector: str) -> dict[str, object]:
+        return page.evaluate(
+            """(sel) => {
+                const el = document.querySelector(sel);
+                if (!el) return { found: false };
+                const r = el.getBoundingClientRect();
+                const cx = Math.round(r.left + r.width / 2);
+                const cy = Math.round(r.top + r.height / 2);
+                const topEl = document.elementFromPoint(cx, cy);
+                const menuEl = document.getElementById('more-views-menu');
+                const popover = document.querySelector('#more-views-menu .more-views-popover');
+                const popoverHidden = Boolean(menuEl && !menuEl.open) && (
+                    !popover || (typeof popover.checkVisibility === 'function'
+                        ? !popover.checkVisibility()
+                        : popover.getBoundingClientRect().height === 0)
+                );
+                return {
+                    found: true,
+                    visible: r.width > 0 && r.height > 0,
+                    unobscured: Boolean(topEl && (topEl === el || el.contains(topEl))),
+                    topTag: topEl ? topEl.tagName : null,
+                    topClass: topEl && typeof topEl.className === 'string' ? topEl.className : null,
+                    popoverHidden,
+                };
+            }""",
+            selector,
+        )
+
+    # Flow 18a: Tab exit forward closes #more-views-menu and leaves a#proof-link-change-id unobscured
+    activate_with_keyboard(page, summary, "Enter")
+    assert menu.evaluate("el => el.open"), "Expected #more-views-menu to open via Enter on summary"
+    menu_item_count = page.locator("#more-views-menu .more-views-popover .nav-tab").count()
+    assert menu_item_count > 0, "Expected .nav-tab items inside .more-views-popover"
+    for _ in range(menu_item_count + 1):
+        page.keyboard.press("Tab")
+    assert not menu.evaluate("el => el.open"), (
+        "Expected #more-views-menu to close when Tab moves focus outside the menu"
+    )
+    info = get_active_info(page)
+    assert not info["isBody"], f"Tab exit from #more-views-menu dropped focus to BODY: {info}"
+    assert info["tag"] != "SUMMARY", f"Tab exit should not pull focus back to summary: {info}"
+
+    proof_link.focus()
+    vis = is_element_unobscured("a#proof-link-change-id")
+    assert vis["visible"] and vis["unobscured"] and vis["popoverHidden"], (
+        f"Expected a#proof-link-change-id to remain visible and unobscured after Tab exit: {vis}"
+    )
+
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshots_dir / "focus-more-views-dismissed.png"), full_page=False)
+
+    # Flow 18b: Shift+Tab backward from <summary> closes #more-views-menu without pulling focus back
+    activate_with_keyboard(page, summary, "Enter")
+    assert menu.evaluate("el => el.open"), "Expected #more-views-menu to open before Shift+Tab exit"
+    page.keyboard.press("Shift+Tab")
+    assert not menu.evaluate("el => el.open"), (
+        "Expected #more-views-menu to close on Shift+Tab out of summary"
+    )
+    info = get_active_info(page)
+    assert info["tag"] == "BUTTON" and info["className"] and "nav-tab" in info["className"], (
+        f"Expected Shift+Tab from summary to land on previous nav tab, got {info}"
+    )
+
+    # Flow 18c: Escape from inside #more-views-menu closes it and restores focus to <summary>
+    activate_with_keyboard(page, summary, "Enter")
+    assert menu.evaluate("el => el.open"), "Expected #more-views-menu to open before Escape-inside"
+    page.keyboard.press("Tab")
+    inside = page.evaluate(
+        "() => document.getElementById('more-views-menu').contains(document.activeElement)"
+    )
+    assert inside, "Expected Tab from summary to move focus inside #more-views-menu"
+    page.keyboard.press("Escape")
+    assert not menu.evaluate("el => el.open"), "Expected Escape from inside to close #more-views-menu"
+    info = get_active_info(page)
+    assert info["tag"] == "SUMMARY", (
+        f"Expected Escape from inside #more-views-menu to restore focus to summary, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator on summary after Escape: {info}"
+
+    # Flow 18d: Escape from outside #more-views-menu closes it while preserving outside focus (SC 2.4.11 Note 2)
+    page.evaluate(
+        """() => {
+            const m = document.getElementById('more-views-menu');
+            const link = document.getElementById('proof-link-change-id');
+            link.focus();
+            m.open = true;
+        }"""
+    )
+    assert menu.evaluate("el => el.open"), "Expected #more-views-menu to be open before Escape-outside"
+    assert get_active_info(page)["id"] == "proof-link-change-id"
+    pre_vis = is_element_unobscured("a#proof-link-change-id")
+    assert not pre_vis["unobscured"], (
+        f"Expected open #more-views-menu to obscure a#proof-link-change-id before Escape: {pre_vis}"
+    )
+    page.keyboard.press("Escape")
+    assert not menu.evaluate("el => el.open"), "Expected Escape from outside to close #more-views-menu"
+    info = get_active_info(page)
+    assert info["id"] == "proof-link-change-id", (
+        f"Expected Escape from outside to preserve focus on a#proof-link-change-id, got {info}"
+    )
+    vis = is_element_unobscured("a#proof-link-change-id")
+    assert vis["visible"] and vis["unobscured"] and vis["popoverHidden"], (
+        f"Expected a#proof-link-change-id to be visible and unobscured after Escape: {vis}"
+    )
+
+    # Flow 18e: Outside pointer click closes #more-views-menu
+    summary.click()
+    assert menu.evaluate("el => el.open"), "Expected #more-views-menu to open on summary click"
+    page.locator("#view-offline-proofs .section-label").first.click()
+    assert not menu.evaluate("el => el.open"), "Expected outside pointer click to close #more-views-menu"
+
+    assert not console_errors, f"More Views dismissal console errors: {console_errors}"
+    assert not page_errors, f"More Views dismissal page errors: {page_errors}"
+    page.close()
+
+
 def run_verification(screenshots_dir: Path | None) -> None:
     handler = partial(QuietHandler, directory=str(ROOT))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -497,6 +629,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             verify_home_workbench(browser, port, screenshots_dir)
             verify_action_log_workbench(browser, port, screenshots_dir)
             verify_extended_views(browser, port, screenshots_dir)
+            verify_more_views_menu_dismissal(browser, port, screenshots_dir)
             browser.close()
     finally:
         server.shutdown()
@@ -507,7 +640,7 @@ def main() -> int:
     parser.add_argument("--screenshots-dir", type=Path, default=None)
     args = parser.parse_args()
     run_verification(args.screenshots_dir)
-    print("PASS: all 17 keyboard focus-preservation, focus-handoff, and matrix focus-ring flows succeeded.")
+    print("PASS: all 18 keyboard focus-preservation, focus-handoff, menu-dismissal, and matrix focus-ring flows succeeded.")
     return 0
 
 
