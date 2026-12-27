@@ -32,6 +32,7 @@ pub fn rehydrate_commits(
         writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
         reader: None,
         checker: None,
+        verified_types: HashMap::new(),
     };
     let mut attrs_loader = AttributesLoader::new(repo, cfg);
     let mut scratch = AttributeScratch::new(repo, cfg);
