@@ -418,6 +418,10 @@ fn gc_repo_with_key_store(
         store.remove_loose_objects(&unreachable_loose)?
     };
 
+    // Every loose object enumerated for the active algorithm has now been packed
+    // or pruned; reconcile the advisory counter to zero.
+    store.write_loose_counter(pqvcs_kernel::store::LooseObjectStats::default());
+
     let temp_paths: Vec<PathBuf> = temp_files.into_iter().map(|(p, _)| p).collect();
     let temp_stats = if temp_paths.is_empty() {
         Default::default()
