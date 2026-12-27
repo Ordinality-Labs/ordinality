@@ -204,23 +204,48 @@ class CheckShArchiveCompressionBehaviorTests(unittest.TestCase):
         repo, bin_dir, cargo_log = self._setup_fake_repo()
         archive_path = self.tmp_root / "out" / "fallback.tar.zst"
 
-        # Build a PATH without zstd by symlinking only core POSIX utilities if system PATH has zstd.
+        # Build a PATH without zstd by shadowing any PATH directory that contains zstd
+        # with symlinks to all other executables (so bash and core POSIX tools remain usable).
         clean_path_dirs = [str(bin_dir)]
+        seen_real_dirs: set[Path] = set()
+        shadow_idx = 0
         for entry in os.environ.get("PATH", "").split(os.pathsep):
             if not entry:
                 continue
-            if not (Path(entry) / "zstd").exists():
+            entry_path = Path(entry)
+            if not entry_path.is_dir():
+                continue
+            real_dir = entry_path.resolve()
+            if real_dir in seen_real_dirs:
+                continue
+            seen_real_dirs.add(real_dir)
+            if not (real_dir / "zstd").exists():
                 clean_path_dirs.append(entry)
-        if shutil.which("zstd", path=os.pathsep.join(clean_path_dirs)):
-            self.skipTest("zstd present in essential system directory")
+                continue
+            shadow_dir = self.tmp_root / f"no_zstd_bin_{shadow_idx}"
+            shadow_idx += 1
+            shadow_dir.mkdir(parents=True, exist_ok=True)
+            for child in os.scandir(real_dir):
+                if child.name == "zstd":
+                    continue
+                dst = shadow_dir / child.name
+                if not dst.exists():
+                    os.symlink(child.path, dst)
+            clean_path_dirs.append(str(shadow_dir))
+
+        clean_path = os.pathsep.join(clean_path_dirs)
+        self.assertIsNone(shutil.which("zstd", path=clean_path))
+        bash_bin = shutil.which("bash", path=clean_path)
+        self.assertIsNotNone(bash_bin, "bash must remain available on clean PATH")
+        assert bash_bin is not None
 
         env = os.environ.copy()
-        env["PATH"] = os.pathsep.join(clean_path_dirs)
+        env["PATH"] = clean_path
         env["STUB_CARGO_LOG"] = str(cargo_log)
         env.pop("CI", None)
 
         proc = subprocess.run(
-            ["bash", str(repo / "scripts" / "check.sh"), "--ci-build", "--archive-file", str(archive_path)],
+            [bash_bin, str(repo / "scripts" / "check.sh"), "--ci-build", "--archive-file", str(archive_path)],
             cwd=repo,
             env=env,
             capture_output=True,
