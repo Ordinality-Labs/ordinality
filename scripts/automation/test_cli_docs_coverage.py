@@ -784,6 +784,165 @@ class CliDocsCoverageTests(unittest.TestCase):
             self.assertTrue(any("removed input `removed-in-yml`" in e for e in errors), errors)
             self.assertTrue(any("Action output `result`" in e for e in errors), errors)
 
+    def test_onramp_and_actions_parity_passes_at_head(self) -> None:
+        errors = self.mod.check_onramp_and_actions_parity()
+        self.assertEqual(errors, [], f"unexpected onramp/actions parity errors: {errors}")
+
+        global_longs, global_shorts, cmd_flags = self.mod.extract_pqvcs_sign_surface(
+            ROOT / "crates" / "pqvcs-sign" / "src"
+        )
+        self.assertIn("--color", global_longs)
+        self.assertIn("--json", global_longs)
+        self.assertIn("--quiet", global_longs)
+        self.assertIn("-q", global_shorts)
+        self.assertIn("-V", global_shorts)
+        for cmd in (
+            "sign",
+            "verify",
+            "inspect",
+            "key",
+            "key rotate",
+            "key revoke",
+            "key attest-oidc",
+            "setup-ci",
+            "keygen",
+            "git-signer",
+        ):
+            self.assertIn(cmd, cmd_flags)
+
+    def test_extract_action_yaml_io_parses_inputs_and_outputs(self) -> None:
+        inputs, outputs = self.mod.extract_action_yaml_io(
+            "name: Test Action\n"
+            "inputs:\n"
+            "  files:\n"
+            "    description: >-\n"
+            "      Files to sign.\n"
+            "    required: true\n"
+            "  key:\n"
+            "    required: false\n"
+            "  profile:\n"
+            "    default: default\n"
+            "outputs:\n"
+            "  bundle:\n"
+            "    description: Bundle path\n"
+            "  attestations:\n"
+            "    description: Attestation paths\n"
+            "runs:\n"
+            "  using: composite\n"
+        )
+        self.assertEqual(inputs, ["files", "key", "profile"])
+        self.assertEqual(outputs, ["bundle", "attestations"])
+
+    def _build_synthetic_onramp_repo(self, tmp_root: Path) -> None:
+        sign_src = tmp_root / "crates" / "pqvcs-sign" / "src"
+        (sign_src / "cli").mkdir(parents=True)
+        (sign_src / "cli" / "mod.rs").write_text(
+            "struct GlobalArgs {\n"
+            '    #[arg(long = "color")]\n'
+            "    pub color: String,\n"
+            "}\n"
+            "struct Cli {\n"
+            "    #[arg(short = 'V', long)]\n"
+            "    pub version: bool,\n"
+            "}\n"
+            "enum Command {\n"
+            "    Sign(SignArgs),\n"
+            "    GitSigner(GitSignerArgs),\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (sign_src / "sign.rs").write_text(
+            "pub struct SignArgs {\n"
+            "    #[arg(short = 'f', long)]\n"
+            "    pub force: bool,\n"
+            '    #[arg(long = "tlog-url")]\n'
+            "    pub tlog_url: Option<String>,\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (sign_src / "git_signer.rs").write_text(
+            "pub struct GitSignerArgs {\n"
+            '    #[arg(long = "verify")]\n'
+            "    pub verify: bool,\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        onramp = tmp_root / "docs" / "onramp" / "README.md"
+        onramp.parent.mkdir(parents=True)
+        onramp.write_text(
+            "### Global flags and output modes\n\n"
+            "| Flag | Effect |\n| --- | --- |\n"
+            "| `--color <WHEN>` | Color |\n"
+            "| `-V`, `--version` | Version |\n\n"
+            "#### `pqvcs-sign sign [OPTIONS]`\n\n"
+            "- `-f`, `--force`: Force.\n"
+            "- `--tlog-url <URL>`: Tlog.\n\n"
+            "#### `pqvcs-sign git-signer [OPTIONS]`\n\n"
+            "- `--verify`: Verify.\n",
+            encoding="utf-8",
+        )
+        for action_name in ("sign", "verify-proof"):
+            action_dir = tmp_root / "actions" / action_name
+            action_dir.mkdir(parents=True)
+            (action_dir / "action.yml").write_text(
+                "name: test\n"
+                "inputs:\n"
+                "  files:\n"
+                "    required: true\n"
+                "  profile:\n"
+                "    default: default\n"
+                "outputs:\n"
+                "  attestations:\n"
+                "    value: x\n"
+                "runs:\n"
+                "  steps:\n"
+                "    - run: cargo build --profile release-dist --locked\n",
+                encoding="utf-8",
+            )
+            (action_dir / "README.md").write_text(
+                "# Action\n\n"
+                "## Inputs\n\n"
+                "| Input | Default | Meaning |\n| --- | --- | --- |\n"
+                "| `files` | (required) | Files |\n"
+                "| `profile` | `default` | Profile |\n\n"
+                "## Outputs\n\n"
+                "| Output | Meaning |\n| --- | --- |\n"
+                "| `attestations` | Attestations |\n",
+                encoding="utf-8",
+            )
+
+    def test_onramp_parity_fails_when_command_flag_input_or_output_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            self._build_synthetic_onramp_repo(tmp_root)
+            self.assertEqual(self.mod.check_onramp_and_actions_parity(root=tmp_root), [])
+
+            # Remove a documented CLI flag and command.
+            onramp = tmp_root / "docs" / "onramp" / "README.md"
+            text = onramp.read_text(encoding="utf-8")
+            onramp.write_text(
+                text.replace("- `--tlog-url <URL>`: Tlog.\n", "").replace(
+                    "#### `pqvcs-sign git-signer [OPTIONS]`\n\n- `--verify`: Verify.\n", ""
+                ),
+                encoding="utf-8",
+            )
+            # Remove a documented Action input, output, and inject stale --release claim.
+            sign_readme = tmp_root / "actions" / "sign" / "README.md"
+            sign_readme.write_text(
+                sign_readme.read_text(encoding="utf-8")
+                .replace("| `profile` | `default` | Profile |\n", "")
+                .replace("| `attestations` | Attestations |\n", "")
+                + "\nUses `cargo build --release --locked`.\n",
+                encoding="utf-8",
+            )
+
+            errors = self.mod.check_onramp_and_actions_parity(root=tmp_root)
+            self.assertTrue(any("--tlog-url" in e for e in errors), errors)
+            self.assertTrue(any("git-signer" in e for e in errors), errors)
+            self.assertTrue(any("input `profile`" in e for e in errors), errors)
+            self.assertTrue(any("output `attestations`" in e for e in errors), errors)
+            self.assertTrue(any("cargo build --release --locked" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,20 +22,34 @@ from typing import NamedTuple
 
 try:
     from scripts.cli_docs_parity import (
+        ACTION_PARITY_NAMES,
+        ACTION_TABLE_ROW_RE,
+        YAML_ITEM_RE,
+        YAML_SECTION_RE,
         check_action_manifests_against_readmes,
         check_duplicate_guide_headings,
         check_extra_cli_docs,
         check_guide_subcommands_and_flags,
         check_pqvcs_sign_docs,
+        extract_action_readme_io,
+        extract_action_yaml_io,
+        extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
         load_clap_cli_schema,
     )
 except ModuleNotFoundError:
     from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
+        ACTION_PARITY_NAMES,
+        ACTION_TABLE_ROW_RE,
+        YAML_ITEM_RE,
+        YAML_SECTION_RE,
         check_action_manifests_against_readmes,
         check_duplicate_guide_headings,
         check_extra_cli_docs,
         check_guide_subcommands_and_flags,
         check_pqvcs_sign_docs,
+        extract_action_readme_io,
+        extract_action_yaml_io,
+        extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
         load_clap_cli_schema,
     )
 
@@ -98,6 +112,18 @@ BACKTICK_SUBCMD_RE = re.compile(r"`([a-z][a-z0-9-]*)`")
 LINE_COMMENT_OR_STRING_RE = re.compile(r'("(?:\\[\s\S]|[^"\\])*(?:"|$))|//[^\n]*')
 STRUCT_DECL_RE = re.compile(r"\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
 ENUM_DECL_RE = re.compile(r"\benum\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
+
+ARG_ATTR_RE = re.compile(r"#\[arg\(([^]]*)\)\]", re.DOTALL)
+ARG_LONG_VALUE_RE = re.compile(r'\blong\s*=\s*"([^"]+)"')
+ARG_LONG_BARE_RE = re.compile(r"(?<!\w)long(?!\s*=)(?!\w)")
+ARG_SHORT_VALUE_RE = re.compile(r"\bshort\s*=\s*'([^'])'")
+ARG_SHORT_BARE_RE = re.compile(r"(?<!\w)short(?!\s*=)(?!\w)")
+SIGN_HEADING_RE = re.compile(
+    r"^(#{4,5})\s+`pqvcs-sign\s+([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*)?)(?:\s|`)[^\n]*$",
+    re.MULTILINE,
+)
+DOC_LONG_FLAG_RE = re.compile(r"`(--[a-z][a-z0-9-]*)(?:[\s`<]|$)")
+DOC_SHORT_FLAG_RE = re.compile(r"`(-[A-Za-z])(?:[\s`<]|$)")
 
 
 class CliVariant(NamedTuple):
@@ -485,6 +511,230 @@ def discover_action_readmes(root: Path = ROOT) -> tuple[Path, ...]:
     return tuple(sorted(actions_dir.glob("*/README.md")))
 
 
+def _extract_clap_struct_flags(
+    struct_index: dict[str, list[tuple[str, int]]], struct_name: str
+) -> tuple[list[str], list[str], str | None]:
+    """Return (long_flags, short_flags, subcommand_enum) for a clap Args/Parser struct."""
+    long_flags: list[str] = []
+    short_flags: list[str] = []
+    sub_enum: str | None = None
+    for stripped, open_brace_end in struct_index.get(struct_name, ()):
+        body = _extract_braced_body(stripped, open_brace_end, f"struct {struct_name}")
+        for entry in _split_top_level_entries(body):
+            text = entry.strip()
+            if not text:
+                continue
+            attrs, rest = _strip_leading_attrs(text)
+            if COMMAND_SUBCOMMAND_ATTR_RE.search(attrs):
+                colon_idx = rest.find(":")
+                if colon_idx != -1:
+                    sub_enum = _unwrap_rust_type(rest[colon_idx + 1 :])
+                continue
+            arg_matches = ARG_ATTR_RE.findall(attrs)
+            if not arg_matches:
+                continue
+            field_match = re.search(r"([a-z_][a-z0-9_]*)\s*:", rest)
+            if not field_match:
+                continue
+            field_name = field_match.group(1)
+            combined_args = ",".join(arg_matches)
+            long_val = ARG_LONG_VALUE_RE.search(combined_args)
+            if long_val:
+                flag = f"--{long_val.group(1)}"
+                if flag not in long_flags:
+                    long_flags.append(flag)
+            elif ARG_LONG_BARE_RE.search(combined_args):
+                flag = f"--{field_name.replace('_', '-')}"
+                if flag not in long_flags:
+                    long_flags.append(flag)
+            short_val = ARG_SHORT_VALUE_RE.search(combined_args)
+            if short_val:
+                sflag = f"-{short_val.group(1)}"
+                if sflag not in short_flags:
+                    short_flags.append(sflag)
+            elif ARG_SHORT_BARE_RE.search(combined_args):
+                sflag = f"-{field_name[0]}"
+                if sflag not in short_flags:
+                    short_flags.append(sflag)
+    return long_flags, short_flags, sub_enum
+
+
+def extract_pqvcs_sign_surface(
+    sign_src_dir: Path,
+) -> tuple[list[str], list[str], dict[str, tuple[list[str], list[str]]]]:
+    """Parse pqvcs-sign clap definitions -> (global_longs, global_shorts, cmd -> (longs, shorts))."""
+    cli_rs = sign_src_dir / "cli" / "mod.rs"
+    if not cli_rs.is_file():
+        cli_rs = sign_src_dir / "main.rs"
+    if not cli_rs.is_file():
+        raise ValueError(f"could not locate pqvcs-sign CLI source under {sign_src_dir.as_posix()}")
+
+    stripped_sources: list[str] = [strip_rust_comments(cli_rs.read_text(encoding="utf-8"))]
+    for rs_file in sorted(sign_src_dir.glob("*.rs")):
+        if rs_file.resolve() != cli_rs.resolve():
+            stripped_sources.append(strip_rust_comments(rs_file.read_text(encoding="utf-8")))
+
+    struct_index: dict[str, list[tuple[str, int]]] = {}
+    enum_index: dict[str, tuple[str, int]] = {}
+    for stripped in stripped_sources:
+        for match in STRUCT_DECL_RE.finditer(stripped):
+            struct_index.setdefault(match.group(1), []).append((stripped, match.end()))
+        for match in ENUM_DECL_RE.finditer(stripped):
+            enum_index.setdefault(match.group(1), (stripped, match.end()))
+
+    global_longs: list[str] = []
+    global_shorts: list[str] = []
+    for struct_name in ("GlobalArgs", "Cli"):
+        lflags, sflags, _ = _extract_clap_struct_flags(struct_index, struct_name)
+        for f in lflags:
+            if f not in global_longs:
+                global_longs.append(f)
+        for f in sflags:
+            if f not in global_shorts:
+                global_shorts.append(f)
+
+    top_variants = extract_enum_variants(stripped_sources[0], "Command", already_stripped=True)
+    command_flags: dict[str, tuple[list[str], list[str]]] = {}
+    for variant in top_variants:
+        if variant.hidden:
+            continue
+        lflags: list[str] = []
+        sflags: list[str] = []
+        sub_enum: str | None = None
+        if variant.payload_type:
+            lflags, sflags, sub_enum = _extract_clap_struct_flags(
+                struct_index, variant.payload_type
+            )
+        command_flags[variant.name] = (lflags, sflags)
+        if sub_enum is not None:
+            sub_variants = _extract_enum_from_sources(enum_index, sub_enum) or []
+            for sv in sub_variants:
+                if sv.hidden:
+                    continue
+                sub_l: list[str] = []
+                sub_s: list[str] = []
+                if sv.payload_type:
+                    sub_l, sub_s, _ = _extract_clap_struct_flags(struct_index, sv.payload_type)
+                command_flags[f"{variant.name} {sv.name}"] = (sub_l, sub_s)
+
+    return global_longs, global_shorts, command_flags
+
+
+def extract_onramp_documented_surface(
+    readme_text: str,
+) -> tuple[set[str], set[str], dict[str, tuple[set[str], set[str]]]]:
+    """Extract documented global flags and per-command flags from docs/onramp/README.md."""
+    global_section = _extract_markdown_section_by_heading(
+        readme_text,
+        re.compile(r"^###\s+Global flags and output modes\s*$", re.MULTILINE),
+        level=3,
+    ) or ""
+    global_longs = set(DOC_LONG_FLAG_RE.findall(global_section))
+    global_shorts = set(DOC_SHORT_FLAG_RE.findall(global_section))
+
+    matches = list(SIGN_HEADING_RE.finditer(readme_text))
+    command_sections: dict[str, tuple[set[str], set[str]]] = {}
+    for idx, match in enumerate(matches):
+        cmd_key = " ".join(match.group(2).split())
+        start = match.end()
+        if idx + 1 < len(matches):
+            end = matches[idx + 1].start()
+        else:
+            next_h3 = re.search(r"^#{1,3}\s+", readme_text[start:], re.MULTILINE)
+            end = start + next_h3.start() if next_h3 else len(readme_text)
+        section = readme_text[start:end]
+        command_sections[cmd_key] = (
+            set(DOC_LONG_FLAG_RE.findall(section)),
+            set(DOC_SHORT_FLAG_RE.findall(section)),
+        )
+    return global_longs, global_shorts, command_sections
+
+
+def check_onramp_and_actions_parity(root: Path = ROOT) -> list[str]:
+    """Verify 100% doc parity for pqvcs-sign CLI and GitHub Actions (sign, verify-proof)."""
+    errors: list[str] = []
+    sign_src_dir = root / "crates" / "pqvcs-sign" / "src"
+    onramp_readme = root / "docs" / "onramp" / "README.md"
+
+    if not sign_src_dir.is_dir():
+        errors.append(f"pqvcs-sign source directory not found: {sign_src_dir.as_posix()}")
+    elif not onramp_readme.is_file():
+        errors.append(f"pqvcs-sign CLI guide not found: {onramp_readme.as_posix()}")
+    else:
+        global_longs, global_shorts, cmd_flags = extract_pqvcs_sign_surface(sign_src_dir)
+        doc_global_longs, doc_global_shorts, doc_cmds = extract_onramp_documented_surface(
+            onramp_readme.read_text(encoding="utf-8")
+        )
+        for flag in global_longs:
+            if flag not in doc_global_longs:
+                errors.append(
+                    f"Undocumented global `pqvcs-sign` flag `{flag}` in docs/onramp/README.md."
+                )
+        for sflag in global_shorts:
+            if sflag not in doc_global_shorts:
+                errors.append(
+                    f"Undocumented global `pqvcs-sign` short flag `{sflag}` in docs/onramp/README.md."
+                )
+        for cmd, (lflags, sflags) in cmd_flags.items():
+            if cmd not in doc_cmds:
+                errors.append(
+                    f"Undocumented `pqvcs-sign {cmd}` command in docs/onramp/README.md."
+                )
+                continue
+            doc_l, doc_s = doc_cmds[cmd]
+            for flag in lflags:
+                if flag not in doc_l:
+                    errors.append(
+                        f"Undocumented `pqvcs-sign {cmd}` flag `{flag}` in docs/onramp/README.md."
+                    )
+            for sflag in sflags:
+                if sflag not in doc_s:
+                    errors.append(
+                        f"Undocumented `pqvcs-sign {cmd}` short flag `{sflag}` in docs/onramp/README.md."
+                    )
+
+    for action_name in ACTION_PARITY_NAMES:
+        action_yml = root / "actions" / action_name / "action.yml"
+        action_readme = root / "actions" / action_name / "README.md"
+        if not action_yml.is_file():
+            errors.append(f"Expected Action metadata not found: {action_yml.as_posix()}")
+            continue
+        if not action_readme.is_file():
+            errors.append(f"Expected Action README not found: {action_readme.as_posix()}")
+            continue
+        yml_text = action_yml.read_text(encoding="utf-8")
+        readme_text = action_readme.read_text(encoding="utf-8")
+        yml_inputs, yml_outputs = extract_action_yaml_io(yml_text)
+        doc_inputs, doc_outputs = extract_action_readme_io(readme_text)
+        for inp in yml_inputs:
+            if inp not in doc_inputs:
+                errors.append(
+                    f"Undocumented `actions/{action_name}` input `{inp}` in actions/{action_name}/README.md."
+                )
+        for inp in doc_inputs:
+            if inp not in yml_inputs:
+                errors.append(
+                    f"actions/{action_name}/README.md lists unknown input `{inp}` not in action.yml."
+                )
+        for out in yml_outputs:
+            if out not in doc_outputs:
+                errors.append(
+                    f"Undocumented `actions/{action_name}` output `{out}` in actions/{action_name}/README.md."
+                )
+        for out in doc_outputs:
+            if out not in yml_outputs:
+                errors.append(
+                    f"actions/{action_name}/README.md lists unknown output `{out}` not in action.yml."
+                )
+        if "--profile release-dist" in yml_text and "cargo build --release --locked" in readme_text:
+            errors.append(
+                f"actions/{action_name}/README.md cites stale `cargo build --release --locked` "
+                f"instead of `--profile release-dist`."
+            )
+
+    return errors
+
+
 def check_coverage_details(
     main_rs: Path = CLI_MAIN,
     guides: tuple[Path, ...] = USER_GUIDES,
@@ -495,6 +745,7 @@ def check_coverage_details(
     pqvcs_sign_src: Path | None = None,
     onramp_readme: Path | None = None,
     extra_cli_docs: tuple[Path, ...] | None = None,
+    include_onramp_and_actions: bool | None = None,
 ) -> CoverageResult:
     """Return (cli_commands, documented_map, visible_surface, hidden_commands, errors)."""
     errors: list[str] = []
@@ -655,6 +906,14 @@ def check_coverage_details(
     else:
         errors.append(f"README not found: {readme.as_posix()}")
 
+    run_onramp_checks = (
+        root.resolve() == ROOT.resolve()
+        if include_onramp_and_actions is None
+        else include_onramp_and_actions
+    )
+    if run_onramp_checks:
+        errors.extend(check_onramp_and_actions_parity(root=root))
+
     return CoverageResult(
         cli_commands=cli_commands,
         documented=documented,
@@ -704,7 +963,8 @@ def main() -> int:
         f"CLI documentation coverage OK: {covered}/{len(result.cli_commands)} top-level `ord` commands "
         f"documented across {len(USER_GUIDES)} public user guides; "
         f"{len(result.visible_surface)}/{len(result.visible_surface)} visible commands and subcommands "
-        f"verified in README.md and {action_count} public action READMEs linked."
+        f"verified in README.md; {action_count} public action READMEs linked; "
+        f"pqvcs-sign CLI and Action input/output parity verified."
     )
     return 0
 

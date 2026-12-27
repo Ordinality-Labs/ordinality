@@ -788,3 +788,56 @@ def check_extra_cli_docs(
             if err:
                 errors.append(f"{rel}:{lineno}: {err}")
     return errors
+
+
+ACTION_TABLE_ROW_RE = re.compile(r"^\|\s*`([a-z][a-z0-9-]*)`\s*\|", re.MULTILINE)
+YAML_SECTION_RE = re.compile(r"^([A-Za-z0-9_-]+):\s*(?:#.*)?$")
+YAML_ITEM_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
+ACTION_PARITY_NAMES: tuple[str, ...] = ("sign", "verify-proof")
+
+
+def extract_markdown_section_by_heading(
+    text: str, heading_re: re.Pattern[str], level: int
+) -> str | None:
+    match = heading_re.search(text)
+    if not match:
+        return None
+    after = text[match.end() :]
+    stop_re = re.compile(rf"^#{{1,{level}}}\s+", re.MULTILINE)
+    stop = stop_re.search(after)
+    return after[: stop.start()] if stop else after
+
+
+def extract_action_yaml_io(action_yml_text: str) -> tuple[list[str], list[str]]:
+    """Extract top-level input and output names from a GitHub Action action.yml."""
+    inputs: list[str] = []
+    outputs: list[str] = []
+    section: str | None = None
+    for line in action_yml_text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        top_match = YAML_SECTION_RE.match(line)
+        if top_match:
+            key = top_match.group(1)
+            section = key if key in ("inputs", "outputs") else None
+            continue
+        if section is not None:
+            item_match = YAML_ITEM_RE.match(line)
+            if item_match:
+                target = inputs if section == "inputs" else outputs
+                target.append(item_match.group(1))
+    return inputs, outputs
+
+
+def extract_action_readme_io(readme_text: str) -> tuple[list[str], list[str]]:
+    """Extract documented input and output names from an Action README.md."""
+    inputs_section = extract_markdown_section_by_heading(
+        readme_text, re.compile(r"^##\s+Inputs\s*$", re.MULTILINE), level=2
+    ) or ""
+    outputs_section = extract_markdown_section_by_heading(
+        readme_text, re.compile(r"^##\s+Outputs\s*$", re.MULTILINE), level=2
+    ) or ""
+    return (
+        ACTION_TABLE_ROW_RE.findall(inputs_section),
+        ACTION_TABLE_ROW_RE.findall(outputs_section),
+    )
