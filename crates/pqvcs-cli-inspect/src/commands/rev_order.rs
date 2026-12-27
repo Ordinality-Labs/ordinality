@@ -1,7 +1,6 @@
 //! Shared memoized effective-parent resolution and deterministic topological
 //! ordering for `ord log` and `ord range-diff`.
 
-use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -13,6 +12,7 @@ use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::ops::OpIndex;
+pub(crate) use pqvcs_cli_engine::revset::{make_topo_key, TopoKey};
 
 /// Ensures `id` is decoded and stored in `changes` using at most one store read.
 pub(crate) fn ensure_change_cached(
@@ -26,47 +26,6 @@ pub(crate) fn ensure_change_cached(
         changes.insert(id.clone(), change);
     }
     Ok(())
-}
-
-/// Deterministic tie-breaking key for topological ordering of revisions.
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub(crate) struct TopoKey {
-    pub(crate) time: u64,
-    pub(crate) is_working_copy: bool,
-    pub(crate) op_position: Option<usize>,
-    pub(crate) id: ObjectId,
-}
-
-impl Ord for TopoKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.time
-            .cmp(&other.time)
-            .then_with(|| self.is_working_copy.cmp(&other.is_working_copy))
-            .then_with(|| self.op_position.cmp(&other.op_position))
-            .then_with(|| self.id.digest().cmp(other.id.digest()))
-    }
-}
-
-impl PartialOrd for TopoKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-/// Builds a [`TopoKey`] for `id` using cached metadata, operation-log position,
-/// and working-copy status.
-pub(crate) fn make_topo_key(
-    id: &ObjectId,
-    changes: &HashMap<ObjectId, Change>,
-    idx: &OpIndex,
-    working_copy: Option<&ObjectId>,
-) -> TopoKey {
-    TopoKey {
-        time: changes.get(id).map_or(0, |c| c.time),
-        is_working_copy: working_copy == Some(id),
-        op_position: idx.creator(id).map(|op| op.position),
-        id: id.clone(),
-    }
 }
 
 /// Computes the nearest ancestors in `selected` for every commit in `selected`

@@ -48,6 +48,17 @@ pub(super) struct TemplateState<'a> {
     tag_map: &'a HashMap<ObjectId, Vec<String>>,
     conflict_by_rev: &'a HashMap<ObjectId, bool>,
     working_copy: Option<&'a ObjectId>,
+    stream_conflict: Option<bool>,
+}
+
+impl TemplateState<'_> {
+    pub(super) fn set_stream_conflict(&mut self, has_conflict: bool) {
+        self.stream_conflict = Some(has_conflict);
+    }
+
+    pub(super) fn mark_empty(&mut self, id: ObjectId) {
+        self.empty_set.insert(id);
+    }
 }
 
 /// Per-revision inputs passed internally when rendering template segments.
@@ -90,6 +101,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             tag_map,
             conflict_by_rev,
             working_copy,
+            stream_conflict: None,
         };
 
         if template.uses_placeholder(LogPlaceholder::Empty) {
@@ -133,7 +145,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         Ok(state)
     }
 
-    fn is_revision_empty(
+    pub(super) fn is_revision_empty(
         &self,
         id: &ObjectId,
         changes: &mut HashMap<ObjectId, Change>,
@@ -190,7 +202,9 @@ impl<S: ObjectStore> Listing<'_, S> {
             branches: state.branch_map.get(id).map_or(&[][..], Vec::as_slice),
             tags: state.tag_map.get(id).map_or(&[][..], Vec::as_slice),
             is_working_copy: state.working_copy == Some(id),
-            has_conflict: state.conflict_by_rev.get(id).copied().unwrap_or(false),
+            has_conflict: state
+                .stream_conflict
+                .unwrap_or_else(|| state.conflict_by_rev.get(id).copied().unwrap_or(false)),
             change_unique_len,
             rev_unique_len,
             state,

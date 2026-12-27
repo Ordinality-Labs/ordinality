@@ -19,6 +19,8 @@ use super::{
     MAX_PATH_BYTES,
 };
 
+mod scoped;
+
 #[derive(Default)]
 struct TreePatchNode<'a> {
     leaf: Option<Option<&'a Entry>>,

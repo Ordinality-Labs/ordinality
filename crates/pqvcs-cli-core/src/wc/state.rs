@@ -39,6 +39,7 @@ use crate::wc::tree::TreeStats;
 
 mod journal;
 mod records;
+mod scoped;
 mod summary;
 
 pub use journal::WcStateDelta;
