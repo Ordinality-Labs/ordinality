@@ -3,7 +3,6 @@
  * Strictly uses post-migration `ord` / `.ord` / `refs/ord/` / `ord-change` naming
  * and local-first preview honesty (no unshipped compliance or daemon claims).
  */
-
 window.ORD_FIXTURES = {
   repo: {
     name: 'my-team/app-repo',
@@ -1244,5 +1243,6 @@ window.ORD_FIXTURES = {
         ]
       }
     ]
-  }
+  },
+  prWorkbench: window.ORD_PR_FIXTURES || null
 };
