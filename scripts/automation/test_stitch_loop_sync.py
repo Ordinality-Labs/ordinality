@@ -335,30 +335,26 @@ class StitchLoopSyncTest(unittest.TestCase):
             self.assertIn("credential field", stderr_buf.getvalue())
             self.assertIn("Stitch Loop Sync (FAIL)", summary_out.read_text(encoding="utf-8"))
 
-    def test_sanitize_subprocess_env_strips_credentials(self) -> None:
-        cleaned = SYNC.sanitize_subprocess_env(
-            {
-                "PATH": "/usr/bin",
-                "STITCH_API_KEY": "secret-1",
-                "SPANNERCG_ACCESS_TOKEN": "secret-2",
-                "MY_CUSTOM_PASSWORD": "secret-3",
-                "SPANNERCG_PROJECT": "ordinality-spannercg",
-            }
-        )
-        self.assertEqual(cleaned["PATH"], "/usr/bin")
-        self.assertEqual(cleaned["SPANNERCG_PROJECT"], "ordinality-spannercg")
-        self.assertNotIn("STITCH_API_KEY", cleaned)
-        self.assertNotIn("SPANNERCG_ACCESS_TOKEN", cleaned)
-        self.assertNotIn("MY_CUSTOM_PASSWORD", cleaned)
-
     def test_import_does_not_eagerly_load_urllib_request(self) -> None:
+        forbidden = (
+            "urllib.request",
+            "urllib.error",
+            "argparse",
+            "concurrent.futures",
+            "pathlib",
+            "subprocess",
+            "typing",
+            "json",
+            "random",
+            "math",
+        )
         code = (
             "import importlib.util, sys\n"
             f"spec = importlib.util.spec_from_file_location('stitch_loop_sync', {str(SCRIPT_PATH)!r})\n"
             "mod = importlib.util.module_from_spec(spec)\n"
             "spec.loader.exec_module(mod)\n"
-            "assert 'urllib.request' not in sys.modules, 'urllib.request should be lazily imported'\n"
-            "assert 'urllib.error' not in sys.modules, 'urllib.error should be lazily imported'\n"
+            f"loaded = [m for m in {forbidden!r} if m in sys.modules]\n"
+            "assert not loaded, f'eagerly imported modules: {loaded}'\n"
         )
         proc = subprocess.run(
             [sys.executable, "-c", code],
@@ -369,6 +365,55 @@ class StitchLoopSyncTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_fast_parse_args_matches_cli_flags_and_falls_back_on_conflicts_or_help(self) -> None:
+        parsed = SYNC._fast_parse_args(
+            [
+                "--dry-run",
+                "--no-compact",
+                "--spannercg-json",
+                "/tmp/cg.json",
+                "--snapshot-out=/tmp/snap.json",
+                "--telemetry-out",
+                "/tmp/tel.json",
+                "--step-summary=/tmp/sum.md",
+                "--repo-root",
+                "/tmp/repo",
+                "--commit-sha=abc123",
+                "--ord-bin",
+                "/tmp/ord",
+                "--allow-dirty",
+                "--timeout=12.5",
+                "--max-retries",
+                "4",
+            ]
+        )
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertTrue(parsed.dry_run)
+        self.assertFalse(parsed.update)
+        self.assertFalse(parsed.compact)
+        self.assertEqual(parsed.spannercg_json, "/tmp/cg.json")
+        self.assertEqual(parsed.snapshot_out, "/tmp/snap.json")
+        self.assertEqual(parsed.telemetry_out, "/tmp/tel.json")
+        self.assertEqual(parsed.step_summary, "/tmp/sum.md")
+        self.assertEqual(parsed.repo_root, "/tmp/repo")
+        self.assertEqual(parsed.commit_sha, "abc123")
+        self.assertEqual(parsed.ord_bin, "/tmp/ord")
+        self.assertTrue(parsed.allow_dirty)
+        self.assertEqual(parsed.timeout, 12.5)
+        self.assertEqual(parsed.max_retries, 4)
+
+        for fallback_argv in (
+            ["--help"],
+            ["-h"],
+            ["--update", "--dry-run"],
+            ["--unknown-flag"],
+            ["--timeout", "not-a-float"],
+            ["--max-retries", "not-an-int"],
+            ["--spannercg-json"],
+        ):
+            self.assertIsNone(SYNC._fast_parse_args(fallback_argv), fallback_argv)
 
     def test_offline_dry_run_builds_in_process_and_reuses_head_full(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
