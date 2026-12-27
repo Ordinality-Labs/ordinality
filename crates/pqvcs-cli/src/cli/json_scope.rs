@@ -201,6 +201,7 @@ pub(super) fn supports_json(command: &Command) -> bool {
             None
             | Some(
                 StashCommand::List(_)
+                | StashCommand::Show(_)
                 | StashCommand::Push(_)
                 | StashCommand::Pop(_)
                 | StashCommand::Drop(_),
