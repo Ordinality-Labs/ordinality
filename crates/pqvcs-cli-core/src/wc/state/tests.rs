@@ -443,6 +443,48 @@ fn fast_path_uses_unix_fingerprint_with_subsecond_timestamps_and_falls_back_when
 }
 
 #[test]
+fn unix_fingerprint_settled_threshold_selects_margin_and_uses_max_timestamp() {
+    // Sub-second ctime_ns with whole-second mtime_ns uses 1 ms margin from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, 10_000_500_000),
+        Some(10_000_500_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // Sub-second mtime_ns with whole-second nonzero ctime_ns uses 1 ms margin from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(12_000_250_000, 10_000_000_000),
+        Some(12_000_250_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // When mtime_ns > ctime_ns and both are sub-second, threshold is anchored to mtime_ns.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(15_000_750_000, 14_000_250_000),
+        Some(15_000_750_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // Coarse whole-second timestamps fall back to FAST_PATH_MARGIN_NS (2 s) from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, 11_000_000_000),
+        Some(11_000_000_000 + FAST_PATH_MARGIN_NS)
+    );
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(12_000_000_000, 10_000_000_000),
+        Some(12_000_000_000 + FAST_PATH_MARGIN_NS)
+    );
+    // Zero ctime_ns falls back to FAST_PATH_MARGIN_NS (2 s) even if mtime_ns is sub-second.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_123_456, 0),
+        Some(10_000_123_456 + FAST_PATH_MARGIN_NS)
+    );
+    // Overflow returns None.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(u64::MAX, 10_000_000_001),
+        None
+    );
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, u64::MAX),
+        None
+    );
+}
+
+#[test]
 fn fingerprints_round_trip_and_reject_malformed_trailers() {
     let mut s = WcState::new(9_000);
     s.records.insert(
@@ -585,7 +627,7 @@ fn wc_records_lookup_mutation_range_and_delta_merge() {
     )));
 }
 
-fn populated_state(count: usize, written_ms: u64) -> WcState {
+pub(super) fn populated_state(count: usize, written_ms: u64) -> WcState {
     let mut s = WcState::new(written_ms);
     for i in 0..count {
         let path = format!("src/mod_{:04}/file_{:04}.rs", i / 50, i).into_bytes();
@@ -924,50 +966,4 @@ fn torn_journal_tail_replays_valid_prefix_and_compacts_while_header_and_base_fai
     bad_base[5] ^= 0xff;
     fs::write(&base_path, &bad_base).unwrap();
     assert_corrupt_meta(WcState::load_from(&base_path).unwrap_err(), "corrupt base");
-}
-
-#[test]
-fn secondary_workspace_journal_path_and_save_with_delta_stay_in_workspace_dir() {
-    let primary_root = TestDir::new();
-    let primary_repo = Repo::init(
-        &primary_root.0,
-        HashAlgorithm::Sha384,
-        pqvcs_kernel::crypto::Profile::Default,
-    )
-    .unwrap();
-    let primary_ord = primary_repo.dir().to_path_buf();
-    let primary_state = populated_state(60, 1_000);
-    primary_state.save(&primary_repo).unwrap();
-    let primary_base_bytes = fs::read(path(&primary_repo)).unwrap();
-    assert!(!journal_path(&primary_repo).exists());
-
-    let ws2_root = TestDir::new();
-    let dummy_rev = ObjectId::of_encoded(HashAlgorithm::Sha384, b"ws2-rev");
-    let ws2_repo =
-        Repo::init_secondary_workspace(&ws2_root.0, "ws2", &primary_ord, &dummy_rev).unwrap();
-
-    assert_eq!(path(&ws2_repo), ws2_repo.workspace_dir().join(FILE_NAME));
-    assert_eq!(
-        journal_path(&ws2_repo),
-        ws2_repo.workspace_dir().join(JOURNAL_FILE_NAME)
-    );
-    assert_ne!(journal_path(&ws2_repo), primary_ord.join(JOURNAL_FILE_NAME));
-
-    let ws2_base = populated_state(60, 2_000);
-    ws2_base.save(&ws2_repo).unwrap();
-    let ws2_base_bytes = fs::read(path(&ws2_repo)).unwrap();
-
-    let mut ws2_loaded = WcState::load(&ws2_repo).unwrap();
-    assert!(ws2_loaded.has_on_disk_base());
-    assert!(!WcState::default().has_on_disk_base());
-    let delta = WcStateDelta::TimestampOnly { written_ms: 3_000 };
-    ws2_loaded.written_ms = 3_000;
-    ws2_loaded.save_with_delta(&ws2_repo, Some(&delta)).unwrap();
-
-    assert!(journal_path(&ws2_repo).exists());
-    assert!(!primary_ord.join(JOURNAL_FILE_NAME).exists());
-    assert_eq!(fs::read(path(&ws2_repo)).unwrap(), ws2_base_bytes);
-    assert_eq!(fs::read(path(&primary_repo)).unwrap(), primary_base_bytes);
-    assert_eq!(WcState::load(&ws2_repo).unwrap(), ws2_loaded);
-    assert_eq!(WcState::load(&primary_repo).unwrap(), primary_state);
 }
