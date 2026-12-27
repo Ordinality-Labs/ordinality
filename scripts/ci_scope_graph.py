@@ -298,7 +298,15 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "scripts/generate_firewall_graph.py",
     "actions/cargo-registry-cache/*",
     "actions/export-gha-cache-env/*",
+    "actions/restore-aws-lc-prefix/*",
     "actions/setup-ci-tools/*",
+)
+
+# Subset of NON_SECONDARY_CI_CONFIG_PATTERNS that change workspace-wide rustfmt
+# or clippy lint rules and therefore must still fail closed in compute_worker_plan.
+WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS = (
+    "rustfmt.toml",
+    "clippy.toml",
 )
 
 # Dependency-only subtrees that Cargo never compiles when a crate is only used
@@ -779,6 +787,10 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
             if fail_closed:
                 break
         elif _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
+            pass
+        elif _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS) and not _matches_any(
+            path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS
+        ):
             pass
         else:
             parts = path.split("/")
