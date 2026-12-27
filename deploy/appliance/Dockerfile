@@ -3,8 +3,8 @@
 # Builds the production service, consolidated daemon runner, and appliance CLI
 # with PostgreSQL support enabled.
 
-ARG RUST_IMAGE=rust:1.100.1-bookworm
-ARG RUNTIME_IMAGE=debian:bookworm-slim
+ARG RUST_IMAGE=docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
+ARG RUNTIME_IMAGE=docker.io/library/debian:12.11-slim@sha256:b1a741487078b369e78119849663d7f1a5341ef2768798f7b7406c4240f86aef
 
 FROM ${RUST_IMAGE} AS builder
 
@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY . .
 
 ENV LC_ALL=C
-RUN cargo build --release --locked \
+RUN RUSTUP_TOOLCHAIN="${RUST_VERSION}" cargo build --release --locked \
     -p pqvcs-m8-production-service --features postgres --bin pqvcs-m8-production-service \
     -p pqvcs-hosted-service --features postgres \
     --bin pqvcs-hosted-service \

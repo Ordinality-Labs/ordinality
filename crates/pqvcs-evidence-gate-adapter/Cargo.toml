@@ -13,6 +13,7 @@ doctest = false
 name = "pqvcs-evidence-gate-adapter"
 path = "src/main.rs"
 test = false
+bench = false
 
 [dependencies]
 pqvcs-kernel.workspace = true
