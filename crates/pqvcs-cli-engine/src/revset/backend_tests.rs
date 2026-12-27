@@ -874,10 +874,11 @@ fn revset_caret_diagnostics_function_hints_and_symbol_suggestions() {
     let empty_t = tree_with_entries(&f.repo, &[]);
     let r0 = rev_with_tree(&f.repo, vec![], empty_t.clone(), b"root", 100);
     let r1 = rev_with_tree(&f.repo, vec![r0.clone()], empty_t, b"work", 200);
-    let v = View::new_with_tags(
+    let v = View::new_with_workspaces(
         r1.clone(),
         vec![(b"main".to_vec(), r1.clone())],
         vec![(b"v1.0.0".to_vec(), r0.clone())],
+        Vec::new(),
     )
     .unwrap();
     record(

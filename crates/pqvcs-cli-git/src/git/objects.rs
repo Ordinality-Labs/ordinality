@@ -42,6 +42,7 @@ pub const CAT_FILE_OBJECT_LIMIT: u64 = 256 * 1024 * 1024;
 #[cfg(debug_assertions)]
 std::thread_local! {
     static CAT_FILE_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CAT_FILE_CHECK_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CAT_FILE_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CAT_FILE_BLOB_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -51,12 +52,25 @@ fn record_cat_file_start() {
     CAT_FILE_STARTS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
+#[cfg(debug_assertions)]
+fn record_cat_file_check_start() {
+    CAT_FILE_CHECK_STARTS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
 /// Resets and returns the number of `CatFile` processes started on the current
 /// thread.
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn take_cat_file_starts() -> usize {
     CAT_FILE_STARTS.with(|count| count.replace(0))
+}
+
+/// Resets and returns the number of `CatFileCheck` processes started on the
+/// current thread.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_cat_file_check_starts() -> usize {
+    CAT_FILE_CHECK_STARTS.with(|count| count.replace(0))
 }
 
 #[cfg(debug_assertions)]
@@ -89,6 +103,8 @@ pub struct CatFile {
     git: Git,
     no_replace: bool,
     allow_in_process: bool,
+    no_lazy_fetch: bool,
+    promisor_remote: Option<Vec<u8>>,
     packs: Option<PackStore>,
     packs_loaded: bool,
     batch: Option<Batch>,
@@ -117,6 +133,8 @@ impl CatFile {
             git: git.clone(),
             no_replace: false,
             allow_in_process,
+            no_lazy_fetch: false,
+            promisor_remote: None,
             packs: None,
             packs_loaded: false,
             batch: None,
@@ -138,6 +156,28 @@ impl CatFile {
             git: git.clone(),
             no_replace: true,
             allow_in_process: true,
+            no_lazy_fetch: false,
+            promisor_remote: None,
+            packs: None,
+            packs_loaded: false,
+            batch: None,
+        })
+    }
+
+    /// Creates a replacement-ignoring reader that sets `GIT_NO_LAZY_FETCH=1`
+    /// when `cfg` indicates a partial-clone promisor repository, preventing
+    /// unguarded per-blob network fetches and failing fast with recovery
+    /// guidance if a promisor object is missing locally.
+    pub(crate) fn start_without_replacements_guarded(
+        git: &Git,
+        cfg: &GitConfig,
+    ) -> Result<Self, CliError> {
+        Ok(Self {
+            git: git.clone(),
+            no_replace: true,
+            allow_in_process: true,
+            no_lazy_fetch: cfg.is_partial_clone(),
+            promisor_remote: cfg.partial_clone_remote.clone(),
             packs: None,
             packs_loaded: false,
             batch: None,
@@ -169,15 +209,19 @@ impl CatFile {
         if self.batch.is_none() {
             #[cfg(debug_assertions)]
             record_cat_file_start();
-            let batch = if self.no_replace {
-                self.git.batch(&[
+            let args: &[&OsStr] = if self.no_replace {
+                &[
                     OsStr::new("--no-replace-objects"),
                     OsStr::new("cat-file"),
                     OsStr::new("--batch"),
-                ])?
+                ]
             } else {
-                self.git
-                    .batch(&[OsStr::new("cat-file"), OsStr::new("--batch")])?
+                &[OsStr::new("cat-file"), OsStr::new("--batch")]
+            };
+            let batch = if self.no_lazy_fetch {
+                self.git.batch_no_lazy_fetch(args)?
+            } else {
+                self.git.batch(args)?
             };
             self.batch = Some(batch);
         }
@@ -187,11 +231,27 @@ impl CatFile {
     }
 
     fn read_via_batch(&mut self, hex: &str) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
+        let no_lazy = self.no_lazy_fetch;
+        let promisor_remote = self.promisor_remote.clone();
         let batch = self.ensure_batch()?;
         writeln!(batch, "{hex}")
             .and_then(|()| batch.flush())
             .map_err(|_| CliError::GitData("could not send cat-file request"))?;
         let response = read_cat_file_response(batch, hex.as_bytes())?;
+        if response.is_none() && no_lazy {
+            let remote = promisor_remote
+                .as_deref()
+                .map(|r| String::from_utf8_lossy(r).into_owned())
+                .unwrap_or_else(|| "origin".to_owned());
+            return Err(CliError::Git {
+                command: "cat-file".to_owned(),
+                status: None,
+                stderr: format!(
+                    "missing promisor object {hex} in partial-clone repository (remote '{remote}'); \
+                     reconnect and run 'git fetch --refetch {remote}' or 'ord git fetch' to materialize missing objects"
+                ),
+            });
+        }
         #[cfg(debug_assertions)]
         if let Some((kind, _)) = &response {
             record_cat_file_read(*kind);
@@ -246,17 +306,49 @@ pub fn loose_object_exists(git: &Git, id: &GitId) -> bool {
     fs::metadata(git.common_dir().join("objects").join(shard).join(name)).is_ok()
 }
 
-/// An object-existence checker backed by a single Git `cat-file --batch-check` process.
+/// An object-existence checker that inspects loose Git object headers
+/// in-process when replacement refs cannot apply and lazily falls back to a
+/// single Git `cat-file --batch-check` process on miss.
 #[derive(Debug)]
 pub struct CatFileCheck {
-    batch: Batch,
+    git: Git,
+    allow_in_process: bool,
+    batch: Option<Batch>,
 }
 
 impl CatFileCheck {
-    /// Starts one Git child for all existence checks through this checker.
+    /// Creates a replacement-aware existence checker backed by in-process
+    /// loose-object header checks (when replacement refs cannot apply) and a
+    /// lazily started `git cat-file --batch-check` child process.
     pub fn start(git: &Git) -> Result<Self, CliError> {
-        let batch = git.batch(&[OsStr::new("cat-file"), OsStr::new("--batch-check")])?;
-        Ok(Self { batch })
+        let allow_in_process = !replacement_refs_may_apply_without_config(git);
+        Ok(Self {
+            git: git.clone(),
+            allow_in_process,
+            batch: None,
+        })
+    }
+
+    fn ensure_batch(&mut self) -> Result<&mut Batch, CliError> {
+        if self.batch.is_none() {
+            #[cfg(debug_assertions)]
+            record_cat_file_check_start();
+            let batch = self
+                .git
+                .batch(&[OsStr::new("cat-file"), OsStr::new("--batch-check")])?;
+            self.batch = Some(batch);
+        }
+        self.batch
+            .as_mut()
+            .ok_or(CliError::GitData("cat-file check batch unavailable"))
+    }
+
+    fn check_via_batch(&mut self, hex: &str) -> Result<Option<GitObjectType>, CliError> {
+        let batch = self.ensure_batch()?;
+        writeln!(batch, "{hex}")
+            .and_then(|()| batch.flush())
+            .map_err(|_| CliError::GitData("could not send cat-file request"))?;
+        read_cat_file_check_response(batch, hex.as_bytes())
     }
 
     /// Returns an object's type if it exists in Git, or `None` if it is missing.
@@ -264,10 +356,15 @@ impl CatFileCheck {
     /// Drop this checker after an error, since the batch stream may not be aligned.
     pub fn check(&mut self, id: &GitId) -> Result<Option<GitObjectType>, CliError> {
         let hex = hex::encode(id.bytes());
-        writeln!(self.batch, "{hex}")
-            .and_then(|()| self.batch.flush())
-            .map_err(|_| CliError::GitData("could not send cat-file request"))?;
-        read_cat_file_check_response(&mut self.batch, hex.as_bytes())
+        if self.allow_in_process
+            && let Some((shard, name)) = hex.split_at_checked(2)
+        {
+            let path = self.git.common_dir().join("objects").join(shard).join(name);
+            if let Ok(kind) = zlib::read_loose_header(&path) {
+                return Ok(Some(kind));
+            }
+        }
+        self.check_via_batch(&hex)
     }
 }
 

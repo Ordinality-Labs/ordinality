@@ -73,6 +73,10 @@ fn put_prepared_batch_with(
     }
 }
 
+/// Soft byte cap for [`PreparedWindowBatcher`] before flushing a batch to
+/// the backing [`ObjectStore`] so streaming large files stays memory-bounded.
+const PREPARED_WINDOW_MAX_BYTES: u64 = 8 << 20;
+
 /// Deduplicates hashed chunks against the store and current window before
 /// encoding, then flushes bounded windows on the calling thread.
 struct PreparedWindowBatcher<'a> {
@@ -115,7 +119,7 @@ impl<'a> PreparedWindowBatcher<'a> {
         if !duplicate {
             if !self.window_objects.is_empty()
                 && (self.window_objects.len() >= MAX_BATCH_CHUNKS
-                    || self.window_bytes.saturating_add(len) > MAX_BATCH_BYTES)
+                    || self.window_bytes.saturating_add(len) > PREPARED_WINDOW_MAX_BYTES)
             {
                 self.flush()?;
             }
@@ -138,7 +142,7 @@ impl<'a> PreparedWindowBatcher<'a> {
         if !duplicate {
             if !self.window_objects.is_empty()
                 && (self.window_objects.len() >= MAX_BATCH_CHUNKS
-                    || self.window_bytes.saturating_add(len) > MAX_BATCH_BYTES)
+                    || self.window_bytes.saturating_add(len) > PREPARED_WINDOW_MAX_BYTES)
             {
                 self.flush()?;
             }

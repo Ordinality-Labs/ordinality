@@ -87,7 +87,7 @@ pub(super) fn apply_resolution_dry_run(
         }
 
         let pre_conflicts = conflict_entries(&pre_target.flat);
-        let case_insensitive = state.repo.config().case_insensitive;
+        let folding = state.repo.config().name_folding();
         let resolved_paths = if all {
             if pre_conflicts.is_empty() {
                 return Err(CliError::Resolve(
@@ -99,7 +99,7 @@ pub(super) fn apply_resolution_dry_run(
             let mut out = Vec::with_capacity(paths.len());
             let mut seen = BTreeSet::new();
             for req in &paths {
-                let resolved = resolve_conflict_path(&pre_conflicts, req, case_insensitive)?;
+                let resolved = resolve_conflict_path(&pre_conflicts, req, folding)?;
                 if seen.insert(resolved.clone()) {
                     out.push(resolved);
                 }
@@ -147,7 +147,12 @@ pub(super) fn apply_resolution_dry_run(
             load_target_revision_in(state.repo, state.overlay, state.idx, &post_scan_view, None)?
         } else {
             let effective_view = state.effective_view()?;
-            load_revision_by_id_in(state.overlay, effective_view, &pre_target.rev_id)?
+            load_revision_by_id_in(
+                state.repo,
+                state.overlay,
+                effective_view,
+                &pre_target.rev_id,
+            )?
         };
 
         let conflicts = conflict_entries(&target.flat);
@@ -229,12 +234,13 @@ pub(super) fn apply_resolution_dry_run(
                 }
             ));
         }
-        out.push_str(&format_dry_run_conflicts(&rewrite.conflicted_revs));
+        let style = ctx.presentation().style();
+        out.push_str(&format_dry_run_conflicts(&rewrite.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &rewrite.old_wc_tree,
             &rewrite.new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })

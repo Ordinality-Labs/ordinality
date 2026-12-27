@@ -6,12 +6,14 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
+NEXTEST_CONFIG = ROOT / ".config" / "nextest.toml"
 
 
 def _write_stub_binary(bin_dir: Path, name: str, python_body: str) -> None:
@@ -40,6 +42,26 @@ def _job_body(workflow_text: str, job_name: str) -> str:
     )
     assert match is not None, f"missing job {job_name} in check.yml"
     return match.group(1)
+
+
+def _parse_combined_default_filter(toml_text: str) -> set[tuple[str, str]]:
+    parsed = tomllib.loads(toml_text)
+    profile = parsed["profile"]["ci-windows-shard-combined"]
+    assert profile["inherits"] == "ci-windows-shard"
+    filter_expr = profile["default-filter"]
+    if filter_expr == "none()":
+        return set()
+    pairs: set[tuple[str, str]] = set()
+    clause_re = re.compile(
+        r"\(binary_id\(=([^)]+)\)\s*&\s*\((test\(=[^)]+\)(?:\s*\|\s*test\(=[^)]+\))*)\)\)"
+    )
+    test_re = re.compile(r"test\(=([^)]+)\)")
+    for clause_match in clause_re.finditer(filter_expr):
+        binary_id = clause_match.group(1)
+        for test_match in test_re.finditer(clause_match.group(2)):
+            pairs.add((binary_id, test_match.group(1)))
+    assert pairs, f"Failed to parse any tests from default-filter: {filter_expr!r}"
+    return pairs
 
 
 class WindowsPrCoreShardingTest(unittest.TestCase):
@@ -86,12 +108,10 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             build_body,
         )
         self.assertIn("uses: ./actions/setup-rust-toolchain", build_body)
-        self.assertIn("- name: Restore sccache cache", build_body)
-        self.assertIn("- name: Save sccache cache", build_body)
+        self.assertIn("uses: ./actions/setup-ci-tools", build_body)
         self.assertIn("- name: Restore packed Cargo registry cache", build_body)
         self.assertIn("- name: Restore AWS-LC static prefix cache", build_body)
         self.assertIn("- name: Restore target cache", build_body)
-        self.assertIn("- name: Restore cargo-nextest cache", build_body)
         self.assertIn(
             './scripts/check.ps1 -CiPrCore -CiBuild -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
             build_body,
@@ -99,27 +119,35 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("name: windows-pr-core-archive", build_body)
         self.assertIn("${{ runner.temp }}/windows-pr-core-archive.tar.zst", build_body)
         self.assertIn("${{ runner.temp }}/windows-pr-core-list.json", build_body)
+        self.assertIn("${{ runner.temp }}/cargo-nextest.exe", build_body)
         self.assertIn("retention-days: 1", build_body)
         self.assertIn("compression-level: 0", build_body)
 
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
+        self.assertIn("name: check (windows pr core shard ${{ matrix.shard }}/6)", shard_body)
         self.assertIn("needs: [scope, windows_pr_core_build]", shard_body)
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
             shard_body,
         )
-        self.assertIn("shard: [1, 2, 3]", shard_body)
+        self.assertIn("shard: [1, 2, 3, 4, 5, 6]", shard_body)
         self.assertIn('RUSTC_WRAPPER: ""', shard_body)
         self.assertIn("PROPTEST_CASES: 32", shard_body)
-        self.assertIn("- name: Restore cargo-nextest cache", shard_body)
-        self.assertIn("cargo-nextest nextest --version", shard_body)
+        self.assertIn("- name: Activate bundled cargo-nextest", shard_body)
+        self.assertIn("nextest --version", shard_body)
         self.assertIn("name: windows-pr-core-archive", shard_body)
         self.assertIn(
-            './scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount 3 -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
+            "- name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/6)",
+            shard_body,
+        )
+        self.assertIn(
+            './scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount 6 -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
             shard_body,
         )
         for forbidden_in_shard in (
             "setup-rust-toolchain",
+            "setup-ci-tools",
+            "Restore cargo-nextest cache",
             "Restore sccache cache",
             "Save sccache cache",
             "Configure sccache",
@@ -166,6 +194,87 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             text,
         )
         self.assertIn('-LogLabel "PR core shard"', text)
+
+    def test_nextest_ci_windows_shard_prioritizes_and_bounds_heavy_non_property_suites(self) -> None:
+        parsed = tomllib.loads(NEXTEST_CONFIG.read_text(encoding="utf-8"))
+        test_groups = parsed["test-groups"]
+        self.assertEqual(test_groups["windows-subprocess-heavy"]["max-threads"], 3)
+        self.assertEqual(test_groups["windows-ord-property"]["max-threads"], 3)
+        self.assertEqual(test_groups["windows-git-integration"]["max-threads"], 3)
+
+        overrides = parsed["profile"]["ci-windows-shard"]["overrides"]
+        filter_re = re.compile(r"^package\(=([^)]+)\)\s*&\s*test\(/(.+)/\)$")
+
+        def matching_overrides(pkg: str, test_name: str, key: str) -> list[object]:
+            matched: list[object] = []
+            for ov in overrides:
+                if key not in ov:
+                    continue
+                m = filter_re.match(ov["filter"])
+                self.assertIsNotNone(m, f"override filter must match package/test parser syntax: {ov}")
+                assert m is not None
+                if m.group(1) == pkg and re.search(m.group(2), test_name):
+                    matched.append(ov[key])
+            return matched
+
+        # Existing prop_* rules remain intact and untouched by non-property overrides.
+        self.assertEqual(matching_overrides("pqvcs-cli", "prop_no_escape::case", "priority"), [100])
+        self.assertEqual(
+            matching_overrides("pqvcs-cli", "prop_git_export::case", "test-group"),
+            ["windows-subprocess-heavy"],
+        )
+        self.assertEqual(
+            matching_overrides("pqvcs-cli", "prop_no_escape::case", "test-group"),
+            ["windows-ord-property"],
+        )
+        self.assertEqual(matching_overrides("pqvcs-cli", "prop_git_export::case", "priority"), [])
+        self.assertEqual(
+            matching_overrides("pqvcs-cli", "backend_prop_git_crash::case", "priority"),
+            [],
+        )
+
+        # Heavy non-property PR-core suites receive positive priority so they start first.
+        for pkg, test_name in (
+            ("pqvcs-cli-git", "git_sync::part_2::case"),
+            ("pqvcs-cli-git", "git_import::part_1::case"),
+            ("pqvcs-cli-git", "git_export::part_2::case"),
+            ("pqvcs-cli", "git_commands::case"),
+            ("pqvcs-cli", "cli_git_export::case"),
+            ("pqvcs-cli", "cli_submodule::case"),
+            ("pqvcs-cli", "git_windows::case"),
+            ("pqvcs-cli", "cli_git_colocate::case"),
+            ("pqvcs-cli", "cli_git_import::case"),
+            ("pqvcs-cli", "unit_git_import::case"),
+            ("pqvcs-cli", "cli_daily_vcs::case"),
+            ("pqvcs-cli", "cli_gc::case"),
+        ):
+            priorities = matching_overrides(pkg, test_name, "priority")
+            self.assertTrue(
+                priorities and all(isinstance(p, int) and p > 0 for p in priorities),
+                f"expected positive priority override for {pkg}::{test_name}, got {priorities}",
+            )
+
+        # Subprocess-heavy non-property Git integration suites share the bounded test group.
+        for pkg, test_name in (
+            ("pqvcs-cli-git", "git_sync::part_2::case"),
+            ("pqvcs-cli-git", "git_import::part_1::case"),
+            ("pqvcs-cli-git", "git_export::part_2::case"),
+            ("pqvcs-cli", "git_commands::case"),
+            ("pqvcs-cli", "cli_git_export::case"),
+            ("pqvcs-cli", "cli_submodule::case"),
+            ("pqvcs-cli", "cli_git_colocate::case"),
+            ("pqvcs-cli", "cli_git_import::case"),
+            ("pqvcs-cli", "unit_git_import::case"),
+        ):
+            self.assertEqual(
+                matching_overrides(pkg, test_name, "test-group"),
+                ["windows-git-integration"],
+                f"expected windows-git-integration test-group for {pkg}::{test_name}",
+            )
+
+        # Fast non-Git unit tests stay ungrouped so they can backfill the 4th runner slot.
+        self.assertEqual(matching_overrides("pqvcs-cli", "unit::fast_1", "test-group"), [])
+        self.assertEqual(matching_overrides("pqvcs-cli-git", "git_refs::fast_1", "test-group"), [])
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_ci_build_pr_core_creates_archive_and_test_list_without_preflight(self) -> None:
@@ -270,36 +379,63 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
 
         archive_path = self.tmp_root / "pr-core.tar.zst"
         archive_path.write_bytes(b"stub-pr-core-archive")
-        test_names = [
-            "cli_git_import::case_a",
-            "cli_git_import::case_b",
-            "cli_git_import::case_c",
-            "unit::fast_1",
-            "unit::fast_2",
-            "unit::fast_3",
+        suites = {
+            "pqvcs-cli-git::unit": (
+                "pqvcs-cli-git",
+                [
+                    "git_sync::case_a",
+                    "git_import::case_b",
+                    "git_export::case_c",
+                    "git_refs::fast_1",
+                ],
+            ),
+            "pqvcs-cli::cli_git_integration": (
+                "pqvcs-cli",
+                [
+                    "git_commands::case_a",
+                    "cli_git_import::case_b",
+                    "cli_git_export::case_c",
+                    "cli_submodule::case_d",
+                ],
+            ),
+            "pqvcs-cli::cli_core_integration": (
+                "pqvcs-cli",
+                [
+                    "cli_daily_vcs::case_a",
+                    "cli_gc::case_b",
+                    "unit::fast_1",
+                    "unit::fast_2",
+                ],
+            ),
+        }
+        expected_pairs = [
+            (binary_id, name)
+            for binary_id, (_pkg, names) in suites.items()
+            for name in names
         ]
         list_path = self.tmp_root / "pr-core-list.json"
         list_path.write_text(
             json.dumps(
                 {
                     "rust-suites": {
-                        "pqvcs-cli::cli_core_integration": {
-                            "package-name": "pqvcs-cli",
-                            "binary-id": "pqvcs-cli::cli_core_integration",
+                        binary_id: {
+                            "package-name": pkg_name,
+                            "binary-id": binary_id,
                             "status": "listed",
                             "testcases": {
                                 name: {"filter-match": {"status": "matches"}}
-                                for name in test_names
+                                for name in names
                             },
                         }
+                        for binary_id, (pkg_name, names) in suites.items()
                     }
                 }
             ),
             encoding="utf-8",
         )
 
-        assigned: list[str] = []
-        for shard in (1, 2, 3):
+        assigned: list[tuple[str, str]] = []
+        for shard in range(1, 7):
             log_path = self.tmp_root / f"shard-{shard}.jsonl"
             proc = self._run_check_ps1(
                 bin_dir,
@@ -309,7 +445,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                     "-CiShard",
                     str(shard),
                     "-CiShardCount",
-                    "3",
+                    "6",
                     "-ArchiveFile",
                     str(archive_path),
                     "-TestListJson",
@@ -317,7 +453,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                 ],
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertIn(f"PR core shard {shard}/3 bin-packed:", proc.stdout)
+            self.assertIn(f"PR core shard {shard}/6 bin-packed:", proc.stdout)
             self.assertNotIn("==> M7 offline isolation preflight probe", proc.stdout)
             self.assertNotIn("offline cargo metadata cache warm", proc.stdout)
             records = [
@@ -326,11 +462,12 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                 if line.strip()
             ]
             self.assertEqual(len(records), 1)
-            for name in test_names:
-                if f"test(={name})" in records[0]["config"]:
-                    assigned.append(name)
+            shard_pairs = _parse_combined_default_filter(records[0]["config"])
+            self.assertTrue(shard_pairs, f"expected shard {shard}/6 to receive tests")
+            assigned.extend(shard_pairs)
 
-        self.assertEqual(sorted(assigned), sorted(test_names))
+        self.assertEqual(len(assigned), len(expected_pairs), assigned)
+        self.assertEqual(sorted(assigned), sorted(expected_pairs))
 
 
 if __name__ == "__main__":

@@ -40,6 +40,10 @@ use pqvcs_server_foundation::{
 use pqvcs_wire::hosted_enrollment::HostedScope;
 use pqvcs_wire::sha384;
 
+mod audit_replay;
+pub use audit_replay::HostedAuditReplay;
+#[cfg(feature = "postgres")]
+mod batch;
 #[cfg(feature = "postgres")]
 mod export_batch;
 #[cfg(feature = "postgres")]
@@ -98,6 +102,7 @@ CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.journal (
  scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, sequence BYTEA NOT NULL CHECK(octet_length(sequence)=8),
  payload BYTEA NOT NULL, PRIMARY KEY(scope_key,subject,sequence));
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.audit (audit_id BIGSERIAL PRIMARY KEY, scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, payload BYTEA NOT NULL);
+CREATE INDEX IF NOT EXISTS audit_scope_subject_id ON pqvcs_hosted_store.audit(scope_key,subject,audit_id);
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.outbox (outbox_id BIGSERIAL PRIMARY KEY, scope_key BYTEA NOT NULL CHECK(octet_length(scope_key)=48), subject BYTEA NOT NULL, payload BYTEA NOT NULL, delivered BOOLEAN NOT NULL DEFAULT FALSE);
 CREATE INDEX IF NOT EXISTS outbox_pending ON pqvcs_hosted_store.outbox(scope_key,outbox_id) WHERE delivered=FALSE;
 CREATE TABLE IF NOT EXISTS pqvcs_hosted_store.pending (
@@ -427,6 +432,12 @@ impl PgHostedStore {
 
     /// Installs the version-one database schema. Normal construction never
     /// mutates the database or runs migrations.
+    ///
+    /// Because `install_schema` executes `SCHEMA_SQL` inside a single
+    /// transaction block, operators upgrading existing databases with large
+    /// `pqvcs_hosted_store.audit` tables should pre-create the composite index
+    /// online outside a transaction before running `install_schema`:
+    /// `CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_scope_subject_id ON pqvcs_hosted_store.audit(scope_key,subject,audit_id);`.
     pub fn install_schema(&self) -> Result<(), StorageFailure> {
         let mut client = self.checkout()?;
         let mut tx = client.begin()?;
@@ -696,74 +707,7 @@ impl StorageFs for PgHostedStore {
         &mut self,
         items: &[(&StoragePath, &[u8])],
     ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
-        if items.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut prepared = Vec::with_capacity(items.len());
-        for (path, bytes) in items {
-            check_file(path)?;
-            if bytes.len() > self.config.max_object_bytes {
-                return Err(StorageFailure::BoundsExceeded);
-            }
-            prepared.push((path.as_bytes(), sha384(bytes), *bytes));
-        }
-
-        let mut client = self.checkout()?;
-        let mut tx = client.begin_durable(self.config.statement_timeout)?;
-        let mut outcomes = Vec::with_capacity(prepared.len());
-        let mut created = Vec::new();
-        for (path_bytes, digest, bytes) in prepared {
-            Self::insert_chunk_with_digest(&mut tx, &self.scope_key, digest, bytes)?;
-            let fence = fresh_fence(&mut tx)?;
-            let inserted = tx.execute(
-                "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING",
-                &[
-                    &&self.scope_key[..],
-                    &path_bytes,
-                    &&digest[..],
-                    &&0u64.to_be_bytes()[..],
-                    &&fence.to_be_bytes()[..],
-                ],
-            )?;
-            if inserted == 1 {
-                outcomes.push(CreateExclusiveOutcome::Created);
-                created.push(ExpectedBatchObject {
-                    path_bytes,
-                    digest,
-                    fence: FenceToken::new(fence),
-                });
-            } else if inserted == 0 {
-                outcomes.push(CreateExclusiveOutcome::AlreadyExists);
-            } else {
-                return Err(CORRUPT);
-            }
-        }
-
-        if created.is_empty() {
-            return Ok(outcomes);
-        }
-
-        tx.commit()?;
-        let (_held, mut fresh) = self.checkout_verification(client)?;
-        let created_paths: Vec<Vec<u8>> = created
-            .iter()
-            .map(|entry| entry.path_bytes.clone())
-            .collect();
-        let rows = fresh.query(
-            VERIFY_CREATED_BATCH_SQL,
-            &[&&self.scope_key[..], &created_paths],
-        )?;
-        let observed: Vec<ObservedBatchRow> = rows
-            .into_iter()
-            .map(|row| ObservedBatchRow {
-                path_bytes: row.get(0),
-                generation: row.get(1),
-                fence: row.get(2),
-                digest: row.get(3),
-            })
-            .collect();
-        verify_created_batch_metadata(&created, &observed)?;
-        Ok(outcomes)
+        self.create_exclusive_batch_impl(items)
     }
     fn publish(
         &mut self,
@@ -775,6 +719,9 @@ impl StorageFs for PgHostedStore {
     }
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.barrier(path)
+    }
+    fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
+        self.barriers(paths)
     }
     fn list_prefix(
         &mut self,
@@ -1141,15 +1088,6 @@ pub trait HostedStateStore {
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<PendingResolution, StorageFailure>;
-}
-
-/// Audit payload replay boundary used when a service opens its transaction
-/// coordinator after restart. Rows are returned in durable insertion order for
-/// one audit subject. Interpreting their payload contract remains the service
-/// boundary's responsibility.
-pub trait HostedAuditReplay {
-    /// Reads the audit payloads recorded for one audit subject in insertion order.
-    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
 }
 
 #[cfg(feature = "postgres")]
@@ -1651,21 +1589,6 @@ pub(crate) fn probe_leaf_digest_with(
         .ok_or(UNAVAILABLE)?;
     let der = certificate.to_der().map_err(|_| UNAVAILABLE)?;
     Ok(sha384(&der))
-}
-#[cfg(feature = "postgres")]
-impl HostedAuditReplay for PgHostedStore {
-    fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
-        check_record(subject)?;
-        let mut fresh = self.checkout()?;
-        let rows = fresh.query(
-            "SELECT payload FROM pqvcs_hosted_store.audit WHERE scope_key=$1 AND subject=$2 ORDER BY audit_id ASC",
-            &[&&self.scope_key[..], &subject],
-        )?;
-        Ok(rows
-            .into_iter()
-            .map(|row| row.get::<_, Vec<u8>>(0))
-            .collect())
-    }
 }
 
 #[cfg(any(feature = "postgres", test))]
