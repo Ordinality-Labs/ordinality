@@ -71,7 +71,7 @@ The kernel's object store accepts 11 `ObjectKind` values (`crates/pqvcs-kernel/s
 | `File_Manifest` (`FileManifest`) | `pqvcs/manifest/v1` | M1: the ordered list of a large file's chunks |
 | `Tree` | `pqvcs/tree/v1` | M2: directory tree object (defined in `docs/m2/format.md`) |
 | `Change` | `pqvcs/change/v1` | M2: revision/change object (defined in `docs/m2/format.md`) |
-| `View` | `pqvcs/view/v1`, `pqvcs/view/v2` | M2: repository view object (defined in `docs/m2/format.md`) |
+| `View` | `pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3` | M2: repository view object (defined in `docs/m2/format.md`) |
 | `Conflict` | `pqvcs/conflict/v1`, `pqvcs/conflict/v2` | M2: conflict object (defined in `docs/m2/format.md`) |
 | `GitCommit` | `pqvcs/gitcommit/v1` | M3: Git commit bridge record (defined in `docs/m3/format.md`) |
 | `GitSync` | `pqvcs/gitsync/v1` | M3: Git sync bridge record (defined in `docs/m3/format.md`) |
