@@ -382,3 +382,141 @@ fn open_file_matches_open_recovers_torn_tail_and_detects_corruption() {
     ));
     assert_eq!(std::fs::read(&path).unwrap(), damaged);
 }
+
+#[test]
+fn open_file_multi_batch_recovers_tails_and_leaves_corrupt_log_with_tail_untouched() {
+    let alice = key();
+    let sample_rec = action(alice.key_id(), None, &[b"src/a"]);
+    let sample_signed = signed(&sample_rec, &alice);
+    let sample_payload =
+        pqvcs_kernel::record::Payload::<ActionRecord>::decode(&sample_signed.payload).unwrap();
+    let header = sample_payload.header;
+    let sig = sample_signed.signature;
+    let sig_hash = ALG.digest(sig.bytes());
+
+    let count = 1060usize;
+    let mut prev_entry_hash = ALG.zero();
+    let mut entries = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut rec = action(alice.key_id(), None, &[b"src/a"]);
+        rec.client_time = T0 + i as u64;
+        let payload = pqvcs_kernel::record::Payload {
+            header: header.clone(),
+            record: rec,
+        }
+        .encode()
+        .unwrap();
+        let entry_id = ALG.digest(&payload);
+        let env = ServerEnvelope {
+            index: i as u64,
+            prev_entry_hash,
+            entry_id,
+            sig_hash: sig_hash.clone(),
+            server_time: T0 + i as u64,
+            identity_position: 1,
+            merge_record: None,
+        };
+        let envelope = env.encode().unwrap();
+        prev_entry_hash = ALG.digest(&envelope);
+        entries.push(StoredEntry {
+            envelope,
+            payload,
+            signature: sig.clone(),
+        });
+    }
+
+    let dir = TestDir::new("action-log-multi-batch-recovery");
+    let path = dir.path().join("repo.log");
+    let (mut fs, _) = FileLogStorage::open(&path).unwrap();
+    fs.append_batch(&entries).unwrap();
+    drop(fs);
+    let clean_bytes = std::fs::read(&path).unwrap();
+
+    let (baseline_storage, _) = FileLogStorage::open(&path).unwrap();
+    let baseline = ActionLog::open(baseline_storage, config(LogKind::Repo), clock().1).unwrap();
+    let expected_root = baseline.root().unwrap();
+    drop(baseline);
+
+    // 1. Torn partial tail after > REPLAY_OPEN_BATCH_SIZE entries.
+    let torn_tail = [0xde, 0xad, 0xbe, 0xef, 0x42];
+    let mut with_torn = clean_bytes.clone();
+    with_torn.extend_from_slice(&torn_tail);
+    std::fs::write(&path, &with_torn).unwrap();
+    let (recovered, report) =
+        ActionLog::open_file(&path, config(LogKind::Repo), clock().1).unwrap();
+    assert_eq!(report.discarded_tail_bytes, torn_tail.len() as u64);
+    assert_eq!(report.discarded_tail_offset, clean_bytes.len() as u64);
+    let sidecar = report.sidecar.expect("torn tail sidecar");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), torn_tail);
+    std::fs::remove_file(sidecar).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), clean_bytes);
+    assert_eq!(recovered.len(), count as u64);
+    assert_eq!(recovered.root().unwrap(), expected_root);
+    drop(recovered);
+
+    // 2. Zero-filled tail after > REPLAY_OPEN_BATCH_SIZE entries.
+    let zero_tail = [0u8; 64];
+    let mut with_zeros = clean_bytes.clone();
+    with_zeros.extend_from_slice(&zero_tail);
+    std::fs::write(&path, &with_zeros).unwrap();
+    let (recovered, report) =
+        ActionLog::open_file(&path, config(LogKind::Repo), clock().1).unwrap();
+    assert_eq!(report.discarded_tail_bytes, zero_tail.len() as u64);
+    assert_eq!(report.discarded_tail_offset, clean_bytes.len() as u64);
+    let sidecar = report.sidecar.expect("zero tail sidecar");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), zero_tail);
+    std::fs::remove_file(sidecar).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), clean_bytes);
+    assert_eq!(recovered.len(), count as u64);
+    assert_eq!(recovered.root().unwrap(), expected_root);
+    drop(recovered);
+
+    // 3. Complete final frame with a bad CRC after > REPLAY_OPEN_BATCH_SIZE entries.
+    let mut bad_final_frame = pqvcs_kernel::log::frames::encode_frame(b"torn-final-body")
+        .unwrap()
+        .0;
+    let last_byte = bad_final_frame.len() - 1;
+    bad_final_frame[last_byte] ^= 0xff;
+    let mut with_bad_final = clean_bytes.clone();
+    with_bad_final.extend_from_slice(&bad_final_frame);
+    std::fs::write(&path, &with_bad_final).unwrap();
+    let (recovered, report) =
+        ActionLog::open_file(&path, config(LogKind::Repo), clock().1).unwrap();
+    assert_eq!(report.discarded_tail_bytes, bad_final_frame.len() as u64);
+    let sidecar = report.sidecar.expect("bad final crc sidecar");
+    assert_eq!(std::fs::read(&sidecar).unwrap(), bad_final_frame);
+    std::fs::remove_file(sidecar).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), clean_bytes);
+    assert_eq!(recovered.len(), count as u64);
+    assert_eq!(recovered.root().unwrap(), expected_root);
+    drop(recovered);
+
+    // 4. Replay corruption (in batch 2, index 1030) combined with a torn tail must
+    // fail with Corrupt { index: 1030 }, leave the file untouched, and create no sidecar.
+    let mut corrupt_entries = entries;
+    let last_1030 = corrupt_entries[1030].payload.len() - 1;
+    corrupt_entries[1030].payload[last_1030] ^= 1;
+    let corrupt_dir = TestDir::new("action-log-replay-corrupt-with-tail");
+    let corrupt_path = corrupt_dir.path().join("repo.log");
+    let (mut cfs, _) = FileLogStorage::open(&corrupt_path).unwrap();
+    cfs.append_batch(&corrupt_entries).unwrap();
+    drop(cfs);
+    let mut corrupt_with_tail = std::fs::read(&corrupt_path).unwrap();
+    corrupt_with_tail.extend_from_slice(&torn_tail);
+    std::fs::write(&corrupt_path, &corrupt_with_tail).unwrap();
+
+    assert!(matches!(
+        ActionLog::open_file(&corrupt_path, config(LogKind::Repo), clock().1),
+        Err(KernelError::Corrupt { index: 1030 })
+    ));
+    assert_eq!(std::fs::read(&corrupt_path).unwrap(), corrupt_with_tail);
+    let dir_entries: Vec<_> = std::fs::read_dir(corrupt_dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        dir_entries.len(),
+        1,
+        "no sidecar should be created on replay corruption"
+    );
+}
