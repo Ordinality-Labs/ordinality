@@ -1,0 +1,158 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ordinality-appliance.fullname" . }}-hosted-service
+  labels:
+    {{- include "ordinality-appliance.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hosted-service
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - name: mtls
+      port: {{ .Values.service.port }}
+      targetPort: mtls
+      protocol: TCP
+    {{- if .Values.oidc.enabled }}
+    - name: oidc-https
+      port: {{ .Values.service.oidcPort }}
+      targetPort: oidc-https
+      protocol: TCP
+    {{- end }}
+  selector:
+    {{- include "ordinality-appliance.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: hosted-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ordinality-appliance.fullname" . }}-hosted-service
+  labels:
+    {{- include "ordinality-appliance.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hosted-service
+spec:
+  replicas: {{ .Values.hostedService.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ordinality-appliance.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: hosted-service
+  template:
+    metadata:
+      labels:
+        {{- include "ordinality-appliance.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: hosted-service
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: hosted-service
+          image: {{ include "ordinality-appliance.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          args:
+            - "--config"
+            - "/var/lib/ordinality/service-config.json"
+          ports:
+            - name: mtls
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "ordinality-appliance.fullname" . }}-config
+            - secretRef:
+                name: {{ include "ordinality-appliance.postgresSecretName" . }}
+          readinessProbe:
+            tcpSocket:
+              port: mtls
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: mtls
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.hostedService.resources | nindent 12 }}
+          volumeMounts:
+            - name: appliance-state
+              mountPath: /var/lib/ordinality
+            {{- if .Values.tls.existingSecret }}
+            - name: external-tls
+              mountPath: {{ .Values.tls.mountPath }}
+              readOnly: true
+            {{- end }}
+        {{- if .Values.oidc.enabled }}
+        - name: oidc-exchange
+          image: {{ include "ordinality-appliance.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          command:
+            - /usr/local/bin/pqvcs-appliance
+            - oidc-serve
+            - --appliance-dir
+            - /var/lib/ordinality
+            - --bind
+            - "0.0.0.0:{{ .Values.oidc.bindPort }}"
+          ports:
+            - name: oidc-https
+              containerPort: {{ .Values.oidc.bindPort }}
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: oidc-https
+              scheme: HTTPS
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: oidc-https
+              scheme: HTTPS
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          volumeMounts:
+            - name: appliance-state
+              mountPath: /var/lib/ordinality
+            - name: oidc-jwks
+              mountPath: /etc/ordinality/oidc
+              readOnly: true
+        {{- end }}
+      volumes:
+        - name: appliance-state
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "ordinality-appliance.pvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- if .Values.oidc.enabled }}
+        - name: oidc-jwks
+          secret:
+            secretName: {{ include "ordinality-appliance.oidcJwksSecretName" . }}
+        {{- end }}
+        {{- if .Values.tls.existingSecret }}
+        - name: external-tls
+          secret:
+            secretName: {{ .Values.tls.existingSecret }}
+        {{- end }}

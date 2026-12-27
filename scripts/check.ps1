@@ -173,6 +173,8 @@ Set-Location (Join-Path $PSScriptRoot "..")
 $originalPath = $env:PATH
 $originalCases = $env:PROPTEST_CASES
 $originalLinker = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER
+$hadMsvcRustflags = Test-Path Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+$originalMsvcRustflags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
 $hadWrapper = Test-Path Env:RUSTC_WRAPPER
 $originalWrapper = $env:RUSTC_WRAPPER
 $hadBuildWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
@@ -380,12 +382,8 @@ try {
         $env:CARGO_PROFILE_DEV_DEBUG = "line-tables-only"
         $env:CARGO_PROFILE_TEST_DEBUG = "line-tables-only"
     } else {
-        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_DEV_DEBUG)) {
-            $env:CARGO_PROFILE_DEV_DEBUG = "0"
-        }
-        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_TEST_DEBUG)) {
-            $env:CARGO_PROFILE_TEST_DEBUG = "0"
-        }
+        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_DEV_DEBUG)) { $env:CARGO_PROFILE_DEV_DEBUG = "0" }
+        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_TEST_DEBUG)) { $env:CARGO_PROFILE_TEST_DEBUG = "0" }
     }
 
     # Put Git's real binary first on PATH. The Git\cmd launcher starts a second
@@ -404,10 +402,7 @@ try {
         } elseif (Get-Command rustc -CommandType Application -ErrorAction SilentlyContinue) {
             $sysroot = $null
             try {
-                $sysrootOutput = & {
-                    $PSNativeCommandUseErrorActionPreference = $false
-                    & rustc --print sysroot 2>$null
-                }
+                $sysrootOutput = & { $PSNativeCommandUseErrorActionPreference = $false; & rustc --print sysroot 2>$null }
                 if ($LASTEXITCODE -eq 0 -and $sysrootOutput) {
                     $sysroot = ($sysrootOutput -join "`n").Trim()
                 }
@@ -416,10 +411,7 @@ try {
             }
             if ($sysroot) {
                 $sysrootBin = Join-Path $sysroot "lib\rustlib\x86_64-pc-windows-msvc\bin"
-                foreach ($candidate in @(
-                    (Join-Path $sysrootBin "gcc-ld\lld-link.exe"),
-                    (Join-Path $sysrootBin "rust-lld.exe")
-                )) {
+                foreach ($candidate in @((Join-Path $sysrootBin "gcc-ld\lld-link.exe"), (Join-Path $sysrootBin "rust-lld.exe"))) {
                     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
                         $linkerPath = $candidate
                         break
@@ -430,6 +422,13 @@ try {
         if ($linkerPath) {
             $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $linkerPath
             Write-Host "==> using $linkerPath" -ForegroundColor Cyan
+        }
+    }
+
+    if (-not $WithDebugInfo -and -not $isPrebuiltArchiveRun -and ($env:CARGO_PROFILE_DEV_DEBUG -eq "0" -or $env:CARGO_PROFILE_TEST_DEBUG -eq "0")) {
+        $existingRustflags = if ($null -ne $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS) { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS.Trim() } else { "" }
+        if (-not ($existingRustflags -match '(?i)(?:^|\s|=)/DEBUG(?::|\s|$)')) {
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = if ($existingRustflags) { "$existingRustflags -C link-arg=/DEBUG:NONE" } else { "-C link-arg=/DEBUG:NONE" }
         }
     }
 
@@ -2952,6 +2951,7 @@ try {
     $env:PATH = $originalPath
     $env:PROPTEST_CASES = $originalCases
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $originalLinker
+    if ($hadMsvcRustflags) { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $originalMsvcRustflags } else { Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -ErrorAction SilentlyContinue }
     if ($hadWrapper) { $env:RUSTC_WRAPPER = $originalWrapper } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadBuildWrapper) { $env:CARGO_BUILD_RUSTC_WRAPPER = $originalBuildWrapper } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadAwsLcSysCc) { $env:AWS_LC_SYS_CC = $originalAwsLcSysCc } else { Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue }
