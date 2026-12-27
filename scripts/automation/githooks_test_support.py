@@ -198,6 +198,44 @@ def copy_hook_support_into(
         )
 
 
+def resolve_preinstalled_rustup_toolchain() -> str | None:
+    """Return an already-installed rustup toolchain name without triggering downloads.
+
+    Running ``cargo metadata`` or ``rustfmt`` inside ``ROOT`` from parallel test
+    workers when ``rust-toolchain.toml`` pins a toolchain that is not yet
+    installed (such as ``linux_automation`` on a fresh GitHub Actions runner)
+    causes concurrent ``rustup`` downloads to race in
+    ``$RUSTUP_HOME/downloads/*.partial``.
+    """
+    if os.environ.get("RUSTUP_TOOLCHAIN"):
+        return None
+    rustup = shutil.which("rustup")
+    if not rustup:
+        return None
+    proc = subprocess.run(
+        [rustup, "toolchain", "list"],
+        cwd=tempfile.gettempdir(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    installed: list[str] = []
+    default_tc: str | None = None
+    for raw in proc.stdout.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("no installed toolchains"):
+            continue
+        name = line.split()[0]
+        installed.append(name)
+        if "(default)" in line or ", default)" in line:
+            default_tc = name
+    if not installed:
+        return None
+    return default_tc or installed[0]
+
+
 def cargo_stub_script(
     *,
     log_env: str = "HOOK_TEST_CARGO_LOG",
@@ -216,10 +254,16 @@ def cargo_stub_script(
             ]
         )
     if real_cargo_metadata:
+        preinstalled_tc = resolve_preinstalled_rustup_toolchain()
+        metadata_exec = (
+            f'  RUSTUP_TOOLCHAIN="{preinstalled_tc}" exec "{shell_path(real_cargo_metadata)}" "$@"'
+            if preinstalled_tc
+            else f'  exec "{shell_path(real_cargo_metadata)}" "$@"'
+        )
         lines.extend(
             [
                 'if [ "${1:-}" = "metadata" ]; then',
-                f'  exec "{shell_path(real_cargo_metadata)}" "$@"',
+                metadata_exec,
                 "fi",
             ]
         )
