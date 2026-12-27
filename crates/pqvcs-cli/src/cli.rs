@@ -41,6 +41,7 @@ use json_scope::{
 };
 
 use crate::commands::abandon::{self, AbandonArgs};
+use crate::commands::absorb::{self, AbsorbArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bisect::{self, BisectCommand};
@@ -93,7 +94,7 @@ use crate::CliError;
 use pqvcs_cli_core::helpers;
 use pqvcs_cli_runtime::term::UiPreferences;
 
-use self::help::{help_topic_text, CLI_AFTER_HELP};
+use self::help::{help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT};
 
 /// Global options accepted before or after any `ord` subcommand.
 #[derive(Debug, Default, PartialEq, Eq, Args)]
@@ -205,18 +206,11 @@ fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
         .map_err(|_| format!("lock timeout '{raw}' is too large"))
 }
 
-/// Local-first signed, undoable version control with Git colocation,
-/// coding-agent attribution, and offline proof verification.
-///
-/// Early developer preview: runs locally with no remote server or daemon,
-/// contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git`
-/// remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`),
-/// `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and
-/// `--repo`), and opt-in `--features hosted-client` sync. Every change is
-/// recorded as a signed operation, and `ord undo` takes it back.
 #[derive(Debug, Parser)]
 #[command(
     name = "ord",
+    about = CLI_ABOUT,
+    long_about = CLI_LONG_ABOUT,
     version = version::CLAP_VERSION,
     arg_required_else_help = true,
     after_help = CLI_AFTER_HELP
@@ -259,6 +253,8 @@ enum Command {
     Describe(DescribeArgs),
     /// Fold changes from one revision into another.
     Squash(SquashArgs),
+    /// Conservatively fold unambiguous hunks into their originating ancestor revisions.
+    Absorb(AbsorbArgs),
     /// Partition a revision into two sequential revisions by path.
     Split(SplitArgs),
     /// Remove revisions from the active history and reparent their children.
@@ -368,6 +364,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Save(_) => "save",
         Command::Describe(_) => "describe",
         Command::Squash(_) => "squash",
+        Command::Absorb(_) => "absorb",
         Command::Split(_) => "split",
         Command::Abandon(_) => "abandon",
         Command::Rebase(_) => "rebase",
@@ -628,6 +625,7 @@ fn run_with_sinks(
         Command::Stash(a) => stash::stash(a, &ctx),
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),
+        Command::Absorb(a) => absorb::absorb(a, &ctx),
         Command::Split(a) => split::split(a, &ctx),
         Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
@@ -680,6 +678,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Save(_) => "save",
         Command::Describe(_) => "describe",
         Command::Squash(_) => "squash",
+        Command::Absorb(_) => "absorb",
         Command::Split(_) => "split",
         Command::Abandon(_) => "abandon",
         Command::Rebase(_) => "rebase",

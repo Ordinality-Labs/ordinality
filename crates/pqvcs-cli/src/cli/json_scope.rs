@@ -166,6 +166,7 @@ pub(super) fn supports_json(command: &Command) -> bool {
         | Command::Switch(_)
         | Command::Describe(_)
         | Command::Squash(_)
+        | Command::Absorb(_)
         | Command::Split(_)
         | Command::Abandon(_)
         | Command::Rebase(_)
