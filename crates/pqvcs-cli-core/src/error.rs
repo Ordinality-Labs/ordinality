@@ -261,6 +261,9 @@ pub enum CliError {
     /// A forge or pull/merge request operation (`ord pr`) failed.
     #[error("{0}")]
     Forge(String),
+    /// Offline `.ocp` proof discovery, decoding, or verification failed during `ord pr`.
+    #[error("{0}")]
+    PrProof(String),
     /// `ord bisect` failed due to invalid arguments, state, or run abort.
     #[error("{0}")]
     Bisect(String),
@@ -505,6 +508,7 @@ impl CliError {
             Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::Rehearse(_) => "rehearse_error",
             Self::Forge(_) => "forge_error",
+            Self::PrProof(_) => "pr_proof_error",
             Self::Bisect(_) => "bisect_error",
             Self::BisectInProgress => "bisect_in_progress",
             Self::AgentEnv(_) => "agent_environment",

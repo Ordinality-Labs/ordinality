@@ -35,6 +35,7 @@ use crate::repo::LockMode;
 use pqvcs_cli_git::git::remotes::{
     collect_stack_branches, current_attached_branch, resolve_remote_trunk,
 };
+use pqvcs_cli_proof::commands::proof_verify_repo::RepoProofVerifyOptions;
 
 const DEFAULT_LIST_LIMIT: usize = 30;
 const MAX_LIST_LIMIT: usize = 1000;
@@ -139,9 +140,18 @@ pub struct PrCreateArgs {
     /// Attach a verified `.ocp` proof receipt summary and digest to the request description.
     #[arg(long)]
     pub attach_proof: bool,
-    /// Explicit path to an `.ocp` proof bundle (implies `--attach-proof`).
-    #[arg(long, value_name = "PATH")]
+    /// Explicit path to an `.ocp` proof bundle (implies `--attach-proof`; conflicts with `--stack`).
+    #[arg(long, value_name = "PATH", conflicts_with = "stack")]
     pub proof: Option<PathBuf>,
+    /// Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable.
+    #[arg(long = "trust-anchors", value_name = "PATH")]
+    pub trust_anchors: Vec<PathBuf>,
+    /// Pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
+    #[arg(long = "witness-trust-anchors", value_name = "PATH")]
+    pub witness_trust_anchors: Option<PathBuf>,
+    /// Logical evaluation time for warrant predicates.
+    #[arg(long)]
+    pub evaluation_time: Option<u64>,
     /// Print the planned forge operations without contacting the network.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
@@ -386,12 +396,18 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let overrides = args.overrides.to_overrides();
     let attach_proof = args.attach_proof || args.proof.is_some();
     let explicit_proof_path = args.proof.as_deref().map(|p| ctx.resolve_external(p));
+    let proof_options = RepoProofVerifyOptions {
+        trust_anchors: &args.trust_anchors,
+        witness_trust_anchors: args.witness_trust_anchors.as_deref(),
+        evaluation_time: args.evaluation_time,
+    };
 
     // Phase 1: open repository under LockMode::Read, gather all local metadata
     // (target, trunk, stack order, descriptions, unpushed branches, verified
     // .ocp proof summaries), and drop the lock before any network / forge CLI.
     let repo = ctx.open_repo(LockMode::Read)?;
     let repo_root = repo.root().to_path_buf();
+    let repo_id = repo.config().repository;
     let colocated = crate::git::colocate::is_colocated(&repo);
     if !colocated {
         return Err(CliError::NotColocated);
@@ -431,19 +447,24 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
             validate_branch_name(&entry.base_ref)?;
             let (default_title, default_body) =
                 split_description(&entry.description, &entry.head_ref);
-            let title = if planned.is_empty() {
-                args.title.clone().unwrap_or(default_title)
+            let (title, mut body) = if planned.is_empty() {
+                (
+                    args.title.clone().unwrap_or(default_title),
+                    args.body.clone().unwrap_or(default_body),
+                )
             } else {
-                default_title
+                (default_title, default_body)
             };
-            let mut body = args.body.clone().unwrap_or(default_body);
             let proof_digest = if attach_proof {
                 let summary = load_and_verify_proof_for_branch(
                     &repo_root,
+                    repo_id.as_slice(),
                     &entry.head_ref,
                     Some(&entry.revision),
                     entry.git_head.as_deref(),
-                    explicit_proof_path.as_deref(),
+                    None,
+                    &proof_options,
+                    ctx,
                 )?;
                 append_proof_summary(&mut body, &summary);
                 Some(summary.proof_digest)
@@ -488,10 +509,13 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
         let proof_digest = if attach_proof {
             let summary = load_and_verify_proof_for_branch(
                 &repo_root,
+                repo_id.as_slice(),
                 &head_ref,
                 rev_opt.as_ref(),
                 git_head.as_deref(),
                 explicit_proof_path.as_deref(),
+                &proof_options,
+                ctx,
             )?;
             append_proof_summary(&mut body, &summary);
             Some(summary.proof_digest)

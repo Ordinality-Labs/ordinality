@@ -320,6 +320,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "check your Git remote, forge CLI authentication (`gh`/`glab`), or pass `--forge`/`--repo` explicitly",
         ),
+        CliError::PrProof(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord proof verify <PATH>' or 'ord proof show <PATH>' to inspect the bundle, check '.ord/signers', or recreate it with 'ord proof create'",
+        ),
         CliError::Bisect(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord bisect status' to inspect bisect state or 'ord bisect reset' to end the session",

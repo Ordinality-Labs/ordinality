@@ -850,10 +850,22 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             CliError::RehearseExit { exit_code: 2 },
             false,
         ),
-        ("DoctorExit", CliError::DoctorExit { exit_code: 1 }, false),
+        (
+            "DoctorExit",
+            CliError::DoctorExit { exit_code: 1 },
+            false,
+        ),
+        (
+            "PrProof",
+            CliError::PrProof(
+                "refusing to attach unverified proof bundle: ERR_PCC_KEY_UNTRUSTED at header.signer"
+                    .to_owned(),
+            ),
+            true,
+        ),
     ];
 
-    assert_eq!(cases.len(), 72);
+    assert_eq!(cases.len(), 73);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

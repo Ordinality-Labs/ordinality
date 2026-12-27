@@ -82,10 +82,10 @@ pub(crate) fn load_witness_trust_anchors(path: &Path) -> Result<WitnessTrustAnch
         }
     };
     WitnessTrustAnchors::decode(&bytes)
-        .map_err(|err| CliError::Proof(format!("invalid witness trust anchors: {err:?}")))
+        .map_err(|err| CliError::Proof(format!("invalid witness trust anchors ({})", err.field())))
 }
 
-fn validate_read_only(path: &Path) -> Result<(), CliError> {
+pub(super) fn validate_read_only(path: &Path) -> Result<(), CliError> {
     let metadata = fs::metadata(path).map_err(|source| CliError::Io {
         path: path.to_path_buf(),
         source,
@@ -496,14 +496,14 @@ pub(crate) fn objects_from_roots(
     objects_from_roots_with_budget(roots, ObjectRootBudget::default())
 }
 
-fn resolve_objects_from_roots(
+pub(super) fn resolve_objects_from_roots(
     roots: &[PathBuf],
     required: &BTreeSet<[u8; 48]>,
 ) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
     resolve_objects_from_roots_with_budget(roots, required, ObjectRootBudget::default())
 }
 
-fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
+pub(super) fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
     objects.keys().cloned().collect()
 }
 

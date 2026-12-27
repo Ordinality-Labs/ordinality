@@ -1,21 +1,19 @@
 //! Offline `.ocp` change proof discovery, verification, and receipt formatting for `ord pr`.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_proof::commands::proof_verify_repo::{
+    verify_bundle_bytes_for_repo, RepoProofVerifyOptions,
+};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
-use pqvcs_wire_proofs::change_proof::{
-    self, evaluate_at_with_objects_and_witness, missing_dependencies, MissingDependency,
-    ProofEnvelope, ProofVerdict, RecordKind, PCC_MAX_BYTES,
-};
-use pqvcs_wire_proofs::offline_bundle::{
-    read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
-};
+use pqvcs_wire_proofs::change_proof::{self, ProofEnvelope, RecordKind, PCC_MAX_BYTES};
 
+use super::RunContext;
+use crate::display::escape;
 use crate::error::CliError;
 
 #[derive(Debug, Clone)]
@@ -53,12 +51,53 @@ pub(super) fn append_proof_summary(body: &mut String, summary: &ProofReceiptSumm
     let _ = write!(body, "Artifact: {}", summary.display_path);
 }
 
+fn branch_match_score(
+    envelope: &ProofEnvelope,
+    branch: &str,
+    head_rev: Option<&ObjectId>,
+    git_head: Option<&str>,
+) -> Option<u8> {
+    let expected_ref = format!("refs/heads/{branch}");
+    let pub_rec = envelope.record(RecordKind::Publication);
+    let matches_rev = head_rev.is_some_and(|rev| {
+        pub_rec
+            .and_then(|r| r.bytes(6))
+            .is_some_and(|b| b == rev.digest())
+    });
+    let matches_git = git_head.is_some_and(|hex_oid| {
+        pub_rec
+            .and_then(|r| r.bytes(4))
+            .is_some_and(|b| hex::encode(b).eq_ignore_ascii_case(hex_oid))
+    });
+    let matches_branch = pub_rec
+        .and_then(|r| r.bytes(2))
+        .is_some_and(|b| b == expected_ref.as_bytes());
+    if matches_rev || matches_git {
+        Some(3)
+    } else if matches_branch {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn missing_branch_proof_error(branch: &str) -> CliError {
+    CliError::PrProof(format!(
+        "no matching `.ocp` proof bundle found in `.ord/proofs/` for branch '{}'; run `ord proof create` or pass `--proof <PATH>`",
+        escape(branch.as_bytes())
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn load_and_verify_proof_for_branch(
     repo_root: &Path,
+    expected_repo_id: &[u8],
     branch: &str,
     head_rev: Option<&ObjectId>,
     git_head: Option<&str>,
     explicit_path: Option<&Path>,
+    options: &RepoProofVerifyOptions<'_>,
+    ctx: &RunContext,
 ) -> Result<ProofReceiptSummary, CliError> {
     if let Some(path) = explicit_path {
         let display = path
@@ -66,17 +105,22 @@ pub(super) fn load_and_verify_proof_for_branch(
             .unwrap_or(path)
             .to_string_lossy()
             .into_owned();
-        return verify_proof_file(repo_root, path, display);
+        let envelope = verify_proof_file(repo_root, expected_repo_id, path, options, ctx)?;
+        if branch_match_score(&envelope, branch, head_rev, git_head).is_none() {
+            return Err(CliError::PrProof(format!(
+                "refusing to attach proof bundle '{}': bundle does not match target branch '{}'",
+                escape(display.as_bytes()),
+                escape(branch.as_bytes())
+            )));
+        }
+        return Ok(extract_proof_summary(&envelope, display));
     }
 
     let proofs_dir = repo_root.join(".ord").join("proofs");
     let entries = match fs::read_dir(&proofs_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(CliError::Forge(
-                "no `.ocp` proof bundles found in `.ord/proofs/`; run `ord proof create` first or pass `--proof <PATH>`"
-                    .to_owned(),
-            ));
+            return Err(missing_branch_proof_error(branch));
         }
         Err(source) => {
             return Err(CliError::Io {
@@ -93,7 +137,6 @@ pub(super) fn load_and_verify_proof_for_branch(
         .collect();
     paths.sort();
 
-    let expected_ref = format!("refs/heads/{branch}");
     let mut best_match: Option<(u8, u64, PathBuf)> = None;
 
     for path in paths {
@@ -104,31 +147,13 @@ pub(super) fn load_and_verify_proof_for_branch(
         let Ok(envelope) = change_proof::decode(&bytes) else {
             continue;
         };
+        let Some(score) = branch_match_score(&envelope, branch, head_rev, git_head) else {
+            continue;
+        };
         let timestamp = envelope
             .record(RecordKind::Header)
             .and_then(|r| r.uint(7))
             .unwrap_or(0);
-        let pub_rec = envelope.record(RecordKind::Publication);
-        let matches_rev = head_rev.is_some_and(|rev| {
-            pub_rec
-                .and_then(|r| r.bytes(6))
-                .is_some_and(|b| b == rev.digest())
-        });
-        let matches_git = git_head.is_some_and(|hex_oid| {
-            pub_rec
-                .and_then(|r| r.bytes(4))
-                .is_some_and(|b| hex::encode(b).eq_ignore_ascii_case(hex_oid))
-        });
-        let matches_branch = pub_rec
-            .and_then(|r| r.bytes(2))
-            .is_some_and(|b| b == expected_ref.as_bytes());
-        let score = if matches_rev || matches_git {
-            3
-        } else if matches_branch {
-            2
-        } else {
-            1
-        };
         let replace = match &best_match {
             None => true,
             Some((best_score, best_ts, _)) => {
@@ -140,29 +165,27 @@ pub(super) fn load_and_verify_proof_for_branch(
         }
     }
 
-    let (_, _, chosen) = best_match.ok_or_else(|| {
-        CliError::Forge(
-            "no valid `.ocp` proof bundles found in `.ord/proofs/`; run `ord proof create` first or pass `--proof <PATH>`"
-                .to_owned(),
-        )
-    })?;
+    let (_, _, chosen) = best_match.ok_or_else(|| missing_branch_proof_error(branch))?;
     let display = chosen
         .strip_prefix(repo_root)
         .unwrap_or(&chosen)
         .to_string_lossy()
         .into_owned();
-    verify_proof_file(repo_root, &chosen, display)
+    let envelope = verify_proof_file(repo_root, expected_repo_id, &chosen, options, ctx)?;
+    Ok(extract_proof_summary(&envelope, display))
 }
 
 fn verify_proof_file(
     repo_root: &Path,
+    expected_repo_id: &[u8],
     path: &Path,
-    display_path: String,
-) -> Result<ProofReceiptSummary, CliError> {
+    options: &RepoProofVerifyOptions<'_>,
+    ctx: &RunContext,
+) -> Result<ProofEnvelope, CliError> {
     let bytes = match regular_file::read_bounded(path, PCC_MAX_BYTES as u64) {
         Ok(BoundedFile::Bytes(bytes)) => bytes,
         Ok(BoundedFile::TooLarge) => {
-            return Err(CliError::Forge(
+            return Err(CliError::PrProof(
                 "proof bundle exceeds canonical byte limit".to_owned(),
             ));
         }
@@ -173,7 +196,7 @@ fn verify_proof_file(
             });
         }
         Ok(BoundedFile::NotRegular) => {
-            return Err(CliError::Forge(
+            return Err(CliError::PrProof(
                 "proof bundle path is not a regular file".to_owned(),
             ));
         }
@@ -185,44 +208,7 @@ fn verify_proof_file(
         }
     };
 
-    let mut source = SliceBundleBytes::new(&bytes);
-    let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default())
-        .map_err(|err| CliError::Forge(format!("invalid `.ocp` proof bundle: {err:?}")))?;
-
-    // Resolve any required objects from the local `.ord/objects` directory.
-    let mut objects = BTreeMap::new();
-    let initial_missing = missing_dependencies(&bundle.envelope, &BTreeSet::new());
-    let objects_dir = repo_root.join(".ord").join("objects");
-    if !initial_missing.is_empty() && objects_dir.is_dir() {
-        for dep in initial_missing {
-            if let MissingDependency::Object { object_id, .. } = dep {
-                let hex_id = hex::encode(&object_id);
-                if hex_id.len() == 96 {
-                    let shard = hex_id.get(..2).unwrap_or_default();
-                    let rest = hex_id.get(2..).unwrap_or_default();
-                    let candidate = objects_dir.join("sha384").join(shard).join(rest);
-                    if let Ok(BoundedFile::Bytes(obj_bytes)) =
-                        regular_file::read_bounded(&candidate, PCC_MAX_BYTES as u64)
-                    {
-                        objects.insert(object_id, obj_bytes);
-                    }
-                }
-            }
-        }
-    }
-
-    let verdict = evaluate_at_with_objects_and_witness(&bytes, None, &objects, None);
-    match verdict {
-        ProofVerdict::Accepted(_) => Ok(extract_proof_summary(&bundle.envelope, display_path)),
-        ProofVerdict::Refused(refusal) => Err(CliError::Forge(format!(
-            "refusing to attach unverified proof bundle: {} at {}",
-            refusal.code_str(),
-            refusal.field
-        ))),
-        ProofVerdict::Incomplete(_) => Err(CliError::Forge(
-            "refusing to attach incomplete proof bundle (missing local objects)".to_owned(),
-        )),
-    }
+    verify_bundle_bytes_for_repo(repo_root, expected_repo_id, &bytes, options, ctx)
 }
 
 fn extract_proof_summary(envelope: &ProofEnvelope, display_path: String) -> ProofReceiptSummary {
@@ -246,5 +232,67 @@ fn extract_proof_summary(envelope: &ProofEnvelope, display_path: String) -> Proo
         proposal_digest: hex_field(proposal, 9),
         capsule_digest: hex_field(capsule, 5),
         display_path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_wire_proofs::change_proof::{PccField, PccValue, ProofRecord, ProofVersion};
+
+    use super::*;
+
+    fn envelope_with_publication(
+        ref_name: &[u8],
+        git_head: &[u8],
+        ord_rev: &[u8],
+    ) -> ProofEnvelope {
+        ProofEnvelope {
+            version: ProofVersion::V1,
+            transport_digest: [0u8; 48],
+            records: vec![ProofRecord {
+                kind: RecordKind::Publication,
+                fields: vec![
+                    PccField {
+                        id: 2,
+                        value: PccValue::Bytes(ref_name.to_vec()),
+                    },
+                    PccField {
+                        id: 4,
+                        value: PccValue::Bytes(git_head.to_vec()),
+                    },
+                    PccField {
+                        id: 6,
+                        value: PccValue::Bytes(ord_rev.to_vec()),
+                    },
+                ],
+            }],
+        }
+    }
+
+    #[test]
+    fn branch_match_score_rejects_unrelated_bundles() {
+        let rev_a = ObjectId::from_digest(HashAlgorithm::Sha384, &[0x11; 48]).unwrap();
+        let rev_b = ObjectId::from_digest(HashAlgorithm::Sha384, &[0x22; 48]).unwrap();
+        let git_a = [0xaa; 20];
+        let git_b_hex = hex::encode([0xbb; 20]);
+        let env_a = envelope_with_publication(b"refs/heads/feat-a", &git_a, rev_a.digest());
+
+        assert_eq!(
+            branch_match_score(&env_a, "feat-b", Some(&rev_b), Some(&git_b_hex)),
+            None
+        );
+        assert_eq!(
+            branch_match_score(&env_a, "feat-a", Some(&rev_b), Some(&git_b_hex)),
+            Some(2)
+        );
+        assert_eq!(
+            branch_match_score(&env_a, "feat-a", Some(&rev_a), Some(&git_b_hex)),
+            Some(3)
+        );
+        assert_eq!(
+            branch_match_score(&env_a, "feat-b", Some(&rev_b), Some(&hex::encode(git_a))),
+            Some(3)
+        );
     }
 }

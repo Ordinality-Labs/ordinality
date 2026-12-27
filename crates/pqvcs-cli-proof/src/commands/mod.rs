@@ -8,6 +8,7 @@ pub mod proof_show;
 pub(crate) mod proof_trust;
 pub mod proof_verify;
 pub mod proof_verify_decode;
+pub mod proof_verify_repo;
 pub mod save;
 
 #[cfg(test)]

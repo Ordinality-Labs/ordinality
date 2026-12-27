@@ -1008,6 +1008,7 @@ dependencies = [
  "pqvcs-cli-core",
  "pqvcs-cli-engine",
  "pqvcs-cli-git",
+ "pqvcs-cli-proof",
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
