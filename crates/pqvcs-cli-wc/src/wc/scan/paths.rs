@@ -4,6 +4,8 @@ use std::fs;
 use std::ops::Bound;
 use std::path::Path;
 
+use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
+
 use super::{
     is_hfs_repository_alias, join, list_dir, CliError, DomainTag, Encoder, NameFolding, ObjectId,
     ObjectStore,
@@ -84,8 +86,7 @@ pub(super) fn resolve_include_path(root: &Path, path: &[u8], folding: NameFoldin
             let Ok(meta) = fs::symlink_metadata(&dir) else {
                 return path.to_vec();
             };
-            let ft = meta.file_type();
-            if !ft.is_dir() || ft.is_symlink() {
+            if classify_metadata(&meta) != FsEntryKind::RealDir {
                 return path.to_vec();
             }
         }
@@ -242,5 +243,59 @@ mod tests {
                 b".git/info/exclude"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_include_path_stops_at_intermediate_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let f = pqvcs_cli_core::ops::test_support::fixture();
+        let root = f.repo.root();
+        let external = root.parent().unwrap().join("include-symlink-outside");
+        fs::create_dir_all(&external).unwrap();
+        fs::write(external.join("Target.txt"), b"outside").unwrap();
+
+        symlink(&external, root.join("Link")).unwrap();
+        let folding = NameFolding {
+            case: true,
+            normalization: crate::wc::portable::Normalization::None,
+        };
+        assert_eq!(
+            resolve_include_path(root, b"link/target.txt", folding),
+            b"link/target.txt"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_include_path_stops_at_intermediate_windows_junction() {
+        use std::process::Command;
+
+        let f = pqvcs_cli_core::ops::test_support::fixture();
+        let root = f.repo.root();
+        let external = root.parent().unwrap().join("include-junction-outside");
+        fs::create_dir_all(&external).unwrap();
+        fs::write(external.join("Target.txt"), b"outside").unwrap();
+
+        let junction = root.join("Link");
+        let output = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&external)
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            return;
+        }
+        let folding = NameFolding {
+            case: true,
+            normalization: crate::wc::portable::Normalization::None,
+        };
+        assert_eq!(
+            resolve_include_path(root, b"link/target.txt", folding),
+            b"link/target.txt"
+        );
+        let _ = fs::remove_dir(&junction);
     }
 }
