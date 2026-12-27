@@ -3,13 +3,19 @@
 use super::owner_tests::{current_token_is_admin_member, owner_sid_is};
 use pqvcs_cli_core::repo::lock::lock_would_block_hook;
 use pqvcs_cli_core::repo::lock::resolve_lock_wait;
+#[cfg(unix)]
+use pqvcs_cli_core::repo::require_owner;
 use pqvcs_cli_core::repo::{
-    dir_flush_log, normalize_cwd, owner_is_trusted, read_config, require_owner, Config, LockMode,
-    Repo, DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
+    dir_flush_log, normalize_cwd, owner_is_trusted, read_config, Config, LockMode, Repo,
+    DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
     MAX_CONFIG_LEN,
 };
+#[cfg(windows)]
+use pqvcs_cli_core::repo::{open_dir_handle, probe_repo_dir_with, set_owner, WindowsOwnerChecker};
 use pqvcs_cli_core::wc::portable::Normalization;
+#[cfg(windows)]
+use pqvcs_cli_core::windows_owner::builtin_administrators_sid;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;

@@ -1,7 +1,9 @@
 #![allow(unused_imports)]
+#[cfg(target_os = "linux")]
+use pqvcs_cli_core::test_tmp::DEV_SHM;
 use pqvcs_cli_core::test_tmp::{
     disk_tmp_disabled, disk_tmp_requested, executable_root, is_writable_dir, resolve_temp_root_in,
-    temp_root, DEV_SHM,
+    temp_root,
 };
 use std::ffi::OsStr;
 use std::path::Path;

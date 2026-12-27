@@ -13,9 +13,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+use pqvcs_sign::sign::{fail_next_dir_sync_for_test, DirSyncFault};
 use pqvcs_sign::sign::{
-    fail_next_dir_sync_for_test, sign_batch, sign_one, sign_with_env_and_mode, write_and_place,
-    DirSyncFault, HashArg, Plan, SignArgs, SIGNATURE_SUFFIX,
+    sign_batch, sign_one, sign_with_env_and_mode, write_and_place, HashArg, Plan, SignArgs,
+    SIGNATURE_SUFFIX,
 };
 
 fn args(force: bool) -> SignArgs {

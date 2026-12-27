@@ -1,6 +1,13 @@
 #![allow(unused_imports)]
 use super::tests::TestDir;
 use pqvcs_cli_core::repo::{is_clean_absolute_path, set_owner_with, LockMode, Repo};
+#[cfg(windows)]
+use pqvcs_cli_core::repo::{
+    open_file_nofollow, probe_repo_dir_with_precheck, security_handle, set_owner, FileAccess,
+    WindowsOwnerChecker,
+};
+#[cfg(windows)]
+use pqvcs_cli_core::windows_owner::security_handle_log;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -8,29 +15,6 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
-
-/// Test-only thread-local counter of dedicated Windows security handle opens
-/// (`security_handle`, `open_dir_handle`, and `FileAccess::SecurityOnly`).
-#[cfg(windows)]
-pub(super) mod security_handle_log {
-    use std::cell::Cell;
-
-    thread_local! {
-        static OPENS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub(in pqvcs_cli_core::repo) fn record() {
-        OPENS.with(|count| count.set(count.get() + 1));
-    }
-
-    pub(super) fn reset() {
-        OPENS.with(|count| count.set(0));
-    }
-
-    pub(super) fn count() -> usize {
-        OPENS.with(Cell::get)
-    }
-}
 
 #[cfg(windows)]
 pub(super) fn current_token_is_admin_member() -> io::Result<bool> {

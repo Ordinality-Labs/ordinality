@@ -19,9 +19,9 @@ use pqvcs_cli_wc::wc::checkout::sync::{self, PendingSync, SyncPool, SYNC_WORKERS
 use pqvcs_cli_wc::wc::checkout::{
     abs_path, checkout, checkout_with_state, clash_losers, conflict_render_probe, drop_probe,
     drop_records, drop_records_keeping, format_marker, is_real_dir, legacy_drop,
-    listing_has_folded_name, load_flat, marker_path, os_bytes, os_name_for_unix, parse_marker,
-    put_path, reason, rescue_parent, resume_report, retry_pending_report, same_entry, temp_path,
-    Action, CheckoutReport, Ctx, Listing, Marker, MarkerDirty, PreparedWrite, Staged,
+    listing_has_folded_name, load_flat, marker_path, os_bytes, parse_marker, put_path, reason,
+    rescue_parent, resume_report, retry_pending_report, same_entry, temp_path, Action,
+    CheckoutReport, Ctx, Listing, Marker, MarkerDirty, PreparedWrite, Staged,
 };
 use pqvcs_cli_wc::wc::portable::Normalization;
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};

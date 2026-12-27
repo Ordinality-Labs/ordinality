@@ -919,7 +919,7 @@ pub fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
 }
 
 #[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
+pub fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
     s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
@@ -955,7 +955,7 @@ pub fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
 /// Whether `a` and `b` are one directory entry reached by two spellings.
 /// std has no stable file ID on Windows, so this compares what each reports.
 #[cfg(not(unix))]
-fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
+pub fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
     let (a, b) = match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(false),

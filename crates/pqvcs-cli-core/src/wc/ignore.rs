@@ -21,8 +21,6 @@ use std::path::{Path, PathBuf};
 pub mod git_excludes;
 mod pattern;
 
-#[cfg(all(debug_assertions, windows))]
-use git_excludes::system_config_file;
 use git_excludes::user_excludes_file;
 #[cfg(all(debug_assertions, unix))]
 use pattern::{file_patterns, FoldedBytes, Pattern, PatternKind, SegMatcher, SegsBuf};

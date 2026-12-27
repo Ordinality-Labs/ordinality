@@ -54,7 +54,8 @@ pub(crate) use self::lock::{lock_open_file, resolve_lock_wait, write_lock_info, 
 pub(crate) mod nonblocking;
 pub use nonblocking::{LockMode, LockProbeStatus};
 
-pub(crate) use crate::repo_workspace::{FileAccess, OpenedRepoFiles, OwnerCheckSubject};
+pub use crate::repo_workspace::FileAccess;
+pub(crate) use crate::repo_workspace::{OpenedRepoFiles, OwnerCheckSubject};
 
 /// An opened repository: its workspace root, shared store directory, local
 /// workspace directory, config, object store and per-workspace lock.
@@ -604,7 +605,7 @@ pub(crate) fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
 }
 
 #[cfg(windows)]
-fn probe_repo_dir_with_precheck<T>(
+pub fn probe_repo_dir_with_precheck<T>(
     dir: &Path,
     precheck: impl FnOnce(&Path) -> crate::windows_owner::DirPrecheck,
     open: impl FnOnce(&Path) -> Option<T>,
@@ -621,7 +622,7 @@ pub(crate) fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
 }
 
 #[cfg(windows)]
-fn probe_repo_dir_with<T>(
+pub fn probe_repo_dir_with<T>(
     dir: &Path,
     open_dir: impl FnOnce(&Path) -> io::Result<(T, fs::Metadata)>,
 ) -> Option<T> {
@@ -731,10 +732,7 @@ pub(crate) fn open_file_nofollow(
 }
 
 #[cfg(windows)]
-pub(crate) fn open_file_nofollow(
-    path: &Path,
-    access: FileAccess,
-) -> io::Result<(File, fs::Metadata)> {
+pub fn open_file_nofollow(path: &Path, access: FileAccess) -> io::Result<(File, fs::Metadata)> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
@@ -748,7 +746,7 @@ pub(crate) fn open_file_nofollow(
     };
     #[cfg(debug_assertions)]
     if matches!(access, FileAccess::SecurityOnly) {
-        owner_tests::security_handle_log::record();
+        crate::windows_owner::security_handle_log::record();
     }
     let mut options = OpenOptions::new();
     options.access_mode(access_mode);
@@ -791,7 +789,7 @@ pub(crate) fn open_file_nofollow(
 }
 
 #[cfg(windows)]
-fn open_dir_handle(path: &Path) -> io::Result<(File, fs::Metadata)> {
+pub fn open_dir_handle(path: &Path) -> io::Result<(File, fs::Metadata)> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL,
@@ -801,7 +799,7 @@ fn open_dir_handle(path: &Path) -> io::Result<(File, fs::Metadata)> {
     options.access_mode(READ_CONTROL);
     options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     #[cfg(debug_assertions)]
-    owner_tests::security_handle_log::record();
+    crate::windows_owner::security_handle_log::record();
     let handle = options.open(path)?;
     let metadata = handle.metadata()?;
     Ok((handle, metadata))
@@ -914,14 +912,14 @@ pub fn require_owner(path: &Path, metadata: &fs::Metadata, uid: u32) -> Result<(
 /// Opens a file or directory for a security operation. Rust's OpenOptions does
 /// the same long-path conversion as the rest of the filesystem code.
 #[cfg(windows)]
-fn security_handle(path: &Path, access: u32) -> io::Result<File> {
+pub fn security_handle(path: &Path, access: u32) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
 
     #[cfg(debug_assertions)]
-    owner_tests::security_handle_log::record();
+    crate::windows_owner::security_handle_log::record();
     let mut options = OpenOptions::new();
     options.access_mode(access);
     options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
@@ -970,26 +968,26 @@ impl ExpectedUserSid {
 /// BUILTIN\Administrators only when CheckTokenMembership says the current
 /// process token is a member of that group. There are no broader exceptions.
 #[cfg(windows)]
-struct WindowsOwnerChecker {
+pub struct WindowsOwnerChecker {
     user: ExpectedUserSid,
 }
 
 #[cfg(windows)]
 impl WindowsOwnerChecker {
-    fn current_process() -> Self {
+    pub fn current_process() -> Self {
         Self {
             user: ExpectedUserSid::CurrentProcess,
         }
     }
 
     #[cfg(debug_assertions)]
-    fn new(user: crate::windows_owner::Sid) -> Self {
+    pub fn new(user: crate::windows_owner::Sid) -> Self {
         Self {
             user: ExpectedUserSid::Fixed(user),
         }
     }
 
-    fn check_handle(&self, path: &Path, file: &File) -> Result<(), CliError> {
+    pub fn check_handle(&self, path: &Path, file: &File) -> Result<(), CliError> {
         let Some(owner) =
             crate::windows_owner::file_owner_sid(file).map_err(|e| CliError::io(path, e))?
         else {
@@ -1047,7 +1045,7 @@ pub fn set_owner_with<H, S: PartialEq>(
 }
 
 #[cfg(windows)]
-fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliError> {
+pub fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliError> {
     use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_OWNER};
 
     set_owner_with(

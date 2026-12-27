@@ -6,7 +6,7 @@ use super::helpers::{
     measure_one_leaf, measure_replacement, measure_subtree_leaves, measure_subtree_root,
     pending_obstructed_scenario, print_scaling_measurement, resume_left_scenario,
     run_checkout_once, scaling_records, serialized_records, set_listable, tree_of, with,
-    with_folding, with_reasons, write_byte_path_scenario, LegacyDropGuard,
+    with_folding, with_reasons, LegacyDropGuard,
 };
 use crate::test_support::{
     assert_no_temp_files, blob, current_tree, file, go, read, record_restore, root, setup,
@@ -29,9 +29,9 @@ use pqvcs_cli_wc::wc::checkout::sync::{self, SyncPool, SYNC_WORKERS};
 use pqvcs_cli_wc::wc::checkout::{
     abs_path, checkout, checkout_with_state, clash_losers, conflict_render_probe, drop_probe,
     drop_records, drop_records_keeping, format_marker, is_real_dir, legacy_drop,
-    listing_has_folded_name, load_flat, marker_path, os_bytes, os_name_for_unix, parse_marker,
-    put_path, reason, rescue_parent, resume_report, retry_pending_report, same_entry, temp_path,
-    Action, CheckoutReport, Ctx, Listing, Marker, MarkerDirty, PreparedWrite, Staged,
+    listing_has_folded_name, load_flat, marker_path, os_bytes, parse_marker, put_path, reason,
+    rescue_parent, resume_report, retry_pending_report, same_entry, temp_path, Action,
+    CheckoutReport, Ctx, Listing, Marker, MarkerDirty, PreparedWrite, Staged,
 };
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;

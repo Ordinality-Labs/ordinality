@@ -493,37 +493,66 @@ static BUILTIN_ADMIN_SID_QUERY_COUNT: AtomicUsize = AtomicUsize::new(0);
 #[cfg(debug_assertions)]
 static ADMIN_MEMBER_QUERY_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// Test-only thread-local counter of dedicated Windows security handle opens
+/// (`security_handle`, `open_dir_handle`, and `FileAccess::SecurityOnly`).
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod security_handle_log {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OPENS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn record() {
+        OPENS.with(|count| count.set(count.get() + 1));
+    }
+
+    pub fn reset() {
+        OPENS.with(|count| count.set(0));
+    }
+
+    pub fn count() -> usize {
+        OPENS.with(Cell::get)
+    }
+}
+
 /// Returns how many times the current process token SID has been queried from
 /// Windows in this process.
 #[cfg(debug_assertions)]
-pub(crate) fn process_sid_query_count() -> usize {
+#[doc(hidden)]
+pub fn process_sid_query_count() -> usize {
     PROCESS_SID_QUERY_COUNT.load(Ordering::Relaxed)
 }
 
 /// Returns how many times `OpenProcessToken` has been invoked in this process.
 #[cfg(debug_assertions)]
-pub(crate) fn open_process_token_count() -> usize {
+#[doc(hidden)]
+pub fn open_process_token_count() -> usize {
     OPEN_PROCESS_TOKEN_COUNT.load(Ordering::Relaxed)
 }
 
 /// Returns how many times `GetTokenInformation` has been invoked in this
 /// process.
 #[cfg(debug_assertions)]
-pub(crate) fn get_token_information_count() -> usize {
+#[doc(hidden)]
+pub fn get_token_information_count() -> usize {
     GET_TOKEN_INFORMATION_COUNT.load(Ordering::Relaxed)
 }
 
 /// Returns how many times `CreateWellKnownSid` for `BUILTIN\Administrators`
 /// has been invoked in this process.
 #[cfg(debug_assertions)]
-pub(crate) fn builtin_admin_sid_query_count() -> usize {
+#[doc(hidden)]
+pub fn builtin_admin_sid_query_count() -> usize {
     BUILTIN_ADMIN_SID_QUERY_COUNT.load(Ordering::Relaxed)
 }
 
 /// Returns how many times administrator token membership has been queried via
 /// `DuplicateToken` and `CheckTokenMembership` in this process.
 #[cfg(debug_assertions)]
-pub(crate) fn admin_member_query_count() -> usize {
+#[doc(hidden)]
+pub fn admin_member_query_count() -> usize {
     ADMIN_MEMBER_QUERY_COUNT.load(Ordering::Relaxed)
 }
 /// Returns the cached user SID of the current process access token.
@@ -711,7 +740,8 @@ pub fn current_token_is_admin_member() -> io::Result<bool> {
 
 /// Reads the owner SID from an open file or directory handle opened with
 /// `READ_CONTROL`.
-pub(crate) fn file_owner_sid(file: &File) -> io::Result<Option<Sid>> {
+#[doc(hidden)]
+pub fn file_owner_sid(file: &File) -> io::Result<Option<Sid>> {
     let api = advapi32()?;
     let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
 

@@ -1,4 +1,6 @@
 #![allow(unused_imports)]
+#[cfg(windows)]
+use pqvcs_cli_core::wc::ignore::git_excludes::system_config_file;
 use pqvcs_cli_core::wc::ignore::git_excludes::{
     configured_excludes_file, default_excludes_file, strip_comment, unquote, user_excludes_file,
     ExcludesSetting,
