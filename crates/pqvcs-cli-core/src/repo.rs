@@ -239,31 +239,16 @@ impl Repo {
     ) -> Result<Self, CliError> {
         Self::open_with_options_and_oplog_check(
             cwd,
-            mode,
+            |_| mode,
             lock_timeout,
             command,
             OplogCheck::Verify,
         )
     }
 
-    /// Same as [`Repo::open_with_options`], but defers `.ord/oplog` ownership
-    /// and reparse-point verification until [`Repo::verify_oplog_owner`] is
-    /// called (for example by `OpIndex::open` or `OpIndex::open_read_only`).
-    ///
-    /// Intended for commands that only inspect or update configuration and
-    /// preferences and never touch `.ord/oplog`.
-    pub fn open_without_oplog_check_with_options(
+    pub(crate) fn open_with_options_and_oplog_check(
         cwd: &Path,
-        mode: LockMode,
-        lock_timeout: Option<Duration>,
-        command: Option<&str>,
-    ) -> Result<Self, CliError> {
-        Self::open_with_options_and_oplog_check(cwd, mode, lock_timeout, command, OplogCheck::Defer)
-    }
-
-    fn open_with_options_and_oplog_check(
-        cwd: &Path,
-        mode: LockMode,
+        select_mode: impl FnOnce(&Path) -> LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
         oplog_check: OplogCheck,
@@ -278,7 +263,14 @@ impl Repo {
         let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
-        Self::open_checked_with(cwd, mode, lock_timeout, command, oplog_check, check_owner)
+        Self::open_checked_with(
+            cwd,
+            select_mode,
+            lock_timeout,
+            command,
+            oplog_check,
+            check_owner,
+        )
     }
 
     #[cfg(test)]
@@ -296,7 +288,7 @@ impl Repo {
     ) -> Result<Self, CliError> {
         Self::open_checked_with(
             cwd,
-            mode,
+            |_| mode,
             lock_timeout,
             command,
             OplogCheck::Verify,
@@ -306,16 +298,18 @@ impl Repo {
 
     fn open_checked_with(
         cwd: &Path,
-        mode: LockMode,
+        select_mode: impl FnOnce(&Path) -> LockMode,
         lock_timeout: Option<Duration>,
         command: Option<&str>,
         oplog_check: OplogCheck,
         mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Self, CliError> {
         let cwd = normalize_cwd(cwd)?;
-        let lock_access = match mode {
-            LockMode::Write => FileAccess::ReadWrite,
-            LockMode::Read => FileAccess::Read,
+        let mut select_mode = Some(select_mode);
+        let mut select_mode_once = |shared_dir: &Path| {
+            select_mode
+                .take()
+                .map_or(LockMode::Read, |select| select(shared_dir))
         };
         for root in cwd.ancestors() {
             let dir = root.join(REPO_DIR);
@@ -329,8 +323,7 @@ impl Repo {
                 root,
                 &dir,
                 &dir_subject,
-                lock_access,
-                mode,
+                &mut select_mode_once,
                 lock_timeout,
                 command,
                 oplog_check,
@@ -357,6 +350,11 @@ impl Repo {
             check_owner(&dir, &dir_subject)?;
             check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
 
+            let mode = select_mode_once(&dir);
+            let lock_access = match mode {
+                LockMode::Write => FileAccess::ReadWrite,
+                LockMode::Read => FileAccess::Read,
+            };
             let lock_path = dir.join("lock");
             // Self-heal a missing `.ord/lock` safely while preserving ownership and symlink checks.
             let lock_file =

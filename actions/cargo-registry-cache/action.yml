@@ -6,6 +6,14 @@ inputs:
     description: Whether to save the Cargo registry cache on a cache miss.
     required: false
     default: "false"
+  lockfile:
+    description: Path to the Cargo.lock file hashed into the cache key.
+    required: false
+    default: "Cargo.lock"
+  key-prefix:
+    description: Prefix for the packed Cargo registry cache key.
+    required: false
+    default: "cargo-registry-packed"
 
 runs:
   using: composite
@@ -18,10 +26,10 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/registry/index
           ~/.cargo/git/db
-        key: cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+        key: ${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}
         restore-keys: |
-          cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-          cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
+          ${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+          ${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Restore packed Cargo registry cache
       if: runner.environment == 'github-hosted' && inputs.save != 'true'
@@ -31,7 +39,7 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/registry/index
           ~/.cargo/git/db
-        key: cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+        key: ${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}
         restore-keys: |
-          cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-          cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
+          ${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+          ${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-

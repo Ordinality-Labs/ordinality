@@ -35,12 +35,11 @@ class CiScopeWorkflowContractsTest(
 ):
     def test_classify_stdin_cache_pruning_scope(self) -> None:
         trigger_paths = (
-            ".github/workflows/check.yml",
-            "scripts/check.ps1",
-            "scripts/check.sh",
             "scripts/prune-target-cache.py",
+            "scripts/prune_target_cache.py",
             "scripts/prune_target_cache_units.py",
             "scripts/prune-gha-target-caches.py",
+            "scripts/prune_gha_target_caches.py",
         )
         for path in trigger_paths:
             with self.subTest(trigger_path=path):
@@ -48,6 +47,9 @@ class CiScopeWorkflowContractsTest(
                 self.assertEqual(out["cache_pruning"], "true")
 
         non_trigger_paths = (
+            ".github/workflows/check.yml",
+            "scripts/check.ps1",
+            "scripts/check.sh",
             "crates/pqvcs-kernel/src/lib.rs",
             "crates/pqvcs-cli/src/main.rs",
             "docs/architecture.md",
@@ -192,12 +194,20 @@ class CiScopeWorkflowContractsTest(
             dry_run_body,
         )
 
-        # Live prune_target_caches job must remain push-to-main only.
+        # Live prune_target_caches job must remain push-to-main only, serialize on ref,
+        # and guard against stale commits via --expected-head.
         live_prune_body = self._extract_check_workflow_job_body(
             workflow_text, "prune_target_caches"
         )
         self.assertIn(
             "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            live_prune_body,
+        )
+        self.assertIn("group: prune-target-caches-${{ github.ref }}", live_prune_body)
+        self.assertIn("cancel-in-progress: false", live_prune_body)
+        self.assertIn("EXPECTED_HEAD: ${{ github.sha }}", live_prune_body)
+        self.assertIn(
+            'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD"',
             live_prune_body,
         )
 
@@ -313,9 +323,9 @@ class CiScopeWorkflowContractsTest(
             ("cargo_config", ".cargo/config.toml", False, True, True, False),
             ("deny_toml", "deny.toml", False, True, True, False),
             ("supply_chain", "supply-chain/approved-graph.toml", False, True, True, False),
-            ("check_sh", "scripts/check.sh", False, True, False, True),
-            ("check_ps1", "scripts/check.ps1", False, False, True, True),
-            ("check_workflow", ".github/workflows/check.yml", True, True, True, True),
+            ("check_sh", "scripts/check.sh", False, True, False, False),
+            ("check_ps1", "scripts/check.ps1", False, False, True, False),
+            ("check_workflow", ".github/workflows/check.yml", True, True, True, False),
             ("sidecar_other", "sidecars/other/src/main.rs", False, True, True, False),
             ("sidecar_other_manifest", "sidecars/other/Cargo.toml", False, True, True, False),
             ("unknown_crate_dir", "crates/pqvcs-unknown/src/lib.rs", False, True, True, False),

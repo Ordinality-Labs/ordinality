@@ -25,14 +25,18 @@ use super::PrCreateArgs;
 use crate::commands::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::forge::parallel::{run_bounded_parallel, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
-    adapter_for, validate_branch_name, ChangeRequestSummary, CreateChangeRequest,
-    EditChangeRequest, ForgeTarget, PlannedForgeOp,
+    adapter_for, validate_branch_name, ChangeRequestSummary, ChangeRequestView,
+    CreateChangeRequest, EditChangeRequest, ForgeTarget, PlannedForgeOp,
 };
 use crate::git::binary::Git;
 use crate::json::{self, Json};
 use crate::repo::LockMode;
+
+/// Page size for the batched open-PR lookup in `ord pr create --stack`.
+const OPEN_PR_LIST_LIMIT: usize = 100;
 
 /// One planned branch item in a single or stacked `ord pr create`.
 #[derive(Debug, Clone)]
@@ -91,8 +95,11 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     // Pre-export check for `--push`: when Ordinality has unexported commits on
     // any branch to be pushed, run the `pqvcs-cli-git` export flow under
     // `LockMode::Write` and release the lock before any network / forge CLI.
+    // When no export is needed for `--stack`, retain the computed pushable stack
+    // branches so Phase 1 does not recompute `collect_stack_branches`.
+    let mut precomputed_push_branches: Option<Vec<String>> = None;
     if args.push && !args.dry_run {
-        let needs_export = {
+        let (needs_export, candidate_stack_branches) = {
             let repo = ctx.open_repo(LockMode::Read)?;
             if !crate::git::colocate::is_colocated(&repo) {
                 return Err(CliError::NotColocated);
@@ -116,10 +123,18 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 Vec::new()
             };
             let stale = branches_needing_export(&repo, &idx, &git, &candidate_branches)?;
-            !stale.is_empty() || crate::git::sync::has_pending_export(&repo)
+            let needs_export = !stale.is_empty() || crate::git::sync::has_pending_export(&repo);
+            let reusable = if args.stack && !needs_export {
+                Some(candidate_branches)
+            } else {
+                None
+            };
+            (needs_export, reusable)
         };
         if needs_export {
             export_colocated_git(ctx)?;
+        } else {
+            precomputed_push_branches = candidate_stack_branches;
         }
     }
 
@@ -160,7 +175,10 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             ));
         }
         if args.push {
-            push_branches = collect_stack_branches(&repo, &idx, &git, &remote, false)?;
+            push_branches = match precomputed_push_branches {
+                Some(branches) => branches,
+                None => collect_stack_branches(&repo, &idx, &git, &remote, false)?,
+            };
         }
         for entry in stack {
             validate_branch_name(&entry.head_ref)?;
@@ -295,22 +313,62 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         let _ = git.run(&git_args, b"")?;
     }
 
-    // For `--stack`, look up each head branch directly on the forge so
-    // repositories with >100 open PRs never miss existing PRs or create duplicates.
+    // For `--stack`, fetch open PRs in one batched list call and index by head_ref.
+    // If the list reaches its limit (100), fall back to bounded parallel
+    // `find_by_head` queries only for unmatched stack branches so repositories
+    // with >100 open PRs never miss existing PRs or create duplicates.
     let mut existing_by_head: BTreeMap<String, ChangeRequestSummary> = BTreeMap::new();
     if args.stack {
-        for item in &planned {
-            let matches = adapter.find_by_head(&target, &item.request.head_ref, "open")?;
-            if let Some(existing) = matches.into_iter().max_by_key(|pr| pr.number) {
-                existing_by_head.insert(item.request.head_ref.clone(), existing);
+        let open_prs = adapter.list(&target, "open", OPEN_PR_LIST_LIMIT)?;
+        let hit_limit = open_prs.len() >= OPEN_PR_LIST_LIMIT;
+        for pr in open_prs {
+            let should_replace = existing_by_head
+                .get(&pr.head_ref)
+                .is_none_or(|cur| pr.number > cur.number);
+            if should_replace {
+                existing_by_head.insert(pr.head_ref.clone(), pr);
+            }
+        }
+        if hit_limit {
+            let unmatched: Vec<&str> = planned
+                .iter()
+                .filter(|item| !existing_by_head.contains_key(&item.request.head_ref))
+                .map(|item| item.request.head_ref.as_str())
+                .collect();
+            if !unmatched.is_empty() {
+                let fallback_matches =
+                    run_bounded_parallel(&unmatched, DEFAULT_FORGE_CONCURRENCY, |head_ref| {
+                        adapter.find_by_head(&target, head_ref, "open")
+                    })?;
+                for (head_ref, matches) in unmatched.into_iter().zip(fallback_matches) {
+                    if let Some(existing) = matches.into_iter().max_by_key(|pr| pr.number) {
+                        existing_by_head.insert(head_ref.to_owned(), existing);
+                    }
+                }
             }
         }
     }
 
-    // Pass 1: create missing PRs and record number/url for every branch in the stack.
+    // Pass 1: create missing PRs in bounded parallel and record number/url for
+    // every branch in deterministic stack order.
+    let to_create: Vec<(usize, &PlannedBranchRequest)> = planned
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !existing_by_head.contains_key(&item.request.head_ref))
+        .collect();
+    let created_views =
+        run_bounded_parallel(&to_create, DEFAULT_FORGE_CONCURRENCY, |(_, item)| {
+            adapter.create(&target, &item.request)
+        })?;
+    let mut created_by_idx: BTreeMap<usize, ChangeRequestView> = to_create
+        .into_iter()
+        .map(|(idx, _)| idx)
+        .zip(created_views)
+        .collect();
+
     let mut outcomes: Vec<CreateOutcome> = Vec::with_capacity(planned.len());
     let mut created_flags: Vec<bool> = Vec::with_capacity(planned.len());
-    for item in &planned {
+    for (idx, item) in planned.iter().enumerate() {
         if let Some(existing) = existing_by_head.get(&item.request.head_ref) {
             outcomes.push(CreateOutcome {
                 action: "unchanged",
@@ -328,8 +386,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 command: None,
             });
             created_flags.push(false);
-        } else {
-            let created = adapter.create(&target, &item.request)?;
+        } else if let Some(created) = created_by_idx.remove(&idx) {
             outcomes.push(CreateOutcome {
                 action: "created",
                 number: created.number,
@@ -346,7 +403,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     }
 
     // Pass 2 (for `--stack`): synchronize base branches, deterministic stack
-    // navigation links, and `.ocp` proof summaries across all PRs in the stack.
+    // navigation links, and `.ocp` proof summaries across all PRs in bounded parallel.
     if args.stack {
         let links: Vec<StackLink> = outcomes
             .iter()
@@ -358,8 +415,15 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             })
             .collect();
 
+        struct PendingEdit {
+            outcome_idx: usize,
+            was_created: bool,
+            request: EditChangeRequest,
+        }
+
+        let mut pending_edits: Vec<PendingEdit> = Vec::new();
         for (idx, item) in planned.iter().enumerate() {
-            let Some(outcome) = outcomes.get_mut(idx) else {
+            let Some(outcome) = outcomes.get(idx) else {
                 continue;
             };
             let was_created = created_flags.get(idx).copied().unwrap_or(false);
@@ -367,14 +431,15 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 if links.len() > 1 && outcome.number > 0 {
                     let mut body_with_stack = item.request.body.clone();
                     upsert_stack_section(&mut body_with_stack, &links, &item.request.head_ref);
-                    let _ = adapter.edit(
-                        &target,
-                        &EditChangeRequest {
+                    pending_edits.push(PendingEdit {
+                        outcome_idx: idx,
+                        was_created: true,
+                        request: EditChangeRequest {
                             number: outcome.number,
                             body: Some(body_with_stack),
                             ..EditChangeRequest::default()
                         },
-                    )?;
+                    });
                 }
                 continue;
             }
@@ -403,15 +468,27 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             };
 
             if base_changed || updated_body.is_some() {
-                let updated = adapter.edit(
-                    &target,
-                    &EditChangeRequest {
+                pending_edits.push(PendingEdit {
+                    outcome_idx: idx,
+                    was_created: false,
+                    request: EditChangeRequest {
                         number: existing.number,
                         base_ref: base_changed.then(|| item.request.base_ref.clone()),
                         body: updated_body,
                         ..EditChangeRequest::default()
                     },
-                )?;
+                });
+            }
+        }
+
+        let edit_results =
+            run_bounded_parallel(&pending_edits, DEFAULT_FORGE_CONCURRENCY, |edit| {
+                adapter.edit(&target, &edit.request)
+            })?;
+        for (edit, updated) in pending_edits.into_iter().zip(edit_results) {
+            if !edit.was_created
+                && let Some(outcome) = outcomes.get_mut(edit.outcome_idx)
+            {
                 if !updated.url.is_empty() {
                     outcome.url = updated.url;
                 }

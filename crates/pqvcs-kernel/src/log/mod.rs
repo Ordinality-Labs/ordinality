@@ -34,7 +34,9 @@ pub mod memory;
 #[doc(hidden)]
 pub mod oplog;
 
-pub use action_log::{ActionLog, ConcurrentActionLog, KeyResolver, LogConfig, LogKind};
+pub use action_log::{
+    ActionLog, ConcurrentActionLog, KeyPresence, KeyResolver, LogConfig, LogKind,
+};
 pub use checkpoint::{
     verify_checkpoint, Checkpoint, CheckpointVerifier, VerifiedLogKeyCertificate,
 };

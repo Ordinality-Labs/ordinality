@@ -435,7 +435,7 @@ impl NestedChild {
         cmd.about(self.about()).long_about(None)
     }
 
-    fn about(self) -> &'static str {
+    pub(super) fn about(self) -> &'static str {
         match self {
             Self::OpLog => "List operations newest first",
             Self::OpShow => "Show metadata, created revisions, working-copy change, and branch deltas for one operation",
