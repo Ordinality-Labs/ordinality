@@ -898,6 +898,19 @@ impl ObjectStore for FsStore {
         Ok(ids)
     }
 
+    fn put_prepared_batch_reclaim(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
+        if objects.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let batch = self.batch();
+        let (ids, reclaimed) = batch.put_prepared_batch_reclaim(objects)?;
+        batch.finish()?;
+        Ok((ids, reclaimed))
+    }
+
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
         match ids {
             [] => return Ok(Vec::new()),
