@@ -955,7 +955,7 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
         "expected remote branch metadata in JSON output: {rev_json}"
     );
 
-    // 2. `ord log --ops --json` skips full Mapping decoding and only reads the header prefix.
+    // 2. `ord log --ops --json` skips full Mapping decoding and skips the stale-Git check completely.
     let ops_args = LogArgs {
         ops: true,
         ..rev_args
@@ -969,8 +969,8 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
     );
     assert_eq!(
         mapping::header_cache_read_count(),
-        1,
-        "colocated `ord log --ops --json` should use header-only staleness check"
+        0,
+        "colocated `ord log --ops --json` must skip the stale-Git check and header read"
     );
     let ops_json = String::from_utf8(stdout.take_bytes()).unwrap();
     assert!(

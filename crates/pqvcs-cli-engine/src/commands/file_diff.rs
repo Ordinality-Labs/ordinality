@@ -6,6 +6,8 @@
 //! pairs for lines unchanged between `parent` and `child`, and building
 //! unified diff hunks and insertion/deletion counts on top of those matches.
 
+#[doc(hidden)]
+pub mod hunk_edit;
 pub mod hunk_select;
 #[doc(hidden)]
 pub mod hunks;

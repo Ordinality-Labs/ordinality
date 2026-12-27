@@ -15,6 +15,7 @@ mod ext_tool;
 mod file_blame_blob_cache;
 mod file_diff;
 mod file_search;
+mod hunk_edit;
 mod integrate;
 mod log_graph;
 mod mergetool;

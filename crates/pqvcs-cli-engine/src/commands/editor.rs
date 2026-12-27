@@ -211,8 +211,6 @@ pub fn resolve_editor_for_repo(repo: &Repo) -> Result<EditorCommand, CliError> {
 
 /// Resolves the interactive editor without a repository context (`$VISUAL`,
 /// `$EDITOR`, global `core.editor`, then OS `PATH` fallbacks).
-#[cfg(debug_assertions)]
-#[doc(hidden)]
 pub fn resolve_editor_command() -> Result<EditorCommand, CliError> {
     let visual = crate::env::var("VISUAL").ok();
     let editor = crate::env::var("EDITOR").ok();
@@ -406,20 +404,21 @@ pub fn parse_edited_message(raw: &str) -> Result<String, CliError> {
     Ok(trimmed.to_owned())
 }
 
-/// Writes `initial_template` to a private temporary file, launches `spec`,
-/// and returns the cleaned description.
+/// Writes `initial_template` to a private temporary file named `filename`,
+/// launches `spec`, and returns the raw edited file contents.
 ///
 /// The caller must release any repository lock before calling this function.
-pub fn prompt_message_with(
+pub fn prompt_raw_with(
     spec: &EditorCommand,
+    filename: &str,
     initial_template: &str,
 ) -> Result<String, CliError> {
     let tmp = TempEditorDir::create()?;
-    let msg_path = tmp.path().join("ORD_EDITMSG");
-    write_private_file(&msg_path, initial_template.as_bytes())?;
+    let file_path = tmp.path().join(filename);
+    write_private_file(&file_path, initial_template.as_bytes())?;
 
     let mut cmd = crate::executable::command_for(&spec.program, None);
-    cmd.args(&spec.args).arg(&msg_path);
+    cmd.args(&spec.args).arg(&file_path);
 
     let status = cmd.status().map_err(|source| {
         CliError::Editor(format!(
@@ -439,9 +438,20 @@ pub fn prompt_message_with(
         )));
     }
 
-    let raw = fs::read_to_string(&msg_path).map_err(|source| CliError::Io {
-        path: msg_path,
+    fs::read_to_string(&file_path).map_err(|source| CliError::Io {
+        path: file_path,
         source,
-    })?;
+    })
+}
+
+/// Writes `initial_template` to a private temporary file, launches `spec`,
+/// and returns the cleaned description.
+///
+/// The caller must release any repository lock before calling this function.
+pub fn prompt_message_with(
+    spec: &EditorCommand,
+    initial_template: &str,
+) -> Result<String, CliError> {
+    let raw = prompt_raw_with(spec, "ORD_EDITMSG", initial_template)?;
     parse_edited_message(&raw)
 }

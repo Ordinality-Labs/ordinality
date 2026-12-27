@@ -32,21 +32,42 @@ pub(super) fn format_fetch_summary(imported: &ImportSummary) -> String {
     out
 }
 
+fn format_push_targets(specs: &[String], push_tags: bool) -> String {
+    let mut parts: Vec<String> = specs.iter().map(|s| escape(s.as_bytes())).collect();
+    if push_tags {
+        parts.push("tags".to_owned());
+    }
+    parts.join(", ")
+}
+
 #[doc(hidden)]
-pub fn format_push_dry_run(remote: &str, specs: &[String], force_with_lease: bool) -> String {
+pub fn format_push_dry_run(
+    remote: &str,
+    specs: &[String],
+    force_with_lease: bool,
+    push_tags: bool,
+    delete: bool,
+) -> String {
     let mut out = String::new();
     let mode = if force_with_lease {
         " (--force-with-lease)"
     } else {
         ""
     };
-    let escaped_specs: Vec<String> = specs.iter().map(|s| escape(s.as_bytes())).collect();
-    let _ = writeln!(
-        out,
-        "Would push {} to {}{mode}.",
-        escaped_specs.join(", "),
-        escape(remote.as_bytes())
-    );
+    let targets = format_push_targets(specs, push_tags);
+    if delete {
+        let _ = writeln!(
+            out,
+            "Would delete {targets} on {}{mode}.",
+            escape(remote.as_bytes())
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "Would push {targets} to {}{mode}.",
+            escape(remote.as_bytes())
+        );
+    }
     out
 }
 
@@ -54,6 +75,8 @@ pub(super) fn format_push_summary(
     remote: &str,
     specs: &[String],
     force_with_lease: bool,
+    push_tags: bool,
+    delete: bool,
     export: &ExportSummary,
 ) -> String {
     let mut out = String::new();
@@ -70,13 +93,20 @@ pub(super) fn format_push_summary(
     } else {
         ""
     };
-    let escaped_specs: Vec<String> = specs.iter().map(|s| escape(s.as_bytes())).collect();
-    let _ = writeln!(
-        out,
-        "Pushed {} to {}{mode} and synced remote-tracking refs.",
-        escaped_specs.join(", "),
-        escape(remote.as_bytes())
-    );
+    let targets = format_push_targets(specs, push_tags);
+    if delete {
+        let _ = writeln!(
+            out,
+            "Deleted {targets} on {}{mode} and synced remote-tracking refs.",
+            escape(remote.as_bytes())
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "Pushed {targets} to {}{mode} and synced remote-tracking refs.",
+            escape(remote.as_bytes())
+        );
+    }
     out
 }
 

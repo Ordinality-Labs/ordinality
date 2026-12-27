@@ -14,14 +14,20 @@ pub(crate) mod git_notices;
 pub mod init;
 pub mod merge;
 pub mod rebase;
+pub(crate) mod rebase_interactive;
+#[doc(hidden)]
+pub mod rebase_todo;
 #[doc(hidden)]
 pub mod reshape;
 pub mod resolve;
 pub mod restore;
 pub mod shelve;
+pub mod sparse;
 pub mod split;
 pub mod squash;
 pub mod stash;
+#[doc(hidden)]
+pub mod stash_ops;
 pub mod switch;
 pub mod workspace;
 
