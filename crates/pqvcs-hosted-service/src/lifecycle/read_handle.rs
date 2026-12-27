@@ -5,14 +5,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 use pqvcs_hosted_store::HostedStateStore;
-use pqvcs_server_hosted::hosted_archive::{
+use pqvcs_server_hosted_ops::hosted_operations::AuditChain;
+use pqvcs_server_hosted_runtime::hosted_archive::{
     ExportArtifact, ExportReceipt, HostedArchiveReadState, HostedArchiveStore,
 };
-use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
-use pqvcs_server_hosted::hosted_scope::{
+use pqvcs_server_hosted_runtime::hosted_exit::TrustedServiceTime;
+use pqvcs_server_hosted_runtime::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_ops::hosted_operations::AuditChain;
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
 use crate::lifecycle::{trusted_interval, LifecycleError};

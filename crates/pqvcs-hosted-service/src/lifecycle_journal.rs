@@ -10,24 +10,25 @@ use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_u64, Reader};
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_hosted::hosted_archive::{
-    HostedArchiveDelta, HostedArchiveReadState, HostedArchiveService,
-};
-use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedRequestId};
-use pqvcs_server_ops::hosted_operations::{
+use pqvcs_server_hosted_ops::hosted_operations::{
     commit_scoped_mutation, AuditAtomicCommitter, AuditChain, AuditEvent, AuditEventFact,
     AuditOutcome, HostedOperationsError, ScopedMutationFact,
 };
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_archive::{
+    HostedArchiveDelta, HostedArchiveReadState, HostedArchiveService,
+};
+use pqvcs_server_hosted_runtime::hosted_scope::{HostOutcome, HostedRequestId};
+use pqvcs_server_proofs_change::change_proof::sha384;
 
 use crate::control_plane::FencedOperationExecutor;
 use crate::control_plane_audit::{
     control_plane_operations_failure, hosted_scope_digest, operations_actor_alias,
+    reload_subject_audit_chains_incremental, AuditReplayError,
 };
 use crate::lifecycle::{
     decode_stored_outcome, encode_stored_outcome, lifecycle_audit_action, lifecycle_effect_digest,
-    logical_digest, malformed, replay_lifecycle_audit_chains, LifecycleError, LifecycleWork,
-    LifecycleWorker, ARCHIVE_TIME_SUBJECT, MAX_COMMIT_ROUNDS,
+    logical_digest, malformed, LifecycleError, LifecycleWork, LifecycleWorker,
+    ARCHIVE_TIME_SUBJECT, MAX_COMMIT_ROUNDS,
 };
 
 /// Canonical fixed-size lifecycle journal head tag stored in `pqvcs_hosted_store.state`.
@@ -128,7 +129,7 @@ impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
         &mut self,
         mutation: &ScopedMutationFact,
         audit_event: &AuditEvent,
-    ) -> Result<pqvcs_server_ops::hosted_operations::AuditCommitReceipt, HostedOperationsError>
+    ) -> Result<pqvcs_server_hosted_ops::hosted_operations::AuditCommitReceipt, HostedOperationsError>
     {
         if self.success.is_some() || self.inert_retry_success.is_some() {
             return Err(HostedOperationsError::InvalidInput(
@@ -174,7 +175,7 @@ impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
         {
             return Err(HostedOperationsError::AuditChainMismatchAfterCommit);
         }
-        let receipt = pqvcs_server_ops::hosted_operations::AuditCommitReceipt {
+        let receipt = pqvcs_server_hosted_ops::hosted_operations::AuditCommitReceipt {
             commit_sequence: success.receipt.revision,
         };
         self.success = Some(success);
@@ -190,7 +191,7 @@ pub(crate) fn hydrate_service_from_store<S>(
     subject: &[u8],
 ) -> Result<CachedArchiveState, LifecycleError>
 where
-    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore,
+    S: HostedStateStore + pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveStore,
 {
     let min_sequence = match store.load(subject)? {
         Some(head) if head.bytes.starts_with(LIFECYCLE_JOURNAL_HEAD_TAG) => {
@@ -435,7 +436,7 @@ pub(crate) fn advance_trusted_time_shared<S: HostedStateStore>(
 
 impl<S> LifecycleWorker<S>
 where
-    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore,
+    S: HostedStateStore + pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveStore,
 {
     pub(super) fn publish_cached_service(&self) {
         let next = self.cached_service.as_ref().map(|cached| {
@@ -534,23 +535,31 @@ where
     }
 
     fn reload_durable_audit_chains(&mut self) -> Result<(), LifecycleError> {
-        let Some(audit_state) = self.operations_audit.as_mut() else {
+        let Some(audit_state) = self.operations_audit.as_ref() else {
             return Ok(());
         };
-        let binding = audit_state.binding;
         let expected_revision = self
             .store
             .load(&self.subject)?
             .map_or(0, |snapshot| snapshot.revision);
-        let payloads = self
+        let executor = self
             .transaction_executor
             .as_mut()
-            .ok_or_else(|| malformed("lifecycle transaction executor absent"))?
-            .read_audit_payloads(&self.subject)?;
-        let chains =
-            replay_lifecycle_audit_chains(&self.subject, binding, &payloads, expected_revision)?;
+            .ok_or_else(|| malformed("lifecycle transaction executor absent"))?;
+        let replayed = reload_subject_audit_chains_incremental(
+            &self.subject,
+            audit_state,
+            &mut **executor,
+            expected_revision,
+        )
+        .map_err(|err| match err {
+            AuditReplayError::Store(e) => LifecycleError::Store(e),
+            AuditReplayError::Validation(msg) => malformed(msg),
+        })?;
         if let Some(audit_state) = self.operations_audit.as_mut() {
-            audit_state.chains = chains;
+            audit_state.chains = replayed.chains;
+            audit_state.last_audit_id = replayed.last_audit_id;
+            audit_state.applied_revision = replayed.applied_revision;
         }
         self.publish_audit_chains();
         Ok(())
@@ -880,6 +889,7 @@ where
                 CommitOutcome::Failed(error)
             } else {
                 audit_state.chains.insert(scope_digest, scope_chain);
+                audit_state.applied_revision = next_revision;
                 CommitOutcome::Accepted(Box::new(
                     committer
                         .success

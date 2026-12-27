@@ -1,0 +1,770 @@
+//! Interactive rebase (`ord rebase -i`, `--exec`, `--continue`, `--abort`)
+//! with lock-free `$EDITOR` / subprocess execution and signed operation-log
+//! recording so `ord undo` and `ord verify` work cleanly.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+
+use super::editor::{prompt_message_with, prompt_raw_with, resolve_editor_for_repo};
+use super::integrate::{
+    after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
+    load_change, load_current_view, parents_tree, reachable_children, resolve_revisions,
+    resolve_single, rev_prefix, topo_sort,
+};
+use super::rebase::{replay_revision, RebaseArgs, REBASE_JSON_SCHEMA};
+pub(crate) use super::rebase_todo::has_rebase_in_progress;
+use super::rebase_todo::{
+    format_todo_list, load_state, parse_todo_list, remove_state, save_state, RebaseState, TodoStep,
+};
+use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
+use super::undo::refuse_git_in_progress;
+use super::RunContext;
+use crate::display::escape;
+use crate::error::CliError;
+use crate::helpers::load_view;
+use crate::json;
+use crate::keys::LazySigner;
+use crate::ops::record;
+use crate::repo::{LockMode, Repo};
+use crate::revset;
+use crate::wc::checkout;
+use crate::wc::tree::TreeCache;
+use crate::wc::tree_merge;
+
+fn first_line_summary(description: &[u8]) -> String {
+    let text = String::from_utf8_lossy(description);
+    text.lines().next().unwrap_or("").trim().to_owned()
+}
+
+/// Entry point for `ord rebase -i` / `--exec` / `--continue` / `--abort`.
+pub(crate) fn run_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.abort {
+        return abort_rebase(args, ctx);
+    }
+    if args.continue_rebase {
+        return continue_rebase(args, ctx);
+    }
+    start_interactive_rebase(args, ctx)
+}
+
+fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    // Phase 1: prepare snapshot, collect commits to rebase, and resolve editor
+    // while holding the repo lock, then release the lock before `$EDITOR`.
+    let (editor_spec, original_view_id, dest_id, commits_with_summaries, trailing_empty_wc) = {
+        let repo = ctx.open_repo(LockMode::Write)?;
+        super::bisect::refuse_bisect_in_progress(&repo)?;
+        refuse_git_in_progress(&repo, args.force)?;
+        if has_rebase_in_progress(&repo) {
+            return Err(CliError::Integrate(
+                "an interactive rebase is already in progress; run 'ord rebase --continue' or 'ord rebase --abort'"
+                    .to_owned(),
+            ));
+        }
+        let mut idx = super::open_index_write(&repo)?;
+        let key_store = crate::keys::device_key_store()?;
+        let signer =
+            LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+        let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
+        print_snapshot_warnings(ctx, &report);
+        let snapshot_op = report.op.clone();
+
+        let view_id = idx.current_view().cloned().ok_or_else(|| {
+            after_snapshot(
+                snapshot_op.as_ref(),
+                CliError::Integrate("rebase requires the init operation first".to_owned()),
+            )
+        })?;
+        let view = load_view(repo.store(), &view_id)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        let destinations = dedup_preserving_order(
+            resolve_revisions(&repo, repo.store(), &idx, &view, &args.destination)
+                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?,
+        );
+        let Some(dest_id) = destinations.first().cloned() else {
+            return Err(CliError::Integrate(
+                "rebase requires at least one destination revision".to_owned(),
+            ));
+        };
+
+        let active_wc = repo.workspace_working_copy(&view)?;
+        let mut cache = TreeCache::new(repo.store());
+        let dest_change = load_change(repo.store(), &dest_id)?;
+        ensure_no_existing_conflicts(&mut cache, &dest_id, &dest_change, active_wc, "rebase onto")?;
+
+        let (order, trailing_empty_wc) =
+            collect_interactive_order(&repo, repo.store(), &idx, &view, &destinations, args)?;
+        if order.is_empty() {
+            super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+            return write_stdout(ctx, "nothing to rebase\n");
+        }
+
+        let mut commits_with_summaries = Vec::with_capacity(order.len());
+        for oid in &order {
+            let change = load_change(repo.store(), oid)?;
+            ensure_no_existing_conflicts(&mut cache, oid, &change, active_wc, "rebase")?;
+            commits_with_summaries.push((oid.clone(), first_line_summary(&change.description)));
+        }
+
+        let editor_spec = if args.interactive {
+            Some(resolve_editor_for_repo(&repo)?)
+        } else {
+            None
+        };
+
+        (
+            editor_spec,
+            view_id,
+            dest_id,
+            commits_with_summaries,
+            trailing_empty_wc,
+        )
+    };
+    // Lock is released here before launching `$EDITOR`.
+
+    let known_oids: Vec<ObjectId> = commits_with_summaries
+        .iter()
+        .map(|(oid, _)| oid.clone())
+        .collect();
+
+    let steps = if let Some(spec) = editor_spec {
+        let template = format_todo_list(&commits_with_summaries, &args.exec);
+        let raw = prompt_raw_with(&spec, "ord-rebase-todo", &template)?;
+        let parsed = parse_todo_list(&raw, &known_oids)?;
+        if parsed.is_empty() {
+            return write_stdout(ctx, "interactive rebase aborted (empty todo list)\n");
+        }
+        parsed
+    } else {
+        let mut generated = Vec::new();
+        for (oid, _) in &commits_with_summaries {
+            generated.push(TodoStep::Pick(oid.clone()));
+            for cmd in &args.exec {
+                generated.push(TodoStep::Exec(cmd.clone()));
+            }
+        }
+        generated
+    };
+
+    let state = RebaseState {
+        original_view_id,
+        current_head: dest_id,
+        had_commit_step: false,
+        trailing_empty_wc,
+        rewritten: HashMap::new(),
+        created: Vec::new(),
+        remaining: steps.into(),
+    };
+
+    execute_todo_state(state, args.force, ctx)
+}
+
+fn collect_interactive_order(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &crate::ops::OpIndex,
+    view: &View,
+    destinations: &[ObjectId],
+    args: &RebaseArgs,
+) -> Result<(Vec<ObjectId>, Option<ObjectId>), CliError> {
+    let children = reachable_children(store, view)?;
+    let to_rebase: HashSet<ObjectId> = if let Some(rev_expr) = args.revision.as_deref() {
+        let target = resolve_single(repo, store, idx, view, rev_expr)?;
+        let mut set = HashSet::new();
+        set.insert(target);
+        set
+    } else if let Some(src_expr) = args.source.as_deref() {
+        let source = resolve_single(repo, store, idx, view, src_expr)?;
+        let mut set = descendants_of([source.clone()], &children);
+        set.insert(source);
+        set
+    } else {
+        let branch_expr = args.branch.as_deref().unwrap_or("@");
+        let branch_rev = resolve_single(repo, store, idx, view, branch_expr)?;
+        let dest_ancestors = revset::ancestors_of_with(store, destinations.to_vec())?;
+        let branch_ancestors = revset::ancestors_of_with(store, [branch_rev])?;
+        branch_ancestors
+            .difference(&dest_ancestors)
+            .cloned()
+            .collect()
+    };
+
+    let mut order = topo_sort(store, &to_rebase)?;
+
+    // If the last revision in `order` is an empty trailing working-copy
+    // placeholder (`@` with empty description, identical tree to its single
+    // parent, and no branch pointing directly to it), detach it from the todo
+    // list and re-attach a fresh empty working-copy change at the tip when done.
+    let active_wc = repo.workspace_working_copy(view)?;
+    let mut trailing_empty_wc = None;
+    if let Some(last) = order.last()
+        && last == active_wc
+    {
+        let wc_change = load_change(store, last)?;
+        let has_branch = view.branches().iter().any(|(_, tip)| tip == last);
+        if !has_branch
+            && wc_change.description.is_empty()
+            && wc_change.parents.len() == 1
+            && let Some(parent_id) = wc_change.parents.first()
+        {
+            let parent_change = load_change(store, parent_id)?;
+            if wc_change.tree == parent_change.tree {
+                trailing_empty_wc = order.pop();
+            }
+        }
+    }
+
+    Ok((order, trailing_empty_wc))
+}
+
+fn continue_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let state = {
+        let repo = ctx.open_repo(LockMode::Write)?;
+        refuse_git_in_progress(&repo, args.force)?;
+        let mut state = load_state(&repo)?;
+        let mut idx = super::open_index_write(&repo)?;
+        let key_store = crate::keys::device_key_store()?;
+        let signer =
+            LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+        let (report, _bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
+        print_snapshot_warnings(ctx, &report);
+
+        // If the user modified files while paused (e.g. during `edit` or after
+        // a failed `exec` / conflict), fold the working-copy tree into
+        // `state.current_head`.
+        let view = load_current_view(repo.store(), &idx)?;
+        let active_wc = repo.workspace_working_copy(&view)?;
+        let wc_change = load_change(repo.store(), active_wc)?;
+        let head_change = load_change(repo.store(), &state.current_head)?;
+        if wc_change.tree != head_change.tree {
+            let amended = Change {
+                id: head_change.id,
+                parents: head_change.parents.clone(),
+                predecessors: vec![state.current_head.clone()],
+                tree: wc_change.tree,
+                description: head_change.description,
+                time: SystemClock.now(),
+            };
+            let amended_id = repo.store().put(&amended.encode()?)?;
+            let old_head = state.current_head.clone();
+            state.current_head = amended_id.clone();
+            for mapped in state.rewritten.values_mut() {
+                if *mapped == old_head {
+                    *mapped = amended_id.clone();
+                }
+            }
+            state.created.push(amended_id);
+        }
+        state
+    };
+    execute_todo_state(state, args.force, ctx)
+}
+
+fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Write)?;
+    refuse_git_in_progress(&repo, args.force)?;
+    let state = load_state(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
+    print_snapshot_warnings(ctx, &report);
+
+    let current_view = load_current_view(repo.store(), &idx)?;
+    let current_wc_tree =
+        load_change(repo.store(), repo.workspace_working_copy(&current_view)?)?.tree;
+    let original_view = load_view(repo.store(), &state.original_view_id)?;
+    let original_wc_rev = repo.workspace_working_copy(&original_view)?.clone();
+    let original_wc_tree = load_change(repo.store(), &original_wc_rev)?.tree;
+
+    let needs_checkout = current_wc_tree != original_wc_tree;
+    if needs_checkout {
+        checkout::begin(&repo, &current_wc_tree, &original_wc_tree)?;
+    }
+    let op = record(
+        &repo,
+        &mut idx,
+        signer.resolve()?,
+        op_type::RESTORE,
+        &original_view,
+        std::slice::from_ref(&original_wc_rev),
+        None,
+    )?;
+    if needs_checkout {
+        let (_, wc_state) = checkout::checkout_with_state(
+            &repo,
+            &mut idx,
+            &signer,
+            &current_wc_tree,
+            &original_wc_tree,
+            bridge.take_wc_state(),
+        )
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })?;
+        bridge.set_wc_state(wc_state);
+    }
+    remove_state(&repo)?;
+    write_stdout(ctx, "aborted interactive rebase\n")
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })
+}
+
+fn execute_todo_state(
+    mut state: RebaseState,
+    force: bool,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    while let Some(step) = state.remaining.pop_front() {
+        match step {
+            TodoStep::Drop(oid) => {
+                state.rewritten.insert(oid, state.current_head.clone());
+            }
+            TodoStep::Pick(ref oid) | TodoStep::Reword(ref oid) | TodoStep::Edit(ref oid) => {
+                let oid = oid.clone();
+                let is_reword = matches!(step, TodoStep::Reword(_));
+                let is_edit = matches!(step, TodoStep::Edit(_));
+
+                let (replayed_id, replayed_change, conflicts, editor_spec) = {
+                    let repo = ctx.open_repo(LockMode::Write)?;
+                    let hash_alg = repo.config().hash;
+                    let old_change = load_change(repo.store(), &oid)?;
+                    let now = SystemClock.now();
+                    let (new_id, conflicts) = repo.with_store_batch(|batch| {
+                        let mut cache = TreeCache::new(batch);
+                        replay_revision(
+                            &mut cache,
+                            hash_alg,
+                            &oid,
+                            &old_change,
+                            vec![state.current_head.clone()],
+                            now,
+                        )
+                    })?;
+                    let new_change = load_change(repo.store(), &new_id)?;
+                    let spec = if is_reword {
+                        Some(resolve_editor_for_repo(&repo)?)
+                    } else {
+                        None
+                    };
+                    (new_id, new_change, conflicts, spec)
+                };
+
+                let final_id = if let Some(spec) = editor_spec {
+                    let initial =
+                        String::from_utf8_lossy(&replayed_change.description).into_owned();
+                    let new_desc = prompt_message_with(&spec, &initial)?;
+                    let repo = ctx.open_repo(LockMode::Write)?;
+                    let reworded = Change {
+                        description: new_desc.into_bytes(),
+                        ..replayed_change
+                    };
+                    repo.store().put(&reworded.encode()?)?
+                } else {
+                    replayed_id
+                };
+
+                state.current_head = final_id.clone();
+                state.had_commit_step = true;
+                state.rewritten.insert(oid, final_id.clone());
+                state.created.push(final_id.clone());
+
+                if !conflicts.is_empty() {
+                    pause_rebase(&state, force, ctx)?;
+                    return Err(CliError::Integrate(format!(
+                        "conflict while rebasing {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
+                        rev_prefix(&final_id)
+                    )));
+                }
+                if is_edit {
+                    pause_rebase(&state, force, ctx)?;
+                    return write_stdout(
+                        ctx,
+                        &format!(
+                            "stopped at {} for editing; run 'ord rebase --continue' or 'ord rebase --abort'\n",
+                            rev_prefix(&final_id)
+                        ),
+                    );
+                }
+            }
+            TodoStep::Squash(ref oid) | TodoStep::Fixup(ref oid) => {
+                let oid = oid.clone();
+                if !state.had_commit_step {
+                    return Err(CliError::Integrate(
+                        "cannot squash or fixup without a previous commit in the todo list"
+                            .to_owned(),
+                    ));
+                }
+                let is_squash = matches!(step, TodoStep::Squash(_));
+                let (prev_change, merged_tree, conflicts, combined_template, editor_spec) = {
+                    let repo = ctx.open_repo(LockMode::Write)?;
+                    let hash_alg = repo.config().hash;
+                    let prev_change = load_change(repo.store(), &state.current_head)?;
+                    let src_change = load_change(repo.store(), &oid)?;
+                    let (merged_tree, conflicts) = repo.with_store_batch(|batch| {
+                        let mut cache = TreeCache::new(batch);
+                        let src_parent_tree = parents_tree(
+                            &mut cache,
+                            hash_alg,
+                            &src_change.parents,
+                            ConflictOrigin::Rebase,
+                        )?
+                        .tree;
+                        if src_parent_tree == prev_change.tree {
+                            Ok((src_change.tree.clone(), Vec::new()))
+                        } else {
+                            let merged = tree_merge::merge_trees_with_cache(
+                                &mut cache,
+                                hash_alg,
+                                &src_parent_tree,
+                                &prev_change.tree,
+                                &src_change.tree,
+                                ConflictOrigin::Rebase,
+                            )?;
+                            Ok((merged.tree, merged.conflicts))
+                        }
+                    })?;
+                    let prev_msg = String::from_utf8_lossy(&prev_change.description).into_owned();
+                    let src_msg = String::from_utf8_lossy(&src_change.description).into_owned();
+                    let combined_template = if prev_msg.is_empty() {
+                        src_msg
+                    } else if src_msg.is_empty() {
+                        prev_msg
+                    } else {
+                        format!("{prev_msg}\n\n{src_msg}")
+                    };
+                    let spec = if is_squash {
+                        Some(resolve_editor_for_repo(&repo)?)
+                    } else {
+                        None
+                    };
+                    (prev_change, merged_tree, conflicts, combined_template, spec)
+                };
+
+                let final_description = if let Some(spec) = editor_spec {
+                    prompt_message_with(&spec, &combined_template)?.into_bytes()
+                } else {
+                    prev_change.description.clone()
+                };
+
+                let folded_id = {
+                    let repo = ctx.open_repo(LockMode::Write)?;
+                    let folded = Change {
+                        id: prev_change.id,
+                        parents: prev_change.parents,
+                        predecessors: vec![state.current_head.clone(), oid.clone()],
+                        tree: merged_tree,
+                        description: final_description,
+                        time: SystemClock.now(),
+                    };
+                    repo.store().put(&folded.encode()?)?
+                };
+
+                let old_head = state.current_head.clone();
+                state.current_head = folded_id.clone();
+                for mapped in state.rewritten.values_mut() {
+                    if *mapped == old_head {
+                        *mapped = folded_id.clone();
+                    }
+                }
+                state.rewritten.insert(oid, folded_id.clone());
+                state.created.push(folded_id.clone());
+
+                if !conflicts.is_empty() {
+                    pause_rebase(&state, force, ctx)?;
+                    return Err(CliError::Integrate(format!(
+                        "conflict while squashing into {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
+                        rev_prefix(&folded_id)
+                    )));
+                }
+            }
+            TodoStep::Exec(cmd) => {
+                // Materialize `state.current_head`'s tree into the working copy,
+                // then release all repository locks before running the command.
+                let work_root = materialize_tree_for_exec(&state.current_head, force, ctx)?;
+                let status = run_shell_command(&work_root, &cmd)?;
+                if !status.success() {
+                    let code = status
+                        .code()
+                        .map_or_else(|| "signal".to_owned(), |c| c.to_string());
+                    pause_rebase(&state, force, ctx)?;
+                    return Err(CliError::Integrate(format!(
+                        "exec command failed (exit status {code}): {}\nfix the issue and run 'ord rebase --continue' or 'ord rebase --abort'",
+                        escape(cmd.as_bytes())
+                    )));
+                }
+            }
+        }
+    }
+
+    finish_interactive_rebase(state, force, ctx)
+}
+
+fn materialize_tree_for_exec(
+    head_id: &ObjectId,
+    force: bool,
+    ctx: &RunContext,
+) -> Result<PathBuf, CliError> {
+    let repo = ctx.open_repo(LockMode::Write)?;
+    refuse_git_in_progress(&repo, force)?;
+    let mut idx = super::open_index_write(&repo)?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let view = load_current_view(repo.store(), &idx)?;
+    let current_wc_tree = load_change(repo.store(), repo.workspace_working_copy(&view)?)?.tree;
+    let target_tree = load_change(repo.store(), head_id)?.tree;
+    if current_wc_tree != target_tree {
+        checkout::begin(&repo, &current_wc_tree, &target_tree)?;
+        checkout::checkout(&repo, &mut idx, &signer, &current_wc_tree, &target_tree)?;
+    }
+    Ok(repo.root().to_path_buf())
+}
+
+fn run_shell_command(work_root: &Path, cmd: &str) -> Result<std::process::ExitStatus, CliError> {
+    #[cfg(windows)]
+    let mut command = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", cmd]);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut c = Command::new("sh");
+        c.args(["-c", cmd]);
+        c
+    };
+    command.current_dir(work_root).status().map_err(|source| {
+        CliError::Integrate(format!("failed to run exec command '{cmd}': {source}"))
+    })
+}
+
+fn pause_rebase(state: &RebaseState, force: bool, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Write)?;
+    refuse_git_in_progress(&repo, force)?;
+    let mut idx = super::open_index_write(&repo)?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+
+    let view = load_current_view(repo.store(), &idx)?;
+    let old_wc_tree = load_change(repo.store(), repo.workspace_working_copy(&view)?)?.tree;
+    let target_tree = load_change(repo.store(), &state.current_head)?.tree;
+    let next_view =
+        view.with_workspace_revision(repo.workspace_name().as_bytes(), state.current_head.clone())?;
+
+    let needs_checkout = old_wc_tree != target_tree;
+    if needs_checkout {
+        checkout::begin(&repo, &old_wc_tree, &target_tree)?;
+    }
+    let (pause_op_kind, pause_outputs): (u64, Vec<ObjectId>) = if state.created.is_empty() {
+        (op_type::RESTORE, vec![state.current_head.clone()])
+    } else {
+        (op_type::REBASE, state.created.clone())
+    };
+    let op = record(
+        &repo,
+        &mut idx,
+        signer.resolve()?,
+        pause_op_kind,
+        &next_view,
+        &pause_outputs,
+        None,
+    )?;
+    if needs_checkout {
+        checkout::checkout(&repo, &mut idx, &signer, &old_wc_tree, &target_tree).map_err(
+            |source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            },
+        )?;
+    }
+    save_state(&repo, state)?;
+    super::finish_with_context(&repo, &mut idx, &signer, None).map_err(|source| {
+        CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        }
+    })
+}
+
+fn finish_interactive_rebase(
+    mut state: RebaseState,
+    force: bool,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Write)?;
+    refuse_git_in_progress(&repo, force)?;
+    let mut idx = super::open_index_write(&repo)?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+
+    let current_view = load_current_view(repo.store(), &idx)?;
+    let old_wc_tree = load_change(repo.store(), repo.workspace_working_copy(&current_view)?)?.tree;
+    let base_view = load_view(repo.store(), &state.original_view_id)?;
+    let head_change = load_change(repo.store(), &state.current_head)?;
+
+    let final_wc_rev = if let Some(orig_empty_wc) = state.trailing_empty_wc.take() {
+        let new_wc_change = Change {
+            id: ChangeId::random()?,
+            parents: vec![state.current_head.clone()],
+            predecessors: vec![orig_empty_wc.clone()],
+            tree: head_change.tree.clone(),
+            description: Vec::new(),
+            time: SystemClock.now(),
+        };
+        let new_wc_id = repo.store().put(&new_wc_change.encode()?)?;
+        state.rewritten.insert(orig_empty_wc, new_wc_id.clone());
+        state.created.push(new_wc_id.clone());
+        new_wc_id
+    } else {
+        state.current_head.clone()
+    };
+
+    let next_view = base_view
+        .remap_revisions(|id| {
+            state
+                .rewritten
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| id.clone())
+        })
+        .with_workspace_revision(repo.workspace_name().as_bytes(), final_wc_rev.clone())?;
+
+    let new_wc_tree = load_change(repo.store(), &final_wc_rev)?.tree;
+    let needs_checkout = old_wc_tree != new_wc_tree;
+    if needs_checkout {
+        checkout::begin(&repo, &old_wc_tree, &new_wc_tree)?;
+    }
+
+    let (final_op_kind, final_outputs): (u64, Vec<ObjectId>) = if state.created.is_empty() {
+        (op_type::RESTORE, vec![final_wc_rev.clone()])
+    } else {
+        (op_type::REBASE, state.created.clone())
+    };
+    let op = record(
+        &repo,
+        &mut idx,
+        signer.resolve()?,
+        final_op_kind,
+        &next_view,
+        &final_outputs,
+        None,
+    )?;
+
+    if needs_checkout {
+        checkout::checkout(&repo, &mut idx, &signer, &old_wc_tree, &new_wc_tree).map_err(
+            |source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            },
+        )?;
+    }
+    remove_state(&repo)?;
+
+    let rebased_count = state.created.len();
+    if ctx.is_json() {
+        let out = json::success_stream("rebase", 384, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", REBASE_JSON_SCHEMA);
+                obj.field_bool("dry_run", false);
+                obj.field_bool("noop", false);
+                obj.field_str("op_id", &op.render());
+                obj.field_u64("rebased_count", rebased_count as u64);
+                obj.field_str(
+                    "working_copy",
+                    &repo
+                        .workspace_working_copy(&next_view)
+                        .unwrap_or(&final_wc_rev)
+                        .render(),
+                );
+                obj.field_array("created_revisions", |arr| {
+                    for rev in &state.created {
+                        arr.str(&rev.render());
+                    }
+                });
+                obj.field_array("conflicts", |_| {});
+            });
+        });
+        return super::finish_with_context(&repo, &mut idx, &signer, None)
+            .and_then(|()| write_stdout(ctx, &out))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
+    }
+
+    let out = format!(
+        "rebased {} {}\n",
+        rebased_count,
+        if rebased_count == 1 {
+            "revision"
+        } else {
+            "revisions"
+        }
+    );
+    write_stdout(ctx, &out)
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, None))
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    use super::*;
+
+    #[test]
+    fn todo_list_round_trip_parses_all_actions() {
+        let id1 = ObjectId::of_encoded(HashAlgorithm::Sha384, b"rev1");
+        let id2 = ObjectId::of_encoded(HashAlgorithm::Sha384, b"rev2");
+        let id3 = ObjectId::of_encoded(HashAlgorithm::Sha384, b"rev3");
+        let known = vec![id1.clone(), id2.clone(), id3.clone()];
+
+        let raw = format!(
+            "# comment\n\
+             pick {} first\n\
+             x echo hello\n\
+             reword {} second\n\
+             s {} third\n\
+             f {}\n\
+             d {}\n\
+             e {}\n",
+            rev_prefix(&id1),
+            rev_prefix(&id2),
+            rev_prefix(&id3),
+            rev_prefix(&id1),
+            rev_prefix(&id2),
+            rev_prefix(&id3),
+        );
+        let steps = parse_todo_list(&raw, &known).unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                TodoStep::Pick(id1.clone()),
+                TodoStep::Exec("echo hello".to_owned()),
+                TodoStep::Reword(id2.clone()),
+                TodoStep::Squash(id3.clone()),
+                TodoStep::Fixup(id1),
+                TodoStep::Drop(id2),
+                TodoStep::Edit(id3),
+            ]
+        );
+    }
+}

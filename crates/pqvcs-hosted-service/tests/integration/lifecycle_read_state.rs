@@ -11,12 +11,14 @@ use pqvcs_hosted_service::{
     ControlPlaneOperationsAudit, LifecycleReadHandle, LifecycleTransactionContext, LifecycleWorker,
 };
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_archive::{
+use pqvcs_server_hosted_runtime::hosted_archive::{
     ArchiveReceipt, ExportReceipt, HostedArchiveDelta, HostedArchiveService,
 };
-use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
-use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller, HostedRequestId};
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_exit::TrustedServiceTime;
+use pqvcs_server_hosted_runtime::hosted_scope::{
+    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
+};
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
 use crate::support::exit_harness::{
@@ -57,7 +59,7 @@ fn assert_handle_matches_fresh_hydration(
     scope: &HostedScope,
     export_req: &HostedRequestId,
     now_ms: u64,
-    scopes: &pqvcs_server_hosted::hosted_scope::HostedScopeService,
+    scopes: &HostedScopeService,
 ) {
     let handle_outcome = read_handle
         .download_export_checked(caller, scope, export_req, interval(now_ms, now_ms), scopes)

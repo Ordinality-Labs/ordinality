@@ -20,8 +20,8 @@ use pqvcs_hosted_store::{
 };
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
-use pqvcs_server_hosted::hosted_archive::{HostedArchiveService, HostedArchiveStore};
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_archive::{HostedArchiveService, HostedArchiveStore};
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_server_sim::SimArchiveStore;
 use pqvcs_wire::hosted_enrollment::HostedScope;
 

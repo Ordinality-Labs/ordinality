@@ -5,11 +5,25 @@ use clap::Args;
 use crate::error::CliError;
 use crate::json;
 
+/// Short build commit SHA embedded at compile time (or `"unknown"` outside Git).
+pub(crate) const BUILD_COMMIT_SHA: &str = env!("ORD_GIT_SHA");
+
 /// Version string passed to `clap`, which prepends the `ord` binary name.
-pub const CLAP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (Ordinality)");
+pub const CLAP_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("ORD_GIT_SHA"),
+    ", Ordinality)"
+);
 
 /// Single-line CLI identity banner printed by `ord version`, `ord --version`, and `ord -V`.
-pub const VERSION_BANNER: &str = concat!("ord ", env!("CARGO_PKG_VERSION"), " (Ordinality)");
+pub const VERSION_BANNER: &str = concat!(
+    "ord ",
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("ORD_GIT_SHA"),
+    ", Ordinality)"
+);
 
 /// Arguments of `ord version`.
 #[derive(Debug, Default, Args)]
@@ -26,6 +40,7 @@ pub fn version(_args: &VersionArgs, ctx: &super::RunContext) -> Result<(), CliEr
                 obj.field_str("binary", "ord");
                 obj.field_str("version", env!("CARGO_PKG_VERSION"));
                 obj.field_str("package", "pqvcs-cli");
+                obj.field_str("commit", BUILD_COMMIT_SHA);
             });
         });
     }

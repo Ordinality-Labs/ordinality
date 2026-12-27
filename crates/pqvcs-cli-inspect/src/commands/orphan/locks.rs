@@ -67,11 +67,11 @@ pub(super) fn scan_stale_locks_and_roots(
             items.push(OrphanItem {
                 class: OrphanClass::StaleLockOrRoot,
                 id: ".ord/lock".to_owned(),
-                summary: "repository lock file (.ord/lock) is missing (run 'ord status' or 'ord verify' to recreate it automatically)"
+                summary: "repository lock file (.ord/lock) is missing (run 'ord doctor --fix', 'ord status', or 'ord verify' to recreate it automatically)"
                     .to_owned(),
                 reachable_elsewhere: false,
                 reachability_locations: Vec::new(),
-                recovery: RecoveryGuidance::command("ord status"),
+                recovery: RecoveryGuidance::command("ord doctor --fix"),
                 blocks_gc: true,
             });
         }
@@ -108,9 +108,7 @@ pub(super) fn scan_stale_locks_and_roots(
                 ),
                 reachable_elsewhere: false,
                 reachability_locations: Vec::new(),
-                recovery: RecoveryGuidance::manual(format!(
-                    "confirm no agent wrapper is running for run {short}, then delete '.ord/runs/{run_hex}/active'"
-                )),
+                recovery: RecoveryGuidance::command("ord doctor --fix"),
                 blocks_gc: true,
             });
         }
@@ -240,10 +238,7 @@ fn scan_linked_workspace_roots(repo: &Repo, idx: &OpIndex, items: &mut Vec<Orpha
                     shell_quote(&escape(ws_id.as_bytes()))
                 ))
             } else {
-                RecoveryGuidance::manual(format!(
-                    "restore the missing workspace directory '{}' or delete the stale '.ord/workspaces/{ws_id}' metadata directory",
-                    escape(recorded.as_bytes())
-                ))
+                RecoveryGuidance::command("ord doctor --fix")
             };
             items.push(OrphanItem {
                 class: OrphanClass::StaleLockOrRoot,
@@ -264,7 +259,7 @@ fn scan_linked_workspace_roots(repo: &Repo, idx: &OpIndex, items: &mut Vec<Orpha
 /// Detects cross-OS foreign path formats (M9b R12/R13):
 /// - On Windows (`is_windows == true`): WSL paths like `/mnt/c/...`
 /// - On Unix/Linux (`is_windows == false`): Windows drive paths like `C:\...` or `C:/...`
-fn detect_foreign_path(path: &str, is_windows: bool) -> Option<&'static str> {
+pub(crate) fn detect_foreign_path(path: &str, is_windows: bool) -> Option<&'static str> {
     if is_windows {
         let rest = path.strip_prefix("/mnt/")?;
         let mut chars = rest.chars();

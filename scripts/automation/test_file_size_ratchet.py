@@ -35,6 +35,7 @@ class FileSizeRatchetTests(unittest.TestCase):
         allowlist: dict[str, int],
         test_allowlist: dict[str, int] | None = None,
         max_lines: int = 1000,
+        inline_test_allowlist: dict[str, int] | None = None,
     ) -> Path:
         baseline = root / "scripts" / "file-size-ratchet-baseline.json"
         baseline.parent.mkdir(parents=True, exist_ok=True)
@@ -44,6 +45,8 @@ class FileSizeRatchetTests(unittest.TestCase):
         }
         if test_allowlist is not None:
             payload["test_allowlist"] = test_allowlist
+        if inline_test_allowlist is not None:
+            payload["inline_test_allowlist"] = inline_test_allowlist
         baseline.write_text(
             json.dumps(payload, indent=2) + "\n",
             encoding="utf-8",
@@ -100,8 +103,57 @@ class FileSizeRatchetTests(unittest.TestCase):
         self.assertEqual(self.mod.classify_source(".opencode/plugin/entire.spec.ts"), "test")
 
         self.assertIsNone(self.mod.classify_source("crates/demo/script.sh"))
-        self.assertIsNone(self.mod.classify_source("infra/pulumi/index.ts"))
+        self.assertEqual(self.mod.classify_source("infra/pulumi/index.ts"), "production")
         self.assertIsNone(self.mod.classify_source("index.html"))
+
+    def test_classify_newly_tracked_roots(self) -> None:
+        self.assertEqual(self.mod.classify_source("sidecars/ord-tui/src/ui.rs"), "production")
+        self.assertEqual(
+            self.mod.classify_source("sidecars/sentry-telemetry/src/telemetry.rs"), "production"
+        )
+        self.assertEqual(self.mod.classify_source("sidecars/ord-tui/src/app/tests.rs"), "test")
+        self.assertEqual(self.mod.classify_source("sidecars/ord-tui/src/ui_tests.rs"), "test")
+        self.assertEqual(
+            self.mod.classify_source("sidecars/ord-tui/src/ui/tests/helper.rs"), "test"
+        )
+        self.assertEqual(self.mod.classify_source("sidecars/ord-tui/tests/integration.rs"), "test")
+        self.assertIsNone(self.mod.classify_source("sidecars/ord-tui/build.rs"))
+
+        self.assertEqual(
+            self.mod.classify_source("editors/vscode/src/providers.ts"), "production"
+        )
+        self.assertEqual(
+            self.mod.classify_source("editors/vscode/src/providers.test.ts"), "test"
+        )
+        self.assertEqual(self.mod.classify_source("infra/pulumi/index.ts"), "production")
+        self.assertEqual(self.mod.classify_source("infra/pulumi/policy/index.ts"), "production")
+        self.assertEqual(self.mod.classify_source("infra/pulumi/tests/stack.spec.ts"), "test")
+        self.assertEqual(self.mod.classify_source("actions/sign/run.sh"), "production")
+        self.assertEqual(
+            self.mod.classify_source("actions/export-gha-cache-env/index.js"), "production"
+        )
+        self.assertEqual(self.mod.classify_source("actions/sign/selftest.sh"), "test")
+
+    def test_enforces_ratchet_across_newly_tracked_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            baseline = self._write_baseline(root, {}, {})
+            self._write_lines(root / "sidecars" / "ord-tui" / "src" / "ui.rs", 1001)
+            self._write_lines(root / "sidecars" / "ord-tui" / "tests" / "integration.rs", 1002)
+            self._write_lines(root / "editors" / "vscode" / "src" / "providers.ts", 1003)
+            self._write_lines(root / "infra" / "pulumi" / "index.ts", 1004)
+            self._write_lines(root / "actions" / "sign" / "run.sh", 1005)
+
+            res = self.mod.check_ratchet(root, baseline)
+            self.assertEqual(res.prod_checked, 4)
+            self.assertEqual(res.test_checked, 1)
+            self.assertEqual(len(res.violations), 5)
+            joined = "\n".join(res.violations)
+            self.assertIn("sidecars/ord-tui/src/ui.rs", joined)
+            self.assertIn("sidecars/ord-tui/tests/integration.rs", joined)
+            self.assertIn("editors/vscode/src/providers.ts", joined)
+            self.assertIn("infra/pulumi/index.ts", joined)
+            self.assertIn("actions/sign/run.sh", joined)
 
     def test_enforces_ratchet_on_script_and_web_files_across_roots(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -490,6 +542,176 @@ class FileSizeRatchetTests(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("path not found", result.stderr)
+
+    def test_count_inline_test_lines_ignores_non_module_cfg_test_and_literals(self) -> None:
+        src = (
+            "// #[cfg(test)]\n"
+            "// mod commented_out {\n"
+            "//     fn a() {}\n"
+            "// }\n"
+            "/* /* nested comment\n"
+            "#[cfg(test)]\n"
+            "mod nested_comment_mod {\n"
+            "    fn b() {}\n"
+            "} */\n"
+            "*/\n"
+            'const S: &str = "#[cfg(test)] mod in_str { fn c() {} }";\n'
+            'const R: &str = r#"#[cfg(test)]\nmod in_raw {\n    fn d() {}\n}"#;\n'
+            "struct CheckoutCtx {\n"
+            "    #[cfg(test)]\n"
+            "    listing_reads: usize,\n"
+            "    #[cfg(all(test, unix))]\n"
+            "    other_alias_checks: usize,\n"
+            "    #[cfg(test)]\n"
+            "    force_link_fallback: bool,\n"
+            "}\n"
+            "#[cfg(test)]\n"
+            "fn helper_only() -> usize { 1 }\n"
+            "#[cfg(not(test))]\n"
+            "mod prod_only {\n"
+            "    pub fn run() {}\n"
+            "}\n"
+            "#[cfg(test)]\n"
+            "mod tests;\n"
+        )
+        self.assertEqual(self.mod.count_inline_test_lines(src), 0)
+
+    def test_count_inline_test_lines_counts_inline_test_modules(self) -> None:
+        src = (
+            "pub fn prod() -> i32 { 42 }\n"
+            "\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::*;\n"
+            "    #[test]\n"
+            "    fn works() {\n"
+            "        assert_eq!(prod(), 42);\n"
+            "    }\n"
+            "}\n"
+            "\n"
+            "#[allow(dead_code)]\n"
+            "#[cfg(all(unix, test))]\n"
+            "pub(crate) mod unix_tests {\n"
+            "    #[test]\n"
+            "    fn unix_only() {}\n"
+            "}\n"
+        )
+        # First block: lines 3..10 = 8 lines; second block: lines 13..17 = 5 lines.
+        self.assertEqual(self.mod.count_inline_test_lines(src), 13)
+
+    def test_rejects_new_inline_cfg_test_module_and_enforces_baseline(self) -> None:
+        inline_mod = (
+            "pub fn prod() -> i32 { 1 }\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn ok() {}\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            allow_rel = "crates/demo/src/legacy.rs"
+            new_crate_rel = "crates/demo/src/fresh.rs"
+            new_sidecar_rel = "sidecars/tui/src/panel.rs"
+            ext_rel = "crates/demo/src/clean.rs"
+            test_file_rel = "crates/demo/src/clean/tests.rs"
+
+            baseline = self._write_baseline(
+                root,
+                {},
+                {},
+                inline_test_allowlist={allow_rel: 5},
+            )
+            (root / allow_rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / allow_rel).write_text(inline_mod, encoding="utf-8")
+            (root / new_crate_rel).write_text(inline_mod, encoding="utf-8")
+            (root / new_sidecar_rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / new_sidecar_rel).write_text(inline_mod, encoding="utf-8")
+            (root / ext_rel).write_text("pub fn ok() {}\n#[cfg(test)]\nmod tests;\n", encoding="utf-8")
+            (root / test_file_rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / test_file_rel).write_text(inline_mod, encoding="utf-8")
+
+            res = self.mod.check_ratchet(root, baseline)
+            self.assertEqual(res.inline_test_allowlisted, 1)
+            self.assertEqual(len(res.violations), 2)
+            joined = "\n".join(res.violations)
+            self.assertIn(new_crate_rel, joined)
+            self.assertIn(new_sidecar_rel, joined)
+            self.assertIn("sibling tests.rs", joined)
+            self.assertIn("#[cfg(test)] mod tests;", joined)
+            self.assertNotIn(allow_rel, joined)
+            self.assertNotIn(ext_rel, joined)
+            self.assertNotIn(test_file_rel, joined)
+
+            # Growing an allowlisted inline test module by 1 line fails.
+            (root / allow_rel).write_text(inline_mod.replace("fn ok() {}", "fn ok() {\n    }"), encoding="utf-8")
+            res_grew = self.mod.check_ratchet(root, baseline, paths=[allow_rel])
+            self.assertEqual(len(res_grew.violations), 1)
+            self.assertIn("exceeds recorded inline_test_allowlist baseline of 5 lines (+1 lines)", res_grew.violations[0])
+
+    def test_inline_test_slack_and_tighten_and_write_baseline(self) -> None:
+        mod_5 = "pub fn a() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() {}\n}\n"
+        mod_7 = "pub fn a() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() {\n        let _ = 1;\n    }\n}\n"
+        clean = "pub fn a() {}\n#[cfg(test)]\nmod tests;\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shrank = "crates/demo/src/shrank.rs"
+            stale = "crates/demo/src/stale.rs"
+            grew = "crates/demo/src/grew.rs"
+            missing = "crates/demo/src/missing.rs"
+            new_inline = "crates/demo/src/new_inline.rs"
+
+            baseline = self._write_baseline(
+                root,
+                {},
+                {},
+                inline_test_allowlist={
+                    shrank: 10,
+                    stale: 8,
+                    grew: 5,
+                    missing: 12,
+                },
+            )
+            (root / shrank).parent.mkdir(parents=True, exist_ok=True)
+            (root / shrank).write_text(mod_5, encoding="utf-8")
+            (root / stale).write_text(clean, encoding="utf-8")
+            (root / grew).write_text(mod_7, encoding="utf-8")
+            (root / new_inline).write_text(mod_5, encoding="utf-8")
+
+            # Check slack catches loose, stale (0-line), and missing entries.
+            res = self.mod.check_ratchet(root, baseline, check_slack=True)
+            slack_joined = "\n".join(res.slack_violations)
+            self.assertEqual(len(res.slack_violations), 3)
+            self.assertIn(shrank, slack_joined)
+            self.assertIn(stale, slack_joined)
+            self.assertIn(missing, slack_joined)
+
+            # Respects slack_tolerance for loose inline caps (still flags stale/missing).
+            res_tol = self.mod.check_ratchet(root, baseline, check_slack=True, slack_tolerance=5)
+            self.assertEqual(len(res_tol.slack_violations), 2)
+            tol_joined = "\n".join(res_tol.slack_violations)
+            self.assertNotIn(shrank, tol_joined)
+            self.assertIn(stale, tol_joined)
+            self.assertIn(missing, tol_joined)
+
+            # Tighten lowers shrank, prunes stale/missing, keeps grew at 5, never adds new_inline.
+            self.assertEqual(self.mod.tighten_baseline(root, baseline), 0)
+            updated = json.loads(baseline.read_text(encoding="utf-8"))
+            self.assertEqual(updated["inline_test_allowlist"], {shrank: 5, grew: 5})
+            self.assertNotIn(stale, updated["inline_test_allowlist"])
+            self.assertNotIn(missing, updated["inline_test_allowlist"])
+            self.assertNotIn(new_inline, updated["inline_test_allowlist"])
+
+            # Write-baseline records current non-zero inline test modules cleanly.
+            self.assertEqual(self.mod.write_baseline(root, baseline, 1000), 0)
+            rewritten = json.loads(baseline.read_text(encoding="utf-8"))
+            self.assertEqual(
+                rewritten["inline_test_allowlist"],
+                {grew: 7, new_inline: 5, shrank: 5},
+            )
+            res_after = self.mod.check_ratchet(root, baseline, check_slack=True)
+            self.assertEqual(res_after.all_violations, [])
 
 
 if __name__ == "__main__":

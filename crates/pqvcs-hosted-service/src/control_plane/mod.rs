@@ -22,8 +22,8 @@ use pqvcs_hosted_store::transaction::{
 use pqvcs_hosted_store::HostedAuditReplay;
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
-use pqvcs_server_hosted::hosted_scope::HostOutcome;
-use pqvcs_server_proofs::change_proof::{sha384, ProofSignatureVerifier};
+use pqvcs_server_hosted_runtime::hosted_scope::HostOutcome;
+use pqvcs_server_proofs_change::change_proof::{sha384, ProofSignatureVerifier};
 use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 
 pub(crate) const SUBJECT: &[u8] = b"hosted-control-plane";
@@ -290,6 +290,11 @@ pub(crate) trait FencedOperationExecutor {
         request: OperationRequest,
     ) -> Result<TransactionSuccess, TransactionFailure>;
     fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
+    fn read_audit_payloads_after(
+        &mut self,
+        subject: &[u8],
+        after_audit_id: i64,
+    ) -> Result<Vec<(i64, Vec<u8>)>, StorageFailure>;
     fn abort_pending_operation(
         &mut self,
         operation: &[u8],
@@ -319,6 +324,14 @@ where
     }
     fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
         TransactionCoordinator::read_audit_payloads(self, subject)
+    }
+
+    fn read_audit_payloads_after(
+        &mut self,
+        subject: &[u8],
+        after_audit_id: i64,
+    ) -> Result<Vec<(i64, Vec<u8>)>, StorageFailure> {
+        TransactionCoordinator::read_audit_payloads_after(self, subject, after_audit_id)
     }
 
     fn abort_pending_operation(
