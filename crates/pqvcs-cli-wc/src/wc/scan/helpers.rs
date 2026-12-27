@@ -250,6 +250,27 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+pub(super) fn take_symlink_metadata_log_state() -> Option<Vec<std::path::PathBuf>> {
+    SYMLINK_METADATA_LOG.with(|log| log.borrow_mut().take())
+}
+
+#[cfg(test)]
+pub(super) fn set_symlink_metadata_log_state(state: Option<Vec<std::path::PathBuf>>) {
+    SYMLINK_METADATA_LOG.with(|log| {
+        *log.borrow_mut() = state;
+    });
+}
+
+#[cfg(test)]
+pub(super) fn append_symlink_metadata_log(paths: Vec<std::path::PathBuf>) {
+    SYMLINK_METADATA_LOG.with(|log| {
+        if let Some(existing) = log.borrow_mut().as_mut() {
+            existing.extend(paths);
+        }
+    });
+}
+
 pub(super) fn symlink_metadata(path: &Path) -> io::Result<fs::Metadata> {
     #[cfg(test)]
     SYMLINK_METADATA_LOG.with(|log| {

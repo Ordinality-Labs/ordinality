@@ -62,6 +62,39 @@ fn scan_revision_with_store_and_rules_inner(
     check_portability: bool,
     retain_snapshot_tree: bool,
 ) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_rules_configured(
+        repo,
+        idx,
+        include,
+        path_scope,
+        preserve_conflicts,
+        scan_store,
+        change_time,
+        git_rules,
+        cached_wc_state,
+        check_portability,
+        retain_snapshot_tree,
+        None,
+        parallel::PARALLEL_MIN_ENTRIES,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_revision_with_store_and_rules_configured(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    path_scope: &[Vec<u8>],
+    preserve_conflicts: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    change_time: Option<u64>,
+    git_rules: GitWcRules,
+    cached_wc_state: Option<WcState>,
+    check_portability: bool,
+    retain_snapshot_tree: bool,
+    worker_override: Option<usize>,
+    parallel_min_entries: usize,
+) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
     let view_id = idx
@@ -133,10 +166,7 @@ fn scan_revision_with_store_and_rules_inner(
         Vec::new()
     };
     let watch_seen = build_watch_seen(&opaque, &old, &old_state);
-    let mut scan = Scan {
-        batch: scan_store,
-        alg: repo.config().hash,
-        params: ChunkerParams::default(),
+    let input = ScanInput {
         max_new: repo.config().max_new_file_size,
         include: &resolved_include,
         path_scope: normalized_scope,
@@ -144,17 +174,23 @@ fn scan_revision_with_store_and_rules_inner(
         old: &old,
         old_state: &old_state,
         started,
-        rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
         symlinks_as_files: git_rules.symlinks_as_files,
         folding,
         skip_paths,
         skip_folded,
+        watch_seen,
+    };
+    let mut scan = Scan {
+        batch: scan_store,
+        alg: repo.config().hash,
+        params: ChunkerParams::default(),
+        input,
+        rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
         visited_old: vec![false; old.len()],
         entry_delta: BTreeMap::new(),
         visited_records: vec![false; old_state.records.len()],
         upserts: BTreeMap::new(),
         gains_freshness: false,
-        watch_seen,
         seen: HashSet::new(),
         kept,
         small_batch: Vec::new(),
@@ -167,8 +203,14 @@ fn scan_revision_with_store_and_rules_inner(
     let excludes_read = scan.add_excludes(repo.root(), repo.dir(), git_rules.excludes.as_deref());
     // Steps 1 to 3.
     let initial_in_scope = !scan.has_path_scope();
+    let max_workers = worker_override.unwrap_or_else(parallel::default_worker_budget);
     if excludes_read {
-        scan.walk(repo.root(), b"", false, initial_in_scope)?;
+        scan.walk_root(
+            repo.root(),
+            initial_in_scope,
+            max_workers,
+            parallel_min_entries,
+        )?;
         scan.flush_small_batch()?;
     }
     scan.preserve_unscoped();
@@ -274,6 +316,8 @@ fn scan_revision_with_store_and_rules_inner(
 }
 
 mod batch;
+mod parallel;
+mod parallel_worker;
 mod paths;
 mod walk;
 use batch::PendingSmallFile;
@@ -297,63 +341,38 @@ pub(super) enum ScopeMatch {
     InScope,
 }
 
-/// One Snapshot's working state.
-struct Scan<'a> {
-    batch: &'a dyn ObjectStore,
-    alg: HashAlgorithm,
-    params: ChunkerParams,
-    max_new: u64,
-    include: &'a [Vec<u8>],
+/// Read-only traversal inputs shared across coordinator and parallel worker
+/// threads during working-copy scanning.
+pub(super) struct ScanInput<'a> {
+    pub(super) max_new: u64,
+    pub(super) include: &'a [Vec<u8>],
     /// Optional walk scope limiting filesystem traversal to matching paths and
     /// their ancestor directories (empty means walk the entire repository).
     /// Separate from `include` so `max_new_file_size` is never bypassed.
-    path_scope: Vec<Vec<u8>>,
+    pub(super) path_scope: Vec<Vec<u8>>,
     /// Folded keys of `path_scope` when `folding.any()` is true.
-    scope_folded: Vec<Vec<u8>>,
+    pub(super) scope_folded: Vec<Vec<u8>>,
     /// The Working_Copy_Change's Tree, by path.
-    old: &'a FlatEntries,
-    old_state: &'a WcState,
-    started: u64,
-    rules: IgnoreRules,
+    pub(super) old: &'a FlatEntries,
+    pub(super) old_state: &'a WcState,
+    pub(super) started: u64,
     /// Whether plain files written for symlinks read back as symlinks.
-    symlinks_as_files: bool,
+    pub(super) symlinks_as_files: bool,
     /// How names compare on the working copy's volume.
-    folding: NameFolding,
+    pub(super) folding: NameFolding,
     /// Paths kept from the previous Tree without reading disk (Git sparse
     /// checkout skip-worktree paths and targeted conflict paths preserved for
     /// `ord resolve`).
-    skip_paths: BTreeSet<Vec<u8>>,
+    pub(super) skip_paths: BTreeSet<Vec<u8>>,
     /// Folded keys of `skip_paths` when `folding.any()` is true.
-    skip_folded: BTreeSet<Vec<u8>>,
-    /// Tracks which `old` indices remain live in the logical new Tree.
-    visited_old: Vec<bool>,
-    /// Added or modified entries relative to `old` during the walk and
-    /// `add_back`; missing-path deletions (`None`) are appended in Step 5.
-    entry_delta: BTreeMap<Vec<u8>, Option<Entry>>,
-    /// Tracks which `old_state.records` indices remain live in the new state.
-    visited_records: Vec<bool>,
-    /// Added or modified `WcRecord`s relative to `old_state.records`.
-    upserts: BTreeMap<Vec<u8>, WcRecord>,
-    /// Whether any unchanged record newly satisfies `is_fresh` at `started`.
-    gains_freshness: bool,
+    pub(super) skip_folded: BTreeSet<Vec<u8>>,
     /// Special paths (`opaque` submodules and `Unmaterialized`, `Pending`, or
     /// unwritten `ConflictWritten` records) whose on-disk presence `add_back`
     /// queries via `seen`.
-    watch_seen: HashSet<&'a [u8]>,
-    /// Watched paths found on disk.
-    seen: HashSet<&'a [u8]>,
-    /// Paths whose previous entries and records are kept as they were.
-    kept: Vec<Vec<u8>>,
-    /// Bounded accumulator of pre-encoded small-file `Blob`s awaiting `put_batch`.
-    small_batch: Vec<PendingSmallFile<'a>>,
-    /// Total encoded bytes currently buffered in `small_batch`.
-    small_batch_bytes: usize,
-    /// Reusable 256 KiB read buffer for streamed file reads, allocated lazily.
-    read_buf: Vec<u8>,
-    report: SnapshotReport,
+    pub(super) watch_seen: HashSet<&'a [u8]>,
 }
 
-impl<'a> Scan<'a> {
+impl<'a> ScanInput<'a> {
     pub(super) fn has_path_scope(&self) -> bool {
         !self.path_scope.is_empty()
     }
@@ -400,14 +419,92 @@ impl<'a> Scan<'a> {
         self.scope_match(path) == ScopeMatch::InScope
     }
 
+    /// Whether `path` matches a skip-worktree or preserved-conflict entry
+    /// (exact or under the volume's `NameFolding`).
+    pub(super) fn is_skipped(&self, path: &[u8]) -> bool {
+        if self.skip_paths.is_empty() {
+            return false;
+        }
+        if self.skip_paths.contains(path) {
+            return true;
+        }
+        self.folding.any()
+            && self
+                .skip_folded
+                .contains(&folded_path_key(self.folding, path))
+    }
+
+    /// Whether the Working_Copy_Change's Tree has a non-directory entry at
+    /// `path` or below, or WC_State has a Checkout record there (a Pending_Path
+    /// that Checkout wanted removed has no entry, but must still be looked at).
+    pub(super) fn tracked_under(&self, path: &[u8]) -> bool {
+        self.old
+            .any_under(path, |entry| entry.kind != EntryKind::Directory)
+            || self
+                .old_state
+                .records
+                .any_under(path, |r| !matches!(r.state, PathState::Normal(_)))
+    }
+
+    /// Whether `path` is watched for `seen` tracking.
+    pub(super) fn is_watched(&self, path: &[u8]) -> bool {
+        !self.watch_seen.is_empty() && self.watch_seen.contains(path)
+    }
+}
+
+/// One Snapshot's working state (coordinator-only mutable accumulators plus
+/// read-only [`ScanInput`]).
+struct Scan<'a> {
+    batch: &'a dyn ObjectStore,
+    alg: HashAlgorithm,
+    params: ChunkerParams,
+    input: ScanInput<'a>,
+    rules: IgnoreRules,
+    /// Tracks which `old` indices remain live in the logical new Tree.
+    visited_old: Vec<bool>,
+    /// Added or modified entries relative to `old` during the walk and
+    /// `add_back`; missing-path deletions (`None`) are appended in Step 5.
+    entry_delta: BTreeMap<Vec<u8>, Option<Entry>>,
+    /// Tracks which `old_state.records` indices remain live in the new state.
+    visited_records: Vec<bool>,
+    /// Added or modified `WcRecord`s relative to `old_state.records`.
+    upserts: BTreeMap<Vec<u8>, WcRecord>,
+    /// Whether any unchanged record newly satisfies `is_fresh` at `started`.
+    gains_freshness: bool,
+    /// Watched paths found on disk.
+    seen: HashSet<&'a [u8]>,
+    /// Paths whose previous entries and records are kept as they were.
+    kept: Vec<Vec<u8>>,
+    /// Bounded accumulator of pre-encoded small-file `Blob`s awaiting `put_batch`.
+    small_batch: Vec<PendingSmallFile<'a>>,
+    /// Total encoded bytes currently buffered in `small_batch`.
+    small_batch_bytes: usize,
+    /// Reusable 256 KiB read buffer for streamed file reads, allocated lazily.
+    read_buf: Vec<u8>,
+    report: SnapshotReport,
+}
+
+impl<'a> Scan<'a> {
+    pub(super) fn has_path_scope(&self) -> bool {
+        self.input.has_path_scope()
+    }
+
+    pub(super) fn scope_match(&self, path: &[u8]) -> ScopeMatch {
+        self.input.scope_match(path)
+    }
+
+    pub(super) fn in_path_scope(&self, path: &[u8]) -> bool {
+        self.input.in_path_scope(path)
+    }
+
     /// Preserves tracked entries and `WcState` records outside `path_scope`
     /// untouched from `old` / `old_state`.
     fn preserve_unscoped(&mut self) {
         if !self.has_path_scope() {
             return;
         }
-        let old = self.old;
-        let old_state = self.old_state;
+        let old = self.input.old;
+        let old_state = self.input.old_state;
         for (idx, (k, _)) in old.iter().enumerate() {
             if !self.in_path_scope(k)
                 && !self.overlaps_new_entry(k)
@@ -425,26 +522,26 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn warn(&mut self, w: Warning) {
+    pub(super) fn warn(&mut self, w: Warning) {
         self.report.warnings.push(w);
     }
 
-    fn mark_seen(&mut self, path: &[u8]) {
-        if !self.watch_seen.is_empty()
-            && let Some(&watched) = self.watch_seen.get(path)
+    pub(super) fn mark_seen(&mut self, path: &[u8]) {
+        if !self.input.watch_seen.is_empty()
+            && let Some(&watched) = self.input.watch_seen.get(path)
         {
             self.seen.insert(watched);
         }
     }
 
-    fn unmark_seen(&mut self, path: &[u8]) {
+    pub(super) fn unmark_seen(&mut self, path: &[u8]) {
         if !self.seen.is_empty() {
             self.seen.remove(path);
         }
     }
 
     /// Keeps `path`'s previous entries and records, and warns (Requirement 8.8).
-    fn unreadable(&mut self, path: &[u8], error: &dyn fmt::Display) {
+    pub(super) fn unreadable(&mut self, path: &[u8], error: &dyn fmt::Display) {
         self.kept.push(path.to_vec());
         self.warn(Warning::Unreadable {
             path: path.to_vec(),
@@ -454,24 +551,24 @@ impl<'a> Scan<'a> {
 
     /// Records a `WcRecord` for `path` in the delta tracker without rebuilding
     /// a full `WcState` map.
-    fn record_state_only(&mut self, path: &[u8], new_rec: WcRecord) {
-        if let Some(idx) = self.old_state.records.index_of(path) {
+    pub(super) fn record_state_only(&mut self, path: &[u8], new_rec: WcRecord) {
+        if let Some(idx) = self.input.old_state.records.index_of(path) {
             if let Some(slot) = self.visited_records.get_mut(idx) {
                 *slot = true;
             }
-            if let Some((_, old_rec)) = self.old_state.records.get_index(idx)
+            if let Some((_, old_rec)) = self.input.old_state.records.get_index(idx)
                 && *old_rec == new_rec
             {
                 self.upserts.remove(path);
                 if !self.gains_freshness
-                    && !self.old_state.is_fresh(
+                    && !self.input.old_state.is_fresh(
                         old_rec,
                         old_rec.size,
                         old_rec.mtime_ns,
                         old_rec.fingerprint,
                     )
                     && WcState::is_fresh_at(
-                        self.started,
+                        self.input.started,
                         old_rec,
                         old_rec.size,
                         old_rec.mtime_ns,
@@ -489,7 +586,7 @@ impl<'a> Scan<'a> {
     /// Removes `path` from the tracked state delta.
     fn remove_state_record(&mut self, path: &[u8]) {
         self.upserts.remove(path);
-        if let Some(idx) = self.old_state.records.index_of(path)
+        if let Some(idx) = self.input.old_state.records.index_of(path)
             && let Some(slot) = self.visited_records.get_mut(idx)
         {
             *slot = false;
@@ -497,15 +594,9 @@ impl<'a> Scan<'a> {
     }
 
     /// Whether the Working_Copy_Change's Tree has a non-directory entry at
-    /// `path` or below, or WC_State has a Checkout record there (a Pending_Path
-    /// that Checkout wanted removed has no entry, but must still be looked at).
-    fn tracked_under(&self, path: &[u8]) -> bool {
-        self.old
-            .any_under(path, |entry| entry.kind != EntryKind::Directory)
-            || self
-                .old_state
-                .records
-                .any_under(path, |r| !matches!(r.state, PathState::Normal(_)))
+    /// `path` or below, or WC_State has a Checkout record there.
+    pub(super) fn tracked_under(&self, path: &[u8]) -> bool {
+        self.input.tracked_under(path)
     }
 
     /// Returns the entry currently live at `path` in the logical new Tree.
@@ -513,10 +604,10 @@ impl<'a> Scan<'a> {
         if let Some(Some(entry)) = self.entry_delta.get(path) {
             return Some(entry);
         }
-        if let Some(idx) = self.old.index_of(path)
+        if let Some(idx) = self.input.old.index_of(path)
             && self.visited_old.get(idx).copied().unwrap_or(false)
         {
-            return self.old.get_index(idx).map(|(_, e)| e);
+            return self.input.old.get_index(idx).map(|(_, e)| e);
         }
         None
     }
@@ -526,7 +617,8 @@ impl<'a> Scan<'a> {
         if self.entry_delta.contains_key(path) {
             return true;
         }
-        self.old
+        self.input
+            .old
             .index_of(path)
             .is_some_and(|idx| self.visited_old.get(idx).copied().unwrap_or(false))
     }
@@ -540,12 +632,12 @@ impl<'a> Scan<'a> {
         if path.is_empty() {
             return self.visited_old.iter().any(|&v| v);
         }
-        if let Some(idx) = self.old.index_of(path)
+        if let Some(idx) = self.input.old.index_of(path)
             && self.visited_old.get(idx).copied().unwrap_or(false)
         {
             return true;
         }
-        let desc = self.old.descendant_indices(path);
+        let desc = self.input.old.descendant_indices(path);
         self.visited_old
             .get(desc)
             .is_some_and(|slice| slice.iter().any(|&v| v))
@@ -554,11 +646,12 @@ impl<'a> Scan<'a> {
     /// Records `entry` at `path` in the logical new Tree without allocating or
     /// inserting into `entry_delta` when it matches `old`.
     pub(super) fn set_logical_entry(&mut self, path: Vec<u8>, entry: Entry) {
-        if let Some(idx) = self.old.index_of(&path) {
+        if let Some(idx) = self.input.old.index_of(&path) {
             if let Some(slot) = self.visited_old.get_mut(idx) {
                 *slot = true;
             }
             if self
+                .input
                 .old
                 .get_index(idx)
                 .is_some_and(|(_, old_entry)| *old_entry == entry)
@@ -577,7 +670,7 @@ impl<'a> Scan<'a> {
         let delta_gone = keys_under(&self.entry_delta, &path);
         for k in &delta_gone {
             self.entry_delta.remove(k);
-            if let Some(idx) = self.old.index_of(k)
+            if let Some(idx) = self.input.old.index_of(k)
                 && let Some(slot) = self.visited_old.get_mut(idx)
             {
                 *slot = false;
@@ -588,19 +681,19 @@ impl<'a> Scan<'a> {
             removed_any = true;
         }
         if path.is_empty() {
-            for idx in 0..self.old.len() {
+            for idx in 0..self.input.old.len() {
                 if self.visited_old.get(idx).copied().unwrap_or(false) {
                     if let Some(slot) = self.visited_old.get_mut(idx) {
                         *slot = false;
                     }
-                    if let Some((k, _)) = self.old.get_index(idx) {
+                    if let Some((k, _)) = self.input.old.get_index(idx) {
                         self.remove_state_record(k);
                     }
                     removed_any = true;
                 }
             }
         } else {
-            if let Some(idx) = self.old.index_of(&path)
+            if let Some(idx) = self.input.old.index_of(&path)
                 && self.visited_old.get(idx).copied().unwrap_or(false)
             {
                 if let Some(slot) = self.visited_old.get_mut(idx) {
@@ -609,13 +702,13 @@ impl<'a> Scan<'a> {
                 self.remove_state_record(&path);
                 removed_any = true;
             }
-            let desc = self.old.descendant_indices(&path);
+            let desc = self.input.old.descendant_indices(&path);
             for idx in desc {
                 if self.visited_old.get(idx).copied().unwrap_or(false) {
                     if let Some(slot) = self.visited_old.get_mut(idx) {
                         *slot = false;
                     }
-                    if let Some((k, _)) = self.old.get_index(idx) {
+                    if let Some((k, _)) = self.input.old.get_index(idx) {
                         self.remove_state_record(k);
                     }
                     removed_any = true;
@@ -624,7 +717,7 @@ impl<'a> Scan<'a> {
         }
         for ancestor in ancestors(&path) {
             let mut was_live = self.entry_delta.remove(ancestor).is_some();
-            if let Some(idx) = self.old.index_of(ancestor)
+            if let Some(idx) = self.input.old.index_of(ancestor)
                 && self.visited_old.get(idx).copied().unwrap_or(false)
             {
                 if let Some(slot) = self.visited_old.get_mut(idx) {
@@ -661,7 +754,7 @@ impl<'a> Scan<'a> {
             Err((path, error)) => {
                 self.kept.push(Vec::new());
                 self.warn(Warning::Unreadable {
-                    path: shown_path(root, &path, self.folding.case),
+                    path: shown_path(root, &path, self.input.folding.case),
                     error,
                 });
                 false
@@ -678,8 +771,8 @@ impl<'a> Scan<'a> {
 
     /// Step 4, and the paths kept in step 3.
     fn add_back(&mut self, opaque: &[Vec<u8>]) {
-        let old = self.old;
-        let old_state = self.old_state;
+        let old = self.input.old;
+        let old_state = self.input.old_state;
         for prefix in std::mem::take(&mut self.kept) {
             for (k, e) in old.iter_under(&prefix) {
                 self.put_entry(k.to_vec(), e.clone());
