@@ -555,7 +555,7 @@ fn pack_first_reads_avoid_loose_probes_and_loose_fallback_avoids_force_rescan() 
     let b2 = encoded_blob(b"pack-first-two");
     let id1 = store.put(&b1).unwrap();
     let id2 = store.put(&b2).unwrap();
-    store.pack_objects(&[id1.clone(), id2.clone()]).unwrap();
+    let initial_pack = store.pack_objects(&[id1.clone(), id2.clone()]).unwrap();
     store
         .remove_loose_objects(&[id1.clone(), id2.clone()])
         .unwrap();
@@ -577,9 +577,12 @@ fn pack_first_reads_avoid_loose_probes_and_loose_fallback_avoids_force_rescan() 
     let snap = store.pack_cache().read_snapshot().unwrap();
     assert_eq!(store.get_with_snapshot(&id1, &snap).unwrap(), b1);
     assert_eq!(store.get_with_snapshot(&id2, &snap).unwrap(), b2);
-    let _repacked = store
-        .pack_prepared_objects(Vec::new(), &[id1.clone(), id2.clone()])
+    // Pack a strict subset so the new pack has a distinct content-addressed path
+    // and does not attempt to rename over the open cached handle on Windows.
+    let repacked = store
+        .pack_prepared_objects(Vec::new(), std::slice::from_ref(&id1))
         .unwrap();
+    assert_ne!(repacked.pack_path, initial_pack.pack_path);
     assert_eq!(store.loose_probe_count().saturating_sub(loose_before), 0);
 
     // Loose-only object in a mixed repository falls back once to loose storage
