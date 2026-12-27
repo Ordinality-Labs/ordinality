@@ -282,11 +282,60 @@
     };
   }
 
+  function bindMobileNavDrawer(options) {
+    var opts = options || {};
+    var trigger = resolveElement(opts.trigger);
+    var panel = resolveElement(opts.panel);
+    var initialFocusEl = resolveElement(opts.initialFocusEl);
+    var setOverlayOpen = opts.setOverlayOpen;
+    var desktopBreakpoint =
+      typeof opts.desktopBreakpoint === 'number' && opts.desktopBreakpoint > 0
+        ? opts.desktopBreakpoint
+        : 960;
+    if (!trigger || !panel || typeof setOverlayOpen !== 'function') {
+      return { close: function () {} };
+    }
+    function isOpen() {
+      return panel.classList.contains('is-open');
+    }
+    function open() {
+      setOverlayOpen(panel, trigger, true, { initialFocusEl: initialFocusEl });
+    }
+    function close() {
+      if (!isOpen()) return;
+      setOverlayOpen(panel, trigger, false);
+    }
+    trigger.addEventListener('click', function () {
+      if (isOpen()) {
+        close();
+      } else {
+        open();
+      }
+    });
+    var desktopMql =
+      typeof global.matchMedia === 'function'
+        ? global.matchMedia('(min-width: ' + (desktopBreakpoint + 1) + 'px)')
+        : null;
+    function syncViewport() {
+      if (isOpen() && ((desktopMql && desktopMql.matches) || global.innerWidth > desktopBreakpoint)) {
+        close();
+      }
+    }
+    if (desktopMql && typeof desktopMql.addEventListener === 'function') {
+      desktopMql.addEventListener('change', syncViewport);
+    }
+    if (typeof global.addEventListener === 'function') {
+      global.addEventListener('resize', syncViewport);
+    }
+    return { isOpen: isOpen, open: open, close: close };
+  }
+
   global.OrdAriaState = {
     syncPressedGroup: syncPressedGroup,
     syncCurrentGroup: syncCurrentGroup,
     syncDisclosure: syncDisclosure,
     syncRangeValueText: syncRangeValueText,
     bindStickyMobileMenu: bindStickyMobileMenu,
+    bindMobileNavDrawer: bindMobileNavDrawer,
   };
 })(window);
