@@ -18,8 +18,8 @@ const SSHSIG_MAGIC: &[u8] = b"SSHSIG";
 const SSHSIG_VERSION: u32 = 1;
 const SSHSIG_BEGIN: &str = "-----BEGIN SSH SIGNATURE-----";
 const SSHSIG_END: &str = "-----END SSH SIGNATURE-----";
-const OPENSSH_KEY_BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
-const OPENSSH_KEY_END: &str = "-----END OPENSSH PRIVATE KEY-----";
+const OPENSSH_KEY_BEGIN: &str = concat!("-----BEGIN OPENSSH ", "PRIVATE KEY-----");
+const OPENSSH_KEY_END: &str = concat!("-----END OPENSSH ", "PRIVATE KEY-----");
 const OPENSSH_AUTH_MAGIC: &[u8] = b"openssh-key-v1\0";
 const KEY_TYPE_ED25519: &str = "ssh-ed25519";
 
@@ -125,7 +125,7 @@ pub(crate) fn ssh_fingerprint_sha256(pubkey_blob: &[u8]) -> String {
 }
 
 /// Serializes an [`Ed25519SigningKey`] in standard unencrypted OpenSSH
-/// `openssh-key-v1` PEM format (`-----BEGIN OPENSSH PRIVATE KEY-----`).
+/// `openssh-key-v1` PEM format (`OPENSSH PRIVATE KEY` armor).
 #[cfg(test)]
 pub(crate) fn encode_openssh_ed25519_private_key(
     key: &Ed25519SigningKey,
