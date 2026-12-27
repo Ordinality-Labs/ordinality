@@ -1,0 +1,85 @@
+name: Ruleset Sync Remediation
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply planned ruleset 29454572 updates (requires maintainer approval)
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ruleset-sync-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Dry-run ruleset 29454572 sync plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Generate dry-run ruleset sync plan
+        env:
+          RULESET_AUDIT_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p ruleset-sync-plan
+          python3 scripts/automation/ruleset_sync.py \
+            --apply \
+            --dry-run \
+            --token-env RULESET_AUDIT_TOKEN \
+            --repo "${GITHUB_REPOSITORY}" \
+            > ruleset-sync-plan/planned-ruleset-payload.json
+          {
+            echo "## Ruleset 29454572 Dry-Run Plan"
+            echo ""
+            echo "Planned \`PUT /repos/${GITHUB_REPOSITORY}/rulesets/29454572\` payload:"
+            echo ""
+            echo '```json'
+            cat ruleset-sync-plan/planned-ruleset-payload.json
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+      - name: Upload dry-run ruleset sync plan
+        if: always() && hashFiles('ruleset-sync-plan/**') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ruleset-sync-dry-run-plan
+          path: ruleset-sync-plan/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  apply:
+    name: Apply ruleset 29454572 sync (maintainer-gated)
+    needs: plan
+    if: ${{ inputs.apply == true }}
+    environment:
+      name: ruleset-remediation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Apply ruleset 29454572 updates
+        env:
+          RULESET_SYNC_TOKEN: ${{ secrets.RULESET_SYNC_TOKEN }}
+        run: |
+          python3 scripts/automation/ruleset_sync.py \
+            --apply \
+            --token-env RULESET_SYNC_TOKEN \
+            --repo "${GITHUB_REPOSITORY}"
+      - name: Verify zero ruleset drift after apply
+        env:
+          RULESET_SYNC_TOKEN: ${{ secrets.RULESET_SYNC_TOKEN }}
+        run: |
+          python3 scripts/automation/ruleset_sync.py \
+            --verify \
+            --token-env RULESET_SYNC_TOKEN \
+            --repo "${GITHUB_REPOSITORY}"
