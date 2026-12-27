@@ -26,7 +26,7 @@
     "crates/pqvcs-hosted-net/src/lib.rs": 2292,
     "crates/pqvcs-hosted-net/src/tls.rs": 1097,
     "crates/pqvcs-hosted-service/src/daemon_backup.rs": 1086,
-    "crates/pqvcs-hosted-store/src/lib.rs": 1961,
+    "crates/pqvcs-hosted-store/src/lib.rs": 1942,
     "crates/pqvcs-hosted-store/src/recovery.rs": 1996,
     "crates/pqvcs-hosted-store/src/transaction.rs": 1593,
     "crates/pqvcs-m8-production-adapter/src/lib.rs": 1521,

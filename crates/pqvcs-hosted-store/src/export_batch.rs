@@ -4,68 +4,35 @@ use std::ops::Range;
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::StoragePath;
 
-use crate::pool::{DurableTx, PooledClient};
-use crate::{
-    decode_digest, export_part_path, fresh_fence, sha384, ChunkedExportManifest, CORRUPT,
-    MAX_EXPORT_BLOB_BYTES,
+use crate::batch_write::{
+    deduplicate_chunks, insert_chunk_batch_checked, insert_unique_chunks_bounded,
+    ChunkBatchWriteTx, EXPORT_OBJECT_WRITE_BATCH_MAX_ROWS, INSERT_OBJECTS_BATCH_SQL,
 };
+#[cfg(test)]
+use crate::batch_write::{
+    partition_chunk_write_batches, verify_chunk_lengths_batch, INSERT_CHUNKS_BATCH_SQL,
+    SELECT_CHUNK_LENGTHS_BATCH_SQL,
+};
+use crate::pool::{DurableTx, PooledClient};
+use crate::{export_part_path, sha384, ChunkedExportManifest, CORRUPT, MAX_EXPORT_BLOB_BYTES};
 
-/// Maximum aggregate chunk payload bytes per batched `chunks` INSERT statement.
-pub(crate) const EXPORT_CHUNK_WRITE_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
-/// Maximum number of chunk rows per batched `chunks` INSERT statement.
-pub(crate) const EXPORT_CHUNK_WRITE_BATCH_MAX_ROWS: usize = 64;
-/// Maximum number of part rows per batched `objects` INSERT statement.
-pub(crate) const EXPORT_OBJECT_WRITE_BATCH_MAX_ROWS: usize = 256;
 /// Maximum estimated payload bytes per batched export part SELECT statement.
 pub(crate) const EXPORT_CHUNK_READ_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum number of part paths per batched export part SELECT statement.
 pub(crate) const EXPORT_CHUNK_READ_BATCH_MAX_ROWS: usize = 64;
-
-pub(crate) const INSERT_CHUNKS_BATCH_SQL: &str =
-    "INSERT INTO pqvcs_hosted_store.chunks(scope_key,digest,body) \
-     SELECT $1,u.digest,u.body \
-     FROM unnest($2::bytea[],$3::bytea[]) AS u(digest,body) \
-     ON CONFLICT(scope_key,digest) DO NOTHING";
-
-pub(crate) const SELECT_CHUNK_LENGTHS_BATCH_SQL: &str = "SELECT digest,octet_length(body) \
-     FROM pqvcs_hosted_store.chunks \
-     WHERE scope_key=$1 AND digest=ANY($2::bytea[])";
-
-pub(crate) const INSERT_OBJECTS_BATCH_SQL: &str =
-    "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) \
-     SELECT $1,u.path,u.digest,$4,$5 \
-     FROM unnest($2::bytea[],$3::bytea[]) AS u(path,digest) \
-     ON CONFLICT(scope_key,path) DO NOTHING";
 
 pub(crate) const SELECT_EXPORT_PARTS_BATCH_SQL: &str = "SELECT o.path,o.digest,c.body \
      FROM pqvcs_hosted_store.objects o \
      JOIN pqvcs_hosted_store.chunks c ON c.scope_key=o.scope_key AND c.digest=o.digest \
      WHERE o.scope_key=$1 AND o.path=ANY($2::bytea[])";
 
-/// Unique chunk digest and borrowed payload slice.
-pub(crate) type UniqueChunk<'a> = ([u8; 48], &'a [u8]);
 /// Raw row returned by `SELECT_EXPORT_PARTS_BATCH_SQL`: `(path, o.digest, c.body)`.
 pub(crate) type FetchedExportPartRow = (Vec<u8>, Vec<u8>, Vec<u8>);
 
 /// Minimal write-side SQL boundary for chunked export transactions so production
 /// PostgreSQL execution and unit/regression tests exercise the exact same
 /// deduplication, batching, conflict-check, and fencing logic.
-pub(crate) trait ChunkedExportWriteTx {
-    fn allocate_fence(&mut self) -> Result<u64, StorageFailure>;
-
-    fn insert_chunks_batch(
-        &mut self,
-        scope_key: &[u8; 48],
-        digests: &[&[u8]],
-        bodies: &[&[u8]],
-    ) -> Result<u64, StorageFailure>;
-
-    fn select_chunk_lengths_batch(
-        &mut self,
-        scope_key: &[u8; 48],
-        digests: &[&[u8]],
-    ) -> Result<Vec<([u8; 48], usize)>, StorageFailure>;
-
+pub(crate) trait ChunkedExportWriteTx: ChunkBatchWriteTx {
     fn insert_objects_batch(
         &mut self,
         scope_key: &[u8; 48],
@@ -86,37 +53,6 @@ pub(crate) trait ChunkedExportReadClient {
 }
 
 impl ChunkedExportWriteTx for DurableTx<'_> {
-    fn allocate_fence(&mut self) -> Result<u64, StorageFailure> {
-        fresh_fence(self)
-    }
-
-    fn insert_chunks_batch(
-        &mut self,
-        scope_key: &[u8; 48],
-        digests: &[&[u8]],
-        bodies: &[&[u8]],
-    ) -> Result<u64, StorageFailure> {
-        self.execute(
-            INSERT_CHUNKS_BATCH_SQL,
-            &[&&scope_key[..], &digests, &bodies],
-        )
-    }
-
-    fn select_chunk_lengths_batch(
-        &mut self,
-        scope_key: &[u8; 48],
-        digests: &[&[u8]],
-    ) -> Result<Vec<([u8; 48], usize)>, StorageFailure> {
-        let rows = self.query(SELECT_CHUNK_LENGTHS_BATCH_SQL, &[&&scope_key[..], &digests])?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let digest = decode_digest(&row.get::<_, Vec<u8>>(0))?;
-            let existing_len = usize::try_from(row.get::<_, i32>(1)).map_err(|_| CORRUPT)?;
-            out.push((digest, existing_len));
-        }
-        Ok(out)
-    }
-
     fn insert_objects_batch(
         &mut self,
         scope_key: &[u8; 48],
@@ -157,62 +93,6 @@ impl ChunkedExportReadClient for PooledClient {
     }
 }
 
-/// Deduplicates chunks by digest in first-seen order before sending them to PostgreSQL.
-pub(crate) fn deduplicate_chunks<'a>(
-    chunks: &[&'a [u8]],
-    chunk_digests: &[[u8; 48]],
-) -> Result<Vec<UniqueChunk<'a>>, StorageFailure> {
-    if chunks.len() != chunk_digests.len() {
-        return Err(CORRUPT);
-    }
-    let mut seen: BTreeMap<[u8; 48], &'a [u8]> = BTreeMap::new();
-    let mut unique = Vec::with_capacity(chunks.len());
-    for (&chunk, &digest) in chunks.iter().zip(chunk_digests.iter()) {
-        if let Some(&prior) = seen.get(&digest) {
-            if prior != chunk {
-                return Err(CORRUPT);
-            }
-            continue;
-        }
-        seen.insert(digest, chunk);
-        unique.push((digest, chunk));
-    }
-    Ok(unique)
-}
-
-/// Partitions unique chunks into contiguous non-empty ranges bounded by
-/// `max_bytes` and `max_rows`. A single chunk larger than `max_bytes` is placed
-/// in its own 1-row batch so progress is always guaranteed.
-pub(crate) fn partition_chunk_write_batches(
-    unique_chunks: &[([u8; 48], &[u8])],
-    max_bytes: usize,
-    max_rows: usize,
-) -> Vec<Range<usize>> {
-    if unique_chunks.is_empty() {
-        return Vec::new();
-    }
-    let row_cap = max_rows.max(1);
-    let mut ranges = Vec::new();
-    let mut start = 0usize;
-    let mut batch_bytes = 0usize;
-    let mut batch_rows = 0usize;
-
-    for (idx, (_, body)) in unique_chunks.iter().enumerate() {
-        let len = body.len();
-        if batch_rows > 0 && (batch_rows >= row_cap || batch_bytes.saturating_add(len) > max_bytes)
-        {
-            ranges.push(start..idx);
-            start = idx;
-            batch_bytes = 0;
-            batch_rows = 0;
-        }
-        batch_bytes = batch_bytes.saturating_add(len);
-        batch_rows += 1;
-    }
-    ranges.push(start..unique_chunks.len());
-    ranges
-}
-
 /// Partitions `0..chunk_count` into contiguous non-empty read batches bounded by
 /// both estimated payload bytes (`max_bytes`) and row count (`max_rows`).
 pub(crate) fn partition_read_batches(
@@ -234,53 +114,6 @@ pub(crate) fn partition_read_batches(
         start = end;
     }
     ranges
-}
-
-/// Verifies that every expected chunk in a conflicted batch exists in the
-/// returned `(digest, octet_length)` rows with the exact expected byte length.
-pub(crate) fn verify_chunk_lengths_batch(
-    expected: &[([u8; 48], &[u8])],
-    rows: Vec<([u8; 48], usize)>,
-) -> Result<(), StorageFailure> {
-    if rows.len() != expected.len() {
-        return Err(CORRUPT);
-    }
-    let mut stored_lengths = BTreeMap::new();
-    for (digest, len) in rows {
-        if stored_lengths.insert(digest, len).is_some() {
-            return Err(CORRUPT);
-        }
-    }
-    if stored_lengths.len() != expected.len() {
-        return Err(CORRUPT);
-    }
-    for &(digest, body) in expected {
-        if stored_lengths.get(&digest).copied() != Some(body.len()) {
-            return Err(CORRUPT);
-        }
-    }
-    Ok(())
-}
-
-/// Inserts a batch of unique `(digest, body)` chunks, running one batched
-/// length verification query only if PostgreSQL reported a conflict.
-fn insert_chunk_batch_checked<T: ChunkedExportWriteTx>(
-    tx: &mut T,
-    scope_key: &[u8; 48],
-    batch: &[([u8; 48], &[u8])],
-) -> Result<(), StorageFailure> {
-    let digests: Vec<&[u8]> = batch.iter().map(|(d, _)| d.as_slice()).collect();
-    let bodies: Vec<&[u8]> = batch.iter().map(|(_, b)| *b).collect();
-    let inserted = tx.insert_chunks_batch(scope_key, &digests, &bodies)?;
-    let expected_count = u64::try_from(batch.len()).map_err(|_| StorageFailure::BoundsExceeded)?;
-    if inserted == expected_count {
-        return Ok(());
-    }
-    if inserted > expected_count {
-        return Err(CORRUPT);
-    }
-    let stored_rows = tx.select_chunk_lengths_batch(scope_key, &digests)?;
-    verify_chunk_lengths_batch(batch, stored_rows)
 }
 
 /// Executes the batched chunked-export publish transaction:
@@ -313,13 +146,7 @@ pub(crate) fn publish_chunked_export_tx<T: ChunkedExportWriteTx>(
     let generation_bytes = 0u64.to_be_bytes();
     let fence_bytes = fence.to_be_bytes();
 
-    for range in partition_chunk_write_batches(
-        &unique_chunks,
-        EXPORT_CHUNK_WRITE_BATCH_MAX_BYTES,
-        EXPORT_CHUNK_WRITE_BATCH_MAX_ROWS,
-    ) {
-        insert_chunk_batch_checked(tx, scope_key, &unique_chunks[range])?;
-    }
+    insert_unique_chunks_bounded(tx, scope_key, &unique_chunks)?;
 
     let mut obj_start = 0usize;
     while obj_start < part_paths.len() {
@@ -452,7 +279,7 @@ pub(crate) fn read_chunked_export_parts<R: ChunkedExportReadClient>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{decode_chunked_export_manifest, encode_chunked_export_manifest};
+    use crate::{decode_chunked_export_manifest, decode_digest, encode_chunked_export_manifest};
 
     #[derive(Default)]
     struct MockStats {
@@ -500,7 +327,7 @@ mod tests {
         }
     }
 
-    impl ChunkedExportWriteTx for MockExportDb {
+    impl ChunkBatchWriteTx for MockExportDb {
         fn allocate_fence(&mut self) -> Result<u64, StorageFailure> {
             self.stats.fence_calls += 1;
             let f = self.next_fence;
@@ -547,7 +374,9 @@ mod tests {
             }
             Ok(rows)
         }
+    }
 
+    impl ChunkedExportWriteTx for MockExportDb {
         fn insert_objects_batch(
             &mut self,
             scope_key: &[u8; 48],

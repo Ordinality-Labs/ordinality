@@ -18,7 +18,9 @@ use postgres::{config::SslMode, Client, Config as PgConfig};
 use postgres_native_tls::MakeTlsConnector;
 use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
 use pqvcs_server_error::{BackendErrorKind, StorageFailure};
-use pqvcs_server_foundation::storage::HostedArchiveStore;
+use pqvcs_server_foundation::storage::{
+    CreateExclusiveOutcome, HostedArchiveStore, StorageFs, StoragePath,
+};
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 
 fn sha384(bytes: &[u8]) -> [u8; 48] {
@@ -437,4 +439,90 @@ fn benchmark_chunked_export_baseline_vs_batched() {
         assert!(batch_pub_sql < base_pub_sql as u64 / 5);
         assert!(batch_read_sql < base_read_sql as u64 / 5);
     }
+}
+
+#[test]
+#[ignore = "requires live TLS PostgreSQL HA cluster via PQVCS_TEST_PG_URL"]
+fn create_exclusive_batch_verifies_created_rows_and_reduces_sql_round_trips() {
+    let url = pg_url();
+    let pem = ca_pem();
+    let scope = unique_scope(91);
+    let mut store = build_store(&url, pem, scope, 256 * 1024);
+    store.install_schema().expect("install schema");
+
+    // Warm up the pool so TLS handshakes and initial probes are excluded.
+    let warm_path = StoragePath::parse(b"exclusive-batch/warm").expect("warm path");
+    store
+        .create_exclusive(&warm_path, b"warm")
+        .expect("warm write");
+
+    // 1. 64 distinct objects within one 8 MiB / 64-row budget.
+    let count = 64usize;
+    let paths: Vec<StoragePath> = (0..count)
+        .map(|i| {
+            StoragePath::parse(format!("exclusive-batch/obj/{i:04}").as_bytes()).expect("path")
+        })
+        .collect();
+    let payloads: Vec<Vec<u8>> = (0..count)
+        .map(|i| format!("exclusive-payload-{i:04}").into_bytes())
+        .collect();
+    let batch: Vec<(&StoragePath, &[u8])> = paths
+        .iter()
+        .zip(payloads.iter())
+        .map(|(p, b)| (p, b.as_slice()))
+        .collect();
+
+    let before = store.pool_stats();
+    let outcomes = store
+        .create_exclusive_batch(&batch)
+        .expect("batched create_exclusive_batch");
+    let after = store.pool_stats();
+    let sql_rts = after.sql_round_trips - before.sql_round_trips;
+
+    assert_eq!(outcomes.len(), count);
+    assert!(outcomes
+        .iter()
+        .all(|o| *o == CreateExclusiveOutcome::Created));
+    // Expected: BEGIN + 1 fence + 1 chunk insert + 1 object insert + COMMIT + 1 verify SELECT = 6
+    // (plus at most 1-2 cached probe refreshes), far below 3 * 64 = 192 per-item statements.
+    assert!(
+        sql_rts <= 10,
+        "expected O(1) <= 10 SQL round-trips for 64-object batch, got {sql_rts}"
+    );
+
+    // 2. Partial conflict + shared payload + in-batch duplicate path.
+    let new_path = StoragePath::parse(b"exclusive-batch/new-a").expect("new path");
+    let shared_path = StoragePath::parse(b"exclusive-batch/new-b").expect("shared path");
+    let mixed_outcomes = store
+        .create_exclusive_batch(&[
+            (&paths[0], payloads[0].as_slice()),
+            (&new_path, b"shared-body"),
+            (&shared_path, b"shared-body"),
+            (&new_path, b"shared-body"),
+        ])
+        .expect("mixed batch");
+    assert_eq!(
+        mixed_outcomes,
+        vec![
+            CreateExclusiveOutcome::AlreadyExists,
+            CreateExclusiveOutcome::Created,
+            CreateExclusiveOutcome::Created,
+            CreateExclusiveOutcome::AlreadyExists,
+        ]
+    );
+
+    // 3. All-existing retry skips commit and post-commit verification.
+    let before_retry = store.pool_stats();
+    let retry_outcomes = store
+        .create_exclusive_batch(&batch)
+        .expect("all-existing retry");
+    let after_retry = store.pool_stats();
+    let retry_sql_rts = after_retry.sql_round_trips - before_retry.sql_round_trips;
+    assert!(retry_outcomes
+        .iter()
+        .all(|o| *o == CreateExclusiveOutcome::AlreadyExists));
+    assert!(
+        retry_sql_rts <= 8,
+        "expected O(1) <= 8 SQL round-trips for all-existing retry, got {retry_sql_rts}"
+    );
 }

@@ -41,6 +41,8 @@ use pqvcs_wire::hosted_enrollment::HostedScope;
 use pqvcs_wire::sha384;
 
 #[cfg(feature = "postgres")]
+mod batch_write;
+#[cfg(feature = "postgres")]
 mod export_batch;
 #[cfg(feature = "postgres")]
 mod journal;
@@ -708,39 +710,17 @@ impl StorageFs for PgHostedStore {
             if bytes.len() > self.config.max_object_bytes {
                 return Err(StorageFailure::BoundsExceeded);
             }
-            prepared.push((path.as_bytes(), sha384(bytes), *bytes));
+            prepared.push(batch_write::PreparedExclusiveItem {
+                path_bytes: path.as_bytes(),
+                digest: sha384(bytes),
+                bytes,
+            });
         }
 
         let mut client = self.checkout()?;
         let mut tx = client.begin_durable(self.config.statement_timeout)?;
-        let mut outcomes = Vec::with_capacity(prepared.len());
-        let mut created = Vec::new();
-        for (path_bytes, digest, bytes) in prepared {
-            Self::insert_chunk_with_digest(&mut tx, &self.scope_key, digest, bytes)?;
-            let fence = fresh_fence(&mut tx)?;
-            let inserted = tx.execute(
-                "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING",
-                &[
-                    &&self.scope_key[..],
-                    &path_bytes,
-                    &&digest[..],
-                    &&0u64.to_be_bytes()[..],
-                    &&fence.to_be_bytes()[..],
-                ],
-            )?;
-            if inserted == 1 {
-                outcomes.push(CreateExclusiveOutcome::Created);
-                created.push(ExpectedBatchObject {
-                    path_bytes,
-                    digest,
-                    fence: FenceToken::new(fence),
-                });
-            } else if inserted == 0 {
-                outcomes.push(CreateExclusiveOutcome::AlreadyExists);
-            } else {
-                return Err(CORRUPT);
-            }
-        }
+        let batch_write::ExclusiveBatchTxResult { outcomes, created } =
+            batch_write::create_exclusive_batch_tx(&mut tx, &self.scope_key, &prepared)?;
 
         if created.is_empty() {
             return Ok(outcomes);
@@ -1781,10 +1761,11 @@ fn finalize_read_at_slice(
     Ok(expected)
 }
 #[cfg(feature = "postgres")]
-struct ExpectedBatchObject {
-    path_bytes: Vec<u8>,
-    digest: [u8; 48],
-    fence: FenceToken,
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ExpectedBatchObject {
+    pub(crate) path_bytes: Vec<u8>,
+    pub(crate) digest: [u8; 48],
+    pub(crate) fence: FenceToken,
 }
 
 #[cfg(feature = "postgres")]
