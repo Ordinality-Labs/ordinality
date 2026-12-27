@@ -10,6 +10,8 @@ use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
 
 mod alias;
+#[cfg(test)]
+mod alias_tests;
 mod color;
 #[cfg(test)]
 mod color_tests;
@@ -34,7 +36,7 @@ pub use in_process::{run_in_process, InProcessOutput};
 use alias::expand_cli_aliases_from;
 #[cfg(test)]
 use alias::scan_leading_for_alias;
-use fast_path::{match_fast_path, run_fast_path, FastPathCommand};
+use fast_path::{match_fast_path, run_fast_path, FastPath, FastPathCommand};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};
@@ -818,6 +820,54 @@ fn finish_exit_code(
     }
 }
 
+fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
+    if fast.command == FastPathCommand::Version
+        && fast.change_dir.is_empty()
+        && fast.repository.is_none()
+    {
+        let presentation = Presentation {
+            verbosity: fast.verbosity(),
+            ..if fast.is_json() {
+                Presentation::json()
+            } else {
+                Presentation::plain()
+            }
+        };
+        presentation.verbose("running command: version");
+        let ctx = RunContext::without_directory(presentation);
+        let result = version::version(&VersionArgs {}, &ctx);
+        return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
+    }
+    let is_json = fast.is_json();
+    let ui_prefs = if is_json {
+        UiPreferences::default()
+    } else {
+        load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
+    };
+    let presentation = Presentation::resolve_with_prefs(
+        fast.color,
+        fast.no_pager,
+        None,
+        is_json,
+        fast.verbosity(),
+        &ui_prefs,
+    );
+    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let result = run_fast_path(fast, None, None, presentation, ui_prefs.pager);
+    if result.is_ok() {
+        return ExitCode::SUCCESS;
+    }
+    let ctx = match RunContext::current() {
+        Ok(ctx) => ctx.with_presentation(presentation),
+        Err(e) => {
+            let rendered = e.diagnostic().render_terminal();
+            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+            return ExitCode::FAILURE;
+        }
+    };
+    ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx))
+}
+
 /// Parse command-line arguments and execute the requested `ord` subcommand,
 /// returning the process exit code (0 success, 1 failure, 2 usage error,
 /// 3 incomplete proof evidence).
@@ -833,47 +883,7 @@ pub fn run_binary() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         if let Some(fast) = match_fast_path(rest) {
-            if fast.command == FastPathCommand::Version
-                && fast.change_dir.is_empty()
-                && fast.repository.is_none()
-            {
-                let presentation = if fast.is_json() {
-                    Presentation::json()
-                } else {
-                    Presentation::plain()
-                };
-                let ctx = RunContext::without_directory(presentation);
-                let result = version::version(&VersionArgs {}, &ctx);
-                return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
-            }
-            let is_json = fast.is_json();
-            let ui_prefs = if is_json {
-                UiPreferences::default()
-            } else {
-                load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
-            };
-            let presentation = Presentation::resolve_with_prefs(
-                None,
-                false,
-                None,
-                is_json,
-                Verbosity::Normal,
-                &ui_prefs,
-            );
-            let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-            let result = run_fast_path(&fast, None, None, presentation, ui_prefs.pager);
-            if result.is_ok() {
-                return ExitCode::SUCCESS;
-            }
-            let ctx = match RunContext::current() {
-                Ok(ctx) => ctx.with_presentation(presentation),
-                Err(e) => {
-                    let rendered = e.diagnostic().render_terminal();
-                    helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-                    return ExitCode::FAILURE;
-                }
-            };
-            return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
+            return execute_fast_path_binary(&fast);
         }
     }
 
@@ -892,6 +902,11 @@ pub fn run_binary() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(rest) = expanded_args.get(1..)
+        && let Some(fast) = match_fast_path(rest)
+    {
+        return execute_fast_path_binary(&fast);
+    }
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
         Err(err) => {

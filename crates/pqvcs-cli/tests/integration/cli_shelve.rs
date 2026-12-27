@@ -153,7 +153,7 @@ fn stash_unified_named_show_apply_pop_undo_and_verify() {
     let show_out = ok(ord.run(["stash", "show", "feature-wip"]));
     let show_text = stdout(&show_out);
     assert!(show_text.contains("feature-wip"), "{show_text}");
-    assert!(show_text.contains("Message: auth refactor"), "{show_text}");
+    assert!(show_text.contains("Message:  auth refactor"), "{show_text}");
     assert!(show_text.contains("+line 2 edited"), "{show_text}");
     assert!(show_text.contains("new_file.txt"), "{show_text}");
 
@@ -184,13 +184,13 @@ fn stash_unified_named_show_apply_pop_undo_and_verify() {
     assert!(stdout(&pop_out).contains("popped"), "{}", stdout(&pop_out));
     assert_eq!(read(&ord, "auth.txt"), b"line 1\nline 2 edited\nline 3\n");
     assert_eq!(read(&ord, "new_file.txt"), b"brand new\n");
-    assert!(stdout(&ok(ord.run(["stash", "list"]))).trim().is_empty());
+    assert_eq!(stdout(&ok(ord.run(["stash", "list"]))).trim(), "no stashes");
 
     // Undo pop restores stash and clean working copy; undo push restores dirty working copy.
     ok(ord.run(["undo"]));
     assert!(stdout(&ok(ord.run(["stash", "list"]))).contains("feature-wip"));
     ok(ord.run(["undo"]));
-    assert!(stdout(&ok(ord.run(["stash", "list"]))).trim().is_empty());
+    assert_eq!(stdout(&ok(ord.run(["stash", "list"]))).trim(), "no stashes");
     assert_eq!(read(&ord, "auth.txt"), b"line 1\nline 2 edited\nline 3\n");
 
     ok(ord.run(["verify"]));
@@ -223,7 +223,7 @@ fn stash_push_path_scoped_and_reapply() {
     ok(ord.run(["stash", "pop", "only-a"]));
     assert_eq!(read(&ord, "a.txt"), b"a-wip\n");
     assert_eq!(read(&ord, "b.txt"), b"b-wip\n");
-    assert!(stdout(&ok(ord.run(["stash", "list"]))).trim().is_empty());
+    assert_eq!(stdout(&ok(ord.run(["stash", "list"]))).trim(), "no stashes");
     ok(ord.run(["verify"]));
 }
 
@@ -261,7 +261,7 @@ fn stash_pop_preserves_entry_on_conflict_and_allows_resolve_then_drop() {
         "{}",
         stdout(&pop_clean)
     );
-    assert!(stdout(&ok(ord.run(["stash", "list"]))).trim().is_empty());
+    assert_eq!(stdout(&ok(ord.run(["stash", "list"]))).trim(), "no stashes");
     assert_eq!(
         read(&ord, "shared.txt"),
         b"line 1 from stash\nline 2\nline 3\nline 4\nline 5 urgent fix\n"
@@ -319,7 +319,7 @@ fn stash_pop_preserves_entry_on_conflict_and_allows_resolve_then_drop() {
 
     // Drop the preserved stash after resolving; verify passes.
     ok(ord.run(["stash", "drop", "conflict-stash"]));
-    assert!(stdout(&ok(ord.run(["stash", "list"]))).trim().is_empty());
+    assert_eq!(stdout(&ok(ord.run(["stash", "list"]))).trim(), "no stashes");
     ok(ord.run(["verify"]));
 }
 
@@ -359,12 +359,12 @@ fn deprecated_shelve_alias_routes_to_stash_with_stderr_notice() {
     let shelve_pop = ok(ord.run(["shelve", "pop", "my-shelf"]));
     assert!(stderr(&shelve_pop).contains("'ord shelve' is deprecated"));
     assert_eq!(read(&ord, "app.txt"), b"v2\n");
-    assert!(stdout(&ok(ord.run(["stash", "list"]))).trim().is_empty());
+    assert_eq!(stdout(&ok(ord.run(["stash", "list"]))).trim(), "no stashes");
 
     ok(ord.run(["undo"]));
     assert!(stdout(&ok(ord.run(["stash", "list"]))).contains("[my-shelf]"));
     ok(ord.run(["shelve", "drop", "my-shelf"]));
-    assert!(stdout(&ok(ord.run(["stash", "list"]))).trim().is_empty());
+    assert_eq!(stdout(&ok(ord.run(["stash", "list"]))).trim(), "no stashes");
     ok(ord.run(["undo"]));
     assert!(stdout(&ok(ord.run(["stash", "list"]))).contains("[my-shelf]"));
     ok(ord.run(["verify"]));
@@ -658,5 +658,109 @@ fn stash_mutating_commands_refuse_active_git_operation_unless_force() {
 
     // Drop succeeds with --force.
     ok(ord.run(["stash", "drop", "blocked", "--force"]));
-    assert!(stdout(&ok(ord.run(["stash", "list"]))).trim().is_empty());
+    assert_eq!(stdout(&ok(ord.run(["stash", "list"]))).trim(), "no stashes");
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            i += 2;
+            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+        } else {
+            let ch = s[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+#[test]
+fn shelve_styling_parity_empty_hint_and_quiet_mode() {
+    let ord = OrdHarness::shared("shelve-style-parity");
+    init_repo(&ord);
+    write(&ord, "f.txt", b"v1\n");
+    save(&ord, "base");
+
+    // Empty list emits dim empty-state hint with strip_ansi(colored) == plain.
+    let empty_plain_out = ok(ord.run(["--color=never", "shelve", "list"]));
+    let empty_plain = stdout(&empty_plain_out);
+    assert!(stderr(&empty_plain_out).contains("'ord shelve' is deprecated"));
+    let empty_color = stdout(&ok(ord.run(["--color=always", "shelve", "list"])));
+    assert_eq!(empty_plain, "no stashes\n");
+    assert!(empty_color.contains('\x1b'));
+    assert_eq!(strip_ansi(&empty_color), empty_plain);
+
+    write(&ord, "f.txt", b"v2\n");
+    write(&ord, "g.txt", b"new\n");
+    let push_color = stdout(&ok(ord.run([
+        "--color=always",
+        "shelve",
+        "push",
+        "styled-shelf",
+        "-m",
+        "wip \x1b[31mred\x1b[0m",
+    ])));
+    assert!(push_color.contains('\x1b'));
+    assert!(!push_color.contains("\x1b[31mred"));
+    assert!(
+        strip_ansi(&push_color).contains("(styled-shelf):"),
+        "{}",
+        strip_ansi(&push_color)
+    );
+
+    // List renders styled names, timestamps, file counts, and matches plain when stripped.
+    let list_plain = stdout(&ok(ord.run([
+        "--color=never",
+        "--time=utc",
+        "shelve",
+        "list",
+    ])));
+    let list_color = stdout(&ok(ord.run([
+        "--color=always",
+        "--time=utc",
+        "shelve",
+        "list",
+    ])));
+    assert!(list_color.contains('\x1b'));
+    assert!(!list_plain.contains('\x1b'));
+    assert_eq!(strip_ansi(&list_color), list_plain);
+    assert!(list_plain.contains("2 files"), "{list_plain}");
+
+    // Show renders styled headers and matches plain when stripped.
+    let show_plain = stdout(&ok(ord.run([
+        "--color=never",
+        "--time=utc",
+        "shelve",
+        "show",
+        "styled-shelf",
+        "--stat",
+    ])));
+    let show_color = stdout(&ok(ord.run([
+        "--color=always",
+        "--time=utc",
+        "shelve",
+        "show",
+        "styled-shelf",
+        "--stat",
+    ])));
+    assert!(show_color.contains('\x1b'));
+    assert!(!show_plain.contains('\x1b'));
+    assert_eq!(strip_ansi(&show_color), show_plain);
+    assert!(
+        show_plain.contains("Stash:    stash@{0} (styled-shelf)"),
+        "{show_plain}"
+    );
+
+    // Quiet mode suppresses human mutation output.
+    let drop_quiet = stdout(&ok(ord.run(["--quiet", "shelve", "drop", "styled-shelf"])));
+    assert!(drop_quiet.is_empty(), "quiet drop stdout={drop_quiet}");
 }

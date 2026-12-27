@@ -1,7 +1,5 @@
 //! Mutating `ord stash` operations: `push`, `apply`, `pop`, and `drop`.
 
-use std::fmt::Write as _;
-
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -14,10 +12,15 @@ use super::super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::super::integrate::{after_snapshot, load_change};
 use super::super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::super::restore::{apply_restore_paths, resolve_restore_path};
-use super::super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
+use super::super::save::{id_prefix, paths_for_repo, print_snapshot_warnings};
 use super::super::shelve_store::{delete_shelf, shelf_exists};
 use super::super::undo::refuse_git_in_progress;
 use super::super::RunContext;
+use super::render::{
+    render_stash_apply_or_pop_legacy, render_stash_apply_or_pop_oplog, render_stash_conflicts,
+    render_stash_drop, render_stash_drop_legacy, render_stash_pop_dry_run_conflicts,
+    render_stash_push,
+};
 use super::{
     active_stashes, encode_stash_description, parse_stash_description, resolve_stash,
     validate_stash_name, ResolvedStash, StashApplyArgs, StashDropArgs, StashPopArgs, StashPushArgs,
@@ -234,22 +237,14 @@ pub(super) fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliErro
             });
         })
     } else {
-        let mut out = format!(
-            "stashed {} {}",
+        let out = render_stash_push(
             prefix(&stashed_change.id.render(), CHANGE_PREFIX),
-            hex_prefix(stashed_rev.digest(), HEX_PREFIX),
+            &hex_prefix(stashed_rev.digest(), HEX_PREFIX),
+            args.name.as_deref(),
+            args.message.as_deref().unwrap_or("").as_bytes(),
+            ctx.presentation().style(),
         );
-        if let Some(name) = &args.name {
-            let _ = write!(out, " ({})", escape(name.as_bytes()));
-        }
-        if let Some(msg) = &args.message
-            && !msg.is_empty()
-        {
-            out.push_str(": ");
-            out.push_str(&escape(msg.as_bytes()));
-        }
-        out.push('\n');
-        write_stdout(ctx, &out)
+        ctx.print_human(&out)
     };
 
     print_res
@@ -296,7 +291,7 @@ fn push_dry_run(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> 
             &plan.restore_target_tree,
             ctx.presentation().style(),
         )?;
-        write_stdout(ctx, &preview)
+        ctx.print_human(&preview)
     })
 }
 
@@ -499,68 +494,37 @@ fn apply_or_pop(
             });
         })
     } else {
-        let mut out = String::new();
+        let style = ctx.presentation().style();
         let verb = if dropped { "popped" } else { "applied" };
-        match &plan.resolved {
+        let mut out = match &plan.resolved {
             ResolvedStash::Oplog {
                 index,
                 entry,
                 change,
                 name,
                 message,
-            } => {
-                if let Some(n) = name {
-                    let _ = write!(
-                        out,
-                        "{verb} stash@{{{index}}} [{}] ({} {})",
-                        escape(n.as_bytes()),
-                        prefix(&change.id.render(), CHANGE_PREFIX),
-                        hex_prefix(entry.revision.digest(), HEX_PREFIX),
-                    );
-                } else {
-                    let _ = write!(
-                        out,
-                        "{verb} stash@{{{index}}} ({} {})",
-                        prefix(&change.id.render(), CHANGE_PREFIX),
-                        hex_prefix(entry.revision.digest(), HEX_PREFIX),
-                    );
-                }
-                if !message.is_empty() {
-                    out.push_str(": ");
-                    out.push_str(&escape(message));
-                }
-                out.push('\n');
-            }
+            } => render_stash_apply_or_pop_oplog(
+                verb,
+                *index,
+                name.as_deref(),
+                prefix(&change.id.render(), CHANGE_PREFIX),
+                &hex_prefix(entry.revision.digest(), HEX_PREFIX),
+                message,
+                style,
+            ),
             ResolvedStash::Legacy(shelf) => {
-                let _ = writeln!(out, "{verb} legacy shelf {}", escape(shelf.name.as_bytes()));
+                render_stash_apply_or_pop_legacy(verb, &shelf.name, style)
             }
-        }
-        if !conflict_strings.is_empty() {
-            let _ = writeln!(
-                out,
-                "conflicts in {} {}:",
-                conflict_strings.len(),
-                if conflict_strings.len() == 1 {
-                    "path"
-                } else {
-                    "paths"
-                },
-            );
-            for path in &conflict_strings {
-                let _ = writeln!(out, "  {path}");
-            }
-            if drop_on_clean {
-                let hint = plan.resolved.drop_selector_hint();
-                let _ = writeln!(
-                    out,
-                    "kept {} because conflicts occurred; run 'ord resolve' and then 'ord stash drop {hint}'",
-                    plan.resolved.display_label(),
-                );
-            } else {
-                let _ = writeln!(out, "run 'ord resolve --list' to inspect conflicts");
-            }
-        }
-        write_stdout(ctx, &out)
+        };
+        render_stash_conflicts(
+            &mut out,
+            &conflict_strings,
+            drop_on_clean,
+            &plan.resolved.display_label(),
+            &plan.resolved.drop_selector_hint(),
+            style,
+        );
+        ctx.print_human(&out)
     };
 
     let finish_res = print_res.and_then(|()| {
@@ -651,26 +615,19 @@ fn apply_or_pop_dry_run(
                 }
             }
         };
+        let style = ctx.presentation().style();
         let mut out = render_dry_run_preview(
             state.overlay,
             &header,
             &plan.current_wc.tree,
             &plan.merged_tree,
-            ctx.presentation().style(),
+            style,
         )?;
-        if !conflict_strings.is_empty() {
-            let _ = writeln!(
-                out,
-                "would create {} {}",
-                conflict_strings.len(),
-                if conflict_strings.len() == 1 {
-                    "conflict"
-                } else {
-                    "conflicts"
-                },
-            );
-        }
-        write_stdout(ctx, &out)
+        out.push_str(&render_stash_pop_dry_run_conflicts(
+            conflict_strings.len(),
+            style,
+        ));
+        ctx.print_human(&out)
     })
 }
 
@@ -734,18 +691,13 @@ pub(super) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
                     });
                 })
             } else {
-                let text = match &name {
-                    Some(n) => format!(
-                        "dropped stash@{{{index}}} [{}] ({})\n",
-                        escape(n.as_bytes()),
-                        hex_prefix(entry.revision.digest(), HEX_PREFIX),
-                    ),
-                    None => format!(
-                        "dropped stash@{{{index}}} ({})\n",
-                        hex_prefix(entry.revision.digest(), HEX_PREFIX),
-                    ),
-                };
-                write_stdout(ctx, &text)
+                let text = render_stash_drop(
+                    index,
+                    name.as_deref(),
+                    &hex_prefix(entry.revision.digest(), HEX_PREFIX),
+                    ctx.presentation().style(),
+                );
+                ctx.print_human(&text)
             };
             print_res
                 .and_then(|()| {
@@ -768,10 +720,8 @@ pub(super) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
                     });
                 })
             } else {
-                write_stdout(
-                    ctx,
-                    &format!("dropped legacy shelf {}\n", escape(shelf.name.as_bytes())),
-                )
+                let text = render_stash_drop_legacy(&shelf.name, ctx.presentation().style());
+                ctx.print_human(&text)
             };
             print_res.and_then(|()| {
                 super::super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -815,5 +765,5 @@ fn drop_dry_run(args: &StashDropArgs, ctx: &RunContext) -> Result<(), CliError> 
             escape(shelf.name.as_bytes())
         ),
     };
-    write_stdout(ctx, &text)
+    ctx.print_human(&text)
 }

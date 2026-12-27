@@ -100,7 +100,7 @@ Read-only commands take a shared read lock, do not snapshot the working copy, an
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
 - `ord agent list`, `ord agent show`, `ord agent diff`, and `ord agent policy`;
 - `ord config list`, `ord config get`, and `ord config path`;
-- `ord branch list` and `ord stash list`;
+- `ord branch list`, `ord stash list`, and `ord stash show`;
 - `ord tag list`;
 - `ord key list` and `ord key export`;
 - `ord git mapping`;
@@ -935,7 +935,7 @@ Subcommands:
 
 - `ord stash push [--name <name>] [-m <message> | --message <message>] [--force] [-n | --dry-run] [--json] [<path>...]`: snapshots uncommitted edits (or only the requested `<path>...`) as a signed stashed change, restores the stashed paths in the working copy to `@-`, and records a signed `stash_push` operation.
 - `ord stash [list] [--json]`: opens the repository with a shared read lock and lists active stashes newest-first (`stash@{0}`, ...) along with any legacy `.ord/shelves/<name>.json` entries. Bare `ord stash` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`) with `data.stashes` (and `data.legacy_shelves` when legacy manifests exist).
-- `ord stash show [<stash>] [--stat] [-U <N> | --context <N>] [--json]`: displays the diff (or `--stat` summary) between the stash's base tree and stashed tree (defaults to `stash@{0}`).
+- `ord stash show [<stash>] [--stat] [-U <N> | --context <N>] [--json]`: opens the repository with a shared read lock and displays metadata and the diff (or `--stat` summary) between the stash's base tree and stashed tree (defaults to `stash@{0}`). With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash show"`) with `stash`, `files`, and `summary`.
 - `ord stash apply [<stash>] [--force] [-n | --dry-run] [--json]`: three-way merges the stashed change (default `stash@{0}`) onto the current working copy while keeping the stash active. Overlapping edits are recorded as `EntryKind::Conflict` entries resolvable via `ord resolve`.
 - `ord stash pop [<stash>] [--force] [-n | --dry-run] [--json]`: three-way merges the stashed change (default `stash@{0}`) onto the current working copy and records a signed `stash_pop` operation to drop it only when the merge is conflict-free. If conflicts occur, the stash is preserved so you can resolve conflicts and drop it later.
 - `ord stash drop [<stash>] [--force] [-n | --dry-run] [--json]`: marks a stashed change dropped without applying it (default `stash@{0}`). Records a signed `stash_drop` operation reversible with `ord undo`.

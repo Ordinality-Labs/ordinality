@@ -4,21 +4,21 @@
 //! legacy `.ord/shelves/<name>.json` manifests.
 
 mod ops;
+mod render;
 mod show;
 
-use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::Change;
+use pqvcs_kernel::history::{Change, Tree};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
+use self::render::{render_stash_list, LegacyShelfListRow, StashListRow};
 use super::integrate::load_change;
-use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
-use super::save::write_stdout;
 use super::shelve_store::{load_all_shelves, validate_shelf_name, ShelfManifest};
 use super::RunContext;
 use crate::display::escape;
@@ -26,7 +26,7 @@ use crate::error::CliError;
 use crate::json;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
-use crate::term::format_timestamp;
+use crate::wc::tree::TreeCache;
 
 const STASH_NAME_PREFIX: &[u8] = b"stash-name: ";
 
@@ -423,43 +423,40 @@ fn list(_args: &StashListArgs, ctx: &RunContext) -> Result<(), CliError> {
         });
     }
 
+    let presentation = ctx.presentation();
+    let style = presentation.style();
     let now_ms = SystemClock.now();
-    let time_mode = ctx.presentation().time;
-    let mut out = String::new();
+    let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
+    let mut cache = TreeCache::new(repo.store());
+    let mut rows = Vec::with_capacity(stashes.len());
     for (i, entry) in stashes.iter().enumerate() {
         let change = load_change(repo.store(), &entry.revision)?;
+        let parent_tree = match change.parents.first() {
+            Some(parent) => load_change(repo.store(), parent)?.tree,
+            None => empty_tree.clone(),
+        };
+        let file_count = cache.diff_trees(&parent_tree, &change.tree)?.len();
         let (opt_name, msg) = parse_stash_description(&change.description);
-        let _ = write!(out, "stash@{{{i}}}");
-        if let Some(name) = opt_name {
-            let _ = write!(out, "  [{}]", escape(name.as_bytes()));
-        }
-        let _ = write!(
-            out,
-            "  {} {}",
-            prefix(&change.id.render(), CHANGE_PREFIX),
-            hex_prefix(entry.revision.digest(), HEX_PREFIX),
-        );
-        if !msg.is_empty() {
-            out.push_str("  ");
-            out.push_str(&escape(msg));
-        }
-        out.push('\n');
+        rows.push(StashListRow {
+            index: i,
+            name: opt_name.map(str::to_owned),
+            change_id_full: change.id.render(),
+            rev_hex_full: hex::encode(entry.revision.digest()),
+            time_ms: change.time,
+            file_count,
+            description: msg.to_vec(),
+        });
     }
-    for shelf in &legacy {
-        let ts = format_timestamp(shelf.created_at, time_mode, now_ms);
-        let _ = write!(
-            out,
-            "{}  [legacy shelf]  {ts}",
-            escape(shelf.name.as_bytes())
-        );
-        if let Some(msg) = &shelf.message
-            && !msg.is_empty()
-        {
-            out.push_str("  ");
-            out.push_str(&escape(msg.as_bytes()));
-        }
-        out.push('\n');
-    }
+    let legacy_rows: Vec<LegacyShelfListRow<'_>> = legacy
+        .iter()
+        .map(|shelf| LegacyShelfListRow {
+            name: &shelf.name,
+            time_ms: shelf.created_at,
+            message: shelf.message.as_deref(),
+        })
+        .collect();
+
+    let out = render_stash_list(&rows, &legacy_rows, style, presentation.time, now_ms);
     if !legacy.is_empty() {
         ctx.write_stderr(&format!(
             "note: found {} legacy {} in .ord/shelves/; use 'ord stash show|apply|pop|drop <name>' to inspect or migrate\n",
@@ -467,5 +464,5 @@ fn list(_args: &StashListArgs, ctx: &RunContext) -> Result<(), CliError> {
             if legacy.len() == 1 { "shelf" } else { "shelves" },
         ));
     }
-    write_stdout(ctx, &out)
+    ctx.print_paged(&out)
 }

@@ -13,15 +13,17 @@ use super::super::diff::{
     PatchRenderMode,
 };
 use super::super::integrate::load_change;
-use super::super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::super::RunContext;
+use super::render::{
+    render_legacy_shelf_show_header, render_stash_show_header, LegacyShelfShowHeader,
+    StashShowHeader,
+};
 use super::{resolve_stash, ResolvedStash, StashShowArgs};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
 use crate::prefs::{resolve_diff_context, LayeredPreferences};
 use crate::repo::{LockMode, Repo};
-use crate::term::format_timestamp;
 
 pub(super) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
@@ -122,50 +124,33 @@ pub(super) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliErro
             name,
             message,
         } => {
-            if let Some(n) = name {
-                let _ = writeln!(out, "Stash:   stash@{{{index}}} ({})", escape(n.as_bytes()));
-            } else {
-                let _ = writeln!(out, "Stash:   stash@{{{index}}}");
-            }
-            let _ = writeln!(
-                out,
-                "Change:  {} {}",
-                prefix(&change.id.render(), CHANGE_PREFIX),
-                hex_prefix(entry.revision.digest(), HEX_PREFIX),
-            );
-            let _ = writeln!(
-                out,
-                "Created: {}",
-                format_timestamp(change.time, presentation.time, now_ms)
-            );
-            if !message.is_empty() {
-                let _ = writeln!(out, "Message: {}", escape(message));
-            }
+            let change_id_full = change.id.render();
+            let rev_full = entry.revision.render();
+            let rev_hex_full = hex::encode(entry.revision.digest());
+            let header = StashShowHeader {
+                index: *index,
+                name: name.as_deref(),
+                change_id_full: &change_id_full,
+                rev_hex_full: &rev_hex_full,
+                rev_full: &rev_full,
+                time_ms: change.time,
+                description: message,
+            };
+            render_stash_show_header(&mut out, &header, style, presentation.time, now_ms);
         }
         ResolvedStash::Legacy(shelf) => {
-            let _ = writeln!(
-                out,
-                "Stash:   {} (legacy shelf)",
-                escape(shelf.name.as_bytes())
-            );
-            let _ = writeln!(
-                out,
-                "Created: {}",
-                format_timestamp(shelf.created_at, presentation.time, now_ms)
-            );
-            if let Some(msg) = &shelf.message {
-                let _ = writeln!(out, "Message: {}", escape(msg.as_bytes()));
-            }
-            if let Some(paths) = &shelf.paths {
-                let joined: Vec<String> = paths.iter().map(|p| escape(p.as_bytes())).collect();
-                let _ = writeln!(out, "Paths:   {}", joined.join(", "));
-            }
+            let header = LegacyShelfShowHeader {
+                name: &shelf.name,
+                time_ms: shelf.created_at,
+                message: shelf.message.as_deref(),
+                paths: shelf.paths.as_deref(),
+            };
+            render_legacy_shelf_show_header(&mut out, &header, style, presentation.time, now_ms);
         }
     }
-    out.push('\n');
     if args.stat {
         if diffs.is_empty() {
-            let _ = writeln!(out, "no changes");
+            let _ = writeln!(out, "{}", style.dim("no changes"));
         } else {
             render_stat_entries_styled(&mut out, &diffs, "", style);
             render_stat_summary_styled(&mut out, &diffs, style);
