@@ -25,7 +25,6 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::Args;
-use pqvcs_cli_git::git::colocate;
 use pqvcs_cli_git::git::mapping::{self, Mapping};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
@@ -191,7 +190,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
                 repo.root(),
                 ctx.work_dir(),
                 path,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )
         })
         .collect::<Result<_, _>>()?;
@@ -213,14 +212,9 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = super::open_index_read_only(&repo)?;
     let warn = |r: &Repo| warn_unreadable_key(r, ctx);
     let mut listing = Listing::open_with_presentation(&repo, &idx, warn, ctx.presentation())?;
-    // Share `.ord/git/config` and (for revision listings) the read-only Git
-    // mapping across the staleness check and rendering; skip decoding for `--ops`.
-    if let Ok(Some(bridge)) = colocate::read_config(&repo) {
-        let mapping = (!args.ops && !idx.git_sync_entries().is_empty())
-            .then(|| listing.ensure_git_mapping_with_format(Some(bridge.object_format)))
-            .transpose()?;
-        crate::git::import::warn_if_git_stale_with_bridge(&repo, &idx, mapping, bridge);
-    }
+    super::warn_if_git_stale_for_log(ctx, &repo, &idx, args.ops, |format| {
+        listing.ensure_git_mapping_with_format(Some(format))
+    })?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -788,8 +782,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         if let Some(df) = query.diff_filter
             && !selected.is_empty()
         {
-            let ci = self.repo.config().case_insensitive;
-            selected = df.filter_revisions(self.store, &selected, &mut changes, query.paths, ci)?;
+            let f = self.repo.config().name_folding();
+            selected = df.filter_revisions(self.store, &selected, &mut changes, query.paths, f)?;
         }
 
         if selected.is_empty() {
@@ -918,7 +912,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     &mut changes,
                     &mut tree_cache,
                     query.paths,
-                    self.repo.config().case_insensitive,
+                    self.repo.config().name_folding(),
                 )?;
             }
             if keep {

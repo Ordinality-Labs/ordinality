@@ -515,5 +515,6 @@ mod overlay_tree_tests;
 mod part_1;
 mod part_2;
 mod part_3;
+mod ref_state_cache_tests;
 mod sync_point_tests;
 mod worktree_tests;

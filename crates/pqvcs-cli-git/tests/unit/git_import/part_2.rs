@@ -561,8 +561,9 @@ fn fallback_on_loose_annotated_tag_scans_loose_refs_only_once() {
         "import_impl must not scan loose refs twice on fallback"
     );
 
-    // Once synced, has_pending_import still falls back on the loose annotated tag
-    // and must still scan loose refs only once.
+    // Once synced, removing the ref-state-cache exercises the uncached fallback
+    // on the loose annotated tag, which must still scan loose refs only once.
+    let _ = fs::remove_file(f.repo.dir().join("git").join("ref-state-cache"));
     refs::reset_files_state_scan_count();
     let pending_after = has_pending_import(&f.repo, &f.idx).unwrap();
     assert!(!pending_after);

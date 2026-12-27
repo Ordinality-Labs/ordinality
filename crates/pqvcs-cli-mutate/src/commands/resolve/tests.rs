@@ -933,4 +933,5 @@ fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
 
 mod hfs_alias;
 mod multi_and_mode;
+mod unicode_folding;
 mod wizard;
