@@ -73,14 +73,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "CLAUDE.md": ("test_agent_navigation_hygiene",),
     ".entire/stream-guide.md": ("test_agent_navigation_hygiene",),
     ".entire/agent-guide.md": ("test_agent_navigation_hygiene",),
-    ".github/workflows/gitleaks.yml": (
-        "test_required_checks",
-        "test_workflow_concurrency",
-    ),
-    ".github/workflows/privacy-guard.yml": (
-        "test_required_checks",
-        "test_workflow_concurrency",
-    ),
+    ".github/workflows/gitleaks.yml": ("test_required_checks", "test_workflow_concurrency"),
+    ".github/workflows/privacy-guard.yml": ("test_required_checks", "test_workflow_concurrency"),
     ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
     ".github/workflows/ruleset-sync.yml": (
         "test_check_action_pins",
@@ -228,12 +222,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_windows_pr_core_sharding",
         "test_windows_secondary_sharding",
     ),
-    "crates/pqvcs-server-qualification/src/feature_qualification.rs": (
-        "test_no_default_package_parity",
-    ),
-    "crates/pqvcs-feature-qualification-adapter/src/commands.rs": (
-        "test_no_default_package_parity",
-    ),
+    "crates/pqvcs-server-qualification/src/feature_qualification.rs": ("test_no_default_package_parity",),
+    "crates/pqvcs-feature-qualification-adapter/src/commands.rs": ("test_no_default_package_parity",),
     "scripts/generate-firewall-graph.py": ("test_generate_firewall_graph",),
     "scripts/generate_firewall_graph.py": ("test_generate_firewall_graph",),
     ".config/linux-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard"),
@@ -251,6 +241,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
     "scripts/check_cli_docs_coverage.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_parity.py": ("test_cli_docs_coverage",),
+    "scripts/cli_docs_drift.py": ("test_cli_docs_coverage", "test_cli_docs_drift"),
     "scripts/check-cli-mldsa-cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check_cli_mldsa_cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check-archive-bin-allowlist.py": ("test_check_archive_bin_allowlist",),
@@ -322,6 +313,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".cargo/config.toml": ("test_githooks_launcher_env", "test_preview_release"),
     "Cargo.toml": (
         "test_ci_scope_workflow_contracts",
+        "test_enterprise_license_manifests",
         "test_preview_release",
         "test_release_distribution",
         "test_repro_paths",
@@ -365,14 +357,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_scope_worker_plan_test.py": ("test_ci_scope",),
     "scripts/automation/ci_scope_macos_contracts_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/ci_scope_workflow_actions_test.py": ("test_ci_scope_workflow_contracts",),
-    "scripts/automation/githooks_binary_replay_test.py": (
-        "test_githooks_pre_commit",
-        "test_githooks_pre_push",
-    ),
-    "scripts/automation/githooks_parallel_test.py": (
-        "test_githooks_pre_commit",
-        "test_githooks_pre_push",
-    ),
+    "scripts/automation/githooks_binary_replay_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
+    "scripts/automation/githooks_parallel_test.py": ("test_githooks_pre_commit", "test_githooks_pre_push"),
     "scripts/automation/githooks_rustfmt_test.py": ("test_githooks_pre_commit",),
     "scripts/automation/naming_guard_pre_push_test.py": ("test_naming_guard",),
     "scripts/automation/naming_guard_regex_test.py": ("test_naming_guard",),
@@ -384,10 +370,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_run_tests",
         "test_worker_overlap",
     ),
-    "scripts/automation/workflow_cache_keys_support.py": (
-        "test_ci_scope_workflow_contracts",
-        "test_workflow_cache_keys",
-    ),
+    "scripts/automation/workflow_cache_keys_support.py": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "scripts/automation/harness_helpers.py": (
         "test_check_action_pins",
         "test_check_debuginfo",
@@ -456,7 +439,12 @@ def select_modules_for_paths(
                     break
 
         if mapped is None and path.startswith("crates/") and path.endswith("/Cargo.toml"):
-            mapped = ("test_ci_scope", "test_manifest_bench_harness", "test_repro_paths")
+            mapped = (
+                "test_ci_scope",
+                "test_enterprise_license_manifests",
+                "test_manifest_bench_harness",
+                "test_repro_paths",
+            )
 
         if mapped is None and path.startswith("scripts/automation/"):
             rel = path[len("scripts/automation/") :]

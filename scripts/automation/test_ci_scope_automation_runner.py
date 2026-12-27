@@ -720,6 +720,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ["Cargo.toml"],
                 [
                     "test_ci_scope_workflow_contracts",
+                    "test_enterprise_license_manifests",
                     "test_preview_release",
                     "test_release_distribution",
                     "test_repro_paths",
