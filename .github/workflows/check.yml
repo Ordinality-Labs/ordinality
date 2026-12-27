@@ -4819,12 +4819,21 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
       MACOS_TESTED_PACKAGES: >-
+        -p pqvcs-path-guard
         -p pqvcs-kernel
         -p pqvcs-keystore
         -p pqvcs-sign
         -p pqvcs-cli-core
         -p pqvcs-cli-wc
         -p pqvcs-cli-git
+        -p pqvcs-cli-runtime
+        -p pqvcs-cli-hosted
+        -p pqvcs-cli-engine
+        -p pqvcs-cli-proof
+        -p pqvcs-cli-rehearse
+        -p pqvcs-cli-agent
+        -p pqvcs-cli-inspect
+        -p pqvcs-cli-mutate
         -p pqvcs-cli
         -p pqvcs-wire
         -p pqvcs-wire-proofs
@@ -5239,12 +5248,21 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
       MACOS_TESTED_PACKAGES: >-
+        -p pqvcs-path-guard
         -p pqvcs-kernel
         -p pqvcs-keystore
         -p pqvcs-sign
         -p pqvcs-cli-core
         -p pqvcs-cli-wc
         -p pqvcs-cli-git
+        -p pqvcs-cli-runtime
+        -p pqvcs-cli-hosted
+        -p pqvcs-cli-engine
+        -p pqvcs-cli-proof
+        -p pqvcs-cli-rehearse
+        -p pqvcs-cli-agent
+        -p pqvcs-cli-inspect
+        -p pqvcs-cli-mutate
         -p pqvcs-cli
         -p pqvcs-wire
         -p pqvcs-wire-proofs
