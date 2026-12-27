@@ -46,6 +46,7 @@ from docs.prototypes.prototype_audit_a11y import (
     audit_js_prohibited_generic_aria,
 )
 from docs.prototypes.test_prototype_cli_audit import TestPrototypeCliAuditRegressions  # noqa: F401
+from docs.prototypes.test_pr_workbench_and_cli_coverage import TestPrWorkbenchAndCliCoverage  # noqa: F401
 
 
 class PrototypeAuditTest(unittest.TestCase):
@@ -69,11 +70,12 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_core_workflow_prototype_suite_passes_audit(self) -> None:
         report = audit()
         self.assertTrue(report["passed"], report)
-        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 11)
-        self.assertEqual(report["core_view_prototype_coverage"]["total"], 11)
+        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 12)
+        self.assertEqual(report["core_view_prototype_coverage"]["total"], 12)
         self.assertEqual(report["core_view_prototype_coverage"]["percent"], 100.0)
         for expected_view in (
             "working-copy",
+            "pr-workbench",
             "rehearsal-matrix",
             "agent-guardrails",
             "op-diff-evolog",

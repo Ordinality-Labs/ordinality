@@ -1,23 +1,21 @@
 (function () {
   'use strict';
-
   function cloneFixtures() {
     return JSON.parse(JSON.stringify(window.ORD_FIXTURES));
   }
-
   var ALL_VIEWS = [
     'working-copy',
     'action-log',
     'conflict-resolver',
     'offline-proofs',
     'git-bridge',
+    'pr-workbench',
     'rehearsal-matrix',
     'agent-guardrails',
     'op-diff-evolog',
     'key-trust-blame',
     'hosted-policy-gates'
   ];
-
   var MORE_VIEWS = [
     'rehearsal-matrix',
     'agent-guardrails',
@@ -25,20 +23,19 @@
     'key-trust-blame',
     'hosted-policy-gates'
   ];
-
   var VIEW_TITLES = {
     'working-copy': 'Working Copy — Ordinality Prototype Suite',
     'action-log': 'Action Log — Ordinality Prototype Suite',
     'conflict-resolver': 'Conflict Resolver — Ordinality Prototype Suite',
     'offline-proofs': 'Offline Proofs — Ordinality Prototype Suite',
     'git-bridge': 'Git Bridge — Ordinality Prototype Suite',
+    'pr-workbench': 'Pull Requests — Ordinality Prototype Suite',
     'rehearsal-matrix': 'Rehearsal Matrix — Ordinality Prototype Suite',
     'agent-guardrails': 'Agent Guardrails — Ordinality Prototype Suite',
     'op-diff-evolog': 'Op Diff & Evolog — Ordinality Prototype Suite',
     'key-trust-blame': 'Key Trust & Blame — Ordinality Prototype Suite',
     'hosted-policy-gates': 'Hosted Policy — Ordinality Prototype Suite'
   };
-
   var ACTION_LOG_ITEMS = {
     '4092': {
       id: '4092',
@@ -5012,6 +5009,9 @@
       if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.reset === 'function') {
         window.OrdWorkingCopy.reset();
       }
+      if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.reset === 'function') {
+        window.OrdPrWorkbench.reset();
+      }
       [
         'resolver-save-feedback',
         'proof-verify-feedback',
@@ -5077,9 +5077,9 @@
     renderCliDrawer();
   }
 
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert };
   wireEvents();
   renderAll();
-
   if (window.location.hash) {
     applyHashRoute(window.location.hash);
   } else if (VIEW_TITLES[state.activeView]) {
