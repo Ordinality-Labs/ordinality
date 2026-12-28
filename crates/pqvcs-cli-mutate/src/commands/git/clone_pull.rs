@@ -473,6 +473,8 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
             super::super::merge::merge(
                 &MergeArgs {
                     revisions: vec![upstream_ref.clone()],
+                    from_rehearsal: None,
+                    wave: None,
                     message: Some(merge_msg),
                     no_ff: false,
                     force: args.force,
@@ -677,6 +679,8 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
             super::super::merge::merge(
                 &MergeArgs {
                     revisions: vec![upstream_ref.clone()],
+                    from_rehearsal: None,
+                    wave: None,
                     message: Some(merge_msg),
                     no_ff: false,
                     force: args.force,
