@@ -66,7 +66,6 @@ pub(super) fn render_clap_error(
     ctx: &RunContext,
     expanded_args: &[OsString],
     err: &clap::Error,
-    allow_ansi: bool,
 ) -> u8 {
     let is_help_or_version = matches!(
         err.kind(),
@@ -100,12 +99,12 @@ pub(super) fn render_clap_error(
 
     let clap_color = color::resolve_clap_color_choice(expanded_args);
     let use_stderr = err.use_stderr();
-    let styled = err.render();
-    let rendered = if allow_ansi && color::should_emit_clap_ansi(clap_color, use_stderr) {
-        styled.ansi().to_string()
+    let is_terminal = if use_stderr {
+        ctx.stderr_is_terminal()
     } else {
-        styled.to_string()
+        ctx.stdout_is_terminal()
     };
+    let rendered = color::render_clap_error_with_tty(err, clap_color, is_terminal);
     if use_stderr {
         ctx.write_stderr(&rendered);
     } else {

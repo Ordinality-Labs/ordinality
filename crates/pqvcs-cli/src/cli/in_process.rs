@@ -158,6 +158,19 @@ where
     let mut raw_args: Vec<OsString> = vec![OsString::from("ord")];
     raw_args.extend(args.into_iter().map(|a| a.as_ref().to_os_string()));
 
+    let mut completion_out = Vec::new();
+    if super::complete::try_handle_env_completion_in_process(
+        &raw_args,
+        caller_cwd,
+        &mut completion_out,
+    ) {
+        return InProcessOutput {
+            exit_code: 0,
+            stdout: completion_out,
+            stderr: Vec::new(),
+        };
+    }
+
     let mut startup_state = StartupState::new(Some(caller_cwd));
     if let Some(rest) = raw_args.get(1..) {
         if let Some(topic_req) = help::parse_help_topic(rest) {
@@ -257,7 +270,7 @@ where
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
         Err(err) => {
-            let code = early_error::render_clap_error(&base_ctx, &expanded_args, &err, false);
+            let code = early_error::render_clap_error(&base_ctx, &expanded_args, &err);
             return InProcessOutput {
                 exit_code: i32::from(code),
                 stdout: stdout_buf.take_bytes(),

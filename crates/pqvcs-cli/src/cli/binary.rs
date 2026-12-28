@@ -92,7 +92,6 @@ pub fn run_binary() -> ExitCode {
                 &early_ctx,
                 &expanded_args,
                 &err,
-                true,
             ));
         }
     };
