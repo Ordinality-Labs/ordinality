@@ -240,10 +240,15 @@ pub fn plan_changed_paths<'a>(
     Ok(plans)
 }
 
-/// The root Tree Object_ID of a View.
-pub fn view_root_tree(store: &dyn ObjectStore, view_id: &ObjectId) -> Result<ObjectId, CliError> {
+/// The root Tree Object_ID of a View for the active workspace.
+pub fn view_root_tree(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    view_id: &ObjectId,
+) -> Result<ObjectId, CliError> {
     let view = load_view(store, view_id)?;
-    let change = load_change_from_store(store, &view.working_copy)?;
+    let wc = repo.workspace_working_copy(&view)?;
+    let change = load_change_from_store(store, wc)?;
     Ok(change.tree)
 }
 

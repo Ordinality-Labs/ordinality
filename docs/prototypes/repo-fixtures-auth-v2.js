@@ -628,9 +628,19 @@
     },
     keyTrustBlame: {
       keys: [
-        { key_id: '5102a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff', short_id: '5102a1b2c3d4', label: 'maya-workstation', trusted: true, scope: 'global', active_device: true, in_repository: true },
-        { key_id: 'b41c920e08551005a822c134434a93e611223344556677889900aabbccddeeff', short_id: 'b41c920e0855', label: 'agent-oauth-02', trusted: true, scope: 'local', active_device: false, in_repository: true }
+        { key_id: '5102a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff', short_id: '5102a1b2c3d4', label: 'maya-workstation', trusted: true, scope: 'global', active_device: true, in_repository: true, revoked: false, revocation_reason: null, archived: false },
+        { key_id: 'b41c920e08551005a822c134434a93e611223344556677889900aabbccddeeff', short_id: 'b41c920e0855', label: 'agent-oauth-02', trusted: true, scope: 'local', active_device: false, in_repository: true, revoked: false, revocation_reason: null, archived: false }
       ],
+      archivedKeys: [],
+      manifest: {
+        file: 'team-signers.manifest',
+        last_exported: null,
+        pending_import: [
+          { key_id: '5109f4c1a8b2e3d709182736455463728190aabbccddeeff0011223344556677', short_id: '5109f4c1a8b2', label: 'oauth-release-bot', trusted: true, scope: 'local', active_device: false, in_repository: true, revoked: false, revocation_reason: null, archived: false }
+        ],
+        imported_count: 0,
+        dry_run_summary: null
+      },
       blameFiles: {
         'src/auth/oauth2.rs': [
           { line: 18, rev: '5102d8b4', signer: 'maya-workstation', key_short: '5102a1b2c3d4', code: 'pub fn exchange_code(code: &str, verifier: &str) -> Result<Token> {' },
@@ -661,6 +671,23 @@
         trusted_policy_publisher: '5102e2d3c4b5a69788796a5b4c3d2e1f',
         witness_roster_digest: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d',
         active_policy_version: 2
+      },
+      enrollment: {
+        preview_file: 'enrollment-preview.bin',
+        publisher_key_file: 'policy-publisher-auth-v2.pub',
+        pin_digest: '510391a20b8f34d65e12a9c0f8b7d6e5432109fedcba8765432109fedcba8765',
+        publisher_trusted: true,
+        enrolled_at: '2026-12-23T15:45:00Z'
+      },
+      tlsSession: {
+        endpoint: 'https://appliance.local:8448/v1/oidc/exchange',
+        credentials_file: '.ord/hosted-credentials.conf',
+        proof_file: '.ord/proofs/pcc_5103f0a1.ocp',
+        authenticated: false,
+        subject: null,
+        remote_policy_version: 3,
+        last_sync: 'not synced (offline default)',
+        pushed_proofs: 0
       },
       previewPresets: {
         'strict-evidence': {
