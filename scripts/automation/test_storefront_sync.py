@@ -9,7 +9,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
@@ -23,12 +22,14 @@ try:
     from scripts.automation import storefront_sync
     from scripts.automation import test_workflow_concurrency as wf_concurrency
     from scripts.automation import test_workflow_permissions as wf_permissions
+    from scripts.automation.harness_helpers import serve_http_server
 except ModuleNotFoundError:
     import check_pages_enabled  # type: ignore[no-redef]
     import storefront_audit  # type: ignore[no-redef]
     import storefront_sync  # type: ignore[no-redef]
     import test_workflow_concurrency as wf_concurrency  # type: ignore[no-redef]
     import test_workflow_permissions as wf_permissions  # type: ignore[no-redef]
+    from harness_helpers import serve_http_server  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parents[2]
 SYNC_WORKFLOW = ROOT / ".github" / "workflows" / "storefront-sync.yml"
@@ -617,10 +618,7 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             def log_message(self, format: str, *args: object) -> None:  # noqa: A002
                 return
 
-        server = HTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
+        with serve_http_server(HTTPServer(("127.0.0.1", 0), Handler)) as server:
             api_url = f"http://127.0.0.1:{server.server_port}"
 
             def run_preflight(event_name: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
@@ -683,10 +681,6 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             proc, out_text, _ = run_preflight("push")
             self.assertNotEqual(proc.returncode, 0)
             self.assertEqual(out_text, "")
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=5)
 
 
 if __name__ == "__main__":
