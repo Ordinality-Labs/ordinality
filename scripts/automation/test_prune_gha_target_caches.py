@@ -763,13 +763,13 @@ cat "{caches_file.as_posix()}"
             self._cache_entry(9007, "refs/pull/1887/merge", "cargo-nextest-Linux-X64-0.9.152", "2026-12-23T11:55:00Z", "2026-12-23T11:55:00Z", 10 * mib),
         ]
         env, deleted_log = self.make_gh_stub(caches, pr_states={1885: "closed", 1887: "open"})
-        self.assertEqual(self.run_script(env, "--sccache-max-mib", "-1").returncode, 2)
-        self.assertEqual(self.run_script(env, "--sccache-max-mib", "0", "--now", "2026-12-23T12:00:00Z").returncode, 0)
-        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9001", "9005", "9006"})
+        self.assertEqual((self.run_script(env, "--sccache-max-mib", "-1").returncode, self.run_script(env, "--sccache-max-mib", "0", "--now", "2026-12-23T12:00:00Z").returncode, set(deleted_log.read_text(encoding="utf-8").splitlines())), (2, 0, {"9001", "9005", "9006"}))
         deleted_log.write_text("", encoding="utf-8")
         proc = self.run_script(env, "--sccache-max-mib", "5", "--now", "2026-12-23T12:00:00Z")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9001", "9002", "9005", "9006"})
+        self.assertEqual((proc.returncode, set(deleted_log.read_text(encoding="utf-8").splitlines())), (0, {"9001", "9002", "9005", "9006"}))
+        d_env, d_del = self.make_gh_stub([self._cache_entry(9011, "refs/heads/main", "sccache/lru-big", "2026-12-22T00:00:00Z", "2026-12-22T01:00:00Z", 700 * mib), self._cache_entry(9012, "refs/heads/main", "sccache/mru-big", "2026-12-22T00:00:00Z", "2026-12-23T06:00:00Z", 700 * mib)])
+        d_proc = self.run_script(d_env, "--now", "2026-12-23T12:00:00Z")
+        self.assertEqual((d_proc.returncode, d_del.read_text(encoding="utf-8").splitlines(), "sccache budget exceeded in sccache/ (> 1280 MiB)" in d_proc.stdout), (0, ["9011"], True))
 
     def test_classify_and_prune_sentry_sidecar_caches(self) -> None:
         mod = _load_prune_gha_module()
