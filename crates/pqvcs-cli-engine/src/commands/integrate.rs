@@ -695,10 +695,12 @@ pub fn parents_tree(
         [] => Ok(TreeMergeResult {
             tree: empty_tree_id(store)?,
             conflicts: Vec::new(),
+            auto_resolved: Vec::new(),
         }),
         [only] => Ok(TreeMergeResult {
             tree: load_change(store, only)?.tree,
             conflicts: Vec::new(),
+            auto_resolved: Vec::new(),
         }),
         [first, rest @ ..] => {
             let mut acc_tree = load_change(store, first)?.tree;
@@ -719,6 +721,7 @@ pub fn parents_tree(
             Ok(TreeMergeResult {
                 tree: acc_tree,
                 conflicts: acc_conflicts,
+                auto_resolved: Vec::new(),
             })
         }
     }
