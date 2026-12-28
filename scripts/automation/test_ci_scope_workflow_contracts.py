@@ -81,7 +81,6 @@ class CiScopeWorkflowContractsTest(
             "linux_secondary",
             "windows_build",
             "windows_static",
-            "windows_e5",
             "windows_secondary_fault_build",
             "windows_secondary_no_default_build",
             "macos_build",
@@ -148,16 +147,18 @@ class CiScopeWorkflowContractsTest(
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
 
-        pr_core_build_prune_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_build")
-        for needle in (
-            "- name: Prepare target cache pruning",
-            "--prepare --skip-atime-rewind",
-            "- name: Prune stale target artifacts",
-            "needs.scope.outputs.cache_pruning == 'true'",
-            "--dry-run",
-        ):
-            self.assertIn(needle, pr_core_build_prune_body)
-        self.assertNotIn("- name: Save target cache", pr_core_build_prune_body)
+        for ro_job in ("windows_pr_core_build", "windows_e5"):
+            with self.subTest(read_only_prune_job=ro_job):
+                ro_body = self._extract_check_workflow_job_body(workflow_text, ro_job)
+                for needle in (
+                    "- name: Prepare target cache pruning",
+                    "--prepare --skip-atime-rewind",
+                    "- name: Prune stale target artifacts",
+                    "needs.scope.outputs.cache_pruning == 'true'",
+                    "--dry-run",
+                ):
+                    self.assertIn(needle, ro_body)
+                self.assertNotIn("- name: Save target cache", ro_body)
 
         bencher_text = (ROOT / ".github" / "workflows" / "bencher.yml").read_text(encoding="utf-8")
         for needle in ("--prepare --skip-atime-rewind", "CARGO_ACTIVE_UNITS_FILE=", "--message-format=json-render-diagnostics", "--active-units"):

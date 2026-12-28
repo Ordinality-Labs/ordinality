@@ -290,7 +290,6 @@ class RequiredChecksContractTest(unittest.TestCase):
                     )
                     if job_id in {
                         "linux_secondary",
-                        "windows_e5",
                         "windows_secondary_fault_build",
                         "windows_secondary_no_default_build",
                         "macos_secondary",
@@ -320,7 +319,6 @@ class RequiredChecksContractTest(unittest.TestCase):
             "linux_secondary",
             "windows_build",
             "windows_static",
-            "windows_e5",
             "windows_secondary_fault_build",
             "windows_secondary_no_default_build",
             "macos_build",
@@ -798,6 +796,10 @@ class RulesetSyncContractTest(unittest.TestCase):
         self.assertIn("schedule:", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("contents: read", text)
+        self.assertIsNone(
+            re.search(r":\s*write\b", text),
+            "ruleset-drift.yml must remain strictly read-only",
+        )
         self.assertNotIn("administration: write", text)
         self.assertNotIn("--apply", text)
         self.assertIn("secrets.RULESET_AUDIT_TOKEN", text)
@@ -805,6 +807,12 @@ class RulesetSyncContractTest(unittest.TestCase):
             "python3 scripts/automation/ruleset_sync.py --verify --token-env RULESET_AUDIT_TOKEN",
             text,
         )
+        self.assertIn("if: failure() && steps.verify-ruleset.outcome == 'failure'", text)
+        self.assertIn("GITHUB_STEP_SUMMARY", text)
+        self.assertIn("Ruleset Sync Remediation", text)
+        self.assertIn(".github/workflows/ruleset-sync.yml", text)
+        self.assertIn("ruleset-remediation", text)
+        self.assertIn("docs/github-storefront-and-branch-hygiene.md", text)
 
     def test_contributing_lists_all_expected_required_checks(self) -> None:
         text = CONTRIBUTING_DOC.read_text(encoding="utf-8")
