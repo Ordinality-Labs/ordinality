@@ -594,7 +594,8 @@ fn run_rekor_batch_checkpoint_case(
     use crate::base64::encode_standard;
     use crate::json::Json;
     use crate::rekor::{
-        derive_rekor_key_id, rekor_log_id_for_public_key, rfc6962_leaf_hash, REKOR_PROOF_SCHEMA,
+        derive_rekor_key_id, rekor_log_id_for_public_key, rekor_set_payload, rfc6962_leaf_hash,
+        REKOR_PROOF_SCHEMA,
     };
 
     let dir = std::env::temp_dir().join(format!(
@@ -609,7 +610,7 @@ fn run_rekor_batch_checkpoint_case(
     let integrated_time = 1_750_000_000u64;
     let origin = format!("rekor.example.test - {label}");
     let log_id = rekor_log_id_for_public_key(pk_bytes).unwrap();
-    let log_key_id = derive_rekor_key_id(pk_bytes, &origin);
+    let log_key_id = derive_rekor_key_id(label, pk_bytes, &origin);
 
     let mut files = Vec::with_capacity(file_count);
     let mut stmt_ids = Vec::with_capacity(file_count);
@@ -662,6 +663,8 @@ fn run_rekor_batch_checkpoint_case(
 
     let render_proof = |i: usize, cp: &str, hashes: &[Vec<u8>]| -> String {
         let hashes_json: Vec<Json> = hashes.iter().map(|h| Json::text(hex::encode(h))).collect();
+        let set_payload = rekor_set_payload(&bodies_b64[i], integrated_time, &log_id, i as u64);
+        let set_b64 = encode_standard(&sign_checkpoint(&set_payload));
         Json::Object(vec![
             ("schema", Json::text(REKOR_PROOF_SCHEMA)),
             ("statement_id", Json::text(&stmt_ids[i])),
@@ -670,7 +673,8 @@ fn run_rekor_batch_checkpoint_case(
             ("log_index", Json::Number(i as u64)),
             ("integrated_time", Json::Number(integrated_time)),
             ("body", Json::text(&bodies_b64[i])),
-            ("signed_entry_timestamp", Json::Null),
+            ("signed_entry_timestamp", Json::text(set_b64)),
+            ("checkpoint_key_algorithm", Json::text(label)),
             ("checkpoint_public_key", Json::text(hex::encode(pk_bytes))),
             (
                 "inclusion_proof",
