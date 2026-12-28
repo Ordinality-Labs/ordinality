@@ -924,3 +924,4 @@ fn scan_honors_ignore_case_from_git_wc_rules() {
 mod dirfd_and_lookup;
 mod parallel;
 mod scoped;
+mod syncfs_coalesce;
