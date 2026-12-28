@@ -86,5 +86,18 @@ pub(super) fn validate_pref_value(
             }
             Ok(())
         }
+        PrefKey::TemplateAlias(_) => {
+            if value.trim().is_empty() {
+                return Err(bad(&key_str, "template alias target cannot be empty"));
+            }
+            LogTemplate::parse(value).map_err(|err| match err {
+                CliError::Config { value: diag, .. } => CliError::Config {
+                    key: key_str.clone(),
+                    value: diag,
+                },
+                other => other,
+            })?;
+            Ok(())
+        }
     }
 }
