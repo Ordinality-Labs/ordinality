@@ -458,6 +458,8 @@ class AwsLcPrefixTest(unittest.TestCase):
             "linux_secondary",
             "linux_sign_action",
             "linux_verify_proof_action",
+            "linux_ord_tui",
+            "linux_vscode_extension",
             "windows_build",
             "windows_static",
             "windows_e5",
@@ -502,7 +504,7 @@ class AwsLcPrefixTest(unittest.TestCase):
 
                 if job_name == "linux_static":
                     self.assertIn("needs.scope.outputs.linux_rust == 'true'", step_body)
-                elif job_name == "linux_verify_proof_action":
+                elif job_name in {"linux_verify_proof_action", "linux_ord_tui", "linux_vscode_extension"}:
                     self.assertIn("needs.scope.outputs.linux_rust != 'true'", step_body)
 
         nightly_text = NIGHTLY_YML.read_text(encoding="utf-8")

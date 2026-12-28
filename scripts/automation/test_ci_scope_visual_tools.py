@@ -133,7 +133,28 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                 self.assertIn("path: target/debug", body)
                 self.assertIn("id: ord_cache", body)
                 self.assertIn("path: target/debug/ord", body)
+                self.assertIn("uses: ./actions/setup-ci-tools", body)
+                self.assertLess(
+                    body.find("uses: ./actions/setup-ci-tools"),
+                    body.find("scripts/sccache-probe.sh"),
+                )
+                self.assertIn("- name: Configure mold", body)
+                self.assertIn(
+                    "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
+                    body,
+                )
                 self.assertIn("uses: ./actions/restore-aws-lc-prefix", body)
+                self.assertIn(
+                    "retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+                    body,
+                )
+                self.assertIn("- name: Restore target cache", body)
+                self.assertIn("key: rust-target-build-", body)
+                self.assertIn(
+                    "python3 scripts/prune-target-cache.py --restore-mtimes --target target",
+                    body,
+                )
+                self.assertNotIn("- name: Save target cache", body)
                 self.assertIn(
                     "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
                     body,
@@ -150,7 +171,11 @@ class VisualToolsCiScopeTests(unittest.TestCase):
         vscode_body = extract_job_body(text, "linux_vscode_extension")
         for step_name in (
             "Setup pinned Rust toolchain",
+            "Setup CI tools",
             "Cache Cargo registry and tools",
+            "Configure mold",
+            "Restore target cache",
+            "Restore source mtimes from target cache",
             "Build ord CLI binary",
         ):
             step_match = re.search(
@@ -161,7 +186,7 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             self.assertIsNotNone(step_match, f"missing step {step_name} in linux_vscode_extension")
             assert step_match is not None
             self.assertIn(
-                "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
+                "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
                 step_match.group(1),
             )
 

@@ -18,6 +18,8 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "linux_build",
         "linux_static",
         "linux_secondary",
+        "linux_ord_tui",
+        "linux_vscode_extension",
         "windows_build",
         "windows_static",
         "windows_e5",
@@ -55,6 +57,10 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
             elif job_name == "windows_e5":
                 expected_mtime_if = (
                     "if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
+                )
+            elif job_name in {"linux_ord_tui", "linux_vscode_extension"}:
+                expected_mtime_if = (
+                    "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
             test_case.assertIn(expected_mtime_if, step_body)
             if job_name in windows_jobs:
@@ -184,6 +190,8 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "linux_build",
         "linux_static",
         "linux_secondary",
+        "linux_ord_tui",
+        "linux_vscode_extension",
         "windows_build",
         "windows_static",
         "windows_e5",
@@ -194,7 +202,12 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "macos_clippy",
         "macos_secondary",
     }
-    expected_save_jobs = expected_restore_jobs - {"windows_pr_core_build", "windows_e5"}
+    expected_save_jobs = expected_restore_jobs - {
+        "linux_ord_tui",
+        "linux_vscode_extension",
+        "windows_pr_core_build",
+        "windows_e5",
+    }
     expected_cache_key_prefix_jobs = {
         "linux_build",
         "windows_build",
