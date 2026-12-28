@@ -407,14 +407,8 @@
           var statusLabel =
             window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
               ? window.OrdAriaState.diffLineStatusLabel(line.type)
-              : line.type === 'add'
-                ? 'Added line '
-                : line.type === 'del'
-                  ? 'Removed line '
-                  : '';
-          var srLabelHtml = statusLabel
-            ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>'
-            : '';
+              : line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '';
+          var srLabelHtml = statusLabel ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
           var isComposerOpen = state.openComposerIdx === idx;
           var lineComments = comments.filter(function (c) { return c.lineIdx === idx; });
           var html =
