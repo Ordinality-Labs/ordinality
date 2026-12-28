@@ -19,7 +19,7 @@ and [Proof bundles and local hosted-policy guide](../guides/proofs-and-hosted.md
 
 ## Command reference
 
-The `ord` CLI ships 52 local commands covering everyday version control,
+The `ord` CLI ships 53 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -48,6 +48,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | Command | Description |
 | --- | --- |
 | `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
+| `ord clean` | Preview or remove ignored and oversized untracked artifacts from the working copy (`--dry-run`, `--force`, `--ignored`, `--too-large`, `--json`). |
 | `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
 | `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
 | `ord version` | Identify this Ordinality binary (supports `--json`). |
@@ -73,7 +74,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 
 | Command | Description |
 | --- | --- |
-| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`). |
+| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`, `checkpoint`, `rollback`). |
 | `ord proof` | Create, warrant, verify, protect, or inspect portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
 | `ord bundle` | Export, offline-verify, and import self-contained signed history bundles (`.ordb`) across air-gapped repositories (`create`, `verify`, `import`). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
@@ -91,7 +92,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord log` | List revisions or signed operations. |
 | `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
 | `ord op` | Inspect signed operations, compare repository views between operations, and restore prior views (`log`, `show`, `diff`, `restore`). |
-| `ord file` | Inspect files at any revision without modifying the working copy (`annotate`, `show`, `list`, `search`). |
+| `ord file` | Inspect files at any revision, diagnose ignore rules, or explicitly track and untrack paths in `@` (`annotate`, `show`, `list`, `search`, `untrack`, `track`, `check-ignore`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
 | `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
 | `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`, `mapping`, `setup-signing`, and drift handling). |

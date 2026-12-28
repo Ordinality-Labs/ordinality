@@ -11,8 +11,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Mapping, MutableMapping, Sequence
 from pathlib import Path
-from typing import Dict, Mapping, MutableMapping, Sequence
 
 HERE = Path(__file__).resolve().parent
 M4 = HERE.parent / "m4"
@@ -69,8 +69,8 @@ def sign(boundary: python_trust.PrimitiveBoundary, key: Mapping[str, object], pa
     return boundary.sign_ephemeral(bytes(key["generated"]["keyid"]), payload)
 
 
-def make_rosters(strict_pairs: Sequence[tuple[Mapping[str, object], Mapping[str, object]]], profile: str, publication_log: bytes, origin: bytes) -> Dict[int, bytes]:
-    rosters: Dict[int, bytes] = {}
+def make_rosters(strict_pairs: Sequence[tuple[Mapping[str, object], Mapping[str, object]]], profile: str, publication_log: bytes, origin: bytes) -> dict[int, bytes]:
+    rosters: dict[int, bytes] = {}
     for epoch in (0, 1, 2):
         operators = []
         for index, pair in enumerate(strict_pairs, 1):
@@ -169,7 +169,7 @@ def descriptor_entries(epoch: int, series: Mapping[str, Sequence[str]], objects:
 
 
 def build() -> Mapping[str, object]:
-    objects: Dict[str, Mapping[str, object]] = {}
+    objects: dict[str, Mapping[str, object]] = {}
     cases = []
     keys_public = {}
     legacy_bytes = LEGACY_PROOF.read_bytes()
@@ -209,8 +209,8 @@ def build() -> Mapping[str, object]:
             ("composite", composite_publisher, composite_operator_pairs),
         ):
             rosters = make_rosters(operator_keys, profile, publication_log, origin)
-            requests: Dict[int, bytes] = {}
-            receipts: Dict[int, bytes] = {}
+            requests: dict[int, bytes] = {}
+            receipts: dict[int, bytes] = {}
             sizes = {0: 17, 1: 23, 2: 29}
             for epoch in (0, 1, 2):
                 request, receipt = make_witness_pair(
@@ -230,7 +230,7 @@ def build() -> Mapping[str, object]:
                 obj(objects, f"{profile}/witness-request/epoch{epoch}", "witness-request", request, profile=profile, epoch=epoch)
                 obj(objects, f"{profile}/witness-receipt/epoch{epoch}", "witness-receipt", receipt, profile=profile, epoch=epoch)
 
-            transitions: Dict[int, tuple[bytes, bytes, bytes]] = {}
+            transitions: dict[int, tuple[bytes, bytes, bytes]] = {}
             previous_transition = wire.ZERO48
             for epoch in (1, 2):
                 payload = wire.encode_transition_payload(
@@ -321,7 +321,7 @@ def build() -> Mapping[str, object]:
                 }
             )
 
-            policy_releases: Dict[int, bytes] = {}
+            policy_releases: dict[int, bytes] = {}
             predecessor = wire.ZERO48
             for epoch in (0, 1, 2):
                 transition_id = wire.ZERO48 if epoch == 0 else transitions[epoch][2]
@@ -352,7 +352,7 @@ def build() -> Mapping[str, object]:
                 obj(objects, f"{profile}/policy-release-payload/epoch{epoch}", "policy-release-payload", release_payload, profile=profile, epoch=epoch)
                 obj(objects, f"{profile}/policy-release/epoch{epoch}", "policy-release", package, profile=profile, epoch=epoch, fixtureLabel=f"POL-A-{epoch + 1:03d}", signerKeyID=publisher["meta"]["keyID"])
 
-            descriptors: Dict[int, bytes] = {}
+            descriptors: dict[int, bytes] = {}
             for epoch in (0, 1, 2):
                 series = {
                     "policy-chain": [f"{profile}/policy-release/epoch{x}" for x in range(0, epoch + 1)],

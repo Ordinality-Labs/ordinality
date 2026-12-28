@@ -1,5 +1,6 @@
 //! CLI integration tests for `ord resolve`.
 
+use std::ffi::OsStr;
 use std::fs;
 
 use pqvcs_cli::keys::Signer;
@@ -18,6 +19,14 @@ use pqvcs_cli_test_support::{
     agent_signer as build_agent_signer, init_repo, inspect, text, with_write_repo, write_work,
     OrdHarness, TestDir,
 };
+
+fn run_mergetool(ord: &OrdHarness, args: &[&str], tool: Option<&str>) -> std::process::Output {
+    ord.run_in_process_with_env(
+        &ord.work(),
+        args,
+        &[("ORD_MERGETOOL", tool.map(OsStr::new))],
+    )
+}
 
 fn current_tree(repo: &Repo, idx: &OpIndex) -> Tree {
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
@@ -495,7 +504,7 @@ fn symlink_conflict_inspect_extract_and_take() {
     // `--mark-resolved` must fail with actionable guidance instead of
     // recording EntryKind::File.
     write_work(&ord, "link", b"not-a-symlink\n");
-    let bad_mark = ord.run(["resolve", "--mark-resolved", "link"]);
+    let bad_mark = ord.run_in_process(["resolve", "--mark-resolved", "link"]);
     assert_eq!(bad_mark.status.code(), Some(1));
     let bad_err = text(&bad_mark.stderr);
     assert!(bad_err.contains("ord resolve --take <side>"), "{bad_err}");
@@ -941,11 +950,11 @@ fn resolve_tool_launches_custom_mergetool_records_result_and_cleans_up() {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
     let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", script.display());
-    let out = ord
-        .command(["resolve", "--tool", "custom", "a.txt"])
-        .env("ORD_MERGETOOL", &template)
-        .output()
-        .unwrap();
+    let out = run_mergetool(
+        &ord,
+        &["resolve", "--tool", "custom", "a.txt"],
+        Some(&template),
+    );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(
         fs::read(ord.work().join("a.txt")).unwrap(),
@@ -962,11 +971,11 @@ fn resolve_tool_launches_custom_mergetool_records_result_and_cleans_up() {
     );
 
     // `--tool custom --all` resolves remaining conflict `b.txt`.
-    let out_all = ord
-        .command(["resolve", "--tool", "custom", "--all"])
-        .env("ORD_MERGETOOL", &template)
-        .output()
-        .unwrap();
+    let out_all = run_mergetool(
+        &ord,
+        &["resolve", "--tool", "custom", "--all"],
+        Some(&template),
+    );
     assert_eq!(out_all.status.code(), Some(0), "{}", text(&out_all.stderr));
     assert_eq!(
         fs::read(ord.work().join("b.txt")).unwrap(),
@@ -1002,11 +1011,11 @@ fn resolve_tool_aborts_on_nonzero_exit_or_remaining_markers_and_cleans_up() {
 
     // Non-zero exit must leave conflict intact and clean up temp dir.
     let fail_tpl = format!("{} $BASE $LOCAL $REMOTE $MERGED", fail_script.display());
-    let out_fail = ord
-        .command(["resolve", "--tool", "custom", "a.txt"])
-        .env("ORD_MERGETOOL", &fail_tpl)
-        .output()
-        .unwrap();
+    let out_fail = run_mergetool(
+        &ord,
+        &["resolve", "--tool", "custom", "a.txt"],
+        Some(&fail_tpl),
+    );
     assert_eq!(out_fail.status.code(), Some(1));
     assert!(
         text(&out_fail.stderr).contains("exit status 1"),
@@ -1035,11 +1044,11 @@ fn resolve_tool_aborts_on_nonzero_exit_or_remaining_markers_and_cleans_up() {
     fs::set_permissions(&noop_script, fs::Permissions::from_mode(0o755)).unwrap();
 
     let noop_tpl = format!("{} $BASE $LOCAL $REMOTE $MERGED", noop_script.display());
-    let out_markers = ord
-        .command(["resolve", "--tool", "custom", "a.txt"])
-        .env("ORD_MERGETOOL", &noop_tpl)
-        .output()
-        .unwrap();
+    let out_markers = run_mergetool(
+        &ord,
+        &["resolve", "--tool", "custom", "a.txt"],
+        Some(&noop_tpl),
+    );
     assert_eq!(out_markers.status.code(), Some(1));
     assert!(
         text(&out_markers.stderr).contains("unresolved conflict markers"),
@@ -1103,11 +1112,10 @@ fn resolve_tool_code_preset_launches_shim_on_path() {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    let out = ord
-        .command(["resolve", "--tool", "code", "a.txt"])
-        .env("PATH", prepend_to_path(bin_dir.path()))
-        .output()
-        .unwrap();
+    let path_env = prepend_to_path(bin_dir.path());
+    let env = [("PATH", Some(path_env.as_os_str()))];
+    let out =
+        ord.run_in_process_with_env(&ord.work(), ["resolve", "--tool", "code", "a.txt"], &env);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let resolved = fs::read_to_string(ord.work().join("a.txt")).unwrap();
     assert_eq!(resolved.trim(), "merged-by-code-shim");
@@ -1152,12 +1160,16 @@ fn resolve_tool_custom_extensionless_mergetool_launches_shim() {
     }
 
     // 1. Bare extensionless shim name resolved via PATH/PATHEXT.
-    let out_bare = ord
-        .command(["resolve", "--tool", "custom", "a.txt"])
-        .env("PATH", prepend_to_path(bin_dir.path()))
-        .env("ORD_MERGETOOL", "my-merge $BASE $LOCAL $REMOTE $MERGED")
-        .output()
-        .unwrap();
+    let path_env = prepend_to_path(bin_dir.path());
+    let env = [
+        ("PATH", Some(path_env.as_os_str())),
+        (
+            "ORD_MERGETOOL",
+            Some(OsStr::new("my-merge $BASE $LOCAL $REMOTE $MERGED")),
+        ),
+    ];
+    let out_bare =
+        ord.run_in_process_with_env(&ord.work(), ["resolve", "--tool", "custom", "a.txt"], &env);
     assert_eq!(
         out_bare.status.code(),
         Some(0),
@@ -1171,11 +1183,11 @@ fn resolve_tool_custom_extensionless_mergetool_launches_shim() {
     // 2. Explicit extensionless path resolved via PATHEXT on Windows.
     let explicit_path = bin_dir.path().join("my-merge");
     let explicit_template = format!("'{}' $BASE $LOCAL $REMOTE $MERGED", explicit_path.display());
-    let out_explicit = ord
-        .command(["resolve", "--tool", "custom", "b.txt"])
-        .env("ORD_MERGETOOL", &explicit_template)
-        .output()
-        .unwrap();
+    let out_explicit = run_mergetool(
+        &ord,
+        &["resolve", "--tool", "custom", "b.txt"],
+        Some(&explicit_template),
+    );
     assert_eq!(
         out_explicit.status.code(),
         Some(0),
@@ -1548,32 +1560,54 @@ fn text_conflict_edit_then_save_auto_resolution_still_works() {
 }
 
 #[cfg(unix)]
+fn make_fifos(paths: &[&std::path::Path]) {
+    let status = std::process::Command::new("mkfifo")
+        .args(paths)
+        .status()
+        .expect("mkfifo failed to launch");
+    assert!(status.success(), "mkfifo failed");
+}
+
+#[cfg(unix)]
+fn wait_for_ready_fifo(ready_fifo: &std::path::Path) {
+    let path = ready_fifo.to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(fs::read_to_string(&path));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("timed out waiting for merge tool script to signal ready")
+        .expect("failed reading ready fifo");
+}
+
+#[cfg(unix)]
 #[test]
 fn resolve_tool_releases_lock_so_concurrent_commands_succeed() {
     use std::os::unix::fs::PermissionsExt;
-    use std::time::{Duration, Instant};
 
     let ord = OrdHarness::shared("resolve-tool-concurrent-lock");
     create_two_text_conflicts(&ord);
 
     let tool_dir = TestDir::new("resolve-tool-lock-script");
-    let ready_file = tool_dir.path().join("ready");
-    let proceed_file = tool_dir.path().join("proceed");
+    let ready_fifo = tool_dir.path().join("ready.fifo");
+    let proceed_fifo = tool_dir.path().join("proceed.fifo");
+    make_fifos(&[&ready_fifo, &proceed_fifo]);
     let script = tool_dir.path().join("pause-merge.sh");
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\nset -e\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ \"$i\" -lt 200 ]; do\n  sleep 0.05\n  i=$((i + 1))\ndone\ntest -f '{}'\nprintf 'merged-concurrent\\n' > \"$4\"\n",
-            ready_file.display(),
-            proceed_file.display(),
-            proceed_file.display(),
+            "#!/bin/sh\nset -e\nprintf 'ready\\n' > '{}'\nread _ < '{}'\nprintf 'merged-concurrent\\n' > \"$4\"\n",
+            ready_fifo.display(),
+            proceed_fifo.display(),
         ),
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
+    // Concurrent-child subprocess: keeps `ord resolve --tool` running in a
+    // separate process while in-process commands verify lock release.
     let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", script.display());
-    let mut child = ord
+    let child = ord
         .command(["resolve", "--tool", "custom", "a.txt"])
         .env("ORD_MERGETOOL", &template)
         .stdout(std::process::Stdio::piped())
@@ -1581,22 +1615,7 @@ fn resolve_tool_releases_lock_so_concurrent_commands_succeed() {
         .spawn()
         .unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready_file.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for merge tool script to start"
-        );
-        if let Some(status) = child.try_wait().unwrap() {
-            let out = child.wait_with_output().unwrap();
-            panic!(
-                "merge tool exited early ({status}): stdout={}, stderr={}",
-                text(&out.stdout),
-                text(&out.stderr)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for_ready_fifo(&ready_fifo);
 
     // Concurrent read and write commands must succeed immediately while the merge tool is open.
     for args in [
@@ -1622,7 +1641,7 @@ fn resolve_tool_releases_lock_so_concurrent_commands_succeed() {
         );
     }
 
-    fs::write(&proceed_file, b"go").unwrap();
+    fs::write(&proceed_fifo, b"go\n").unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(
@@ -1661,11 +1680,11 @@ fn resolve_tool_multi_file_abort_preserves_earlier_committed_resolutions() {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
     let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", script.display());
-    let out = ord
-        .command(["resolve", "--tool", "custom", "--all"])
-        .env("ORD_MERGETOOL", &template)
-        .output()
-        .unwrap();
+    let out = run_mergetool(
+        &ord,
+        &["resolve", "--tool", "custom", "--all"],
+        Some(&template),
+    );
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
 
     let stdout = text(&out.stdout);
@@ -1738,11 +1757,11 @@ fn resolve_tool_preflight_rejects_unknown_tool_and_non_text_on_dirty_tree_withou
     let ops_before = op_count(&ord);
 
     // Unknown tool name must fail even when $ORD_MERGETOOL is set, recording no snapshot.
-    let unknown = ord
-        .command(["resolve", "--tool", "unknown_name", "a.txt"])
-        .env("ORD_MERGETOOL", "mymerge $BASE $LOCAL $REMOTE $MERGED")
-        .output()
-        .unwrap();
+    let unknown = run_mergetool(
+        &ord,
+        &["resolve", "--tool", "unknown_name", "a.txt"],
+        Some("mymerge $BASE $LOCAL $REMOTE $MERGED"),
+    );
     assert_eq!(unknown.status.code(), Some(1));
     let unknown_err = text(&unknown.stderr);
     assert!(
@@ -1754,11 +1773,7 @@ fn resolve_tool_preflight_rejects_unknown_tool_and_non_text_on_dirty_tree_withou
 
     // Explicit `custom` and `env` without $ORD_MERGETOOL must fail with zero ops recorded.
     for selector in ["custom", "env"] {
-        let missing_env = ord
-            .command(["resolve", "--tool", selector, "a.txt"])
-            .env_remove("ORD_MERGETOOL")
-            .output()
-            .unwrap();
+        let missing_env = run_mergetool(&ord, &["resolve", "--tool", selector, "a.txt"], None);
         assert_eq!(missing_env.status.code(), Some(1));
         let err = text(&missing_env.stderr);
         assert!(err.contains("ORD_MERGETOOL"), "{err}");
@@ -1808,11 +1823,11 @@ fn resolve_tool_preserves_prior_manual_on_disk_edits_and_includes_filename_stem(
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
     let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", script.display());
-    let out = ord
-        .command(["resolve", "--tool", "env", "a.txt"])
-        .env("ORD_MERGETOOL", &template)
-        .output()
-        .unwrap();
+    let out = run_mergetool(
+        &ord,
+        &["resolve", "--tool", "env", "a.txt"],
+        Some(&template),
+    );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
 
     // Initial output file passed to merge tool must contain the user's on-disk edits.
@@ -1843,27 +1858,28 @@ fn resolve_tool_preserves_prior_manual_on_disk_edits_and_includes_filename_stem(
 #[test]
 fn resolve_tool_refuses_to_overwrite_concurrent_resolution() {
     use std::os::unix::fs::PermissionsExt;
-    use std::time::{Duration, Instant};
 
     let ord = OrdHarness::shared("resolve-tool-concurrent-conflict");
     create_two_text_conflicts(&ord);
 
     let tool_dir = TestDir::new("resolve-tool-conflict-script");
-    let ready_file = tool_dir.path().join("ready");
-    let proceed_file = tool_dir.path().join("proceed");
+    let ready_fifo = tool_dir.path().join("ready.fifo");
+    let proceed_fifo = tool_dir.path().join("proceed.fifo");
+    make_fifos(&[&ready_fifo, &proceed_fifo]);
     let script = tool_dir.path().join("pause-conflict.sh");
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\nset -e\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ \"$i\" -lt 200 ]; do\n  sleep 0.05\n  i=$((i + 1))\ndone\ntest -f '{}'\nprintf 'stale-tool-output\\n' > \"$4\"\n",
-            ready_file.display(),
-            proceed_file.display(),
-            proceed_file.display(),
+            "#!/bin/sh\nset -e\nprintf 'ready\\n' > '{}'\nread _ < '{}'\nprintf 'stale-tool-output\\n' > \"$4\"\n",
+            ready_fifo.display(),
+            proceed_fifo.display(),
         ),
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
+    // Concurrent-child subprocess: holds `ord resolve --tool` open while a
+    // concurrent `--take current` resolves the same file.
     let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", script.display());
     let child = ord
         .command(["resolve", "--tool", "custom", "a.txt"])
@@ -1873,14 +1889,7 @@ fn resolve_tool_refuses_to_overwrite_concurrent_resolution() {
         .spawn()
         .unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready_file.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for merge tool script to start"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for_ready_fifo(&ready_fifo);
 
     // Concurrently resolve `a.txt` with `--take current` while the merge tool is open.
     let take = ord.run_in_process(["resolve", "--take", "current", "a.txt"]);
@@ -1888,7 +1897,7 @@ fn resolve_tool_refuses_to_overwrite_concurrent_resolution() {
     let taken_content = fs::read(ord.work().join("a.txt")).unwrap();
 
     // Let the merge tool exit 0 with stale merged output.
-    fs::write(&proceed_file, b"go").unwrap();
+    fs::write(&proceed_fifo, b"go\n").unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     let stderr = text(&out.stderr);
@@ -2267,11 +2276,7 @@ fn resolve_tool_without_name_uses_config_env_and_path_autodetect() {
     // 1. Configured `mergetool = custom` + $ORD_MERGETOOL with omitted tool name.
     let set = ord.run_in_process(["config", "set", "mergetool", "custom"]);
     assert_eq!(set.status.code(), Some(0), "{}", text(&set.stderr));
-    let out_a = ord
-        .command(["resolve", "--tool", "a.txt"])
-        .env("ORD_MERGETOOL", &template)
-        .output()
-        .unwrap();
+    let out_a = run_mergetool(&ord, &["resolve", "--tool", "a.txt"], Some(&template));
     assert_eq!(out_a.status.code(), Some(0), "{}", text(&out_a.stderr));
     assert_eq!(
         fs::read(ord.work().join("a.txt")).unwrap(),
@@ -2281,11 +2286,7 @@ fn resolve_tool_without_name_uses_config_env_and_path_autodetect() {
     // 2. Unset config -> falls back to $ORD_MERGETOOL.
     let unset = ord.run_in_process(["config", "unset", "mergetool"]);
     assert_eq!(unset.status.code(), Some(0), "{}", text(&unset.stderr));
-    let out_b = ord
-        .command(["resolve", "--tool", "b.txt"])
-        .env("ORD_MERGETOOL", &template)
-        .output()
-        .unwrap();
+    let out_b = run_mergetool(&ord, &["resolve", "--tool", "b.txt"], Some(&template));
     assert_eq!(out_b.status.code(), Some(0), "{}", text(&out_b.stderr));
     assert_eq!(
         fs::read(ord.work().join("b.txt")).unwrap(),
@@ -2293,12 +2294,11 @@ fn resolve_tool_without_name_uses_config_env_and_path_autodetect() {
     );
 
     // 3. No config, no $ORD_MERGETOOL -> auto-detects `meld` in PATH.
-    let out_c = ord
-        .command(["resolve", "--tool", "c.txt"])
-        .env_remove("ORD_MERGETOOL")
-        .env("PATH", tool_dir.path())
-        .output()
-        .unwrap();
+    let env = [
+        ("ORD_MERGETOOL", None),
+        ("PATH", Some(tool_dir.path().as_os_str())),
+    ];
+    let out_c = ord.run_in_process_with_env(&ord.work(), ["resolve", "--tool", "c.txt"], &env);
     assert_eq!(out_c.status.code(), Some(0), "{}", text(&out_c.stderr));
     assert_eq!(
         fs::read(ord.work().join("c.txt")).unwrap(),

@@ -56,7 +56,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             errors,
         ) = self.mod.check_coverage_details()
         self.assertEqual(errors, [], f"unexpected coverage errors: {errors}")
-        self.assertEqual(len(cli_commands), 52)
+        self.assertEqual(len(cli_commands), 53)
         self.assertIn("absorb", cli_commands)
         self.assertIn("bisect", cli_commands)
         self.assertIn("bundle", cli_commands)
@@ -70,7 +70,7 @@ class CliDocsCoverageTests(unittest.TestCase):
         for cmd in cli_commands:
             self.assertIn(cmd, documented)
 
-        self.assertEqual(len(visible_surface), 52)
+        self.assertEqual(len(visible_surface), 53)
         self.assertEqual(hidden_commands, set())
         self.assertIn("hosted", visible_surface)
         self.assertIn("rehearse", visible_surface)
@@ -118,7 +118,8 @@ class CliDocsCoverageTests(unittest.TestCase):
             visible_surface["op"], ["log", "show", "diff", "restore"]
         )
         self.assertEqual(
-            visible_surface["agent"], ["list", "show", "diff", "policy", "close"]
+            visible_surface["agent"],
+            ["list", "show", "diff", "policy", "close", "checkpoint", "rollback"],
         )
         self.assertEqual(
             visible_surface["git"],
@@ -136,7 +137,8 @@ class CliDocsCoverageTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            visible_surface["file"], ["annotate", "show", "list", "search"]
+            visible_surface["file"],
+            ["annotate", "show", "list", "search", "untrack", "track", "check-ignore"],
         )
 
     def test_fails_when_documented_heading_removed(self) -> None:

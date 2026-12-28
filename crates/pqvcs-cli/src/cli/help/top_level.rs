@@ -352,7 +352,7 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = concat!(
@@ -380,7 +380,8 @@ Repository and everyday workflow:
 
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
-  doctor       Check local environment, repository health, stranded work, and stale locks (read-only)
+  clean        Preview or remove ignored and oversized untracked artifacts from the working copy
+  doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary
   completions  Generate shell completion scripts for bash, zsh, fish, or powershell
@@ -510,7 +511,7 @@ Options:
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
@@ -538,7 +539,8 @@ Repository and everyday workflow:
 
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
-  doctor       Check local environment, repository health, stranded work, and stale locks (read-only)
+  clean        Preview or remove ignored and oversized untracked artifacts from the working copy
+  doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary
   completions  Generate shell completion scripts for bash, zsh, fish, or powershell
