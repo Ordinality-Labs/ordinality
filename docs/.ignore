@@ -1,0 +1,18 @@
+# Mirror docs/-scoped exclusions from root .ignore so scoped `rg --files docs`
+# searches apply the same rules as repository-root searches.
+# These files remain tracked in Git; pass --no-ignore or read them directly when needed.
+m9/corpus/
+prototypes/
+m7/roster-transition-vectors/
+m5/proof-fixtures/
+m8/case-fragments/
+m7/independent-audit-m7.md
+m7/m6-postfix-audit-ledger.md
+m8/audit-wire-evidence/*.log
+m8/audit-wire-evidence/*.exit
+**/*.json
+
+# Generated markdown wire tables (hand-authored generators remain searchable).
+m4/approved-wire-table.md
+m7/candidate-wire-table.md
+m7/m8-wire-dossier.md
