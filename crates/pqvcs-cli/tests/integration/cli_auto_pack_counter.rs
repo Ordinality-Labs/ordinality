@@ -6,7 +6,7 @@ use std::path::Path;
 
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli_test_support::OrdHarness;
-use pqvcs_kernel::store::LooseObjectStats;
+use pqvcs_kernel_store::LooseObjectStats;
 
 fn assert_ok(out: &std::process::Output, context: &str) {
     assert!(

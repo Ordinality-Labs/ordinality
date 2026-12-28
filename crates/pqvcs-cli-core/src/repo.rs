@@ -20,7 +20,7 @@ use std::time::Duration;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
-use pqvcs_kernel::store::{FsStore, FsStoreBatch};
+use pqvcs_kernel_store::{FsStore, FsStoreBatch};
 
 use crate::error::CliError;
 use crate::temp_name;

@@ -22,7 +22,7 @@ use super::{loose_ref_path, valid_update_name, HeadUpdate, RefUpdate};
 use pqvcs_cli_core::repo::dir_flush_log;
 use pqvcs_cli_core::repo::flush_dir_raw;
 use pqvcs_cli_core::CliError;
-use pqvcs_kernel::store::fs::run_sync_batch;
+use pqvcs_kernel_store::fs::run_sync_batch;
 
 /// Minimum number of file and directory barriers on Linux before
 /// `flush_barriers_with_snapshot` switches from targeted per-file/per-dir

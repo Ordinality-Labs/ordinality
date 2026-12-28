@@ -138,7 +138,7 @@ fn build_repository(
     ctx: &RunContext,
 ) -> Result<(ObjectId, Signer), CliError> {
     repo.store()
-        .write_loose_counter(pqvcs_kernel::store::LooseObjectStats::default());
+        .write_loose_counter(pqvcs_kernel_store::LooseObjectStats::default());
     let mut idx = super::open_index_write(repo)?;
     let mut stderr = ctx.stderr_writer();
     let signer = device_signer_for_profile(profile, key_store, &mut stderr)?;
