@@ -16,10 +16,28 @@
   <div class="app-shell wb-shell">
     <!-- Unified Flat 1280px Two-Row Top Navigation Bar -->
     <header class="topbar unified-header wb-topbar" data-purpose="unified-desktop-header">
-      <!-- Row 1: Wordmark & Compact Action Controls -->
+      <!-- Row 1: Wordmark, Tools & Compact Action Controls -->
       <div class="header-row-1">
         <div class="header-row-1-left wb-topbar-group">
           <a class="wordmark brand" href="#working-copy"><span class="wordmark-mark" aria-hidden="true">Ø</span><span>Ordinality</span></a>
+        </div>
+        <div class="mobile-nav-drawer-tools">
+          <div class="repo-selector-wrap">
+            <span aria-hidden="true" class="divider-v"></span>
+            <label class="sr-only" for="repo-selector">Repository</label>
+            <select class="repo-selector" data-purpose="repository-selector" id="repo-selector">
+              <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
+              <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
+              <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
+            </select>
+            <div class="workspace-selector-wrap" data-purpose="workspace-selector"><button type="button" class="workspace-selector-btn" id="workspace-selector" aria-haspopup="dialog" aria-expanded="false" aria-controls="workspace-popover"><span id="workspace-selector-label">ws: default</span><span aria-hidden="true">&#9662;</span></button><div class="workspace-popover" id="workspace-popover" role="region" aria-label="Workspace manager" hidden></div></div>
+          </div>
+          <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
+            <div class="command-palette-wrap">
+              <input aria-label="Command palette" class="command-input" id="command-palette-input" type="text" value="$ ord status --json">
+              <button class="command-run-btn" id="command-run-btn" type="submit">Run</button>
+            </div>
+          </form>
         </div>
         <div class="header-row-1-right wb-topbar-group">
           <button type="button" class="icon-btn" id="toggle-cli-btn" aria-label="Toggle ord CLI command log" aria-controls="cli-drawer" aria-expanded="false" title="Open ord CLI command log">
@@ -42,24 +60,6 @@
       </div>
       <!-- Collapsible Mobile Drawer (Inline on Desktop > 960px) -->
       <div class="mobile-nav-drawer" id="mobile-nav-drawer" data-purpose="collapsible-navigation-drawer">
-        <div class="mobile-nav-drawer-tools">
-          <div class="repo-selector-wrap">
-            <span aria-hidden="true" class="divider-v"></span>
-            <label class="sr-only" for="repo-selector">Repository</label>
-            <select class="repo-selector" data-purpose="repository-selector" id="repo-selector">
-              <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
-              <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
-              <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
-            </select>
-            <div class="workspace-selector-wrap" data-purpose="workspace-selector"><button type="button" class="workspace-selector-btn" id="workspace-selector" aria-haspopup="dialog" aria-expanded="false" aria-controls="workspace-popover"><span id="workspace-selector-label">ws: default</span><span aria-hidden="true">&#9662;</span></button><div class="workspace-popover" id="workspace-popover" role="region" aria-label="Workspace manager" hidden></div></div>
-          </div>
-          <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
-            <div class="command-palette-wrap">
-              <input aria-label="Command palette" class="command-input" id="command-palette-input" type="text" value="$ ord status --json">
-              <button class="command-run-btn" id="command-run-btn" type="submit">Run</button>
-            </div>
-          </form>
-        </div>
 
         <!-- Row 2: Unified Workflow Switcher & Onboarding Doc Links -->
         <div class="header-row-2">
