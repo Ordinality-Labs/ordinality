@@ -383,7 +383,7 @@ pub(in crate::cli) fn resolve_top_level_help(
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 50 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 51 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary."
     };
 }
@@ -391,7 +391,7 @@ Interactive terminal UI: run the opt-in `ord-tui` companion binary."
 macro_rules! short_after_help {
     () => {
         "\
-Run `ord --help` for all 51 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 52 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary."
     };
 }
@@ -493,6 +493,7 @@ History editing and conflict resolution:
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
   cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
+  revert       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
@@ -675,6 +676,7 @@ macro_rules! long_categories_body_ansi {
   \x1b[1mmerge\x1b[0m        Merge two or more revisions into a multi-parent change
   \x1b[1mduplicate\x1b[0m    Copy revisions with new Change_IDs, optionally onto a new destination
   \x1b[1mcherry-pick\x1b[0m  Replay revisions linearly onto the active branch or working copy [aliases: pick]
+  \x1b[1mrevert\x1b[0m       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   \x1b[1mresolve\x1b[0m      Inspect and resolve working-copy conflicts
 
 \x1b[1m\x1b[4mAgent control, proofs, and verification:\x1b[0m

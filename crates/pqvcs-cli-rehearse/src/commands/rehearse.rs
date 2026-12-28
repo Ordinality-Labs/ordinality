@@ -382,6 +382,8 @@ fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
         number: args.number,
         overrides,
         no_diff: args.no_diff,
+        comments: false,
+        unresolved: false,
     };
     super::pr::view_with_command_name(&view_args, ctx, "rehearse pr")
 }

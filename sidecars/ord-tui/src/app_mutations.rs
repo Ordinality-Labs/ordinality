@@ -771,6 +771,19 @@ impl App {
                 }
                 Err(err) => self.set_active_error(&err),
             },
+            ConfirmAction::Abandon { revision } => match self.client.abandon(&revision, false) {
+                Ok(res) => {
+                    let op = res.op_id.as_deref().unwrap_or("-");
+                    self.refresh_all();
+                    self.set_info(format!(
+                        "abandoned {} revision(s), replayed {} descendant(s) (op {})",
+                        res.abandoned_count,
+                        res.replayed_descendants,
+                        short_id(op, 12)
+                    ));
+                }
+                Err(err) => self.set_active_error(&err),
+            },
             ConfirmAction::Undo => match self.client.undo(false) {
                 Ok(res) => {
                     let op = res.op_id.as_deref().unwrap_or("-");
@@ -805,6 +818,43 @@ impl App {
                     Err(err) => self.set_active_error(&err),
                 }
             }
+        }
+    }
+
+    /// Runs `ord abandon --dry-run --json` for the selected Log revision and opens confirmation modal.
+    pub(crate) fn preview_abandon_selected(&mut self) {
+        let Some(rev) = self.selected_log_revision() else {
+            self.set_info("no revision selected to abandon");
+            return;
+        };
+        let revision = rev.revision.clone();
+        let short = short_id(&rev.change_id, 8).to_owned();
+        match self.client.abandon(&revision, true) {
+            Ok(plan) => {
+                let mut lines = vec![
+                    format!(
+                        "Would abandon {} revision(s) (change {short}).",
+                        plan.abandoned_count
+                    ),
+                    format!("Would replay {} descendant(s).", plan.replayed_descendants),
+                ];
+                if !plan.conflicts.is_empty() {
+                    lines.push(format!(
+                        "Warning: {} replayed revision(s) would introduce conflicts.",
+                        plan.conflicts.len()
+                    ));
+                }
+                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
+                    title: " Confirm Abandon Revision ".to_owned(),
+                    header: format!("Dry-Run Preview: ord abandon {short}"),
+                    lines,
+                    confirm_prompt:
+                        "Press [y] to execute `ord abandon --json`, or [n]/[Esc] to cancel."
+                            .to_owned(),
+                    action: ConfirmAction::Abandon { revision },
+                }));
+            }
+            Err(err) => self.set_active_error(&err),
         }
     }
 }

@@ -14,11 +14,11 @@ use crate::term::{ColorChoice, Style, Verbosity};
 
 #[cfg(not(feature = "hosted-client"))]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` for all 50 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 51 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 #[cfg(feature = "hosted-client")]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` for all 51 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 52 commands, or `ord help --all` for hidden commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 
 pub(super) struct HelpCategory {
@@ -86,6 +86,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "merge",
             "duplicate",
             "cherry-pick",
+            "revert",
             "resolve",
         ],
     },

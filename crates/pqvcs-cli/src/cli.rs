@@ -44,6 +44,7 @@ use alias::expand_cli_aliases_with_state;
 #[cfg(test)]
 use alias::{expand_cli_aliases_from, scan_leading_for_alias};
 use command_name::command_name;
+use dispatch::parse_lock_timeout;
 use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
 use metadata::{command_label, supports_json};
 use startup::{StartupPrefsMode, StartupState, StartupUiContext};
@@ -97,7 +98,7 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
-use crate::commands::{cherry_pick, CherryPickArgs};
+use crate::commands::{cherry_pick, revert, CherryPickArgs, RevertArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
@@ -252,6 +253,9 @@ enum Command {
     /// Replay revisions linearly onto the active branch or working copy.
     #[command(name = "cherry-pick", visible_alias = "pick")]
     CherryPick(CherryPickArgs),
+    /// Create inverse commits that undo the changes of one or more revisions.
+    #[command(visible_alias = "backout")]
+    Revert(RevertArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
     /// Take files back from another revision.
@@ -496,6 +500,7 @@ fn run_with_sinks(
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
+        Command::Revert(a) => revert::revert(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Clean(a) => clean::clean(a, &ctx),
@@ -542,38 +547,4 @@ fn run_with_sinks(
 
 fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
-}
-
-fn parse_lock_timeout(raw: &str) -> Result<std::time::Duration, String> {
-    if raw.is_empty() {
-        return Err("lock timeout cannot be empty".to_owned());
-    }
-    if let Some(ms_str) = raw.strip_suffix("ms") {
-        let ms = parse_unsigned_digits(ms_str, raw)?;
-        return Ok(std::time::Duration::from_millis(ms));
-    }
-    if let Some(sec_str) = raw.strip_suffix('s') {
-        let secs = parse_unsigned_digits(sec_str, raw)?;
-        return Ok(std::time::Duration::from_secs(secs));
-    }
-    if let Some(min_str) = raw.strip_suffix('m') {
-        let mins = parse_unsigned_digits(min_str, raw)?;
-        let secs = mins
-            .checked_mul(60)
-            .ok_or_else(|| format!("lock timeout '{raw}' is too large"))?;
-        return Ok(std::time::Duration::from_secs(secs));
-    }
-    let ms = parse_unsigned_digits(raw, raw)?;
-    Ok(std::time::Duration::from_millis(ms))
-}
-
-fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "invalid lock timeout '{raw}': expected milliseconds or a duration like 500ms, 10s, or 2m"
-        ));
-    }
-    digits
-        .parse::<u64>()
-        .map_err(|_| format!("lock timeout '{raw}' is too large"))
 }

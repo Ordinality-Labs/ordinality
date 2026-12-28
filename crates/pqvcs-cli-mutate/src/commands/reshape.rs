@@ -481,6 +481,38 @@ fn emit_reshape_json(
                 });
             });
         }),
+        ReshapeSummary::Abandon {
+            dry_run,
+            abandoned_count,
+            replayed_descendants,
+        } => json::print_success_stream(ctx, "abandon", |w| {
+            w.object(|obj| {
+                obj.field_str("schema", "pqvcs/abandon/v1");
+                obj.field_bool("dry_run", *dry_run);
+                match op_str.as_deref() {
+                    Some(op) => obj.field_str("op_id", op),
+                    None => obj.field_null("op_id"),
+                }
+                obj.field_u64("abandoned_count", *abandoned_count as u64);
+                obj.field_u64("replayed_descendants", *replayed_descendants as u64);
+                obj.field_array("conflicts", |arr| {
+                    for (rev_id, paths) in &plan.conflicted_revs {
+                        arr.object(|item| {
+                            if *dry_run {
+                                item.field_null("revision");
+                            } else {
+                                item.field_str("revision", &rev_id.render());
+                            }
+                            item.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&utf8_or_escape(p));
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        }),
         _ => Err(CliError::JsonUnsupported { command: "reshape" }),
     }
 }
