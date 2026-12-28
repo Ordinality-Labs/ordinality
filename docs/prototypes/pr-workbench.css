@@ -11,6 +11,39 @@
   align-items: start;
 }
 
+@media (min-width: 961px) {
+  #pr-workbench-root {
+    display: flex;
+    flex-direction: column;
+    height: var(--desktop-view-h);
+    max-height: var(--desktop-view-h);
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .pr-workbench-grid {
+    flex: 1 1 0;
+    min-height: 0;
+    align-items: stretch;
+    overflow: hidden;
+  }
+
+  .pr-workbench-grid > * {
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+
+  #pr-workbench-root .pr-output-strip {
+    flex-shrink: 0;
+    margin-top: 12px;
+  }
+
+  #pr-workbench-root .pr-output-pre {
+    max-height: 112px;
+  }
+}
+
 .pr-center-col {
   display: flex;
   flex-direction: column;

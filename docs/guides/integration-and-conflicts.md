@@ -1,20 +1,20 @@
 # Revision integration and conflict resolution guide
 
-Ordinality supports conflict-preserving revision integration (`ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`) and structured working-copy conflict inspection and resolution (`ord resolve`).
+Ordinality supports conflict-preserving revision integration (`ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`) and structured working-copy conflict inspection and resolution (`ord resolve`).
 
 > **Early developer preview.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. File formats are drafts and not frozen, no FIPS-validated build is shipped and no CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
 
 ## How conflict-preserving integration works
 
-Unlike workflows that halt mid-rebase or mid-merge in an unrecorded state, `ord rebase`, `ord merge`, `ord duplicate`, and `ord cherry-pick` record a signed operation in the append-only operation log even when paths conflict. Any conflicting path is recorded as a first-class conflict entry in the resulting tree and materialized with 3-way conflict markers for text files (or the current side for binary files).
+Unlike workflows that halt mid-rebase or mid-merge in an unrecorded state, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, and `ord revert` record a signed operation in the append-only operation log even when paths conflict. Any conflicting path is recorded as a first-class conflict entry in the resulting tree and materialized with 3-way conflict markers for text files (or the current side for binary files).
 
 Every integration command can be undone cleanly with `ord undo`.
 
 ### Locking and Git colocation behavior
 
-- `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, and mutating `ord resolve` modes (interactive mode on `@`, `--take`, `--mark-resolved`, and `--tool`) acquire an exclusive write lock, recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
-- `ord cherry-pick --dry-run`, `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve -r <rev>` (without a mutating mode flag) acquire a shared read lock, do not snapshot the working copy, and record no operations.
-- In a colocated Git repository, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, and mutating `ord resolve` refuse to run while a Git operation (such as `git merge`, `git rebase`, or `git cherry-pick`) is in progress unless `--force` is passed.
+- `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, and mutating `ord resolve` modes (interactive mode on `@`, `--take`, `--mark-resolved`, and `--tool`) acquire an exclusive write lock, recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
+- `ord cherry-pick --dry-run`, `ord revert --dry-run`, `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve -r <rev>` (without a mutating mode flag) acquire a shared read lock, do not snapshot the working copy, and record no operations.
+- In a colocated Git repository, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, and mutating `ord resolve` refuse to run while a Git operation (such as `git merge`, `git rebase`, or `git cherry-pick`) is in progress unless `--force` is passed.
 
 ---
 
@@ -130,9 +130,47 @@ If any replayed revision produces a conflict, `ord cherry-pick` records the conf
 
 ---
 
+### `ord revert <rev>... [-m|--parent <N>] [--no-commit] [--dry-run] [--force] [--json]` (alias `ord backout`)
+
+Creates attributed inverse commits that undo the changes of one or more revisions (or revset expressions) linearly in argument order without rewriting DAG history, leaving the original target revisions untouched.
+
+When `@` is a clean, empty working copy on top of a single parent, `ord revert` unwraps `@` onto its parent, applies each inverse 3-way merge linearly on top of the previous created revision, advances the attached active branch to the final inverse commit, and places a fresh empty `@` on top. When `@` has uncommitted edits or a non-empty description, `ord revert` builds directly onto `@`. When detached, named branches remain unchanged and a fresh empty `@` is placed on the last inverse commit.
+
+Arguments and flags:
+
+- `<rev>...`: one or more revisions (or revset expressions) to revert linearly in argument order.
+- `-m` / `--parent <N>`: 1-based parent number to reverse against when reverting a multi-parent merge revision (required when any target is a merge revision; rejected for root revisions or out-of-range indices).
+- `--no-commit`: apply the sequential inverse 3-way merges directly into `@` in place (preserving `@`'s `Change_ID`, parents, and description) without creating new commits or advancing any named branch.
+- `-n` / `--dry-run`: preview what `ord revert` would change under a shared read lock without modifying `.ord/oplog`, `.ord/objects`, or the working copy.
+- `-f` / `--force`: allow reverting while a colocated Git operation is in progress.
+- `--json`: emit a versioned `pqvcs/revert/v1` JSON envelope.
+
+Examples:
+
+```console
+# Create an inverse commit for a pushed revision on the active branch
+ord revert bad-change
+
+# Revert multiple revisions in order (using the backout alias)
+ord backout rev2 rev1
+
+# Revert a merge commit against its first parent
+ord revert --parent 1 merge-rev
+
+# Apply inverse changes into @ without committing or moving branches
+ord revert --no-commit rev1 rev2
+
+# Preview a revert without modifying repository state
+ord revert --dry-run rev1
+```
+
+If any inverse merge produces a conflict, `ord revert` records the conflicted tree and prints `ord resolve` hints. Run `ord undo` to restore the prior `View`, branch tips, and working-copy files in one step.
+
+---
+
 ### `ord resolve [-r <rev>] [--list | --show | --extract <dest> --side <side> | --take <side> | --mark-resolved [--allow-markers] | --tool [<tool>]] [--all | <path>...] [--force]`
 
-Inspects and resolves conflicts in the working copy (`@`) or a targeted revision (`-r` / `--revision`) created by `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, or `ord undo --run`.
+Inspects and resolves conflicts in the working copy (`@`) or a targeted revision (`-r` / `--revision`) created by `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, or `ord undo --run`.
 
 Mode flags are optional (at most one mode flag may be passed):
 
