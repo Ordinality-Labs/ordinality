@@ -42,6 +42,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
+        Command::Clean(_) => "clean",
         Command::Shelve(cmd) => match cmd {
             ShelveCommand::Push(_) => "shelve push",
             ShelveCommand::List(_) => "shelve list",
@@ -87,6 +88,14 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             Some(AgentCommand::Diff(_)) => "agent diff",
             Some(AgentCommand::Policy(_)) => "agent policy",
             Some(AgentCommand::Close(_)) => "agent close",
+            Some(AgentCommand::Review(_)) => "agent review",
+            Some(AgentCommand::Checkpoint(cp)) => match &cp.subcommand {
+                Some(pqvcs_cli_agent::commands::agent::AgentCheckpointCommand::List(_)) => {
+                    "agent checkpoint list"
+                }
+                None => "agent checkpoint",
+            },
+            Some(AgentCommand::Rollback(_)) => "agent rollback",
             None => "agent",
         },
         Command::Hosted(cmd) => match &**cmd {
@@ -148,6 +157,9 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             FileCommand::Show(_) => "file show",
             FileCommand::List(_) => "file list",
             FileCommand::Search(_) => "file search",
+            FileCommand::Untrack(_) => "file untrack",
+            FileCommand::Track(_) => "file track",
+            FileCommand::CheckIgnore(_) => "file check-ignore",
         },
         Command::Blame(_) => "file annotate",
         Command::Branch(args) => match &args.subcommand {
