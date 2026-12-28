@@ -30,7 +30,8 @@ use pqvcs_cli_test_support::fixture::{
 };
 use pqvcs_cli_test_support::git::{git, init_git};
 use pqvcs_cli_test_support::git::{
-    git_ok, init_default_in_process, ord_ok, save_message_in_process, undo_in_process,
+    git_ok, init_default_in_process, ord_ok, rebase_config_cache, save_message_in_process,
+    undo_in_process,
 };
 use pqvcs_cli_test_support::reference::undo_model::{FileState, OpKind, UndoModel};
 use pqvcs_cli_test_support::{inspect_read_only_clean, join, load, write_work, OrdHarness, Rng};
@@ -193,6 +194,7 @@ fn build_template() -> Template {
 fn clone_template(template: &Template, seed: u64) -> OrdHarness {
     let ord = OrdHarness::sharing_keys(&format!("git-undo-case-{seed:016x}"), &template.ord);
     copy_dir_linking_objects(&template.ord.work(), &ord.work());
+    rebase_config_cache(&template.ord, &ord);
     ord
 }
 
