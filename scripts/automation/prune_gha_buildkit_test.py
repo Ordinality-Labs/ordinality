@@ -90,6 +90,17 @@ class PruneGhaBuildkitMixin:
         self.assertIn("family=buildkit-gha: keeping 2 (200.0 MiB), pruning 3 (320.0 MiB)", capped.stdout)
         self.assertIn("buildkit budget exceeded in buildkit- (> 250 MiB)", capped.stdout)
 
+        # Default --buildkit-max-mib (512 MiB) LRU-evicts oldest blob when active blobs exceed 512 MiB.
+        default_caches = [
+            self._cache_entry(9511, "refs/heads/main", "buildkit-blob-1-sha256:lru-big", "2026-12-27T17:00:00Z", "2026-12-27T17:01:00Z", 300 * mib),
+            self._cache_entry(9512, "refs/heads/main", "buildkit-blob-1-sha256:mru-big", "2026-12-27T17:20:00Z", "2026-12-27T17:25:00Z", 300 * mib),
+        ]
+        default_env, default_deleted = self.make_gh_stub(default_caches)
+        default_proc = self.run_script(default_env, "--now", now_iso)
+        self.assertEqual(default_proc.returncode, 0, default_proc.stdout + default_proc.stderr)
+        self.assertEqual(default_deleted.read_text(encoding="utf-8").splitlines(), ["9511"])
+        self.assertIn("buildkit budget exceeded in buildkit- (> 512 MiB)", default_proc.stdout)
+
     def test_live_inventory_fixture_2026_12_27_prunes_superseded_indexes_and_caps_buildkit_blobs(self) -> None:
         mib = 1024 * 1024
         now_iso = "2026-12-27T17:37:00Z"

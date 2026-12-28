@@ -40,6 +40,7 @@ MAIN_PUSH_COALESCING_ALLOWLIST: frozenset[str] = frozenset(
 # without aborting in-progress runs.
 MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
     {
+        "check.yml",
         "repro.yml",
         "bencher.yml",
         "gitleaks.yml",
@@ -538,7 +539,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                 self.assertEqual(eval_group(config.group, draft_target_labeled), f"{prefix}-4004")
                 self.assertNotEqual(eval_group(config.group, draft_target_labeled), sync_group)
 
-    def test_check_workflow_isolates_main_pushes_and_serializes_prune_target_caches(self) -> None:
+    def test_check_workflow_serializes_main_pushes_and_prune_target_caches(self) -> None:
         text = (WORKFLOWS_DIR / "check.yml").read_text(encoding="utf-8")
         configs = extract_concurrency_configs(text)
         push_a = {
@@ -559,9 +560,8 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
         wf_cfg = workflow_configs[0]
         self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, push_a))
         self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, push_b))
-        self.assertEqual(eval_group(wf_cfg.group, push_a), "check-5001")
-        self.assertEqual(eval_group(wf_cfg.group, push_b), "check-5002")
-        self.assertNotEqual(eval_group(wf_cfg.group, push_a), eval_group(wf_cfg.group, push_b))
+        self.assertEqual(eval_group(wf_cfg.group, push_a), "check-refs/heads/main")
+        self.assertEqual(eval_group(wf_cfg.group, push_b), "check-refs/heads/main")
         self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, other_branch_push))
         self.assertEqual(eval_group(wf_cfg.group, other_branch_push), "check-5003")
         self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, dispatch_a))
@@ -630,6 +630,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
 
     def test_serialized_main_workflows_share_groups_without_cancellation(self) -> None:
         cases = (
+            ("check.yml", ("push",), "check-refs/heads/main"),
             ("repro.yml", ("push",), "repro-refs/heads/main"),
             ("bencher.yml", ("push",), "bencher-refs/heads/main"),
             ("gitleaks.yml", ("push",), "gitleaks-refs/heads/main"),
@@ -673,6 +674,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
 
     def test_serialized_main_workflows_isolate_other_branches_and_dispatch(self) -> None:
         cases = (
+            ("check.yml", "check", ("workflow_dispatch",)),
             ("repro.yml", "repro", ("workflow_dispatch", "schedule")),
             ("bencher.yml", "bencher", ("workflow_dispatch", "schedule")),
             ("gitleaks.yml", "gitleaks", ("workflow_dispatch",)),
