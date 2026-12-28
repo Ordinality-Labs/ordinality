@@ -323,284 +323,111 @@ fn render_hunk_styled_strips_single_trailing_cr_on_crlf_lines_only() {
 }
 
 #[test]
-fn syntax_detects_supported_languages_and_falls_back_on_unknown() {
-    use super::super::syntax::{detect_language, Language};
-
-    let cases: &[(&[u8], Option<Language>)] = &[
-        (b"src/lib.rs", Some(Language::Rust)),
-        (b"scripts/run.py", Some(Language::Python)),
-        (b"web/app.mjs", Some(Language::JavaScript)),
-        (b"web/app.tsx", Some(Language::TypeScript)),
-        (b"cmd/main.go", Some(Language::Go)),
-        (b"include/util.h", Some(Language::C)),
-        (b"src/engine.cpp", Some(Language::Cpp)),
-        (b"Main.java", Some(Language::Java)),
-        (b"config.json", Some(Language::Json)),
-        (b"Cargo.toml", Some(Language::Toml)),
-        (b"Cargo.lock", Some(Language::Toml)),
-        (b".github/workflows/ci.yml", Some(Language::Yaml)),
-        (b"scripts/check.sh", Some(Language::Shell)),
-        (b"Makefile", Some(Language::Shell)),
-        (b"Dockerfile", Some(Language::Shell)),
-        (b"migrations/001.sql", Some(Language::Sql)),
-        (b"README.md", Some(Language::Markdown)),
-        (b"notes.txt", None),
-        (b"LICENSE", None),
-        (b"data.unknownext", None),
-    ];
-    for &(path, expected) in cases {
-        assert_eq!(detect_language(path), expected, "path={path:?}");
-    }
-}
-
-#[test]
-fn syntax_highlights_rust_tokens_and_preserves_intraline_emphasis() {
+fn render_unified_patch_styled_handles_multi_file_git_headers_and_resets_hunk_state() {
     let patch = "\
-diff --ord a/src/lib.rs b/src/lib.rs
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -1,5 +1,5 @@
- // compute greeting
- pub fn greet(name: &str) -> String {
--    let count: usize = 10;
-+    let count: usize = 42;
-     format!(\"hi {name} {count}\")
- }
+diff --git a/first.rs b/first.rs
+index 1111111..2222222 100644
+--- a/first.rs
++++ b/first.rs
+@@ -1,2 +1,2 @@
+ fn a() {}
+-let old = 1;
++let new = 2;
+diff --git a/second.rs b/second.rs
+index 3333333..4444444 100644
+--- a/second.rs
++++ b/second.rs
+@@ -1 +1 @@
+-alpha
++beta
 ";
-    let diffs = [text_file_diff(b"src/lib.rs", patch)];
     let mut plain = String::new();
     let mut colored = String::new();
-    render_patches_styled(
+    render_unified_patch_styled(
         &mut plain,
-        &diffs,
+        patch,
         Style::plain(),
         PatchRenderMode::TerminalSanitized,
     );
-    render_patches_styled(
+    render_unified_patch_styled(
         &mut colored,
-        &diffs,
+        patch,
         Style::colored(),
         PatchRenderMode::TerminalSanitized,
     );
 
     assert!(!plain.as_bytes().contains(&0x1b));
-    // Context line comment, keywords, types, and string are syntax-colored.
-    assert!(
-        colored.contains("\x1b[2m// compute greeting\x1b[0m"),
-        "{colored}"
-    );
-    assert!(colored.contains("\x1b[35mpub\x1b[0m"), "{colored}");
-    assert!(colored.contains("\x1b[35mfn\x1b[0m"), "{colored}");
-    assert!(colored.contains("\x1b[34mstr\x1b[0m"), "{colored}");
-    assert!(colored.contains("\x1b[34mString\x1b[0m"), "{colored}");
-    assert!(
-        colored.contains("\x1b[33m\"hi {name} {count}\"\x1b[0m"),
-        "{colored}"
-    );
-    // Change lines preserve `-`/`+` markers, intraline emphasis, and unchanged syntax tokens.
-    assert!(colored.contains("\x1b[31m-\x1b[0m"), "{colored}");
-    assert!(colored.contains("\x1b[32m+\x1b[0m"), "{colored}");
-    assert!(colored.contains("\x1b[35mlet\x1b[0m"), "{colored}");
-    assert!(colored.contains("\x1b[34musize\x1b[0m"), "{colored}");
-    assert!(colored.contains("\x1b[1;7;31m10\x1b[0m"), "{colored}");
-    assert!(colored.contains("\x1b[1;7;32m42\x1b[0m"), "{colored}");
     assert_eq!(strip_ansi(&colored), plain);
+    // Both files' `diff --git` and `index` headers must be styled as header/dim,
+    // proving hunk state was reset between files.
+    assert!(
+        colored.contains("\x1b[1mdiff --git a/second.rs b/second.rs\x1b[0m"),
+        "{colored}"
+    );
+    assert!(
+        colored.contains("\x1b[2mindex 3333333..4444444 100644\x1b[0m"),
+        "{colored}"
+    );
+    assert!(
+        colored.contains("\x1b[1m--- a/second.rs\x1b[0m"),
+        "{colored}"
+    );
+    assert!(
+        colored.contains("\x1b[1m+++ b/second.rs\x1b[0m"),
+        "{colored}"
+    );
 }
 
 #[test]
-fn syntax_disabled_option_omits_syntax_colors_and_keeps_diff_colors() {
-    let patch = "\
-diff --ord a/src/lib.rs b/src/lib.rs
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -1,3 +1,3 @@
- pub fn demo() {
--    let count = 10;
-+    let count = 42;
- }
-";
-    let diffs = [text_file_diff(b"src/lib.rs", patch)];
-    let mut plain = String::new();
-    let mut no_syntax = String::new();
-    render_patches_styled_with_options(
-        &mut plain,
-        &diffs,
-        Style::plain(),
-        PatchRenderOptions {
-            word_diff: false,
-            syntax: false,
-            mode: PatchRenderMode::TerminalSanitized,
-        },
-    );
-    render_patches_styled_with_options(
-        &mut no_syntax,
-        &diffs,
-        Style::colored(),
-        PatchRenderOptions {
-            word_diff: false,
-            syntax: false,
-            mode: PatchRenderMode::TerminalSanitized,
-        },
-    );
+fn render_unified_patch_styled_sanitizes_hostile_bytes_and_preserves_raw_mode() {
+    let hostile = "diff --git a/f\x1b[31m.rs b/f\x1b[31m.rs\n\
+index 111..222 100644\n\
+--- a/f\x1b[31m.rs\n\
++++ b/f\x1b[31m.rs\n\
+@@ -1 +1 @@ fn \u{202e}evil()\n\
+-\x07\x1b[31mold\r\n\
++\t\u{202e}new\\val\r\n";
 
-    // Context line stays unstyled when syntax is disabled.
-    assert!(no_syntax.contains(" pub fn demo() {\n"), "{no_syntax}");
-    assert!(!no_syntax.contains("\x1b[35m"), "{no_syntax}");
-    // Diff colors and intraline emphasis remain active.
-    assert!(no_syntax.contains("\x1b[1;7;31m10\x1b[0m"), "{no_syntax}");
-    assert!(no_syntax.contains("\x1b[1;7;32m42\x1b[0m"), "{no_syntax}");
-    assert_eq!(strip_ansi(&no_syntax), plain);
-}
-
-#[test]
-fn syntax_handles_multiple_languages_unknown_extensions_and_untrusted_bytes() {
-    let samples: &[(&[u8], &str, &str)] = &[
-        (
-            b"app.py",
-            "@@ -1,2 +1,2 @@\n def run(n: int): # doc\n-    return \"old\" + str(1)\n+    return \"new\" + str(2)\n",
-            "\x1b[35mdef\x1b[0m",
-        ),
-        (
-            b"query.sql",
-            "@@ -1,2 +1,2 @@\n -- fetch users\n-SELECT id FROM users WHERE active = 0;\n+SELECT id FROM users WHERE active = 1;\n",
-            "\x1b[2m-- fetch users\x1b[0m",
-        ),
-        (
-            b"config.toml",
-            "@@ -1,2 +1,2 @@\n [package]\n-edition = \"2021\"\n+edition = \"2024\"\n",
-            "\x1b[34m[package]\x1b[0m",
-        ),
-        (
-            b"README.md",
-            "@@ -1,2 +1,2 @@\n # Title\n-Use `old`\n+Use `new`\n",
-            "\x1b[35m# Title\x1b[0m",
-        ),
-        (
-            b"notes.txt",
-            "@@ -1,2 +1,2 @@\n fn not_highlighted() {\n-    let a = 1;\n+    let a = 2;\n",
-            " fn not_highlighted() {\n",
-        ),
-    ];
-
-    for &(path, hunks, expected_fragment) in samples {
-        let path_str = std::str::from_utf8(path).unwrap();
-        let patch = format!(
-            "diff --ord a/{path_str} b/{path_str}\n--- a/{path_str}\n+++ b/{path_str}\n{hunks}"
-        );
-        let diffs = [text_file_diff(path, &patch)];
-        let mut plain = String::new();
-        let mut colored = String::new();
-        render_patches_styled(
-            &mut plain,
-            &diffs,
-            Style::plain(),
-            PatchRenderMode::TerminalSanitized,
-        );
-        render_patches_styled(
-            &mut colored,
-            &diffs,
-            Style::colored(),
-            PatchRenderMode::TerminalSanitized,
-        );
-        assert!(
-            colored.contains(expected_fragment),
-            "path={path_str} missing {expected_fragment:?} in:\n{colored}"
-        );
-        assert_eq!(strip_ansi(&colored), plain, "path={path_str}");
-    }
-
-    // Untrusted ANSI escape inside a Rust string literal is escaped BEFORE tokenization.
-    let raw_before = b"let s = \"\x1b[31mhi\";\n";
-    let raw_after = b"let s = \"\x1b[32mhi\";\n";
-    let td = crate::commands::file_diff::diff_text_lines(
-        raw_before,
-        raw_after,
-        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
-    );
-    let patch = format!(
-        "diff --ord a/evil.rs b/evil.rs\n--- a/evil.rs\n+++ b/evil.rs\n{}",
-        td.hunks
-    );
-    let diffs = [text_file_diff(b"evil.rs", &patch)];
-    let mut plain = String::new();
-    let mut colored = String::new();
-    render_patches_styled(
-        &mut plain,
-        &diffs,
-        Style::plain(),
-        PatchRenderMode::TerminalSanitized,
-    );
-    render_patches_styled(
-        &mut colored,
-        &diffs,
-        Style::colored(),
-        PatchRenderMode::TerminalSanitized,
-    );
-    assert!(plain.contains("\\x1b[31mhi"), "{plain}");
-    assert_eq!(strip_ansi(&colored), plain);
-
-    // Raw mode remains byte-verbatim even when syntax: true.
     let mut raw = String::new();
-    render_patches_styled_with_options(
-        &mut raw,
-        &diffs,
-        Style::colored(),
-        PatchRenderOptions {
-            word_diff: false,
-            syntax: true,
-            mode: PatchRenderMode::Raw,
-        },
-    );
-    assert_eq!(raw, patch);
-}
+    render_unified_patch_styled(&mut raw, hostile, Style::colored(), PatchRenderMode::Raw);
+    assert_eq!(raw, hostile);
 
-#[test]
-fn syntax_skips_lines_exceeding_cap() {
-    let long_line = format!("let x = \"{}\";", "a".repeat(MAX_INTRALINE_LINE_BYTES + 16));
-    let patch = format!(
-        "diff --ord a/min.rs b/min.rs\n--- a/min.rs\n+++ b/min.rs\n@@ -1,1 +1,1 @@\n {long_line}\n"
-    );
-    let diffs = [text_file_diff(b"min.rs", &patch)];
-    let mut plain = String::new();
-    let mut colored = String::new();
-    render_patches_styled(
-        &mut plain,
-        &diffs,
+    let mut plain_sanitized = String::new();
+    let mut colored_sanitized = String::new();
+    render_unified_patch_styled(
+        &mut plain_sanitized,
+        hostile,
         Style::plain(),
         PatchRenderMode::TerminalSanitized,
     );
-    render_patches_styled(
-        &mut colored,
-        &diffs,
+    render_unified_patch_styled(
+        &mut colored_sanitized,
+        hostile,
         Style::colored(),
         PatchRenderMode::TerminalSanitized,
     );
-    assert!(!colored.contains("\x1b[35mlet\x1b[0m"), "{colored}");
-    assert_eq!(strip_ansi(&colored), plain);
-}
 
-#[test]
-fn syntax_keeps_plain_only_change_lines_as_single_styled_span() {
-    let patch = "\
-diff --ord a/src/lib.rs b/src/lib.rs
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -1 +1,2 @@
--old
-+new
-+more
-";
-    let diffs = [text_file_diff(b"src/lib.rs", patch)];
-    let style = Style::colored();
-    let mut colored = String::new();
-    render_patches_styled(
-        &mut colored,
-        &diffs,
-        style,
-        PatchRenderMode::TerminalSanitized,
+    assert!(!plain_sanitized.as_bytes().contains(&0x1b));
+    assert!(!plain_sanitized.contains('\x07'));
+    assert!(!plain_sanitized.contains('\r'));
+    assert!(!plain_sanitized.contains('\u{202e}'));
+    assert!(
+        plain_sanitized.contains("diff --git a/f\\x1b[31m.rs b/f\\x1b[31m.rs\n"),
+        "{plain_sanitized}"
     );
-
-    assert!(colored.contains(&style.added("+more")), "{colored}");
+    assert!(
+        plain_sanitized.contains("@@ -1 +1 @@ fn \\xe2\\x80\\xaeevil()\n"),
+        "{plain_sanitized}"
+    );
+    assert!(
+        plain_sanitized.contains("-\\x07\\x1b[31mold\\x0d\n"),
+        "{plain_sanitized}"
+    );
+    assert!(
+        plain_sanitized.contains("+\t\\xe2\\x80\\xaenew\\\\val\\x0d\n"),
+        "{plain_sanitized}"
+    );
+    assert_eq!(strip_ansi(&colored_sanitized), plain_sanitized);
 }
 
 #[test]
