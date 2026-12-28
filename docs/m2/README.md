@@ -173,12 +173,10 @@ The only commands excluded from `--json` support are:
 - `ord describe`, `ord squash`, `ord split`, and `ord abandon`;
 - `ord file show` (writes raw verified file bytes) and `ord completions` (writes raw shell completion scripts);
 - `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|policy|close>` support `--json`);
-- `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|mapping>` support `--json`);
-- `ord stash push`, `ord stash pop`, and `ord stash drop` (`ord stash [list]` supports `--json`);
+- `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|mapping|setup-signing>` support `--json`);
 - `ord proof protect` (`ord proof <create|warrant|show|verify>` support `--json`);
-- `ord hosted <enroll|unenroll|trust-publisher|disable-sync|enable-sync>` (`ord hosted <preview|status|policy-import>`, plus `policy-pull`/`proof-push`/`sync-status` when built with `hosted-client`, support `--json`);
-- `ord tag set` and `ord tag delete` (`ord tag list` supports `--json`);
-- `ord key <export|label|trust|untrust>` (`ord key list` supports `--json`).
+- `ord hosted <enroll|unenroll|trust-publisher|disable-sync|enable-sync>` (`ord hosted <preview|status|policy-import>`, plus `login`/`policy-pull`/`proof-push`/`sync-status` when built with `hosted-client`, support `--json`);
+- `ord key <export|export-manifest|import|rotate|revoke|label|trust|untrust>` (`ord key list` supports `--json`).
 
 Each successful `ordinality.cli.v1` command writes exactly one minified JSON object, terminated by a newline, to standard output:
 
