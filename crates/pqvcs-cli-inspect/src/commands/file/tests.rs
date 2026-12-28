@@ -182,7 +182,6 @@ fn single_pass_match_and_highlight_spans_matches_highlight_search_line() {
 
 mod dag_tests {
     use std::cell::RefCell;
-    use std::collections::HashSet;
 
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::hash::HashAlgorithm;
@@ -222,7 +221,7 @@ mod dag_tests {
         }
     }
 
-    fn put_blob(store: &PerObjectCountingStore, content: &[u8]) -> ObjectId {
+    fn put_blob(store: &impl ObjectStore, content: &[u8]) -> ObjectId {
         store_file(
             store,
             HashAlgorithm::Sha384,
@@ -232,10 +231,7 @@ mod dag_tests {
         .unwrap()
     }
 
-    fn put_tree(
-        store: &PerObjectCountingStore,
-        entries: &[(&[u8], EntryKind, &ObjectId)],
-    ) -> ObjectId {
+    fn put_tree(store: &impl ObjectStore, entries: &[(&[u8], EntryKind, &ObjectId)]) -> ObjectId {
         let mut tree_entries: Vec<KernelTreeEntry> = entries
             .iter()
             .map(|(name, kind, target)| KernelTreeEntry {
@@ -250,7 +246,7 @@ mod dag_tests {
     }
 
     fn put_change(
-        store: &PerObjectCountingStore,
+        store: &impl ObjectStore,
         id_byte: u8,
         parents: &[&ObjectId],
         tree: &ObjectId,
@@ -553,7 +549,6 @@ mod dag_tests {
                 folding: crate::wc::portable::NameFolding::default(),
             },
             0..6,
-            &BlameOptions::default(),
         )
         .unwrap();
 
@@ -579,268 +574,139 @@ mod dag_tests {
     }
 
     #[test]
-    fn blame_dag_runs_follows_exact_and_fuzzy_chained_renames_and_tracks_orig_path() {
+    fn blame_dag_with_options_follows_rename_with_edits_and_tracks_origin_path() {
         let store = PerObjectCountingStore::new();
-
-        // r1: old.txt with 4 lines.
-        let b1 = put_blob(&store, b"alpha\nbeta\ngamma\ndelta\n");
-        let t1 = put_tree(&store, &[(b"old.txt", EntryKind::File, &b1)]);
+        let orig = b"line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n";
+        let edited = b"line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nadded after rename\n";
+        let b1 = put_blob(&store, orig);
+        let t1 = put_tree(&store, &[(b"old.rs", EntryKind::File, &b1)]);
         let r1 = put_change(&store, 1, &[], &t1, 1_000);
 
-        // r2: exact rename old.txt -> mid.txt.
-        let t2 = put_tree(&store, &[(b"mid.txt", EntryKind::File, &b1)]);
+        let b2 = put_blob(&store, edited);
+        let t2 = put_tree(&store, &[(b"new.rs", EntryKind::File, &b2)]);
         let r2 = put_change(&store, 2, &[&r1], &t2, 2_000);
 
-        // r3: fuzzy rename mid.txt -> sub/new.txt with one line edited (75% similarity).
-        let b3 = put_blob(&store, b"alpha\nBETA-EDITED\ngamma\ndelta\n");
-        let sub_tree = put_tree(&store, &[(b"new.txt", EntryKind::File, &b3)]);
-        let t3 = put_tree(&store, &[(b"sub", EntryKind::Directory, &sub_tree)]);
-        let r3 = put_change(&store, 3, &[&r2], &t3, 3_000);
+        let names = vec![b"new.rs".to_vec()];
+        let folding = crate::wc::portable::NameFolding::default();
 
-        let names = vec![b"sub".to_vec(), b"new.txt".to_vec()];
-        let run_blame = |threshold: Option<u8>| {
-            let mut change_cache = HashMap::new();
-            let mut tree_cache = TreeCache::new(&store);
-            let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
-            let opts = BlameOptions {
-                find_renames: threshold,
-                ..BlameOptions::default()
-            };
-            blame_dag_runs(
-                &store,
-                &mut change_cache,
-                &mut tree_cache,
-                &mut blob_cache,
-                &r3,
-                BlamePath {
-                    names: &names,
-                    folding: crate::wc::portable::NameFolding::default(),
-                },
-                0..4,
-                &opts,
-            )
-            .unwrap()
-        };
-
-        // With 50% threshold, lines 0, 2, 3 trace back through mid.txt -> old.txt to r1;
-        // line 1 stays at r3 with orig_path == None.
-        let runs = run_blame(Some(50));
-        let mut by_line: Vec<(ObjectId, Option<Vec<u8>>)> = Vec::new();
-        for run in runs.runs() {
-            let rev = runs.revs()[run.rev_idx].clone();
-            let orig = runs.orig_path(run.rev_idx).map(|p| p.to_vec());
-            for _ in 0..run.len {
-                by_line.push((rev.clone(), orig.clone()));
-            }
-        }
-        assert_eq!(
-            by_line,
-            vec![
-                (r1.clone(), Some(b"old.txt".to_vec())),
-                (r3.clone(), None),
-                (r1.clone(), Some(b"old.txt".to_vec())),
-                (r1.clone(), Some(b"old.txt".to_vec())),
-            ]
-        );
-
-        // With 95% threshold, the 75% fuzzy rename mid.txt -> sub/new.txt is NOT followed.
-        let strict_runs = run_blame(Some(95));
-        assert_eq!(strict_runs.runs().len(), 1);
-        assert_eq!(strict_runs.revs()[strict_runs.runs()[0].rev_idx], r3);
-        assert_eq!(strict_runs.orig_path(strict_runs.runs()[0].rev_idx), None);
-
-        // With rename detection disabled (None), all lines stop at r3.
-        let disabled_runs = run_blame(None);
-        assert_eq!(disabled_runs.runs().len(), 1);
-        assert_eq!(disabled_runs.revs()[disabled_runs.runs()[0].rev_idx], r3);
-    }
-
-    #[test]
-    fn blame_dag_runs_ignore_all_space_attributes_whitespace_edits_to_parent() {
-        let store = PerObjectCountingStore::new();
-
-        let b1 = put_blob(&store, b"fn main() {\n    let x = 1;\n}\n");
-        let t1 = put_tree(&store, &[(b"ws.rs", EntryKind::File, &b1)]);
-        let r1 = put_change(&store, 1, &[], &t1, 1_000);
-
-        // r2 changes only indentation/spaces on line 2, and changes content on line 3.
-        let b2 = put_blob(&store, b"fn main() {\n\t\tlet   x=1;\n} // end\n");
-        let t2 = put_tree(&store, &[(b"ws.rs", EntryKind::File, &b2)]);
-        let r2 = put_change(&store, 2, &[&r1], &t2, 2_000);
-
-        let names = vec![b"ws.rs".to_vec()];
-        let run_blame = |ignore_all_space: bool| {
-            let mut change_cache = HashMap::new();
-            let mut tree_cache = TreeCache::new(&store);
-            let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
-            let opts = BlameOptions {
-                ignore_all_space,
-                ..BlameOptions::default()
-            };
-            let runs = blame_dag_runs(
-                &store,
-                &mut change_cache,
-                &mut tree_cache,
-                &mut blob_cache,
-                &r2,
-                BlamePath {
-                    names: &names,
-                    folding: crate::wc::portable::NameFolding::default(),
-                },
-                0..3,
-                &opts,
-            )
-            .unwrap();
-            let mut out = Vec::new();
-            for run in runs.runs() {
-                for _ in 0..run.len {
-                    out.push(runs.revs()[run.rev_idx].clone());
-                }
-            }
-            out
-        };
-
-        assert_eq!(run_blame(false), vec![r1.clone(), r2.clone(), r2.clone()]);
-        assert_eq!(run_blame(true), vec![r1.clone(), r1, r2]);
-    }
-
-    #[test]
-    fn blame_dag_runs_ignore_revs_forwards_edits_splits_collapses_and_root_fallback() {
-        let store = PerObjectCountingStore::new();
-
-        // r1: base lines
-        let b1 = put_blob(
-            &store,
-            b"keep1\nold_a\nsep\nold_b1\nold_b2\nold_b3\nkeep2\n",
-        );
-        let t1 = put_tree(&store, &[(b"fmt.txt", EntryKind::File, &b1)]);
-        let r1 = put_change(&store, 1, &[], &t1, 1_000);
-
-        // r2: edits old_a so we can verify 1->3 split forwards all 3 lines to r2,
-        // and edits old_b2 so we can verify 3->1 collapse forwards to old_b1 (r1).
-        let b2 = put_blob(
-            &store,
-            b"keep1\nold_a_r2\nsep\nold_b1\nold_b2_r2\nold_b3\nkeep2\n",
-        );
-        let t2 = put_tree(&store, &[(b"fmt.txt", EntryKind::File, &b2)]);
-        let r2 = put_change(&store, 2, &[&r1], &t2, 2_000);
-
-        // r3 (ignored):
-        // - splits old_a_r2 (1 line) -> new_a1, new_a2, new_a3 (3 lines)
-        // - collapses old_b1..old_b3 (3 lines) -> merged_b (1 line)
-        // - pure insertion after keep2 -> pure_ins (forwards to adjacent parent line keep2)
-        let b3 = put_blob(
-            &store,
-            b"keep1\nnew_a1\nnew_a2\nnew_a3\nsep\nmerged_b\nkeep2\npure_ins\n",
-        );
-        let t3 = put_tree(&store, &[(b"fmt.txt", EntryKind::File, &b3)]);
-        let r3 = put_change(&store, 3, &[&r2], &t3, 3_000);
-
-        let names = vec![b"fmt.txt".to_vec()];
-        let mut ignore_revs = HashSet::new();
-        ignore_revs.insert(r3.clone());
-        let opts = BlameOptions {
-            ignore_revs,
-            ..BlameOptions::default()
-        };
-
+        // With rename following enabled (50% threshold): lines 0..6 -> r1 at old.rs, line 6 -> r2 at new.rs.
         let mut change_cache = HashMap::new();
         let mut tree_cache = TreeCache::new(&store);
         let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
-        let runs = blame_dag_runs(
+        let runs = blame_dag_runs_with_options(
             &store,
             &mut change_cache,
             &mut tree_cache,
             &mut blob_cache,
-            &r3,
+            &r2,
             BlamePath {
                 names: &names,
-                folding: crate::wc::portable::NameFolding::default(),
-            },
-            0..8,
-            &opts,
-        )
-        .unwrap();
-
-        let mut attributed = Vec::new();
-        for run in runs.runs() {
-            for _ in 0..run.len {
-                attributed.push(runs.revs()[run.rev_idx].clone());
-            }
-        }
-        assert_eq!(
-            attributed,
-            vec![
-                r1.clone(), // keep1
-                r2.clone(), // new_a1 -> old_a_r2
-                r2.clone(), // new_a2 -> old_a_r2
-                r2,         // new_a3 -> old_a_r2
-                r1.clone(), // sep
-                r1.clone(), // merged_b -> old_b1
-                r1.clone(), // keep2
-                r1.clone(), // pure_ins -> adjacent keep2
-            ]
-        );
-
-        // Ignoring the root commit itself has no parent to forward to, so lines stay at r1.
-        let mut root_ignore = HashSet::new();
-        root_ignore.insert(r1.clone());
-        let root_opts = BlameOptions {
-            ignore_revs: root_ignore,
-            ..BlameOptions::default()
-        };
-        let root_runs = blame_dag_runs(
-            &store,
-            &mut change_cache,
-            &mut tree_cache,
-            &mut blob_cache,
-            &r1,
-            BlamePath {
-                names: &names,
-                folding: crate::wc::portable::NameFolding::default(),
+                folding,
             },
             0..7,
-            &root_opts,
+            BlameOptions {
+                find_renames: Some(50),
+                ..BlameOptions::default()
+            },
         )
         .unwrap();
-        assert_eq!(root_runs.runs().len(), 1);
-        assert_eq!(root_runs.revs()[root_runs.runs()[0].rev_idx], r1);
+
+        assert_eq!(runs.runs().len(), 2);
+        assert_eq!(runs.runs()[0].start, 0);
+        assert_eq!(runs.runs()[0].len, 6);
+        assert_eq!(runs.revs()[runs.runs()[0].rev_idx], r1);
+        assert_eq!(
+            runs.origin_path(runs.runs()[0].rev_idx),
+            Some(&b"old.rs"[..])
+        );
+        assert_eq!(runs.runs()[1].start, 6);
+        assert_eq!(runs.runs()[1].len, 1);
+        assert_eq!(runs.revs()[runs.runs()[1].rev_idx], r2);
+        assert_eq!(
+            runs.origin_path(runs.runs()[1].rev_idx),
+            Some(&b"new.rs"[..])
+        );
+
+        // With --no-follow (find_renames: None): all lines attributed to r2.
+        let mut change_cache2 = HashMap::new();
+        let mut tree_cache2 = TreeCache::new(&store);
+        let mut blob_cache2 = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
+        let static_runs = blame_dag_runs_with_options(
+            &store,
+            &mut change_cache2,
+            &mut tree_cache2,
+            &mut blob_cache2,
+            &r2,
+            BlamePath {
+                names: &names,
+                folding,
+            },
+            0..7,
+            BlameOptions {
+                find_renames: None,
+                ..BlameOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(static_runs.runs().len(), 1);
+        assert_eq!(static_runs.revs()[static_runs.runs()[0].rev_idx], r2);
+
+        // With -M 99 (higher than actual similarity): stops at rename commit r2.
+        let mut change_cache3 = HashMap::new();
+        let mut tree_cache3 = TreeCache::new(&store);
+        let mut blob_cache3 = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
+        let strict_runs = blame_dag_runs_with_options(
+            &store,
+            &mut change_cache3,
+            &mut tree_cache3,
+            &mut blob_cache3,
+            &r2,
+            BlamePath {
+                names: &names,
+                folding,
+            },
+            0..7,
+            BlameOptions {
+                find_renames: Some(99),
+                ..BlameOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(strict_runs.runs().len(), 1);
+        assert_eq!(strict_runs.revs()[strict_runs.runs()[0].rev_idx], r2);
     }
 
     #[test]
-    fn blame_dag_runs_handles_diamond_merge_across_rename() {
+    fn blame_dag_with_options_handles_merge_with_old_and_new_paths() {
         let store = PerObjectCountingStore::new();
-
-        // r_base: old.txt
-        let b_base = put_blob(&store, b"base1\nbase2\nbase3\n");
-        let t_base = put_tree(&store, &[(b"old.txt", EntryKind::File, &b_base)]);
+        // Base has old.rs with lines 1..4
+        let b_base = put_blob(&store, b"base 1\nbase 2\nbase 3\nbase 4\n");
+        let t_base = put_tree(&store, &[(b"old.rs", EntryKind::File, &b_base)]);
         let r_base = put_change(&store, 1, &[], &t_base, 1_000);
 
-        // Branch A: renames old.txt -> new.txt and edits line 2.
-        let b_a = put_blob(&store, b"base1\nbranch_a\nbase3\n");
-        let t_a = put_tree(&store, &[(b"new.txt", EntryKind::File, &b_a)]);
-        let r_a = put_change(&store, 2, &[&r_base], &t_a, 2_000);
+        // Parent 1 renames old.rs -> new.rs and adds a line at the end.
+        let b_p1 = put_blob(&store, b"base 1\nbase 2\nbase 3\nbase 4\nfrom p1\n");
+        let t_p1 = put_tree(&store, &[(b"new.rs", EntryKind::File, &b_p1)]);
+        let r_p1 = put_change(&store, 2, &[&r_base], &t_p1, 2_000);
 
-        // Branch B: keeps old.txt and edits line 3.
-        let b_b = put_blob(&store, b"base1\nbase2\nbranch_b\n");
-        let t_b = put_tree(&store, &[(b"old.txt", EntryKind::File, &b_b)]);
-        let r_b = put_change(&store, 3, &[&r_base], &t_b, 3_000);
+        // Parent 2 edits old.rs (keeps old path) and adds a line at the top.
+        let b_p2 = put_blob(&store, b"from p2\nbase 1\nbase 2\nbase 3\nbase 4\n");
+        let t_p2 = put_tree(&store, &[(b"old.rs", EntryKind::File, &b_p2)]);
+        let r_p2 = put_change(&store, 3, &[&r_base], &t_p2, 3_000);
 
-        // Merge: new.txt combines both edits.
-        let b_m = put_blob(&store, b"base1\nbranch_a\nbranch_b\n");
-        let t_m = put_tree(&store, &[(b"new.txt", EntryKind::File, &b_m)]);
-        let r_merge = put_change(&store, 4, &[&r_a, &r_b], &t_m, 4_000);
+        // Merge commit combines both into new.rs.
+        let b_merge = put_blob(
+            &store,
+            b"from p2\nbase 1\nbase 2\nbase 3\nbase 4\nfrom p1\n",
+        );
+        let t_merge = put_tree(&store, &[(b"new.rs", EntryKind::File, &b_merge)]);
+        let r_merge = put_change(&store, 4, &[&r_p1, &r_p2], &t_merge, 4_000);
 
-        let names = vec![b"new.txt".to_vec()];
         let mut change_cache = HashMap::new();
         let mut tree_cache = TreeCache::new(&store);
         let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
-        let opts = BlameOptions {
-            find_renames: Some(50),
-            ..BlameOptions::default()
-        };
-
-        let runs = blame_dag_runs(
+        let names = vec![b"new.rs".to_vec()];
+        let runs = blame_dag_runs_with_options(
             &store,
             &mut change_cache,
             &mut tree_cache,
@@ -850,26 +716,164 @@ mod dag_tests {
                 names: &names,
                 folding: crate::wc::portable::NameFolding::default(),
             },
-            0..3,
-            &opts,
+            0..6,
+            BlameOptions {
+                find_renames: Some(50),
+                ..BlameOptions::default()
+            },
         )
         .unwrap();
 
-        let mut by_line = Vec::new();
+        let mut per_line = vec![None; 6];
         for run in runs.runs() {
-            let rev = runs.revs()[run.rev_idx].clone();
-            let orig = runs.orig_path(run.rev_idx).map(|p| p.to_vec());
-            for _ in 0..run.len {
-                by_line.push((rev.clone(), orig.clone()));
+            for off in 0..run.len {
+                per_line[run.start + off] = Some(runs.revs()[run.rev_idx].clone());
             }
         }
-        assert_eq!(
-            by_line,
-            vec![
-                (r_base, Some(b"old.txt".to_vec())),
-                (r_a, None),
-                (r_b, Some(b"old.txt".to_vec())),
-            ]
-        );
+        assert_eq!(per_line[0], Some(r_p2));
+        assert_eq!(per_line[1], Some(r_base.clone()));
+        assert_eq!(per_line[2], Some(r_base.clone()));
+        assert_eq!(per_line[3], Some(r_base.clone()));
+        assert_eq!(per_line[4], Some(r_base));
+        assert_eq!(per_line[5], Some(r_p1));
     }
+
+    #[test]
+    fn annotate_json_preserves_signer_across_rename_and_emits_optional_origin_path() {
+        use pqvcs_kernel::crypto::{KeyPair, Profile};
+        use pqvcs_kernel::history::View;
+        use pqvcs_kernel::json::{
+            parse_with_options, DuplicateKeyPolicy, LeadingZeroPolicy, NumberMode, ParseOptions,
+            SurrogatePolicy,
+        };
+        use pqvcs_kernel::record::op_type;
+
+        use crate::commands::file::annotate_with_listing_options;
+        use crate::commands::log::Listing;
+        use crate::keys::Signer;
+        use crate::ops::record;
+        use crate::ops::test_support::{fixture, init};
+
+        let json_opts = ParseOptions {
+            max_depth: 16,
+            duplicate_keys: DuplicateKeyPolicy::Overwrite,
+            surrogates: SurrogatePolicy::Reject,
+            leading_zeros: LeadingZeroPolicy::Allow,
+            numbers: NumberMode::I64Only,
+        };
+
+        let mut f = fixture();
+        let root = init(&mut f);
+        let bob = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+
+        // Alice creates src/session.rs.
+        let b1 = put_blob(f.repo.store(), b"line 1\nline 2\nline 3\nline 4\nline 5\n");
+        let src_t1 = put_tree(f.repo.store(), &[(b"session.rs", EntryKind::File, &b1)]);
+        let t1 = put_tree(f.repo.store(), &[(b"src", EntryKind::Directory, &src_t1)]);
+        let r1 = put_change(f.repo.store(), 10, &[&root], &t1, 10_000);
+        let v1 = View::new(r1.clone(), vec![(b"main".to_vec(), r1.clone())]).unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            op_type::SNAPSHOT,
+            &v1,
+            std::slice::from_ref(&r1),
+            None,
+        )
+        .unwrap();
+
+        // Bob renames src/session.rs -> src/auth/session.rs and adds a 6th line.
+        let b2 = put_blob(
+            f.repo.store(),
+            b"line 1\nline 2\nline 3\nline 4\nline 5\nbob line 6\n",
+        );
+        let auth_t2 = put_tree(f.repo.store(), &[(b"session.rs", EntryKind::File, &b2)]);
+        let src_t2 = put_tree(f.repo.store(), &[(b"auth", EntryKind::Directory, &auth_t2)]);
+        let t2 = put_tree(f.repo.store(), &[(b"src", EntryKind::Directory, &src_t2)]);
+        let r2 = put_change(f.repo.store(), 11, &[&r1], &t2, 20_000);
+        let v2 = View::new(r2.clone(), vec![(b"main".to_vec(), r2.clone())]).unwrap();
+        record(
+            &f.repo,
+            &mut f.idx,
+            &bob,
+            op_type::SNAPSHOT,
+            &v2,
+            std::slice::from_ref(&r2),
+            None,
+        )
+        .unwrap();
+
+        let alice_key = f.device.key().key_id();
+        let mut listing = Listing::open(&f.repo, &f.idx, |_| Some(alice_key)).unwrap();
+        let names = vec![b"src".to_vec(), b"auth".to_vec(), b"session.rs".to_vec()];
+
+        // Default (follow renames): lines 1..=5 attributed to Alice at src/session.rs; line 6 to Bob with no origin_path.
+        let json_out = annotate_with_listing_options(
+            &f.repo,
+            &f.idx,
+            &mut listing,
+            &names,
+            None,
+            None,
+            true,
+            BlameOptions {
+                find_renames: Some(50),
+                ..BlameOptions::default()
+            },
+        )
+        .unwrap();
+        let parsed = parse_with_options(&json_out, json_opts).unwrap();
+        let lines = parsed.as_object().unwrap()["data"].as_object().unwrap()["lines"]
+            .as_array()
+            .unwrap();
+        assert_eq!(lines.len(), 6);
+        for line in &lines[0..5] {
+            let obj = line.as_object().unwrap();
+            assert_eq!(obj["revision"].as_str().unwrap(), hex::encode(r1.digest()));
+            assert!(obj["signer"].as_str().unwrap().starts_with("you "));
+            assert_eq!(obj["origin_path"].as_str(), Some("src/session.rs"));
+        }
+        let line6 = lines[5].as_object().unwrap();
+        assert_eq!(
+            line6["revision"].as_str().unwrap(),
+            hex::encode(r2.digest())
+        );
+        assert!(line6["signer"]
+            .as_str()
+            .unwrap()
+            .starts_with("other device "));
+        assert!(
+            line6.get("origin_path").is_none(),
+            "lines originating at the current path must omit origin_path"
+        );
+
+        // --no-follow: all 6 lines attributed to Bob at r2 with no origin_path.
+        let no_follow_json = annotate_with_listing_options(
+            &f.repo,
+            &f.idx,
+            &mut listing,
+            &names,
+            None,
+            None,
+            true,
+            BlameOptions {
+                find_renames: None,
+                ..BlameOptions::default()
+            },
+        )
+        .unwrap();
+        let parsed_nf = parse_with_options(&no_follow_json, json_opts).unwrap();
+        let lines_nf = parsed_nf.as_object().unwrap()["data"].as_object().unwrap()["lines"]
+            .as_array()
+            .unwrap();
+        assert_eq!(lines_nf.len(), 6);
+        for line in lines_nf {
+            let obj = line.as_object().unwrap();
+            assert_eq!(obj["revision"].as_str().unwrap(), hex::encode(r2.digest()));
+            assert!(obj.get("origin_path").is_none());
+        }
+    }
+
+    mod options;
 }

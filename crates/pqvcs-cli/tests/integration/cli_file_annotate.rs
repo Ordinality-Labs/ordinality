@@ -130,24 +130,24 @@ fn blame_follows_renames_and_emits_original_path_in_json_only_when_changed() {
     let out = stdout(&json);
     assert!(out.contains("\"line_number\":1,"), "missing line 1: {out}");
     assert!(
-        out.contains("\"original_path\":\"old.txt\",\"content\":\"alpha\""),
-        "pre-rename lines must carry original_path: {out}"
+        out.contains("\"origin_path\":\"old.txt\",\"content\":\"alpha\""),
+        "pre-rename lines must carry origin_path: {out}"
     );
-    // Line 2 was edited at new.txt, so its object must NOT include original_path.
+    // Line 2 was edited at new.txt, so its object must NOT include origin_path.
     let line2_pos = out.find("\"line_number\":2,").expect("missing line 2");
     let line3_pos = out.find("\"line_number\":3,").expect("missing line 3");
     let line2_obj = &out[line2_pos..line3_pos];
     assert!(
-        !line2_obj.contains("original_path"),
-        "line edited at current path must omit original_path: {line2_obj}"
+        !line2_obj.contains("origin_path"),
+        "line edited at current path must omit origin_path: {line2_obj}"
     );
 
-    // High threshold (--find-renames=95) stops at r3 and omits original_path everywhere.
+    // High threshold (--find-renames=95) stops at r3 and omits origin_path everywhere.
     let strict = ord.run_in_process(["blame", "--json", "--find-renames=95", "new.txt"]);
     assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
     let strict_out = stdout(&strict);
     assert!(
-        !strict_out.contains("original_path"),
+        !strict_out.contains("origin_path"),
         "strict threshold should not follow 75% fuzzy rename: {strict_out}"
     );
 }
@@ -375,14 +375,14 @@ fn log_follow_tracks_exact_and_fuzzy_renames_across_modes_and_validates_paths() 
     let no_path = ord.run_in_process(["log", "--follow"]);
     assert_ne!(no_path.status.code(), Some(0));
     assert!(
-        stderr(&no_path).contains("--follow requires exactly one path"),
+        stderr(&no_path).contains("--follow requires exactly one PATH"),
         "{}",
         stderr(&no_path)
     );
     let two_paths = ord.run_in_process(["log", "--follow", "final.txt", "other.txt"]);
     assert_ne!(two_paths.status.code(), Some(0));
     assert!(
-        stderr(&two_paths).contains("--follow requires exactly one path"),
+        stderr(&two_paths).contains("--follow requires exactly one PATH"),
         "{}",
         stderr(&two_paths)
     );

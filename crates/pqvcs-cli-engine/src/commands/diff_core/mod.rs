@@ -2,7 +2,7 @@
 //! `ord show`, `ord range-diff`, `ord log -p`, and `ord agent diff`.
 
 pub mod plan;
-mod rename;
+pub mod rename;
 pub mod render;
 
 use std::collections::BTreeSet;
@@ -23,7 +23,7 @@ use crate::wc::merge::{is_utf8_text, is_utf8_text_prefix, MERGE_BINARY_SNIFF_LEN
 use crate::wc::state::Entry;
 
 pub use self::plan::{plan_tree_diffs, PlannedDiffEntry};
-pub use self::rename::{find_rename_source, RenameMatch, DEFAULT_RENAME_THRESHOLD};
+pub use self::rename::{resolve_rename_source, RenameMatch, DEFAULT_RENAME_THRESHOLD};
 #[cfg(test)]
 pub(crate) use self::render::render_patches;
 pub use self::render::{

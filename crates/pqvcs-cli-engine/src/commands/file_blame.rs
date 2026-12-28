@@ -13,29 +13,18 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::commands::diff_core::find_rename_source;
+use crate::commands::diff_core::rename::resolve_rename_source;
 use crate::commands::file_search::is_binary_content;
 use crate::commands::integrate::load_change;
 use crate::error::CliError;
 use crate::tree_path::{self, TreeEntry};
 use crate::wc::portable::NameFolding;
+use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
 
-pub use blob_cache::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
 use matching::{forward_ignored_hunks, match_blame_runs};
 
-/// Configuration options controlling line attribution in [`blame_dag_runs`].
-#[derive(Debug, Clone, Default)]
-pub struct BlameOptions {
-    /// Ignore all ASCII whitespace differences when matching lines (`-w` / `--ignore-all-space`).
-    pub ignore_all_space: bool,
-    /// Revisions to ignore during attribution; lines touched by these revisions
-    /// are forwarded to their first non-cycle text parent via hunk-range pass-through.
-    pub ignore_revs: HashSet<ObjectId>,
-    /// Similarity threshold (`0..=100`) for following file renames when an exact
-    /// path lookup returns `None` in a parent tree. `None` disables rename following.
-    pub find_renames: Option<u8>,
-}
+pub use blob_cache::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
 
 /// Splits `bytes` into line slices with trailing `\n` and optional `\r` stripped,
 /// matching the line indexing used by [`blame_dag`].
@@ -89,7 +78,7 @@ pub struct BlameRun {
 pub struct BlameRuns {
     total_len: usize,
     revs: Vec<ObjectId>,
-    orig_paths: Vec<Option<Vec<u8>>>,
+    origin_paths: Vec<Vec<u8>>,
     runs: Vec<BlameRun>,
 }
 
@@ -99,10 +88,10 @@ impl BlameRuns {
         &self.revs
     }
 
-    /// Returns the original `/`-separated path for `rev_idx` when the attributed
-    /// lines originated from a different path prior to a file rename.
-    pub fn orig_path(&self, rev_idx: usize) -> Option<&[u8]> {
-        self.orig_paths.get(rev_idx).and_then(|opt| opt.as_deref())
+    /// Returns the repository-relative path at which lines attributed to
+    /// `rev_idx` originated, if `rev_idx` is in bounds.
+    pub fn origin_path(&self, rev_idx: usize) -> Option<&[u8]> {
+        self.origin_paths.get(rev_idx).map(Vec::as_slice)
     }
 
     /// Returns sorted, non-overlapping, coalesced attribution runs covering `0..total_len`.
@@ -128,23 +117,23 @@ impl BlameRuns {
 
 /// Contiguous mapping `line_start + k -> target_start + k` for `0 <= k < len`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct LineRun {
-    pub(super) line_start: usize,
-    pub(super) target_start: usize,
-    pub(super) len: usize,
+struct LineRun {
+    line_start: usize,
+    target_start: usize,
+    len: usize,
 }
 
 #[derive(Debug, Default)]
-pub(super) struct PendingLines {
-    pub(super) runs: Vec<LineRun>,
+struct PendingLines {
+    runs: Vec<LineRun>,
 }
 
 impl PendingLines {
-    pub(super) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.runs.is_empty()
     }
 
-    pub(super) fn push_run(&mut self, line_start: usize, target_start: usize, len: usize) {
+    fn push_run(&mut self, line_start: usize, target_start: usize, len: usize) {
         if len == 0 {
             return;
         }
@@ -168,7 +157,7 @@ impl PendingLines {
         }
     }
 
-    pub(super) fn normalize(&mut self) {
+    fn normalize(&mut self) {
         if self.runs.len() <= 1 {
             return;
         }
@@ -281,11 +270,7 @@ impl PendingLines {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct BlameKey {
-    rev_id: ObjectId,
-    names: Rc<[Vec<u8>]>,
-}
+type BlameKey = (ObjectId, Vec<u8>);
 
 struct BlameNode {
     parents: Vec<BlameKey>,
@@ -295,22 +280,17 @@ struct BlameNode {
 #[derive(Eq, PartialEq)]
 struct QueueItem {
     time: u64,
-    key: BlameKey,
+    rev_id: ObjectId,
+    path: Vec<u8>,
 }
 
 impl Ord for QueueItem {
     fn cmp(&self, other: &Self) -> Ordering {
         self.time
             .cmp(&other.time)
-            .then_with(|| self.key.rev_id.digest().cmp(other.key.rev_id.digest()))
-            .then_with(|| {
-                self.key
-                    .rev_id
-                    .alg()
-                    .name()
-                    .cmp(other.key.rev_id.alg().name())
-            })
-            .then_with(|| self.key.names.cmp(&other.key.names))
+            .then_with(|| self.rev_id.digest().cmp(other.rev_id.digest()))
+            .then_with(|| self.rev_id.alg().name().cmp(other.rev_id.alg().name()))
+            .then_with(|| self.path.cmp(&other.path))
     }
 }
 
@@ -329,11 +309,25 @@ pub struct BlamePath<'a> {
     pub folding: NameFolding,
 }
 
+/// Options controlling line matching, ignored revisions, and rename following
+/// during [`blame_dag_runs_with_options`] and [`blame_dag_with_options`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BlameOptions {
+    /// Ignore all ASCII whitespace differences when matching lines (`-w` / `--ignore-all-space`).
+    pub ignore_all_space: bool,
+    /// Revisions whose edits are passed through to their parent (`--ignore-rev` / `--ignore-revs-file`).
+    pub ignore_revs: HashSet<ObjectId>,
+    /// Optional rename similarity threshold (`0..=100`). When `Some`, parent
+    /// trees missing the active path are queried via the shared rename resolver.
+    /// Defaults to `None` (static-path blame) so non-annotate callers such as
+    /// `ord absorb` preserve existing behavior.
+    pub find_renames: Option<u8>,
+}
+
 /// Walks the revision DAG lazily in descending `(change.time, rev_id)` order
 /// to attribute every line in `target_range` of `path` at `target_rev` to the
 /// revision that introduced it, returning a compact run-length-encoded
 /// [`BlameRuns`] without allocating one `ObjectId` per line.
-#[allow(clippy::too_many_arguments)]
 pub fn blame_dag_runs(
     store: &dyn ObjectStore,
     change_cache: &mut HashMap<ObjectId, Rc<Change>>,
@@ -342,24 +336,45 @@ pub fn blame_dag_runs(
     target_rev: &ObjectId,
     path: BlamePath<'_>,
     target_range: Range<usize>,
-    options: &BlameOptions,
+) -> Result<BlameRuns, CliError> {
+    blame_dag_runs_with_options(
+        store,
+        change_cache,
+        tree_cache,
+        blob_cache,
+        target_rev,
+        path,
+        target_range,
+        BlameOptions::default(),
+    )
+}
+
+/// Like [`blame_dag_runs`], with explicit [`BlameOptions`] controlling whether
+/// file renames are followed across parent edges.
+#[allow(clippy::too_many_arguments)]
+pub fn blame_dag_runs_with_options(
+    store: &dyn ObjectStore,
+    change_cache: &mut HashMap<ObjectId, Rc<Change>>,
+    tree_cache: &mut TreeCache<'_>,
+    blob_cache: &mut BlobCache,
+    target_rev: &ObjectId,
+    path: BlamePath<'_>,
+    target_range: Range<usize>,
+    options: BlameOptions,
 ) -> Result<BlameRuns, CliError> {
     let blame_len = target_range.end.saturating_sub(target_range.start);
     if blame_len == 0 {
         return Ok(BlameRuns {
             total_len: 0,
             revs: Vec::new(),
-            orig_paths: Vec::new(),
+            origin_paths: Vec::new(),
             runs: Vec::new(),
         });
     }
 
     let target_change = get_or_load_change(store, change_cache, target_rev)?;
-    let target_names: Rc<[Vec<u8>]> = Rc::from(path.names.to_vec().into_boxed_slice());
-    let target_key = BlameKey {
-        rev_id: target_rev.clone(),
-        names: Rc::clone(&target_names),
-    };
+    let target_path = join_path_segments(path.names);
+    let target_key: BlameKey = (target_rev.clone(), target_path);
 
     let mut entry_cache: HashMap<BlameKey, TreeEntry> = HashMap::new();
     let mut nodes: HashMap<BlameKey, BlameNode> = HashMap::new();
@@ -370,30 +385,23 @@ pub fn blame_dag_runs(
     initial_lines.push_run(target_range.start, 0, blame_len);
     active.insert(target_key.clone(), initial_lines);
 
-    let mut origin_indices: HashMap<(ObjectId, Option<Vec<u8>>), usize> = HashMap::new();
+    let mut rev_indices: HashMap<BlameKey, usize> = HashMap::new();
     let mut revs: Vec<ObjectId> = Vec::new();
-    let mut orig_paths: Vec<Option<Vec<u8>>> = Vec::new();
+    let mut origin_paths: Vec<Vec<u8>> = Vec::new();
     let mut raw_runs: Vec<BlameRun> = Vec::new();
 
-    let intern_origin = |origin_indices: &mut HashMap<(ObjectId, Option<Vec<u8>>), usize>,
+    let intern_origin = |rev_indices: &mut HashMap<BlameKey, usize>,
                          revs: &mut Vec<ObjectId>,
-                         orig_paths: &mut Vec<Option<Vec<u8>>>,
-                         rev_id: &ObjectId,
-                         names: &[Vec<u8>]|
+                         origin_paths: &mut Vec<Vec<u8>>,
+                         key: &BlameKey|
      -> usize {
-        let orig_path = if names == target_names.as_ref() {
-            None
-        } else {
-            Some(join_names(names))
-        };
-        let map_key = (rev_id.clone(), orig_path.clone());
-        if let Some(&idx) = origin_indices.get(&map_key) {
+        if let Some(&idx) = rev_indices.get(key) {
             return idx;
         }
         let idx = revs.len();
-        revs.push(rev_id.clone());
-        orig_paths.push(orig_path);
-        origin_indices.insert(map_key, idx);
+        revs.push(key.0.clone());
+        origin_paths.push(key.1.clone());
+        rev_indices.insert(key.clone(), idx);
         idx
     };
 
@@ -402,11 +410,12 @@ pub fn blame_dag_runs(
     in_heap.insert(target_key.clone());
     heap.push(QueueItem {
         time: target_change.time,
-        key: target_key,
+        rev_id: target_key.0.clone(),
+        path: target_key.1.clone(),
     });
 
     while let Some(item) = heap.pop() {
-        let key = item.key;
+        let key: BlameKey = (item.rev_id, item.path);
         in_heap.remove(&key);
         if active.is_empty() {
             break;
@@ -420,7 +429,7 @@ pub fn blame_dag_runs(
         }
 
         if !nodes.contains_key(&key) {
-            let change = get_or_load_change(store, change_cache, &key.rev_id)?;
+            let change = get_or_load_change(store, change_cache, &key.0)?;
             let Some((kind, blob_id)) = get_or_lookup_entry(
                 tree_cache,
                 &mut entry_cache,
@@ -434,6 +443,10 @@ pub fn blame_dag_runs(
             if !matches!(kind, EntryKind::File | EntryKind::Executable) {
                 continue;
             }
+            let child_entry = Entry {
+                kind,
+                target: blob_id.clone(),
+            };
             let valid_parents = resolve_file_parents(
                 store,
                 change_cache,
@@ -441,7 +454,7 @@ pub fn blame_dag_runs(
                 &mut entry_cache,
                 &key,
                 &change.tree,
-                &blob_id,
+                &child_entry,
                 &change.parents,
                 path.folding,
                 options.find_renames,
@@ -461,7 +474,7 @@ pub fn blame_dag_runs(
         };
 
         // Fast path: if any parent has the exact same blob ObjectId, this revision
-        // did not touch the file relative to that parent; forward all runs directly.
+        // did not touch the file content relative to that parent; forward all runs directly.
         if let Some(same_parent) = node.parents.iter().find(|parent_key| {
             entry_cache
                 .get(*parent_key)
@@ -485,7 +498,7 @@ pub fn blame_dag_runs(
             child_line_count: usize,
         }
 
-        let is_ignored = options.ignore_revs.contains(&key.rev_id);
+        let is_ignored = options.ignore_revs.contains(&key.0);
         let mut first_ignore_parent: Option<IgnoreParentCandidate> = None;
 
         // Diff against each parent in order; lines matching a parent pass to it.
@@ -564,15 +577,9 @@ pub fn blame_dag_runs(
             }
         }
 
-        // Any lines still pending after checking all parents were introduced by `key.rev_id`.
+        // Any lines still pending after checking all parents were introduced by `key`.
         if !pending.is_empty() {
-            let rev_idx = intern_origin(
-                &mut origin_indices,
-                &mut revs,
-                &mut orig_paths,
-                &key.rev_id,
-                &key.names,
-            );
+            let rev_idx = intern_origin(&mut rev_indices, &mut revs, &mut origin_paths, &key);
             for run in pending.runs {
                 raw_runs.push(BlameRun {
                     start: run.target_start,
@@ -584,7 +591,7 @@ pub fn blame_dag_runs(
     }
 
     // Sort attributed runs by target start and fill any unattributed gaps
-    // (defensive fallback for damaged repositories with cycles) with `target_rev`.
+    // (defensive fallback for damaged repositories with cycles) with `target_key`.
     raw_runs.sort_unstable_by_key(|r| r.start);
     let mut final_runs: Vec<BlameRun> = Vec::with_capacity(raw_runs.len());
     let mut cursor = 0usize;
@@ -615,13 +622,7 @@ pub fn blame_dag_runs(
         let end = run.start.saturating_add(run.len).min(blame_len);
         if run.start > cursor {
             let fb = *fallback_idx.get_or_insert_with(|| {
-                intern_origin(
-                    &mut origin_indices,
-                    &mut revs,
-                    &mut orig_paths,
-                    target_rev,
-                    &target_names,
-                )
+                intern_origin(&mut rev_indices, &mut revs, &mut origin_paths, &target_key)
             });
             push_blame_run(
                 &mut final_runs,
@@ -643,13 +644,7 @@ pub fn blame_dag_runs(
     }
     if cursor < blame_len {
         let fb = *fallback_idx.get_or_insert_with(|| {
-            intern_origin(
-                &mut origin_indices,
-                &mut revs,
-                &mut orig_paths,
-                target_rev,
-                &target_names,
-            )
+            intern_origin(&mut rev_indices, &mut revs, &mut origin_paths, &target_key)
         });
         push_blame_run(
             &mut final_runs,
@@ -662,7 +657,7 @@ pub fn blame_dag_runs(
     Ok(BlameRuns {
         total_len: blame_len,
         revs,
-        orig_paths,
+        origin_paths,
         runs: final_runs,
     })
 }
@@ -680,7 +675,7 @@ pub fn blame_dag(
     path: BlamePath<'_>,
     target_range: Range<usize>,
 ) -> Result<Vec<Option<ObjectId>>, CliError> {
-    blame_dag_runs(
+    blame_dag_with_options(
         store,
         change_cache,
         tree_cache,
@@ -688,20 +683,46 @@ pub fn blame_dag(
         target_rev,
         path,
         target_range,
-        &BlameOptions::default(),
+        BlameOptions::default(),
+    )
+}
+
+/// Like [`blame_dag`], with explicit [`BlameOptions`] controlling whether
+/// file renames are followed across parent edges.
+#[allow(clippy::too_many_arguments)]
+pub fn blame_dag_with_options(
+    store: &dyn ObjectStore,
+    change_cache: &mut HashMap<ObjectId, Rc<Change>>,
+    tree_cache: &mut TreeCache<'_>,
+    blob_cache: &mut BlobCache,
+    target_rev: &ObjectId,
+    path: BlamePath<'_>,
+    target_range: Range<usize>,
+    options: BlameOptions,
+) -> Result<Vec<Option<ObjectId>>, CliError> {
+    blame_dag_runs_with_options(
+        store,
+        change_cache,
+        tree_cache,
+        blob_cache,
+        target_rev,
+        path,
+        target_range,
+        options,
     )
     .map(BlameRuns::into_vec)
 }
 
-fn join_names(names: &[Vec<u8>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (i, name) in names.iter().enumerate() {
-        if i > 0 {
-            out.push(b'/');
-        }
-        out.extend_from_slice(name);
+fn join_path_segments(names: &[Vec<u8>]) -> Vec<u8> {
+    names.join(&b'/')
+}
+
+fn split_path_segments(path: &[u8]) -> Vec<Vec<u8>> {
+    if path.is_empty() {
+        Vec::new()
+    } else {
+        path.split(|&b| b == b'/').map(|s| s.to_vec()).collect()
     }
-    out
 }
 
 fn get_or_load_change(
@@ -727,7 +748,8 @@ fn get_or_lookup_entry(
     if let Some(cached) = entry_cache.get(key) {
         return Ok(cached.clone());
     }
-    let entry = tree_path::lookup_cached(tree_cache, tree_id, &key.names, folding)?;
+    let segments = split_path_segments(&key.1);
+    let entry = tree_path::lookup_cached(tree_cache, tree_id, &segments, folding)?;
     entry_cache.insert(key.clone(), entry.clone());
     Ok(entry)
 }
@@ -739,18 +761,19 @@ fn enqueue_if_needed(
     key: &BlameKey,
 ) {
     if in_heap.insert(key.clone()) {
-        let time = change_cache.get(&key.rev_id).map_or(0, |c| c.time);
+        let time = change_cache.get(&key.0).map_or(0, |c| c.time);
         heap.push(QueueItem {
             time,
-            key: key.clone(),
+            rev_id: key.0.clone(),
+            path: key.1.clone(),
         });
     }
 }
 
 /// Returns `true` when forwarding from `child_key` to `parent_key` would close
-/// a revision-path cycle in the already-expanded subgraph. Legitimate diamond
-/// merges with skewed commit timestamps return `false` because `child_key` is
-/// never reachable from `parent_key` in an acyclic DAG.
+/// a revision/path cycle in the already-expanded subgraph. Legitimate diamond
+/// merges with skewed commit timestamps or diverging paths return `false`
+/// because `child_key` is never reachable from `parent_key` in an acyclic DAG.
 fn is_cycle_edge(
     nodes: &HashMap<BlameKey, BlameNode>,
     popped: &HashSet<BlameKey>,
@@ -778,10 +801,10 @@ fn is_cycle_edge(
     false
 }
 
-/// Resolves the nearest ancestor `(rev_id, path)` entries where the file is a
-/// regular or executable file, bridging transparently through
-/// `EntryKind::Conflict` ancestors and following renames when `find_renames` is
-/// enabled and an exact path lookup returns `None`.
+/// Resolves the nearest ancestor `(revision, path)` pairs where the tracked
+/// file is a regular or executable file, bridging transparently through
+/// `EntryKind::Conflict` ancestors and optionally following renames on demand
+/// when a parent tree lacks the active path.
 #[allow(clippy::too_many_arguments)]
 fn resolve_file_parents(
     store: &dyn ObjectStore,
@@ -790,72 +813,69 @@ fn resolve_file_parents(
     entry_cache: &mut HashMap<BlameKey, TreeEntry>,
     child_key: &BlameKey,
     child_tree: &ObjectId,
-    child_blob_id: &ObjectId,
+    child_entry: &Entry,
     direct_parents: &[ObjectId],
     folding: NameFolding,
     find_renames: Option<u8>,
 ) -> Result<Vec<BlameKey>, CliError> {
     let mut valid_parents = Vec::new();
     let mut added_parents: HashSet<BlameKey> = HashSet::new();
-    let mut visited_conflicts: HashSet<ObjectId> = HashSet::new();
-    let mut queue: VecDeque<ObjectId> = direct_parents.iter().cloned().collect();
+    let mut visited_conflicts: HashSet<BlameKey> = HashSet::new();
+    let mut queue: VecDeque<BlameKey> = direct_parents
+        .iter()
+        .map(|p| (p.clone(), child_key.1.clone()))
+        .collect();
 
-    while let Some(cand_id) = queue.pop_front() {
-        if cand_id == child_key.rev_id {
+    while let Some(cand_key) = queue.pop_front() {
+        if &cand_key == child_key {
             continue;
         }
-        let cand_change = get_or_load_change(store, change_cache, &cand_id)?;
-        let cand_key = BlameKey {
-            rev_id: cand_id.clone(),
-            names: Rc::clone(&child_key.names),
-        };
-        match get_or_lookup_entry(
+        let cand_change = get_or_load_change(store, change_cache, &cand_key.0)?;
+        let Some((p_kind, _)) = get_or_lookup_entry(
             tree_cache,
             entry_cache,
             &cand_key,
             &cand_change.tree,
             folding,
-        )? {
-            Some((p_kind, _)) => match p_kind {
-                EntryKind::File | EntryKind::Executable => {
-                    if added_parents.insert(cand_key.clone()) {
-                        valid_parents.push(cand_key);
-                    }
-                }
-                EntryKind::Conflict => {
-                    if visited_conflicts.insert(cand_id) {
-                        for gp in &cand_change.parents {
-                            queue.push_back(gp.clone());
-                        }
-                    }
-                }
-                EntryKind::Directory | EntryKind::Symlink | EntryKind::Submodule => {}
-            },
-            None => {
-                if let Some(threshold) = find_renames {
-                    let found = find_rename_source(
-                        store,
-                        tree_cache,
-                        &cand_change.tree,
-                        child_tree,
-                        child_blob_id,
-                        threshold,
-                    )?;
-                    if let Some(rename_match) = found {
-                        let renamed_key = BlameKey {
-                            rev_id: cand_id,
-                            names: Rc::from(rename_match.old_names.into_boxed_slice()),
-                        };
-                        entry_cache.insert(
-                            renamed_key.clone(),
-                            Some((rename_match.old_kind, rename_match.old_target)),
-                        );
-                        if added_parents.insert(renamed_key.clone()) {
-                            valid_parents.push(renamed_key);
-                        }
+        )?
+        else {
+            if let Some(threshold) = find_renames
+                && let Some(matched) = resolve_rename_source(
+                    store,
+                    tree_cache,
+                    &cand_change.tree,
+                    child_tree,
+                    child_entry,
+                    threshold,
+                )?
+            {
+                let renamed_key: BlameKey = (cand_key.0, matched.old_path);
+                if &renamed_key != child_key {
+                    entry_cache.insert(
+                        renamed_key.clone(),
+                        Some((matched.old_entry.kind, matched.old_entry.target)),
+                    );
+                    if added_parents.insert(renamed_key.clone()) {
+                        valid_parents.push(renamed_key);
                     }
                 }
             }
+            continue;
+        };
+        match p_kind {
+            EntryKind::File | EntryKind::Executable => {
+                if added_parents.insert(cand_key.clone()) {
+                    valid_parents.push(cand_key);
+                }
+            }
+            EntryKind::Conflict => {
+                if visited_conflicts.insert(cand_key.clone()) {
+                    for gp in &cand_change.parents {
+                        queue.push_back((gp.clone(), cand_key.1.clone()));
+                    }
+                }
+            }
+            EntryKind::Directory | EntryKind::Symlink | EntryKind::Submodule => {}
         }
     }
 
