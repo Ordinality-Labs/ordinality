@@ -53,6 +53,7 @@ use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::branch::{self, BranchArgs};
 use crate::commands::bugreport::{self, BugreportArgs};
+use crate::commands::bundle::{self, BundleCommand};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand};
 use crate::commands::describe::{self, DescribeArgs};
@@ -286,6 +287,9 @@ enum Command {
     /// Create, warrant, verify, protect, or show proof bundles.
     #[command(subcommand)]
     Proof(ProofCommand),
+    /// Create, verify, or import signed offline history bundles.
+    #[command(subcommand)]
+    Bundle(BundleCommand),
     /// Identify this Ordinality binary.
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
@@ -500,6 +504,7 @@ fn run_with_sinks(
         Command::Doctor(a) => doctor::doctor(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
+        Command::Bundle(command) => bundle::bundle(command, &ctx),
         Command::Version(a) => version::version(a, &ctx),
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
