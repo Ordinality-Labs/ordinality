@@ -1,7 +1,10 @@
-use super::*;
+use super::{DiscoveredRepo, Repo};
+use crate::error::CliError;
 use crate::repo::tests::TestDir;
+use crate::repo::{LockMode, DEFAULT_WORKSPACE_NAME};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use std::fs;
 
 #[test]
 fn open_discovered_primary_workspace_reuses_verified_metadata() {
