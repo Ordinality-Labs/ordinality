@@ -609,6 +609,7 @@ fn bugreport_reports_and_redacts_ord_key_dir_and_explicit_key_store_override() {
     ok(ord.run_in_process(["init", "--no-git"]), "init");
     let key_dir = ord.key_dir();
     let key_dir_abs = key_dir.to_string_lossy().to_string();
+    let key_dir_escaped = key_dir_abs.replace('\\', "\\\\");
 
     // 1. In-process with ORD_KEY_DIR set and PQVCS_KEY_DIR unset.
     let ord_key_dir_env = [
@@ -621,6 +622,10 @@ fn bugreport_reports_and_redacts_ord_key_dir_and_explicit_key_store_override() {
     );
     assert!(md.contains("- `ORD_KEY_DIR` set: yes"), "{md}");
     assert!(!md.contains(&key_dir_abs), "leaked ORD_KEY_DIR in:\n{md}");
+    assert!(
+        !md.contains(&key_dir_escaped),
+        "leaked escaped ORD_KEY_DIR in:\n{md}"
+    );
     assert!(md.contains("<KEY_DIR>"), "{md}");
 
     let js = ok(
@@ -632,6 +637,10 @@ fn bugreport_reports_and_redacts_ord_key_dir_and_explicit_key_store_override() {
     assert!(
         !js.contains(&key_dir_abs),
         "leaked ORD_KEY_DIR in json:\n{js}"
+    );
+    assert!(
+        !js.contains(&key_dir_escaped),
+        "leaked escaped ORD_KEY_DIR in json:\n{js}"
     );
     assert!(js.contains("<KEY_DIR>"), "{js}");
 
@@ -659,6 +668,10 @@ fn bugreport_reports_and_redacts_ord_key_dir_and_explicit_key_store_override() {
         !override_md.contains(&key_dir_abs),
         "leaked key_store_dir override in:\n{override_md}"
     );
+    assert!(
+        !override_md.contains(&key_dir_escaped),
+        "leaked escaped key_store_dir override in:\n{override_md}"
+    );
     assert!(override_md.contains("<KEY_DIR>"), "{override_md}");
 
     let js_out = pqvcs_cli_runtime::OutputBuffer::new();
@@ -684,6 +697,10 @@ fn bugreport_reports_and_redacts_ord_key_dir_and_explicit_key_store_override() {
     assert!(
         !override_js.contains(&key_dir_abs),
         "leaked key_store_dir override in json:\n{override_js}"
+    );
+    assert!(
+        !override_js.contains(&key_dir_escaped),
+        "leaked escaped key_store_dir override in json:\n{override_js}"
     );
     assert!(override_js.contains("<KEY_DIR>"), "{override_js}");
 }

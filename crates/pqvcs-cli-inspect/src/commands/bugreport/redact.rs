@@ -55,11 +55,7 @@ pub(crate) fn redact_text(input: &str, extra_paths: &[PathBuf], key_dir: Option<
     path_replacements.dedup_by(|a, b| a.0 == b.0);
 
     for (path, placeholder) in &path_replacements {
-        out = out.replace(path, placeholder);
-        let forward = path.replace('\\', "/");
-        if forward != *path {
-            out = out.replace(&forward, placeholder);
-        }
+        replace_path_variants(&mut out, path, placeholder);
     }
 
     // 2. Redact current environment home directories.
@@ -70,11 +66,7 @@ pub(crate) fn redact_text(input: &str, extra_paths: &[PathBuf], key_dir: Option<
         {
             let trimmed = home.trim_end_matches(['/', '\\']);
             if !trimmed.is_empty() {
-                out = out.replace(trimmed, "<HOME>");
-                let forward = trimmed.replace('\\', "/");
-                if forward != trimmed {
-                    out = out.replace(&forward, "<HOME>");
-                }
+                replace_path_variants(&mut out, trimmed, "<HOME>");
             }
         }
     }
@@ -90,6 +82,26 @@ pub(crate) fn redact_text(input: &str, extra_paths: &[PathBuf], key_dir: Option<
     out = redact_tokens_and_secrets(&out);
 
     out
+}
+
+fn replace_path_variants(out: &mut String, path: &str, placeholder: &str) {
+    let display_escaped = pqvcs_cli_core::display::escape(path.as_bytes());
+    if display_escaped != path {
+        let json_double_escaped = display_escaped.replace('\\', "\\\\");
+        if json_double_escaped != display_escaped {
+            *out = out.replace(&json_double_escaped, placeholder);
+        }
+        *out = out.replace(&display_escaped, placeholder);
+    }
+    let backslash_escaped = path.replace('\\', "\\\\");
+    if backslash_escaped != path && backslash_escaped != display_escaped {
+        *out = out.replace(&backslash_escaped, placeholder);
+    }
+    *out = out.replace(path, placeholder);
+    let forward = path.replace('\\', "/");
+    if forward != path {
+        *out = out.replace(&forward, placeholder);
+    }
 }
 
 fn redact_home_patterns(input: &str) -> String {
@@ -113,22 +125,35 @@ fn redact_home_patterns(input: &str) -> String {
                 continue;
             }
         }
-        // Windows drive home path: `X:\Users\<user>` or `X:/Users/<user>`
+        // Windows drive home path: `X:\Users\<user>`, `X:\\Users\\<user>`, or `X:/Users/<user>`
         if bytes.get(i).is_some_and(u8::is_ascii_alphabetic)
             && bytes.get(i.saturating_add(1)) == Some(&b':')
         {
             let after_drive = &input[i.saturating_add(2)..];
-            if let Some(after) = after_drive
-                .strip_prefix("\\Users\\")
-                .or_else(|| after_drive.strip_prefix("/Users/"))
-            {
+            let matched = after_drive
+                .strip_prefix("\\\\Users\\\\")
+                .map(|after| (9usize, after))
+                .or_else(|| {
+                    after_drive
+                        .strip_prefix("\\Users\\")
+                        .map(|after| (7usize, after))
+                })
+                .or_else(|| {
+                    after_drive
+                        .strip_prefix("/Users/")
+                        .map(|after| (7usize, after))
+                });
+            if let Some((prefix_len, after)) = matched {
                 let user_len = after
                     .bytes()
                     .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
                     .count();
                 if user_len > 0 {
                     result.push_str("<HOME>");
-                    i = i.saturating_add(2 + 7).saturating_add(user_len);
+                    i = i
+                        .saturating_add(2)
+                        .saturating_add(prefix_len)
+                        .saturating_add(user_len);
                     continue;
                 }
             }

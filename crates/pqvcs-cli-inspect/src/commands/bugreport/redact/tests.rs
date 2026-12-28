@@ -69,3 +69,31 @@ fn redact_text_scrubs_keys_and_tokens() {
     assert!(clean.contains("Bearer <REDACTED_TOKEN>"), "{clean}");
     assert!(clean.contains("https://<REDACTED>@github.com"), "{clean}");
 }
+
+#[test]
+fn redact_text_scrubs_display_escaped_windows_paths() {
+    let mut env = pqvcs_cli_core::env::EnvGuard::new();
+    env.remove("ORD_KEY_DIR");
+    env.remove("PQVCS_KEY_DIR");
+    env.set("USERPROFILE", r"C:\Users\alice");
+
+    let repo = PathBuf::from(r"C:\Users\alice\AppData\Local\Temp\ord-1\work");
+    let key_dir = PathBuf::from(r"C:\Users\alice\AppData\Local\Temp\ord-1\device-keys");
+    let escaped_repo = pqvcs_cli_core::display::escape(repo.as_os_str().as_encoded_bytes());
+    let escaped_key_dir = pqvcs_cli_core::display::escape(key_dir.as_os_str().as_encoded_bytes());
+    let raw = format!(
+        "device key store directory ready at {escaped_key_dir}\nrepository at {escaped_repo}: ok\nhome=C:\\\\Users\\\\bob\\\\repo"
+    );
+
+    let clean = redact_text(&raw, &[repo], Some(&key_dir));
+    assert!(!clean.contains("device-keys"), "{clean}");
+    assert!(!clean.contains("ord-1"), "{clean}");
+    assert!(!clean.contains("alice"), "{clean}");
+    assert!(!clean.contains("bob"), "{clean}");
+    assert!(
+        clean.contains("device key store directory ready at <KEY_DIR>"),
+        "{clean}"
+    );
+    assert!(clean.contains("repository at <REPO>: ok"), "{clean}");
+    assert!(clean.contains("home=<HOME>\\\\repo"), "{clean}");
+}
