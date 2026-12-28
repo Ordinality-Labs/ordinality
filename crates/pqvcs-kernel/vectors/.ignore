@@ -1,0 +1,3 @@
+# Exclude tracked binary/text test vectors from scoped ripgrep searches under crates/.
+# These files remain tracked in Git; pass --no-ignore or read them directly when needed.
+*
