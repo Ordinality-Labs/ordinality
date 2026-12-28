@@ -29,6 +29,7 @@ pub use self::cat_file::{FilteredCatFile, MarkerSearcher};
 pub use self::filter_state::{
     compute_driver_fingerprints, snapshot_for_attrs, FilterReusePolicy, FilterState,
 };
+pub(crate) use self::workers::clean_batch_with_git_verified;
 use self::workers::parse_hash_object_id;
 #[doc(hidden)]
 pub use self::workers::{
