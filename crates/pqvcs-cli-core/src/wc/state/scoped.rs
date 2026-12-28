@@ -17,7 +17,7 @@ use crate::error::CliError;
 use crate::repo::Repo;
 use crate::wc::portable::NameFolding;
 
-use super::journal::replay_journal_filtered;
+use super::journal::{decode_base_tree_stats, replay_journal_filtered};
 use super::{
     check_path, decode_opt_id, decode_state, invalid, journal_path_for, path as state_path, Entry,
     WcRecord, WcRecords, WcState, MIN_RECORD_LEN,
@@ -201,6 +201,7 @@ fn decode_scoped(
 
     let mut base_tree = None;
     let mut summary_flags = 0u64;
+    let mut base_tree_stats = None;
     if !d.is_empty() {
         let fp_count = d.list_len(Decoder::MIN_U64_LEN)?;
         if fp_count != count {
@@ -261,6 +262,9 @@ fn decode_scoped(
             }
             base_tree = Some(tree_id);
             summary_flags = flags;
+            if !d.is_empty() {
+                base_tree_stats = Some(decode_base_tree_stats(&mut d)?);
+            }
         } else if !any_some {
             return Err(invalid("wc-state fingerprints"));
         }
@@ -270,6 +274,6 @@ fn decode_scoped(
         return Err(invalid("wc-state path order"));
     }
     let mut out = WcState::from_parts(written_ms, records);
-    out.set_base_tree(base_tree, summary_flags);
+    out.set_base_tree_with_stats(base_tree, summary_flags, base_tree_stats);
     Ok(out)
 }

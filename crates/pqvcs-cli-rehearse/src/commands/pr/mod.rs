@@ -18,6 +18,7 @@ mod stack_status;
 #[cfg(test)]
 mod stack_tests;
 mod sync;
+mod sync_render;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;

@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fmt::Write as _;
 
 use clap::Args;
 use pqvcs_cli_core::head::{self, LocalHead};
@@ -38,16 +37,18 @@ use super::stack::{
     collect_ordered_stack, compute_sync_plan, git_rev_parse_head, upsert_stack_section, StackLink,
     SyncBranchPlan,
 };
+use super::sync_render::{
+    render_sync_dry_run, render_sync_output, RefreshOutcome, RetargetOutcome,
+};
 use super::ForgeOverrideArgs;
 use crate::error::CliError;
 use crate::forge::parallel::{run_bounded_parallel, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
     adapter_for, validate_branch_name, validate_remote_name, ChangeRequestSummary,
-    EditChangeRequest, ForgeTarget,
+    EditChangeRequest,
 };
 use crate::git::binary::Git;
-use crate::json::{self, Json};
 use crate::ops::record;
 use crate::repo::LockMode;
 
@@ -66,22 +67,6 @@ pub struct PrSyncArgs {
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
-}
-
-#[derive(Debug, Clone)]
-struct RetargetOutcome {
-    number: u64,
-    head_ref: String,
-    base_ref: String,
-}
-
-#[derive(Debug, Clone)]
-struct RefreshOutcome {
-    number: u64,
-    head_ref: String,
-    base_ref: String,
-    stack_updated: bool,
-    proof_digest: Option<String>,
 }
 
 pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -132,10 +117,24 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         OsStr::new(trunk.as_str()),
     ];
     let _ = git.run(&fetch_args, b"")?;
-    fast_forward_local_trunk(&git, &remote, &trunk);
+    let warnings: Vec<String> = fast_forward_local_trunk(&git, &remote, &trunk)
+        .into_iter()
+        .collect();
 
     if stack.is_empty() {
-        return render_sync_output(ctx, &target, &remote, &trunk, &[], &[], &[], &[], &[], &[]);
+        return render_sync_output(
+            ctx,
+            &target,
+            &remote,
+            &trunk,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &warnings,
+        );
     }
 
     // Query forge PR/MR states for every branch in the local stack in bounded
@@ -311,6 +310,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         &retargeted,
         &refreshed,
         &conflicts,
+        &warnings,
     )
 }
 
@@ -329,10 +329,10 @@ pub(super) fn select_best_pr(items: &[ChangeRequestSummary]) -> Option<&ChangeRe
         .or_else(|| items.iter().max_by_key(|item| item.number))
 }
 
-fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
+fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) -> Option<String> {
     let remote_ref = format!("refs/remotes/{remote}/{trunk}");
     let local_ref = format!("refs/heads/{trunk}");
-    let Ok(remote_out) = git.run(
+    let remote_out = match git.run(
         &[
             OsStr::new("rev-parse"),
             OsStr::new("--verify"),
@@ -340,23 +340,27 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
             OsStr::new(remote_ref.as_str()),
         ],
         b"",
-    ) else {
-        return;
+    ) {
+        Ok(out) => out,
+        Err(_) => {
+            return Some(format!(
+                "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' was not found"
+            ));
+        }
     };
     let Ok(remote_oid) = std::str::from_utf8(&remote_out) else {
-        return;
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' returned non-UTF-8 OID"
+        ));
     };
     let remote_oid = remote_oid.trim();
     if remote_oid.is_empty() {
-        return;
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' resolved to an empty OID"
+        ));
     }
 
-    let current = current_attached_branch(git);
-    if current.as_deref() == Some(trunk) {
-        return;
-    }
-
-    let local_exists = git
+    let local_oid = git
         .run(
             &[
                 OsStr::new("rev-parse"),
@@ -366,8 +370,23 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
             ],
             b"",
         )
-        .is_ok();
-    let can_ff = !local_exists
+        .ok()
+        .and_then(|out| String::from_utf8(out).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    if local_oid.as_deref() == Some(remote_oid) {
+        return None;
+    }
+
+    let current = current_attached_branch(git);
+    if current.as_deref() == Some(trunk) {
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}' to '{remote}/{trunk}' because '{trunk}' is currently checked out"
+        ));
+    }
+
+    let can_ff = local_oid.is_none()
         || git
             .run(
                 &[
@@ -379,16 +398,26 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
                 b"",
             )
             .is_ok();
-    if can_ff {
-        let _ = git.run(
-            &[
-                OsStr::new("update-ref"),
-                OsStr::new(local_ref.as_str()),
-                OsStr::new(remote_oid),
-            ],
-            b"",
-        );
+    if !can_ff {
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': local '{trunk}' has diverged from '{remote}/{trunk}'"
+        ));
     }
+
+    if let Err(err) = git.run(
+        &[
+            OsStr::new("update-ref"),
+            OsStr::new(local_ref.as_str()),
+            OsStr::new(remote_oid),
+        ],
+        b"",
+    ) {
+        return Some(format!(
+            "failed to fast-forward local trunk '{trunk}' to '{remote}/{trunk}': {err}"
+        ));
+    }
+
+    None
 }
 
 struct LocalSyncOutcome {
@@ -798,169 +827,4 @@ fn replay_revision(
     };
     let new_id = cache.store().put(&new_change.encode()?)?;
     Ok((new_id, conflicts))
-}
-
-fn render_sync_dry_run(
-    ctx: &RunContext,
-    target: &ForgeTarget,
-    remote: &str,
-    trunk: &str,
-    stack: &[(String, String)],
-    will_push: bool,
-) -> Result<(), CliError> {
-    if ctx.is_json() {
-        let branches: Vec<Json> = stack
-            .iter()
-            .map(|(head, base)| {
-                Json::Object(vec![
-                    ("head_ref", Json::text(head)),
-                    ("base_ref", Json::text(base)),
-                ])
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("remote", Json::text(remote)),
-            ("trunk", Json::text(trunk)),
-            ("dry_run", Json::Bool(true)),
-            ("push", Json::Bool(will_push)),
-            ("stack_branches", Json::Array(branches)),
-            ("pruned_branches", Json::Array(Vec::new())),
-            ("rebased_branches", Json::Array(Vec::new())),
-            ("pushed_branches", Json::Array(Vec::new())),
-            ("retargeted", Json::Array(Vec::new())),
-            ("refreshed_descriptions", Json::Array(Vec::new())),
-        ]);
-        ctx.print_stdout(&json::success("pr sync", data))
-    } else {
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "Would fetch {remote}/{trunk} for {}.",
-            target.repo_arg()
-        );
-        if stack.is_empty() {
-            let _ = writeln!(out, "No local stack branches ahead of {trunk}.");
-        } else {
-            for (head, base) in stack {
-                let _ = writeln!(out, "Would check stack branch {head} (base {base})");
-            }
-        }
-        ctx.print_human(&out)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_sync_output(
-    ctx: &RunContext,
-    target: &ForgeTarget,
-    remote: &str,
-    trunk: &str,
-    pruned: &[String],
-    rebased: &[String],
-    pushed: &[String],
-    retargeted: &[RetargetOutcome],
-    refreshed: &[RefreshOutcome],
-    conflicts: &[String],
-) -> Result<(), CliError> {
-    if ctx.is_json() {
-        let retarget_json: Vec<Json> = retargeted
-            .iter()
-            .map(|r| {
-                Json::Object(vec![
-                    ("number", Json::Number(r.number)),
-                    ("head_ref", Json::text(&r.head_ref)),
-                    ("base_ref", Json::text(&r.base_ref)),
-                ])
-            })
-            .collect();
-        let refreshed_json: Vec<Json> = refreshed
-            .iter()
-            .map(|r| {
-                Json::Object(vec![
-                    ("number", Json::Number(r.number)),
-                    ("head_ref", Json::text(&r.head_ref)),
-                    ("base_ref", Json::text(&r.base_ref)),
-                    ("stack_updated", Json::Bool(r.stack_updated)),
-                    (
-                        "proof_digest",
-                        r.proof_digest.as_deref().map_or(Json::Null, Json::text),
-                    ),
-                ])
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("remote", Json::text(remote)),
-            ("trunk", Json::text(trunk)),
-            ("dry_run", Json::Bool(false)),
-            (
-                "pruned_branches",
-                Json::Array(pruned.iter().map(Json::text).collect()),
-            ),
-            (
-                "rebased_branches",
-                Json::Array(rebased.iter().map(Json::text).collect()),
-            ),
-            (
-                "pushed_branches",
-                Json::Array(pushed.iter().map(Json::text).collect()),
-            ),
-            ("retargeted", Json::Array(retarget_json)),
-            ("refreshed_descriptions", Json::Array(refreshed_json)),
-            (
-                "conflicts",
-                Json::Array(conflicts.iter().map(Json::text).collect()),
-            ),
-        ]);
-        ctx.print_stdout(&json::success("pr sync", data))
-    } else {
-        let mut out = String::new();
-        let _ = writeln!(out, "Synced stack against {remote}/{trunk}:");
-        if pruned.is_empty() && rebased.is_empty() && retargeted.is_empty() && refreshed.is_empty()
-        {
-            let _ = writeln!(out, "  Stack is already up to date.");
-        }
-        for branch in pruned {
-            let _ = writeln!(out, "  pruned merged branch: {branch}");
-        }
-        for branch in rebased {
-            let _ = writeln!(out, "  rebased branch: {branch}");
-        }
-        for branch in pushed {
-            let _ = writeln!(out, "  pushed branch: {branch}");
-        }
-        for item in retargeted {
-            let _ = writeln!(
-                out,
-                "  retargeted {} #{} ({}) -> {}",
-                target.kind.short_label(),
-                item.number,
-                item.head_ref,
-                item.base_ref
-            );
-        }
-        for item in refreshed {
-            let proof_part = match &item.proof_digest {
-                Some(digest) => format!(" [proof: {digest}]"),
-                None => String::new(),
-            };
-            let _ = writeln!(
-                out,
-                "  refreshed {} #{} ({}) description{proof_part}",
-                target.kind.short_label(),
-                item.number,
-                item.head_ref
-            );
-        }
-        for branch in conflicts {
-            let _ = writeln!(
-                out,
-                "  conflict in branch {branch}; run 'ord resolve --list' before pushing"
-            );
-        }
-        ctx.print_human(&out)
-    }
 }

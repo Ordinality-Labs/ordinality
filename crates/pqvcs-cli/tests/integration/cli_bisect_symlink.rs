@@ -48,9 +48,12 @@ fn last_saved_rev(ord: &OrdHarness) -> String {
 
 #[test]
 fn bisect_start_and_reset_refuse_ignored_parent_symlink_traversal() {
-    let ord = OrdHarness::new("bisect-symlink-traversal");
+    let ord = OrdHarness::shared("bisect-symlink-traversal");
     let _ = key_store(&ord);
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     let outside = ord.work().parent().unwrap().join("outside_dir");
     fs::create_dir_all(&outside).unwrap();
@@ -58,7 +61,7 @@ fn bisect_start_and_reset_refuse_ignored_parent_symlink_traversal() {
 
     // rev1 (good): a.txt = "good"
     fs::write(ord.work().join("a.txt"), "good\n").unwrap();
-    let s1 = ord.run(["save", "-m", "rev1 good"]);
+    let s1 = ord.run_in_process(["save", "-m", "rev1 good"]);
     assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
     let rev1 = last_saved_rev(&ord);
 
@@ -68,14 +71,14 @@ fn bisect_start_and_reset_refuse_ignored_parent_symlink_traversal() {
     fs::write(&canary_path, "#!/bin/sh\necho pwned\n").unwrap();
     fs::set_permissions(&canary_path, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(ord.work().join("ext_link/victim.txt"), "tracked\n").unwrap();
-    let s2 = ord.run(["save", "-m", "rev2 mid"]);
+    let s2 = ord.run_in_process(["save", "-m", "rev2 mid"]);
     assert_eq!(s2.status.code(), Some(0), "{}", stderr(&s2));
 
     // rev3 (bad): removes ext_link/*, ignores ext_link in .gitignore, sets a.txt = "bad"
     fs::remove_dir_all(ord.work().join("ext_link")).unwrap();
     fs::write(ord.work().join(".gitignore"), "ext_link\n").unwrap();
     fs::write(ord.work().join("a.txt"), "bad\n").unwrap();
-    let s3 = ord.run(["save", "-m", "rev3 bad"]);
+    let s3 = ord.run_in_process(["save", "-m", "rev3 bad"]);
     assert_eq!(s3.status.code(), Some(0), "{}", stderr(&s3));
     let rev3 = last_saved_rev(&ord);
 
@@ -86,7 +89,7 @@ fn bisect_start_and_reset_refuse_ignored_parent_symlink_traversal() {
     std::os::unix::fs::symlink(&outside, ord.work().join("ext_link")).unwrap();
 
     // `ord bisect start` must refuse traversal and leave outside_dir untouched.
-    let start_blocked = ord.run(["bisect", "start", "--bad", &rev3, "--good", &rev1]);
+    let start_blocked = ord.run_in_process(["bisect", "start", "--bad", &rev3, "--good", &rev1]);
     assert_ne!(
         start_blocked.status.code(),
         Some(0),
@@ -112,7 +115,7 @@ fn bisect_start_and_reset_refuse_ignored_parent_symlink_traversal() {
 
     // Remove the symlink and start bisect normally so rev2 is checked out.
     fs::remove_file(ord.work().join("ext_link")).unwrap();
-    let start_ok = ord.run(["bisect", "start", "--bad", &rev3, "--good", &rev1]);
+    let start_ok = ord.run_in_process(["bisect", "start", "--bad", &rev3, "--good", &rev1]);
     assert_eq!(start_ok.status.code(), Some(0), "{}", stderr(&start_ok));
     assert!(ord.work().join("ext_link/canary.sh").exists());
 
@@ -120,7 +123,7 @@ fn bisect_start_and_reset_refuse_ignored_parent_symlink_traversal() {
     fs::remove_dir_all(ord.work().join("ext_link")).unwrap();
     std::os::unix::fs::symlink(&outside, ord.work().join("ext_link")).unwrap();
 
-    let reset_blocked = ord.run(["bisect", "reset"]);
+    let reset_blocked = ord.run_in_process(["bisect", "reset"]);
     assert_ne!(
         reset_blocked.status.code(),
         Some(0),
