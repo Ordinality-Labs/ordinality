@@ -401,6 +401,7 @@ fn pre_stage_writes_linux(
 
     let folding = repo.config().name_folding();
     let mut seen_paths: HashSet<Vec<u8>> = HashSet::new();
+    let mut verified_parents: HashSet<PathBuf> = HashSet::new();
     let mut total_bytes: usize = 0;
     let mut seq: u64 = 1;
     let store = repo.store();
@@ -425,8 +426,11 @@ fn pre_stage_writes_linux(
             break;
         };
         let parent = abs.parent().unwrap_or_else(|| repo.root());
-        if !fs::symlink_metadata(parent).is_ok_and(|m| is_real_dir(&m) && m.dev() == repo_dev) {
-            break;
+        if !verified_parents.contains(parent) {
+            if !fs::symlink_metadata(parent).is_ok_and(|m| is_real_dir(&m) && m.dev() == repo_dev) {
+                break;
+            }
+            verified_parents.insert(parent.to_path_buf());
         }
 
         // Read target blob and check wave byte budget before creating temp file.
@@ -483,9 +487,13 @@ fn create_prestaged_temp(
             .open(&candidate)
         {
             Ok(mut file) => {
-                let res = file
-                    .write_all(bytes)
-                    .and_then(|()| super::set_exec(&file, exec));
+                let res = file.write_all(bytes).and_then(|()| {
+                    if exec {
+                        super::set_exec(&file, true)
+                    } else {
+                        Ok(())
+                    }
+                });
                 drop(file);
                 if let Err(err) = res {
                     let _ = fs::remove_file(&candidate);
@@ -835,3 +843,6 @@ pub(super) fn write_entries_with_prestaged(
     }
     Ok(())
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
