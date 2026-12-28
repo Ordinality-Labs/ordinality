@@ -332,12 +332,24 @@ fn verify_repair_dry_run_and_yes_repair_corrupt_local_metadata() {
         rep_stderr.contains("rebuilding .ord/wc-state from scratch"),
         "expected rebuild warning on stderr, got: {rep_stderr}"
     );
+    assert!(rep_stdout.contains(".ord/backups/"), "{rep_stdout}");
     assert!(!ord_dir.join("checkout-pending").exists());
-    let has_backup = fs::read_dir(ord.work())
+    let has_root_backup = fs::read_dir(ord.work())
         .unwrap()
         .flatten()
         .any(|e| e.file_name().to_string_lossy().starts_with(".ord-backup-"));
-    assert!(has_backup, "expected timestamped .ord-backup-* directory");
+    assert!(
+        !has_root_backup,
+        "repair backup must not be created in working copy root"
+    );
+    let has_backup = fs::read_dir(ord_dir.join("backups"))
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("repair-"));
+    assert!(
+        has_backup,
+        "expected timestamped .ord/backups/repair-* directory"
+    );
 
     // Subsequent `ord status`, `ord save`, and `ord doctor` all succeed.
     let status_after = ord.run_in_process(["status"]);
@@ -633,5 +645,226 @@ fn corrupt_bisect_state_recovery_via_doctor_verify_repair_and_force_reset() {
     assert_ok(
         &ord.run_in_process(["doctor", "--strict"]),
         "doctor --strict after combined repair",
+    );
+}
+
+fn list_repair_backups(ord_dir: &Path) -> Vec<PathBuf> {
+    let backups_dir = ord_dir.join("backups");
+    if !backups_dir.exists() {
+        return Vec::new();
+    }
+    let mut dirs: Vec<PathBuf> = fs::read_dir(&backups_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("repair-"))
+        })
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+fn extract_json_string_field(json: &str, key: &str) -> String {
+    let needle = format!("\"{key}\":\"");
+    let start = json
+        .find(&needle)
+        .unwrap_or_else(|| panic!("missing JSON key {key} in {json}"))
+        + needle.len();
+    let mut out = String::new();
+    let mut chars = json[start..].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return out,
+            '\\' => {
+                if let Some(esc) = chars.next() {
+                    out.push(esc);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    panic!("unterminated JSON string for {key} in {json}");
+}
+
+#[test]
+fn verify_repair_backups_in_dot_ord_keep_primary_status_clean_and_do_not_nest() {
+    let ord = OrdHarness::shared("repair-backups-primary-clean");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("tracked.txt"), b"hello\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
+
+    let ord_dir = ord.work().join(".ord");
+    let objects_before = snapshot_tree(&ord_dir.join("objects")).len();
+
+    let corrupt_v1 = b"corrupt-wc-state-v1";
+    fs::write(ord_dir.join("wc-state"), corrupt_v1).unwrap();
+
+    let rep1 = ord.run_in_process(["verify", "--repair", "--yes", "--json"]);
+    assert_ok(&rep1, "first verify --repair --yes --json");
+    let rep1_stdout = String::from_utf8(rep1.stdout).unwrap();
+    let backup1 = PathBuf::from(extract_json_string_field(&rep1_stdout, "backup_path"));
+    assert!(
+        backup1.starts_with(ord_dir.join("backups")),
+        "expected backup inside .ord/backups/, got: {}",
+        backup1.display()
+    );
+    assert_eq!(fs::read(backup1.join("wc-state")).unwrap(), corrupt_v1);
+    assert!(!backup1.join("lock").exists());
+    assert!(!backup1.join("backups").exists());
+
+    // `ord status` must show zero added files and zero unexpected objects.
+    let status = ord.run_in_process(["status", "--json"]);
+    assert_ok(&status, "status --json after repair");
+    let status_stdout = String::from_utf8(status.stdout).unwrap();
+    assert!(
+        status_stdout.contains("\"changes\":[]"),
+        "expected clean working copy after repair, got: {status_stdout}"
+    );
+    let objects_after = snapshot_tree(&ord_dir.join("objects")).len();
+    assert_eq!(
+        objects_after, objects_before,
+        "ord status must not snapshot backup files into .ord/objects"
+    );
+
+    // Second repair in a row must not nest the first backup inside the second.
+    let corrupt_v2 = b"corrupt-wc-state-v2";
+    fs::write(ord_dir.join("wc-state"), corrupt_v2).unwrap();
+    let rep2 = ord.run_in_process(["verify", "--repair", "--yes"]);
+    assert_ok(&rep2, "second verify --repair --yes");
+    let rep2_stdout = String::from_utf8(rep2.stdout).unwrap();
+    assert!(
+        rep2_stdout.contains("note: backup is stored inside .ord/backups/"),
+        "expected .ord/backups/ note in repair output: {rep2_stdout}"
+    );
+
+    let backups = list_repair_backups(&ord_dir);
+    assert_eq!(backups.len(), 2, "expected 2 repair backups: {backups:?}");
+    for b in &backups {
+        assert!(
+            !b.join("backups").exists(),
+            "backup {} must not contain nested backups/ dir",
+            b.display()
+        );
+    }
+}
+
+#[test]
+fn verify_repair_linked_workspace_targets_workspace_dir_and_shared_subdirs() {
+    let ord = OrdHarness::shared("repair-backups-linked-ws");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
+
+    let ws2 = ord.work().parent().unwrap().join("ws2");
+    assert_ok(
+        &ord.run_in_process(["workspace", "add", ws2.to_str().unwrap(), "--name", "ws2"]),
+        "workspace add ws2",
+    );
+    let ws2_arg = ws2.to_str().unwrap();
+    let ws2_ord = ws2.join(".ord");
+    let primary_ord = ord.work().join(".ord");
+
+    // 1. Workspace-local repair in linked workspace backs up `ws2/.ord` (including
+    //    `workspace` pointer and corrupt `wc-state`) into `ws2/.ord/backups/repair-*`.
+    let corrupt_wc_state = b"linked-corrupt-wc-state";
+    fs::write(ws2_ord.join("wc-state"), corrupt_wc_state).unwrap();
+
+    let rep_local = ord.run_in_process(["-C", ws2_arg, "verify", "--repair", "--yes", "--json"]);
+    assert_ok(&rep_local, "linked workspace local repair");
+    let rep_local_stdout = String::from_utf8(rep_local.stdout).unwrap();
+    let local_backup = PathBuf::from(extract_json_string_field(&rep_local_stdout, "backup_path"));
+    assert!(
+        local_backup.starts_with(ws2_ord.join("backups")),
+        "expected linked backup under ws2/.ord/backups, got: {}",
+        local_backup.display()
+    );
+    assert!(
+        local_backup.join("workspace").is_file(),
+        "expected linked/.ord/workspace pointer file in backup"
+    );
+    assert_eq!(
+        fs::read(local_backup.join("wc-state")).unwrap(),
+        corrupt_wc_state
+    );
+    assert!(
+        !local_backup.join("primary").exists(),
+        "workspace-local repair should not create primary/ subdir"
+    );
+
+    // Neither linked nor primary working copy gains untracked backup files.
+    for root in [ord.work(), ws2.clone()] {
+        let has_root_backup = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".ord-backup-"));
+        assert!(
+            !has_root_backup,
+            "unexpected .ord-backup-* in {}",
+            root.display()
+        );
+    }
+    let ws2_status = ord.run_in_process(["-C", ws2_arg, "status", "--json"]);
+    assert_ok(&ws2_status, "linked status after local repair");
+    let ws2_status_stdout = String::from_utf8(ws2_status.stdout).unwrap();
+    assert!(
+        ws2_status_stdout.contains("\"changes\":[]"),
+        "expected clean linked workspace status: {ws2_status_stdout}"
+    );
+
+    // 2. Shared-state repair from linked workspace (`.ord/git/export-pending`)
+    //    backs up both `repo.dir()` and `repo.workspace_dir()` into `primary/` and `workspace/`.
+    fs::create_dir_all(primary_ord.join("git")).unwrap();
+    let corrupt_marker = b"corrupt-export-pending-marker";
+    fs::write(primary_ord.join("git/export-pending"), corrupt_marker).unwrap();
+
+    let rep_shared = ord.run_in_process(["-C", ws2_arg, "verify", "--repair", "--yes", "--json"]);
+    assert_ok(&rep_shared, "linked workspace shared repair");
+    let rep_shared_stdout = String::from_utf8(rep_shared.stdout).unwrap();
+    let shared_backup = PathBuf::from(extract_json_string_field(&rep_shared_stdout, "backup_path"));
+    assert!(
+        shared_backup.starts_with(ws2_ord.join("backups")),
+        "expected linked shared backup under ws2/.ord/backups, got: {}",
+        shared_backup.display()
+    );
+    assert_eq!(
+        fs::read(shared_backup.join("primary/git/export-pending")).unwrap(),
+        corrupt_marker
+    );
+    assert!(
+        shared_backup.join("workspace/workspace").is_file(),
+        "expected workspace/workspace pointer file in shared backup"
+    );
+    assert!(!shared_backup.join("primary/backups").exists());
+    assert!(!shared_backup.join("workspace/backups").exists());
+}
+
+#[test]
+fn verify_repair_colocated_repo_leaves_git_status_clean() {
+    let ord = OrdHarness::shared("repair-backups-colocated-git");
+    assert_ok(&ord.run_in_process(["init"]), "colocated init");
+    fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
+
+    let ord_dir = ord.work().join(".ord");
+    fs::write(ord_dir.join("wc-state"), b"corrupt-colocated-wc-state").unwrap();
+
+    let rep = ord.run_in_process(["verify", "--repair", "--yes"]);
+    assert_ok(&rep, "colocated verify --repair --yes");
+    assert_eq!(list_repair_backups(&ord_dir).len(), 1);
+
+    let git_status = std::process::Command::new("git")
+        .args(["status", "--short"])
+        .current_dir(ord.work())
+        .output()
+        .expect("git status --short");
+    assert_ok(&git_status, "git status --short");
+    let git_stdout = String::from_utf8(git_status.stdout).unwrap();
+    assert!(
+        git_stdout.trim().is_empty(),
+        "expected clean git status --short after repair, got:\n{git_stdout}"
     );
 }
