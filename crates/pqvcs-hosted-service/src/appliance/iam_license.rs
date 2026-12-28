@@ -54,7 +54,7 @@ pub(super) fn load_and_authorize_appliance_license(
     }
 }
 
-fn resolve_appliance_license_paths(appliance_dir: &Path) -> (PathBuf, PathBuf) {
+pub(super) fn resolve_appliance_license_paths(appliance_dir: &Path) -> (PathBuf, PathBuf) {
     let default_license = appliance_dir.join("license.txt");
     let default_issuer = appliance_dir.join("keys").join("license-issuer.pub");
     let Ok(svc_cfg) = load_service_config_json(appliance_dir) else {
