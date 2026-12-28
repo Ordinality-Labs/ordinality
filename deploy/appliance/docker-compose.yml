@@ -191,6 +191,12 @@ services:
       hosted-service:
         condition: service_started
     entrypoint: ["/usr/local/bin/pqvcs-appliance", "oidc-serve"]
+    environment:
+      PQVCS_ADMIN_TOKEN: ${PQVCS_ADMIN_TOKEN:-}
+      PQVCS_SCIM_TOKEN: ${PQVCS_SCIM_TOKEN:-}
+      PQVCS_SIEM_WEBHOOK_URL: ${PQVCS_SIEM_WEBHOOK_URL:-}
+      PQVCS_SIEM_AUTH_HEADER: ${PQVCS_SIEM_AUTH_HEADER:-}
+      PQVCS_SIEM_CA_CERT: ${PQVCS_SIEM_CA_CERT:-}
     command:
       - "--appliance-dir"
       - "/var/lib/ordinality"

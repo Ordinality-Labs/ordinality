@@ -253,22 +253,6 @@ impl ForgeAdapter for GitHubAdapter {
         })
     }
 
-    fn update_base(
-        &self,
-        target: &ForgeTarget,
-        number: u64,
-        base_ref: &str,
-    ) -> Result<ChangeRequestView, CliError> {
-        self.edit(
-            target,
-            &EditChangeRequest {
-                number,
-                base_ref: Some(base_ref.to_owned()),
-                ..EditChangeRequest::default()
-            },
-        )
-    }
-
     fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;

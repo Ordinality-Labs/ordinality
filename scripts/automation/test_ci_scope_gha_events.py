@@ -3,16 +3,13 @@ import os
 import unittest
 
 from ci_scope_gha_events_cancelled_test import CiScopeGhaEventsCancelledMixin
+from ci_scope_gha_main_push_test import CiScopeGhaMainPushMixin
 from ci_scope_test_support import (
-    CiScopeTestBase,
-    ZERO_OID,
-    expected_check_outputs,
-    git,
-    write_executable,
+    CiScopeTestBase, ZERO_OID, expected_check_outputs, git, write_executable,
 )
 
 
-class CiScopeGhaEventsTest(CiScopeGhaEventsCancelledMixin, CiScopeTestBase):
+class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMixin, CiScopeTestBase):
     def test_schedule_and_workflow_dispatch_fail_open(self) -> None:
         repo, head = self.init_repo()
         for mode in ("check", "codeql"):
@@ -938,15 +935,21 @@ class CiScopeGhaEventsTest(CiScopeGhaEventsCancelledMixin, CiScopeTestBase):
             self.assertEqual(linux_static_out[skipped], "false", skipped)
 
         # Split macOS leaf failures, Windows NoDefaultTests, and combined macOS+Windows failures.
-        all_lanes = ("rust", "linux_rust", "windows_rust", "macos_rust", "docs_static", "fault", "no_default", "e5", "doctest", "pulumi", "prototype_browser", "sentry_sidecar", "sign_action", "verify_proof_action")
+        all_lanes = (
+            "rust", "linux_rust", "windows_rust", "macos_rust", "docs_static",
+            "fault", "no_default", "linux_fault", "linux_no_default",
+            "windows_fault", "windows_no_default", "macos_fault", "macos_no_default",
+            "e5", "doctest", "pulumi", "prototype_browser", "sentry_sidecar",
+            "sign_action", "verify_proof_action",
+        )
         scoped_cases = (
             ("macos_clippy", ["check (macos clippy)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
             ("macos_build", ["check (macos build)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
             ("macos_shard", ["check (macos shard 1)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
-            ("macos_fault", ["check (macos FaultInjection)", "check (macos apple silicon)"], {"rust", "macos_rust", "fault", "docs_static"}),
-            ("macos_no_default", ["check (macos NoDefaultBackend)", "check (macos apple silicon)"], {"rust", "macos_rust", "no_default", "docs_static"}),
-            ("windows_no_default", ["check (windows NoDefaultTests)", "check (windows)"], {"rust", "windows_rust", "no_default", "docs_static"}),
-            ("macos_and_windows", ["check (macos clippy)", "check (macos apple silicon)", "check (windows NoDefaultTests)", "check (windows)"], {"rust", "macos_rust", "windows_rust", "no_default", "docs_static"}),
+            ("macos_fault", ["check (macos FaultInjection)", "check (macos apple silicon)"], {"fault", "macos_fault", "docs_static"}),
+            ("macos_no_default", ["check (macos NoDefaultBackend)", "check (macos apple silicon)"], {"no_default", "macos_no_default", "docs_static"}),
+            ("windows_no_default", ["check (windows NoDefaultTests)", "check (windows)"], {"no_default", "windows_no_default", "docs_static"}),
+            ("macos_and_windows", ["check (macos clippy)", "check (macos apple silicon)", "check (windows NoDefaultTests)", "check (windows)"], {"rust", "macos_rust", "no_default", "windows_no_default", "docs_static"}),
         )
         for label, failed_jobs, expected_true in scoped_cases:
             with self.subTest(failed_lane=label):
