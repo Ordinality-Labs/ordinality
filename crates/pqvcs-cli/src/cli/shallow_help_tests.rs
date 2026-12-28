@@ -289,13 +289,34 @@ fn subcommand_help_and_nested_child_help_build_minimal_scoped_trees() {
         );
     }
 
-    // Built-in help topics also recognize leading global flags on the fast path.
+    // Built-in help topics recognize leading and trailing global flags on the fast path
+    // and fall back to clap on unknown, duplicate, or conflicting flags.
     assert!(super::help_topic_text(&os_args(&["-C", ".", "help", "revsets"])).is_some());
     assert!(super::help_topic_text(&os_args(&["--color=never", "help", "templates"])).is_some());
-    assert_eq!(
-        super::help_topic_text(&os_args(&["--unknown", "help", "revsets"])),
-        None
-    );
+    assert!(super::help_topic_text(&os_args(&["help", "revsets", "--color=always"])).is_some());
+    assert!(super::help_topic_text(&os_args(&[
+        "--no-pager",
+        "help",
+        "templates",
+        "--color",
+        "never",
+    ]))
+    .is_some());
+    for invalid in [
+        &["--unknown", "help", "revsets"][..],
+        &["help", "revsets", "--unknown"],
+        &["help", "revsets", "--color=invalid"],
+        &["-q", "help", "revsets", "-v"],
+        &["-C", ".", "help", "revsets", "-R", "."],
+        &["--color=never", "help", "templates", "--color=always"],
+        &["help", "revsets", "extra"],
+    ] {
+        assert_eq!(
+            super::help_topic_text(&os_args(invalid)),
+            None,
+            "expected clap fallback for {invalid:?}"
+        );
+    }
 
     // `help proof verify` must not trigger proof-verify exit code 64 handling.
     assert!(targets_proof_verify(&os_args(&["ord", "proof", "verify"])));

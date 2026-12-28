@@ -781,11 +781,14 @@ pub(super) fn build_shallow_top_level_command() -> ClapCommand {
 }
 
 fn build_shallow_top_level_command_inner(show_all: bool) -> ClapCommand {
+    let literal = *clap::builder::Styles::default().get_literal();
+    let usage =
+        clap::builder::StyledStr::from(format!("{literal}ord{literal:#} [OPTIONS] <COMMAND>"));
     let root = GlobalArgs::augment_args(ClapCommand::new("ord"))
         .about(CLI_ABOUT)
         .long_about(CLI_LONG_ABOUT)
         .version(version::CLAP_VERSION)
-        .override_usage("ord [OPTIONS] <COMMAND>")
+        .override_usage(usage)
         .arg_required_else_help(true);
     if show_all {
         super::help::with_cached_all_categorized_help(root)
