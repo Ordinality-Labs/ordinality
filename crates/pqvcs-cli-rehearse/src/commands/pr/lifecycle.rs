@@ -141,6 +141,12 @@ pub struct PrDiffArgs {
 /// Arguments of `ord pr status`.
 #[derive(Debug, Args)]
 pub struct PrStatusArgs {
+    /// Show the local branch stack in bottom-to-top order with PR state, CI checks, and reviews.
+    #[arg(long)]
+    pub stack: bool,
+    /// Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`).
+    #[arg(long, value_name = "BRANCH", requires = "stack")]
+    pub base: Option<String>,
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
@@ -512,6 +518,9 @@ pub(super) fn diff(args: &PrDiffArgs, ctx: &RunContext) -> Result<(), CliError> 
 }
 
 pub(super) fn status(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.stack {
+        return super::stack_status::status_stack(args, ctx);
+    }
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
 

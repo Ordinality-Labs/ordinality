@@ -61,9 +61,9 @@ use pqvcs_cli_mutate::commands::stash::{
     StashPopArgs, StashPushArgs, StashShowArgs,
 };
 use pqvcs_cli_rehearse::commands::pr::{
-    PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCreateArgs, PrDiffArgs,
-    PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReviewArgs, PrStatusArgs,
-    PrSyncArgs, PrViewArgs,
+    PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCommentsArgs,
+    PrCreateArgs, PrDiffArgs, PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs,
+    PrReviewArgs, PrStatusArgs, PrSyncArgs, PrViewArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +111,7 @@ pub(in crate::cli) enum NestedChild {
     PrCheck,
     PrList,
     PrView,
+    PrComments,
     PrCreate,
     PrSync,
     PrCheckout,
@@ -234,6 +235,7 @@ impl NestedChild {
             (TopCommand::Pr, "check") => Some(Self::PrCheck),
             (TopCommand::Pr, "list") => Some(Self::PrList),
             (TopCommand::Pr, "view") => Some(Self::PrView),
+            (TopCommand::Pr, "comments") => Some(Self::PrComments),
             (TopCommand::Pr, "create") => Some(Self::PrCreate),
             (TopCommand::Pr, "sync") => Some(Self::PrSync),
             (TopCommand::Pr, "checkout") => Some(Self::PrCheckout),
@@ -364,6 +366,7 @@ impl NestedChild {
             Self::PrCheck => PrCheckArgs::augment_args(ClapCommand::new("check")),
             Self::PrList => PrListArgs::augment_args(ClapCommand::new("list")),
             Self::PrView => PrViewArgs::augment_args(ClapCommand::new("view")),
+            Self::PrComments => PrCommentsArgs::augment_args(ClapCommand::new("comments")),
             Self::PrCreate => PrCreateArgs::augment_args(ClapCommand::new("create")),
             Self::PrSync => PrSyncArgs::augment_args(ClapCommand::new("sync")),
             Self::PrCheckout => PrCheckoutArgs::augment_args(ClapCommand::new("checkout")),
@@ -496,6 +499,9 @@ impl NestedChild {
             Self::PrCheck => "Run local read-only readiness checks (verify, provenance, rehearsal, proof)",
             Self::PrList => "List pull requests or merge requests on the detected forge",
             Self::PrView => "View metadata and diff for a pull request or merge request",
+            Self::PrComments => {
+                "Inspect review decisions, top-level comments, and inline review threads"
+            }
             Self::PrCreate => "Create a single or stacked pull request / merge request",
             Self::PrSync => "Sync a local PR/MR stack after upstream merges (fetch, prune, rebase, push, retarget)",
             Self::PrCheckout => "Check out a pull request or merge request branch locally",
@@ -675,6 +681,9 @@ impl NestedChild {
             Self::PrCheck => Command::Pr(PrCommand::Check(PrCheckArgs::from_arg_matches(matches)?)),
             Self::PrList => Command::Pr(PrCommand::List(PrListArgs::from_arg_matches(matches)?)),
             Self::PrView => Command::Pr(PrCommand::View(PrViewArgs::from_arg_matches(matches)?)),
+            Self::PrComments => Command::Pr(PrCommand::Comments(PrCommentsArgs::from_arg_matches(
+                matches,
+            )?)),
             Self::PrCreate => {
                 Command::Pr(PrCommand::Create(PrCreateArgs::from_arg_matches(matches)?))
             }

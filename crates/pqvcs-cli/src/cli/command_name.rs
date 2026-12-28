@@ -129,6 +129,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             PrCommand::Check(_) => "pr check",
             PrCommand::List(_) => "pr list",
             PrCommand::View(_) => "pr view",
+            PrCommand::Comments(_) => "pr comments",
             PrCommand::Create(_) => "pr create",
             PrCommand::Sync(_) => "pr sync",
             PrCommand::Checkout(_) => "pr checkout",
