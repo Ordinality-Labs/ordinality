@@ -20,7 +20,11 @@ use pqvcs_kernel::json::{
 };
 use pqvcs_kernel::merkle::leaf_hash;
 use pqvcs_sign::tlog::{render_tlog_proof_json, tlog_checkpoint_payload, tlog_leaf_payload};
-use pqvcs_sign::{oidc_binding_payload, revocation_signing_payload, RevocationEntryKind};
+use pqvcs_sign::{
+    convert_rekor_response_to_proof, derive_rekor_key_id, oidc_binding_payload, rekor_key_id_input,
+    rekor_leaf_hash, rekor_set_payload, rekor_spki_der, revocation_signing_payload,
+    RevocationEntryKind,
+};
 
 use crate::backend_https_helpers::{
     build_rfc3161_timestamp_resp, format_generalized_time, now_secs, sign_es256_jwt,
@@ -222,6 +226,54 @@ fn live_sidecar_payload_encoders_match_golden_vectors() {
         rev_bytes, rev_vec["encoding"],
         "revocation-entry encoding drift"
     );
+
+    // 5. rekor-leaf.txt
+    let rekor_leaf_vec = load_vector("rekor-leaf.txt");
+    let rekor_lh = rekor_leaf_hash(&rekor_leaf_vec["body"]);
+    assert_eq!(
+        rekor_lh.as_slice(),
+        rekor_leaf_vec["leaf_hash_sha256"].as_slice(),
+        "rekor-leaf RFC 6962 SHA-256 leaf hash drift"
+    );
+
+    // 6. rekor-key-id.txt
+    let rekor_key_vec = load_vector("rekor-key-id.txt");
+    let rekor_alg = std::str::from_utf8(&rekor_key_vec["checkpoint_key_algorithm"]).unwrap();
+    let rekor_pk = &rekor_key_vec["checkpoint_public_key"];
+    let rekor_origin = std::str::from_utf8(&rekor_key_vec["origin"]).unwrap();
+    let spki = rekor_spki_der(rekor_pk).unwrap();
+    assert_eq!(spki, rekor_key_vec["spki_der"], "rekor SPKI DER drift");
+    assert_eq!(
+        pqvcs_kernel::crypto::jws::sha256_digest(&spki).as_slice(),
+        rekor_key_vec["log_id"].as_slice(),
+        "rekor log_id SHA-256(SPKI) drift"
+    );
+    let key_id_in = rekor_key_id_input(rekor_alg, rekor_pk, rekor_origin);
+    assert_eq!(
+        key_id_in, rekor_key_vec["encoding"],
+        "rekor-key-id encoding drift"
+    );
+    let derived_key_id = derive_rekor_key_id(rekor_alg, rekor_pk, rekor_origin);
+    assert_eq!(
+        derived_key_id.as_bytes().as_slice(),
+        rekor_key_vec["log_key_id"].as_slice(),
+        "rekor-key-id SHA-384 digest drift"
+    );
+
+    // 7. rekor-set-payload.txt
+    let rekor_set_vec = load_vector("rekor-set-payload.txt");
+    let body_b64 = std::str::from_utf8(&rekor_set_vec["body_b64"]).unwrap();
+    let set_log_id = std::str::from_utf8(&rekor_set_vec["log_id"]).unwrap();
+    let set_bytes = rekor_set_payload(
+        body_b64,
+        u64_be(&rekor_set_vec["integrated_time"]),
+        set_log_id,
+        u64_be(&rekor_set_vec["log_index"]),
+    );
+    assert_eq!(
+        set_bytes, rekor_set_vec["set_payload"],
+        "rekor-set-payload canonical JSON drift"
+    );
 }
 
 fn is_lower_hex(s: &str) -> bool {
@@ -246,6 +298,11 @@ fn matches_schema_pattern(pattern: &str, value: &str) -> bool {
         }
         "^([0-9a-fA-F]{96}|[0-9a-fA-F]{128})$" => {
             (value.len() == 96 || value.len() == 128) && is_hex(value)
+        }
+        "^[0-9a-fA-F]{64}$" => value.len() == 64 && is_hex(value),
+        "^([0-9a-fA-F]{64}|04[0-9a-fA-F]{128})$" => {
+            (value.len() == 64 && is_hex(value))
+                || (value.len() == 130 && value.starts_with("04") && is_hex(value))
         }
         "^[0-9a-fA-F]{96}$" => value.len() == 96 && is_hex(value),
         "^[0-9a-fA-F]+$" => !value.is_empty() && is_hex(value),
@@ -405,6 +462,7 @@ fn load_onramp_schema(filename: &str) -> JsonValue {
 #[test]
 fn live_sidecar_outputs_validate_against_published_json_schemas() {
     let tlog_schema = load_onramp_schema("tlog-proof-v1.schema.json");
+    let rekor_schema = load_onramp_schema("rekor-proof-v1.schema.json");
     let oidc_schema = load_onramp_schema("oidc-attestation-v1.schema.json");
     let rev_schema = load_onramp_schema("revocation-v1.schema.json");
 
@@ -445,6 +503,23 @@ fn live_sidecar_outputs_validate_against_published_json_schemas() {
     let tlog_val = parse_json(&tlog_json).unwrap();
     validate_against_schema(&tlog_val, &tlog_schema, "$")
         .expect("live tlog-proof.v1 JSON must match tlog-proof-v1.schema.json");
+
+    // 1b. Live ordinality.rekor-proof.v1 output (Ed25519 checkpoint key)
+    let rekor_key_vec = load_vector("rekor-key-id.txt");
+    let rekor_pk = &rekor_key_vec["checkpoint_public_key"];
+    let rekor_log_id = hex::encode(&rekor_key_vec["log_id"]);
+    let rekor_leaf_vec = load_vector("rekor-leaf.txt");
+    let rekor_root_hex = hex::encode(&rekor_leaf_vec["leaf_hash_sha256"]);
+    let rekor_set_vec = load_vector("rekor-set-payload.txt");
+    let rekor_body_b64 = std::str::from_utf8(&rekor_set_vec["body_b64"]).unwrap();
+    let rekor_resp = format!(
+        r#"{{"uuid-schema-test":{{"body":"{rekor_body_b64}","integratedTime":1735689600,"logID":"{rekor_log_id}","logIndex":0,"verification":{{"signedEntryTimestamp":"c2V0LXNpZ25hdHVyZQ==","inclusionProof":{{"checkpoint":"rekor.example/tlog/v1\n1\nqpRxkYMqOZT7OlpPJJX3Mo3z5SM0Wj414NgkD8Xkjlk=\n\n\u2014 rekor.example AAAAAAAA\n","hashes":[],"logIndex":0,"rootHash":"{rekor_root_hex}","treeSize":1}}}}}}}}"#
+    );
+    let (rekor_json, _) =
+        convert_rekor_response_to_proof(&rekor_resp, &statement_id, rekor_pk).unwrap();
+    let rekor_val = parse_json(&rekor_json).unwrap();
+    validate_against_schema(&rekor_val, &rekor_schema, "$")
+        .expect("live rekor-proof.v1 JSON must match rekor-proof-v1.schema.json");
 
     // 2. Live ordinality.oidc-attestation.v1 output (without and with RFC 3161 timestamp)
     let tool = Tool::new("format-doc-schemas");
@@ -561,4 +636,87 @@ fn live_sidecar_outputs_validate_against_published_json_schemas() {
     let extra_prop =
         parse_json(r#"{"schema":"ordinality.revocation.v1","entries":[],"extra":1}"#).unwrap();
     assert!(validate_against_schema(&extra_prop, &rev_schema, "$").is_err());
+    let missing_rekor_pk = parse_json(
+        r#"{"schema":"ordinality.rekor-proof.v1","statement_id":"sha384:000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000","uuid":"u","log_id":"0000000000000000000000000000000000000000000000000000000000000000","log_index":0,"integrated_time":1,"body":"e30=","signed_entry_timestamp":"AAAA","checkpoint_key_algorithm":"ed25519","inclusion_proof":{"log_index":0,"tree_size":1,"root_hash":"0000000000000000000000000000000000000000000000000000000000000000","hashes":[],"checkpoint":"o\n1\nAAAA\n\n— o AAAAAAAA\n"}}"#,
+    )
+    .unwrap();
+    assert!(validate_against_schema(&missing_rekor_pk, &rekor_schema, "$").is_err());
+}
+
+#[cfg(feature = "https-transport")]
+#[test]
+fn live_rekor_sign_sidecar_validates_against_rekor_proof_schema() {
+    use pqvcs_kernel::crypto::jws::{sha256_digest, Ed25519SigningKey};
+
+    use crate::backend_https_helpers::{b64_std, LocalHttpsServer};
+
+    let rekor_key = Ed25519SigningKey::generate().unwrap();
+    let rekor_pk = rekor_key.public_key_bytes();
+    let rekor_spki = rekor_spki_der(&rekor_pk).unwrap();
+    let rekor_log_id = hex::encode(sha256_digest(&rekor_spki));
+    let rekor_pem = format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        b64_std(&rekor_spki)
+    );
+    let origin = "rekor.example/schema-live/v1";
+
+    let server = LocalHttpsServer::start_raw(Box::new(move |method, path, _headers, body| {
+        if method == "POST" && path == "/api/v1/log/entries" {
+            let body_b64 = b64_std(body);
+            let root = rekor_leaf_hash(body);
+            let root_hex = hex::encode(root);
+            let note_body = format!("{origin}\n1\n{}\n", b64_std(&root));
+            let sig = rekor_key.sign(note_body.as_bytes());
+            let mut sig_payload = vec![0x01, 0x02, 0x03, 0x04];
+            sig_payload.extend_from_slice(&sig);
+            let checkpoint = format!(
+                "{note_body}\n\u{2014} rekor.example {}\n",
+                b64_std(&sig_payload)
+            )
+            .replace('\n', "\\n");
+            let integrated_time = now_secs();
+            let set_payload = rekor_set_payload(&body_b64, integrated_time, &rekor_log_id, 0);
+            let set_b64 = b64_std(&rekor_key.sign(&set_payload));
+            let resp = format!(
+                r#"{{"uuid-live":{{"body":"{body_b64}","integratedTime":{integrated_time},"logID":"{rekor_log_id}","logIndex":0,"verification":{{"signedEntryTimestamp":"{set_b64}","inclusionProof":{{"checkpoint":"{checkpoint}","hashes":[],"logIndex":0,"rootHash":"{root_hex}","treeSize":1}}}}}}}}"#
+            );
+            (201, "application/json", resp.into_bytes())
+        } else if method == "GET" && path == "/api/v1/log/publicKey" {
+            (200, "application/x-pem-file", rekor_pem.as_bytes().to_vec())
+        } else {
+            (404, "application/json", b"{}".to_vec())
+        }
+    }));
+
+    let tool = Tool::new("format-doc-rekor-live");
+    let ca_path = tool.dir().join("ca.pem");
+    fs::write(&ca_path, &server.ca_pem).unwrap();
+    let (_kp, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let key_file = tool.dir().join("signer.key");
+    write_private_key(&key_file, secret.to_text().unwrap().as_str());
+    let artifact = tool.dir().join("release.bin");
+    fs::write(&artifact, b"rekor-schema-validation-payload").unwrap();
+
+    let out = tool.run([
+        "sign",
+        "--key-file",
+        key_file.to_str().unwrap(),
+        "--tlog-url",
+        &format!("{}/api/v1/log/entries", server.base_url()),
+        "--ca-bundle",
+        ca_path.to_str().unwrap(),
+        artifact.to_str().unwrap(),
+    ]);
+    server.shutdown();
+    assert!(
+        out.status.success(),
+        "pqvcs-sign sign with Rekor failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let rekor_schema = load_onramp_schema("rekor-proof-v1.schema.json");
+    let sidecar_text = fs::read_to_string(tool.dir().join("release.bin.pqsig.tlog.json")).unwrap();
+    let sidecar_val = parse_json(&sidecar_text).unwrap();
+    validate_against_schema(&sidecar_val, &rekor_schema, "$")
+        .expect("live pqvcs-sign sign Rekor sidecar must match rekor-proof-v1.schema.json");
 }
