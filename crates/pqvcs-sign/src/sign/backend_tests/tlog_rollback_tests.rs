@@ -297,7 +297,7 @@ fn mid_batch_staging_failure_with_tlog_leaves_no_orphaned_proofs() {
     let err = sign_with_env_and_mode(
         &sign_args,
         |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
-        OutputMode::Json,
+        OutputMode::JSON,
     )
     .unwrap_err();
     match err {
@@ -371,7 +371,7 @@ fn output_exists_failure_with_tlog_leaves_no_orphaned_proofs() {
         &key,
         &sign_args,
         Some(srv.url.as_str()),
-        OutputMode::Json,
+        OutputMode::JSON,
         &key_id_hex,
         &mut out,
         &mut signed,
@@ -446,7 +446,7 @@ fn dir_sync_fault_with_tlog_leaves_no_orphaned_proofs_and_exact_report() {
         let err = sign_with_env_and_mode(
             &sign_args,
             |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
-            OutputMode::Json,
+            OutputMode::JSON,
         )
         .unwrap_err();
         match err {

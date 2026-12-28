@@ -11,7 +11,36 @@ use pqvcs_kernel::artifact::{Claims, VerifyOptions};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 
 use crate::error::ToolError;
+use crate::output::OutputMode;
 use crate::sign::{BatchPlan, Plan, SignArgs, SIGNATURE_SUFFIX};
+
+/// Reports a failed batch sign operation as either a structured JSON error or
+/// a human-readable stderr summary listing signed, uncertain, and unsigned files.
+pub(crate) fn report_batch_failure(
+    mode: OutputMode,
+    failed: &Path,
+    err: ToolError,
+    signed: &[&Path],
+    uncertain: &[&Path],
+    not_signed: &[&Path],
+) -> ToolError {
+    if mode.is_json() {
+        return ToolError::BatchSign {
+            failed: failed.to_path_buf(),
+            source: Box::new(err),
+            signed: signed.iter().map(|p| p.to_path_buf()).collect(),
+            uncertain: uncertain.iter().map(|p| p.to_path_buf()).collect(),
+            not_signed: not_signed.iter().map(|p| p.to_path_buf()).collect(),
+        };
+    }
+    errln!(
+        "{} could not sign {}",
+        mode.stderr_style().err("pqvcs-sign:"),
+        failed.display()
+    );
+    report_partial(signed, uncertain, not_signed);
+    err
+}
 
 /// Lists the signed, uncertain and unsigned inputs on standard error
 /// (Requirement 8.8). An uncertain input's signature file exists but cannot
