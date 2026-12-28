@@ -429,99 +429,22 @@ map_failed_job_to_flags() {
     fi
 
     case "$job_name" in
-        "check (linux automation)"|linux_automation)
-            force_automation=true
-            force_m8_lab=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux conformance static)"|linux_conformance_static)
-            force_conformance_static=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux prototype browser)"|linux_prototype_browser)
-            force_prototype_browser=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux docs static)"|linux_docs_static)
-            force_docs_static=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux pulumi)"|linux_pulumi)
-            force_pulumi=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux appliance container)"|linux_appliance_container)
-            force_appliance_container=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux static)"|linux_static)
-            force_rust=true
-            force_linux_rust=true
-            force_static_scripts=true
-            force_doctest=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux FaultInjection)")
-            force_rust=true
-            force_linux_rust=true
-            force_fault=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux NoDefaultBackend)")
-            force_rust=true
-            force_linux_rust=true
-            force_no_default=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux E5)"|linux_e5)
-            force_rust=true
-            force_linux_rust=true
-            force_e5=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux build)"|linux_build|"check (linux refusals)"|linux_refusals|"check (linux shard "*|linux_shard|"check (linux cli smoke)"|linux_cli_smoke)
-            force_rust=true
-            force_linux_rust=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux sign action)"|linux_sign_action)
-            force_sign_action=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux sign action cold runner)"|linux_sign_action_cold)
-            force_sign_action=true
-            force_action_cold=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux verify-proof action)"|linux_verify_proof_action)
-            force_verify_proof_action=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux verify-proof action cold runner)"|linux_verify_proof_action_cold)
-            force_verify_proof_action=true
-            force_action_cold=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
-        "check (linux sentry sidecar)"|linux_sentry_sidecar)
-            force_sentry_sidecar=true
-            saw_linux_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
+        "check (linux automation)"|linux_automation) force_automation=true; force_m8_lab=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux conformance static)"|linux_conformance_static) force_conformance_static=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux prototype browser)"|linux_prototype_browser) force_prototype_browser=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux docs static)"|linux_docs_static) force_docs_static=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux pulumi)"|linux_pulumi) force_pulumi=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux appliance container)"|linux_appliance_container) force_appliance_container=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux static)"|linux_static) force_rust=true; force_linux_rust=true; force_static_scripts=true; force_doctest=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux FaultInjection)") force_rust=true; force_linux_rust=true; force_fault=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux NoDefaultBackend)") force_rust=true; force_linux_rust=true; force_no_default=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux E5)"|linux_e5) force_rust=true; force_linux_rust=true; force_e5=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux build)"|linux_build|"check (linux refusals)"|linux_refusals|"check (linux shard "*|linux_shard|"check (linux cli smoke)"|linux_cli_smoke) force_rust=true; force_linux_rust=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux sign action)"|linux_sign_action) force_sign_action=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux sign action cold runner)"|linux_sign_action_cold) force_sign_action=true; force_action_cold=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux verify-proof action)"|linux_verify_proof_action) force_verify_proof_action=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux verify-proof action cold runner)"|linux_verify_proof_action_cold) force_verify_proof_action=true; force_action_cold=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux sentry sidecar)"|linux_sentry_sidecar) force_sentry_sidecar=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux ord-tui)"|linux_ord_tui) force_ord_tui=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux vscode extension)"|linux_vscode_extension) force_vscode_extension=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux)"|linux)
@@ -882,15 +805,33 @@ if [[ "$mode" == "check" && "$deps" == "true" ]]; then
 fi
 
 if [[ "$mode" == "check" ]]; then
+    script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+    py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
+    if [[ "$automation" != "true" ]]; then
+        automation_modules=""
+    else
+        automation_modules="all"
+        if [[ "$can_scope_secondary" == true && "$force_automation" != true && -n "$changed" ]]; then
+            automation_runner="${script_dir}/automation/run_tests.py"
+            if [[ -n "$py_bin" && -f "$automation_runner" ]]; then
+                if parsed_auto="$(printf '%s\n' "$changed" | "$py_bin" "$automation_runner" --paths-stdin --print-modules 2>/dev/null)"; then
+                    parsed_auto="${parsed_auto%$'\r'}"
+                    parsed_auto="${parsed_auto%%$'\n'*}"
+                    if [[ -n "$parsed_auto" && "$parsed_auto" =~ ^[A-Za-z0-9_,]+$ && ${#parsed_auto} -le 4096 ]]; then
+                        automation_modules="$parsed_auto"
+                    fi
+                fi
+            fi
+        fi
+    fi
+
     if [[ "$gha_rust" != "true" ]]; then
         fault=false; no_default=false; e5=false; doctest=false
     else
         fault=true; no_default=true; e5=true; doctest=true
         graph_scoped=false
         if [[ "$can_scope_secondary" == true ]]; then
-            script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
             graph_helper="${script_dir}/ci-scope-graph.py"
-            py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
             if [[ -n "$py_bin" && -f "$graph_helper" && -f "$PWD/Cargo.toml" ]]; then
                 if graph_out="$(printf '%s\n' "$changed" | "$py_bin" "$graph_helper" --repo-root "$PWD" 2>/dev/null)"; then
                     parsed_fault=""; parsed_no_default=""; parsed_e5=""; parsed_doctest=""
@@ -955,7 +896,7 @@ if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
     echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
@@ -988,6 +929,7 @@ affected_crates=$affected_crates
 EOF
 if [[ "$mode" == "check" ]]; then
     cat <<EOF >> "$GITHUB_OUTPUT"
+automation_modules=$automation_modules
 fault=$fault
 no_default=$no_default
 e5=$e5
