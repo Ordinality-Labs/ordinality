@@ -10,12 +10,11 @@ use pqvcs_server_proofs_change::change_proof::sha384;
 use serde_json::{json, Value};
 
 use super::iam::{
-    configure_oidc_with_actor, export_audit_jsonl, load_iam_state, load_service_config_json,
-    primary_scope_digest, register_repository_with_actor, revoke_user_credential_with_actor,
-    with_iam_state_lock, RegisterRepoOptions,
+    configure_oidc_with_actor, export_audit_jsonl, iam_audit_exporter, load_iam_state,
+    load_service_config_json, primary_scope_digest, register_repository_with_actor,
+    revoke_user_credential_with_actor, with_iam_state_lock, RegisterRepoOptions,
 };
 use super::oidc::OidcConfig;
-use crate::control_plane_audit::JsonlAuditExporter;
 
 /// Required authorization scope for an appliance HTTPS management route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,7 +281,7 @@ pub(super) fn append_appliance_governance_event(
     with_iam_state_lock(appliance_dir, || {
         let state = load_iam_state(appliance_dir)?;
         let scope_digest = primary_scope_digest(&state)?;
-        let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
+        let exporter = iam_audit_exporter(appliance_dir, &state.audit_jsonl_file);
         exporter.append_governance_event(
             now_ms,
             principal_identity,
