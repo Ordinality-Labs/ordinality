@@ -233,6 +233,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-wildcard-reexports.py",
     "scripts/check_wildcard_reexports.py",
     "scripts/test_check_wildcard_reexports.py",
+    "scripts/wildcard-ratchet-baseline.json",
     "scripts/rust_lexer.py",
     "scripts/check-python-imports.py",
     "scripts/check_python_imports.py",
