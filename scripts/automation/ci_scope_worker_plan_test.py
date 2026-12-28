@@ -332,3 +332,89 @@ class CiScopeWorkerPlanMixin:
                 self.assertEqual(
                     [ln for ln in fc_lines if ln.startswith("CRATE=")], []
                 )
+
+    def test_worker_plan_and_scope_split_crates_and_fixtures(self) -> None:
+        fixture_cases = (
+            ("docs/m4/operations-guide.md", ["CRATE=pqvcs-server-hosted-lifecycle"], "true"),
+            (
+                "docs/m7/wire-vectors/manifest.json",
+                ["CRATE=pqvcs-server-proofs-witness", "CRATE=pqvcs-wire-proofs"],
+                "true",
+            ),
+            (
+                "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+                [
+                    "CRATE=pqvcs-hosted-service",
+                    "CRATE=pqvcs-server-proofs-witness",
+                    "CRATE=pqvcs-wire",
+                ],
+                "true",
+            ),
+            ("docs/m5/demo_contract.py", ["CRATE=pqvcs-server-sim"], "false"),
+            ("docs/harness_common.py", ["CRATE=pqvcs-server-sim"], "false"),
+        )
+        for path, expected_crates, expected_e5 in fixture_cases:
+            with self.subTest(fixture_worker_plan=path):
+                lines = self._run_worker_plan(f"{path}\n")
+                self.assertIn("FAIL_CLOSED=0", lines)
+                self.assertIn(f"e5={expected_e5}", lines)
+                self.assertEqual(
+                    [ln for ln in lines if ln.startswith("CRATE=")],
+                    expected_crates,
+                )
+                self.assertIn(f"EXISTING={path}", lines)
+
+        split_high_risk_crates = (
+            "pqvcs-server-hosted-lifecycle",
+            "pqvcs-server-hosted-ops",
+            "pqvcs-server-hosted-runtime",
+            "pqvcs-server-hosted-types",
+            "pqvcs-server-ops-core",
+            "pqvcs-server-ops-workflows",
+            "pqvcs-server-proofs-aux",
+            "pqvcs-server-proofs-change",
+            "pqvcs-server-proofs-core",
+            "pqvcs-server-proofs-custody",
+            "pqvcs-server-proofs-witness",
+        )
+        for crate in split_high_risk_crates:
+            with self.subTest(split_high_risk_crate=crate):
+                src_out = self.run_classify_stdin(
+                    f"crates/{crate}/src/lib.rs\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(src_out["tier"], "high-risk-core")
+                self.assertEqual(src_out["affected_crates"], crate)
+                test_out = self.run_classify_stdin(
+                    f"crates/{crate}/tests/unit/case.rs\n",
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(test_out["tier"], "tests-only")
+
+        for non_high_risk_crate in (
+            "pqvcs-server-sim",
+            "pqvcs-server-error",
+            "pqvcs-server-qualification",
+        ):
+            with self.subTest(non_high_risk_crate=non_high_risk_crate):
+                out = self.run_classify_stdin(
+                    f"crates/{non_high_risk_crate}/src/lib.rs\n",
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(out["tier"], "crate-local")
+
+        for path, exp_verify in (
+            ("crates/pqvcs-cli-proof/src/commands/proof_verify.rs", "true"),
+            ("crates/pqvcs-cli-proof/src/tests/example.rs", "true"),
+            ("crates/pqvcs-cli-core/src/lib.rs", "true"),
+            ("crates/pqvcs-cli-test-support/src/lib.rs", "false"),
+            ("crates/pqvcs-cli-proof/tests/unit.rs", "false"),
+            ("crates/pqvcs-cli-proof/benches/bench.rs", "false"),
+            ("crates/pqvcs-cli-proof/examples/demo.rs", "false"),
+        ):
+            with self.subTest(split_cli_verify_proof_action=path):
+                out = self.run_classify_stdin(
+                    f"{path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out["verify_proof_action"], exp_verify)
