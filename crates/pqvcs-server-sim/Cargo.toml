@@ -56,6 +56,7 @@ pqvcs-server-qualification.workspace = true
 pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true
 pqvcs-kernel.workspace = true
+pqvcs-kernel-store.workspace = true
 aws-lc-rs.workspace = true
 getrandom.workspace = true
 

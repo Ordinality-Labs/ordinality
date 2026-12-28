@@ -34,6 +34,7 @@ use pqvcs_server_sim_test_support as common;
 use pqvcs_wire::signer_roster::Roster;
 use serde_json::json;
 use std::collections::BTreeSet;
+use std::sync::{LazyLock, Mutex};
 
 use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_foundation::time::TimeIntervalMs;
@@ -42,8 +43,8 @@ use pqvcs_server_hosted::hosted_scope::{
 };
 use pqvcs_server_proofs::hosted_witness::{
     HostedWitnessCompletion, HostedWitnessCoordinator, HostedWitnessError, HostedWitnessOutcome,
-    HostedWitnessPaths, HostedWitnessReconciliation, HostedWitnessRequest, WitnessChainLink,
-    WitnessPolicyPin, WitnessPublicationPin, WitnessRosterPin, WitnessWorkBudget,
+    HostedWitnessPaths, HostedWitnessReceipt, HostedWitnessReconciliation, HostedWitnessRequest,
+    WitnessChainLink, WitnessPolicyPin, WitnessPublicationPin, WitnessRosterPin, WitnessWorkBudget,
     MAX_WITNESS_POLL_ATTEMPTS, MAX_WITNESS_SUBMISSION_ATTEMPTS,
 };
 use pqvcs_server_proofs::witness_intake_reconciliation::{
@@ -69,11 +70,15 @@ fn publication_pins() -> PublicationPins {
 }
 
 fn roster() -> Roster {
-    common::publication::roster(PUBLICATION_LOG, ORIGIN)
+    static ROSTER: LazyLock<Roster> =
+        LazyLock::new(|| common::publication::roster(PUBLICATION_LOG, ORIGIN));
+    ROSTER.clone()
 }
 
 fn quorum_pins() -> WitnessQuorumPins {
-    common::publication::quorum_pins(publication_pins(), roster(), PUBLISHER)
+    static QUORUM_PINS: LazyLock<WitnessQuorumPins> =
+        LazyLock::new(|| common::publication::quorum_pins(publication_pins(), roster(), PUBLISHER));
+    QUORUM_PINS.clone()
 }
 
 fn fixture() -> Fixture {
@@ -279,7 +284,13 @@ fn strict_public(fill: u8) -> Vec<u8> {
     vec![fill; 2_592]
 }
 fn operator_key(operator: u8) -> [u8; 48] {
-    sha384_array(&[b(ALG_STRICT), b(&strict_public(operator))].concat())
+    static OPERATOR_KEYS: LazyLock<[[u8; 48]; 4]> = LazyLock::new(|| {
+        [1u8, 2, 3, 4].map(|op| sha384_array(&[b(ALG_STRICT), b(&strict_public(op))].concat()))
+    });
+    operator
+        .checked_sub(1)
+        .and_then(|index| OPERATOR_KEYS.get(usize::from(index)).copied())
+        .unwrap_or_else(|| sha384_array(&[b(ALG_STRICT), b(&strict_public(operator))].concat()))
 }
 
 fn quorum_publisher(fs: &mut SimFs) -> WitnessQuorumPublisher<&mut SimFs> {
@@ -315,15 +326,18 @@ fn signed_note(size: u64, root: &[u8]) -> Vec<u8> {
     signed_note_with_signers(size, root, FIRST_NOTE_SIGNERS)
 }
 
-fn note_keys() -> Notes {
-    Notes(vec![
-        PUBLISHER.to_vec(),
-        OP1_A.to_vec(),
-        OP1_B.to_vec(),
-        OP2.to_vec(),
-        OP3.to_vec(),
-        OP4.to_vec(),
-    ])
+fn note_keys() -> &'static Notes {
+    static NOTE_KEYS: LazyLock<Notes> = LazyLock::new(|| {
+        Notes(vec![
+            PUBLISHER.to_vec(),
+            OP1_A.to_vec(),
+            OP1_B.to_vec(),
+            OP2.to_vec(),
+            OP3.to_vec(),
+            OP4.to_vec(),
+        ])
+    });
+    &NOTE_KEYS
 }
 
 fn typed_id_parts(id: &(Vec<u8>, Vec<u8>)) -> Vec<u8> {
@@ -450,19 +464,22 @@ fn policy_pin() -> WitnessPolicyPin {
 }
 
 fn roster_pin() -> WitnessRosterPin {
-    let roster = roster();
-    let encoded = roster.encode().expect("roster encodes");
-    WitnessRosterPin {
-        digest: sha384_array(&encoded),
-        epoch: roster.epoch,
-        q: roster.q,
-        f: roster.f,
-        operators: roster
-            .operators
-            .iter()
-            .map(|operator| operator.id)
-            .collect(),
-    }
+    static ROSTER_PIN: LazyLock<WitnessRosterPin> = LazyLock::new(|| {
+        let roster = roster();
+        let encoded = roster.encode().expect("roster encodes");
+        WitnessRosterPin {
+            digest: sha384_array(&encoded),
+            epoch: roster.epoch,
+            q: roster.q,
+            f: roster.f,
+            operators: roster
+                .operators
+                .iter()
+                .map(|operator| operator.id)
+                .collect(),
+        }
+    });
+    ROSTER_PIN.clone()
 }
 
 fn hosted_paths() -> HostedWitnessPaths {
@@ -475,13 +492,6 @@ fn hosted_paths() -> HostedWitnessPaths {
 }
 
 fn coordinator(fs: &mut SimFs) -> HostedWitnessCoordinator<'_, &mut SimFs> {
-    let notes = Box::leak(Box::new(note_keys()));
-    let verifiers = WitnessQuorumVerifiers {
-        notes,
-        strict_signatures: Box::leak(Box::new(StrictSignatures)),
-        native: Box::leak(Box::new(Hasher)),
-        keys: Box::leak(Box::new(TestKeys)),
-    };
     HostedWitnessCoordinator::new_verified(
         fs,
         hosted_paths(),
@@ -489,7 +499,7 @@ fn coordinator(fs: &mut SimFs) -> HostedWitnessCoordinator<'_, &mut SimFs> {
         policy_pin(),
         roster_pin(),
         quorum_pins(),
-        verifiers,
+        verifiers(note_keys()),
     )
     .expect("verified coordinator")
 }
@@ -524,7 +534,6 @@ fn publish_report(fixture: &mut Fixture) -> WitnessQuorumReport {
     let strict = strict_items(fixture, &note);
     let strict_refs: Vec<&[u8]> = strict.iter().map(Vec::as_slice).collect();
     let outcome = {
-        let notes = note_keys();
         let mut publisher = quorum_publisher(&mut fixture.fs);
         publisher
             .publish_signed_note(
@@ -535,7 +544,7 @@ fn publish_report(fixture: &mut Fixture) -> WitnessQuorumReport {
                     &note,
                     &strict_refs,
                 ),
-                verifiers(&notes),
+                verifiers(note_keys()),
             )
             .expect("positive witness quorum")
     };
@@ -543,6 +552,18 @@ fn publish_report(fixture: &mut Fixture) -> WitnessQuorumReport {
         panic!("first quorum publication must be fresh")
     };
     *report
+}
+
+fn published_baseline() -> (Fixture, WitnessQuorumReport) {
+    static BASELINE: LazyLock<Mutex<(Fixture, WitnessQuorumReport)>> = LazyLock::new(|| {
+        let mut fixture = fixture();
+        let report = publish_report(&mut fixture);
+        Mutex::new((fixture, report))
+    });
+    BASELINE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 fn second_pair() -> (Vec<u8>, Vec<u8>) {
@@ -616,12 +637,11 @@ fn publish_second_report(fixture: &mut Fixture) -> WitnessQuorumReport {
     let strict = strict_items_for_payloads(&anchor, &dependent, &note, &[2, 3, 4]);
     let strict_refs: Vec<&[u8]> = strict.iter().map(Vec::as_slice).collect();
     let outcome = {
-        let notes = note_keys();
         let mut publisher = quorum_publisher(&mut fixture.fs);
         publisher
             .publish_signed_note(
                 input(&pair_report.head, &anchor, &dependent, &note, &strict_refs),
-                verifiers(&notes),
+                verifiers(note_keys()),
             )
             .expect("successor witness quorum")
     };
@@ -635,47 +655,53 @@ fn publish_second_report(fixture: &mut Fixture) -> WitnessQuorumReport {
     *report
 }
 
-fn open_and_complete(
-    fixture: &mut Fixture,
-) -> (
+type CompletedBaseline = (
+    Fixture,
     HostedWitnessRequest,
     WitnessQuorumReport,
-    pqvcs_server_proofs::hosted_witness::HostedWitnessReceipt,
-) {
-    let report = publish_report(fixture);
-    let request = witness_request(b"wit-req-1", &report);
-    let accepted = {
-        let mut service = coordinator(&mut fixture.fs);
-        service.open_request(&request).expect("open")
-    };
-    assert!(matches!(
-        accepted,
-        HostedWitnessOutcome::AcceptedPending { .. }
-    ));
-    let outcome = {
-        let mut service = coordinator(&mut fixture.fs);
-        service
-            .complete_request(&HostedWitnessCompletion {
-                request: &request,
-                report: &report,
-                chain_links: &[],
-            })
-            .expect("complete")
-    };
-    let HostedWitnessOutcome::AcceptedReceipt(receipt) = outcome else {
-        panic!("valid completion must issue receipt")
-    };
-    (request, report, *receipt)
+    HostedWitnessReceipt,
+);
+
+fn completed_baseline() -> CompletedBaseline {
+    static BASELINE: LazyLock<Mutex<CompletedBaseline>> = LazyLock::new(|| {
+        let (mut fixture, report) = published_baseline();
+        let request = witness_request(b"wit-req-1", &report);
+        let accepted = {
+            let mut service = coordinator(&mut fixture.fs);
+            service.open_request(&request).expect("open")
+        };
+        assert!(matches!(
+            accepted,
+            HostedWitnessOutcome::AcceptedPending { .. }
+        ));
+        let outcome = {
+            let mut service = coordinator(&mut fixture.fs);
+            service
+                .complete_request(&HostedWitnessCompletion {
+                    request: &request,
+                    report: &report,
+                    chain_links: &[],
+                })
+                .expect("complete")
+        };
+        let HostedWitnessOutcome::AcceptedReceipt(receipt) = outcome else {
+            panic!("valid completion must issue receipt")
+        };
+        Mutex::new((fixture, request, report, *receipt))
+    });
+    BASELINE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 pub(crate) fn positive_receipt_for_journey() -> (
     HostedWitnessRequest,
     WitnessQuorumReport,
-    pqvcs_server_proofs::hosted_witness::HostedWitnessReceipt,
+    HostedWitnessReceipt,
     Vec<u8>,
 ) {
-    let mut fixture = fixture();
-    let (request, report, receipt) = open_and_complete(&mut fixture);
+    let (fixture, request, report, receipt) = completed_baseline();
     let receipt_bytes = receipt.encode_vec().expect("journey receipt bytes");
     let request_digest = request.digest().expect("journey request digest");
     let receipt_path = hosted_paths()
@@ -691,8 +717,7 @@ pub(crate) fn positive_receipt_for_journey() -> (
 
 #[test]
 fn m6_witness_positive_receipt_is_durable_before_reply_and_exact_retry_is_inert() {
-    let mut fixture = fixture();
-    let (request, report, receipt) = open_and_complete(&mut fixture);
+    let (mut fixture, request, report, receipt) = completed_baseline();
     assert_eq!(receipt.operators.len(), 3);
     assert_eq!(receipt.signed_note, report.response.signed_note);
     assert_eq!(receipt.strict_items, report.response.strict_items);
@@ -732,8 +757,7 @@ fn m6_witness_positive_receipt_is_durable_before_reply_and_exact_retry_is_inert(
 
 #[test]
 fn m6_witness_unsigned_completion_cannot_reuse_completed_exact_retry() {
-    let mut fixture = fixture();
-    let (request, report, _receipt) = open_and_complete(&mut fixture);
+    let (mut fixture, request, report, _receipt) = completed_baseline();
     let mut unsigned = report.clone();
     unsigned.response.signed_note = signed_note_with_signers(
         fixture.head.tree_size,
@@ -764,8 +788,7 @@ fn m6_witness_unsigned_completion_cannot_reuse_completed_exact_retry() {
 
 #[test]
 fn m6_witness_reconciliation_replays_history_while_live_write_checks_stay_fail_closed() {
-    let mut fixture = fixture();
-    let (_request, report, receipt) = open_and_complete(&mut fixture);
+    let (mut fixture, _request, report, receipt) = completed_baseline();
     replay_receipt_offline(&fixture, &receipt);
 
     let pin = reconciliation_pin();
@@ -841,8 +864,7 @@ fn m6_witness_reconciliation_replays_history_while_live_write_checks_stay_fail_c
 
 #[test]
 fn m6_witness_duplicate_operator_coverage_and_conflicting_retries_do_not_mutate() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let insufficient_note = signed_note_with_signers(
         fixture.head.tree_size,
         &fixture.head.tree_root,
@@ -929,8 +951,7 @@ fn m6_witness_duplicate_operator_coverage_and_conflicting_retries_do_not_mutate(
 
 #[test]
 fn m6_witness_caller_asserted_report_operators_do_not_replace_verification() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let request = witness_request(b"claimed-operators", &report);
     let mut claimed = report.clone();
     claimed.operators.pop_first();
@@ -959,8 +980,7 @@ fn m6_witness_caller_asserted_report_operators_do_not_replace_verification() {
 
 #[test]
 fn m6_witness_forged_report_signature_is_rejected_without_receipt() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let request = witness_request(b"forged-report", &report);
     let mut forged = report.clone();
     let signature = forged
@@ -1007,8 +1027,7 @@ fn m6_witness_forged_report_signature_is_rejected_without_receipt() {
 
 #[test]
 fn m6_witness_forged_or_unsigned_note_signatures_are_rejected_without_receipt() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
 
     let mut forged = report.clone();
     let mut forged_note = forged.response.signed_note.clone();
@@ -1070,8 +1089,7 @@ fn m6_witness_forged_or_unsigned_note_signatures_are_rejected_without_receipt() 
 
 #[test]
 fn m6_witness_attacker_publication_origin_fails_closed() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let mut request = witness_request(b"attacker-origin", &report);
     request.publication.origin = b"attacker.example/other-origin".to_vec();
 
@@ -1102,8 +1120,7 @@ fn m6_witness_attacker_publication_origin_fails_closed() {
 
 #[test]
 fn m6_witness_stripped_dependent_strict_coverage_fails_closed() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let dependent_head = typed_sha384(&sha384(&fixture.dependent));
     let mut request = witness_request(b"stripped-dependent", &report);
     request
@@ -1146,8 +1163,7 @@ fn m6_witness_stripped_dependent_strict_coverage_fails_closed() {
 
 #[test]
 fn m6_witness_tampered_note_text_fails_signature_verification() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let original_note = report.response.signed_note.clone();
     let separator = original_note
         .windows(2)
@@ -1201,8 +1217,7 @@ fn m6_witness_tampered_note_text_fails_signature_verification() {
 
 #[test]
 fn m6_witness_tampered_strict_payload_fails_signature_verification() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let parsed = parse_publication_note(&report.response.signed_note, 0).expect("note parses");
     let note_digest = sha384(&parsed.note_text);
     let pins = publication_pins();
@@ -1289,8 +1304,7 @@ fn m6_witness_tampered_strict_payload_fails_signature_verification() {
 
 #[test]
 fn m6_witness_split_or_missing_strict_heads_refuse_before_receipt() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let request = witness_request(b"strict-missing", &report);
     let mut missing = report.clone();
     missing.strict_heads.pop();
@@ -1329,8 +1343,7 @@ fn m6_witness_split_or_missing_strict_heads_refuse_before_receipt() {
 
 #[test]
 fn m6_witness_caller_asserted_prior_operator_set_blocks_new_receipt() {
-    let mut fixture = fixture();
-    let (_first_request, first_report, first_receipt) = open_and_complete(&mut fixture);
+    let (mut fixture, _first_request, first_report, first_receipt) = completed_baseline();
     let successor_report = publish_second_report(&mut fixture);
     let successor_request = witness_request(b"successor", &successor_report);
     let weak_link = WitnessChainLink {
@@ -1363,13 +1376,9 @@ fn m6_witness_caller_asserted_prior_operator_set_blocks_new_receipt() {
     assert_eq!(first_receipt.operators.len(), 3);
 }
 
-fn replay_receipt_offline(
-    fixture: &Fixture,
-    receipt: &pqvcs_server_proofs::hosted_witness::HostedWitnessReceipt,
-) {
+fn replay_receipt_offline(fixture: &Fixture, receipt: &HostedWitnessReceipt) {
     let mut replay_fs = SimFs::new();
     let strict_refs: Vec<&[u8]> = receipt.strict_items.iter().map(Vec::as_slice).collect();
-    let notes = note_keys();
     let outcome = {
         let mut publisher = quorum_publisher(&mut replay_fs);
         publisher
@@ -1381,7 +1390,7 @@ fn replay_receipt_offline(
                     &receipt.signed_note,
                     &strict_refs,
                 ),
-                verifiers(&notes),
+                verifiers(note_keys()),
             )
             .expect("offline receipt replay")
     };
@@ -1395,8 +1404,7 @@ fn replay_receipt_offline(
 
 #[test]
 fn m6_witness_positive_successor_includes_chain_link_evidence() {
-    let mut fixture = fixture();
-    let (_first_request, first_report, _first_receipt) = open_and_complete(&mut fixture);
+    let (mut fixture, _first_request, first_report, _first_receipt) = completed_baseline();
     let successor_report = publish_second_report(&mut fixture);
     assert_eq!(successor_report.tree_size, 4);
     assert_ne!(successor_report.tree_root, first_report.tree_root);
@@ -1463,8 +1471,7 @@ fn m6_witness_positive_successor_includes_chain_link_evidence() {
 
 #[test]
 fn m6_witness_same_size_root_conflict_is_refused_before_allocation() {
-    let mut fixture = fixture();
-    let (_first_request, first_report, _first_receipt) = open_and_complete(&mut fixture);
+    let (mut fixture, _first_request, first_report, _first_receipt) = completed_baseline();
     let state_before = fixture.fs.volatile_metadata(hosted_paths().state());
     let mut fork_report = first_report.clone();
     let byte = fork_report
@@ -1494,8 +1501,7 @@ fn m6_witness_same_size_root_conflict_is_refused_before_allocation() {
 
 #[test]
 fn m6_witness_restart_after_durable_write_recovers_same_receipt_bytes() {
-    let mut fixture = fixture();
-    let (request, report, receipt) = open_and_complete(&mut fixture);
+    let (mut fixture, request, report, receipt) = completed_baseline();
     let receipt_bytes = receipt.encode_vec().expect("receipt bytes");
     fixture.fs.crash();
     let reconciliation = {
@@ -1527,8 +1533,7 @@ fn m6_witness_restart_after_durable_write_recovers_same_receipt_bytes() {
 
 #[test]
 fn m6_witness_lost_response_reconciles_durable_evidence_before_retry() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let request = witness_request(b"lost-response", &report);
     {
         let mut service = coordinator(&mut fixture.fs);
@@ -1641,8 +1646,7 @@ fn m6_witness_ninth_outstanding_request_is_refused_before_allocation() {
 
 #[test]
 fn m6_witness_nonzero_roster_epoch_exposes_m4_compatibility_gap_without_rewriting_history() {
-    let mut fixture = fixture();
-    let (_request, _report, receipt) = open_and_complete(&mut fixture);
+    let (_fixture, _request, _report, receipt) = completed_baseline();
     let receipt_bytes = receipt.encode_vec().expect("receipt bytes");
     let mut rotated = roster();
     rotated.epoch = 1;
@@ -1663,8 +1667,7 @@ fn m6_witness_nonzero_roster_epoch_exposes_m4_compatibility_gap_without_rewritin
 
 #[test]
 fn m6_witness_rotation_recovers_old_receipt_and_binds_new_request_to_new_pins() {
-    let mut fixture = fixture();
-    let (old_request, _report, old_receipt) = open_and_complete(&mut fixture);
+    let (mut fixture, old_request, _report, old_receipt) = completed_baseline();
     let mut rotated_policy = policy_pin();
     rotated_policy.epoch = rotated_policy.epoch.saturating_add(1);
     rotated_policy.digest = [0x91; 48];
@@ -1908,8 +1911,7 @@ fn portable_descriptor(name: &str, kind: &str, bytes: &[u8]) -> serde_json::Valu
 
 #[test]
 fn m6_witness_receipt_projects_into_portable_contract_integrated_smoke() {
-    let mut fixture = fixture();
-    let (request, _report, receipt) = open_and_complete(&mut fixture);
+    let (fixture, request, _report, receipt) = completed_baseline();
     let scope = hosted_scope();
     let portable_scope = PortableScope {
         team_id: scope.team_id.to_vec(),
@@ -2035,8 +2037,7 @@ fn m6_witness_receipt_projects_into_portable_contract_integrated_smoke() {
 
 #[test]
 fn m6_witness_lagging_exact_head_evidence_cannot_satisfy_newer_publication() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let mut request = witness_request(b"lagging-head", &report);
     request.publication.tree_size = request.publication.tree_size.saturating_add(1);
     {
@@ -2068,7 +2069,6 @@ fn m6_witness_second_component_key_does_not_count_as_another_operator() {
     );
     let strict = strict_items(&fixture, &note);
     let strict_refs: Vec<&[u8]> = strict.iter().map(Vec::as_slice).collect();
-    let notes = note_keys();
     let error = {
         let mut publisher = quorum_publisher(&mut fixture.fs);
         publisher
@@ -2080,7 +2080,7 @@ fn m6_witness_second_component_key_does_not_count_as_another_operator() {
                     &note,
                     &strict_refs,
                 ),
-                verifiers(&notes),
+                verifiers(note_keys()),
             )
             .expect_err("two component keys are still one operator")
     };
@@ -2112,8 +2112,7 @@ fn control_preview(scope: &HostedScope) -> EnrollmentPreview {
 
 #[test]
 fn m6_witness_scope_grant_is_enforced_before_execution_and_cross_team_is_denied() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let request = witness_request(b"scoped-witness", &report);
     let scope = hosted_scope();
     let principal = [0xcb; 16];
@@ -2217,8 +2216,7 @@ impl StorageFs for HostedConcurrentState<'_> {
 
 #[test]
 fn m6_witness_stale_writer_loses_compare_and_publish_without_overwrite() {
-    let mut fixture = fixture();
-    let report = publish_report(&mut fixture);
+    let (mut fixture, report) = published_baseline();
     let first = witness_request(b"first-state", &report);
     {
         let mut service = coordinator(&mut fixture.fs);
