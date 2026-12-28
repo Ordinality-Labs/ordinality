@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::tree::tree_stats_from_sorted_leaf_paths;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -128,22 +129,51 @@ pub(super) fn collect_fast_opaque(old_state: &WcState) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Loads `(FlatEntries, opaque, derived_from_diff)` for `base_tree_id`,
-/// deriving incrementally via [`derive_flat_entries_from_diff`] when
-/// `old_state` is synchronized with a different `prev_tree`, or falling back
-/// to [`TreeCache::flatten_entries`] otherwise.
+/// Seeds [`TreeCache`] with verified [`TreeStats`] for `base_tree` on the
+/// delta-only fast path, avoiding a full subtree traversal in `patch_tree`.
+pub(super) fn seed_fast_path_tree_stats(
+    tree_cache: &mut TreeCache<'_>,
+    old_state: &WcState,
+    base_tree: &ObjectId,
+) -> Result<(), CliError> {
+    if let Some(stats) = old_state.base_tree_stats {
+        tree_cache.seed_stats(base_tree.clone(), stats);
+    } else if tree_cache.cached_root_stats(base_tree).is_none() {
+        let derived = tree_stats_from_sorted_leaf_paths(
+            old_state
+                .records
+                .iter()
+                .filter_map(|(path, rec)| rec.state.entry_ref().map(|_| path)),
+        )?;
+        tree_cache.seed_stats(base_tree.clone(), derived);
+    }
+    Ok(())
+}
+
+/// Loads `(FlatEntries, opaque)` for `base_tree_id`, deriving incrementally via
+/// [`derive_flat_entries_from_diff`] when `old_state` is synchronized with a
+/// different `prev_tree`, or falling back to [`TreeCache::flatten_entries`]
+/// otherwise.
 pub(super) fn load_old_entries(
     tree_cache: &mut TreeCache<'_>,
     old_state: &WcState,
     base_tree_id: &ObjectId,
-) -> Result<(FlatEntries, Vec<Vec<u8>>, bool), CliError> {
+) -> Result<(FlatEntries, Vec<Vec<u8>>), CliError> {
     if let Some(prev_tree) = old_state.base_tree.as_ref()
         && prev_tree != base_tree_id
         && old_state.can_derive_flat_entries(prev_tree)
     {
         let (old, opaque) =
             derive_flat_entries_from_diff(tree_cache, old_state, prev_tree, base_tree_id)?;
-        return Ok((old, opaque, true));
+        if tree_cache.cached_root_stats(base_tree_id).is_none()
+            && !opaque
+                .iter()
+                .any(|p| old.get(p).is_some_and(|e| e.kind == EntryKind::Directory))
+            && let Ok(derived) = tree_stats_from_sorted_leaf_paths(old.iter().map(|(path, _)| path))
+        {
+            tree_cache.seed_stats(base_tree_id.clone(), derived);
+        }
+        return Ok((old, opaque));
     }
     let mut old = FlatEntries::new();
     let mut opaque = Vec::new();
@@ -155,7 +185,7 @@ pub(super) fn load_old_entries(
         Some(&mut opaque),
         crate::wc::tree::EmptyDirs::Keep,
     )?;
-    Ok((old, opaque, false))
+    Ok((old, opaque))
 }
 
 /// Derives `(FlatEntries, opaque)` for `base_tree_id` by applying the
