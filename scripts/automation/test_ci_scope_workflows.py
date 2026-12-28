@@ -811,19 +811,18 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
             "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
-            "uses: docker/setup-buildx-action@",
-            "uses: docker/build-push-action@",
-            "file: deploy/appliance/Dockerfile",
-            "load: true",
-            "tags: ordinality-appliance:ci-smoke",
-            "cache-from: type=gha,scope=appliance-container",
-            "type=gha,mode=max,scope=appliance-container",
-            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            "docker build -f deploy/appliance/Dockerfile -t ordinality-appliance:ci-smoke .",
             "/usr/local/bin/pqvcs-m8-production-service",
             "/usr/local/bin/pqvcs-hosted-service",
             "/usr/local/bin/pqvcs-appliance",
         ):
             self.assertIn(snippet, appliance_body)
+        for forbidden in (
+            "docker/setup-buildx-action",
+            "docker/build-push-action",
+            "type=gha",
+        ):
+            self.assertNotIn(forbidden, appliance_body)
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
