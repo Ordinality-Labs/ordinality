@@ -375,4 +375,141 @@ mod tests {
         assert!(parse_cat_file_batch(&stream[..stream.len() - 1], Some(&[id1, id2])).is_err());
         assert!(parse_cat_file_batch(b"bad header\n", None).is_err());
     }
+
+    #[test]
+    fn repo_template_instantiate_rebases_config_cache_for_warm_hit() {
+        use pqvcs_cli::git::config::{read_cache, read_cache_valid_at};
+        use pqvcs_cli_test_support::git::{init_default_in_process, isolate_git_env, RepoTemplate};
+        use pqvcs_cli_test_support::shared_keys;
+
+        let template =
+            RepoTemplate::sharing_keys("config-cache-rebase-template", shared_keys(), |ord| {
+                init_git(ord, "false");
+                init_default_in_process(ord);
+            });
+        let ord = template.instantiate("config-cache-rebase-case");
+
+        let cache = read_cache(&ord.work().join(".ord/git/config-cache"))
+            .expect("instantiated template should have a valid config-cache");
+        assert_eq!(cache.git_dir, ord.work().join(".git"));
+        assert_eq!(
+            cache.home.as_deref(),
+            Some(ord.dir().as_os_str().as_encoded_bytes())
+        );
+        assert_eq!(
+            cache.userprofile.as_deref(),
+            Some(ord.dir().as_os_str().as_encoded_bytes())
+        );
+        assert_eq!(
+            cache.xdg_config_home.as_deref(),
+            Some(ord.dir().join(".config").as_os_str().as_encoded_bytes())
+        );
+
+        let _env = isolate_git_env(&ord);
+        let valid = read_cache_valid_at(&ord.work()).unwrap();
+        assert!(
+            valid.is_some(),
+            "rebased config-cache should validate as a warm hit without spawning Git"
+        );
+    }
+
+    #[test]
+    fn repo_template_instantiate_invalidates_cache_after_git_config_mutation() {
+        use pqvcs_cli::git::config::read_cache_valid_at;
+        use pqvcs_cli_test_support::git::{append_git_config, isolate_git_env};
+
+        let ord = colocated_repo("config-cache-mutate-case");
+        let _env = isolate_git_env(&ord);
+        assert!(
+            read_cache_valid_at(&ord.work()).unwrap().is_some(),
+            "fresh colocated_repo instance should hit warm config-cache"
+        );
+
+        append_git_config(&ord, "\n[user]\n\tname = Mutated Author\n");
+        assert!(
+            read_cache_valid_at(&ord.work()).unwrap().is_none(),
+            "mutating .git/config after RepoTemplate::instantiate must invalidate config-cache"
+        );
+    }
+
+    #[test]
+    fn repo_template_instantiate_without_config_cache_is_noop() {
+        use pqvcs_cli_test_support::git::RepoTemplate;
+        use pqvcs_cli_test_support::{init_repo, shared_keys};
+
+        let template =
+            RepoTemplate::sharing_keys("config-cache-noop-template", shared_keys(), |ord| {
+                init_repo(ord);
+            });
+        let ord = template.instantiate("config-cache-noop-case");
+        assert!(!ord.work().join(".ord/git/config-cache").exists());
+    }
+
+    #[test]
+    fn rebase_config_cache_aborts_on_missing_file_or_candidate_presence_change() {
+        use pqvcs_cli::git::config::read_cache_valid_at;
+        use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
+        use pqvcs_cli_test_support::git::{
+            init_default_in_process, isolate_git_env, rebase_config_cache, RepoTemplate,
+        };
+        use pqvcs_cli_test_support::shared_keys;
+
+        let template =
+            RepoTemplate::sharing_keys("config-cache-abort-template", shared_keys(), |ord| {
+                init_git(ord, "false");
+                init_default_in_process(ord);
+            });
+
+        // Case 1: a rebased `files` entry (.git/config) is missing in `to`.
+        let missing_file = OrdHarness::sharing_keys("config-cache-missing-file", template.ord());
+        copy_dir_linking_objects(&template.ord().work(), &missing_file.work());
+        fs::remove_file(missing_file.work().join(".git/config")).unwrap();
+        let cache_path = missing_file.work().join(".ord/git/config-cache");
+        let before = fs::read(&cache_path).unwrap();
+        rebase_config_cache(template.ord(), &missing_file);
+        assert_eq!(
+            fs::read(&cache_path).unwrap(),
+            before,
+            "missing rebased file must abort rebase and leave copied cache untouched"
+        );
+
+        // Case 2: a previously absent candidate (.gitconfig) now exists in `to`.
+        let appeared_candidate =
+            OrdHarness::sharing_keys("config-cache-appeared-candidate", template.ord());
+        copy_dir_linking_objects(&template.ord().work(), &appeared_candidate.work());
+        fs::write(
+            appeared_candidate.dir().join(".gitconfig"),
+            b"[user]\n\tname = Appeared\n",
+        )
+        .unwrap();
+        let cache_path = appeared_candidate.work().join(".ord/git/config-cache");
+        let before = fs::read(&cache_path).unwrap();
+        rebase_config_cache(template.ord(), &appeared_candidate);
+        assert_eq!(
+            fs::read(&cache_path).unwrap(),
+            before,
+            "candidate appearing must abort rebase and leave copied cache untouched"
+        );
+        let _env = isolate_git_env(&appeared_candidate);
+        assert!(read_cache_valid_at(&appeared_candidate.work())
+            .unwrap()
+            .is_none());
+
+        // Case 3: template mutates .git/config after writing config-cache.
+        let stale_template =
+            RepoTemplate::sharing_keys("config-cache-stale-template", shared_keys(), |ord| {
+                init_git(ord, "false");
+                init_default_in_process(ord);
+                pqvcs_cli_test_support::git::append_git_config(
+                    ord,
+                    "\n[user]\n\tname = Stale Template\n",
+                );
+            });
+        let stale_case = stale_template.instantiate("config-cache-stale-case");
+        let _env = isolate_git_env(&stale_case);
+        assert!(
+            read_cache_valid_at(&stale_case.work()).unwrap().is_none(),
+            "stale template cache must not be laundered into a valid case cache"
+        );
+    }
 }
