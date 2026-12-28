@@ -68,6 +68,11 @@
 - `crates/pqvcs-primitive-boundary/` - line-oriented AWS-LC primitive boundary helper for independent Python conformance checkers.
 - `crates/pqvcs-bench/` - benchmarks.
 
+## Sidecars
+
+- `sidecars/ord-tui/` (`ord-tui`) - opt-in standalone Ratatui terminal UI for Ordinality over the `ordinality.cli.v1` JSON contract.
+- `sidecars/sentry-telemetry/` (`ord-sentry-sidecar`) - standalone isolated Sentry telemetry wrapper for the `ord` CLI.
+
 ## Entry points
 
 - Workspace dependencies and profiles: `Cargo.toml`.
