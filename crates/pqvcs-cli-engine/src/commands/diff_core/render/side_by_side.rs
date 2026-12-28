@@ -8,9 +8,10 @@ use super::{
     MAX_INTRALINE_LINE_BYTES, MAX_INTRALINE_RUN_LINES, MIN_SIDE_BY_SIDE_WIDTH,
 };
 use crate::commands::diff_core::FileDiff;
-use crate::display::{display_width, escape, escape_preserving_tabs, truncate_display_width};
+use crate::display::{display_width, escape, escape_preserving_tabs};
 use crate::term::Style;
 use crate::wc::myers::collect_matches;
+use pqvcs_cli_core::display::truncate_display_width;
 
 /// Fixed tab-stop interval used when expanding horizontal tabs in side-by-side panes.
 const TAB_WIDTH: usize = 4;

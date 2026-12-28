@@ -158,7 +158,7 @@ pub(crate) fn parse_columns_env(raw: &str) -> Option<usize> {
 /// Detects the current terminal width in columns, consulting `COLUMNS` first
 /// and then querying the platform console/TTY (`TIOCGWINSZ` on Unix,
 /// `GetConsoleScreenBufferInfo` on Windows).
-pub(crate) fn terminal_columns() -> Option<usize> {
+pub fn terminal_columns() -> Option<usize> {
     if let Ok(raw) = crate::env::var("COLUMNS")
         && let Some(cols) = parse_columns_env(&raw)
     {

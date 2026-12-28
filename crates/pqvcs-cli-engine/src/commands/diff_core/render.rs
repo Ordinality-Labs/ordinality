@@ -26,7 +26,7 @@ const MAX_INTRALINE_RUN_LINES: usize = 64;
 const MAX_INTRALINE_LINE_BYTES: usize = 1024;
 /// Minimum terminal width (in columns) required for side-by-side rendering;
 /// narrower terminals fall back cleanly to unified single-column rendering.
-pub const MIN_SIDE_BY_SIDE_WIDTH: usize = 60;
+pub(crate) const MIN_SIDE_BY_SIDE_WIDTH: usize = 60;
 /// Default terminal width (in columns) used for side-by-side rendering when
 /// neither `--width` nor terminal column detection yields a width.
 pub const DEFAULT_SIDE_BY_SIDE_WIDTH: usize = 80;
