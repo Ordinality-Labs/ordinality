@@ -57,6 +57,7 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         files = iter_public_markdown_files(REPO)
         for rel in (
             "README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md",
+            "LICENSE-COMMERCIAL",
             "docs/format-spec/03-keys-and-signatures.md",
             "docs/onramp/README.md", "docs/guides/agent-workflows.md", "docs/guides/five-minute-demo.md",
             "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
@@ -861,6 +862,51 @@ class DocHonestySyntheticTests(unittest.TestCase):
 
             path_violations = scan_paths(root, ["docs/m5/demo_contract.py"])
             self.assertEqual(path_violations, repo_violations)
+
+    def test_contact_email_domain_allowlist_and_license_commercial_scanning(self) -> None:
+        from scripts.doc_honesty_scanner import scan_paths
+
+        good_doc = (
+            "Contact `enterprise@ordinality.dev` for offline ML-DSA-87 Pilot trials.\n"
+            "```sh\n"
+            "pqvcs-appliance user-revoke --subject alice@example.com\n"
+            "git config user.email preview@example.invalid\n"
+            "```\n"
+            "~~~sh\n"
+            "echo bob@unregistered-example.org\n"
+            "~~~\n"
+        )
+        self.assertEqual(scan_markdown_text("SUPPORT.md", good_doc), [])
+        self.assertEqual(scan_markdown_text("LICENSE-COMMERCIAL", good_doc), [])
+
+        bad_support = "Email `enterprise@ordinality-labs.org` for a Pilot license.\n"
+        bad_license = "Issued by Ordinality Labs (`enterprise@ordinality-labs.org`).\n"
+        for rel, content in (("SUPPORT.md", bad_support), ("LICENSE-COMMERCIAL", bad_license)):
+            violations = scan_markdown_text(rel, content)
+            self.assertEqual(len(violations), 1, violations)
+            self.assertIn(f"{rel}:1:", violations[0])
+            self.assertIn("ordinality-labs.org", violations[0])
+            self.assertIn("ordinality.dev", violations[0])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "deploy/appliance").mkdir(parents=True)
+            (root / "SUPPORT.md").write_text(bad_support, encoding="utf-8")
+            (root / "LICENSE-COMMERCIAL").write_text(bad_license, encoding="utf-8")
+            (root / "deploy/appliance/README.md").write_text(
+                "Email `enterprise@ordinality-labs.org` or run:\n```sh\n--subject alice@example.com\n```\n",
+                encoding="utf-8",
+            )
+            repo_violations = scan_repository(root)
+            for prefix in ("SUPPORT.md:1:", "LICENSE-COMMERCIAL:1:", "deploy/appliance/README.md:1:"):
+                self.assertTrue(
+                    any(v.startswith(prefix) and "ordinality-labs.org" in v for v in repo_violations),
+                    repo_violations,
+                )
+            self.assertFalse(any("example.com" in v for v in repo_violations), repo_violations)
+            license_path_violations = scan_paths(root, ["LICENSE-COMMERCIAL"])
+            self.assertEqual(len(license_path_violations), 1, license_path_violations)
+            self.assertIn("LICENSE-COMMERCIAL:1:", license_path_violations[0])
 
 
 ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)
