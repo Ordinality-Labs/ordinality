@@ -28,6 +28,7 @@
               <path d="M4.5 6l2.5 2-2.5 2M8.5 10h3"></path>
             </svg>
           </button>
+          <button type="button" class="doctor-toggle-btn" id="toggle-doctor-btn" aria-label="Toggle Repo Doctor diagnostics drawer" aria-controls="repo-doctor-drawer" aria-expanded="false" title="Open Repo Doctor diagnostics"><svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 5v6M5 8h6"></path></svg><span>Repo Doctor</span></button>
           <button type="button" class="icon-btn" id="toggle-settings-btn" aria-label="Workbench settings and preview info" aria-controls="settings-popover" aria-expanded="false" title="Workbench info">
             <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
               <circle cx="8" cy="8" r="2.2"></circle>
@@ -119,6 +120,8 @@
         <button type="submit" class="btn btn-sm btn-primary" id="cli-run-btn">Run</button>
       </form>
     </aside>
+    <!-- Right-Side Repo Doctor Diagnostics Drawer (mounted by repo-doctor.js) -->
+    <aside class="doctor-drawer" id="repo-doctor-drawer" aria-label="Repo Doctor diagnostics"></aside>
     <!-- Preview Honesty / Settings Popover -->
     <div class="settings-popover" id="settings-popover" role="region" aria-label="Prototype scope and preview info">
       <h2 class="section-label mb-2">LOCAL-FIRST PREVIEW SCOPE</h2>
@@ -171,7 +174,7 @@
                 <div class="hunk-patch-actions" role="group" aria-label="Patch hunk selection commands">
                   <button type="button" class="btn-patch-cmd" data-patch-cmd="ord save -p">ord save -p</button>
                   <button type="button" class="btn-patch-cmd" data-patch-cmd="ord split -p">ord split -p</button>
-                  <button type="button" class="btn-patch-cmd" data-patch-cmd="ord squash -p">ord squash -p</button><button type="button" class="btn-patch-cmd" data-patch-cmd="ord stash push">ord stash push</button><button type="button" class="btn-patch-cmd" data-patch-cmd="ord shelve push wip-hunks">ord shelve push</button>
+                  <button type="button" class="btn-patch-cmd" data-patch-cmd="ord squash -p">ord squash -p</button><button type="button" class="btn-patch-cmd btn-patch-cmd-primary" id="btn-absorb-dry-run" data-patch-cmd="ord absorb --dry-run" aria-label="Preview ord absorb --dry-run target routing for selected hunks">ord absorb --dry-run</button><button type="button" class="btn-patch-cmd" data-patch-cmd="ord stash push">ord stash push</button><button type="button" class="btn-patch-cmd" data-patch-cmd="ord shelve push wip-hunks">ord shelve push</button>
                 </div>
               </div>
               <!-- Inline Unified Diff View -->
@@ -188,10 +191,7 @@
           </div>
           <!-- Bottom Interactive Action Graph & Timeline (1280px) -->
           <section class="action-graph-timeline" data-purpose="action-graph-timeline" aria-label="Action Graph and Timeline">
-            <div class="graph-header">
-              <div class="graph-header-left"><h2 class="section-heading">Action Graph &amp; Timeline</h2><button type="button" class="wb-ctrl-btn" id="bisect-mode-toggle" aria-pressed="false" aria-controls="bisect-controls">Bisect Mode: OFF</button><div class="bisect-controls" id="bisect-controls" role="group" aria-label="Bisect controls" hidden></div></div>
-              <span class="selected-revision-summary" id="selected-revision-summary">Selected: <strong class="summary-highlight">#4091 Agent Run #8f2a</strong> (2 changed files)</span>
-            </div>
+            <div class="graph-header"><div class="graph-header-left"><h2 class="section-heading">Action Graph &amp; Timeline</h2><button type="button" class="wb-ctrl-btn" id="bisect-mode-toggle" aria-pressed="false" aria-controls="bisect-controls">Bisect Mode: OFF</button><div class="bisect-controls" id="bisect-controls" role="group" aria-label="Bisect controls" hidden></div></div><div class="graph-header-controls"><span class="selected-revision-summary" id="selected-revision-summary">Selected: <strong class="summary-highlight">#4091 Agent Run #8f2a</strong> (2 changed files)</span><div class="graph-header-actions" role="group" aria-label="Revision history actions"><button type="button" class="btn-graph-cmd" id="btn-graph-rebase" data-graph-action="rebase" aria-label="Preview ord rebase for selected revision">ord rebase</button><button type="button" class="btn-graph-cmd" id="btn-graph-range-diff" data-graph-action="range-diff" aria-label="Run ord range-diff for selected revision">ord range-diff</button></div></div></div>
             <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container" tabindex="0" role="region" aria-label="Revision Action Graph timeline">
               <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
                 <!-- Connector Edges -->
@@ -1311,7 +1311,7 @@
   <script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
   <script src="./home-fixtures.js"></script>
-  <script src="./hunk-selection.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
+  <script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
   <script src="./home-workbench.js"></script>
   <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>

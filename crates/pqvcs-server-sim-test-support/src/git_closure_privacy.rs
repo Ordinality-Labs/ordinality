@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::collections::BTreeSet;
 
 use pqvcs_server_foundation::rec_codec::TypedId;
