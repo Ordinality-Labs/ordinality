@@ -492,6 +492,12 @@
     return { isOpen: isOpen, open: open, close: close };
   }
 
+  function diffLineStatusLabel(type) {
+    if (type === 'add') return 'Added line ';
+    if (type === 'del') return 'Removed line ';
+    return '';
+  }
+
   global.OrdAriaState = {
     syncPressedGroup: syncPressedGroup,
     syncCurrentGroup: syncCurrentGroup,
@@ -504,5 +510,6 @@
     syncOverlay: syncOverlay,
     bindDetailsOverlay: bindDetailsOverlay,
     getOverlayStack: getOverlayStack,
+    diffLineStatusLabel: diffLineStatusLabel,
   };
 })(window);

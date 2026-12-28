@@ -619,4 +619,5 @@
   };
 
   global.ORD_PR_FIXTURES = PR_WORKBENCH_FIXTURES;
+  global.ORD_PR_FIXTURES_BY_REPO = PR_WORKBENCH_FIXTURES.byRepo;
 })(window);
