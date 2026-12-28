@@ -37,7 +37,7 @@ use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::wc::state::{PathState, WcState};
 use pqvcs_cli_core::wc::RESCUE_DESCRIPTION;
 use pqvcs_cli_core::CliError;
@@ -473,12 +473,12 @@ fn ref_path_collides(a: &[u8], b: &[u8]) -> bool {
         || (b.starts_with(a) && b.get(a.len()) == Some(&b'/'))
 }
 
-fn ref_update_collides(del: &[u8], cre: &[u8], ignorecase: bool) -> bool {
-    if !ignorecase {
+fn ref_update_collides(del: &[u8], cre: &[u8], folding: NameFolding) -> bool {
+    if !folding.any() {
         return ref_path_collides(del, cre);
     }
-    let del_folded = fold_key(del);
-    let cre_folded = fold_key(cre);
+    let del_folded = refs::fold_ref_key(folding, del);
+    let cre_folded = refs::fold_ref_key(folding, cre);
     del_folded == cre_folded || ref_path_collides(&del_folded, &cre_folded)
 }
 
@@ -487,13 +487,13 @@ pub fn split_df_swap_deletions(
     cfg: &GitConfig,
     updates: &[RefUpdate],
 ) -> Option<(Vec<RefUpdate>, Vec<RefUpdate>)> {
-    let ignorecase = refs::files_ignorecase(cfg);
+    let folding = refs::files_name_folding(cfg);
     let is_blocking_delete = |u: &RefUpdate| {
         u.new.is_none()
             && updates.iter().any(|cre| {
                 cre.new.is_some()
                     && cre.old.is_none()
-                    && ref_update_collides(&u.name, &cre.name, ignorecase)
+                    && ref_update_collides(&u.name, &cre.name, folding)
             })
     };
     if !updates.iter().any(is_blocking_delete) {
