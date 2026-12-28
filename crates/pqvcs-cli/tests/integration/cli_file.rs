@@ -390,25 +390,26 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     // `-R` from outside the repository resolves repo-relative paths cleanly.
     let outside_dir = ord.dir().join("outside-caller");
     fs::create_dir_all(&outside_dir).unwrap();
-    let mut cmd_r = ord.command([
-        "-R",
-        ord.work().to_str().unwrap(),
-        "file",
-        "search",
-        "-r",
-        "@-",
-        "target",
-        "src",
-    ]);
-    cmd_r.current_dir(&outside_dir);
-    let out_r = cmd_r.output().unwrap();
+    let out_r = ord.run_in_process_in(
+        &outside_dir,
+        [
+            "-R",
+            ord.work().to_str().unwrap(),
+            "file",
+            "search",
+            "-r",
+            "@-",
+            "target",
+            "src",
+        ],
+    );
     assert_eq!(out_r.status.code(), Some(0), "{}", stderr(&out_r));
     assert_eq!(stdout(&out_r), "src/note.txt:1:alpha target\n");
 }
 
 #[test]
 fn streaming_save_restore_show_and_search_preserve_chunked_files_and_json() {
-    let ord = OrdHarness::new("streaming-chunked");
+    let ord = OrdHarness::shared("streaming-chunked");
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -796,7 +797,7 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
         stderr(&search_out)
     );
 
-    let search_json = ord.run(["file", "search", "--json", "target"]);
+    let search_json = ord.run_in_process(["file", "search", "--json", "target"]);
     assert_eq!(
         search_json.status.code(),
         Some(0),

@@ -801,26 +801,27 @@ impl RunContext {
             return Ok(KeyStore::file(dir.clone()));
         }
         #[cfg(not(any(test, debug_assertions)))]
-        {
-            Ok(device_key_store()?)
-        }
+        let store = device_key_store()?;
         #[cfg(any(test, debug_assertions))]
-        {
-            match KeyStore::locate_device_with_source(pqvcs_cli_core::env::var_os) {
-                Some((_, DeviceKeyDirSource::PlatformDefault))
-                    if FORBID_PLATFORM_DEFAULT_KEY_STORE.load(Ordering::Acquire) =>
-                {
-                    Err(KernelError::InvalidParams(
-                        "in-process test attempted to resolve the platform default device key \
-                         directory without an explicit key-store override; use \
-                         OrdHarness::run_context(), RunContext::with_key_store_dir(...), or set \
-                         ORD_KEY_DIR",
-                    )
-                    .into())
-                }
-                Some((store, _)) => Ok(store),
-                None => Err(KeyStoreError::NoLocation.into()),
+        let store = match KeyStore::locate_device_with_source(pqvcs_cli_core::env::var_os) {
+            Some((_, DeviceKeyDirSource::PlatformDefault))
+                if FORBID_PLATFORM_DEFAULT_KEY_STORE.load(Ordering::Acquire) =>
+            {
+                return Err(KernelError::InvalidParams(
+                    "in-process test attempted to resolve the platform default device key \
+                     directory without an explicit key-store override; use \
+                     OrdHarness::run_context(), RunContext::with_key_store_dir(...), or set \
+                     ORD_KEY_DIR",
+                )
+                .into());
             }
+            Some((store, _)) => store,
+            None => return Err(KeyStoreError::NoLocation.into()),
+        };
+        if store.dir().is_relative() {
+            Ok(KeyStore::file(self.external_dir.join(store.dir())))
+        } else {
+            Ok(store)
         }
     }
 
