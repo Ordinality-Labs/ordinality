@@ -24,7 +24,11 @@ use std::process::{Child, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::KernelError;
+
 use crate::error::CliError;
+use crate::keys::Signer;
 
 #[cfg(unix)]
 mod imp {
@@ -248,7 +252,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// Grace period between `SIGTERM` and `SIGKILL` when a child exceeds its deadline.
 const TERM_GRACE_PERIOD: Duration = Duration::from_secs(2);
 
-/// Reserve before delegation `expiry` so `Agent_Key` can still sign `RUN_END`.
+/// Reserve before delegation `expiry` for child termination and `RUN_END` signing.
 const FINALIZATION_RESERVE: Duration = Duration::from_secs(2);
 
 /// Result of supervising a child process with a wall-clock deadline.
@@ -282,36 +286,89 @@ impl ChildWaitOutcome {
     }
 }
 
-/// Supervises `child` against the earlier of `timeout` and `ttl` (minus a short
-/// finalization reserve so `Agent_Key` can still sign `RUN_END`).
-pub(crate) fn wait_for_agent_child(
-    child: &mut Child,
+/// Supervision deadline selected from the configured TTL, the TTL remaining
+/// when supervision starts, and the optional wall-clock timeout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DeadlinePlan {
+    /// How long the child may still run from now.
+    budget: Duration,
+    /// Configured limit reported when `budget` expires.
+    limit: Duration,
+    /// Why the deadline triggered (`"timeout"` or `"delegation ttl"`).
+    reason: &'static str,
+    /// Grace period before force-kill escalation.
+    grace: Duration,
+}
+
+/// Selects the supervision deadline. `ttl` is the signed delegation length,
+/// while `ttl_remaining` is what is left of it after repository setup and child
+/// spawn; without that distinction startup time is incorrectly given to the
+/// child a second time and finalization can run past the signed expiry.
+fn deadline_plan(
     ttl: Duration,
+    ttl_remaining: Duration,
     timeout: Option<Duration>,
-    program: &OsStr,
-) -> Result<ChildWaitOutcome, CliError> {
-    let reserve = FINALIZATION_RESERVE.min(ttl.checked_div(4).unwrap_or(Duration::ZERO));
+) -> DeadlinePlan {
+    let reserve = FINALIZATION_RESERVE.min(ttl.checked_div(2).unwrap_or(Duration::ZERO));
     let half_reserve = reserve.checked_div(2).unwrap_or(Duration::ZERO);
-    let delegation_budget = ttl.saturating_sub(reserve);
-    let (budget, limit, reason, grace) = match timeout {
+    let delegation_budget = ttl_remaining.saturating_sub(reserve);
+    match timeout {
         Some(t) if t <= delegation_budget => {
-            let max_grace = ttl.saturating_sub(t).saturating_sub(half_reserve);
+            let max_grace = ttl_remaining.saturating_sub(t).saturating_sub(half_reserve);
             let grace = TERM_GRACE_PERIOD.min(max_grace.max(Duration::from_millis(200)));
-            (t, t, "timeout", grace)
+            DeadlinePlan {
+                budget: t,
+                limit: t,
+                reason: "timeout",
+                grace,
+            }
         }
         _ => {
             let grace = TERM_GRACE_PERIOD.min(half_reserve.max(Duration::from_millis(100)));
-            (delegation_budget, ttl, "delegation ttl", grace)
+            DeadlinePlan {
+                budget: delegation_budget,
+                limit: ttl,
+                reason: "delegation ttl",
+                grace,
+            }
         }
+    }
+}
+
+/// Reads the signed delegation window as its total length and the time left
+/// when supervision starts. The signed record is authoritative: repository
+/// setup, signing, and spawning the child have already consumed part of it.
+fn delegation_window(agent: &Signer) -> Result<(Duration, Duration), CliError> {
+    let Signer::Agent { delegation, .. } = agent else {
+        return Err(
+            KernelError::InvalidParams("agent child supervision requires an agent signer").into(),
+        );
     };
+    let record = delegation.decode_record().map_err(KernelError::from)?;
+    let ttl = Duration::from_millis(record.expiry.saturating_sub(record.not_before));
+    let remaining = Duration::from_millis(record.expiry.saturating_sub(SystemClock.now())).min(ttl);
+    Ok((ttl, remaining))
+}
+
+/// Supervises `child` against the earlier of `timeout` and the signed
+/// delegation expiry (minus a short finalization reserve so `Agent_Key` can
+/// still sign `RUN_END`).
+pub(crate) fn wait_for_agent_child(
+    child: &mut Child,
+    agent: &Signer,
+    timeout: Option<Duration>,
+    program: &OsStr,
+) -> Result<ChildWaitOutcome, CliError> {
+    let (ttl, ttl_remaining) = delegation_window(agent)?;
+    let plan = deadline_plan(ttl, ttl_remaining, timeout);
     let deadline = Instant::now()
-        .checked_add(budget)
+        .checked_add(plan.budget)
         .unwrap_or_else(Instant::now);
-    let mut outcome = wait_for_child_with_deadline(child, deadline, grace, program)?;
+    let mut outcome = wait_for_child_with_deadline(child, deadline, plan.grace, program)?;
     if outcome.timed_out {
-        outcome.limit_ms = Some(u64::try_from(limit.as_millis()).unwrap_or(u64::MAX));
-        outcome.limit_label = Some(crate::prefs::AgentDuration::format(limit));
-        outcome.reason = reason;
+        outcome.limit_ms = Some(u64::try_from(plan.limit.as_millis()).unwrap_or(u64::MAX));
+        outcome.limit_label = Some(crate::prefs::AgentDuration::format(plan.limit));
+        outcome.reason = plan.reason;
     }
     Ok(outcome)
 }
@@ -420,3 +477,6 @@ impl fmt::Debug for SignalGuard {
         f.debug_struct("SignalGuard").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -320,7 +320,7 @@ fn run_agent(
         None
     };
     let wait_outcome =
-        crate::signal::wait_for_agent_child(&mut child, policy.ttl, policy.timeout, program)?;
+        crate::signal::wait_for_agent_child(&mut child, &agent, policy.timeout, program)?;
     if let Some(guard) = &signal_guard {
         guard.clear_child();
     }
