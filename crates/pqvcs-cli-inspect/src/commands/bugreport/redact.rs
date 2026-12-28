@@ -314,5 +314,4 @@ fn redact_secret_assignments(input: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "redact_tests.rs"]
 mod tests;
