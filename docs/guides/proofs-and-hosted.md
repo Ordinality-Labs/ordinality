@@ -109,6 +109,49 @@ To verify `.ocp` proof bundles automatically on pull requests, use the [`actions
 
 ---
 
+## Signed history bundles: `ord bundle`
+
+### `ord bundle <create | verify | import>`
+
+`ord bundle` exports, offline-verifies, and imports self-contained signed history bundles (`.ordb`, format `ordinality-bundle/v1`) for transferring signed revision ranges across air-gapped repositories and agent workflows without a network server or Git bridge.
+
+#### `ord bundle create <REVSET> -o <PATH> [--json]`
+
+Exports a signed, self-contained revision range to an `.ordb` bundle file under a shared read lock. Resolves `<REVSET>`, computes prerequisite base `Change` IDs, packs the complete content-addressed object closure (`Change`, `Tree`, `Blob`, `FileManifest`, `Chunk`, `Conflict`, `GitLink`, and non-base predecessors), embeds the canonical `StoredRecord` operation prefix chains, `PublicKeyFile` signers, and agent `DelegationRecord` files, and signs the payload with the exporter's active key using `ArtifactStatement` (`pqvcs/artifactsig/v1`) and `SignatureFile` (`pqvcs/artifactsigfile/v1`).
+
+Arguments and flags:
+
+- `<REVSET>`: revision range or revset expression to export (for example `main..feature`).
+- `-o <PATH>` / `--output <PATH>`: destination path for the signed `.ordb` bundle file.
+- `--json`: emit an `ordinality.cli.v1` JSON envelope.
+
+#### `ord bundle verify <PATH> [--trusted-only] [--local-trust-only] [--json]`
+
+Verifies a signed `.ordb` bundle completely offline without modifying the repository (works inside a repository under a shared read lock or outside any repository). Validates container framing, object digests and internal references, the exporter's `ArtifactStatement` signature, embedded operation chains and agent delegations, and local `TrustStore` trust and revocation status. Exits non-zero on hash mismatch, invalid signature, or revoked signer (and untrusted signers when `--trusted-only` is passed).
+
+Arguments and flags:
+
+- `<PATH>`: path to the `.ordb` bundle file to verify.
+- `--trusted-only`: fail if any verified signer or agent delegator is not locally trusted.
+- `--local-trust-only`: evaluate only the repository-local trust store without loading the user-global key store.
+- `--json`: emit an `ordinality.cli.v1` JSON envelope.
+
+#### `ord bundle import <PATH> [--branch <NAME>] [-r <REV>] [-f|--force] [--allow-untrusted] [--local-trust-only] [--json]`
+
+Runs full offline verification first, refuses corrupted objects, invalid signatures, or revoked signers (even with `--allow-untrusted`), requires `--allow-untrusted` when any verified signer is not yet trusted via `ord key import`, verifies that all prerequisite base `Change` objects exist in the target repository before writing anything, stages the verified object closure atomically, records an optional local branch update via `op_type::BRANCH`, and writes a verified provenance receipt under `.ord/bundles/<digest_hex>.json` without polluting `.ord/oplog` with foreign operations.
+
+Arguments and flags:
+
+- `<PATH>`: path to the `.ordb` bundle file to import.
+- `--branch <NAME>`: local branch to create or advance to the imported bundle tip.
+- `-r <REV>` / `--revision <REV>`: specific revision ID or prefix inside the bundle to point `--branch` at when the bundle has multiple tips.
+- `-f` / `--force`: allow moving an existing branch even when the update is not a fast-forward.
+- `--allow-untrusted`: allow importing when a verified signer is not yet trusted via `ord key import` (revoked signers are always refused).
+- `--local-trust-only`: evaluate only the repository-local trust store without loading the user-global key store.
+- `--json`: emit an `ordinality.cli.v1` JSON envelope.
+
+---
+
 ## Hosted controls and opt-in appliance sync: `ord hosted`
 
 ### `ord hosted <preview | enroll | unenroll | status | trust-publisher | policy-import | disable-sync | enable-sync | login | policy-pull | proof-push | sync-status>`
