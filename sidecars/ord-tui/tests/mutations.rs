@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
@@ -113,10 +114,12 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     let (ord, base, repo, _key_dir) = setup_repo("mut-basic");
     let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
 
     // Modify file.txt and refresh
     fs::write(repo.join("file.txt"), "base line\nchanged line\n").expect("modify file");
     app.refresh_all();
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert_eq!(app.status.changes.len(), 1);
 
     // 1. Restore dry-run preview + Esc cancel leaves file modified
@@ -135,6 +138,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     // 2. Restore dry-run preview + 'y' confirmation reverts file and refreshes status
     send_key(&mut app, KeyCode::Char('x'));
     send_key(&mut app, KeyCode::Char('y'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     assert_eq!(
         fs::read_to_string(repo.join("file.txt")).unwrap(),
@@ -145,6 +149,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     // 3. Save prompt: test Backspace, Esc cancellation (zero mutations), then real Save
     fs::write(repo.join("file.txt"), "base line\nsaved v2\n").expect("write v2");
     app.refresh_all();
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     send_key(&mut app, KeyCode::Char('s'));
     assert!(matches!(app.modal, Some(ActiveModal::TextPrompt(_))));
     type_text(&mut app, "discard-me");
@@ -158,18 +163,20 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     let prompt_screen = render_to_string(&app);
     assert!(prompt_screen.contains("second commit"));
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     assert!(app.status.changes.is_empty());
+    app.select_tab(Tab::Log);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(
         app.log
             .revisions
             .iter()
             .any(|r| r.description.contains("second commit")),
-        "refresh_all should load newly saved commit"
+        "refresh_all should mark Log dirty so visiting it loads newly saved commit"
     );
 
     // 4. Describe on Log tab
-    app.active_tab = Tab::Log;
     let idx = app
         .log
         .revisions
@@ -180,6 +187,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     send_key(&mut app, KeyCode::Char('d'));
     type_text(&mut app, "renamed second commit");
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     assert!(app
         .log
@@ -214,13 +222,17 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     assert!(app.log.revisions.len() >= 2);
 
     // 6. Global undo ('u' outside Tab::Agents) and redo ('U') with dry-run confirmation
-    app.active_tab = Tab::Status;
+    app.select_tab(Tab::Status);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     send_key(&mut app, KeyCode::Char('u'));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let undo_screen = render_to_string(&app);
     assert!(undo_screen.contains("Dry-Run Preview: ord undo"));
     send_key(&mut app, KeyCode::Char('y'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
+    app.select_tab(Tab::Log);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(
         app.log
             .revisions
@@ -229,12 +241,17 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
         "undo should revert describe"
     );
 
+    app.select_tab(Tab::Status);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     send_key(&mut app, KeyCode::Char('U'));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     let redo_screen = render_to_string(&app);
     assert!(redo_screen.contains("Dry-Run Preview: ord redo"));
     send_key(&mut app, KeyCode::Char('y'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
+    app.select_tab(Tab::Log);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(
         app.log
             .revisions
@@ -252,12 +269,14 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     let (ord, base, repo, _key_dir) = setup_repo("mut-branch");
     let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
 
     // 1. Create branch 'feature' via 'n'
-    app.active_tab = Tab::Status;
+    app.select_tab(Tab::Status);
     send_key(&mut app, KeyCode::Char('n'));
     type_text(&mut app, "feature");
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     let branches = app.client.branch_list().expect("branch list");
     assert!(branches.branches.iter().any(|b| b.name == "feature"));
@@ -286,6 +305,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     let sw_screen = render_to_string(&app);
     assert!(sw_screen.contains("Dry-Run Preview: ord switch"));
     send_key(&mut app, KeyCode::Char('y'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     let branches = app.client.branch_list().expect("branch list after switch");
     assert_eq!(branches.head.branch.as_deref(), Some("feature"));
@@ -296,8 +316,10 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     fs::write(repo.join("feat.txt"), "part 1\npart 2\n").expect("write feat 2");
     app.client.save("feat part 2", false).expect("save part 2");
     app.refresh_all();
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
 
-    app.active_tab = Tab::Log;
+    app.select_tab(Tab::Log);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     let part2_idx = app
         .log
         .revisions
@@ -321,6 +343,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     let squash_screen = render_to_string(&app);
     assert!(squash_screen.contains("Dry-Run Preview: ord squash"));
     send_key(&mut app, KeyCode::Char('y'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     assert!(
         !app.banner.as_ref().is_some_and(|b| b.is_error),
@@ -351,6 +374,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     let rebase_screen = render_to_string(&app);
     assert!(rebase_screen.contains("Dry-Run Preview: ord rebase"));
     send_key(&mut app, KeyCode::Char('y'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     assert!(
         !app.banner.as_ref().is_some_and(|b| b.is_error),
@@ -385,7 +409,9 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
 
     // 6. Switch back to 'main' with uncommitted edits -> opens Carry/Discard strategy picker -> dry-run -> confirm
     fs::write(repo.join("dirty.txt"), "uncommitted\n").expect("write dirty.txt");
+    app.select_tab(Tab::Status);
     app.refresh_all();
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(!app.status.changes.is_empty());
     send_key(&mut app, KeyCode::Char('c'));
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
@@ -414,6 +440,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     let discard_screen = render_to_string(&app);
     assert!(discard_screen.contains("--discard"));
     send_key(&mut app, KeyCode::Char('y'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     let branches = app
         .client
@@ -440,6 +467,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Enter);
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
     send_key(&mut app, KeyCode::Char('y'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     let branches = app.client.branch_list().expect("branch list after delete");
     assert!(!branches.branches.iter().any(|b| b.name == "feature"));
@@ -494,7 +522,9 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
     );
 
     let mut app = App::new(client, None);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     app.select_tab(Tab::Conflicts);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert_eq!(
         app.conflicts.conflicts.len(),
         1,
@@ -507,6 +537,7 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
     let take_screen = render_to_string(&app);
     assert!(take_screen.contains("Resolve Conflict (--take)"));
     send_key(&mut app, KeyCode::Enter);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     assert!(
         app.conflicts.conflicts.is_empty(),
@@ -517,6 +548,7 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
     // 2. Undo the resolution so the conflict returns, then edit file cleanly and resolve via 'm' (--mark-resolved)
     app.client.undo(false).expect("undo resolve");
     app.refresh_all();
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert_eq!(app.conflicts.conflicts.len(), 1);
     fs::write(repo.join("file.txt"), "manually merged version\n").expect("write manual merge");
 
@@ -525,6 +557,7 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
     let mark_screen = render_to_string(&app);
     assert!(mark_screen.contains("Dry-Run Preview: ord resolve --mark-resolved"));
     send_key(&mut app, KeyCode::Char('y'));
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app.modal.is_none());
     assert!(
         app.conflicts.conflicts.is_empty(),
