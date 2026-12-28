@@ -9,9 +9,9 @@ use super::{conflict_paths, merge_trees_with_cache, TreeBudget, TreeCache};
 
 #[test]
 fn conflict_paths_memoizes_clean_subtrees_and_enforces_dag_bombs() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let file_id = store_file(
-        &store.inner,
+        &store.inner(),
         HashAlgorithm::Sha384,
         b"clean\n",
         &ChunkerParams::default(),
@@ -23,7 +23,7 @@ fn conflict_paths_memoizes_clean_subtrees_and_enforces_dag_bombs() {
         current: ConflictSide::entry(EntryKind::File, file_id.clone()),
         other: ConflictSide::entry(EntryKind::File, file_id.clone()),
     };
-    let conflict_id = store.inner.put(&conflict_obj.encode().unwrap()).unwrap();
+    let conflict_id = store.inner().put(&conflict_obj.encode().unwrap()).unwrap();
 
     // Build a 10-level binary shared clean DAG (2^10 = 1,024 leaves, 11 unique trees).
     let leaf_tree = Tree::new(vec![TreeEntry {
@@ -32,7 +32,7 @@ fn conflict_paths_memoizes_clean_subtrees_and_enforces_dag_bombs() {
         target: file_id,
     }])
     .unwrap();
-    let mut clean_cur = store.inner.put(&leaf_tree.encode().unwrap()).unwrap();
+    let mut clean_cur = store.inner().put(&leaf_tree.encode().unwrap()).unwrap();
     let mut clean_nodes = vec![clean_cur.clone()];
     for _ in 0..10 {
         let t = Tree::new(vec![
@@ -48,13 +48,13 @@ fn conflict_paths_memoizes_clean_subtrees_and_enforces_dag_bombs() {
             },
         ])
         .unwrap();
-        clean_cur = store.inner.put(&t.encode().unwrap()).unwrap();
+        clean_cur = store.inner().put(&t.encode().unwrap()).unwrap();
         clean_nodes.push(clean_cur.clone());
     }
 
     // Build a shared conflicted subtree mounted under two paths.
     let conflicted_sub = store
-        .inner
+        .inner()
         .put(
             &Tree::new(vec![TreeEntry {
                 name: b"boom.txt".to_vec(),
@@ -68,7 +68,7 @@ fn conflict_paths_memoizes_clean_subtrees_and_enforces_dag_bombs() {
         .unwrap();
 
     let root = store
-        .inner
+        .inner()
         .put(
             &Tree::new(vec![
                 TreeEntry {
@@ -98,7 +98,7 @@ fn conflict_paths_memoizes_clean_subtrees_and_enforces_dag_bombs() {
         )
         .unwrap();
 
-    store.clear_gets();
+    store.reset();
     let found = conflict_paths(&store, &root).unwrap();
     assert_eq!(
         found,
@@ -106,7 +106,7 @@ fn conflict_paths_memoizes_clean_subtrees_and_enforces_dag_bombs() {
     );
     // Every unique clean DAG tree node is loaded from the store exactly once.
     for node in &clean_nodes {
-        assert_eq!(store.get_count(node), 1);
+        assert_eq!(store.get_count_for(node), 1);
     }
 
     // Shallow entry-limit DAG-bomb of clean shared subtrees (> 1,000,000 entries, depth 20)
@@ -126,7 +126,7 @@ fn conflict_paths_memoizes_clean_subtrees_and_enforces_dag_bombs() {
             },
         ])
         .unwrap();
-        entry_bomb = store.inner.put(&t.encode().unwrap()).unwrap();
+        entry_bomb = store.inner().put(&t.encode().unwrap()).unwrap();
     }
     let err = conflict_paths(&store, &entry_bomb).unwrap_err();
     assert!(
@@ -153,7 +153,7 @@ fn conflict_paths_memoizes_clean_subtrees_and_enforces_dag_bombs() {
             },
         ])
         .unwrap();
-        bytes_bomb = store.inner.put(&t.encode().unwrap()).unwrap();
+        bytes_bomb = store.inner().put(&t.encode().unwrap()).unwrap();
     }
     let err = conflict_paths(&store, &bytes_bomb).unwrap_err();
     assert!(
@@ -167,9 +167,9 @@ fn conflict_paths_memoizes_clean_subtrees_and_enforces_dag_bombs() {
 fn shared_dag_walk_scaling_benchmark() {
     use std::time::Instant;
 
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let file_id = store_file(
-        &store.inner,
+        &store.inner(),
         HashAlgorithm::Sha384,
         b"clean\n",
         &ChunkerParams::default(),
@@ -181,7 +181,7 @@ fn shared_dag_walk_scaling_benchmark() {
         target: file_id,
     }])
     .unwrap();
-    let mut cur = store.inner.put(&leaf.encode().unwrap()).unwrap();
+    let mut cur = store.inner().put(&leaf.encode().unwrap()).unwrap();
     let levels = 16usize;
     for _ in 0..levels {
         let t = Tree::new(vec![
@@ -197,7 +197,7 @@ fn shared_dag_walk_scaling_benchmark() {
             },
         ])
         .unwrap();
-        cur = store.inner.put(&t.encode().unwrap()).unwrap();
+        cur = store.inner().put(&t.encode().unwrap()).unwrap();
     }
 
     let iters = 5usize;
@@ -215,23 +215,23 @@ fn shared_dag_walk_scaling_benchmark() {
     }
     let leaf_count_us = t1.elapsed().as_micros() / iters as u128;
 
-    store.clear_gets();
+    store.reset();
     let t2 = Instant::now();
     for _ in 0..iters {
         assert!(conflict_paths(&store, &cur).unwrap().is_empty());
     }
     let conflict_paths_us = t2.elapsed().as_micros() / iters as u128;
-    let conflict_gets_per_iter = store.gets.borrow().len() / iters;
+    let conflict_gets_per_iter = store.get_count() / iters;
 
     // Verify collect_conflict_paths performs exactly 1 store.get per unique node.
-    store.clear_gets();
+    store.reset();
     let mut cache = TreeCache::new(&store);
     let mut budget = TreeBudget::default();
     let mut out = Vec::new();
     cache
         .collect_conflict_paths(&cur, b"", 0, &mut budget, &mut out)
         .unwrap();
-    let direct_gets = store.gets.borrow().len();
+    let direct_gets = store.get_count();
 
     println!(
         "levels={levels} unique_nodes={} expanded_leaves={} | has_conflict={has_conflict_us}us leaf_count={leaf_count_us}us conflict_paths={conflict_paths_us}us conflict_gets={conflict_gets_per_iter} direct_gets={direct_gets}",
@@ -242,16 +242,16 @@ fn shared_dag_walk_scaling_benchmark() {
 
 #[test]
 fn merge_trees_with_cache_reuses_clean_subtree_summaries_across_commits() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let clean_file = store_file(
-        &store.inner,
+        &store.inner(),
         HashAlgorithm::Sha384,
         b"clean\n",
         &ChunkerParams::default(),
     )
     .unwrap();
     let base_file = store_file(
-        &store.inner,
+        &store.inner(),
         HashAlgorithm::Sha384,
         b"v0\n",
         &ChunkerParams::default(),
@@ -260,7 +260,7 @@ fn merge_trees_with_cache_reuses_clean_subtree_summaries_across_commits() {
 
     // Build a shared nested clean subtree `shared/nested/ok.txt`.
     let nested_tree = store
-        .inner
+        .inner()
         .put(
             &Tree::new(vec![TreeEntry {
                 name: b"ok.txt".to_vec(),
@@ -273,7 +273,7 @@ fn merge_trees_with_cache_reuses_clean_subtree_summaries_across_commits() {
         )
         .unwrap();
     let shared_dir = store
-        .inner
+        .inner()
         .put(
             &Tree::new(vec![TreeEntry {
                 name: b"nested".to_vec(),
@@ -290,7 +290,7 @@ fn merge_trees_with_cache_reuses_clean_subtree_summaries_across_commits() {
     // unchanged on one side while modifying `work.txt` on the other side, forcing
     // `collect_entry_conflicts` to inspect `shared/` on every merge step.
     let base_root = store
-        .inner
+        .inner()
         .put(
             &Tree::new(vec![TreeEntry {
                 name: b"work.txt".to_vec(),
@@ -306,14 +306,14 @@ fn merge_trees_with_cache_reuses_clean_subtree_summaries_across_commits() {
     let mut commit_roots = Vec::new();
     for i in 1..=6u8 {
         let work_file = store_file(
-            &store.inner,
+            &store.inner(),
             HashAlgorithm::Sha384,
             format!("v{i}\n").as_bytes(),
             &ChunkerParams::default(),
         )
         .unwrap();
         let root = store
-            .inner
+            .inner()
             .put(
                 &Tree::new(vec![
                     TreeEntry {
@@ -335,18 +335,18 @@ fn merge_trees_with_cache_reuses_clean_subtree_summaries_across_commits() {
         commit_roots.push(root);
     }
 
-    store.clear_gets();
+    store.reset();
     let mut cache = TreeCache::new(&store);
     for (idx, theirs_root) in commit_roots.iter().enumerate() {
         let ours_file = store_file(
-            &store.inner,
+            &store.inner(),
             HashAlgorithm::Sha384,
             format!("ours-{idx}\n").as_bytes(),
             &ChunkerParams::default(),
         )
         .unwrap();
         let ours_root = store
-            .inner
+            .inner()
             .put(
                 &Tree::new(vec![
                     TreeEntry {
@@ -380,6 +380,6 @@ fn merge_trees_with_cache_reuses_clean_subtree_summaries_across_commits() {
 
     // Both `shared_dir` and `nested_tree` are decoded from the store exactly once
     // across all 6 commits because TreeCache::conflict_summaries persists across calls.
-    assert_eq!(store.get_count(&shared_dir), 1);
-    assert_eq!(store.get_count(&nested_tree), 1);
+    assert_eq!(store.get_count_for(&shared_dir), 1);
+    assert_eq!(store.get_count_for(&nested_tree), 1);
 }
