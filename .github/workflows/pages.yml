@@ -63,7 +63,7 @@ jobs:
           touch book/.nojekyll
 
       - name: Verify built book local links
-        run: python3 scripts/automation/check_book_links.py --book-dir book --book-toml book.toml
+        run: python3 scripts/automation/check_book_links.py --book-dir book --book-toml book.toml --rewrite-repo-links m3/format.html
 
       - name: Check GitHub Pages availability
         id: pages_check

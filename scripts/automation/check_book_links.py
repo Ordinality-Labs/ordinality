@@ -12,8 +12,10 @@ Strictly offline and stdlib-only (zero external dependencies, zero network I/O).
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -21,10 +23,14 @@ from urllib.parse import unquote, urlsplit
 
 DEFAULT_BOOK_DIR = Path("book")
 DEFAULT_BOOK_TOML = Path("book.toml")
+DEFAULT_REPO_ROOT = Path(".")
 DEFAULT_SITE_URL = "/ordinality/"
+DEFAULT_GIT_REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
+DEFAULT_GIT_BRANCH = "main"
 
 EXTERNAL_SCHEMES = frozenset({"http", "https", "mailto", "tel", "javascript", "data"})
 SKIP_HTML_FILES = frozenset({"print.html"})
+_HREF_ATTR_RE = re.compile(r'href=(["\'])([^"\']*)\1')
 
 
 @dataclass(frozen=True)
@@ -75,6 +81,111 @@ def load_site_url(book_toml: Path) -> str:
     if isinstance(raw, str) and raw.strip():
         return normalize_site_url(raw)
     return DEFAULT_SITE_URL
+
+
+def load_git_repo_url(book_toml: Path) -> str:
+    """Read ``[output.html].git-repository-url`` from ``book.toml`` when present."""
+    if not book_toml.is_file():
+        return DEFAULT_GIT_REPO_URL
+    data = tomllib.loads(book_toml.read_text(encoding="utf-8"))
+    html_cfg = data.get("output", {}).get("html", {})
+    raw = html_cfg.get("git-repository-url")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip().rstrip("/")
+    return DEFAULT_GIT_REPO_URL
+
+
+def load_book_src_dir(book_toml: Path) -> str:
+    """Read ``[book].src`` from ``book.toml`` when present."""
+    if not book_toml.is_file():
+        return "docs"
+    data = tomllib.loads(book_toml.read_text(encoding="utf-8"))
+    raw = data.get("book", {}).get("src")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip().strip("/")
+    return "docs"
+
+
+def rewrite_frozen_repo_links(
+    book_dir: Path,
+    html_rel_paths: Sequence[str],
+    *,
+    repo_root: Path = DEFAULT_REPO_ROOT,
+    git_repo_url: str = DEFAULT_GIT_REPO_URL,
+    src_dir: str = "docs",
+    branch: str = DEFAULT_GIT_BRANCH,
+) -> int:
+    """Rewrite parent-escaping in-repo ``href`` links in explicitly listed frozen HTML files.
+
+    Frozen specification documents (such as ``docs/m3/format.md`` pinned by the M8
+    compatibility manifest) cannot have their source markdown edited without
+    breaking cryptographic pins. This rewrites only ``../`` links that resolve to
+    an existing file or directory inside ``repo_root``; missing or invalid links
+    are left untouched so ``check_book_links`` still fails closed.
+    """
+    book_root = book_dir.resolve()
+    resolved_repo = repo_root.resolve()
+    base_url = git_repo_url.rstrip("/")
+    rewritten_total = 0
+
+    for rel_str in html_rel_paths:
+        html_file = (book_root / rel_str).resolve()
+        try:
+            rel_path = html_file.relative_to(book_root)
+        except ValueError:
+            continue
+        if not html_file.is_file():
+            continue
+
+        source_dir = (resolved_repo / src_dir / rel_path.parent).resolve()
+        original = html_file.read_text(encoding="utf-8", errors="replace")
+
+        def _replace(match: re.Match[str]) -> str:
+            nonlocal rewritten_total
+            quote, raw_url = match.group(1), match.group(2)
+            trimmed = raw_url.strip()
+            if not trimmed or trimmed.startswith(("#", "/", "//")):
+                return match.group(0)
+            parsed = urlsplit(trimmed)
+            if parsed.scheme:
+                return match.group(0)
+            path_str = unquote(parsed.path)
+            if not path_str.startswith(".."):
+                return match.group(0)
+
+            book_candidate = (html_file.parent / path_str).resolve()
+            try:
+                book_candidate.relative_to(book_root)
+                return match.group(0)
+            except ValueError:
+                pass
+
+            repo_candidate = (source_dir / path_str).resolve()
+            try:
+                repo_rel = repo_candidate.relative_to(resolved_repo).as_posix()
+            except ValueError:
+                return match.group(0)
+
+            if repo_candidate.is_file():
+                kind = "blob"
+            elif repo_candidate.is_dir():
+                kind = "tree"
+            else:
+                return match.group(0)
+
+            suffix = ""
+            if parsed.query:
+                suffix += f"?{parsed.query}"
+            if parsed.fragment:
+                suffix += f"#{parsed.fragment}"
+            rewritten_total += 1
+            return f"href={quote}{base_url}/{kind}/{branch}/{repo_rel}{suffix}{quote}"
+
+        updated = _HREF_ATTR_RE.sub(_replace, original)
+        if updated != original:
+            html_file.write_text(updated, encoding="utf-8")
+
+    return rewritten_total
 
 
 def _resolve_local_target(
@@ -199,11 +310,32 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional site-url override (defaults to [output.html].site-url in book.toml).",
     )
+    parser.add_argument(
+        "--rewrite-repo-links",
+        action="append",
+        default=[],
+        metavar="REL_HTML",
+        help="Built HTML path (relative to --book-dir) whose frozen parent-escaping in-repo hrefs should be rewritten to GitHub URLs before checking.",
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=DEFAULT_REPO_ROOT,
+        help=f"Repository root used to validate --rewrite-repo-links targets (default: {DEFAULT_REPO_ROOT}).",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.rewrite_repo_links:
+        rewrite_frozen_repo_links(
+            args.book_dir,
+            args.rewrite_repo_links,
+            repo_root=args.repo_root,
+            git_repo_url=load_git_repo_url(args.book_toml),
+            src_dir=load_book_src_dir(args.book_toml),
+        )
     site_url = normalize_site_url(args.site_url) if args.site_url else load_site_url(args.book_toml)
     checked_files, checked_links, errors = check_book_links(args.book_dir, site_url=site_url)
 
