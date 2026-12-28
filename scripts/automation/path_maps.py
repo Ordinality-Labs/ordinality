@@ -296,6 +296,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_windows_secondary_sharding",
     ),
     "AGENTS.md": ("test_agent_navigation_hygiene", "test_stitch_snapshot"),
+    "docs/agent-context/conventions.md": (
+        "test_agent_navigation_hygiene",
+        "test_ci_scope_workflow_contracts",
+        "test_stitch_snapshot",
+    ),
     "CODE_OF_CONDUCT.md": ("test_storefront_audit",),
     "scripts/automation/__init__.py": (*CI_SCOPE_MODULES, "test_required_checks", "test_stitch_snapshot"),
     "scripts/automation/agent_navigation_hygiene_support.py": ("test_agent_navigation_hygiene",),

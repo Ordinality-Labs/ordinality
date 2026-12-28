@@ -303,6 +303,29 @@ def parse_architecture_doc_crates(
     return sorted(crates)
 
 
+def parse_architecture_doc_sidecars(
+    arch_doc: str | os.PathLike[str], *, rx_fn: Callable[[str], Any]
+) -> list[str]:
+    """Extract sidecar directory names listed under `## Sidecars` in `docs/agent-context/architecture.md`."""
+    arch_sidecar_re = rx_fn("arch_sidecar")
+    in_sidecars = False
+    sidecars: list[str] = []
+    with open(os.fspath(arch_doc), encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            if in_sidecars:
+                break
+            in_sidecars = stripped == "## Sidecars"
+            continue
+        if in_sidecars:
+            match = arch_sidecar_re.match(line)
+            if match:
+                sidecars.append(match.group(1))
+    return sorted(sidecars)
+
+
 def _expand_braces(pattern: str, *, rx_fn: Callable[[str], Any], max_results: int = 256) -> list[str]:
     """Expand shell-style `{a,b}` brace expressions in a repository path."""
     match = rx_fn("brace_group").search(pattern)
@@ -451,15 +474,17 @@ def check_context_doc_drift(
     workspace_crates: list[str] | None = None,
     actual_hashes: dict[str, dict[str, Any]] | None = None,
     parse_crates_fn: Callable[[Any], list[str]],
+    parse_sidecars_fn: Callable[[Any], list[str]] | None = None,
     collect_doc_hashes_fn: Callable[[Any], dict[str, dict[str, Any]]],
     rx_fn: Callable[[str], Any],
     repo_path_roots: frozenset[str],
 ) -> list[str]:
-    """Verify `docs/agent-context/architecture.md` crate coverage, doc links/paths, and hashes."""
+    """Verify `docs/agent-context/architecture.md` crate/sidecar coverage, doc links/paths, and hashes."""
     errors: list[str] = []
     root = os.fspath(repo_root)
     if workspace_crates is None:
         workspace_crates = parse_crates_fn(root)
+    workspace_sidecars = parse_sidecars_fn(root) if parse_sidecars_fn is not None else []
     arch_doc = os.path.join(root, "docs", "agent-context", "architecture.md")
     if not os.path.isfile(arch_doc):
         errors.append("missing docs/agent-context/architecture.md")
@@ -471,6 +496,20 @@ def check_context_doc_drift(
             errors.append("docs/agent-context/architecture.md is missing workspace crates: " + ", ".join(missing))
         if extra:
             errors.append("docs/agent-context/architecture.md lists unknown crates not in Cargo.toml: " + ", ".join(extra))
+        if parse_sidecars_fn is not None:
+            doc_sidecars = parse_architecture_doc_sidecars(arch_doc, rx_fn=rx_fn)
+            missing_sidecars = sorted(set(workspace_sidecars) - set(doc_sidecars))
+            extra_sidecars = sorted(set(doc_sidecars) - set(workspace_sidecars))
+            if missing_sidecars:
+                errors.append(
+                    "docs/agent-context/architecture.md is missing standalone sidecars under ## Sidecars: "
+                    + ", ".join(missing_sidecars)
+                )
+            if extra_sidecars:
+                errors.append(
+                    "docs/agent-context/architecture.md lists unknown sidecars not in sidecars/*/Cargo.toml: "
+                    + ", ".join(extra_sidecars)
+                )
     errors.extend(
         _check_context_doc_paths(
             root, workspace_crates=workspace_crates, rx_fn=rx_fn, repo_path_roots=repo_path_roots
