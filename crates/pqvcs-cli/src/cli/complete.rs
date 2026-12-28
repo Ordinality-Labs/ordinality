@@ -1,22 +1,19 @@
 //! Native dynamic shell completion engine backed by `clap_complete` and
 //! strictly read-only, non-blocking repository queries.
 
-use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use clap::{Args, Command as ClapCommand};
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
-use clap_complete::env::Shells;
 use clap_complete::CompleteEnv;
 use pqvcs_cli_core::helpers::{load_change_from_store, load_view};
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::prefs::PrefKey;
 use pqvcs_cli_core::repo::{LockProbeStatus, Repo};
 use pqvcs_cli_inspect::commands::config::storage_key_catalog;
-use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX};
+use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -34,6 +31,12 @@ use crate::commands::version;
 /// Maximum number of recent revisions traversed during revision completion so
 /// large repositories stay bounded and responsive.
 pub(crate) const MAX_RECENT_REVISIONS: usize = 32;
+
+/// Maximum number of recent agent runs returned during run-ID completion.
+pub(crate) const MAX_RECENT_RUNS: usize = 32;
+
+/// Maximum number of trailing operation log entries scanned for run-ID completion.
+const MAX_RECENT_RUN_OPS: usize = 4096;
 
 /// Maximum character length of a revision description shown in completion help.
 const MAX_HELP_DESC_CHARS: usize = 48;
@@ -389,33 +392,10 @@ pub(super) fn build_completion_command(scope: CompletionScope) -> ClapCommand {
     }
 }
 
-thread_local! {
-    static COMPLETION_CWD: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-}
+mod in_process;
 
-struct CompletionCwdGuard(Option<PathBuf>);
-
-impl CompletionCwdGuard {
-    fn enter(cwd: &Path) -> Self {
-        let prev = COMPLETION_CWD.with(|slot| slot.replace(Some(cwd.to_path_buf())));
-        Self(prev)
-    }
-}
-
-impl Drop for CompletionCwdGuard {
-    fn drop(&mut self) {
-        let prev = self.0.take();
-        COMPLETION_CWD.with(|slot| {
-            slot.replace(prev);
-        });
-    }
-}
-
-fn completion_cwd() -> Option<PathBuf> {
-    COMPLETION_CWD
-        .with(|slot| slot.borrow().clone())
-        .or_else(|| std::env::current_dir().ok())
-}
+use self::in_process::completion_cwd;
+pub(super) use self::in_process::try_handle_env_completion_in_process;
 
 /// Handles a dynamic shell completion invocation when `COMPLETE` is set in the
 /// environment, before alias expansion or normal command dispatch.
@@ -439,124 +419,23 @@ pub(super) fn try_handle_env_completion() -> bool {
     true
 }
 
-/// In-process counterpart to [`try_handle_env_completion`] that reads
-/// `COMPLETE`, `_CLAP_COMPLETE_INDEX`, and `_CLAP_IFS` from thread-local test
-/// env overrides and resolves repositories against `cwd` without mutating
-/// process-global environment variables or working directory.
-pub(super) fn try_handle_env_completion_in_process(
-    raw_args: &[OsString],
-    cwd: &Path,
-    stdout: &mut Vec<u8>,
-) -> bool {
-    let Some(val) = pqvcs_cli_core::env::var_os("COMPLETE") else {
-        return false;
-    };
-    if val.is_empty() || val == OsStr::new("0") {
-        return false;
-    }
-    let complete_index = pqvcs_cli_core::env::var_os("_CLAP_COMPLETE_INDEX");
-    let scope = classify_completion_scope(raw_args, &val, complete_index.as_deref());
-    let _cwd_guard = CompletionCwdGuard::enter(cwd);
-    let mut cmd = build_completion_command(scope);
-    cmd.build();
-
-    let mut args: Vec<OsString> = raw_args.to_vec();
-    let completer = if args.is_empty() {
-        OsString::from("ord")
-    } else {
-        args.remove(0)
-    };
-    let escape_index = args
-        .iter()
-        .position(|a| *a == "--")
-        .map(|i| i.saturating_add(1))
-        .unwrap_or(args.len());
-    args.drain(0..escape_index);
-
-    let shells = Shells::builtins();
-    let shell_key = Path::new(&val)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .or_else(|| val.to_str())
-        .unwrap_or_default();
-    let Some(shell) = shells.completer(shell_key) else {
-        return true;
-    };
-    if args.is_empty() {
-        let completer_str = completer.to_string_lossy();
-        let _ = shell.write_registration("COMPLETE", "ord", "ord", &completer_str, stdout);
-        return true;
-    }
-
-    let ifs = pqvcs_cli_core::env::var("_CLAP_IFS").ok();
-    let shell_name = shell.name();
-    let index: usize = if matches!(shell_name, "fish" | "powershell") {
-        args.len().saturating_sub(1)
-    } else {
-        complete_index
-            .as_deref()
-            .and_then(|v| v.to_str())
-            .and_then(|s| s.parse().ok())
-            .unwrap_or_default()
-    };
-    if shell_name == "zsh" && args.len() == index {
-        args.push(OsString::new());
-    }
-    let Ok(completions) = clap_complete::engine::complete(&mut cmd, args, index, Some(cwd)) else {
-        return true;
-    };
-    match shell_name {
-        "bash" | "elvish" => {
-            for (i, candidate) in completions.iter().enumerate() {
-                if i != 0 {
-                    let _ = write!(stdout, "{}", ifs.as_deref().unwrap_or("\n"));
-                }
-                let _ = write!(stdout, "{}", candidate.get_value().to_string_lossy());
-            }
-        }
-        "fish" | "powershell" => {
-            for candidate in &completions {
-                let _ = write!(stdout, "{}", candidate.get_value().to_string_lossy());
-                if let Some(help) = candidate.get_help() {
-                    let _ = write!(
-                        stdout,
-                        "\t{}",
-                        help.to_string().lines().next().unwrap_or_default()
-                    );
-                }
-                let _ = writeln!(stdout);
-            }
-        }
-        "zsh" => {
-            for (i, candidate) in completions.iter().enumerate() {
-                if i != 0 {
-                    let _ = write!(stdout, "{}", ifs.as_deref().unwrap_or("\n"));
-                }
-                let val = candidate
-                    .get_value()
-                    .to_string_lossy()
-                    .replace('\\', "\\\\")
-                    .replace(':', "\\:");
-                let _ = write!(stdout, "{val}");
-                if let Some(help) = candidate.get_help() {
-                    let help_line = help
-                        .to_string()
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .replace('\\', "\\\\");
-                    let _ = write!(stdout, ":{help_line}");
-                }
-            }
-        }
-        _ => {}
-    }
-    true
-}
-
 fn with_arg_completer(cmd: ClapCommand, arg_id: &str, completer: ArgValueCompleter) -> ClapCommand {
     cmd.mut_args(|arg| {
         if arg.get_id() == arg_id {
+            arg.add(completer.clone())
+        } else {
+            arg
+        }
+    })
+}
+
+fn with_args_completer(
+    cmd: ClapCommand,
+    arg_ids: &[&str],
+    completer: ArgValueCompleter,
+) -> ClapCommand {
+    cmd.mut_args(|arg| {
+        if arg_ids.iter().any(|&id| arg.get_id() == id) {
             arg.add(completer.clone())
         } else {
             arg
@@ -605,8 +484,50 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             }
             _ => nested,
         }),
-        "show" => with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions)),
-        "log" => with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions)),
+        "show" | "log" | "evolog" | "describe" | "split" => {
+            with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
+        }
+        "diff" => with_args_completer(
+            sub,
+            &["revision", "from", "to"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "rebase" => with_args_completer(
+            sub,
+            &[
+                "revision",
+                "source",
+                "branch",
+                "destination",
+                "insert_after",
+                "insert_before",
+                "base",
+            ],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "squash" => with_args_completer(
+            sub,
+            &["revision", "from", "into"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "merge" | "abandon" | "cherry-pick" => {
+            with_arg_completer(sub, "revisions", ArgValueCompleter::new(complete_revisions))
+        }
+        "duplicate" => with_args_completer(
+            sub,
+            &["revisions", "destination"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "undo" => {
+            let sub = with_arg_completer(sub, "run", ArgValueCompleter::new(complete_runs));
+            with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
+        }
+        "agent" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "show" | "diff" => {
+                with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs))
+            }
+            _ => nested,
+        }),
         "workspace" => sub.mut_subcommands(|nested| match nested.get_name() {
             "add" => with_arg_completer(
                 nested,
@@ -988,6 +909,63 @@ fn complete_stashes(current: &OsStr) -> Vec<CompletionCandidate> {
                 out.push(CompletionCandidate::new(stem).help(Some("Legacy shelf".into())));
             }
         }
+    }
+    out
+}
+
+/// Completes recorded agent run IDs from the operation index without blocking
+/// on `.ord/lock`, bounded by [`MAX_RECENT_RUN_OPS`] and [`MAX_RECENT_RUNS`].
+fn complete_runs(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Some(cwd) = completion_cwd() else {
+        return Vec::new();
+    };
+    complete_runs_in_dir(&cwd, current)
+}
+
+pub(crate) fn complete_runs_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = current.to_str() else {
+        return Vec::new();
+    };
+    let Ok((repo, lock_status)) = Repo::open_read_only_nonblocking(cwd) else {
+        return Vec::new();
+    };
+    if lock_status != LockProbeStatus::Available {
+        return Vec::new();
+    }
+    let Ok((idx, _report)) = OpIndex::open_read_only(&repo) else {
+        return Vec::new();
+    };
+
+    let mut seen: HashSet<&[u8]> = HashSet::new();
+    let mut out = Vec::new();
+    for op in idx.ops().iter().rev().take(MAX_RECENT_RUN_OPS) {
+        if out.len() >= MAX_RECENT_RUNS {
+            break;
+        }
+        if op.op_type != op_type::RUN_START {
+            continue;
+        }
+        let Some(run) = op.run.as_deref() else {
+            continue;
+        };
+        if !seen.insert(run) {
+            continue;
+        }
+        let full_hex = hex::encode(run);
+        let value = if prefix.len() > RUN_PREFIX {
+            full_hex.as_str()
+        } else {
+            full_hex.get(..RUN_PREFIX).unwrap_or(&full_hex)
+        };
+        if !value.starts_with(prefix) {
+            continue;
+        }
+        let help = if op.undone {
+            "agent run (undone)"
+        } else {
+            "agent run"
+        };
+        out.push(CompletionCandidate::new(value).help(Some(help.into())));
     }
     out
 }

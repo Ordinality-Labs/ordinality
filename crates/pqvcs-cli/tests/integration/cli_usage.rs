@@ -589,8 +589,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     assert_eq!(
         listed_commands.len(),
-        51,
-        "expected 51 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        52,
+        "expected 52 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
     assert!(
         listed_commands.contains(&"hosted"),

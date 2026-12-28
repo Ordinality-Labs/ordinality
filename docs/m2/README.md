@@ -173,7 +173,6 @@ The only commands excluded from `--json` support are:
 - `ord describe`, `ord squash`, `ord split`, and `ord abandon`;
 - `ord file show` (writes raw verified file bytes) and `ord completions` (writes raw shell completion scripts);
 - `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|policy|close>` support `--json`);
-- `ord op restore` (`ord op <log|show|diff>` support `--json`);
 - `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|mapping>` support `--json`);
 - `ord stash push`, `ord stash pop`, and `ord stash drop` (`ord stash [list]` supports `--json`);
 - `ord proof protect` (`ord proof <create|warrant|show|verify>` support `--json`);
@@ -399,6 +398,14 @@ ord restore --from <Change_ID prefix> <path>
 ```
 
 Restore can also print `unmaterialized <path>` and `pending <path>` lines when checkout cannot write a path now.
+
+### `ord clean [--dry-run | -n] [--force | -f] [--ignored] [--too-large] [--json] [<path>...]`
+
+Previews or removes ignored and oversized (`too_large`) untracked working-copy artifacts without touching tracked files, `.ord/`, `.git/`, nested repositories, or `WcState` unmaterialized/pending paths.
+
+- Without `--force` (`-f`), `ord clean` defaults to dry-run preview mode (`--dry-run`) and deletes nothing.
+- Pass `--force` (`-f`) to delete matching files and empty parent directories; restrict the category with `--ignored` or `--too-large`, or scope to specific `<path>...` prefixes.
+- Supports `--json` for `ordinality.cli.v1` structured output.
 
 ### `ord shelve <push | list | show | apply | pop | drop>`
 
@@ -724,7 +731,7 @@ Subcommands:
 - `ord op log [-n <count>] [--json]`: lists signed operations newest first (matching `ord log --ops`). With `--json`, emits an `ordinality.cli.v1` envelope (`"command":"op log"`).
 - `ord op show <op> [--stat] [-p | --patch] [--json]`: resolves `<op>` (an `Op_ID` hex prefix, `<alg>:<hex>` prefix, or `@` for the latest operation) and displays operation metadata, signer or agent run, undone state, second input, Git sync summary, created revisions, working-copy change, branch deltas (added/moved/deleted), optional `--stat` working-copy file changes, and optional `-p` / `--patch` unified diffs. With `--json`, emits `"command":"op show"`.
 - `ord op diff --from <op1> [--to <op2>] [--stat] [-p | --patch] [--json]`: compares the output views of two operations (`--to` defaults to `@`), showing working-copy revision changes, branch deltas, optional `--stat` working-copy file changes, and optional `-p` / `--patch` unified diffs. With `--json`, emits `"command":"op diff"`.
-- `ord op restore <op> [-n | --dry-run] [--force]`: restores the repository view and working copy to `<op>`'s output state as a new signed `op_restore` operation (without deleting later operations). Pass `-n` / `--dry-run` to preview working-copy and branch changes under a read lock, or `--force` to proceed during an active Git operation. (`ord op restore` does not support `--json`.)
+- `ord op restore <op> [-n | --dry-run] [--force] [--json]`: restores the repository view and working copy to `<op>`'s output state as a new signed `op_restore` operation (without deleting later operations). Pass `-n` / `--dry-run` to preview working-copy and branch changes under a read lock, or `--force` to proceed during an active Git operation. With `--json`, emits `"command":"op restore"`.
 
 ### `ord provenance <revset> [--format <text|markdown|json>]`
 
@@ -893,9 +900,9 @@ Generates a shell completion script for `bash`, `zsh`, `fish`, or `powershell` o
 - `ord completions fish` writes Fish `complete -c ord` rules suitable for `~/.config/fish/completions/ord.fish`.
 - `ord completions powershell` writes a `Register-ArgumentCompleter` script suitable for your PowerShell `$PROFILE`.
 
-### `ord file <annotate | show | list | search>`
+### `ord file <annotate | show | list | search | untrack | track | check-ignore>`
 
-Inspects tracked files at any revision without modifying the working copy. Every `ord file` subcommand opens the repository with a shared read lock, takes no snapshot, and records no operations.
+Inspects tracked files at any revision, diagnoses ignore rules, and explicitly tracks or untracks working-copy paths in `@`. Read-only subcommands (`annotate`, `show`, `list`, `search`, `check-ignore`) open the repository with a shared read lock, take no snapshot, and record no operations.
 
 Subcommands:
 
@@ -903,6 +910,9 @@ Subcommands:
 - `ord file show [-r <revision>] <path>`: writes the verified raw bytes of `<path>` at `<revision>` (default `@`) directly to standard output without escaping, keeping binary files and pipes intact.
 - `ord file list [-r <revision>] [--json] [<path>...]`: lists tracked files in `<revision>` (default `@`) in sorted repository-relative order, optionally filtered by `<path>...` prefixes. Use `--json` for `ordinality.cli.v1` output.
 - `ord file search [-r <revision>] [-F | --fixed-strings] [-i | --ignore-case] [--json] <pattern> [<path>...]`: searches tracked text files at `<revision>` (default `@`) using a regular expression (or literal string with `-F` / `--fixed-strings`), skipping binary blobs cleanly. Use `-i` / `--ignore-case` for case-insensitive matching, `<path>...` to restrict by path prefixes, and `--json` for `ordinality.cli.v1` output.
+- `ord file untrack [--dry-run | -n] [--json] <path>...`: stops tracking `<path>...` in `@` without deleting files from disk. Each target must be tracked in `@` and matched by an active ignore rule (for example in `.gitignore` or `.git/info/exclude`). Recorded in the operation log so `ord undo` restores tracking cleanly.
+- `ord file track [--dry-run | -n] [--json] <path>...`: snapshots matching untracked or oversized (`too_large`) working-copy paths into `@` without creating a saved revision.
+- `ord file check-ignore [-v | --verbose] [--json] <path>...`: read-only ignore-rule diagnostics under a shared read lock. Reports whether each path is ignored, its current tracked state in `@`, and with `--verbose` (or `--json`) the matching rule source file, 1-based line number, raw pattern text, and negation flag.
 
 ### `ord blame [-r <revision>] [-L <start,end>] [--json] <path>`
 
@@ -1143,7 +1153,7 @@ A read-only file is not retried. It becomes pending at once with the reason `rea
 
 Creating a symlink can require a privilege or Developer Mode. If creation fails for lack of privilege, `ord` writes a plain file containing the link target. Snapshot reads that file back as the same symlink, so the tree does not change unless you edit it.
 
-`ord` never writes through a symlink in a parent path. A Windows junction in a parent path is treated the same way. The link itself can be replaced only after its content is stored; the target is never written through it.
+`ord` never writes through a symlink in a parent path. A symlink in a parent path can be replaced only after its target text is stored; the target is never written through it. A Windows junction (or other non-symlink reparse point) is treated as an unsupported entry rather than a symlink: `ord` leaves it untouched at both leaf and parent paths, never reads or writes through it, and records any descendant path blocked by a parent junction as unmaterialized (`path in the way`).
 
 Windows has no executable bit. Snapshot keeps an existing file's kind, file or executable file, from the previous tree. A new file is recorded as a plain file. Checkout writes executable files as plain files on Windows.
 
