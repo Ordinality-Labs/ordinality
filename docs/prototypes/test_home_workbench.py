@@ -382,6 +382,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 ("a.skip-link", "Skip to main content link"),
                 ("a.wordmark", "Ordinality wordmark link"),
                 ("#toggle-cli-btn", "CLI drawer toggle button"),
+                ("#toggle-doctor-btn", "Repo Doctor drawer toggle button"),
                 ("#toggle-settings-btn", "Settings popover toggle button"),
                 ("#repo-selector", "Repository selector"),
                 ("#command-palette-input", "Command palette input"),
