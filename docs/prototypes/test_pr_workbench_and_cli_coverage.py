@@ -35,17 +35,22 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertEqual(cov["uncategorized_count"], 0)
         self.assertEqual(cov["uncategorized"], [])
         self.assertEqual(cov["stale_exclusions"], [])
-        self.assertGreaterEqual(cov["total_families"], 17)
+        self.assertGreaterEqual(cov["total_families"], 18)
+        self.assertEqual(cov["covered_count"], 13)
         self.assertIn("pr", cov["covered"])
         self.assertIn("rehearse", cov["covered"])
         self.assertIn("git", cov["covered"])
-        self.assertIn("bisect", cov["excluded"])
+        self.assertIn("stash", cov["covered"])
+        self.assertIn("shelve", cov["covered"])
+        self.assertIn("sparse", cov["covered"])
+        self.assertIn("bisect", cov["covered"])
+        self.assertIn("workspace", cov["covered"])
         self.assertIn("config", cov["excluded"])
 
     def test_cli_family_coverage_flags_uncategorized_family_on_drift(self) -> None:
         # Removing a non-covered family from exclusions must fail the coverage check.
         trimmed_exclusions = {
-            k: v for k, v in CLI_FAMILY_PROTOTYPE_EXCLUSIONS.items() if k != "bisect"
+            k: v for k, v in CLI_FAMILY_PROTOTYPE_EXCLUSIONS.items() if k != "config"
         }
         cov = audit_cli_family_prototype_coverage(
             PROTOTYPES_DIR,
@@ -54,7 +59,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
             exclusions=trimmed_exclusions,
         )
         self.assertFalse(cov["passed"])
-        self.assertIn("bisect", cov["uncategorized"])
+        self.assertIn("config", cov["uncategorized"])
         self.assertEqual(cov["uncategorized_count"], 1)
 
     def test_cli_family_coverage_flags_stale_exclusion_when_family_is_covered(self) -> None:

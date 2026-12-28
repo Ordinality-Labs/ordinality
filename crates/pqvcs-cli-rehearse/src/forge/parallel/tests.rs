@@ -79,3 +79,33 @@ fn handles_empty_and_single_item_inputs() {
         vec![43]
     );
 }
+
+#[test]
+fn reports_incremental_progress_counts_for_single_and_parallel_runs() {
+    let mut single_updates = Vec::new();
+    let single = vec![7usize];
+    let out = run_bounded_parallel_with_progress(
+        &single,
+        4,
+        |&n| Ok(n * 2),
+        |done, total| single_updates.push((done, total)),
+    )
+    .unwrap();
+    assert_eq!(out, vec![14]);
+    assert_eq!(single_updates, vec![(1, 1)]);
+
+    let mut parallel_updates = Vec::new();
+    let inputs: Vec<usize> = (0..6).collect();
+    let results = run_bounded_parallel_with_progress(
+        &inputs,
+        3,
+        |&n| Ok(n + 1),
+        |done, total| parallel_updates.push((done, total)),
+    )
+    .unwrap();
+    assert_eq!(results, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(
+        parallel_updates,
+        vec![(1, 6), (2, 6), (3, 6), (4, 6), (5, 6), (6, 6)]
+    );
+}

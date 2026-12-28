@@ -14,7 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Child;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -34,11 +34,18 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 mod args;
+mod checkpoint;
 mod close;
 mod list;
 mod metadata;
 mod policy;
+mod review;
+mod rollback;
 pub use args::AgentArgs;
+use checkpoint::{
+    agent_checkpoint, format_timeline_checkpoint_suffix, read_run_checkpoints,
+    write_checkpoints_json, write_checkpoints_section,
+};
 pub(crate) use close::close_dead_runs_verified;
 #[cfg(test)]
 use close::end_run;
@@ -46,16 +53,28 @@ use close::{
     agent_close, delegation_expired, end_unlaunched_run, finalize_after_child_exit,
     resolve_child_exit_after_end,
 };
+use list::{format_duration, style_run_status};
 use metadata::{
     exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_json,
     write_metadata_lines, write_run_metadata, RunMetadata,
 };
 use policy::{agent_policy, check_args, resolve_agent_policy, CliPolicyOverrides};
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as scope;
+use review::agent_review;
+#[cfg(any(test, debug_assertions))]
+pub use review::agent_review_with_terminal_and_input_for_test;
+use rollback::agent_rollback;
 use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
 };
-pub use {close::AgentCloseArgs, policy::AgentPolicyArgs};
+pub use {
+    checkpoint::{AgentCheckpointArgs, AgentCheckpointCommand},
+    close::AgentCloseArgs,
+    diff::AgentDiffArgs,
+    policy::AgentPolicyArgs,
+    review::AgentReviewArgs,
+    rollback::AgentRollbackArgs,
+};
 
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::save::paths_for_repo;
@@ -113,6 +132,12 @@ pub enum AgentCommand {
     Policy(AgentPolicyArgs),
     /// Explicitly close one or all dead agent runs.
     Close(AgentCloseArgs),
+    /// Interactively review hunks from a finished agent run and optionally save.
+    Review(AgentReviewArgs),
+    /// Create or list named checkpoints for an agent run.
+    Checkpoint(AgentCheckpointArgs),
+    /// Roll back an agent run to a named checkpoint or run start.
+    Rollback(AgentRollbackArgs),
 }
 
 /// Arguments of `ord agent list`.
@@ -143,22 +168,8 @@ pub struct AgentShowArgs {
     pub patch: bool,
 }
 
-/// Arguments of `ord agent diff`.
-#[derive(Debug, Args)]
-pub struct AgentDiffArgs {
-    /// The agent run to inspect (a Run_ID hex prefix).
-    #[arg(value_name = "PREFIX")]
-    pub run: String,
-    /// Show per-file change kinds and line counts instead of unified hunks.
-    #[arg(long)]
-    pub stat: bool,
-    /// Limit diff output to these file or directory paths.
-    #[arg(value_name = "PATH")]
-    pub paths: Vec<PathBuf>,
-}
-
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close`). The
+/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close` / `review`). The
 /// child's exit status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -169,6 +180,9 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
             AgentCommand::Diff(diff_args) => agent_diff(diff_args, ctx),
             AgentCommand::Policy(policy_args) => agent_policy(policy_args, ctx),
             AgentCommand::Close(close_args) => agent_close(close_args, ctx),
+            AgentCommand::Review(review_args) => agent_review(review_args, ctx),
+            AgentCommand::Checkpoint(cp_args) => agent_checkpoint(cp_args, ctx),
+            AgentCommand::Rollback(rb_args) => agent_rollback(rb_args, ctx),
         };
     }
     let status = run_agent(args, ctx, true)?;
@@ -728,29 +742,6 @@ fn count_in_range(positions: &[usize], start: usize, end: usize) -> usize {
         .map_or(0, |tail| tail.partition_point(|&pos| pos <= end))
 }
 
-/// Formats an elapsed duration in whole seconds as `12s`, `3m 45s`, `1h 02m`,
-/// or `-` for open runs.
-fn format_duration(secs: Option<u64>) -> String {
-    let Some(s) = secs else {
-        return "-".to_owned();
-    };
-    if s < 60 {
-        return format!("{s}s");
-    }
-    if s < 3_600 {
-        let mins = s.checked_div(60).unwrap_or(0);
-        let rem_secs = s.checked_rem(60).unwrap_or(0);
-        return format!("{mins}m {rem_secs:02}s");
-    }
-    let hours = s.checked_div(3_600).unwrap_or(0);
-    let mins = s
-        .checked_rem(3_600)
-        .unwrap_or(0)
-        .checked_div(60)
-        .unwrap_or(0);
-    format!("{hours}h {mins:02}m")
-}
-
 /// Lists recorded agent runs under a shared read lock without mutating state.
 fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
@@ -808,21 +799,6 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::log::print_paged(&out, ctx)
 }
 
-fn style_run_status(
-    status: RunStatus,
-    exit_code: Option<i32>,
-    text: &str,
-    style: crate::term::Style,
-) -> String {
-    match status {
-        RunStatus::Active => style.branch_badge(text),
-        RunStatus::Ended if exit_code.is_some_and(|code| code != 0) => style.conflict(text),
-        RunStatus::Ended => style.ok(text),
-        RunStatus::Closed => style.warning(text),
-        RunStatus::Dead => style.conflict(text),
-    }
-}
-
 /// Shows metadata, changed files with diffstats, and operation timeline for one
 /// agent run under a shared read lock.
 fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -832,6 +808,10 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let start = resolve_run(&idx, &args.run)?;
     let end = run_end(&idx, start);
     let summary = summarize_run(&repo, &idx, start, end)?;
+    let checkpoints = start
+        .run
+        .as_deref()
+        .map_or_else(Vec::new, |run| read_run_checkpoints(&repo, run));
     let changes = changed_summary_by_run(&repo, &idx, start, end)?;
     let timeline = run_timeline(&repo, &idx, start, end)?;
     let diffs = if args.stat || args.patch {
@@ -886,6 +866,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                         });
                     }
                 });
+                write_checkpoints_json(obj, &checkpoints);
                 obj.field_array("timeline", |arr| {
                     for entry in &timeline {
                         let op_id = entry.op_id.render();
@@ -1040,6 +1021,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         out.push('\n');
         render_patches_styled(&mut out, diffs, style, PatchRenderMode::from_context(ctx));
     }
+    write_checkpoints_section(&mut out, &checkpoints, presentation, now_ms);
     let _ = writeln!(
         out,
         "{}",
@@ -1056,6 +1038,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             super::log::HEX_PREFIX,
         ));
         let kind = super::log::type_name(entry.op_type);
+        let cp_suffix = format_timeline_checkpoint_suffix(&checkpoints, &entry.op_id, style);
         match (entry.revision.as_ref(), entry.description.as_deref()) {
             (Some(rev), Some(desc)) => {
                 let rev_prefix = style.revision_id_unique(&super::log::hex_prefix(
@@ -1064,7 +1047,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ));
                 let _ = writeln!(
                     out,
-                    "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}  {}",
+                    "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}  {}{cp_suffix}",
                     escape(desc)
                 );
             }
@@ -1073,10 +1056,13 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                     rev.digest(),
                     super::log::HEX_PREFIX,
                 ));
-                let _ = writeln!(out, "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}");
+                let _ = writeln!(
+                    out,
+                    "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}{cp_suffix}"
+                );
             }
             (None, _) => {
-                let _ = writeln!(out, "  {time}  {op_prefix}  {kind}");
+                let _ = writeln!(out, "  {time}  {op_prefix}  {kind}{cp_suffix}");
             }
         }
     }
@@ -1204,7 +1190,7 @@ fn summarize_run_with_precomputed(
 
 /// Classifies an agent run using precomputed openness and a non-mutating
 /// shared lock probe on `.ord/runs/<run>/active`.
-fn classify_run_status_with_open(
+pub(super) fn classify_run_status_with_open(
     repo: &Repo,
     start: &IndexedOp,
     end: &IndexedOp,
