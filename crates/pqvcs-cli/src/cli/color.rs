@@ -74,7 +74,7 @@ pub(super) fn apply_clap_color(cmd: ClapCommand, color: clap::ColorChoice) -> Cl
     }
 }
 
-fn should_emit_clap_ansi(color: clap::ColorChoice, use_stderr: bool) -> bool {
+fn should_emit_clap_ansi_with_tty(color: clap::ColorChoice, is_terminal: bool) -> bool {
     match color {
         clap::ColorChoice::Always => true,
         clap::ColorChoice::Never => false,
@@ -87,12 +87,21 @@ fn should_emit_clap_ansi(color: clap::ColorChoice, use_stderr: bool) -> bool {
             if pqvcs_cli_core::env::var_os("CLICOLOR").is_some_and(|v| v == "0") {
                 return false;
             }
-            if use_stderr {
-                std::io::IsTerminal::is_terminal(&std::io::stderr())
-            } else {
-                std::io::IsTerminal::is_terminal(&std::io::stdout())
-            }
+            is_terminal
         }
+    }
+}
+
+pub(super) fn render_clap_error_with_tty(
+    err: &clap::Error,
+    color: clap::ColorChoice,
+    is_terminal: bool,
+) -> String {
+    let styled = err.render();
+    if should_emit_clap_ansi_with_tty(color, is_terminal) {
+        styled.ansi().to_string()
+    } else {
+        styled.to_string()
     }
 }
 
@@ -102,12 +111,12 @@ pub(super) fn exit_clap_error(
     exit_code_override: Option<u8>,
 ) -> std::process::ExitCode {
     let use_stderr = err.use_stderr();
-    let styled = err.render();
-    let rendered = if should_emit_clap_ansi(color, use_stderr) {
-        styled.ansi().to_string()
+    let is_terminal = if use_stderr {
+        std::io::IsTerminal::is_terminal(&std::io::stderr())
     } else {
-        styled.to_string()
+        std::io::IsTerminal::is_terminal(&std::io::stdout())
     };
+    let rendered = render_clap_error_with_tty(err, color, is_terminal);
     let _ = if use_stderr {
         std::io::Write::write_all(&mut std::io::stderr().lock(), rendered.as_bytes())
     } else {
