@@ -941,7 +941,8 @@ exit 1
             "readelf -SW", r"\.symtab", r"\.strtab",
             "--features pqvcs-cli/hosted-client,pqvcs-sign/https-transport",
             '"https_transport":true', '"https_transport":false',
-            "pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz", "15728640", "14680064", "4456448", "5505024",
+            "pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz", "AWS_LC_SYS_SMALL",
+            "14680064", "13631488", "3145728", "4194304",
         ):
             self.assertIn(token, release_text)
 
