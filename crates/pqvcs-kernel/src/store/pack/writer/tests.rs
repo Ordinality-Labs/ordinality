@@ -197,3 +197,51 @@ fn delta_window_eviction_accounts_for_index_memory_under_cap() {
     assert_eq!(tight_window.total_bytes(), 0);
     assert!(tight_window.is_empty());
 }
+
+#[test]
+fn default_worker_count_caps_at_four_and_skips_small_object_counts() {
+    assert_eq!(super::default_worker_count_for(0, 16), 1);
+    assert_eq!(super::default_worker_count_for(31, 16), 1);
+    assert_eq!(super::default_worker_count_for(32, 1), 1);
+    assert_eq!(super::default_worker_count_for(32, 2), 2);
+    assert_eq!(super::default_worker_count_for(32, 4), 4);
+    assert_eq!(super::default_worker_count_for(32, 8), 4);
+    assert_eq!(super::default_worker_count_for(1_000, 64), 4);
+    assert!(super::default_worker_count(1_000) <= 4);
+}
+
+#[test]
+fn in_flight_budget_charges_raw_and_compressed_bytes_until_permit_drop() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let budget = Arc::new(super::InFlightBudget::new(1_000));
+    let mut permit = budget.acquire(600).expect("initial raw acquire");
+    assert_eq!(budget.in_flight(), 600);
+
+    // Charge compressed payload bytes without blocking the worker.
+    permit.charge_additional(350);
+    assert_eq!(budget.in_flight(), 950);
+
+    // A second acquire of 100 bytes exceeds 1_000 (950 + 100 > 1_000) and must
+    // block until the first permit is dropped.
+    let acquired = Arc::new(AtomicBool::new(false));
+    let budget_t = Arc::clone(&budget);
+    let acquired_t = Arc::clone(&acquired);
+    let handle = std::thread::spawn(move || {
+        let _second = budget_t.acquire(100).expect("second acquire after drop");
+        acquired_t.store(true, Ordering::Release);
+    });
+
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(
+        !acquired.load(Ordering::Acquire),
+        "producer should block while raw + compressed bytes exceed budget"
+    );
+
+    drop(permit);
+    handle.join().expect("second acquire thread");
+    assert!(acquired.load(Ordering::Acquire));
+    assert_eq!(budget.in_flight(), 0);
+}
