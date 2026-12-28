@@ -12,6 +12,7 @@ export interface ManagedOrdRepo {
 
 export interface WorkspaceRefreshCallbacks {
   onWorkingCopyChanged?: (repoRoot: string) => void;
+  onRepoStateChanged?: (repoRoot: string) => void;
   onActiveRepoChanged?: (repoRoot: string | undefined) => void;
   onWorkspaceFoldersChanged?: () => void;
 }
@@ -53,6 +54,7 @@ export class WorkspaceManager implements vscode.Disposable {
       typeof onRefresh === "function"
         ? {
             onWorkingCopyChanged: () => onRefresh(),
+            onRepoStateChanged: () => onRefresh(),
             onActiveRepoChanged: () => onRefresh(),
             onWorkspaceFoldersChanged: () => onRefresh(),
           }
@@ -115,8 +117,17 @@ export class WorkspaceManager implements vscode.Disposable {
               root,
               name,
               () => this.createClient(root),
-              (changedRoot) =>
-                this.refreshCallbacks.onWorkingCopyChanged?.(changedRoot)
+              (changedRoot, repoStateChanged) => {
+                if (repoStateChanged) {
+                  if (this.refreshCallbacks.onRepoStateChanged) {
+                    this.refreshCallbacks.onRepoStateChanged(changedRoot);
+                  } else {
+                    this.refreshCallbacks.onWorkingCopyChanged?.(changedRoot);
+                  }
+                } else {
+                  this.refreshCallbacks.onWorkingCopyChanged?.(changedRoot);
+                }
+              }
             )
           : undefined;
         this.repos.set(root, { root, name, scm });

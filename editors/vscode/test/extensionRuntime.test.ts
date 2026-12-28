@@ -657,6 +657,14 @@ test("watcher ignores .ord, .git, target, node_modules, and files.watcherExclude
 
         const ignoredPaths = [
           path.join(repoRoot, ".ord", "store", "ops.log"),
+          path.join(repoRoot, ".ord", "lock"),
+          path.join(repoRoot, ".ord", "oplog.lock"),
+          path.join(repoRoot, ".ord", "oplog.lock.info"),
+          path.join(repoRoot, ".ord", "wc-state"),
+          path.join(repoRoot, ".ord", "wc-state.journal"),
+          path.join(repoRoot, ".ord", "objects", "ab", "cd1234"),
+          path.join(repoRoot, ".ord", "runs", "run1", "active.lock"),
+          path.join(repoRoot, "target", "tmp", ".ord", "oplog"),
           path.join(repoRoot, ".git", "index"),
           path.join(repoRoot, "target", "debug", "ord"),
           path.join(repoRoot, "node_modules", "pkg", "index.js"),

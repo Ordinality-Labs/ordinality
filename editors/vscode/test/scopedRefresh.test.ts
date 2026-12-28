@@ -30,6 +30,7 @@ interface MockWatcher {
   onDidCreate: (listener: (uri: MockUri) => void) => { dispose: () => void };
   onDidDelete: (listener: (uri: MockUri) => void) => { dispose: () => void };
   emitChange: (uri: MockUri) => void;
+  emitCreate: (uri: MockUri) => void;
   dispose: () => void;
 }
 
@@ -211,6 +212,9 @@ function createScopedRefreshHarness({
           onDidDelete: onDelete.event,
           emitChange(uri: MockUri) {
             onChange.fire(uri);
+          },
+          emitCreate(uri: MockUri) {
+            onCreate.fire(uri);
           },
           dispose() {
             this.disposed = true;
@@ -586,6 +590,36 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
         blameRepoAUri,
         unscopedRevUri,
       ]);
+
+      // Targeted .ord/oplog mutation refreshes history & agent views for that repo without clearing proof cache
+      changedContentUris.length = 0;
+      harness.watchers[0].emitChange(
+        harness.vscodeMock.Uri.file(path.join(repoA, ".ord", "oplog"))
+      );
+      await new Promise((resolve) => setTimeout(resolve, 550));
+      assert.equal(refreshCounts.status, 4);
+      assert.equal(refreshCounts.conflicts, 4);
+      assert.equal(refreshCounts.log, 3);
+      assert.equal(refreshCounts.evolog, 3);
+      assert.equal(refreshCounts.oplog, 3);
+      assert.equal(refreshCounts.agents, 3);
+      assert.equal(refreshCounts.proof, 0);
+      assert.deepEqual(changedContentUris, [revRepoAUri, blameRepoAUri]);
+
+      // Targeted .ord/runs/<run_id>/active change refreshes history & agent views
+      harness.watchers[0].emitCreate(
+        harness.vscodeMock.Uri.file(
+          path.join(repoA, ".ord", "runs", "run123", "active")
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 550));
+      assert.equal(refreshCounts.status, 5);
+      assert.equal(refreshCounts.conflicts, 5);
+      assert.equal(refreshCounts.log, 4);
+      assert.equal(refreshCounts.evolog, 4);
+      assert.equal(refreshCounts.oplog, 4);
+      assert.equal(refreshCounts.agents, 4);
+      assert.equal(refreshCounts.proof, 0);
 
       for (const sub of context.subscriptions) {
         sub.dispose?.();
