@@ -290,6 +290,23 @@
     drawer.classList.toggle('is-open', isOpen);
     toggleBtn.setAttribute('aria-expanded', String(isOpen));
     document.documentElement.classList.toggle('doctor-drawer-open', isOpen);
+    if (global.OrdAriaState) {
+      if (isOpen && typeof global.OrdAriaState.pushOverlay === 'function') {
+        global.OrdAriaState.pushOverlay({
+          id: 'repo-doctor-drawer',
+          panel: drawer,
+          returnFocusEl: toggleBtn,
+          isOpen: function () {
+            return drawer.classList.contains('is-open');
+          },
+          close: function () {
+            setDrawerOpen(false);
+          },
+        });
+      } else if (!isOpen && typeof global.OrdAriaState.removeOverlay === 'function') {
+        global.OrdAriaState.removeOverlay('repo-doctor-drawer');
+      }
+    }
     if (isOpen) {
       runDoctorCommand('ord doctor');
       if (closeBtn) closeBtn.focus();
@@ -331,12 +348,6 @@
       btn.addEventListener('click', function () {
         runDoctorCommand(btn.getAttribute('data-doctor-cmd') || 'ord doctor');
       });
-    });
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && drawer && drawer.classList.contains('is-open')) {
-        e.preventDefault();
-        setDrawerOpen(false);
-      }
     });
   }
 
