@@ -227,11 +227,17 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let rev_expr = args.revision.as_deref().unwrap_or("@-");
     let target = revset::resolve(&repo, &idx, rev_expr)?;
-    if target == *repo.workspace_working_copy(&view)? {
-        return Err(CliError::Tag(
-            "cannot tag the working-copy change '@'; save it first or target a saved revision such as '@-'"
-                .to_owned(),
-        ));
+    if let Some((ws_name, _)) = view.all_working_copies().find(|(_, wc)| *wc == &target) {
+        if ws_name == repo.workspace_name().as_bytes() {
+            return Err(CliError::Tag(
+                "cannot tag the working-copy change '@'; save it first or target a saved revision such as '@-'"
+                    .to_owned(),
+            ));
+        }
+        return Err(CliError::Tag(format!(
+            "cannot tag working-copy change of workspace '{}'; save it first or target a saved revision",
+            escape(ws_name),
+        )));
     }
 
     let name_bytes = args.name.as_bytes();
@@ -255,7 +261,7 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     tags.retain(|(existing, _)| existing.as_slice() != name_bytes);
     tags.push((name_bytes.to_vec(), target.clone()));
     let next_view = View::new_with_workspaces(
-        view.working_copy.clone(),
+        view.default_working_copy().clone(),
         view.branches().to_vec(),
         tags,
         view.workspaces().to_vec(),
@@ -330,11 +336,17 @@ fn set_dry_run(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let rev_expr = args.revision.as_deref().unwrap_or("@-");
     let target = revset::resolve(&repo, &idx, rev_expr)?;
-    if target == *repo.workspace_working_copy(&view)? {
-        return Err(CliError::Tag(
-            "cannot tag the working-copy change '@'; save it first or target a saved revision such as '@-'"
-                .to_owned(),
-        ));
+    if let Some((ws_name, _)) = view.all_working_copies().find(|(_, wc)| *wc == &target) {
+        if ws_name == repo.workspace_name().as_bytes() {
+            return Err(CliError::Tag(
+                "cannot tag the working-copy change '@'; save it first or target a saved revision such as '@-'"
+                    .to_owned(),
+            ));
+        }
+        return Err(CliError::Tag(format!(
+            "cannot tag working-copy change of workspace '{}'; save it first or target a saved revision",
+            escape(ws_name),
+        )));
     }
 
     let name_bytes = args.name.as_bytes();
@@ -418,7 +430,7 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut tags = view.tags().to_vec();
     tags.retain(|(existing, _)| existing.as_slice() != name_bytes);
     let next_view = View::new_with_workspaces(
-        view.working_copy.clone(),
+        view.default_working_copy().clone(),
         view.branches().to_vec(),
         tags,
         view.workspaces().to_vec(),
