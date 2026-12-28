@@ -180,6 +180,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "NOTICE",
     ".gitignore",
     ".ignore",
+    "scripts/.ignore",
     ".spannercgignore",
     ".mergify.yml",
     ".githooks/*",

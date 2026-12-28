@@ -39,3 +39,4 @@ docs/m4/approved-wire-table.md
 docs/m7/candidate-wire-table.md
 docs/m7/m8-wire-dossier.md
 scripts/file-size-ratchet-baseline.json
+scripts/wildcard-ratchet-baseline.json

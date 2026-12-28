@@ -161,6 +161,7 @@ REQUIRED_IGNORE_ENTRIES = (
     "docs/m7/candidate-wire-table.md",
     "docs/m7/m8-wire-dossier.md",
     "scripts/file-size-ratchet-baseline.json",
+    "scripts/wildcard-ratchet-baseline.json",
 )
 
 
@@ -397,6 +398,7 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             "docs/m7/candidate-wire-table.md",
             "docs/m7/m8-wire-dossier.md",
             "scripts/file-size-ratchet-baseline.json",
+            "scripts/wildcard-ratchet-baseline.json",
         )
         for rel_path in expected_ignored_paths:
             with self.subTest(ignored_path=rel_path):
@@ -504,8 +506,12 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             self.assertNotIn(excluded, root_files)
             self.assertNotIn(excluded, docs_files)
 
-        self.assertNotIn("scripts/file-size-ratchet-baseline.json", root_files)
-        self.assertNotIn("scripts/file-size-ratchet-baseline.json", scripts_files)
+        for excluded in (
+            "scripts/file-size-ratchet-baseline.json",
+            "scripts/wildcard-ratchet-baseline.json",
+        ):
+            self.assertNotIn(excluded, root_files)
+            self.assertNotIn(excluded, scripts_files)
 
         # Verify hand-authored generator scripts remain searchable.
         for searchable in (
