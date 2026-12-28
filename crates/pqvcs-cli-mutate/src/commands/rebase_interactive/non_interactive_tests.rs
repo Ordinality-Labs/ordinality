@@ -32,6 +32,7 @@ fn interactive_rebase_entry_points_block_non_interactive_even_with_editor() {
         abort: false,
         force: false,
         dry_run: false,
+        no_reuse_resolutions: false,
     };
     let dest_args = RebaseArgs {
         revision: None,
@@ -47,6 +48,7 @@ fn interactive_rebase_entry_points_block_non_interactive_even_with_editor() {
         abort: false,
         force: false,
         dry_run: false,
+        no_reuse_resolutions: false,
     };
 
     for (label, ctx, env_val) in [
