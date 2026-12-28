@@ -411,13 +411,40 @@ impl App {
         self.loaded_tabs = [false; 8];
     }
 
-    /// Marks all tabs dirty and refreshes the currently active tab in the background.
-    pub fn refresh_all(&mut self) {
+    /// Marks all tabs dirty and refreshes only the currently active tab in the background.
+    /// Preserves `diff_target_label` so inspecting a specific diff target is not reset.
+    pub fn invalidate_and_refresh_active(&mut self) {
         self.banner = None;
         self.fatal_error_locked = false;
         self.pane_error_counts = [0; 8];
         self.mark_all_tabs_dirty();
         self.refresh_tab(self.active_tab);
+    }
+
+    /// Ensures `Tab::Status` holds up-to-date data synchronously before checking dirty-state guards.
+    pub(crate) fn ensure_status_loaded_sync(&mut self) -> bool {
+        if self.tab_states[Tab::Status.index()] == TabLoadState::Loaded {
+            return true;
+        }
+        match self.client.status() {
+            Ok(data) => {
+                self.pane_error_counts[Tab::Status.index()] = 0;
+                self.status = data;
+                self.clamp_selection(Tab::Status);
+                self.tab_states[Tab::Status.index()] = TabLoadState::Loaded;
+                self.loaded_tabs[Tab::Status.index()] = true;
+                true
+            }
+            Err(err) => {
+                self.set_active_error(&err);
+                false
+            }
+        }
+    }
+
+    /// Marks all tabs dirty and refreshes the currently active tab in the background.
+    pub fn refresh_all(&mut self) {
+        self.invalidate_and_refresh_active();
     }
 
     /// Forces a background refresh of `tab`.
@@ -723,6 +750,7 @@ impl App {
                             confirm_prompt:
                                 "Press [y] to execute `ord undo --run --yes --json`, or [n]/[Esc] to cancel."
                                     .to_owned(),
+                            scroll: 0,
                             action: ConfirmAction::AgentUndo { run_id, plan },
                         }));
                     }
@@ -736,11 +764,7 @@ impl App {
                 match result {
                     Ok(undo_result) => {
                         let op = undo_result.op_id.as_deref().unwrap_or("-");
-                        self.banner = None;
-                        self.fatal_error_locked = false;
-                        self.pane_error_counts = [0; 8];
-                        self.mark_all_tabs_dirty();
-                        self.refresh_tab(self.active_tab);
+                        self.invalidate_and_refresh_active();
                         self.set_info(format!(
                             "undid agent run {} (op {})",
                             run_id,
