@@ -655,11 +655,11 @@ impl RunContext {
                     self.lock_timeout,
                     self.command_label,
                 )?;
-                let discovered = DiscoveredRepo {
-                    root: repo.root().to_path_buf(),
-                    workspace_dir: repo.workspace_dir().to_path_buf(),
-                    repo_dir: repo.dir().to_path_buf(),
-                };
+                let discovered = DiscoveredRepo::new(
+                    repo.root().to_path_buf(),
+                    repo.workspace_dir().to_path_buf(),
+                    repo.dir().to_path_buf(),
+                );
                 self.cache.lock().discovered_repo = Some(Some(discovered));
                 Ok(repo)
             }
@@ -686,11 +686,11 @@ impl RunContext {
                     self.lock_timeout,
                     self.command_label,
                 )?;
-                let discovered = DiscoveredRepo {
-                    root: repo.root().to_path_buf(),
-                    workspace_dir: repo.workspace_dir().to_path_buf(),
-                    repo_dir: repo.dir().to_path_buf(),
-                };
+                let discovered = DiscoveredRepo::new(
+                    repo.root().to_path_buf(),
+                    repo.workspace_dir().to_path_buf(),
+                    repo.dir().to_path_buf(),
+                );
                 self.cache.lock().discovered_repo = Some(Some(discovered));
                 Ok(repo)
             }
