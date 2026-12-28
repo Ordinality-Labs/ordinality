@@ -794,6 +794,11 @@ where
         self.listener.local_addr()
     }
 
+    /// Returns a cloneable handle for atomically reloading TLS peer pins, revocations, and credentials.
+    pub fn reload_handle(&self) -> pqvcs_hosted_net::tls::TlsPeerReloadHandle {
+        self.listener.reload_handle()
+    }
+
     /// Attaches an explicit [`EndpointLog`] sink to this listener.
     pub fn with_observations(mut self, observations: EndpointLog) -> Self {
         self.listener = self.listener.with_observations(observations);

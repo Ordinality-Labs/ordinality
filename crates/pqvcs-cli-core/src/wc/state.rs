@@ -38,6 +38,7 @@ use crate::temp_name;
 
 mod journal;
 mod records;
+mod scoped;
 mod summary;
 
 pub use journal::WcStateDelta;

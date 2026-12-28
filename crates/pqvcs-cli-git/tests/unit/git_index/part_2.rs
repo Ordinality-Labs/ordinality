@@ -316,9 +316,11 @@ fn unmark_retains_tracking_on_lock_contention_and_clears_on_retry() {
         [b"a.txt".to_vec()].into_iter().collect()
     );
 
-    // Shim Git so `update-index --no-skip-worktree` fails with an index.lock contention
-    // error after `mark_with` has already entered the retry closure and written its pre-update
-    // tracking file.
+    // Use DIRC v4 so `mark_with` exercises the Git fallback path where
+    // `update-index --no-skip-worktree` fails with an index.lock contention
+    // error after `mark_with` has already entered the retry closure and written
+    // its pre-update tracking file.
+    git_ok(&scratch, &["update-index", "--index-version", "4"]);
     #[cfg(not(windows))]
     let unix = format!(
         "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--no-skip-worktree\" ]; then\n    echo \"fatal: Unable to create '.git/index.lock': File exists.\" >&2\n    exit 128\n  fi\ndone\nexec {} \"$@\"\n",

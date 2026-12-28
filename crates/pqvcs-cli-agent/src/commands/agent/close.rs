@@ -488,15 +488,17 @@ fn revert_rejected_scope_paths(
         &before_change.tree,
         &rejected_raw,
     )?;
-    let (report, wc_state) = wc::checkout::checkout_with_state(
+    let (report, wc_state, cached_trees) = wc::checkout::checkout_with_state(
         repo,
         idx,
         agent,
         &after_change.tree,
         &reverted_tree,
         Some(scan_state),
+        bridge.take_cached_trees(),
     )?;
     bridge.set_wc_state(wc_state);
+    bridge.set_cached_trees(cached_trees);
     Ok(report.pending.is_empty() && report.unmaterialized.is_empty() && report.left.is_empty())
 }
 

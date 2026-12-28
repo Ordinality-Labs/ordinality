@@ -57,8 +57,8 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
             (f"fixtures/{LEGACY_DOT}/config.toml", ".ord"),
             (f"fixtures/{LEGACY_DOT_INIT}/config.toml", ".ord"),
             (f"docs/{LEGACY_CHANGE}.md", "ord-change"),
-            (f"docs/foo{LEGACY_UNDERSCORE_CHANGE}.md", "ord-change"),
-            (f"docs/foo{LEGACY_ALIAS}1.md", "ORD~"),
+            (f"docs/foo_{LEGACY_UNDERSCORE_CHANGE}.md", "ord-change"),
+            (f"docs/foo-{LEGACY_ALIAS}1.md", "ORD~"),
             (f"crates/pqvcs-cli/src/{LEGACY_WORD}_helper.rs", "ord"),
             (f"crates/pqvcs-cli/src/Root{LEGACY_CAMEL}.rs", "Ord"),
         )
@@ -89,8 +89,8 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
                 f"wire ref: {LEGACY_REFS}heads/main",
                 f"wire dir: {LEGACY_DOT}/objects",
                 f"wire init: {LEGACY_DOT_INIT} and {LEGACY_DOT_TMP}",
-                f"wire trailer: {LEGACY_CHANGE} and foo{LEGACY_UNDERSCORE_CHANGE}",
-                f"wire alias: foo{LEGACY_ALIAS}1",
+                f"wire trailer: {LEGACY_CHANGE} and foo_{LEGACY_UNDERSCORE_CHANGE}",
+                f"wire alias: foo-{LEGACY_ALIAS}1",
                 f"identifier: run_{LEGACY_WORD}_cmd()",
                 f"standalone camel: {LEGACY_CAMEL}::run()",
                 f"compound camel: Root{LEGACY_CAMEL}, {LEGACY_CAMEL}Status, {LEGACY_CAMEL}Dir",
@@ -140,7 +140,7 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
         self.assertEqual(bin_scan.legacy_hits, ())
 
         text_payload = (
-            f"{LEGACY_BRAND_A} {LEGACY_BRAND_B} {LEGACY_REFS} {LEGACY_WORD} foo{LEGACY_ALIAS}1\n"
+            f"{LEGACY_BRAND_A} {LEGACY_BRAND_B} {LEGACY_REFS} {LEGACY_WORD} foo-{LEGACY_ALIAS}1\n"
         ).encode("utf-8")
         for self_path in sorted(NG.SELF_PATHS):
             with self.subTest(self_path=self_path):
@@ -322,10 +322,10 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
             (LEGACY_DOT_INIT, ".ord"),
             (LEGACY_DOT_TMP, ".ord"),
             (f"{LEGACY_REFS}main", "refs/ord/"),
-            (f"foo{LEGACY_UNDERSCORE_CHANGE}", "ord-change"),
+            (f"foo_{LEGACY_UNDERSCORE_CHANGE}", "ord-change"),
             (LEGACY_CAMEL_CHANGE, "ord-change"),
             (LEGACY_PASCAL_CHANGE, "ord-change"),
-            (f"foo{LEGACY_ALIAS}1", "ORD~"),
+            (f"foo-{LEGACY_ALIAS}1", "ORD~"),
         )
         for token, expected_hint in wire_cases:
             with self.subTest(token=token):

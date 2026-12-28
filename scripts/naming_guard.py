@@ -106,22 +106,22 @@ BRAND_TOKEN_RE = re.compile(
 # Zero-tolerance wire-format tokens (never allowed in the ratchet baseline).
 WIRE_TOKEN_RE = re.compile(
     rf"(?P<refs_legacy>refs/{_LEGACY_LOWER}(?:/|(?![A-Za-z0-9_])))"
-    rf"|(?P<legacy_change>{_LEGACY_LOWER}[-_]change|(?<![A-Za-z0-9]){_LEGACY_LOWER}change)"
+    rf"|(?P<legacy_change>(?<![A-Za-z0-9]){_LEGACY_LOWER}[-_]?change)"
     rf"|(?P<dot_legacy>\.{_LEGACY_LOWER}(?:-init-|-tmp-|(?![A-Za-z0-9_])))"
-    rf"|(?P<legacy_alias>{_LEGACY_UPPER}~)",
+    rf"|(?P<legacy_alias>(?<![A-Za-z0-9]){_LEGACY_UPPER}~)",
     re.IGNORECASE,
 )
 
 # Ratchetable legacy identifier tokens.
 LEGACY_TOKEN_RE = re.compile(
-    rf"(?P<legacy_token>(?<![A-Za-z0-9]){_LEGACY_LOWER}(?![A-Za-z0-9]))",
+    rf"(?P<legacy_token>(?<![A-Za-z0-9]){_LEGACY_LOWER}(?![A-Za-z]))",
     re.IGNORECASE,
 )
 
 # Case-sensitive CamelCase legacy identifier rule (avoids English words like
 # SortOrder, Source, Cursor, advisory, processor, sponsor, sensor).
 CAMEL_LEGACY_RE = re.compile(
-    rf"(?P<legacy_camel>(?<![A-Z]){_LEGACY_CAMEL}(?![a-z])|(?<![A-Za-z0-9]){_LEGACY_LOWER}(?=[A-Z]))",
+    rf"(?P<legacy_camel>{_LEGACY_CAMEL}(?![a-z])|(?<![A-Za-z0-9]){_LEGACY_LOWER}(?=[A-Z]))",
 )
 
 REPLACEMENT_HINTS: dict[str, str] = {

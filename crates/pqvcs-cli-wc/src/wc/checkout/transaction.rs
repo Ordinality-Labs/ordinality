@@ -11,10 +11,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io;
-use std::path::PathBuf;
 #[cfg(target_os = "linux")]
-use std::{collections::HashSet, fs::File, io::Write, path::Path};
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::head::{self, HeadTransition, StagedHead};
@@ -33,17 +36,19 @@ use super::fault::{self, Point};
 use super::plan::{plan_and_diff_trees, Plan};
 use super::staging::PreparedWrite;
 #[cfg(target_os = "linux")]
-use super::sync::{syncfs_dir, PendingSync, SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES};
+use super::sync::{PendingSync, SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES};
 use super::{
-    abs_path, ancestors, depth, dirs_of, is_real_dir, marker_path, random_hex, remove_marker,
-    run_with_coalesced, split_last, write_marker, Action, CheckoutReport, Ctx, Marker, MarkerDirty,
-    Mode,
+    abs_path, ancestors, depth, dirs_of, is_real_dir, random_hex, run_with_coalesced, split_last,
+    write_marker, Action, CheckoutReport, Ctx, Marker, MarkerDirty, Mode,
 };
 #[cfg(target_os = "linux")]
-use super::{format_marker, Staged};
+use super::{format_marker, marker_path, Staged};
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::TreeCache;
+use crate::wc::tree::{CachedTrees, TreeCache};
+
+mod finalize;
+pub(super) use self::finalize::{finalize_coalesced, note_resume_dirty_dirs};
 
 /// Parameters for executing a coalesced checkout transaction.
 #[derive(Debug)]
@@ -59,6 +64,8 @@ pub struct CheckoutTx<'a, 'b> {
     pub batch: Option<FsStoreBatch<'b>>,
     /// Optional preloaded [`WcState`] from `BridgeContext`.
     pub wc_state: Option<WcState>,
+    /// Optional pre-warmed [`CachedTrees`] from `BridgeContext`.
+    pub cached_trees: Option<CachedTrees>,
     /// Optional `.ord/head` transition to coalesce into the final barrier.
     pub head_transition: Option<HeadTransition>,
     /// When `true`, skips working-copy checkout (e.g. `from == to` with no
@@ -78,6 +85,8 @@ pub struct CheckoutTxResult {
     pub report: CheckoutReport,
     /// Updated [`WcState`] to thread back into `BridgeContext`.
     pub wc_state: Option<WcState>,
+    /// Updated [`CachedTrees`] to thread back into `BridgeContext`.
+    pub cached_trees: Option<CachedTrees>,
 }
 
 /// Internal state threaded from [`execute_transaction`] into `checkout::run`.
@@ -257,15 +266,19 @@ fn compute_upfront_plan(
     from: &ObjectId,
     to: &ObjectId,
     old: &WcState,
-) -> Result<UpfrontPlan, CliError> {
+    cached_trees: Option<CachedTrees>,
+) -> Result<(UpfrontPlan, CachedTrees), CliError> {
     if from == to {
-        return Ok(UpfrontPlan {
-            planned_dirs: BTreeSet::new(),
-            #[cfg(target_os = "linux")]
-            removals: HashSet::new(),
-            #[cfg(target_os = "linux")]
-            writes: Vec::new(),
-        });
+        return Ok((
+            UpfrontPlan {
+                planned_dirs: BTreeSet::new(),
+                #[cfg(target_os = "linux")]
+                removals: HashSet::new(),
+                #[cfg(target_os = "linux")]
+                writes: Vec::new(),
+            },
+            cached_trees.unwrap_or_else(CachedTrees::empty),
+        ));
     }
 
     let prior_unmat: BTreeSet<Vec<u8>> = old
@@ -275,7 +288,10 @@ fn compute_upfront_plan(
         .map(|(p, _)| p.to_vec())
         .collect();
 
-    let mut cache = TreeCache::new(store);
+    let mut cache = match cached_trees {
+        Some(cached) => TreeCache::with_cached_trees(store, cached),
+        None => TreeCache::new(store),
+    };
     let to_root = cache.load(to)?;
     let from_root = cache.load(from)?;
     let mut plan = Plan::default();
@@ -354,13 +370,16 @@ fn compute_upfront_plan(
         }
     }
 
-    Ok(UpfrontPlan {
-        planned_dirs,
-        #[cfg(target_os = "linux")]
-        removals: removals.into_iter().collect(),
-        #[cfg(target_os = "linux")]
-        writes,
-    })
+    Ok((
+        UpfrontPlan {
+            planned_dirs,
+            #[cfg(target_os = "linux")]
+            removals: removals.into_iter().collect(),
+            #[cfg(target_os = "linux")]
+            writes,
+        },
+        cache.into_cached_trees(),
+    ))
 }
 
 /// Pre-stages eligible regular-file writes into temp files on Linux before
@@ -507,6 +526,7 @@ pub fn execute_transaction(
             tx.ops,
             batch,
             tx.wc_state,
+            tx.cached_trees,
             tx.head_transition,
         );
     }
@@ -518,13 +538,13 @@ pub fn execute_transaction(
         None => WcState::load(repo)?,
     };
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-    let (upfront, marker_dirty) =
-        match compute_upfront_plan(repo, &batch, tx.from, tx.to, &wc_state) {
-            Ok(plan) => {
+    let (upfront, marker_dirty, cached_trees) =
+        match compute_upfront_plan(repo, &batch, tx.from, tx.to, &wc_state, tx.cached_trees) {
+            Ok((plan, cached)) => {
                 let dirty = MarkerDirty::Planned(plan.planned_dirs.clone());
-                (Some(plan), dirty)
+                (Some(plan), dirty, Some(cached))
             }
-            Err(_) => (None, MarkerDirty::Pending),
+            Err(_) => (None, MarkerDirty::Pending, None),
         };
     let nonce = random_hex()?;
     let marker = Marker {
@@ -648,7 +668,7 @@ pub fn execute_transaction(
         coalesce_final_syncfs,
     };
 
-    let (report, next_state) = (|| -> Result<_, CliError> {
+    let (report, next_state, cached_trees) = (|| -> Result<_, CliError> {
         fault::hit(Point::Started)?;
         run_with_coalesced(
             repo,
@@ -659,6 +679,7 @@ pub fn execute_transaction(
             Mode::Normal,
             Some(marker),
             Some(wc_state),
+            cached_trees,
             Some(coalesced),
         )
     })()
@@ -672,11 +693,13 @@ pub fn execute_transaction(
         op,
         report,
         wc_state: Some(next_state),
+        cached_trees: Some(cached_trees),
     })
 }
 
 /// Fast path when `skip_checkout == true` (no working-copy mutation needed),
 /// still coalescing staged objects, oplog append, and `.ord/head` transition.
+#[allow(clippy::too_many_arguments)]
 fn execute_without_checkout(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -684,6 +707,7 @@ fn execute_without_checkout(
     ops: &[PendingOp<'_>],
     batch: FsStoreBatch<'_>,
     wc_state: Option<WcState>,
+    cached_trees: Option<CachedTrees>,
     head_transition: Option<HeadTransition>,
 ) -> Result<CheckoutTxResult, CliError> {
     #[cfg(target_os = "linux")]
@@ -760,6 +784,7 @@ fn execute_without_checkout(
         op,
         report: CheckoutReport::default(),
         wc_state,
+        cached_trees,
     })
 }
 
@@ -809,192 +834,4 @@ pub(super) fn write_entries_with_prestaged(
         ctx.write_entries(rest, actions)?;
     }
     Ok(())
-}
-
-/// Removes `.ord/checkout-pending` without calling `flush_dir` (caller flushes
-/// via coalesced `syncfs(2)` or a deduplicated `flush_dir`).
-fn remove_marker_nosync(repo: &Repo) -> Result<(), CliError> {
-    let path = marker_path(repo);
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(CliError::io(path.as_path(), e)),
-    }
-}
-
-/// Step 5 coalesced finalization: persists `.ord/wc-state`, commits `.ord/head`,
-/// removes `.ord/checkout-pending`, and flushes surviving dirty directories in
-/// one final `syncfs(2)` barrier on Linux same-mount (or `SyncPool` +
-/// deduplicated `flush_dir` on cross-mount / fallback / non-Linux).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn finalize_coalesced(
-    ctx: Ctx<'_>,
-    repo: &Repo,
-    from: &ObjectId,
-    to: &ObjectId,
-    from_empty: bool,
-    (to_saw_submodule, to_saw_empty_dir): (bool, bool),
-    coalesced: CoalescedRun,
-) -> Result<(CheckoutReport, WcState), CliError> {
-    let synced = !to_saw_submodule
-        && (ctx.old.base_tree.as_ref() == Some(from) || (from_empty && ctx.old.records.is_empty()));
-
-    // Collect surviving dirty working-copy directories before consuming `ctx`.
-    let surviving = collect_surviving_dirty_dirs(&ctx)?;
-    #[cfg(target_os = "linux")]
-    let syncfs_enabled = ctx.syncfs_enabled;
-    let current_view = ctx.idx.current_view().cloned();
-    let sync_pool = super::sync::SyncPool::shared();
-    let (report, mut next, delta) =
-        ctx.into_report_and_state(synced.then_some(to), to_saw_empty_dir);
-
-    #[cfg(target_os = "linux")]
-    let can_coalesce_syncfs = coalesced.coalesce_final_syncfs
-        && syncfs_enabled
-        && repo_and_wc_same_dev(repo).is_some_and(|dev| all_dirs_on_dev(&surviving, dev));
-
-    #[cfg(target_os = "linux")]
-    if can_coalesce_syncfs {
-        if delta.is_some() || !next.has_on_disk_base() {
-            next.save_with_delta(repo, delta.as_ref())?;
-        }
-        if let Some(head) = coalesced.staged_head {
-            head.commit_nosync()?;
-        }
-        remove_marker_nosync(repo)?;
-
-        #[cfg(test)]
-        for dir in &surviving {
-            pqvcs_cli_core::repo::dir_flush_log::record(dir);
-        }
-
-        let ws_dir =
-            File::open(repo.workspace_dir()).map_err(|e| CliError::io(repo.workspace_dir(), e))?;
-        match syncfs_dir(&ws_dir) {
-            Ok(()) => {
-                repo.sync_wc_rev_from_view_id(current_view.as_ref());
-                return Ok((report, next));
-            }
-            Err(err)
-                if matches!(
-                    err.raw_os_error(),
-                    Some(code)
-                        if code == rustix::io::Errno::NOSYS.raw_os_error()
-                            || code == rustix::io::Errno::PERM.raw_os_error()
-                ) =>
-            {
-                // Fall back to deduplicated directory flushes via SyncPool.
-                let mut dirs = surviving;
-                push_unique_dir(&mut dirs, repo.workspace_dir());
-                push_unique_dir(&mut dirs, repo.dir());
-                sync_pool.flush_dirs(dirs)?;
-                repo.sync_wc_rev_from_view_id(current_view.as_ref());
-                return Ok((report, next));
-            }
-            Err(err) => return Err(CliError::io(repo.workspace_dir(), err)),
-        }
-    }
-
-    // Cross-mount, Linux `syncfs` fallback, or non-Linux path:
-    // 1. Flush surviving dirty working-copy directories BEFORE removing the
-    //    checkout marker so WC mutations are durable prior to marker removal.
-    flush_surviving_dirs_fallback(&surviving, &sync_pool)?;
-
-    // 2. Persist `.ord/wc-state` (rebuildable cache, no fsync).
-    if delta.is_some() || !next.has_on_disk_base() {
-        next.save_with_delta(repo, delta.as_ref())?;
-    }
-
-    // 3. Commit `.ord/head` (syncing its temp file first if needed) and remove
-    //    `.ord/checkout-pending`, then share one deduplicated `flush_dir`.
-    if let Some(head) = coalesced.staged_head {
-        if coalesced.head_needs_file_sync {
-            head.sync_file()?;
-        }
-        head.commit_nosync()?;
-        remove_marker_nosync(repo)?;
-        flush_dir(repo.workspace_dir())?;
-        if repo.dir() != repo.workspace_dir() {
-            flush_dir(repo.dir())?;
-        }
-    } else {
-        remove_marker(repo)?;
-    }
-    repo.sync_wc_rev_from_view_id(current_view.as_ref());
-    Ok((report, next))
-}
-
-fn collect_surviving_dirty_dirs(ctx: &Ctx<'_>) -> Result<Vec<PathBuf>, CliError> {
-    let mut surviving = Vec::with_capacity(ctx.dirty_dirs.len());
-    for dir in &ctx.dirty_dirs {
-        match fs::symlink_metadata(dir) {
-            Ok(metadata) if is_real_dir(&metadata) => surviving.push(dir.clone()),
-            Ok(_) => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
-            Err(e) => return Err(CliError::io(dir, e)),
-        }
-    }
-    Ok(surviving)
-}
-
-#[cfg(target_os = "linux")]
-fn push_unique_dir(dirs: &mut Vec<PathBuf>, candidate: &Path) {
-    if !dirs.iter().any(|d| d == candidate) {
-        dirs.push(candidate.to_path_buf());
-    }
-}
-
-pub(super) fn note_resume_dirty_dirs(
-    ctx: &mut Ctx<'_>,
-    removals: &[Vec<u8>],
-    empty_dirs: &[Vec<u8>],
-    writes: &[(Vec<u8>, Entry)],
-) -> Result<(), CliError> {
-    match ctx.marker.take().map(|m| m.dirty) {
-        Some(MarkerDirty::Planned(dirs)) => {
-            for dir in &dirs {
-                ctx.note_surviving_dir(dir)?;
-            }
-        }
-        Some(MarkerDirty::Legacy) => {
-            for path in removals
-                .iter()
-                .chain(empty_dirs.iter())
-                .chain(writes.iter().map(|(p, _)| p))
-            {
-                ctx.note_surviving_ancestors(path)?;
-            }
-        }
-        Some(MarkerDirty::Pending) | None => {}
-    }
-    Ok(())
-}
-
-fn flush_surviving_dirs_fallback(
-    surviving: &[PathBuf],
-    sync_pool: &super::sync::SyncPool,
-) -> Result<(), CliError> {
-    if surviving.is_empty() {
-        return Ok(());
-    }
-    #[cfg(test)]
-    for dir in surviving {
-        pqvcs_cli_core::repo::dir_flush_log::record(dir);
-    }
-    #[cfg(unix)]
-    {
-        if let [only] = surviving {
-            return pqvcs_cli_core::repo::flush_dir_raw(only);
-        }
-        sync_pool.flush_dirs(surviving.to_vec())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = sync_pool;
-        Ok(())
-    }
 }

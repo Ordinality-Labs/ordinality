@@ -162,24 +162,53 @@ mod tests {
         assert!(ord.work().join(".ord/git/config").is_file());
 
         // A malformed pending export would make `prepare` fail before the
-        // command's own work. The read-only commands must not call it.
-        fs::write(
-            ord.work().join(".ord/git/export-pending"),
-            b"not a valid marker\n",
-        )
-        .unwrap();
+        // command's own work. `log` and `who` must not call it.
+        let marker = ord.work().join(".ord/git/export-pending");
+        fs::write(&marker, b"not a valid marker\n").unwrap();
         for args in [&["log"][..], &["who"]] {
             let out = run_ord(&ord, args);
             assert!(out.status.success(), "ord {args:?}: {out:?}");
         }
 
-        // verify reads the signed log and does not sync, so it must not run
-        // the bridge's recovery path, which would report this malformed marker.
-        let verify = run_ord(&ord, &["verify"]);
-        let stderr = String::from_utf8_lossy(&verify.stderr);
+        // `verify` validates local metadata read-only (including `.ord/git/export-pending`)
+        // without running the Git bridge or invoking `git`. Point `ORD_GIT` at a
+        // nonexistent binary so any bridge invocation would fail on missing Git.
+        let missing_git = ord.dir().join("missing-git");
+        let run_verify_without_git = || {
+            let mut cmd = ord.command(["verify"]);
+            isolate_git(&mut cmd, &ord);
+            cmd.env("ORD_GIT", &missing_git);
+            cmd.output().unwrap()
+        };
+
+        let verify_corrupt = run_verify_without_git();
+        assert!(!verify_corrupt.status.success(), "{verify_corrupt:?}");
+        let corrupt_stderr = String::from_utf8_lossy(&verify_corrupt.stderr);
         assert!(
-            !stderr.contains("export marker"),
-            "verify ran the Git bridge: {verify:?}"
+            corrupt_stderr.contains("corrupt local metadata")
+                && corrupt_stderr.contains("export-pending"),
+            "expected read-only corrupt local metadata error: {verify_corrupt:?}"
+        );
+        assert_eq!(
+            fs::read(&marker).unwrap(),
+            b"not a valid marker\n",
+            "verify must not modify .ord/git/export-pending"
+        );
+
+        // With a valid pending export marker, `verify` must succeed without
+        // invoking Git or running the bridge's recovery path.
+        let valid_id = "sha384:000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+        let valid_marker = format!("sync = {valid_id}\nfrom = none\n");
+        fs::write(&marker, &valid_marker).unwrap();
+        let verify_valid = run_verify_without_git();
+        assert!(
+            verify_valid.status.success(),
+            "verify ran the Git bridge or failed on a valid export marker: {verify_valid:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            valid_marker,
+            "verify must leave a valid .ord/git/export-pending marker intact"
         );
     }
 

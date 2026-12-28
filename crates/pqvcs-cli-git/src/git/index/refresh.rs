@@ -70,7 +70,7 @@ pub fn refresh_dirc_entries(
         if let Some(dir) = tracked_gitattributes_dir(&entry.path, cfg.ignorecase) {
             tracked_attr_dirs.insert(dir);
         }
-        if entry.stat.is_zeroed() {
+        if entry.stat.is_zeroed() && !entry.skip_worktree {
             zeroed.push(ZeroedTarget {
                 slot: idx,
                 mode: entry.mode,

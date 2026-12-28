@@ -302,6 +302,7 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             }],
             batch: Some(batch),
             wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
             head_transition: None,
             skip_checkout: !needs_checkout,
         },
@@ -309,6 +310,9 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let op = tx_result.op;
     if let Some(wc_state) = tx_result.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_result.cached_trees {
+        bridge.set_cached_trees(cached_trees);
     }
     remove_state(&repo)?;
     write_stdout(ctx, "aborted interactive rebase\n")
@@ -693,6 +697,7 @@ fn pause_rebase(state: &RebaseState, force: bool, ctx: &RunContext) -> Result<()
             }],
             batch: Some(batch),
             wc_state: None,
+            cached_trees: None,
             head_transition: None,
             skip_checkout: !needs_checkout,
         },
@@ -775,6 +780,7 @@ fn finish_interactive_rebase(
             }],
             batch: Some(batch),
             wc_state: None,
+            cached_trees: None,
             head_transition: None,
             skip_checkout: !needs_checkout,
         },
