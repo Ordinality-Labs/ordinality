@@ -793,6 +793,7 @@ class CiScopeWorkflowContractsTest(
             "actions/restore-aws-lc-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
             "actions/setup-rust-toolchain/action.yml",
+            "docs/m4/operations-guide.md",
             "rust-toolchain.toml",
             "scripts/generate-firewall-graph.py",
             "scripts/generate_firewall_graph.py",
