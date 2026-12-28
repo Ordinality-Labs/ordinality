@@ -108,10 +108,14 @@ verifies binary identity through `ord version --json` (and
 ## Local validation entrypoints
 
 Bare Cargo commands (`cargo check`, `cargo build`, `cargo test`) target
-`[workspace].default-members` in `Cargo.toml` (the production CLI, kernel,
-wire, proof, and hosted-service crate closure). Pass `--workspace` whenever
-you want to compile or test all workspace members, including simulation,
-qualification, adapter, benchmark, and build-firewall crates.
+`[workspace].default-members` in `Cargo.toml` (the community CLI, kernel,
+keystore, signing, wire, and proof-verifier crate closure; default builds use
+external PKCS#11 helper bridges via `PQVCS_PKCS11_HELPER` while native PKCS#11
+module loading is opt-in via `--features native-pkcs11`, and native Windows
+Credential Manager support is compiled on Windows without `cryptoki`). Pass
+`--workspace` whenever you want to compile or test all workspace members,
+including hosted server/appliance (`pqvcs-hosted-*`, `pqvcs-server-*`),
+simulation, qualification, adapter, benchmark, and build-firewall crates.
 
 Before opening a pull request, run the full local validation suite for your
 platform:
