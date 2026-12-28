@@ -100,7 +100,10 @@ pub use crate::git_in_process::undo_in_process;
 #[allow(unused_imports)]
 pub use crate::git_in_process::undo_run_in_process;
 #[allow(unused_imports)]
-pub use remote::{bare_remote_with_seed, colocated_with_bare_remote};
+pub use remote::{
+    bare_remote_with_seed, colocated_with_bare_origin, colocated_with_bare_remote,
+    colocated_with_remote, git_in_dir, rewrite_origin_url,
+};
 
 /// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]
 /// with the standard isolated test identity and returns its lowercase hex OID.

@@ -19,9 +19,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any
 
 from docs import harness_common
 from docs.harness_common import (
@@ -30,8 +31,7 @@ from docs.harness_common import (
     canonical_json,
     fail,
     prefixed_sha384_text,
-    sha384_hex,
-    split_windows_command_line,
+    sha384_hex, split_windows_command_line,
 )
 
 CONTRACT_SCHEMA = "pqvcs/m5-demo-contract/v1"
