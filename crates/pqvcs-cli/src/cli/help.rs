@@ -374,7 +374,7 @@ EXAMPLES
   ord log -r 'working_copies() | ::default@'
   ord log -r 'mutable() & ancestors(@)'
   ord log -r 'fork_point(main | @)::main'
-  ord log -r 'after(7d) & files(crates/pqvcs-cli/src/revset.rs)'
+  ord log -r 'after(7d) & files(crates/pqvcs-cli-engine/src/revset.rs)'
 ";
 
 pub(super) const TEMPLATES_HELP: &str = "\
