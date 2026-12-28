@@ -36,9 +36,6 @@ from pathlib import Path
 from typing import Any
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
-REPO_ROOT = AUTOMATION_DIR.parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 CARGO_METADATA_ENV_VAR = "ORD_AUTOMATION_CARGO_METADATA_FILE"
 MAX_AUTOMATION_MODULES_OUTPUT_LEN = 4096
 
@@ -445,11 +442,7 @@ def _precompute_cargo_metadata(repo_root: Path) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     default_start = AUTOMATION_DIR
-    try:
-        configured_jobs = int(os.environ.get("ORD_AUTOMATION_JOBS", ""))
-    except ValueError:
-        configured_jobs = 0
-    default_jobs = max(1, min(configured_jobs or (os.cpu_count() or 1), 8))
+    default_jobs = max(1, min(os.cpu_count() or 1, 8))
 
     parser = argparse.ArgumentParser(
         description="Run automation unittest suite in parallel using Python stdlib."
