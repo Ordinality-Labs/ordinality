@@ -943,7 +943,7 @@ Precedence: when both files are loaded, repo-local entries override user-global 
 
 > **Status: DRAFT (not frozen until M8).** This packfile, index, and delta wire format is a draft early-preview storage layout matching `crates/pqvcs-kernel-store/src/pack.rs`, `pack/writer.rs`, and `pack/delta.rs`, with golden vectors in `crates/pqvcs-kernel/vectors/pack/`. It is not a transfer format and may change before 1.0.
 
-After `ord gc` compacts reachable loose objects and unlinks their superseded loose files ([02-objects.md, 2.8](../format-spec/02-objects.md#28-object-store-layout-informative)), an independent verifier MUST read published packs under `.ord/objects/packs/` (in addition to any remaining loose objects under `.ord/objects/<alg>/`). Every object read from a packfile MUST still be re-hashed against its `Object_ID`.
+After `ord gc` compacts reachable loose objects and unlinks their superseded loose files ([02-objects.md, 2.8](../format-spec/02-objects.md#28-object-store-layout-informative)), an independent verifier MUST read published packs under `.ord/objects/packs/` in addition to any remaining loose objects under `.ord/objects/<alg>/` (which may be stored raw or wrapped in `\0ORDLO\x01` compression framing as specified in [02-objects.md, 2.8](../format-spec/02-objects.md#28-object-store-layout-informative)). Every object read from a loose file or packfile MUST still be re-hashed from its decoded canonical bytes against its `Object_ID`.
 
 #### Discovery, naming, and two-phase atomic publication
 

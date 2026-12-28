@@ -383,3 +383,332 @@ fn merge_trees_with_cache_reuses_clean_subtree_summaries_across_commits() {
     assert_eq!(store.get_count_for(&shared_dir), 1);
     assert_eq!(store.get_count_for(&nested_tree), 1);
 }
+
+#[test]
+fn warm_disk_stats_cache_eliminates_store_gets_for_fast_forward_merges() {
+    use pqvcs_cli_core::wc::tree::TreeStatsIndex;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let dir_path: PathBuf = std::env::temp_dir().join(format!(
+        "ord-warm-ff-test-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir_path).unwrap();
+    let cache_path = dir_path.join("tree-stats.cache");
+
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
+    let blob = |content: &[u8]| {
+        store_file(
+            &store.inner(),
+            HashAlgorithm::Sha384,
+            content,
+            &ChunkerParams::default(),
+        )
+        .unwrap()
+    };
+
+    // Build a multi-directory clean tree hierarchy.
+    let sub_a = store
+        .inner()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"a.txt".to_vec(),
+                kind: EntryKind::File,
+                target: blob(b"a\n"),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let sub_b = store
+        .inner()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"b.txt".to_vec(),
+                kind: EntryKind::File,
+                target: blob(b"b\n"),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let base_root = store
+        .inner()
+        .put(
+            &Tree::new(vec![
+                TreeEntry {
+                    name: b"dir_a".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: sub_a.clone(),
+                },
+                TreeEntry {
+                    name: b"dir_b".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: sub_b.clone(),
+                },
+                TreeEntry {
+                    name: b"root.txt".to_vec(),
+                    kind: EntryKind::File,
+                    target: blob(b"v0\n"),
+                },
+            ])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let target_root = store
+        .inner()
+        .put(
+            &Tree::new(vec![
+                TreeEntry {
+                    name: b"dir_a".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: sub_a,
+                },
+                TreeEntry {
+                    name: b"dir_b".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: sub_b,
+                },
+                TreeEntry {
+                    name: b"root.txt".to_vec(),
+                    kind: EntryKind::File,
+                    target: blob(b"v1\n"),
+                },
+            ])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    // 1. Cold-cache fast-forward merge decodes every directory node (> 0 store.get calls).
+    store.reset();
+    let mut cold_cache = TreeCache::new(&store);
+    let cold_res = merge_trees_with_cache(
+        &mut cold_cache,
+        HashAlgorithm::Sha384,
+        &base_root,
+        &base_root,
+        &target_root,
+        ConflictOrigin::Merge,
+    )
+    .unwrap();
+    assert_eq!(cold_res.tree, target_root);
+    assert!(cold_res.conflicts.is_empty());
+    let cold_gets = store.get_count();
+    assert!(
+        cold_gets >= 3,
+        "expected cold fast-forward merge to decode directories, got {cold_gets} gets"
+    );
+
+    // Persist discovered clean conflict summaries to disk.
+    cold_cache.persist_local_stats_to(&dir_path);
+    assert!(cache_path.is_file());
+
+    // 2. Warm-disk fast-forward merges on a fresh TreeCache perform ZERO store.get calls
+    // across all three identical-side branches (ours == base, theirs == base, ours == theirs).
+    let loaded_index = TreeStatsIndex::load_from(&cache_path, 65_536);
+    let mut warm_cache = TreeCache::new(&store);
+    warm_cache.seed_stats_from_index(&loaded_index);
+    store.reset();
+
+    let ff1 = merge_trees_with_cache(
+        &mut warm_cache,
+        HashAlgorithm::Sha384,
+        &base_root,
+        &base_root,
+        &target_root,
+        ConflictOrigin::Merge,
+    )
+    .unwrap();
+    assert_eq!(ff1.tree, target_root);
+    assert!(ff1.conflicts.is_empty());
+
+    let ff2 = merge_trees_with_cache(
+        &mut warm_cache,
+        HashAlgorithm::Sha384,
+        &base_root,
+        &target_root,
+        &base_root,
+        ConflictOrigin::Merge,
+    )
+    .unwrap();
+    assert_eq!(ff2.tree, target_root);
+    assert!(ff2.conflicts.is_empty());
+
+    let ff3 = merge_trees_with_cache(
+        &mut warm_cache,
+        HashAlgorithm::Sha384,
+        &base_root,
+        &target_root,
+        &target_root,
+        ConflictOrigin::Merge,
+    )
+    .unwrap();
+    assert_eq!(ff3.tree, target_root);
+    assert!(ff3.conflicts.is_empty());
+
+    assert_eq!(
+        store.get_count(),
+        0,
+        "warm-disk fast-forward merges must perform zero ObjectStore::get calls (cold did {cold_gets})"
+    );
+
+    // 3. A non-trivial clean 3-way merge populates conflict_summaries in store_tree_cached,
+    // so a subsequent fast-forward merge on the newly written tree performs zero store.get calls
+    // both in-memory and after persisting/reloading from disk.
+    let ours_root = store
+        .inner()
+        .put(
+            &Tree::new(vec![
+                TreeEntry {
+                    name: b"dir_a".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: store
+                        .inner()
+                        .put(
+                            &Tree::new(vec![TreeEntry {
+                                name: b"a.txt".to_vec(),
+                                kind: EntryKind::File,
+                                target: blob(b"a-ours\n"),
+                            }])
+                            .unwrap()
+                            .encode()
+                            .unwrap(),
+                        )
+                        .unwrap(),
+                },
+                TreeEntry {
+                    name: b"dir_b".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: store
+                        .inner()
+                        .put(
+                            &Tree::new(vec![TreeEntry {
+                                name: b"b.txt".to_vec(),
+                                kind: EntryKind::File,
+                                target: blob(b"b\n"),
+                            }])
+                            .unwrap()
+                            .encode()
+                            .unwrap(),
+                        )
+                        .unwrap(),
+                },
+                TreeEntry {
+                    name: b"root.txt".to_vec(),
+                    kind: EntryKind::File,
+                    target: blob(b"v0\n"),
+                },
+            ])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let merged_clean = merge_trees_with_cache(
+        &mut warm_cache,
+        HashAlgorithm::Sha384,
+        &base_root,
+        &ours_root,
+        &target_root,
+        ConflictOrigin::Merge,
+    )
+    .unwrap();
+    assert!(merged_clean.conflicts.is_empty());
+    warm_cache.persist_local_stats_to(&dir_path);
+
+    let reloaded_index = TreeStatsIndex::load_from(&cache_path, 65_536);
+    let mut after_merge_cache = TreeCache::new(&store);
+    after_merge_cache.seed_stats_from_index(&reloaded_index);
+    store.reset();
+    let ff_new = merge_trees_with_cache(
+        &mut after_merge_cache,
+        HashAlgorithm::Sha384,
+        &base_root,
+        &base_root,
+        &merged_clean.tree,
+        ConflictOrigin::Merge,
+    )
+    .unwrap();
+    assert_eq!(ff_new.tree, merged_clean.tree);
+    assert!(ff_new.conflicts.is_empty());
+    assert_eq!(
+        store.get_count(),
+        0,
+        "newly written clean tree from store_tree_cached must persist as clean"
+    );
+
+    // 4. Conflicted trees still report every conflicted path identically to an uncached walk.
+    let conflict_obj = Conflict {
+        origin: ConflictOrigin::Merge,
+        base: ConflictSide::absent(),
+        current: ConflictSide::entry(EntryKind::File, blob(b"c1\n")),
+        other: ConflictSide::entry(EntryKind::File, blob(b"c2\n")),
+    };
+    let conflict_id = store.inner().put(&conflict_obj.encode().unwrap()).unwrap();
+    let conflicted_sub = store
+        .inner()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"boom.txt".to_vec(),
+                kind: EntryKind::Conflict,
+                target: conflict_id,
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let conflicted_root = store
+        .inner()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"sub".to_vec(),
+                kind: EntryKind::Directory,
+                target: conflicted_sub,
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    let expected_conflicts = conflict_paths(&store, &conflicted_root).unwrap();
+    assert_eq!(expected_conflicts, vec![b"sub/boom.txt".to_vec()]);
+
+    let mut conflict_cache = TreeCache::new(&store);
+    let c1 = merge_trees_with_cache(
+        &mut conflict_cache,
+        HashAlgorithm::Sha384,
+        &base_root,
+        &base_root,
+        &conflicted_root,
+        ConflictOrigin::Merge,
+    )
+    .unwrap();
+    assert_eq!(c1.conflicts, expected_conflicts);
+    conflict_cache.persist_local_stats_to(&dir_path);
+
+    let mut reloaded_conflict_cache = TreeCache::new(&store);
+    reloaded_conflict_cache.seed_stats_from_index(&TreeStatsIndex::load_from(&cache_path, 65_536));
+    let c2 = merge_trees_with_cache(
+        &mut reloaded_conflict_cache,
+        HashAlgorithm::Sha384,
+        &base_root,
+        &base_root,
+        &conflicted_root,
+        ConflictOrigin::Merge,
+    )
+    .unwrap();
+    assert_eq!(c2.conflicts, expected_conflicts);
+
+    let _ = std::fs::remove_dir_all(&dir_path);
+}

@@ -241,8 +241,23 @@ fn emit_sparse_output(
     write_stdout(ctx, &out)
 }
 
-/// Runs `ord sparse <subcommand>`.
+/// Runs `ord sparse <subcommand>` (deprecated compatibility shim).
 pub fn sparse(cmd: &SparseCommand, ctx: &RunContext) -> Result<(), CliError> {
+    ctx.write_warning("`ord sparse` is deprecated; use `ord git sparse` instead.");
+    sparse_with_prefix(cmd, ctx, "sparse")
+}
+
+/// Runs `ord git sparse <subcommand>`.
+pub fn git_sparse(cmd: &SparseCommand, ctx: &RunContext) -> Result<(), CliError> {
+    sparse_with_prefix(cmd, ctx, "git sparse")
+}
+
+fn sparse_with_prefix(
+    cmd: &SparseCommand,
+    ctx: &RunContext,
+    command_prefix: &str,
+) -> Result<(), CliError> {
+    let _git_guard = ctx.scope_git_executable();
     match cmd {
         SparseCommand::Init(args) => {
             let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
@@ -255,7 +270,8 @@ pub fn sparse(cmd: &SparseCommand, ctx: &RunContext) -> Result<(), CliError> {
             }
             let _ = git.run(&git_args, b"")?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
-            emit_sparse_output(ctx, "sparse init", "init", enabled, &patterns, &skipped)
+            let command = format!("{command_prefix} init");
+            emit_sparse_output(ctx, &command, "init", enabled, &patterns, &skipped)
         }
         SparseCommand::Set(args) => {
             validate_sparse_paths(&args.paths)?;
@@ -271,7 +287,8 @@ pub fn sparse(cmd: &SparseCommand, ctx: &RunContext) -> Result<(), CliError> {
             }
             let _ = git.run(&git_args, b"")?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
-            emit_sparse_output(ctx, "sparse set", "set", enabled, &patterns, &skipped)
+            let command = format!("{command_prefix} set");
+            emit_sparse_output(ctx, &command, "set", enabled, &patterns, &skipped)
         }
         SparseCommand::Add(args) => {
             validate_sparse_paths(&args.paths)?;
@@ -287,26 +304,22 @@ pub fn sparse(cmd: &SparseCommand, ctx: &RunContext) -> Result<(), CliError> {
             }
             let _ = git.run(&git_args, b"")?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
-            emit_sparse_output(ctx, "sparse add", "add", enabled, &patterns, &skipped)
+            let command = format!("{command_prefix} add");
+            emit_sparse_output(ctx, &command, "add", enabled, &patterns, &skipped)
         }
         SparseCommand::List(_) => {
             let (_repo, git) = open_colocated_git(ctx, LockMode::Read)?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
-            emit_sparse_output(ctx, "sparse list", "list", enabled, &patterns, &skipped)
+            let command = format!("{command_prefix} list");
+            emit_sparse_output(ctx, &command, "list", enabled, &patterns, &skipped)
         }
         SparseCommand::Disable(_) => {
             let (repo, git) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
             let _ = git.run(&[OsStr::new("sparse-checkout"), OsStr::new("disable")], b"")?;
             let (enabled, patterns, skipped) = read_sparse_state(&git)?;
-            emit_sparse_output(
-                ctx,
-                "sparse disable",
-                "disable",
-                enabled,
-                &patterns,
-                &skipped,
-            )
+            let command = format!("{command_prefix} disable");
+            emit_sparse_output(ctx, &command, "disable", enabled, &patterns, &skipped)
         }
     }
 }

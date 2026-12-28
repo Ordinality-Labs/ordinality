@@ -399,9 +399,11 @@ class CiScopeConformanceMixin:
             (
                 "scripts/onramp-action-test.sh",
                 {
-                    "rust": "true",
-                    "linux_rust": "true",
-                    "macos_rust": "true",
+                    "sign_action": "true",
+                    "rust": "false",
+                    "linux_rust": "false",
+                    "macos_rust": "false",
+                    "macos_specific": "false",
                     "windows_rust": "false",
                     "deps": "false",
                 },
