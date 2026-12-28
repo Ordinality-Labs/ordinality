@@ -390,36 +390,6 @@ pub(crate) fn load_trusted_tsa_keys(
     }
 }
 
-/// Loads an offline JWKS snapshot from `--oidc-jwks`, `PQVCS_OIDC_JWKS_FILE`,
-/// or `<key_store>/oidc-jwks.json`.
-#[allow(dead_code)]
-pub(crate) fn load_offline_jwks(explicit_path: Option<&Path>) -> Result<OfflineJwks, ToolError> {
-    let path = if let Some(p) = explicit_path {
-        p.to_path_buf()
-    } else if let Some(env_path) = std::env::var_os(OIDC_JWKS_FILE_VAR).filter(|v| !v.is_empty()) {
-        PathBuf::from(env_path)
-    } else if let Some(store) = KeyStore::locate(KEY_DIR_VAR, KEY_DIR_NAME, |k| std::env::var_os(k))
-    {
-        let candidate = store.path("oidc-jwks.json");
-        if candidate.is_file() {
-            candidate
-        } else {
-            return Err(ToolError::OidcVerification(format!(
-                "no offline OIDC JWKS snapshot found; pass --oidc-jwks <path> or set {OIDC_JWKS_FILE_VAR}"
-            )));
-        }
-    } else {
-        return Err(ToolError::OidcVerification(format!(
-            "no offline OIDC JWKS snapshot found; pass --oidc-jwks <path> or set {OIDC_JWKS_FILE_VAR}"
-        )));
-    };
-
-    let text = read_bounded_utf8(&path, "OIDC JWKS")?;
-    OfflineJwks::parse(&text).map_err(|reason| {
-        ToolError::OidcVerification(format!("invalid JWKS {}: {reason}", path.display()))
-    })
-}
-
 pub(crate) fn read_bounded_bytes(path: &Path, label: &str) -> Result<Vec<u8>, ToolError> {
     let mut file = open_regular_file(path).map_err(|e| match e {
         ToolError::NotRegularFile(p) => {

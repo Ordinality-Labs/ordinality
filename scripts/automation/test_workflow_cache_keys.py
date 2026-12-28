@@ -4,6 +4,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
+    from scripts.automation.harness_helpers import (
+        extract_indented_block,
+        extract_workflow_job_body,
+        strip_yaml_scalar,
+    )
     from scripts.automation.workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
@@ -13,7 +18,12 @@ try:
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
     )
-except ImportError:
+except ModuleNotFoundError:
+    from harness_helpers import (
+        extract_indented_block,
+        extract_workflow_job_body,
+        strip_yaml_scalar,
+    )
     from workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
@@ -69,29 +79,6 @@ def iter_workflow_and_action_files(dirs: tuple[Path, ...] = SCAN_DIRS) -> list[P
         for pattern in ("*.yml", "*.yaml"):
             files.extend(p for p in base.rglob(pattern) if p.is_file())
     return sorted(set(files))
-
-
-def strip_yaml_scalar(raw: str) -> str:
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        return value[1:-1]
-    if " #" in value:
-        value = value.split(" #", 1)[0].rstrip()
-    return value
-
-
-def extract_indented_block(lines: list[str], start_idx: int, base_indent: int) -> list[str]:
-    block: list[str] = []
-    for line in lines[start_idx + 1 :]:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            block.append(line)
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent <= base_indent:
-            break
-        block.append(line)
-    return block
 
 
 def extract_steps(text: str) -> list[StepInfo]:
@@ -331,7 +318,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 15,
+            ".github/workflows/check.yml": 14,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
             ".github/workflows/release.yml": 1,
@@ -353,7 +340,6 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_ord_tui",
         "linux_vscode_extension",
         "macos_clippy",
-        "macos_extra_checks",
         "macos_secondary",
     }
     for job_name in sorted(save_producers | readonly_consumers):
@@ -542,37 +528,27 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         check_path = ROOT / ".github" / "workflows" / "check.yml"
         workflow_text = check_path.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
         assert_secondary_jobs_restore_cargo_nextest_cache(self)
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only(self)
 
-        windows_static = job_body("windows_static")
+        windows_static = extract_workflow_job_body(workflow_text, "windows_static")
         self.assertNotIn("cargo-nextest", windows_static)
 
-        windows_build = job_body("windows_build")
+        windows_build = extract_workflow_job_body(workflow_text, "windows_build")
         self.assertIn(
             '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
             windows_build,
         )
         self.assertIn("${{ runner.temp }}/windows-nextest-list.json", windows_build)
         for guarded_job in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
-            body = job_body(guarded_job)
+            body = extract_workflow_job_body(workflow_text, guarded_job)
             self.assertIn("id: prune_target_cache", body)
             self.assertIn(
                 "steps.prune_target_cache.outputs.should_save == 'true'",
                 body,
             )
 
-        windows_shard = job_body("windows_shard")
+        windows_shard = extract_workflow_job_body(workflow_text, "windows_shard")
         self.assertIn(
             '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
             windows_shard,

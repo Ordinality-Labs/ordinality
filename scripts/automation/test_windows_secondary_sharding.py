@@ -9,49 +9,24 @@ import textwrap
 import unittest
 from pathlib import Path
 
+try:
+    from scripts.automation.harness_helpers import (
+        git as _git,
+        parse_kv as _parse_kv,
+        write_stub_binary as _write_stub_binary,
+    )
+except ModuleNotFoundError:
+    from harness_helpers import (
+        git as _git,
+        parse_kv as _parse_kv,
+        write_stub_binary as _write_stub_binary,
+    )
+
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 SCOPE_SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 BASH = shutil.which("bash") or "bash"
-
-
-def _write_stub_binary(bin_dir: Path, name: str, python_body: str) -> None:
-    impl_path = bin_dir / f"{name}_stub.py"
-    impl_path.write_text(python_body, encoding="utf-8")
-    if os.name == "nt":
-        wrapper = bin_dir / f"{name}.cmd"
-        wrapper.write_text(
-            f'@echo off\r\n"{sys.executable}" "{impl_path}" %*\r\n',
-            encoding="utf-8",
-        )
-    else:
-        wrapper = bin_dir / name
-        wrapper.write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{impl_path}" "$@"\n',
-            encoding="utf-8",
-        )
-        wrapper.chmod(0o755)
-
-
-def _git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip()
-
-
-def _parse_kv(text: str) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if "=" in line:
-            key, value = line.split("=", 1)
-            parsed[key] = value
-    return parsed
 
 
 def _job_body(workflow_text: str, job_name: str) -> str:
