@@ -833,6 +833,40 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                 violations = find_zero_download_orientation_violations(synthetic_text)
                 self.assertTrue(violations, f"expected violation for {label}")
 
+    def test_agents_md_ci_parity_rules_stay_in_sync(self) -> None:
+        agents_text = AGENTS_MD_PATH.read_text(encoding="utf-8")
+        for token in (
+            "action_cold",
+            "scripts/fetch-release-binary.sh",
+            "deploy/helm/*",
+            "helm lint",
+            "docs/prototypes/run_browser_tests.py",
+        ):
+            self.assertIn(
+                token,
+                agents_text,
+                f"AGENTS.md must reference {token!r} to stay in sync with CI",
+            )
+
+        for line in agents_text.splitlines():
+            if "cache_pruning" in line:
+                for job in (
+                    "windows_secondary_fault_build",
+                    "windows_secondary_no_default_build",
+                    "macos_build",
+                ):
+                    self.assertNotIn(
+                        job,
+                        line,
+                        f"AGENTS.md must not claim cache_pruning bypasses full-ci on {job}",
+                    )
+            if "linux_appliance_container" in line:
+                self.assertNotIn(
+                    "test_ci_runner.py",
+                    line,
+                    "AGENTS.md linux_appliance_container bullet must not list test_ci_runner.py",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
