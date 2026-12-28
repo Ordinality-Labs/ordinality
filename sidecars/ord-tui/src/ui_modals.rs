@@ -165,7 +165,7 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("  d (on Status / Log)    : Describe `@` or selected revision"),
         Line::from("  c / n / D (Status/Log) : Switch / Create / Delete branch"),
         Line::from("  x (on Status)          : Dry-run restore selected file (`ord restore`)"),
-        Line::from("  S / R (on Log)         : Dry-run Squash / Rebase selected revision"),
+        Line::from("  S / R / A (on Log)     : Dry-run Squash / Rebase / Abandon revision"),
         Line::from("  t / m (on Conflicts)   : Resolve `--take <side>` / `--mark-resolved`"),
         Line::from("  u (on Agents)          : Dry-run preview of `ord undo --run`"),
         Line::from("  u (other tabs) / U     : Dry-run preview of `ord undo` / `ord redo`"),
