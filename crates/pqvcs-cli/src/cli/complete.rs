@@ -28,6 +28,12 @@ use super::help::CLI_LONG_ABOUT;
 use super::GlobalArgs;
 use crate::commands::version;
 
+mod templates;
+
+use self::templates::complete_templates;
+#[cfg(test)]
+pub(super) use self::templates::complete_templates_in_dir;
+
 /// Maximum number of recent revisions traversed during revision completion so
 /// large repositories stay bounded and responsive.
 pub(crate) const MAX_RECENT_REVISIONS: usize = 32;
@@ -348,13 +354,13 @@ fn classify_top_subcommand(
 }
 
 /// Builds a lightweight shallow root `clap::Command` containing [`GlobalArgs`]
-/// and 51 top-level command stubs from [`TopCommand::ALL`] without subcommand
+/// and 53 top-level command stubs from [`TopCommand::ALL`] without subcommand
 /// arguments, nested subcommands, or categorized help templates.
 ///
 /// When `expand_help_subcommand` is `false` (normal top-level completion outside
 /// `ord help`), disables `clap`'s automatic `help` subtree cloning and adds a
 /// single lightweight `help` stub instead so `cmd.build()` does not duplicate
-/// all 51 subcommands.
+/// all 53 subcommands.
 pub(super) fn build_shallow_completion_command(expand_help_subcommand: bool) -> ClapCommand {
     let mut root = GlobalArgs::augment_args(
         ClapCommand::new("ord")
@@ -484,8 +490,13 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             }
             _ => nested,
         }),
-        "show" | "log" | "evolog" | "describe" | "split" => {
+        "show" | "evolog" | "describe" | "split" => {
             with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
+        }
+        "log" => {
+            let sub =
+                with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions));
+            with_arg_completer(sub, "template", ArgValueCompleter::new(complete_templates))
         }
         "diff" => with_args_completer(
             sub,
@@ -510,7 +521,7 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             &["revision", "from", "into"],
             ArgValueCompleter::new(complete_revisions),
         ),
-        "merge" | "abandon" | "cherry-pick" => {
+        "merge" | "abandon" | "cherry-pick" | "revert" => {
             with_arg_completer(sub, "revisions", ArgValueCompleter::new(complete_revisions))
         }
         "duplicate" => with_args_completer(
@@ -726,7 +737,9 @@ pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<Comp
 
     // Bounded BFS over recent changes reachable from `@` and local branch tips.
     let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    queue.push_back(view.working_copy.clone());
+    for (_, rev_id) in view.all_working_copies() {
+        queue.push_back(rev_id.clone());
+    }
     for (_, rev_id) in view.branches() {
         queue.push_back(rev_id.clone());
     }

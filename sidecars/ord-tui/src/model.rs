@@ -852,6 +852,23 @@ pub struct RedoOpData {
     pub working_copy_summary: Option<WcDiffSummary>,
 }
 
+/// Payload of `ord abandon [--dry-run] --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AbandonData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub abandoned_count: usize,
+    #[serde(default)]
+    pub replayed_descendants: usize,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+}
+
 /// Shorten a hex, digest (`sha384:...`), or change ID for compact terminal display.
 pub fn short_id(id: &str, len: usize) -> &str {
     let body = id.split_once(':').map_or(id, |(_, rest)| rest);

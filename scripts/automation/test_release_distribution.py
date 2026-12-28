@@ -833,12 +833,16 @@ exit 1
                     [
                         f"{'1' * 64}  ord-v0.1.0-x86_64-apple-darwin.tar.gz",
                         f"{'2' * 64}  pqvcs-sign-v0.1.0-x86_64-apple-darwin.tar.gz",
+                        f"{'9' * 64}  ord-tui-v0.1.0-x86_64-apple-darwin.tar.gz",
                         f"{'3' * 64}  ord-v0.1.0-aarch64-apple-darwin.tar.gz",
                         f"{'4' * 64}  pqvcs-sign-v0.1.0-aarch64-apple-darwin.tar.gz",
+                        f"{'a' * 64}  ord-tui-v0.1.0-aarch64-apple-darwin.tar.gz",
                         f"{'5' * 64}  ord-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
                         f"{'6' * 64}  pqvcs-sign-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+                        f"{'b' * 64}  ord-tui-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
                         f"{'7' * 64}  ord-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
                         f"{'8' * 64}  pqvcs-sign-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+                        f"{'c' * 64}  ord-tui-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
                     ]
                 )
                 + "\n",
@@ -864,18 +868,14 @@ exit 1
             self.assertEqual(proc.returncode, 0, proc.stderr)
             formula = out.read_text(encoding="utf-8")
             self.assertIn('version "0.1.0"', formula)
-            self.assertIn("ord-v0.1.0-x86_64-apple-darwin.tar.gz", formula)
-            self.assertIn("pqvcs-sign-v0.1.0-x86_64-apple-darwin.tar.gz", formula)
-            self.assertIn("ord-v0.1.0-aarch64-apple-darwin.tar.gz", formula)
-            self.assertIn("pqvcs-sign-v0.1.0-aarch64-apple-darwin.tar.gz", formula)
-            self.assertIn("ord-v0.1.0-x86_64-unknown-linux-gnu.tar.gz", formula)
-            self.assertIn("pqvcs-sign-v0.1.0-x86_64-unknown-linux-gnu.tar.gz", formula)
-            self.assertIn("ord-v0.1.0-aarch64-unknown-linux-gnu.tar.gz", formula)
-            self.assertIn("pqvcs-sign-v0.1.0-aarch64-unknown-linux-gnu.tar.gz", formula)
+            for target in ("x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+                for tool in ("ord", "pqvcs-sign", "ord-tui"):
+                    self.assertIn(f"{tool}-v0.1.0-{target}.tar.gz", formula)
             self.assertEqual(formula.count("on_intel do"), 2)
             self.assertEqual(formula.count("on_arm do"), 2)
             self.assertIn('bin.install_symlink "ord" => "ordinality"', formula)
             self.assertIn("ordinality version --json", formula)
+            self.assertIn("ord-tui --version --json", formula)
             self.assertIn('bash_completion.install "completions/pqvcs-sign.bash" => "pqvcs-sign"', formula)
             self.assertIn('zsh_completion.install "completions/_pqvcs-sign"', formula)
             self.assertIn('fish_completion.install "completions/pqvcs-sign.fish"', formula)

@@ -12,8 +12,9 @@ use clap::Command as ClapCommand;
 use super::dispatch::TopCommand;
 use crate::term::{ColorChoice, Style, Verbosity};
 
-pub(super) const CLI_SHORT_AFTER_HELP: &str =
-    "Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.";
+pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
+Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
@@ -73,6 +74,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "merge",
             "duplicate",
             "cherry-pick",
+            "revert",
             "resolve",
         ],
     },
@@ -137,7 +139,9 @@ fn styled_cli_after_help() -> StyledStr {
         out,
         "{header}Additional help topics:{header:#}\n  \
          {literal}ord help revsets{literal:#}     Complete revset syntax, operators, and all 24 functions\n  \
-         {literal}ord help templates{literal:#}   Complete log template placeholders, combinators, and styling rules"
+         {literal}ord help templates{literal:#}   Complete log template placeholders, combinators, and styling rules\n\n\
+         {header}Interactive terminal UI:{header:#}\n  \
+         {literal}ord-tui{literal:#}              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)"
     );
     out
 }
@@ -351,7 +355,10 @@ pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local enrollment pins, signed
 pub(super) const CLI_AFTER_HELP: &str = "\
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 24 functions
-  ord help templates   Complete log template placeholders, combinators, and styling rules";
+  ord help templates   Complete log template placeholders, combinators, and styling rules
+
+Interactive terminal UI:
+  ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)";
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide
@@ -427,8 +434,20 @@ pub(super) const TEMPLATES_HELP: &str = "\
 Ordinality Log Template Syntax Guide
 
 USAGE
-  ord log -T '<TEMPLATE>'
-  ord config set log.template '<TEMPLATE>'
+  ord log -T '<TEMPLATE|PRESET|ALIAS>'
+  ord config set log.template '<TEMPLATE|PRESET|ALIAS>'
+  ord config set template-alias.<name> '<TEMPLATE>'
+
+BUILT-IN PRESETS
+  oneline                  Single-line change ID, branches/tags, and first-line description
+  compact                  Short change ID, revision, timestamp, branches/tags, status, first line
+  detailed                 Change ID, revision, timestamp, signer, metadata, and full description
+  full                     Full change and revision IDs, parents, metadata, and full description
+
+TEMPLATE ALIASES
+  Define reusable named templates with 'ord config set [--global|--local] template-alias.<name> <value>'.
+  Local aliases override global aliases. Aliases may reference built-in presets or chain to other
+  aliases (up to 16 hops; cycles are rejected). Built-in preset names cannot be shadowed.
 
 PLACEHOLDERS (20 canonical + 4 shorthands)
   {change_id}              Full 32-character Change_ID (shortest-unique prefix highlighted)
@@ -476,6 +495,10 @@ STYLING & COLOR
   - All untrusted repository bytes are escaped before rendering
 
 EXAMPLES
+  ord log -T oneline
+  ord log -T compact
+  ord config set --global template-alias.short '{change_id_short} {branches} {description_first_line}'
+  ord log -T short
   ord log -T '{working_copy} {change_id_short} {time} {branches} {description}'
   ord log -T 'if(empty, \"(empty)\", description_first_line)'
   ord log -T 'separate(\" \", change_id_short, label(\"warning\", conflict), truncate_end(50, description_first_line))'
