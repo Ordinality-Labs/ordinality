@@ -31,6 +31,48 @@ MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 FORBIDDEN_SPEC_REF_RE = re.compile(r"(?:\.kiro/|docs/decisions-log\.md)")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 BRACE_GROUP_RE = re.compile(r"\{([^{}]+)\}")
+ALLOWED_CONTACT_EMAIL_DOMAINS: frozenset[str] = frozenset({"ordinality.dev"})
+CONTACT_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-/])"
+    r"([A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}))"
+    r"(?![A-Za-z0-9._%+-])"
+)
+
+
+def scan_contact_email_domains(
+    rel_path: str,
+    text: str,
+    *,
+    allowed_domains: frozenset[str] = ALLOWED_CONTACT_EMAIL_DOMAINS,
+) -> list[str]:
+    """Validate contact email domains outside fenced code blocks against an offline allowlist."""
+    violations: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    allowed_str = ", ".join(sorted(allowed_domains))
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        fence_match = FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if fence_char is None:
+                fence_char, fence_len = marker[0], len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and not line[fence_match.end():].strip():
+                fence_char, fence_len = None, 0
+            continue
+        if fence_char is not None:
+            continue
+
+        for match in CONTACT_EMAIL_RE.finditer(line):
+            email = match.group(1)
+            domain = match.group(2).rstrip(".").lower()
+            if domain not in allowed_domains:
+                violations.append(
+                    f"{rel_path}:{lineno}: unapproved contact email domain `{domain}` in `{email}` "
+                    f"(allowed: {allowed_str})"
+                )
+
+    return violations
 
 
 def iter_spec_markdown_files(repo_root: Path) -> list[Path]:
