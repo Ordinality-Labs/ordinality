@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::history::Conflict;
@@ -163,18 +162,21 @@ mod reference_flat {
             return Ok(TreeMergeResult {
                 tree: ours_tree.clone(),
                 conflicts: conflict_paths(store, ours_tree)?,
+                auto_resolved: Vec::new(),
             });
         }
         if ours_tree == base_tree {
             return Ok(TreeMergeResult {
                 tree: theirs_tree.clone(),
                 conflicts: conflict_paths(store, theirs_tree)?,
+                auto_resolved: Vec::new(),
             });
         }
         if theirs_tree == base_tree {
             return Ok(TreeMergeResult {
                 tree: ours_tree.clone(),
                 conflicts: conflict_paths(store, ours_tree)?,
+                auto_resolved: Vec::new(),
             });
         }
 
@@ -226,10 +228,15 @@ mod reference_flat {
             }
 
             let composed = flat_compose_with_guard(store, b, o, t)?;
-            match resolve_expr(store, hash_alg, composed, origin, true)? {
+            match resolve_expr(store, hash_alg, composed, origin, true, None, 0)? {
                 MergedPath::Absent => {}
                 MergedPath::Clean(entry) => {
                     result_flat.insert(path.to_vec(), entry);
+                }
+                MergedPath::AutoResolved(entry_opt) => {
+                    if let Some(entry) = entry_opt {
+                        result_flat.insert(path.to_vec(), entry);
+                    }
                 }
                 MergedPath::Conflict(entry) => {
                     result_flat.insert(path.to_vec(), entry);
@@ -256,10 +263,15 @@ mod reference_flat {
             let t = entry_at(store, theirs_tree, &path)?;
 
             let composed = flat_compose_with_guard(store, b.as_ref(), o.as_ref(), t.as_ref())?;
-            match resolve_expr(store, hash_alg, composed, origin, false)? {
+            match resolve_expr(store, hash_alg, composed, origin, false, None, 0)? {
                 MergedPath::Absent => {}
                 MergedPath::Clean(entry) => {
                     result_flat.insert(path, entry);
+                }
+                MergedPath::AutoResolved(entry_opt) => {
+                    if let Some(entry) = entry_opt {
+                        result_flat.insert(path, entry);
+                    }
                 }
                 MergedPath::Conflict(entry) => {
                     result_flat.insert(path.clone(), entry);
@@ -272,46 +284,12 @@ mod reference_flat {
         Ok(TreeMergeResult {
             tree,
             conflicts: conflicts.into_iter().collect(),
+            auto_resolved: Vec::new(),
         })
     }
 }
 
-pub(super) struct CountingStore {
-    pub(super) inner: MemoryStore,
-    pub(super) gets: RefCell<Vec<ObjectId>>,
-}
-
-impl CountingStore {
-    pub(super) fn new() -> Self {
-        Self {
-            inner: MemoryStore::new(HashAlgorithm::Sha384),
-            gets: RefCell::new(Vec::new()),
-        }
-    }
-
-    pub(super) fn clear_gets(&self) {
-        self.gets.borrow_mut().clear();
-    }
-
-    pub(super) fn get_count(&self, id: &ObjectId) -> usize {
-        self.gets.borrow().iter().filter(|x| *x == id).count()
-    }
-}
-
-impl ObjectStore for CountingStore {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        self.gets.borrow_mut().push(id.clone());
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
+pub(super) use pqvcs_kernel_test_support::CountingStore;
 
 fn assert_differential_eq(
     store: &MemoryStore,
@@ -556,7 +534,7 @@ fn differential_empty_dirs_deletions_collisions_and_virtual_bases() {
 
 #[test]
 fn skips_untouched_subtrees_without_reading_child_trees() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let base = store_tree(
         &store,
         &[
@@ -586,7 +564,7 @@ fn skips_untouched_subtrees_without_reading_child_trees() {
     let untouched_a_id = root_tree.get(b"untouched_a").unwrap().target.clone();
     let untouched_b_id = root_tree.get(b"untouched_b").unwrap().target.clone();
 
-    store.clear_gets();
+    store.reset();
     let mut cache = TreeCache::new(&store);
     let res = merge_trees_with_cache(
         &mut cache,
@@ -600,12 +578,12 @@ fn skips_untouched_subtrees_without_reading_child_trees() {
 
     assert!(res.conflicts.is_empty());
     assert_eq!(
-        store.get_count(&untouched_a_id),
+        store.get_count_for(&untouched_a_id),
         0,
         "untouched_a child tree should never be read"
     );
     assert_eq!(
-        store.get_count(&untouched_b_id),
+        store.get_count_for(&untouched_b_id),
         0,
         "untouched_b child tree should never be read"
     );
@@ -613,7 +591,7 @@ fn skips_untouched_subtrees_without_reading_child_trees() {
 
 #[test]
 fn first_conflict_path_stops_lexicographically_and_memoizes_clean_subtrees() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let clean_file = store_file(
         &store,
         HashAlgorithm::Sha384,
@@ -688,28 +666,28 @@ fn first_conflict_path_stops_lexicographically_and_memoizes_clean_subtrees() {
     .unwrap();
     let root_clean_id = store.put(&root_clean.encode().unwrap()).unwrap();
 
-    store.clear_gets();
+    store.reset();
     let mut cache = TreeCache::new(&store);
 
     // First call: scans `aaa` (marks clean), hits `foo-bar` BEFORE `foo/z.txt`,
     // and never reads `foo` or `zzz`.
     let first = first_conflict_path_with_cache(&mut cache, &root_conflict_id).unwrap();
     assert_eq!(first, Some(b"foo-bar".to_vec()));
-    assert_eq!(store.get_count(&aaa_id), 1);
-    assert_eq!(store.get_count(&foo_id), 0);
-    assert_eq!(store.get_count(&zzz_id), 0);
+    assert_eq!(store.get_count_for(&aaa_id), 1);
+    assert_eq!(store.get_count_for(&foo_id), 0);
+    assert_eq!(store.get_count_for(&zzz_id), 0);
 
     // Second call on a clean root sharing `aaa`: `aaa` is skipped in O(1)
     // without another store read.
     let second = first_conflict_path_with_cache(&mut cache, &root_clean_id).unwrap();
     assert_eq!(second, None);
-    assert_eq!(store.get_count(&aaa_id), 1);
+    assert_eq!(store.get_count_for(&aaa_id), 1);
 
     // Third call on the same clean root: even root_clean_id is skipped.
-    store.clear_gets();
+    store.reset();
     let third = first_conflict_path_with_cache(&mut cache, &root_clean_id).unwrap();
     assert_eq!(third, None);
-    assert_eq!(store.get_count(&root_clean_id), 0);
+    assert_eq!(store.get_count_for(&root_clean_id), 0);
 }
 
 #[test]
@@ -788,7 +766,7 @@ fn enforces_tree_budget_depth_limit() {
 
 #[test]
 fn large_binary_merge_rejects_via_prefix_without_loading_all_chunks() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let mut base_bytes = vec![0x00u8; 3 << 20];
     let mut ours_bytes = vec![0x00u8; 3 << 20];
     let mut theirs_bytes = vec![0x00u8; 3 << 20];
@@ -797,19 +775,19 @@ fn large_binary_merge_rejects_via_prefix_without_loading_all_chunks() {
     theirs_bytes[0] = 3;
 
     let base = store_tree(
-        &store.inner,
+        &store.inner(),
         &[(b"asset.bin", EntryKind::File, &base_bytes)],
     );
     let ours = store_tree(
-        &store.inner,
+        &store.inner(),
         &[(b"asset.bin", EntryKind::File, &ours_bytes)],
     );
     let theirs = store_tree(
-        &store.inner,
+        &store.inner(),
         &[(b"asset.bin", EntryKind::File, &theirs_bytes)],
     );
 
-    store.clear_gets();
+    store.reset();
     let res = merge_trees(
         &store,
         HashAlgorithm::Sha384,
@@ -822,7 +800,7 @@ fn large_binary_merge_rejects_via_prefix_without_loading_all_chunks() {
     assert_eq!(res.conflicts, vec![b"asset.bin".to_vec()]);
     // 3 tree gets + 1 manifest get + 1 first-chunk get = 5 gets total
     // (short-circuits on base prefix without loading remaining chunks or ours/theirs).
-    let total_gets = store.gets.borrow().len();
+    let total_gets = store.get_count();
     assert!(
         total_gets <= 6,
         "expected prefix short-circuit, got {total_gets} store.get calls"

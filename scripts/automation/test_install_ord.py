@@ -29,6 +29,10 @@ SIGN_VERSION_JSON = (
     '{"schema":"ordinality.sign.v1","command":"version","ok":true,'
     '"data":{"product":"pqvcs-sign","version":"0.1.0"}}'
 )
+TUI_VERSION_JSON = (
+    '{"schema":"ordinality.tui.v1","command":"version","ok":true,'
+    '"data":{"product":"ord-tui","version":"0.1.0"}}'
+)
 
 
 def _write_exec(path: Path, body: str) -> Path:
@@ -58,6 +62,19 @@ def _make_sign_stub(path: Path, tag: str = "v1") -> Path:
         f"# {tag}\n"
         'if [ "$1" = "--version" ] && [ "$2" = "--json" ]; then\n'
         f"  printf '%s\\n' '{SIGN_VERSION_JSON}'\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n",
+    )
+
+
+def _make_tui_stub(path: Path, tag: str = "v1") -> Path:
+    return _write_exec(
+        path,
+        "#!/bin/sh\n"
+        f"# {tag}\n"
+        'if [ "$1" = "--version" ] && [ "$2" = "--json" ]; then\n'
+        f"  printf '%s\\n' '{TUI_VERSION_JSON}'\n"
         "  exit 0\n"
         "fi\n"
         "exit 1\n",
@@ -235,6 +252,116 @@ class InstallOrdShellTests(unittest.TestCase):
                 (prefix / "pqvcs-sign").read_bytes(), sign_v2.read_bytes()
             )
             self.assertNotEqual(sign_bin.read_bytes(), sign_v2.read_bytes())
+
+    def test_with_tui_discovers_sibling_supports_upgrade_and_refuses_foreign(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ord_bin = _make_ord_stub(root / "build" / "ord", tag="v1")
+            tui_bin = _make_tui_stub(root / "build" / "ord-tui", tag="v1")
+            prefix = root / "prefix"
+
+            res = self._run_sh(
+                ["--bin", str(ord_bin), "--with-tui", "--prefix", str(prefix)],
+                path_env="/usr/bin:/bin",
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue((prefix / "ord").is_file())
+            self.assertTrue((prefix / "ordinality").is_file())
+            self.assertTrue((prefix / "ord-tui").is_file())
+
+            # Replacing ord-tui without --upgrade fails cleanly.
+            tui_v2 = _make_tui_stub(root / "build2" / "ord-tui", tag="v2")
+            refused = self._run_sh(
+                ["--bin", str(ord_bin), "--tui-bin", str(tui_v2), "--prefix", str(prefix)],
+                path_env="/usr/bin:/bin",
+            )
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("--upgrade", refused.stderr)
+
+            # With --upgrade, ord-tui is atomically upgraded.
+            upgraded = self._run_sh(
+                [
+                    "--bin",
+                    str(ord_bin),
+                    "--tui-bin",
+                    str(tui_v2),
+                    "--upgrade",
+                    "--prefix",
+                    str(prefix),
+                ],
+                path_env="/usr/bin:/bin",
+            )
+            self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
+            self.assertIn("upgraded Ordinality ord-tui", upgraded.stdout)
+            self.assertEqual((prefix / "ord-tui").read_bytes(), tui_v2.read_bytes())
+            self.assertNotEqual(tui_bin.read_bytes(), tui_v2.read_bytes())
+
+            # Unidentified file at <prefix>/ord-tui is never overwritten even with --upgrade.
+            foreign_prefix = root / "foreign-prefix"
+            foreign_tui = _write_exec(foreign_prefix / "ord-tui", "#!/bin/sh\necho foreign\n")
+            blocked = self._run_sh(
+                [
+                    "--bin",
+                    str(ord_bin),
+                    "--tui-bin",
+                    str(tui_v2),
+                    "--upgrade",
+                    "--prefix",
+                    str(foreign_prefix),
+                ],
+                path_env="/usr/bin:/bin",
+            )
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("refusing to overwrite", blocked.stderr)
+            self.assertEqual(foreign_tui.read_text(encoding="utf-8"), "#!/bin/sh\necho foreign\n")
+            self.assertFalse((foreign_prefix / "ord").exists())
+
+    def test_with_tui_downloads_and_verifies_prebuilt_archive(self) -> None:
+        target = _host_target_triple()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dist = root / "dist"
+            dist.mkdir()
+            ord_stub = _make_ord_stub(root / "src" / "ord", tag="v1")
+            tui_stub = _make_tui_stub(root / "src" / "ord-tui", tag="v1")
+            ord_archive = dist / f"ord-v0.1.0-{target}.tar.gz"
+            tui_archive = dist / f"ord-tui-v0.1.0-{target}.tar.gz"
+            ord_sha = _create_tar_gz(ord_archive, {"ord": ord_stub})
+            tui_sha = _create_tar_gz(tui_archive, {"ord-tui": tui_stub})
+            (dist / "SHA256SUMS").write_text(
+                f"{ord_sha}  {ord_archive.name}\n{tui_sha}  {tui_archive.name}\n",
+                encoding="utf-8",
+            )
+            gh_dir = root / "gh-bin"
+            gh_log = root / "gh.log"
+            _make_fake_gh(gh_dir, gh_log)
+            prefix = root / "prefix"
+            env = {
+                "PATH": f"{gh_dir}:/usr/bin:/bin",
+                "HOME": str(root),
+                "ORD_RELEASE_BASE_URL": dist.as_uri(),
+            }
+            res = subprocess.run(
+                [
+                    "bash",
+                    str(SH_INSTALLER),
+                    "--with-tui",
+                    "--version",
+                    "v0.1.0",
+                    "--prefix",
+                    str(prefix),
+                ],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue((prefix / "ord").is_file())
+            self.assertTrue((prefix / "ord-tui").is_file())
+            log_text = gh_log.read_text(encoding="utf-8")
+            self.assertIn(f"{tui_archive.name} --repo Ordinality-Labs/ordinality", log_text)
 
     def test_collision_on_pqvcs_sign_aborts_before_writing_any_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -19,9 +19,12 @@ fn assert_no_config_temps(repo_root: &Path) {
 #[test]
 fn config_lock_timeout_ms_get_set_list_and_unset() {
     let ord = OrdHarness::shared("cfg-lock-timeout");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
-    let get_default = ord.run(["config", "get", "lock_timeout_ms", "--json"]);
+    let get_default = ord.run_in_process(["config", "get", "lock_timeout_ms", "--json"]);
     assert_eq!(
         get_default.status.code(),
         Some(0),
@@ -34,11 +37,11 @@ fn config_lock_timeout_ms_get_set_list_and_unset() {
         stdout(&get_default)
     );
 
-    let set_out = ord.run(["config", "set", "lock_timeout_ms", "2500"]);
+    let set_out = ord.run_in_process(["config", "set", "lock_timeout_ms", "2500"]);
     assert_eq!(set_out.status.code(), Some(0), "{}", stderr(&set_out));
     assert_eq!(stdout(&set_out), "lock_timeout_ms = 2500\n");
 
-    let list_json = ord.run(["config", "list", "--local", "--json"]);
+    let list_json = ord.run_in_process(["config", "list", "--local", "--json"]);
     assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
     assert!(
         stdout(&list_json).contains("\"lock_timeout_ms\":2500"),
@@ -46,10 +49,10 @@ fn config_lock_timeout_ms_get_set_list_and_unset() {
         stdout(&list_json)
     );
 
-    let bad = ord.run(["config", "set", "lock_timeout_ms", "abc"]);
+    let bad = ord.run_in_process(["config", "set", "lock_timeout_ms", "abc"]);
     assert_eq!(bad.status.code(), Some(1));
 
-    let unset_out = ord.run(["config", "unset", "lock_timeout_ms", "--json"]);
+    let unset_out = ord.run_in_process(["config", "unset", "lock_timeout_ms", "--json"]);
     assert_eq!(unset_out.status.code(), Some(0), "{}", stderr(&unset_out));
     assert!(
         stdout(&unset_out).contains("\"value\":null"),
@@ -66,7 +69,10 @@ fn config_lock_timeout_ms_get_set_list_and_unset() {
 #[test]
 fn lock_timeout_flag_reports_escaped_holder_diagnostics_and_stable_json_kind() {
     let ord = OrdHarness::shared("cli-lock-timeout");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
 
     let held = pqvcs_cli::repo::Repo::open_with_options(
         &ord.work(),

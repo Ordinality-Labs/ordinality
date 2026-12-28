@@ -11,7 +11,7 @@
 #   scripts/check.sh --ci-shard <1-2> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
-#   --with-debuginfo opt back into line-tables-only debuginfo (overrides default debug=0)
+#   --with-debuginfo opt back into line-tables-only debuginfo (overrides CI default debug=0; local runs inherit Cargo.toml)
 #   --worker         local static checks plus targeted tests, not full CI
 #   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, and build the qualification and E5 adapters
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
@@ -334,7 +334,7 @@ fi
 if [[ -n "$with_debuginfo" ]]; then
     export CARGO_PROFILE_DEV_DEBUG="line-tables-only"
     export CARGO_PROFILE_TEST_DEBUG="line-tables-only"
-else
+elif [[ -n "${CI:-}" ]]; then
     if [[ -z "${CARGO_PROFILE_DEV_DEBUG:-}" ]]; then
         export CARGO_PROFILE_DEV_DEBUG=0
     fi

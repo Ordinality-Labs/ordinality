@@ -366,27 +366,19 @@ fn pending_and_conflict_written_records_in_delta_only_scan() {
 
 #[test]
 fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fallbacks() {
-    struct CountingStore<'a> {
-        inner: &'a dyn ObjectStore,
-        tree_gets: std::cell::RefCell<Vec<ObjectId>>,
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
-    impl ObjectStore for CountingStore<'_> {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.inner.put(encoded)
-        }
-
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            let bytes = self.inner.get(id)?;
-            if Tree::decode(&bytes).is_ok() {
-                self.tree_gets.borrow_mut().push(id.clone());
-            }
-            Ok(bytes)
-        }
-
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
+    fn tree_gets<S: ObjectStore>(store: &CountingStore<S>) -> Vec<ObjectId> {
+        store
+            .get_ids()
+            .into_iter()
+            .filter(|id| {
+                store
+                    .inner()
+                    .get(id)
+                    .is_ok_and(|bytes| Tree::decode(&bytes).is_ok())
+            })
+            .collect()
     }
 
     let mut f = setup();
@@ -404,10 +396,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
     assert_eq!(loaded.base_tree, Some(rev.tree.clone()));
     assert!(!loaded.has_empty_dirs());
 
-    let clean_store = CountingStore {
-        inner: f.repo.store(),
-        tree_gets: std::cell::RefCell::new(Vec::new()),
-    };
+    let clean_store = CountingStore::new(f.repo.store());
     let clean = scan_revision_with_store_and_rules_inner(
         &f.repo,
         &f.idx,
@@ -424,20 +413,18 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
     )
     .unwrap();
     assert!(clean.changed.is_none());
+    let clean_tree_gets = tree_gets(&clean_store);
     assert!(
-        clean_store.tree_gets.borrow().is_empty(),
+        clean_tree_gets.is_empty(),
         "clean scan with matching base_tree must decode zero Tree objects, got {}",
-        clean_store.tree_gets.borrow().len()
+        clean_tree_gets.len()
     );
     assert_eq!(clean.snapshot_tree.as_ref().unwrap().entries.len(), 32);
 
     // 2. Single-file edit at depth 2 decodes ONLY O(depth) = 3 ancestor trees
     // (root, d1, d1/s2) out of 21 total trees.
     write(&f, "d1/s2/a.txt", b"edited-content");
-    let edit_store = CountingStore {
-        inner: f.repo.store(),
-        tree_gets: std::cell::RefCell::new(Vec::new()),
-    };
+    let edit_store = CountingStore::new(f.repo.store());
     let edited = scan_revision_with_store_and_rules_inner(
         &f.repo,
         &f.idx,
@@ -454,11 +441,12 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
     )
     .unwrap();
     assert!(edited.changed.is_some());
+    let edit_tree_gets = tree_gets(&edit_store);
     assert_eq!(
-        edit_store.tree_gets.borrow().len(),
+        edit_tree_gets.len(),
         3,
         "depth-2 edit must read only 3 ancestor trees, got {:?}",
-        edit_store.tree_gets.borrow().len()
+        edit_tree_gets.len()
     );
     snap(&mut f);
     assert_eq!(tree(&f).get("d1/s2/a.txt"), Some(&file("edited-content")));
@@ -467,10 +455,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
     let mut legacy = WcState::load(&f.repo).unwrap();
     legacy.set_base_tree(None, 0);
     legacy.save(&f.repo).unwrap();
-    let legacy_store = CountingStore {
-        inner: f.repo.store(),
-        tree_gets: std::cell::RefCell::new(Vec::new()),
-    };
+    let legacy_store = CountingStore::new(f.repo.store());
     let legacy_scan =
         scan_revision_with_store(&f.repo, &f.idx, &[], &legacy_store, GitWcRules::default())
             .unwrap();
@@ -480,29 +465,23 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         "missing base_tree must trigger save_state backfill"
     );
     assert!(
-        legacy_store.tree_gets.borrow().len() >= 21,
+        tree_gets(&legacy_store).len() >= 21,
         "stale/missing base_tree must fall back to full flatten"
     );
     record_scan(&f.repo, &mut f.idx, &f.device, legacy_scan).unwrap();
-    let after_backfill = CountingStore {
-        inner: f.repo.store(),
-        tree_gets: std::cell::RefCell::new(Vec::new()),
-    };
+    let after_backfill = CountingStore::new(f.repo.store());
     let fast_again =
         scan_revision_with_store(&f.repo, &f.idx, &[], &after_backfill, GitWcRules::default())
             .unwrap();
     assert!(fast_again.changed.is_none());
     assert!(
-        after_backfill.tree_gets.borrow().is_empty(),
+        tree_gets(&after_backfill).is_empty(),
         "scan after backfill must decode zero trees"
     );
 
     // 4. git_rules.sparse falls back to flatten and preserves sparse entries.
     fs::remove_file(root(&f).join("d0/s0/a.txt")).unwrap();
-    let sparse_store = CountingStore {
-        inner: f.repo.store(),
-        tree_gets: std::cell::RefCell::new(Vec::new()),
-    };
+    let sparse_store = CountingStore::new(f.repo.store());
     let sparse_rules = GitWcRules {
         sparse: vec![b"d0/s0/a.txt".to_vec()],
         ..GitWcRules::default()
@@ -514,7 +493,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         "sparse skip-worktree path must be preserved even when absent on disk"
     );
     assert!(
-        sparse_store.tree_gets.borrow().len() >= 21,
+        tree_gets(&sparse_store).len() >= 21,
         "sparse rules must fall back to full flatten"
     );
     write(&f, "d0/s0/a.txt", &[0, 0, 1]);
@@ -539,10 +518,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
     snap(&mut f);
     let empty_state = WcState::load(&f.repo).unwrap();
     assert!(empty_state.has_empty_dirs());
-    let empty_store = CountingStore {
-        inner: f.repo.store(),
-        tree_gets: std::cell::RefCell::new(Vec::new()),
-    };
+    let empty_store = CountingStore::new(f.repo.store());
     let empty_scan = scan_revision_with_store_and_rules_inner(
         &f.repo,
         &f.idx,
@@ -560,7 +536,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
     .unwrap();
     assert!(empty_scan.changed.is_none());
     assert!(
-        !empty_store.tree_gets.borrow().is_empty(),
+        !tree_gets(&empty_store).is_empty(),
         "opaque empty directory must fall back to flatten"
     );
     assert!(empty_scan
