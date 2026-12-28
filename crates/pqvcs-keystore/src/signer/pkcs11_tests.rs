@@ -90,8 +90,8 @@ fn pkcs11_open_with_options_returns_actionable_error_when_feature_disabled() {
         KeyStoreError::Backend { backend, reason } => {
             assert_eq!(backend, "pkcs11");
             assert!(
-                reason.contains("--features pkcs11"),
-                "expected '--features pkcs11' in error reason, got: {reason}"
+                reason.contains("--features native-pkcs11") && reason.contains("--features pkcs11"),
+                "expected '--features native-pkcs11' and '--features pkcs11' in error reason, got: {reason}"
             );
             assert!(
                 reason.contains(PKCS11_HELPER_VAR) && reason.contains(PKCS11_TOKEN_DIR_VAR),
