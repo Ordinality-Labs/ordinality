@@ -1,5 +1,6 @@
 //! CLI integration tests for `ord rebase`, `ord merge`, and `ord duplicate`.
 
+use std::ffi::OsStr;
 use std::fs;
 
 use pqvcs_cli::keys::device_signer;
@@ -1232,12 +1233,9 @@ fn merge_non_tty_without_message_records_empty_description_without_editor() {
     );
     set_branch_and_wc(&ord, b"theirs", theirs_id, None);
 
-    let out = ord
-        .command(["merge", "theirs"])
-        .env("VISUAL", "nonexistent-editor-binary")
-        .env("EDITOR", "nonexistent-editor-binary")
-        .output()
-        .unwrap();
+    let bad_ed = Some(OsStr::new("nonexistent-editor-binary"));
+    let env = [("VISUAL", bad_ed), ("EDITOR", bad_ed)];
+    let out = ord.run_in_process_with_env(&ord.work(), ["merge", "theirs"], &env);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let view = load_view(&ord);
     let merge_id = view.branch(b"main").unwrap();
@@ -1305,11 +1303,11 @@ fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision()
 
     // Run `ord resolve -r <dup1> --tool custom file.txt` on the non-WC revision.
     let template = format!("{} $BASE $LOCAL $REMOTE $MERGED", tool_path.display());
-    let tool_out = ord
-        .command(["resolve", "-r", dup1_prefix, "--tool", "custom", "file.txt"])
-        .env("ORD_MERGETOOL", &template)
-        .output()
-        .unwrap();
+    let tool_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["resolve", "-r", dup1_prefix, "--tool", "custom", "file.txt"],
+        &[("ORD_MERGETOOL", Some(OsStr::new(&template)))],
+    );
     assert!(
         tool_out.status.success(),
         "resolve -r --tool failed: {}",
