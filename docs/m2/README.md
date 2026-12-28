@@ -400,6 +400,14 @@ ord restore --from <Change_ID prefix> <path>
 
 Restore can also print `unmaterialized <path>` and `pending <path>` lines when checkout cannot write a path now.
 
+### `ord clean [--dry-run | -n] [--force | -f] [--ignored] [--too-large] [--json] [<path>...]`
+
+Previews or removes ignored and oversized (`too_large`) untracked working-copy artifacts without touching tracked files, `.ord/`, `.git/`, nested repositories, or `WcState` unmaterialized/pending paths.
+
+- Without `--force` (`-f`), `ord clean` defaults to dry-run preview mode (`--dry-run`) and deletes nothing.
+- Pass `--force` (`-f`) to delete matching files and empty parent directories; restrict the category with `--ignored` or `--too-large`, or scope to specific `<path>...` prefixes.
+- Supports `--json` for `ordinality.cli.v1` structured output.
+
 ### `ord shelve <push | list | show | apply | pop | drop>`
 
 Parks and reapplies uncommitted working-copy edits as named local shelves under `.ord/shelves/<name>.json` without creating a saved revision or running `pre-save` hooks.
@@ -892,9 +900,9 @@ Generates a shell completion script for `bash`, `zsh`, `fish`, or `powershell` o
 - `ord completions fish` writes Fish `complete -c ord` rules suitable for `~/.config/fish/completions/ord.fish`.
 - `ord completions powershell` writes a `Register-ArgumentCompleter` script suitable for your PowerShell `$PROFILE`.
 
-### `ord file <annotate | show | list | search>`
+### `ord file <annotate | show | list | search | untrack | track | check-ignore>`
 
-Inspects tracked files at any revision without modifying the working copy. Every `ord file` subcommand opens the repository with a shared read lock, takes no snapshot, and records no operations.
+Inspects tracked files at any revision, diagnoses ignore rules, and explicitly tracks or untracks working-copy paths in `@`. Read-only subcommands (`annotate`, `show`, `list`, `search`, `check-ignore`) open the repository with a shared read lock, take no snapshot, and record no operations.
 
 Subcommands:
 
@@ -902,6 +910,9 @@ Subcommands:
 - `ord file show [-r <revision>] <path>`: writes the verified raw bytes of `<path>` at `<revision>` (default `@`) directly to standard output without escaping, keeping binary files and pipes intact.
 - `ord file list [-r <revision>] [--json] [<path>...]`: lists tracked files in `<revision>` (default `@`) in sorted repository-relative order, optionally filtered by `<path>...` prefixes. Use `--json` for `ordinality.cli.v1` output.
 - `ord file search [-r <revision>] [-F | --fixed-strings] [-i | --ignore-case] [--json] <pattern> [<path>...]`: searches tracked text files at `<revision>` (default `@`) using a regular expression (or literal string with `-F` / `--fixed-strings`), skipping binary blobs cleanly. Use `-i` / `--ignore-case` for case-insensitive matching, `<path>...` to restrict by path prefixes, and `--json` for `ordinality.cli.v1` output.
+- `ord file untrack [--dry-run | -n] [--json] <path>...`: stops tracking `<path>...` in `@` without deleting files from disk. Each target must be tracked in `@` and matched by an active ignore rule (for example in `.gitignore` or `.git/info/exclude`). Recorded in the operation log so `ord undo` restores tracking cleanly.
+- `ord file track [--dry-run | -n] [--json] <path>...`: snapshots matching untracked or oversized (`too_large`) working-copy paths into `@` without creating a saved revision.
+- `ord file check-ignore [-v | --verbose] [--json] <path>...`: read-only ignore-rule diagnostics under a shared read lock. Reports whether each path is ignored, its current tracked state in `@`, and with `--verbose` (or `--json`) the matching rule source file, 1-based line number, raw pattern text, and negation flag.
 
 ### `ord blame [-r <revision>] [-L <start,end>] [--json] <path>`
 
