@@ -208,6 +208,55 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     page.locator("#pr-cli-preview").text_content() or "",
                 )
 
+                # Verify shared diffLineStatusLabel helper and PR diff .sr-only labels + aria-hidden signs
+                helper_results = page.evaluate(
+                    """() => ({
+                        add: window.OrdAriaState.diffLineStatusLabel('add'),
+                        del: window.OrdAriaState.diffLineStatusLabel('del'),
+                        ctx: window.OrdAriaState.diffLineStatusLabel('ctx'),
+                        meta: window.OrdAriaState.diffLineStatusLabel('meta'),
+                        hunk: window.OrdAriaState.diffLineStatusLabel('hunk'),
+                    })"""
+                )
+                self.assertEqual(
+                    helper_results,
+                    {"add": "Added line ", "del": "Removed line ", "ctx": "", "meta": "", "hunk": ""},
+                )
+
+                pr_add_rows = page.locator("#pr-diff-lines .pr-diff-line.is-add")
+                pr_del_rows = page.locator("#pr-diff-lines .pr-diff-line.is-del")
+                pr_ctx_rows = page.locator("#pr-diff-lines .pr-diff-line:not(.is-add):not(.is-del)")
+                self.assertGreater(pr_add_rows.count(), 0, "Expected at least one added PR diff row")
+                self.assertGreater(pr_del_rows.count(), 0, "Expected at least one removed PR diff row")
+                self.assertGreater(pr_ctx_rows.count(), 0, "Expected at least one context PR diff row")
+
+                pr_add_sr = page.locator("#pr-diff-lines .pr-diff-line.is-add .sr-only").all_text_contents()
+                self.assertEqual(len(pr_add_sr), pr_add_rows.count())
+                self.assertTrue(all(label == "Added line " for label in pr_add_sr), pr_add_sr)
+
+                pr_del_sr = page.locator("#pr-diff-lines .pr-diff-line.is-del .sr-only").all_text_contents()
+                self.assertEqual(len(pr_del_sr), pr_del_rows.count())
+                self.assertTrue(all(label == "Removed line " for label in pr_del_sr), pr_del_sr)
+
+                self.assertEqual(
+                    page.locator("#pr-diff-lines .pr-diff-line:not(.is-add):not(.is-del) .sr-only").count(),
+                    0,
+                    "Context PR diff rows must omit .sr-only labels",
+                )
+
+                pr_signs_missing_aria_hidden = page.evaluate(
+                    """() => {
+                        const signs = Array.from(document.querySelectorAll('#pr-diff-lines .pr-diff-sign'));
+                        return signs.filter(el => el.getAttribute('aria-hidden') !== 'true').length;
+                    }"""
+                )
+                self.assertGreater(page.locator("#pr-diff-lines .pr-diff-sign").count(), 0)
+                self.assertEqual(
+                    pr_signs_missing_aria_hidden,
+                    0,
+                    f"Expected all .pr-diff-sign elements to have aria-hidden='true', missing on {pr_signs_missing_aria_hidden}",
+                )
+
                 # Toggle --draft updates CLI preview
                 page.locator("#pr-opt-draft").check()
                 self.assertIn("--draft", page.locator("#pr-cli-preview").text_content() or "")
@@ -223,6 +272,42 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 page.locator("#pr-rehearse-btn").click()
                 self.assertIn("ord rehearse pr 1786", page.locator("#pr-cli-output-cmd").text_content() or "")
 
+                # Keyboard focus visibility on forge toggle buttons (WCAG 2.2 SC 2.4.7)
+                page.locator("#pr-forge-github-btn").focus()
+                page.keyboard.press("Tab")
+                for btn_id, nav_key in (
+                    ("#pr-forge-gitlab-btn", "Shift+Tab"),
+                    ("#pr-forge-github-btn", None),
+                ):
+                    focus_state = page.evaluate(
+                        """(selector) => {
+                            const toggle = document.querySelector('.pr-forge-toggle');
+                            const btn = document.querySelector(selector);
+                            const toggleStyle = getComputedStyle(toggle);
+                            const btnStyle = getComputedStyle(btn);
+                            return {
+                                isActive: document.activeElement === btn,
+                                matchesFocusVisible: btn.matches(':focus-visible'),
+                                toggleOverflow: toggleStyle.overflow,
+                                outlineStyle: btnStyle.outlineStyle,
+                                outlineWidth: btnStyle.outlineWidth,
+                                zIndex: btnStyle.zIndex,
+                            };
+                        }""",
+                        btn_id,
+                    )
+                    self.assertTrue(focus_state["isActive"], f"{btn_id} was not focused: {focus_state}")
+                    self.assertTrue(
+                        focus_state["matchesFocusVisible"],
+                        f"{btn_id} did not match :focus-visible: {focus_state}",
+                    )
+                    self.assertEqual(focus_state["toggleOverflow"], "visible", focus_state)
+                    self.assertEqual(focus_state["outlineStyle"], "solid", focus_state)
+                    self.assertEqual(focus_state["outlineWidth"], "2px", focus_state)
+                    self.assertEqual(focus_state["zIndex"], "1", focus_state)
+                    if nav_key is not None:
+                        page.keyboard.press(nav_key)
+
                 # Switch forge to GitLab (glab)
                 page.locator("#pr-forge-gitlab-btn").click()
                 self.assertEqual(
@@ -231,11 +316,16 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertIn("MR !412", page.locator("#pr-detail-title").text_content() or "")
                 self.assertIn("ord pr list --forge gitlab", page.locator("#pr-cli-output-cmd").text_content() or "")
 
-                # Select MR !411 and preview merge
+                # Select MR !411 and preview merge (must remain read-only, not marked merged)
                 page.locator('.pr-list-item[data-pr-number="411"]').click()
                 self.assertIn("MR !411", page.locator("#pr-detail-title").text_content() or "")
                 page.locator("#pr-merge-btn").click()
                 self.assertIn("ord pr merge 411", page.locator("#pr-cli-output-cmd").text_content() or "")
+                self.assertIn('"objects_written": 0', page.locator("#pr-cli-output-pre").text_content() or "")
+                self.assertNotIn(
+                    "merged",
+                    (page.locator('.pr-list-item[data-pr-number="411"]').text_content() or "").lower(),
+                )
 
                 # Switch shell repository to my-team/core-sdk@main and verify PR store updates
                 page.locator("#repo-selector").select_option("my-team/core-sdk@main")
@@ -299,6 +389,139 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 )
                 self.assertFalse(overflow_after, "PR workbench has horizontal overflow after interactions")
 
+                browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        self.assertEqual(console_errors, [])
+        self.assertEqual(page_errors, [])
+
+    def test_pr_workbench_cli_output_keyboard_focus_and_scroll_playwright(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright not installed")
+
+        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        console_errors: list[str] = []
+        page_errors: list[str] = []
+
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+                for width, height in ((1280, 800), (320, 640)):
+                    page = browser.new_page(viewport={"width": width, "height": height})
+                    page.on(
+                        "console",
+                        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                    )
+                    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+                    page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
+                    self.assertTrue(page.locator("#view-pr-workbench.is-active").is_visible())
+
+                    pre = page.locator("#pr-cli-output-pre")
+                    self.assertEqual(pre.get_attribute("tabindex"), "0")
+                    self.assertEqual(pre.get_attribute("role"), "region")
+                    aria_label = (pre.get_attribute("aria-label") or "").strip()
+                    self.assertTrue(aria_label, "Expected non-empty aria-label on #pr-cli-output-pre")
+                    parent_label = (
+                        page.locator(".pr-output-strip").get_attribute("aria-label") or ""
+                    ).strip()
+                    self.assertNotEqual(
+                        aria_label,
+                        parent_label,
+                        "CLI output log aria-label should be distinct from parent section label",
+                    )
+                    self.assertIn("wb-2d-scroll", (pre.get_attribute("class") or "").split())
+
+                    # Run a command to ensure realistic CLI output, then Tab from Run Command into the log.
+                    page.locator("#pr-run-cmd-btn").click()
+                    page.locator("#pr-run-cmd-btn").focus()
+                    page.keyboard.press("Tab")
+
+                    focus_state = page.evaluate(
+                        """() => {
+                            const el = document.getElementById('pr-cli-output-pre');
+                            const cs = getComputedStyle(el);
+                            return {
+                                activeId: document.activeElement ? document.activeElement.id : null,
+                                focusVisible: el.matches(':focus-visible'),
+                                outlineStyle: cs.outlineStyle,
+                                outlineOffset: cs.outlineOffset,
+                                scrollHeight: el.scrollHeight,
+                                clientHeight: el.clientHeight,
+                                scrollWidth: el.scrollWidth,
+                                clientWidth: el.clientWidth,
+                            };
+                        }"""
+                    )
+                    self.assertEqual(
+                        focus_state["activeId"],
+                        "pr-cli-output-pre",
+                        f"Expected Tab from #pr-run-cmd-btn to focus #pr-cli-output-pre at {width}x{height}",
+                    )
+                    self.assertTrue(
+                        focus_state["focusVisible"],
+                        f"Expected :focus-visible on #pr-cli-output-pre at {width}x{height}",
+                    )
+                    self.assertNotEqual(focus_state["outlineStyle"], "none")
+                    self.assertEqual(focus_state["outlineOffset"], "-2px")
+
+                    # Verify vertical keyboard scrolling via ArrowDown.
+                    self.assertGreater(
+                        focus_state["scrollHeight"],
+                        focus_state["clientHeight"],
+                        f"Expected vertical overflow on #pr-cli-output-pre at {width}x{height}",
+                    )
+                    page.keyboard.press("ArrowDown")
+                    page.wait_for_function(
+                        "document.getElementById('pr-cli-output-pre').scrollTop > 0",
+                        timeout=2000,
+                    )
+                    scroll_top = page.evaluate(
+                        "document.getElementById('pr-cli-output-pre').scrollTop"
+                    )
+                    self.assertGreater(
+                        scroll_top,
+                        0,
+                        f"Expected ArrowDown to scroll #pr-cli-output-pre vertically at {width}x{height}",
+                    )
+
+                    # Verify horizontal keyboard scrolling via ArrowRight.
+                    # On 320x640 default output overflows horizontally; on 1280x800 ensure a wide line if needed.
+                    if focus_state["scrollWidth"] <= focus_state["clientWidth"]:
+                        page.evaluate(
+                            """() => {
+                                const el = document.getElementById('pr-cli-output-pre');
+                                el.textContent += '\\n' + 'proof_bundle_digest=' + 'a'.repeat(240);
+                            }"""
+                        )
+                    self.assertGreater(
+                        page.evaluate("document.getElementById('pr-cli-output-pre').scrollWidth"),
+                        page.evaluate("document.getElementById('pr-cli-output-pre').clientWidth"),
+                        f"Expected horizontal overflow on #pr-cli-output-pre at {width}x{height}",
+                    )
+                    page.keyboard.press("ArrowRight")
+                    page.wait_for_function(
+                        "document.getElementById('pr-cli-output-pre').scrollLeft > 0",
+                        timeout=2000,
+                    )
+                    scroll_left = page.evaluate(
+                        "document.getElementById('pr-cli-output-pre').scrollLeft"
+                    )
+                    self.assertGreater(
+                        scroll_left,
+                        0,
+                        f"Expected ArrowRight to scroll #pr-cli-output-pre horizontally at {width}x{height}",
+                    )
+
+                    page.close()
                 browser.close()
         finally:
             server.shutdown()
@@ -397,6 +620,128 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertEqual(
                     page.locator("#toggle-doctor-btn").get_attribute("aria-expanded"), "false"
                 )
+
+                browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        self.assertEqual(console_errors, [])
+        self.assertEqual(page_errors, [])
+
+    def test_pr_workbench_repo_sync_dry_run_and_cli_replay_playwright(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright not installed")
+
+        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        console_errors: list[str] = []
+        page_errors: list[str] = []
+
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                )
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+                # 1. Hash-route startup with non-default repo initializes PR workbench without drift
+                page.goto(
+                    f"http://127.0.0.1:{port}/index.html#pr-workbench?repo=my-team/core-sdk@main",
+                    wait_until="load",
+                )
+                self.assertTrue(page.locator("#view-pr-workbench.is-active").is_visible())
+                self.assertEqual(page.evaluate("window.OrdAppBridge.getRepoId()"), "my-team/core-sdk@main")
+                self.assertEqual(page.evaluate("window.OrdPrWorkbench.getRepository()"), "my-team/core-sdk@main")
+                self.assertTrue(
+                    page.evaluate(
+                        "Boolean(window.ORD_PR_FIXTURES_BY_REPO && window.ORD_PR_FIXTURES_BY_REPO['my-team/core-sdk@main'])"
+                    )
+                )
+                self.assertIn("PR #204", page.locator("#pr-detail-title").text_content() or "")
+
+                # 2. Draft PR fallback proof path uses active repo fixture instead of app-repo default
+                page.locator('.pr-list-item[data-pr-number="199"]').click()
+                self.assertIn("pcc_3b7e2a19.ocp", page.locator("#pr-cli-preview").text_content() or "")
+                self.assertNotIn("pcc_8f2a9c41.ocp", page.locator("#pr-cli-preview").text_content() or "")
+                self.assertIn("pcc_3b7e2a19.ocp", page.locator("#pr-attach-proof-label").text_content() or "")
+
+                page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+                page.locator('.pr-list-item[data-pr-number="1801"]').click()
+                self.assertIn("pcc_5103f0a1.ocp", page.locator("#pr-cli-preview").text_content() or "")
+                self.assertNotIn("pcc_8f2a9c41.ocp", page.locator("#pr-cli-preview").text_content() or "")
+
+                # 3. Switch back to core-sdk, log PR + rehearse + clone + pull commands, verify dry-run merge stays unmerged
+                page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+                page.locator("#pr-rehearse-btn").click()
+                page.locator("#pr-merge-btn").click()
+                self.assertIn('"action": "merge_dry_run"', page.locator("#pr-cli-output-pre").text_content() or "")
+                self.assertNotIn(
+                    "merged",
+                    (page.locator('.pr-list-item[data-pr-number="204"]').text_content() or "").lower(),
+                )
+
+                page.locator('.nav-tab[data-view="git-bridge"]').click()
+                page.locator("#preview-clone-btn").click()
+                page.locator("#preview-pull-btn").click()
+
+                # 4. Open CLI drawer and Replay logged pr, rehearse, clone, and pull entries
+                page.locator("#toggle-cli-btn").click()
+                self.assertTrue(page.locator("#cli-drawer.is-open").is_visible())
+
+                for cmd_str, expected_out in [
+                    ("ord pr merge 204 --dry-run", '"action": "merge_dry_run"'),
+                    ("ord rehearse pr 204", '"read_only": true'),
+                    (
+                        "ord clone https://github.com/my-team/core-sdk.git",
+                        "Planned colocated clone: https://github.com/my-team/core-sdk.git -> ./core-sdk",
+                    ),
+                    ("ord pull --dry-run", "Dry-run pull from origin/main (my-team/core-sdk)"),
+                ]:
+                    before_count = page.locator("#cli-log-entries .cli-entry").count()
+                    replay_btn = page.locator(f'.cli-replay-btn[data-cli-cmd="{cmd_str}"]').first
+                    self.assertTrue(replay_btn.is_visible(), f"Missing Replay button for {cmd_str}")
+                    replay_btn.click()
+                    self.assertEqual(
+                        page.locator("#cli-log-entries .cli-entry").count(),
+                        before_count + 1,
+                        f"Replay did not append entry for {cmd_str}",
+                    )
+                    latest_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                    self.assertIn(expected_out, latest_out)
+                    self.assertNotIn("Local prototype commands:", latest_out)
+
+                # 5. Unknown PR number returns clean local error without throwing
+                page.locator("#cli-command-input").fill("ord pr view 9999")
+                page.locator("#cli-run-btn").click()
+                err_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                self.assertIn("error: no PR #9999 found", err_out)
+
+                # 6. Fallback help includes active repo proof path and all supported command families
+                page.locator("#cli-command-input").fill("ord help")
+                page.locator("#cli-run-btn").click()
+                help_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                self.assertIn(".ord/proofs/pcc_2203c9e1.ocp", help_out)
+                for token in [
+                    "ord stash",
+                    "ord shelve",
+                    "ord sparse",
+                    "ord bisect",
+                    "ord workspace",
+                    "ord pr",
+                    "ord rehearse",
+                    "ord clone https://github.com/my-team/core-sdk.git",
+                    "ord pull --dry-run",
+                ]:
+                    self.assertIn(token, help_out)
 
                 browser.close()
         finally:
