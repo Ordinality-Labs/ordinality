@@ -48,9 +48,9 @@ for installation, quickstart commands, and preview limitations.
   `ord hosted` controls, and opt-in `--features hosted-client` TLS appliance
   sync.
 - [Self-hosted single-tenant governance appliance](https://github.com/Ordinality-Labs/ordinality/blob/main/deploy/appliance/README.md) —
-  opt-in Docker Compose governance appliance (`pqvcs-m8-production-service`,
-  `pqvcs-hosted-service` daemons, and `pqvcs-appliance`) paired with
-  `--features hosted-client` `ord` builds.
+  opt-in Docker Compose governance appliance (policy and proof intake, witness,
+  custody, and telemetry services) paired with `--features hosted-client` `ord`
+  builds.
 - [Signing CLI user guide](onramp/index.html) — signing and verifying release
   files and CI artifacts with `pqvcs-sign`.
 - [GitHub Action: `pqvcs-sign`](https://github.com/Ordinality-Labs/ordinality/blob/main/actions/sign/README.md) — source-available
