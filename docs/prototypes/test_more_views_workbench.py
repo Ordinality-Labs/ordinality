@@ -223,6 +223,63 @@ def _verify_agent_guardrails_menu_flow(page, screenshots_dir: Path | None) -> No
     page.locator("#agent-mode-diff-btn").click()
     assert "UNIFIED DIFF" in page.locator("#agent-pane-label").inner_text().upper()
 
+    # Verify screen-reader-only line status labels and aria-hidden signs in Agent Guardrails unified diff
+    agent_add_rows = page.locator("#agent-pane-body .udiff-line.udiff-add")
+    agent_del_rows = page.locator("#agent-pane-body .udiff-line.udiff-del")
+    agent_meta_rows = page.locator("#agent-pane-body .udiff-line.udiff-meta")
+    agent_hunk_rows = page.locator("#agent-pane-body .udiff-line.udiff-hunk")
+    agent_ctx_rows = page.locator(
+        "#agent-pane-body .udiff-line:not(.udiff-add):not(.udiff-del):not(.udiff-meta):not(.udiff-hunk)"
+    )
+    assert agent_add_rows.count() > 0, "Expected at least one added Agent Guardrails diff row"
+    assert agent_del_rows.count() > 0, "Expected at least one removed Agent Guardrails diff row"
+    assert agent_meta_rows.count() > 0, "Expected at least one meta Agent Guardrails diff row"
+    assert agent_hunk_rows.count() > 0, "Expected at least one hunk Agent Guardrails diff row"
+    assert agent_ctx_rows.count() > 0, "Expected at least one context Agent Guardrails diff row"
+
+    agent_add_sr = page.locator("#agent-pane-body .udiff-line.udiff-add .sr-only").all_text_contents()
+    assert len(agent_add_sr) == agent_add_rows.count(), (
+        f"Expected one .sr-only label per added row, got {agent_add_sr}"
+    )
+    assert all(label == "Added line " for label in agent_add_sr), (
+        f"Unexpected added-row .sr-only labels: {agent_add_sr}"
+    )
+
+    agent_del_sr = page.locator("#agent-pane-body .udiff-line.udiff-del .sr-only").all_text_contents()
+    assert len(agent_del_sr) == agent_del_rows.count(), (
+        f"Expected one .sr-only label per removed row, got {agent_del_sr}"
+    )
+    assert all(label == "Removed line " for label in agent_del_sr), (
+        f"Unexpected removed-row .sr-only labels: {agent_del_sr}"
+    )
+
+    assert page.locator("#agent-pane-body .udiff-line.udiff-meta .sr-only").count() == 0, (
+        "Meta unified diff rows must omit .sr-only labels"
+    )
+    assert page.locator("#agent-pane-body .udiff-line.udiff-hunk .sr-only").count() == 0, (
+        "Hunk unified diff rows must omit .sr-only labels"
+    )
+    assert (
+        page.locator(
+            "#agent-pane-body .udiff-line:not(.udiff-add):not(.udiff-del):not(.udiff-meta):not(.udiff-hunk) .sr-only"
+        ).count()
+        == 0
+    ), "Context unified diff rows must omit .sr-only labels"
+
+    agent_signs_missing_aria_hidden = page.evaluate(
+        """() => {
+            const signs = Array.from(document.querySelectorAll('#agent-pane-body .udiff-sign'));
+            return signs.filter(el => el.getAttribute('aria-hidden') !== 'true').length;
+        }"""
+    )
+    assert page.locator("#agent-pane-body .udiff-sign").count() == (
+        agent_add_rows.count() + agent_del_rows.count()
+    ), "Expected one .udiff-sign per added/removed Agent Guardrails diff row"
+    assert agent_signs_missing_aria_hidden == 0, (
+        f"Expected all #agent-pane-body .udiff-sign elements to have aria-hidden='true', missing on {agent_signs_missing_aria_hidden}"
+    )
+    _assert_no_horizontal_overflow(page, "agent-guardrails unified diff labels")
+
     # 3. Switch guardrail profile
     page.locator("#agent-profile-select").select_option("strict-auth")
     cmds = _get_cli_commands(page)
