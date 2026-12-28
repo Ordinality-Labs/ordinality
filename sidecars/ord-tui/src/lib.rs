@@ -1,8 +1,13 @@
 //! Library entry point for `ord-tui` (opt-in Ratatui TUI over `ord --json`).
 
 pub mod app;
+pub mod app_mutations;
 pub mod client;
+#[cfg(test)]
+mod client_tests;
 pub mod graph;
+pub mod modal;
 pub mod model;
 pub mod sanitize;
 pub mod ui;
+pub mod ui_modals;

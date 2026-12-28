@@ -490,6 +490,60 @@ fn agent_duration_and_scope_violation_action_parsing_and_prefs() {
         );
     }
 
+    // Test-only sub-second floor override helper (`resolve_min_duration`).
+    assert_eq!(agent::resolve_min_duration(None), AgentDuration::MIN);
+    assert_eq!(agent::resolve_min_duration(Some("")), AgentDuration::MIN);
+    assert_eq!(agent::resolve_min_duration(Some("0")), AgentDuration::MIN);
+    assert_eq!(agent::resolve_min_duration(Some("-10")), AgentDuration::MIN);
+    assert_eq!(
+        agent::resolve_min_duration(Some("invalid")),
+        AgentDuration::MIN
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("1001")),
+        AgentDuration::MIN
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("5000")),
+        AgentDuration::MIN
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("1")),
+        std::time::Duration::from_millis(1)
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("100")),
+        std::time::Duration::from_millis(100)
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("1000")),
+        AgentDuration::MIN
+    );
+
+    // EnvGuard-scoped override lowers parse_ttl_arg / parse_timeout_arg floor on this thread only.
+    {
+        let mut guard = EnvGuard::new();
+        guard.set(AGENT_MIN_DURATION_ENV, "100");
+        assert_eq!(
+            AgentDuration::effective_min(),
+            std::time::Duration::from_millis(100)
+        );
+        assert_eq!(
+            AgentDuration::parse_ttl_arg("200ms").unwrap().as_millis(),
+            200
+        );
+        assert_eq!(
+            AgentDuration::parse_timeout_arg("200ms")
+                .unwrap()
+                .as_millis(),
+            200
+        );
+        assert!(AgentDuration::parse_ttl_arg("50ms").is_err());
+        assert!(AgentDuration::parse_timeout_arg("50ms").is_err());
+    }
+    assert_eq!(AgentDuration::effective_min(), AgentDuration::MIN);
+    assert!(AgentDuration::parse_ttl_arg("500ms").is_err());
+
     assert_eq!(
         ScopeViolationAction::parse("revert").unwrap(),
         ScopeViolationAction::Revert
@@ -776,4 +830,41 @@ fn log_template_parses_new_placeholders_and_hybrid_combinators() {
         bad_sep.contains("requires a separator and at least one item"),
         "{bad_sep}"
     );
+}
+
+#[test]
+fn merge_reuse_resolutions_pref_defaults_true_and_layers_local_over_global() {
+    let dir = TestDir::new("merge-reuse");
+    let config_home = dir.0.join("cfg");
+    let repo_dir = dir.0.join("repo");
+    fs::create_dir_all(&config_home).unwrap();
+    fs::create_dir_all(&repo_dir).unwrap();
+    let mut env = EnvGuard::new();
+    env.set(CONFIG_HOME_ENV, &config_home);
+    let global = config_home.join("preferences");
+    let local = local_preferences_path(&repo_dir);
+
+    // Default is true when unset.
+    let layered_default = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(layered_default.merge_reuse_resolutions());
+    assert_eq!(
+        PrefKey::MergeReuseResolutions.builtin_default(),
+        Some("true")
+    );
+
+    // Global false disables replay.
+    let mut g = Preferences::new();
+    g.set(PrefKey::MergeReuseResolutions, "false".to_owned())
+        .unwrap();
+    write_preferences(&global, &g).unwrap();
+    let layered_global = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(!layered_global.merge_reuse_resolutions());
+
+    // Local true overrides global false.
+    let mut l = Preferences::new();
+    l.set(PrefKey::MergeReuseResolutions, "true".to_owned())
+        .unwrap();
+    write_preferences(&local, &l).unwrap();
+    let layered_local = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(layered_local.merge_reuse_resolutions());
 }

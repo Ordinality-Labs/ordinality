@@ -3,21 +3,31 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Tabs, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Tab};
 use crate::model::short_id;
 use crate::sanitize::{sanitize_code_line, sanitize_display};
+use crate::ui_modals::{render_help_modal, render_modal};
 
 /// Renders the entire `ord-tui` screen for the current `App` state.
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
+    let footer_height = if app
+        .banner
+        .as_ref()
+        .is_some_and(|b| b.is_error && b.hint.is_some())
+    {
+        4
+    } else {
+        3
+    };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3),
             Constraint::Min(8),
-            Constraint::Length(3),
+            Constraint::Length(footer_height),
         ])
         .split(frame.area());
 
@@ -36,13 +46,24 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
 
     if app.show_help {
         render_help_modal(frame);
-    } else if let Some(modal) = &app.undo_modal {
-        render_undo_modal(frame, modal);
+    } else if let Some(modal) = &app.modal {
+        render_modal(frame, modal);
     }
 }
 
 fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let titles: Vec<Line<'_>> = Tab::ALL.iter().map(|t| Line::from(t.title())).collect();
+    let use_compact = area.width < 92;
+    let tight_padding = area.width < 77;
+    let titles: Vec<Line<'_>> = Tab::ALL
+        .iter()
+        .map(|t| {
+            Line::from(if use_compact {
+                t.compact_title()
+            } else {
+                t.title()
+            })
+        })
+        .collect();
     let repo_dir = app.client.repo_dir().display().to_string();
     let header = format!(
         " Ordinality TUI  [{}]  Change: {} ",
@@ -53,7 +74,7 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
             sanitize_display(&app.status.working_copy_prefix)
         }
     );
-    let tabs = Tabs::new(titles)
+    let mut tabs = Tabs::new(titles)
         .block(Block::default().borders(Borders::ALL).title(header))
         .select(app.active_tab.index())
         .highlight_style(
@@ -61,6 +82,9 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         );
+    if tight_padding {
+        tabs = tabs.padding("", "");
+    }
     frame.render_widget(tabs, area);
 }
 
@@ -105,7 +129,7 @@ fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Working Copy Changes (Enter: Diff, b: Blame) "),
+                .title(" Working Copy (Enter: Diff, b: Blame, s: Save, x: Restore) "),
         )
         .highlight_style(
             Style::default()
@@ -245,12 +269,15 @@ fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if !app.log.revisions.is_empty() {
         list_state.select(Some(app.log_selected));
     }
+    let log_title = match &app.log_revset {
+        Some(expr) => format!(
+            " Revision Graph [revset: {}] (/: Filter, d: Describe, S: Squash, R: Rebase) ",
+            sanitize_display(expr)
+        ),
+        None => " Revision Graph (/: Filter, d: Describe, S: Squash, R: Rebase) ".to_owned(),
+    };
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Revision Graph (Enter: Diff, e: Evolog) "),
-        )
+        .block(Block::default().borders(Borders::ALL).title(log_title))
         .highlight_style(
             Style::default()
                 .bg(Color::DarkGray)
@@ -566,7 +593,7 @@ fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Active Conflicts (use `ord resolve` in terminal to resolve) "),
+                .title(" Active Conflicts (t: Take Side, m: Mark Resolved) "),
         )
         .highlight_style(
             Style::default()
@@ -853,114 +880,36 @@ fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let text = match &app.banner {
+    let mut block = Block::default().borders(Borders::ALL);
+    let lines: Vec<Line<'_>> = match &app.banner {
         Some(banner) if banner.is_error => {
-            let hint = banner
-                .hint
-                .as_deref()
-                .map(|h| format!(" | Hint: {}", sanitize_display(h)))
-                .unwrap_or_default();
-            Line::from(vec![
+            let extra_errors = app.total_error_count().saturating_sub(1);
+            if extra_errors > 0 {
+                block = block.title(format!(" +{extra_errors} more "));
+            }
+            let mut out = vec![Line::from(vec![
                 Span::styled(
                     "ERROR: ",
                     Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
                 ),
-                Span::raw(format!("{}{hint}", sanitize_display(&banner.message))),
-            ])
+                Span::raw(sanitize_display(&banner.message)),
+            ])];
+            if let Some(hint) = banner.hint.as_deref() {
+                out.push(Line::from(vec![
+                    Span::styled("Hint: ", Style::default().fg(Color::Yellow)),
+                    Span::raw(sanitize_display(hint)),
+                ]));
+            }
+            out
         }
-        Some(banner) => Line::from(vec![
+        Some(banner) => vec![Line::from(vec![
             Span::styled("INFO: ", Style::default().fg(Color::Green)),
             Span::raw(sanitize_display(&banner.message)),
-        ]),
-        None => Line::from(
-            "1-8/Tab: Switch View | j/k: Move | Enter: Inspect | u: Preview Agent Undo | r: Refresh | ?: Help | q: Quit",
-        ),
+        ])],
+        None => vec![Line::from(
+            "1-8/Tab: Views | s: Save | d: Describe | c/n/D: Branch | u/U: Undo/Redo | r: Refresh | ?: Help | q: Quit",
+        )],
     };
-    let footer = Paragraph::new(text).block(Block::default().borders(Borders::ALL));
+    let footer = Paragraph::new(lines).block(block);
     frame.render_widget(footer, area);
-}
-
-fn render_undo_modal(frame: &mut Frame<'_>, modal: &crate::app::UndoPreviewModal) {
-    let area = centered_rect(70, 60, frame.area());
-    frame.render_widget(Clear, area);
-
-    let mut lines = vec![
-        Line::from(Span::styled(
-            format!(
-                "Dry-Run Preview: ord undo --run {}",
-                sanitize_display(&modal.run_id)
-            ),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-    ];
-    if modal.plan.noop || modal.plan.plans.is_empty() {
-        lines.push(Line::from("Nothing to undo for this run."));
-    } else {
-        lines.push(Line::from("Planned file actions:"));
-        for p in &modal.plan.plans {
-            lines.push(Line::from(format!(
-                "  - [{}] {}",
-                sanitize_display(&p.action),
-                sanitize_display(&p.path)
-            )));
-        }
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Press [y] to execute `ord undo --run --yes --json`, or [n]/[Esc] to cancel.",
-        Style::default().fg(Color::Cyan),
-    )));
-
-    let paragraph = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Confirm Selective Agent Run Undo "),
-        )
-        .wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, area);
-}
-
-fn render_help_modal(frame: &mut Frame<'_>) {
-    let area = centered_rect(65, 60, frame.area());
-    frame.render_widget(Clear, area);
-    let lines = vec![
-        Line::from("Ordinality TUI Keybindings (all data via `ord --json`)"),
-        Line::from(""),
-        Line::from("  1..8 / Tab / Shift+Tab : Switch pane"),
-        Line::from("  j / k / Up / Down      : Move selection"),
-        Line::from("  PgUp / PgDn            : Scroll diff / blame / waves"),
-        Line::from("  Enter                  : Open diff for selected file or revision"),
-        Line::from("  b (on Status)          : Open Blame for selected file"),
-        Line::from("  e (on Log)             : Open Evolution Log for selected revision"),
-        Line::from("  u (on Agents)          : Dry-run preview of `ord undo --run`"),
-        Line::from("  r                      : Refresh all read-only views"),
-        Line::from("  ? / Esc / q            : Toggle help / Close modal / Quit"),
-    ];
-    let help = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title(" Help "))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(help, area);
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(r);
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1])[1]
 }

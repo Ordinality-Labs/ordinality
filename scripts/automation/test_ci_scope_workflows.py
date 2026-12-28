@@ -585,8 +585,18 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         verify_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action")
         verify_lines = {line.strip() for line in verify_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", verify_lines)
-        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true'", verify_lines)
+        self.assertIn("needs: [scope, linux_build]", verify_lines)
+        self.assertIn(
+            'if: "!cancelled() && needs.scope.result == \'success\' && needs.scope.outputs.skip != \'true\' && needs.scope.outputs.verify_proof_action == \'true\' && ((needs.scope.outputs.linux_rust == \'true\' && needs.linux_build.result == \'success\') || needs.scope.outputs.linux_rust != \'true\')"',
+            verify_lines,
+        )
         self.assertNotIn("contents: write", verify_body)
+        self.assertIn("name: linux-nextest-archive", verify_lines)
+        self.assertIn('tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C "$extract_dir" target/debug/ord', verify_body)
+        self.assertIn("ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}", verify_lines)
+        self.assertIn("ORDINALITY_RELEASE_TAG: v0.1.0-preview.0", verify_lines)
+        self.assertIn('verify-attestation: "false"', verify_lines)
+        self.assertIn("if: always() && steps.preview_server.outputs.server-pid != ''", verify_lines)
         self.assertIn("uses: ./actions/setup-rust-toolchain", verify_lines)
         self.assertIn("uses: ./actions/verify-proof", verify_lines)
         self.assertIn("pqvcs/proof-verify-result/v1", verify_body)
@@ -784,41 +794,32 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
         self.assertIn(
             "appliance_container: ${{ steps.scope.outputs.appliance_container }}",
-            job_body("scope"),
+            self._extract_check_workflow_job_body(workflow_text, "scope"),
         )
-        appliance_body = job_body("linux_appliance_container")
+        appliance_body = self._extract_check_workflow_job_body(
+            workflow_text, "linux_appliance_container"
+        )
         for snippet in (
             "name: check (linux appliance container)",
             "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
             "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
-            "uses: docker/setup-buildx-action@",
-            "uses: docker/build-push-action@",
-            "file: deploy/appliance/Dockerfile",
-            "load: true",
-            "tags: ordinality-appliance:ci-smoke",
-            "cache-from: type=gha,scope=appliance-container",
-            "type=gha,mode=max,scope=appliance-container",
-            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            "docker build -f deploy/appliance/Dockerfile -t ordinality-appliance:ci-smoke .",
             "/usr/local/bin/pqvcs-m8-production-service",
             "/usr/local/bin/pqvcs-hosted-service",
             "/usr/local/bin/pqvcs-appliance",
         ):
             self.assertIn(snippet, appliance_body)
+        for forbidden in (
+            "docker/setup-buildx-action",
+            "docker/build-push-action",
+            "type=gha",
+        ):
+            self.assertNotIn(forbidden, appliance_body)
 
-        linux_body = job_body("linux")
+        linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
         self.assertIsNotNone(needs_match)
         assert needs_match is not None

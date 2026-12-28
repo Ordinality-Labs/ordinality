@@ -218,6 +218,7 @@ pub(super) fn format_pull_stack_json(
     revision: Option<&str>,
     stack_branches: &[String],
     rebased_count: usize,
+    auto_resolved: &[Vec<u8>],
     pruned_branches: &[String],
     skipped_prune_branches: &[String],
 ) -> String {
@@ -242,6 +243,11 @@ pub(super) fn format_pull_stack_json(
                 }
             });
             obj.field_u64("rebased_count", rebased_count as u64);
+            obj.field_array("auto_resolved", |arr| {
+                for p in auto_resolved {
+                    arr.str(&String::from_utf8_lossy(p));
+                }
+            });
             obj.field_array("pruned_branches", |arr| {
                 for b in pruned_branches {
                     arr.str(b);

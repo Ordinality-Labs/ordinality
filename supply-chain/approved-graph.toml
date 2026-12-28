@@ -941,7 +941,7 @@ name = "pqvcs-kernel"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context"]
+features = ["default", "mldsa-context", "storage"]
 
 [[package]]
 name = "pqvcs-keystore"
@@ -1173,6 +1173,13 @@ version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
 features = ["default", "https-transport", "mldsa-context", "pkcs11"]
+
+[[package]]
+name = "pqvcs-sign-assets"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
 
 [[package]]
 name = "pqvcs-sign-test-support"

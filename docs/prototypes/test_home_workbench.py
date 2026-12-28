@@ -384,6 +384,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 ("#toggle-cli-btn", "CLI drawer toggle button"),
                 ("#toggle-settings-btn", "Settings popover toggle button"),
                 ("#repo-selector", "Repository selector"),
+                ("#workspace-selector", "Workspace selector"),
                 ("#command-palette-input", "Command palette input"),
                 ("#command-run-btn", "Command run button"),
             ]

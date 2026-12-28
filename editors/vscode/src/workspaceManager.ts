@@ -162,7 +162,22 @@ export class WorkspaceManager implements vscode.Disposable {
         }
       }
     }
-    return best;
+    if (best) {
+      return best;
+    }
+    if (typeof this.vscodeApi.workspace.getWorkspaceFolder === "function") {
+      const folder = this.vscodeApi.workspace.getWorkspaceFolder(uri);
+      if (folder?.uri?.fsPath) {
+        const found = findOrdRepoRoot(folder.uri.fsPath);
+        if (found) {
+          const rel = path.relative(found, target);
+          if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+            return found;
+          }
+        }
+      }
+    }
+    return undefined;
   }
 
   public async resolveTargetRepoRoot(

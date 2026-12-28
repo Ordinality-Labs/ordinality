@@ -876,6 +876,10 @@ exit 1
             self.assertEqual(formula.count("on_arm do"), 2)
             self.assertIn('bin.install_symlink "ord" => "ordinality"', formula)
             self.assertIn("ordinality version --json", formula)
+            self.assertIn('bash_completion.install "completions/pqvcs-sign.bash" => "pqvcs-sign"', formula)
+            self.assertIn('zsh_completion.install "completions/_pqvcs-sign"', formula)
+            self.assertIn('fish_completion.install "completions/pqvcs-sign.fish"', formula)
+            self.assertIn('man1.install Dir["share/man/man1/*.1"]', formula)
 
             if shutil.which("ruby"):
                 ruby_check = subprocess.run(
@@ -941,7 +945,8 @@ exit 1
             "readelf -SW", r"\.symtab", r"\.strtab",
             "--features pqvcs-cli/hosted-client,pqvcs-sign/https-transport",
             '"https_transport":true', '"https_transport":false',
-            "pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz", "15728640", "14680064", "4456448", "5505024",
+            "pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz", "AWS_LC_SYS_SMALL",
+            "14680064", "13631488", "3145728", "4194304",
         ):
             self.assertIn(token, release_text)
 
