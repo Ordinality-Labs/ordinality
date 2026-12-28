@@ -82,6 +82,35 @@ pub struct BatchState {
     published_loose_bytes: u64,
 }
 
+/// Loose objects already renamed into `.ord/objects` on Linux whose durability
+/// barrier is deferred to a caller's immediately following coalesced
+/// `syncfs(2)` (for example, `record_batch_coalesced_with_op_ids`).
+///
+/// If the caller's `syncfs(2)` succeeds, call [`mark_synced`](Self::mark_synced).
+/// If `syncfs(2)` returns `ENOSYS` or `EPERM`, call
+/// [`sync_targeted`](Self::sync_targeted) to flush each published file and
+/// directory via targeted `sync_data` + `sync_dir`.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+#[must_use = "call mark_synced() after syncfs succeeds or sync_targeted() on ENOSYS/EPERM"]
+pub struct PublishedLooseBatch {
+    published_targets: Vec<PathBuf>,
+    touched_dirs: HashSet<PathBuf>,
+    parents: Vec<PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+impl PublishedLooseBatch {
+    /// Marks this published batch as durable after a same-filesystem `syncfs(2)`.
+    pub fn mark_synced(self) {}
+
+    /// Flushes every published loose object file, touched shard directory, and
+    /// lazily created parent directory via targeted `sync_data` + `sync_dir`.
+    pub fn sync_targeted(self) -> Result<(), KernelError> {
+        sync_published_targeted_linux(self.published_targets, self.touched_dirs, self.parents)
+    }
+}
+
 /// A batched writer for [`FsStore`] that defers durability barriers until
 /// [`finish`](Self::finish) before the commit point.
 ///
@@ -146,6 +175,20 @@ impl<'a> FsStoreBatch<'a> {
         (state.staged.len(), state.staged_paths.len())
     }
 
+    #[cfg(target_os = "linux")]
+    fn take_staged_linux(&self) -> (Vec<StagedWrite>, HashSet<PathBuf>, Vec<PathBuf>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.staged.is_empty() {
+            return (Vec::new(), HashSet::new(), Vec::new());
+        }
+        state.staged_paths.clear();
+        (
+            std::mem::take(&mut state.staged),
+            std::mem::take(&mut state.touched_dirs),
+            state.created_parents.drain().collect::<Vec<_>>(),
+        )
+    }
+
     /// Flushes any remaining staged objects and makes all renamed entries and
     /// lazily created parent directories durable.
     ///
@@ -153,18 +196,10 @@ impl<'a> FsStoreBatch<'a> {
     /// the stored objects.
     #[cfg(target_os = "linux")]
     pub fn finish(self) -> Result<(), KernelError> {
-        let (staged, mut touched_dirs, parents) = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.staged.is_empty() {
-                return Ok(());
-            }
-            state.staged_paths.clear();
-            (
-                std::mem::take(&mut state.staged),
-                std::mem::take(&mut state.touched_dirs),
-                state.created_parents.drain().collect::<Vec<_>>(),
-            )
-        };
+        let (staged, mut touched_dirs, parents) = self.take_staged_linux();
+        if staged.is_empty() {
+            return Ok(());
+        }
 
         if staged.len() < LINUX_SYNCFS_THRESHOLD {
             let (published_count, published_bytes) =
@@ -184,28 +219,8 @@ impl<'a> FsStoreBatch<'a> {
 
         // Publish all staged files and flush their payloads, directory entries,
         // and lazily created parent directories in a single syncfs barrier.
-        let mut published_targets = Vec::with_capacity(staged.len());
-        let mut published_count: u64 = 0;
-        let mut published_bytes: u64 = 0;
-        let mut iter = staged.into_iter();
-        while let Some(item) = iter.next() {
-            let StagedWrite {
-                temp,
-                target,
-                dir,
-                len,
-                file,
-            } = item;
-            drop(file);
-            if let Err(e) = publish_immutable_object(&temp, &target) {
-                cleanup_staged(iter);
-                return Err(e.into());
-            }
-            published_targets.push(target);
-            published_count = published_count.saturating_add(1);
-            published_bytes = published_bytes.saturating_add(len);
-            touched_dirs.insert(dir);
-        }
+        let (published_targets, published_count, published_bytes) =
+            publish_staged_objects_linux(staged, &mut touched_dirs)?;
 
         match syncfs_dir(&objects_dir) {
             Ok(()) => {
@@ -221,6 +236,34 @@ impl<'a> FsStoreBatch<'a> {
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Renames all staged loose objects into `.ord/objects` on Linux without
+    /// issuing any `syncfs(2)`, `sync_data`, or `sync_dir` barrier, deferring
+    /// durability to the caller's immediately following same-filesystem
+    /// `syncfs(2)` (for example, `record_batch_coalesced_with_op_ids`).
+    ///
+    /// Call [`PublishedLooseBatch::mark_synced`] if that `syncfs(2)` succeeds,
+    /// or [`PublishedLooseBatch::sync_targeted`] if it returns `ENOSYS`/`EPERM`.
+    #[cfg(target_os = "linux")]
+    pub fn publish_without_sync(self) -> Result<PublishedLooseBatch, KernelError> {
+        let (staged, mut touched_dirs, parents) = self.take_staged_linux();
+        if staged.is_empty() {
+            return Ok(PublishedLooseBatch {
+                published_targets: Vec::new(),
+                touched_dirs,
+                parents,
+            });
+        }
+        let (published_targets, published_count, published_bytes) =
+            publish_staged_objects_linux(staged, &mut touched_dirs)?;
+        self.store
+            .record_loose_objects_added(published_count, published_bytes);
+        Ok(PublishedLooseBatch {
+            published_targets,
+            touched_dirs,
+            parents,
+        })
     }
 
     /// Flushes this batch together with an external same-filesystem staging
@@ -243,18 +286,10 @@ impl<'a> FsStoreBatch<'a> {
         E: From<KernelError>,
         F: FnOnce() -> Result<(), E>,
     {
-        let (staged, mut touched_dirs, parents) = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.staged.is_empty() && !has_extra {
-                return Ok(true);
-            }
-            state.staged_paths.clear();
-            (
-                std::mem::take(&mut state.staged),
-                std::mem::take(&mut state.touched_dirs),
-                state.created_parents.drain().collect::<Vec<_>>(),
-            )
-        };
+        let (staged, mut touched_dirs, parents) = self.take_staged_linux();
+        if staged.is_empty() && !has_extra {
+            return Ok(true);
+        }
 
         let objects_path = self.store.root.join("objects");
         let sync_dir_handle = File::open(&objects_path).or_else(|_| File::open(&self.store.root));
@@ -269,28 +304,8 @@ impl<'a> FsStoreBatch<'a> {
         // Publish all staged native objects and external same-mount items,
         // then issue one syncfs barrier to make all payloads, directory
         // entries, and created parent directories durable together.
-        let mut published_targets = Vec::with_capacity(staged.len());
-        let mut published_count: u64 = 0;
-        let mut published_bytes: u64 = 0;
-        let mut iter = staged.into_iter();
-        while let Some(item) = iter.next() {
-            let StagedWrite {
-                temp,
-                target,
-                dir,
-                len,
-                file,
-            } = item;
-            drop(file);
-            if let Err(e) = publish_immutable_object(&temp, &target) {
-                cleanup_staged(iter);
-                return Err(KernelError::from(e).into());
-            }
-            published_targets.push(target);
-            published_count = published_count.saturating_add(1);
-            published_bytes = published_bytes.saturating_add(len);
-            touched_dirs.insert(dir);
-        }
+        let (published_targets, published_count, published_bytes) =
+            publish_staged_objects_linux(staged, &mut touched_dirs)?;
 
         if has_extra {
             publish_extra()?;
@@ -848,6 +863,36 @@ impl ObjectStore for FsStoreBatch<'_> {
             self.read_staged_or_store(id, staged_path.as_deref(), Some(&pack_snapshot))
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn publish_staged_objects_linux(
+    staged: Vec<StagedWrite>,
+    touched_dirs: &mut HashSet<PathBuf>,
+) -> Result<(Vec<PathBuf>, u64, u64), KernelError> {
+    let mut published_targets = Vec::with_capacity(staged.len());
+    let mut published_count: u64 = 0;
+    let mut published_bytes: u64 = 0;
+    let mut iter = staged.into_iter();
+    while let Some(item) = iter.next() {
+        let StagedWrite {
+            temp,
+            target,
+            dir,
+            len,
+            file,
+        } = item;
+        drop(file);
+        if let Err(e) = publish_immutable_object(&temp, &target) {
+            cleanup_staged(iter);
+            return Err(e.into());
+        }
+        published_targets.push(target);
+        published_count = published_count.saturating_add(1);
+        published_bytes = published_bytes.saturating_add(len);
+        touched_dirs.insert(dir);
+    }
+    Ok((published_targets, published_count, published_bytes))
 }
 
 #[cfg(target_os = "linux")]
