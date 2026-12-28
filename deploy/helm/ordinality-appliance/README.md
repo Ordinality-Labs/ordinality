@@ -17,10 +17,38 @@ appliance on Kubernetes:
 
 ## Install
 
+### Production (vendor-signed offline license in a Kubernetes Secret)
+
+Create a Kubernetes Secret containing your vendor-signed `license.txt` (or pass
+`--set-file license.inlineText=./license.txt`) and install the chart in
+`self-hosted-single-tenant` mode:
+
+```sh
+kubectl -n ordinality-system create secret generic ordinality-license \
+  --from-file=license.txt=./license.txt
+
+helm upgrade --install ordinality deploy/helm/ordinality-appliance \
+  --namespace ordinality-system --create-namespace \
+  --set postgres.password="$(openssl rand -hex 24)" \
+  --set license.existingSecret="ordinality-license" \
+  --set service.endpoint="appliance.internal.example.com:8443" \
+  --set service.identity="appliance.internal.example.com" \
+  --set oidc.issuer="https://idp.example.com" \
+  --set oidc.audience="ordinality-appliance" \
+  --set-file oidc.jwksJson=./jwks.json
+```
+
+### Non-production local evaluation
+
+For local evaluation clusters without a vendor-signed license, opt in explicitly
+with `--set license.localEvaluationPilot=true` (defaults to `false` so
+production installs never enable unpinned evaluation mode by accident):
+
 ```sh
 helm upgrade --install ordinality deploy/helm/ordinality-appliance \
   --namespace ordinality-system --create-namespace \
   --set postgres.password="$(openssl rand -hex 24)" \
+  --set license.localEvaluationPilot=true \
   --set service.endpoint="appliance.internal.example.com:8443" \
   --set service.identity="appliance.internal.example.com" \
   --set oidc.issuer="https://idp.example.com" \
