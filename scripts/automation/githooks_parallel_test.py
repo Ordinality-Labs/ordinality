@@ -236,6 +236,45 @@ class ParallelPreCommitHooksMixin:
         self.assertEqual(list(custom_tmp.glob("ord-pre-commit-*")), [])
         self.assertFalse(cargo_log.exists())
 
+    def test_pre_commit_ci_only_and_gitattributes_skip_cargo_and_scope_mixed_crate(self):
+        self.init_hook_repo()
+        write_text(self.repo / "crates" / "pqvcs-bench" / "Cargo.toml", '[package]\nname = "pqvcs-bench"\nversion = "0.1.0"\n')
+        write_text(self.repo / "crates" / "pqvcs-bench" / "src" / "lib.rs", "pub fn bench() {}\n")
+        git(self.repo, "add", "crates")
+        git(self.repo, "commit", "-m", "add pqvcs-bench stub")
+
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo_ci_only.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        for rel_path, content in (
+            (".config/linux-shard-weights.json", "{}\n"),
+            ("scripts/prune-target-cache.py", "# prune\n"),
+            ("actions/setup-ci-tools/action.yml", f"name: setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@{PINNED_SHA}\n"),
+            ("scripts/agent-workflows-doc-smoke.sh", "#!/usr/bin/env bash\nexit 0\n"),
+            (".gitattributes", "* text=auto eol=lf\n"),
+        ):
+            with self.subTest(standalone_pre_commit=rel_path):
+                if cargo_log.exists():
+                    cargo_log.unlink()
+                write_text(self.repo / rel_path, content)
+                git(self.repo, "add", rel_path)
+                res = self.run_hook(".githooks/pre-commit", env)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertFalse(cargo_log.exists(), f"{rel_path} should skip Cargo in pre-commit")
+                git(self.repo, "reset", "--hard", "HEAD")
+
+        # Mixed leaf crate + CI-only config + .gitattributes scopes clippy to pqvcs-bench.
+        write_text(self.repo / "crates" / "pqvcs-bench" / "src" / "lib.rs", "pub fn bench() -> u32 { 1 }\n")
+        write_text(self.repo / ".config" / "linux-shard-weights.json", '{"s":1}\n')
+        write_text(self.repo / ".gitattributes", "* text=auto eol=lf\n*.bin binary\n")
+        git(self.repo, "add", "crates/pqvcs-bench/src/lib.rs", ".config/linux-shard-weights.json", ".gitattributes")
+        mixed = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(mixed.returncode, 0, mixed.stdout + mixed.stderr)
+        mixed_calls = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("clippy --locked -p pqvcs-bench --lib --bins --tests --examples -- -D warnings", mixed_calls)
+        self.assertNotIn("--workspace", mixed_calls)
+
     def test_pre_commit_early_hygiene_failure_gates_heavy_jobs_and_exits_fast(self):
         self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_m8_lab=True)
         bin_dir = self.make_cargo_stubs()
@@ -660,6 +699,53 @@ class ParallelPrePushHooksMixin:
         self.assertIn("==> [pre-commit] locked dependency qualification and build firewall", clippy_fail.stdout)
         self.assertIn("==> [pre-commit] cargo deny check", clippy_fail.stdout)
         self.assertEqual(list(custom_tmp.glob("ord-pre-commit-*")), [])
+
+    def test_pre_push_ci_only_and_gitattributes_skip_worker_and_scope_mixed_crate(self):
+        self.init_hook_repo()
+        write_text(self.repo / "crates" / "pqvcs-bench" / "Cargo.toml", '[package]\nname = "pqvcs-bench"\nversion = "0.1.0"\n')
+        write_text(self.repo / "crates" / "pqvcs-bench" / "src" / "lib.rs", "pub fn bench() {}\n")
+        write_executable(self.repo / "scripts" / "check.sh", '#!/bin/sh\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n')
+        git(self.repo, "add", "crates", "scripts/check.sh")
+        git(self.repo, "commit", "-m", "add pqvcs-bench stub and check.sh")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        bin_dir = self.tmp_root / "ci_only_push_bin"
+        bin_dir.mkdir()
+        write_executable(bin_dir / "pwsh", '#!/bin/sh\nprintf \'pwsh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\nexit 0\n')
+        check_log = self.tmp_root / "ci_only_push_check.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+
+        prev_sha = base_sha
+        for rel_path, content in (
+            (".config/linux-shard-weights.json", "{}\n"),
+            ("scripts/prune-target-cache.py", "# prune\n"),
+            ("actions/setup-ci-tools/action.yml", f"name: setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@{PINNED_SHA}\n"),
+            (".gitattributes", "* text=auto eol=lf\n"),
+        ):
+            with self.subTest(standalone_pre_push=rel_path):
+                if check_log.exists():
+                    check_log.unlink()
+                write_text(self.repo / rel_path, content)
+                git(self.repo, "add", rel_path)
+                git(self.repo, "commit", "-m", f"touch {rel_path}")
+                head_sha = git(self.repo, "rev-parse", "HEAD")
+                res = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {head_sha} refs/heads/main {prev_sha}\n", "origin")
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertFalse(check_log.exists(), f"{rel_path} should skip worker in pre-push")
+                prev_sha = head_sha
+
+        # Mixed leaf crate + CI-only config + .gitattributes scopes worker to --package pqvcs-bench.
+        write_text(self.repo / "crates" / "pqvcs-bench" / "src" / "lib.rs", "pub fn bench() -> u32 { 2 }\n")
+        write_text(self.repo / ".config" / "linux-shard-weights.json", '{"s":2}\n')
+        write_text(self.repo / ".gitattributes", "* text=auto eol=lf\n*.bin binary\n")
+        git(self.repo, "add", "crates/pqvcs-bench/src/lib.rs", ".config/linux-shard-weights.json", ".gitattributes")
+        git(self.repo, "commit", "-m", "mixed bench and ci-only config")
+        mixed_sha = git(self.repo, "rev-parse", "HEAD")
+        res_mixed = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {mixed_sha} refs/heads/main {prev_sha}\n", "origin")
+        self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
+        mixed_out = check_log.read_text(encoding="utf-8")
+        self.assertIn("--package pqvcs-bench", mixed_out)
+        self.assertNotIn("--workspace", mixed_out)
 
     def test_pre_push_early_hygiene_failure_gates_heavy_jobs_and_exits_fast(self):
         self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_m8_lab=True)
