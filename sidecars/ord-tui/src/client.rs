@@ -7,9 +7,11 @@ use std::process::Command;
 use serde::de::DeserializeOwned;
 
 use crate::model::{
-    AgentListData, AgentShowData, BlameData, CliEnvelope, DiffData, EnvelopeError, EvologData,
-    FileListData, LogData, ProofShowData, RehearsePlanData, ResolveListData, StatusData,
-    UndoPlanData, VerifyData, ENVELOPE_SCHEMA,
+    AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData, BranchListData,
+    CliEnvelope, DescribeData, DiffData, EnvelopeError, EvologData, FileListData, LogData,
+    ProofShowData, RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData, ResolveListData,
+    RestoreData, SaveData, SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData,
+    VerifyData, ENVELOPE_SCHEMA,
 };
 
 /// Errors returned by [`OrdClient`] when invoking `ord --json`.
@@ -68,6 +70,16 @@ impl fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
+/// Options for `ord switch --non-interactive --json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SwitchOptions {
+    pub create: bool,
+    pub detach: bool,
+    pub carry: bool,
+    pub discard: bool,
+    pub dry_run: bool,
+}
+
 /// Thin JSON-over-subprocess client for `ord`.
 #[derive(Debug, Clone)]
 pub struct OrdClient {
@@ -120,8 +132,13 @@ impl OrdClient {
 
     /// Revision log graph (`ord log --all --json`).
     pub fn log(&self, limit: usize) -> Result<LogData, ClientError> {
-        let limit_str = limit.to_string();
-        self.call_json(&["log", "--all", "-n", &limit_str])
+        self.log_revset(None, limit)
+    }
+
+    /// Revision log graph with optional revset filter (`ord log -r <revset> --json` or `--all`).
+    pub fn log_revset(&self, revset: Option<&str>, limit: usize) -> Result<LogData, ClientError> {
+        let args = build_log_args(revset, limit);
+        self.call_json_owned(&args)
     }
 
     /// Unified diff for working copy or a specific revision (`ord diff --json`).
@@ -197,6 +214,316 @@ impl OrdClient {
     pub fn rehearse_plan(&self) -> Result<RehearsePlanData, ClientError> {
         self.call_json(&["rehearse", "plan"])
     }
+
+    /// Save working copy (`ord save -m <msg> --non-interactive [--dry-run] --json`).
+    pub fn save(&self, message: &str, dry_run: bool) -> Result<SaveData, ClientError> {
+        let args = build_save_args(message, dry_run);
+        self.call_json_owned(&args)
+    }
+
+    /// Update revision description (`ord describe [-r <rev>] -m <msg> [--dry-run] --json`).
+    pub fn describe(
+        &self,
+        revision: Option<&str>,
+        message: &str,
+        dry_run: bool,
+    ) -> Result<DescribeData, ClientError> {
+        let args = build_describe_args(revision, message, dry_run);
+        self.call_json_owned(&args)
+    }
+
+    /// List local branches (`ord branch list --json`).
+    pub fn branch_list(&self) -> Result<BranchListData, ClientError> {
+        self.call_json(&["branch", "list"])
+    }
+
+    /// Create a local branch (`ord branch create [-r <rev>] -- <name> --json`).
+    pub fn branch_create(
+        &self,
+        name: &str,
+        revision: Option<&str>,
+    ) -> Result<BranchCreateData, ClientError> {
+        let args = build_branch_create_args(name, revision);
+        self.call_json_owned(&args)
+    }
+
+    /// Delete a local branch (`ord branch delete -- <name> --json`).
+    pub fn branch_delete(&self, name: &str) -> Result<BranchDeleteData, ClientError> {
+        let args = build_branch_delete_args(name);
+        self.call_json_owned(&args)
+    }
+
+    /// Switch branch or revision (`ord switch --non-interactive [...] -- <target> --json`).
+    pub fn switch(&self, target: &str, options: SwitchOptions) -> Result<SwitchData, ClientError> {
+        let args = build_switch_args(target, options);
+        self.call_json_owned(&args)
+    }
+
+    /// Restore file(s) (`ord restore [--from <rev>] [--dry-run] [-- <path>] --json`).
+    pub fn restore(
+        &self,
+        path: Option<&str>,
+        from: Option<&str>,
+        dry_run: bool,
+    ) -> Result<RestoreData, ClientError> {
+        let args = build_restore_args(path, from, dry_run);
+        self.call_json_owned(&args)
+    }
+
+    /// Resolve a conflicted path by taking a side (`ord resolve --take <side> [--dry-run] -- <path> --json`).
+    pub fn resolve_take(
+        &self,
+        path: &str,
+        side: &str,
+        dry_run: bool,
+    ) -> Result<ResolveApplyData, ClientError> {
+        let args = build_resolve_take_args(path, side, dry_run);
+        self.call_json_owned(&args)
+    }
+
+    /// Mark a conflicted path resolved using its on-disk state (`ord resolve --mark-resolved [--dry-run] -- <path> --json`).
+    pub fn resolve_mark_resolved(
+        &self,
+        path: &str,
+        dry_run: bool,
+    ) -> Result<ResolveApplyData, ClientError> {
+        let args = build_resolve_mark_resolved_args(path, dry_run);
+        self.call_json_owned(&args)
+    }
+
+    /// Squash changes into another revision (`ord squash [...] [--dry-run] --json`).
+    pub fn squash(
+        &self,
+        from: Option<&str>,
+        into: Option<&str>,
+        revision: Option<&str>,
+        message: Option<&str>,
+        dry_run: bool,
+    ) -> Result<SquashData, ClientError> {
+        let args = build_squash_args(from, into, revision, message, dry_run);
+        self.call_json_owned(&args)
+    }
+
+    /// Rebase revision onto destination (`ord rebase [-r <rev>] -d <dest> [--dry-run] --json`).
+    pub fn rebase(
+        &self,
+        destination: &str,
+        revision: Option<&str>,
+        dry_run: bool,
+    ) -> Result<RebaseData, ClientError> {
+        let args = build_rebase_args(destination, revision, dry_run);
+        self.call_json_owned(&args)
+    }
+
+    /// Undo the latest operation (`ord undo [--dry-run] --json`).
+    pub fn undo(&self, dry_run: bool) -> Result<UndoOpData, ClientError> {
+        let args = build_undo_args(dry_run);
+        self.call_json_owned(&args)
+    }
+
+    /// Redo the latest undone operation (`ord redo [--dry-run] --json`).
+    pub fn redo(&self, dry_run: bool) -> Result<RedoOpData, ClientError> {
+        let args = build_redo_args(dry_run);
+        self.call_json_owned(&args)
+    }
+
+    fn call_json_owned<T: DeserializeOwned>(&self, args: &[String]) -> Result<T, ClientError> {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json(&refs)
+    }
+}
+
+pub(crate) fn build_log_args(revset: Option<&str>, limit: usize) -> Vec<String> {
+    let mut args = vec!["log".to_owned()];
+    if let Some(expr) = revset.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("-r".to_owned());
+        args.push(expr.to_owned());
+    } else {
+        args.push("--all".to_owned());
+    }
+    args.push("-n".to_owned());
+    args.push(limit.to_string());
+    args
+}
+
+pub(crate) fn build_save_args(message: &str, dry_run: bool) -> Vec<String> {
+    let mut args = vec![
+        "save".to_owned(),
+        "-m".to_owned(),
+        message.to_owned(),
+        "--non-interactive".to_owned(),
+    ];
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args
+}
+
+pub(crate) fn build_describe_args(
+    revision: Option<&str>,
+    message: &str,
+    dry_run: bool,
+) -> Vec<String> {
+    let mut args = vec!["describe".to_owned()];
+    if let Some(rev) = revision {
+        args.push("-r".to_owned());
+        args.push(rev.to_owned());
+    }
+    args.push("-m".to_owned());
+    args.push(message.to_owned());
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args
+}
+
+pub(crate) fn build_branch_create_args(name: &str, revision: Option<&str>) -> Vec<String> {
+    let mut args = vec!["branch".to_owned(), "create".to_owned()];
+    if let Some(rev) = revision {
+        args.push("-r".to_owned());
+        args.push(rev.to_owned());
+    }
+    args.push("--".to_owned());
+    args.push(name.to_owned());
+    args
+}
+
+pub(crate) fn build_branch_delete_args(name: &str) -> Vec<String> {
+    vec![
+        "branch".to_owned(),
+        "delete".to_owned(),
+        "--".to_owned(),
+        name.to_owned(),
+    ]
+}
+
+pub(crate) fn build_switch_args(target: &str, options: SwitchOptions) -> Vec<String> {
+    let mut args = vec!["switch".to_owned(), "--non-interactive".to_owned()];
+    if options.create {
+        args.push("-c".to_owned());
+    }
+    if options.detach {
+        args.push("--detach".to_owned());
+    }
+    if options.carry {
+        args.push("--carry".to_owned());
+    }
+    if options.discard {
+        args.push("--discard".to_owned());
+    }
+    if options.dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args.push("--".to_owned());
+    args.push(target.to_owned());
+    args
+}
+
+pub(crate) fn build_restore_args(
+    path: Option<&str>,
+    from: Option<&str>,
+    dry_run: bool,
+) -> Vec<String> {
+    let mut args = vec!["restore".to_owned()];
+    if let Some(rev) = from {
+        args.push("--from".to_owned());
+        args.push(rev.to_owned());
+    }
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    if let Some(p) = path {
+        args.push("--".to_owned());
+        args.push(p.to_owned());
+    }
+    args
+}
+
+pub(crate) fn build_resolve_take_args(path: &str, side: &str, dry_run: bool) -> Vec<String> {
+    let mut args = vec!["resolve".to_owned(), "--take".to_owned(), side.to_owned()];
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args.push("--".to_owned());
+    args.push(path.to_owned());
+    args
+}
+
+pub(crate) fn build_resolve_mark_resolved_args(path: &str, dry_run: bool) -> Vec<String> {
+    let mut args = vec!["resolve".to_owned(), "--mark-resolved".to_owned()];
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args.push("--".to_owned());
+    args.push(path.to_owned());
+    args
+}
+
+pub(crate) fn build_squash_args(
+    from: Option<&str>,
+    into: Option<&str>,
+    revision: Option<&str>,
+    message: Option<&str>,
+    dry_run: bool,
+) -> Vec<String> {
+    let mut args = vec!["squash".to_owned()];
+    if let Some(src) = from {
+        args.push("--from".to_owned());
+        args.push(src.to_owned());
+    }
+    if let Some(dst) = into {
+        args.push("--into".to_owned());
+        args.push(dst.to_owned());
+    }
+    if from.is_none()
+        && into.is_none()
+        && let Some(rev) = revision
+    {
+        args.push("-r".to_owned());
+        args.push(rev.to_owned());
+    }
+    if let Some(msg) = message {
+        args.push("-m".to_owned());
+        args.push(msg.to_owned());
+    }
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args
+}
+
+pub(crate) fn build_rebase_args(
+    destination: &str,
+    revision: Option<&str>,
+    dry_run: bool,
+) -> Vec<String> {
+    let mut args = vec!["rebase".to_owned()];
+    if let Some(rev) = revision {
+        args.push("-r".to_owned());
+        args.push(rev.to_owned());
+    }
+    args.push("-d".to_owned());
+    args.push(destination.to_owned());
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args
+}
+
+pub(crate) fn build_undo_args(dry_run: bool) -> Vec<String> {
+    let mut args = vec!["undo".to_owned()];
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args
+}
+
+pub(crate) fn build_redo_args(dry_run: bool) -> Vec<String> {
+    let mut args = vec!["redo".to_owned()];
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args
 }
 
 /// Parses `ordinality.cli.v1` JSON from stdout or stderr.
