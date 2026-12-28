@@ -1,4 +1,11 @@
-use super::*;
+use super::{credential, request};
+use crate::{
+    AuthenticatedClient, CancellationToken, ClientPoolConfig, Deadline, HostedRequest,
+    HostedResponse, HostedTransport, KeepAliveConfig, ServiceConfig, ServiceListener,
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[test]
 fn reactor_parks_idle_plain_connections_beyond_worker_count() {
