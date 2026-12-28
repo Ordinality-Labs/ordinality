@@ -13,6 +13,7 @@
 //!   mismatched, or expired past the grace window.
 
 mod io;
+mod reload;
 mod vendor_roots;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,6 +30,7 @@ pub use self::io::{
     current_time_ms, inspect_license_file, inspect_license_file_with_usage,
     load_and_verify_license, load_and_verify_pinned_license, LicenseInspectionReport,
 };
+pub use self::reload::SharedLicenseGate;
 pub use self::vendor_roots::{is_pinned_vendor_issuer_key, pinned_vendor_issuer_keys};
 
 /// Exact text-file schema for offline appliance license files.
@@ -36,15 +38,24 @@ const LICENSE_SCHEMA: &str = "pqvcs/appliance-license/v1";
 /// Domain separation tag prepended to the canonical binary payload before
 /// ML-DSA-87 signing and verification.
 const LICENSE_SIGNATURE_DOMAIN_TAG: &[u8] = b"pqvcs/appliance-license/v1\0";
+/// Domain separation tag for optional extensible quota metadata appended to the
+/// canonical signing bytes only when `extra_quotas` is non-empty, preserving
+/// byte-for-byte backward compatibility with existing v1 signed files.
+const EXTRA_QUOTAS_DOMAIN_TAG: &[u8] = b"pqvcs/appliance-license/extra-quotas/v1\0";
+/// Maximum number of optional extensible quota entries in a license payload.
+const MAX_EXTRA_QUOTAS: usize = 32;
+/// Maximum byte length of an extensible quota key.
+const MAX_EXTRA_QUOTA_KEY_LEN: usize = 64;
 /// Default pilot license validity window (30 days in milliseconds).
 pub(crate) const DEFAULT_PILOT_VALIDITY_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Default post-expiry grace window (7 days in milliseconds).
 pub(crate) const DEFAULT_GRACE_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Actionable renewal guidance included in CLI inspection and expiry errors.
 pub(super) const RENEWAL_INSTRUCTIONS: &str =
-    "Request a renewed offline ML-DSA-87 license via the enterprise pilot channel in SUPPORT.md, \
-     replace the mounted license file, and reload the appliance. Read-only audit inspection, \
-     `pqvcs-appliance export`, and offline `ord proof verify` remain permanently unlocked.";
+    "Obtain a renewed offline ML-DSA-87 license via the self-serve portal or enterprise channel in \
+     SUPPORT.md, replace the mounted license.txt file (or send SIGHUP) for zero-downtime hot \
+     reload. Read-only audit inspection, `pqvcs-appliance export`, and offline `ord proof verify` \
+     remain permanently unlocked.";
 
 /// Commercial license tier encoded in a signed appliance license.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,6 +64,8 @@ pub enum LicenseTier {
     Community,
     /// Self-hosted single-tenant enterprise evaluation/pilot license.
     EnterprisePilot,
+    /// Self-hosted single-tenant Team commercial license ($49/seat/month).
+    Team,
     /// Full self-hosted single-tenant enterprise commercial license.
     Enterprise,
 }
@@ -63,6 +76,7 @@ impl LicenseTier {
         match self {
             Self::Community => "community",
             Self::EnterprisePilot => "enterprise-pilot",
+            Self::Team => "team",
             Self::Enterprise => "enterprise",
         }
     }
@@ -72,6 +86,7 @@ impl LicenseTier {
         match text {
             "community" => Ok(Self::Community),
             "enterprise-pilot" => Ok(Self::EnterprisePilot),
+            "team" => Ok(Self::Team),
             "enterprise" => Ok(Self::Enterprise),
             _ => Err(LicenseError::Malformed("unsupported license tier")),
         }
@@ -79,7 +94,16 @@ impl LicenseTier {
 
     /// Whether this tier authorizes commercial self-hosted enterprise capabilities.
     pub const fn is_commercial_enterprise(self) -> bool {
-        matches!(self, Self::EnterprisePilot | Self::Enterprise)
+        matches!(self, Self::EnterprisePilot | Self::Team | Self::Enterprise)
+    }
+
+    /// Returns the default set of entitlements granted for this tier.
+    pub fn default_entitlements(self) -> BTreeSet<EnterpriseEntitlement> {
+        match self {
+            Self::Community => BTreeSet::new(),
+            Self::Team => EnterpriseEntitlement::team_set(),
+            Self::EnterprisePilot | Self::Enterprise => EnterpriseEntitlement::all_set(),
+        }
     }
 }
 
@@ -114,6 +138,14 @@ impl EnterpriseEntitlement {
         Self::EnterpriseSlaSupport,
     ];
 
+    /// Commercial entitlements included in the Team tier (excludes `enterprise-sla-support`).
+    pub const TEAM: [Self; 4] = [
+        Self::MultiWitnessOrchestration,
+        Self::BackupCustodyDaemons,
+        Self::ComplianceAuditBundles,
+        Self::PolicyPublishing,
+    ];
+
     /// Canonical lowercase identifier used in license text and canonical signing bytes.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -142,6 +174,11 @@ impl EnterpriseEntitlement {
     /// Returns all enterprise entitlements as a set.
     pub fn all_set() -> BTreeSet<Self> {
         Self::ALL.into_iter().collect()
+    }
+
+    /// Returns all Team-tier entitlements as a set (excluding `enterprise-sla-support`).
+    pub fn team_set() -> BTreeSet<Self> {
+        Self::TEAM.into_iter().collect()
     }
 }
 
@@ -339,6 +376,9 @@ pub struct ApplianceLicensePayload {
     pub grace_window_ms: u64,
     /// Active enterprise entitlements granted by this license.
     pub entitlements: BTreeSet<EnterpriseEntitlement>,
+    /// Optional extensible quota metadata (e.g. `max_witnesses`, `max_storage_gb`).
+    /// Empty for legacy `pqvcs/appliance-license/v1` payloads.
+    pub extra_quotas: BTreeMap<String, u64>,
 }
 
 impl ApplianceLicensePayload {
@@ -363,6 +403,23 @@ impl ApplianceLicensePayload {
             return Err(LicenseError::Malformed(
                 "commercial tier requires nonzero max_seats and max_repos",
             ));
+        }
+        if self.tier == LicenseTier::Team
+            && self
+                .entitlements
+                .contains(&EnterpriseEntitlement::EnterpriseSlaSupport)
+        {
+            return Err(LicenseError::Malformed(
+                "team tier cannot include enterprise-sla-support",
+            ));
+        }
+        if self.extra_quotas.len() > MAX_EXTRA_QUOTAS {
+            return Err(LicenseError::Malformed("too many extra quota entries"));
+        }
+        for key in self.extra_quotas.keys() {
+            if !is_valid_extra_quota_key(key) {
+                return Err(LicenseError::Malformed("invalid extra quota key"));
+            }
         }
         Ok(())
     }
@@ -390,6 +447,16 @@ impl ApplianceLicensePayload {
         for entitlement in &self.entitlements {
             put_b(&mut out, entitlement.as_str().as_bytes())
                 .map_err(|_| LicenseError::Malformed("encode entitlement"))?;
+        }
+        if !self.extra_quotas.is_empty() {
+            out.extend_from_slice(EXTRA_QUOTAS_DOMAIN_TAG);
+            put_n(&mut out, self.extra_quotas.len())
+                .map_err(|_| LicenseError::Malformed("encode extra_quotas count"))?;
+            for (key, value) in &self.extra_quotas {
+                put_b(&mut out, key.as_bytes())
+                    .map_err(|_| LicenseError::Malformed("encode extra_quota key"))?;
+                put_u64(&mut out, *value);
+            }
         }
         Ok(out)
     }
@@ -543,6 +610,10 @@ impl SignedApplianceLicense {
             .join(",");
         let sig_alg_text = std::str::from_utf8(&self.signature_algorithm)
             .map_err(|_| LicenseError::Malformed("signature_algorithm utf8"))?;
+        let mut extra_quota_lines = String::new();
+        for (key, value) in &self.payload.extra_quotas {
+            extra_quota_lines.push_str(&format!("quota.{key} = {value}\n"));
+        }
         Ok(format!(
             "schema = {LICENSE_SCHEMA}\n\
 tenant_id_hex = {}\n\
@@ -553,6 +624,7 @@ issued_at_ms = {}\n\
 expires_at_ms = {}\n\
 grace_window_ms = {}\n\
 entitlements = {entitlements}\n\
+{extra_quota_lines}\
 issuer_key_id_hex = {}\n\
 signature_algorithm = {sig_alg_text}\n\
 signature_hex = {}\n",
@@ -614,6 +686,16 @@ signature_hex = {}\n",
             }
         }
 
+        let mut extra_quotas = BTreeMap::new();
+        for (key, value) in &fields {
+            if let Some(quota_key) = key.strip_prefix("quota.") {
+                if !is_valid_extra_quota_key(quota_key) {
+                    return Err(LicenseError::Malformed("invalid extra quota key"));
+                }
+                extra_quotas.insert(quota_key.to_owned(), parse_u64(value, "quota")?);
+            }
+        }
+
         let issuer_key_id = decode_fixed_hex::<48>(get("issuer_key_id_hex")?, "issuer_key_id_hex")?;
         let signature_algorithm = get("signature_algorithm")?.as_bytes().to_vec();
         let signature = hex::decode(get("signature_hex")?)
@@ -628,6 +710,7 @@ signature_hex = {}\n",
             expires_at_ms,
             grace_window_ms,
             entitlements,
+            extra_quotas,
         };
         payload.validate()?;
 
@@ -794,6 +877,14 @@ impl LicenseGate {
             Self::Invalid(err) => Err(err.clone()),
         }
     }
+}
+
+fn is_valid_extra_quota_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_EXTRA_QUOTA_KEY_LEN
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
 fn parse_u64(text: &str, field: &'static str) -> Result<u64, LicenseError> {
