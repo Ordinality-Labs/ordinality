@@ -1,12 +1,13 @@
 //! Batch-staging and coalesced flush helpers for Git export.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::{CachedTrees, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::CliError;
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 
 use super::super::attributes::AttributesLoader;
@@ -159,13 +160,14 @@ pub(crate) fn stage_export_with_batch(
         warnings: Vec::new(),
         verified_stats_by_commit: HashMap::new(),
     };
+    let working_copies: HashSet<&ObjectId> = view.all_working_copies().map(|(_, id)| id).collect();
     for revision in wc
         .parents
         .iter()
         .chain(view.branches().iter().map(|(_, id)| id))
         .chain(view.tags().iter().map(|(_, id)| id))
     {
-        exporter.resolve(revision, active_wc)?;
+        exporter.resolve(revision, &working_copies)?;
     }
     plan_refs(
         repo,

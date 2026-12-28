@@ -49,5 +49,6 @@ mod cli_usage;
 mod cli_workspace;
 mod cli_workspace_isolation;
 mod cli_workspace_mutations;
+mod cli_workspace_safety;
 mod common_tests;
 mod golden_wc_state;
