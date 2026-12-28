@@ -4642,7 +4642,12 @@
     var moreMenu = document.getElementById('more-views-menu');
     var moreMenuSummary = moreMenu ? moreMenu.querySelector('summary') : null;
 
+    var syncSharedOverlay =
+      window.OrdAriaState && typeof window.OrdAriaState.syncOverlay === 'function'
+        ? window.OrdAriaState.syncOverlay
+        : function () {};
     function closeMoreViewsMenu(restoreFocus) {
+      syncSharedOverlay('more-views-menu', false);
       if (!moreMenu || !moreMenu.open) return;
       var wasFocusInside = moreMenu.contains(document.activeElement);
       moreMenu.open = false;
@@ -4651,6 +4656,9 @@
       }
     }
     if (moreMenu) {
+      if (window.OrdAriaState && typeof window.OrdAriaState.bindDetailsOverlay === 'function') {
+        window.OrdAriaState.bindDetailsOverlay(moreMenu, moreMenuSummary, closeMoreViewsMenu, 'more-views-menu');
+      }
       moreMenu.addEventListener('focusout', function (e) {
         if (moreMenu.open && e.relatedTarget && !moreMenu.contains(e.relatedTarget)) closeMoreViewsMenu(false);
       });
@@ -4679,8 +4687,14 @@
       }
     }
 
-    function openCliDrawer() { setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn }); }
-    function closeCliDrawer() { setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' }); }
+    function openCliDrawer() {
+      setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn });
+      syncSharedOverlay('cli-drawer', true, { panel: cliDrawer, returnFocusEl: toggleCliBtn, isOpen: function () { return cliDrawer.classList.contains('is-open'); }, close: closeCliDrawer });
+    }
+    function closeCliDrawer() {
+      syncSharedOverlay('cli-drawer', false);
+      setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
+    }
 
     window.OrdShellCommandDispatcher = function (rawCmd) {
       if (state.activeView === 'working-copy') {
@@ -4701,8 +4715,10 @@
     };
     function openSettingsPopover() {
       setOverlayOpen(settingsPopover, toggleSettingsBtn, true, { initialFocusEl: resetFixturesBtn });
+      syncSharedOverlay('settings-popover', true, { panel: settingsPopover, returnFocusEl: toggleSettingsBtn, isOpen: function () { return settingsPopover.classList.contains('is-open'); }, close: closeSettingsPopover });
     }
     function closeSettingsPopover() {
+      syncSharedOverlay('settings-popover', false);
       setOverlayOpen(settingsPopover, toggleSettingsBtn, false);
     }
 
@@ -4812,22 +4828,6 @@
       renderAll();
       closeSettingsPopover();
       announceStatus('Prototype fixtures reset to initial state.');
-    });
-
-    document.addEventListener('keydown', function (e) {
-      if (e.key !== 'Escape') return;
-      if (moreMenu && moreMenu.open) {
-        e.preventDefault();
-        closeMoreViewsMenu();
-        return;
-      }
-      if (settingsPopover.classList.contains('is-open')) {
-        e.preventDefault();
-        closeSettingsPopover();
-        return;
-      }
-      if (cliDrawer.classList.contains('is-open')) { e.preventDefault(); closeCliDrawer(); return; }
-      if (mobileNavCtrl && mobileNavCtrl.isOpen()) { e.preventDefault(); mobileNavCtrl.close(); }
     });
 
     window.addEventListener('hashchange', function () {
