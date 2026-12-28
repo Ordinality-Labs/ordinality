@@ -13,7 +13,7 @@
 //! syncs do nothing (the M1 gap the M2 design names).
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(debug_assertions)]
@@ -821,7 +821,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(debug_assertions)]
     synced::record(dir);
     #[cfg(unix)]
-    return File::open(dir)?.sync_all();
+    return fs::File::open(dir)?.sync_all();
     #[cfg(not(unix))]
     {
         let _ = dir;

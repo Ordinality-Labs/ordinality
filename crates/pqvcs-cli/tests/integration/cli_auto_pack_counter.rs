@@ -258,7 +258,8 @@ fn bulk_agent_save_preserves_warrant_loose_while_packing_bulk_objects() {
         + stdout_text[start..]
             .find('"')
             .expect("expected closing quote for proof_path");
-    let proof_path = Path::new(&stdout_text[start..end]);
+    let proof_path_unescaped = stdout_text[start..end].replace("\\\\", "\\");
+    let proof_path = Path::new(&proof_path_unescaped);
     assert!(
         proof_path.is_file(),
         "warrant loose file at {} must remain intact on disk",
