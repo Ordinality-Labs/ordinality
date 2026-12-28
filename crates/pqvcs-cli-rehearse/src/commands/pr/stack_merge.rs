@@ -323,18 +323,17 @@ pub(super) fn merge_stack(
                 && let Some(child_view) = &child.pr
                 && child_view.base_ref != trunk
             {
+                let retarget_req = EditChangeRequest {
+                    number: child_view.number,
+                    base_ref: Some(trunk.clone()),
+                    ..EditChangeRequest::default()
+                };
                 steps.push(PlannedStep {
                     kind: "retarget",
                     number: child_view.number,
                     head_ref: child.head_ref.clone(),
                     base_ref: Some(trunk.clone()),
-                    command: adapter.plan_command(
-                        &target,
-                        PlannedForgeOp::UpdateBase {
-                            number: child_view.number,
-                            base_ref: &trunk,
-                        },
-                    ),
+                    command: adapter.plan_command(&target, PlannedForgeOp::Edit(&retarget_req)),
                 });
             }
         }
