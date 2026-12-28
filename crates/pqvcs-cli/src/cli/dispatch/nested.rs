@@ -20,7 +20,7 @@ use crate::commands::file::{
 };
 use crate::commands::git::{
     CloneArgs, ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PullArgs, PushArgs,
-    SubmoduleArgs, SyncArgs,
+    SparseArgs as GitSparseArgs, SubmoduleArgs, SyncArgs,
 };
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
@@ -107,6 +107,7 @@ pub(in crate::cli) enum NestedChild {
     GitPush,
     GitLfs,
     GitSubmodule,
+    GitSparse,
     GitMapping,
     GitSetupSigning,
     PrCheck,
@@ -238,6 +239,7 @@ impl NestedChild {
             (TopCommand::Git, "push") => Some(Self::GitPush),
             (TopCommand::Git, "lfs") => Some(Self::GitLfs),
             (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
+            (TopCommand::Git, "sparse") => Some(Self::GitSparse),
             (TopCommand::Git, "mapping") => Some(Self::GitMapping),
             (TopCommand::Git, "setup-signing") => Some(Self::GitSetupSigning),
             (TopCommand::Pr, "check") => Some(Self::PrCheck),
@@ -374,6 +376,7 @@ impl NestedChild {
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
             Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
+            Self::GitSparse => GitSparseArgs::augment_args(ClapCommand::new("sparse")),
             Self::GitMapping => MappingArgs::augment_args(ClapCommand::new("mapping")),
             Self::GitSetupSigning => {
                 SetupSigningArgs::augment_args(ClapCommand::new("setup-signing"))
@@ -518,6 +521,7 @@ impl NestedChild {
             Self::GitPush => "Export local changes, push to a Git remote, and sync updated remote-tracking refs",
             Self::GitLfs => "Delegate Git LFS operations and keep Ordinality synchronized",
             Self::GitSubmodule => "Delegate Git submodule operations and keep Ordinality synchronized",
+            Self::GitSparse => "Manage Git sparse-checkout patterns in a colocated repository",
             Self::GitMapping => "List every Git commit the Repository records, with its Revision",
             Self::GitSetupSigning => {
                 "Configure forge-compatible SSH (or dual SSH + .pqsig) Git commit and tag signing"
@@ -711,6 +715,9 @@ impl NestedChild {
             Self::GitSubmodule => Command::Git(GitCommand::Submodule(
                 SubmoduleArgs::from_arg_matches(matches)?,
             )),
+            Self::GitSparse => Command::Git(GitCommand::Sparse(GitSparseArgs::from_arg_matches(
+                matches,
+            )?)),
             Self::GitMapping => {
                 Command::Git(GitCommand::Mapping(MappingArgs::from_arg_matches(matches)?))
             }
