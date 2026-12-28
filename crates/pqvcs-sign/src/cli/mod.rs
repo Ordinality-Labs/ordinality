@@ -645,6 +645,13 @@ fn validate_cli(cli: &Cli, cmd: &mut ClapCommand) -> Result<(), clap::Error> {
     }
 }
 
+/// Builds the full `clap::Command` definition for `pqvcs-sign` so external
+/// packaging tools can generate shell completions and man pages without adding
+/// `clap_complete` or `clap_mangen` to the `pqvcs-sign` binary.
+pub(crate) fn build_cli_command() -> ClapCommand {
+    Cli::command()
+}
+
 /// Parses `args` (including `argv[0]`) using two-stage lazy `clap` dispatch,
 /// falling back to full [`Cli::command()`] when required, and applies all
 /// post-parse conflict checks.

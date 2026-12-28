@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs Ordinality's ord without overwriting or shadowing an unrelated ord.
 #
-# Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH] [--skip-attestation]
+# Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH] [--no-assets] [--skip-attestation]
 #
 # By default, downloads the matching prebuilt GitHub Release archive, verifies
 # its SHA-256 digest against SHA256SUMS and its GitHub build provenance
@@ -20,7 +20,7 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH] [--skip-attestation]
+Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH] [--no-assets] [--skip-attestation]
 
 Options:
   --bin PATH          Install this already-built ord binary instead of downloading.
@@ -35,6 +35,7 @@ Options:
                       or unidentified file.
   --with-sign         Also install `pqvcs-sign` alongside `ord`/`ordinality`.
   --sign-bin PATH     Install this already-built pqvcs-sign binary (implies --with-sign).
+  --no-assets         Install binaries only; skip bundled shell completions and man pages.
   --skip-attestation  Bypass `gh attestation verify` build provenance checks for
                       prebuilt downloads (SHA-256 verification still applies).
   -h, --help          Show this help.
@@ -53,6 +54,7 @@ usage_error() {
 }
 
 prefix="$HOME/.local/bin"
+prefix_explicit=0
 source_bin=""
 source_sign_bin=""
 with_sign=0
@@ -60,6 +62,7 @@ from_source=0
 release_version="latest"
 alias_only=0
 upgrade=0
+no_assets=0
 skip_attestation=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -88,6 +91,7 @@ while [ "$#" -gt 0 ]; do
         --prefix)
             [ "$#" -ge 2 ] || usage_error "--prefix needs a directory"
             prefix="$2"
+            prefix_explicit=1
             shift
             ;;
         --alias-only)
@@ -95,6 +99,9 @@ while [ "$#" -gt 0 ]; do
             ;;
         --upgrade)
             upgrade=1
+            ;;
+        --no-assets)
+            no_assets=1
             ;;
         --skip-attestation)
             skip_attestation=1
@@ -553,6 +560,92 @@ fi
 write_target "$source_bin" "$alias_target" "ord"
 if [ "$with_sign" -eq 1 ]; then
     write_target "$source_sign_bin" "$sign_target" "pqvcs-sign"
+fi
+
+resolve_share_dir() {
+    if [ "$prefix_explicit" -eq 0 ]; then
+        printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}"
+    elif [ "$(basename "$prefix")" = "bin" ]; then
+        printf '%s/share\n' "$(dirname "$prefix")"
+    else
+        printf '%s/share\n' "$prefix"
+    fi
+}
+
+install_asset_file() {
+    local src="$1" dst="$2" dst_dir dst_name tmp replace
+    [ -f "$src" ] || return 0
+    dst_dir="$(dirname "$dst")"
+    dst_name="$(basename "$dst")"
+    mkdir -p "$dst_dir" || fail "could not create asset directory: $dst_dir"
+    replace=0
+    if [ -e "$dst" ] || [ -L "$dst" ]; then
+        if cmp -s "$src" "$dst" 2>/dev/null; then
+            return 0
+        fi
+        if [ "$upgrade" -eq 0 ]; then
+            printf 'install-ord: skipping existing asset (pass --upgrade to replace): %s\n' "$dst" >&2
+            return 0
+        fi
+        replace=1
+    fi
+    tmp="$dst_dir/.${dst_name}.new.$$"
+    rm -f "$tmp" 2>/dev/null || true
+    if ! (set -C; cat "$src" > "$tmp") 2>/dev/null; then
+        fail "could not create temporary asset file: $tmp"
+    fi
+    chmod 644 "$tmp" || {
+        rm -f "$tmp" 2>/dev/null || true
+        fail "could not set permissions on asset file: $tmp"
+    }
+    if [ "$replace" -eq 1 ]; then
+        mv -f "$tmp" "$dst" || {
+            rm -f "$tmp" 2>/dev/null || true
+            fail "could not replace asset file: $dst"
+        }
+    elif ln "$tmp" "$dst" 2>/dev/null; then
+        rm -f "$tmp" 2>/dev/null || true
+    else
+        rm -f "$tmp" 2>/dev/null || true
+        printf 'install-ord: skipping existing asset (pass --upgrade to replace): %s\n' "$dst" >&2
+    fi
+}
+
+install_bundled_assets_for_name() {
+    local assets_root="$1" cmd_name="$2" share_dir="$3"
+    local comp_dir="$assets_root/completions" man_src="$assets_root/share/man/man1"
+    local page
+    if [ -d "$comp_dir" ]; then
+        install_asset_file "$comp_dir/${cmd_name}.bash" "$share_dir/bash-completion/completions/${cmd_name}"
+        install_asset_file "$comp_dir/_${cmd_name}" "$share_dir/zsh/site-functions/_${cmd_name}"
+        install_asset_file "$comp_dir/${cmd_name}.fish" "$share_dir/fish/vendor_completions.d/${cmd_name}.fish"
+        install_asset_file "$comp_dir/_${cmd_name}.ps1" "$share_dir/powershell/completions/_${cmd_name}.ps1"
+    fi
+    if [ -d "$man_src" ]; then
+        install_asset_file "$man_src/${cmd_name}.1" "$share_dir/man/man1/${cmd_name}.1"
+        shopt -s nullglob
+        for page in "$man_src/${cmd_name}-"*.1; do
+            install_asset_file "$page" "$share_dir/man/man1/$(basename "$page")"
+        done
+        shopt -u nullglob
+    fi
+}
+
+if [ "$no_assets" -eq 0 ]; then
+    share_dir="$(resolve_share_dir)"
+    ord_assets_dir="$(dirname "$source_bin")"
+    if [ -d "$ord_assets_dir/completions" ] || [ -d "$ord_assets_dir/share/man/man1" ]; then
+        if [ "$alias_only" -eq 0 ]; then
+            install_bundled_assets_for_name "$ord_assets_dir" "ord" "$share_dir"
+        fi
+        install_bundled_assets_for_name "$ord_assets_dir" "ordinality" "$share_dir"
+    fi
+    if [ "$with_sign" -eq 1 ]; then
+        sign_assets_dir="$(dirname "$source_sign_bin")"
+        if [ -d "$sign_assets_dir/completions" ] || [ -d "$sign_assets_dir/share/man/man1" ]; then
+            install_bundled_assets_for_name "$sign_assets_dir" "pqvcs-sign" "$share_dir"
+        fi
+    fi
 fi
 
 printf 'install-ord: explicit Ordinality invocation: %s\n' "$alias_target"
