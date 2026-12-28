@@ -281,6 +281,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/fetch-release-binary.sh",
     "sidecars/ord-tui/*",
     "sidecars/sentry-telemetry/*",
+    "site/*",
 )
 
 # Audited CI config and helper paths that still trigger primary Rust checks in
