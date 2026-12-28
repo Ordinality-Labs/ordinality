@@ -5,8 +5,6 @@
 //! ECDSA-P384 key generation in every `cargo-nextest` process while still
 //! exercising 100% of real `pqvcs-kernel` signing and verification.
 
-#![allow(dead_code)]
-
 use pqvcs_kernel::crypto::{KeyPair, SecretKey};
 
 /// Public `TEST_ONLY_*` `Profile::Strict` (ML-DSA-87) key text for
