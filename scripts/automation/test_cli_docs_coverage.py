@@ -121,7 +121,7 @@ class CliDocsCoverageTests(unittest.TestCase):
         )
         self.assertEqual(
             visible_surface["agent"],
-            ["list", "show", "diff", "policy", "close", "review", "checkpoint", "rollback"],
+            ["list", "show", "diff", "policy", "close", "watch", "review", "checkpoint", "rollback"],
         )
         self.assertEqual(
             visible_surface["git"],
