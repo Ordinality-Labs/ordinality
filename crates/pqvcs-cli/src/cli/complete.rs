@@ -28,6 +28,12 @@ use super::help::CLI_LONG_ABOUT;
 use super::GlobalArgs;
 use crate::commands::version;
 
+mod templates;
+
+use self::templates::complete_templates;
+#[cfg(test)]
+pub(super) use self::templates::complete_templates_in_dir;
+
 /// Maximum number of recent revisions traversed during revision completion so
 /// large repositories stay bounded and responsive.
 pub(crate) const MAX_RECENT_REVISIONS: usize = 32;
@@ -484,8 +490,13 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             }
             _ => nested,
         }),
-        "show" | "log" | "evolog" | "describe" | "split" => {
+        "show" | "evolog" | "describe" | "split" => {
             with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
+        }
+        "log" => {
+            let sub =
+                with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions));
+            with_arg_completer(sub, "template", ArgValueCompleter::new(complete_templates))
         }
         "diff" => with_args_completer(
             sub,
