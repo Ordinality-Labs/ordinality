@@ -810,6 +810,12 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "/usr/local/bin/pqvcs-m8-production-service",
             "/usr/local/bin/pqvcs-hosted-service",
             "/usr/local/bin/pqvcs-appliance",
+            "LicenseRef-Ordinality-Commercial",
+            "org.opencontainers.image.licenses",
+            "license.existingSecret=ci-vendor-license",
+            "license.localEvaluationPilot=true",
+            "ERR_LICENSE_MISSING",
+            "--local-evaluation-pilot",
         ):
             self.assertIn(snippet, appliance_body)
         for forbidden in (
