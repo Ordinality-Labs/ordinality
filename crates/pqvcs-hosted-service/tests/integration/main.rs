@@ -16,6 +16,7 @@ mod m8_ingress_nonce;
 mod m8_license;
 mod m8_lifecycle;
 mod m8_operations;
+mod m8_operator_fanout;
 mod m8_operators;
 mod m8_recovery;
 mod m8_transactional_control_plane;

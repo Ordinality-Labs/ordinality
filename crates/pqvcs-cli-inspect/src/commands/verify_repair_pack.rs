@@ -5,8 +5,8 @@ use std::io;
 use std::path::Path;
 
 use pqvcs_cli_runtime::term::ProgressReporter;
-use pqvcs_kernel::store::{PackIndexIssue, PackIndexIssueKind};
 use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::{PackIndexIssue, PackIndexIssueKind};
 
 use super::log::print as print_stdout;
 use super::verify::{verify_repo_with_progress, VerifyArgs};
