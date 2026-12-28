@@ -22,7 +22,7 @@ use rustix::io::Errno;
 
 #[cfg(windows)]
 use pqvcs_cli_core::helpers::classify_metadata_at;
-use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
+use pqvcs_cli_core::helpers::{classify_metadata, os_bytes, FsEntryKind};
 use pqvcs_kernel::history::EntryKind;
 
 use crate::wc::file_kind;
@@ -31,7 +31,6 @@ use crate::wc::state::{fingerprint_of_metadata, mtime_ns, WcFingerprint};
 #[cfg(not(unix))]
 use super::helpers::symlink_metadata;
 use super::helpers::DirListingEntry;
-use super::os_bytes;
 
 /// Lightweight directory-entry kind cached from directory iteration (`d_type`
 /// on Unix, `DirEntry::file_type` on fallback and non-Unix).
