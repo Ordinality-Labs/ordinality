@@ -380,8 +380,8 @@ fn preload_workspace_crates_sources(root: &Path) -> PreloadedCrateSources {
     if !crates_dir.is_dir() {
         return HashMap::new();
     }
-    let cap = PRODUCTION_SCAN_TARGETS.len() + DEV_ONLY_SUPPORT_CRATES.len() + 1;
-    let mut src_dirs = Vec::with_capacity(cap);
+    let cap = PRODUCTION_SCAN_TARGETS.len().saturating_add(1);
+    let mut src_dirs = Vec::with_capacity(cap.saturating_add(DEV_ONLY_SUPPORT_CRATES.len()));
     for name in PRODUCTION_SCAN_TARGETS
         .iter()
         .chain(std::iter::once(&"pqvcs-server-sim"))
