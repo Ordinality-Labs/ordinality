@@ -1,7 +1,6 @@
 //! CLI integration tests for layered user/repository preferences, merge tool
 //! defaults, command aliases, revset aliases, and `ord log` templates.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
@@ -350,6 +349,7 @@ fn log_default_revset_and_template_layering_and_escaping() {
 #[cfg(unix)]
 #[test]
 fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
+    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt;
 
     let ord = OrdHarness::shared("prefs-resolve-tool");
