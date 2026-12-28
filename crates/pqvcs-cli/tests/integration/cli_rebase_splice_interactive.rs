@@ -7,11 +7,17 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+#[cfg(unix)]
+use pqvcs_cli::commands::rebase::{rebase_with_terminal_for_test, RebaseArgs};
+#[cfg(unix)]
+use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 #[cfg(unix)]
 use pqvcs_cli::test_env::EnvGuard;
+#[cfg(unix)]
+use pqvcs_cli_runtime::OutputBuffer;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -617,11 +623,12 @@ fn interactive_rebase_refuses_dry_run_merge_commits_and_non_tty_without_editor()
         fs::write(&noop_editor, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&noop_editor, fs::Permissions::from_mode(0o755)).unwrap();
 
-        // 2a. Non-TTY with no explicit editor configured is refused.
+        // 2a. Non-TTY is refused even when $EDITOR is configured.
         {
             let mut env = EnvGuard::new();
             env.remove("VISUAL");
             env.remove("EDITOR");
+            env.remove("ORD_NON_INTERACTIVE");
             let err = ord.run_in_process(["rebase", "-i", &rev_hex12(&base)]);
             assert!(!err.status.success());
             let stderr = text(&err.stderr);
@@ -629,22 +636,66 @@ fn interactive_rebase_refuses_dry_run_merge_commits_and_non_tty_without_editor()
                 stderr.contains("interactive terminal") || stderr.contains("editor"),
                 "expected non-TTY refusal, got: {stderr}"
             );
-        }
 
-        // 2b. With explicit editor configured, merge commit in range is refused.
-        {
-            let mut env = EnvGuard::new();
-            env.remove("VISUAL");
             env.set("EDITOR", noop_editor.as_os_str());
-            let err = ord.run_in_process(["rebase", "-i", &rev_hex12(&base)]);
-            assert!(!err.status.success());
-            let stderr = text(&err.stderr);
+            let err_with_editor = ord.run_in_process(["rebase", "-i", &rev_hex12(&base)]);
+            assert!(!err_with_editor.status.success());
+            let stderr = text(&err_with_editor.stderr);
             assert!(
-                stderr.contains("merge commit"),
-                "expected merge commit refusal, got: {stderr}"
+                stderr.contains("interactive terminal"),
+                "expected non-TTY refusal even with $EDITOR, got: {stderr}"
             );
         }
+
+        // 2b. On an interactive TTY with editor configured, merge commit in range is refused.
+        let err =
+            run_atomic_interactive_rebase(&ord, &noop_editor, Some(rev_hex12(&base)), None, false)
+                .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("merge commit"),
+            "expected merge commit refusal, got: {msg}"
+        );
     }
+}
+
+#[cfg(unix)]
+fn run_atomic_interactive_rebase(
+    ord: &OrdHarness,
+    editor: &std::path::Path,
+    base: Option<String>,
+    source: Option<String>,
+    json: bool,
+) -> Result<String, pqvcs_cli::error::CliError> {
+    let mut env = EnvGuard::new();
+    env.remove("VISUAL");
+    env.remove("ORD_NON_INTERACTIVE");
+    env.set("ORD_KEY_DIR", ord.key_dir().as_os_str());
+    env.set("EDITOR", editor.as_os_str());
+    let out_buf = OutputBuffer::new();
+    let err_buf = OutputBuffer::new();
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .without_agent_credentials()
+        .with_json(json)
+        .with_output_buffers(out_buf.clone(), err_buf);
+    let args = RebaseArgs {
+        revision: None,
+        source,
+        branch: None,
+        destination: Vec::new(),
+        insert_after: None,
+        insert_before: None,
+        interactive: true,
+        base,
+        exec: Vec::new(),
+        continue_rebase: false,
+        abort: false,
+        force: false,
+        dry_run: false,
+    };
+    rebase_with_terminal_for_test(&args, &ctx, true)?;
+    Ok(String::from_utf8(out_buf.take_bytes()).unwrap())
 }
 
 #[cfg(unix)]
@@ -724,19 +775,9 @@ fn interactive_rebase_reorder_reword_squash_fixup_drop_json_and_undo() {
     let ops_before = op_count(&ord);
     let view_before = load_view(&ord);
 
-    let out = {
-        let mut env = EnvGuard::new();
-        env.remove("VISUAL");
-        env.set("EDITOR", editor_script.as_os_str());
-        ord.run_in_process(["rebase", "-i", "main", "--json"])
-    };
-    assert!(
-        out.status.success(),
-        "rebase -i failed:\nstdout: {}\nstderr: {}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
-    let stdout = text(&out.stdout);
+    let stdout =
+        run_atomic_interactive_rebase(&ord, &editor_script, Some("main".to_owned()), None, true)
+            .expect("rebase -i failed");
     assert!(
         stdout.contains("\"schema\":\"pqvcs/rebase/v1\""),
         "expected pqvcs/rebase/v1 JSON, got: {stdout}"
@@ -831,18 +872,9 @@ fn interactive_rebase_source_flag_preserves_conflicts_atomically() {
     .unwrap();
     fs::set_permissions(&editor_script, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let out = {
-        let mut env = EnvGuard::new();
-        env.remove("VISUAL");
-        env.set("EDITOR", editor_script.as_os_str());
-        ord.run_in_process(["rebase", "--interactive", "-s", &rev_hex12(&first)])
-    };
-    assert!(
-        out.status.success(),
-        "conflict-preserving rebase -i failed: {}",
-        text(&out.stderr)
-    );
-    let stdout = text(&out.stdout);
+    let stdout =
+        run_atomic_interactive_rebase(&ord, &editor_script, None, Some(rev_hex12(&first)), false)
+            .expect("conflict-preserving rebase -i failed");
     assert!(
         stdout.contains("conflicts:") && stdout.contains("ord resolve"),
         "expected conflict summary and ord resolve hint, got: {stdout}"
@@ -917,18 +949,10 @@ fn interactive_rebase_aborts_cleanly_with_zero_mutations() {
         fs::write(&script_path, script).unwrap();
         fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let out = {
-            let mut env = EnvGuard::new();
-            env.remove("VISUAL");
-            env.set("EDITOR", script_path.as_os_str());
-            ord.run_in_process(["rebase", "-i", "main"])
-        };
-        assert!(
-            !out.status.success(),
-            "case '{name}' unexpectedly succeeded: {}",
-            text(&out.stdout)
-        );
-        let stderr = text(&out.stderr);
+        let err =
+            run_atomic_interactive_rebase(&ord, &script_path, Some("main".to_owned()), None, false)
+                .expect_err(&format!("case '{name}' unexpectedly succeeded"));
+        let stderr = err.to_string();
         assert!(
             stderr.contains(expected_err),
             "case '{name}': expected '{expected_err}' in stderr, got: {stderr}"

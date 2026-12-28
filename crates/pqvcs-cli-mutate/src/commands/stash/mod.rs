@@ -5,7 +5,7 @@
 //! `.ord/shelves/<name>.json` manifests.
 
 use std::fmt::Write as _;
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
@@ -19,7 +19,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::dry_run::{render_dry_run_preview, run_dry_run};
-use super::editor::resolve_editor_for_repo;
+use super::editor::resolve_editor_for_repo_interactive;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
     HunkSelection,
@@ -240,7 +240,7 @@ pub(crate) fn active_stashes(idx: &OpIndex) -> Vec<ActiveStash> {
 fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    push_with_terminal_and_input(args, ctx, stdin.is_terminal(), &mut input)
+    push_with_terminal_and_input(args, ctx, ctx.stdin_is_terminal(), &mut input)
 }
 
 fn push_with_terminal_and_input(
@@ -252,10 +252,8 @@ fn push_with_terminal_and_input(
     if let Some(name) = args.name.as_deref() {
         validate_shelf_name(name)?;
     }
-    if args.patch && !is_terminal {
-        return Err(CliError::Editor(
-            "ord stash push -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive(is_terminal, "ord stash push -p/--patch")?;
     }
 
     let interactive: Option<(HunkSelection, ObjectId)> = if args.patch {
@@ -307,7 +305,12 @@ fn push_with_terminal_and_input(
             if candidates.is_empty() {
                 return Err(CliError::Stash("no local changes to stash".to_owned()));
             }
-            let editor = resolve_editor_for_repo(&repo);
+            let editor = resolve_editor_for_repo_interactive(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord stash push -p/--patch",
+            );
             (candidates, current.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.

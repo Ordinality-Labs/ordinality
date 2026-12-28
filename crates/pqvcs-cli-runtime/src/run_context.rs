@@ -430,6 +430,82 @@ impl RunContext {
                 .is_some_and(|value| !value.is_empty())
     }
 
+    /// Returns whether process standard input is attached to an interactive
+    /// terminal.
+    pub fn stdin_is_terminal(&self) -> bool {
+        io::stdin().is_terminal()
+    }
+
+    /// Verifies that interactive workflows are permitted for `action` on
+    /// `is_terminal`, returning [`CliError::Editor`] when non-interactive.
+    pub fn require_interactive(&self, is_terminal: bool, action: &str) -> Result<(), CliError> {
+        if self.is_interactive(is_terminal) {
+            return Ok(());
+        }
+        if !is_terminal {
+            return Err(CliError::Editor(format!(
+                "{action} requires an interactive terminal"
+            )));
+        }
+        Err(CliError::Editor(format!(
+            "{action} is disabled in non-interactive mode (requires an interactive terminal)"
+        )))
+    }
+
+    /// Prompts for a `[y/N]` confirmation on stdin/stdout unless `yes` is set.
+    ///
+    /// Returns [`CliError::NeedsYes`] when `--json` is active or
+    /// `!self.is_interactive(stdin_is_terminal && self.stdout_is_terminal())`.
+    pub fn confirm_yes_no(&self, yes: bool, prompt: &str) -> Result<bool, CliError> {
+        if yes {
+            return Ok(true);
+        }
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
+        let mut output = self.stdout_writer();
+        let is_terminal = stdin.is_terminal() && self.stdout_is_terminal();
+        self.confirm_yes_no_with_io(yes, is_terminal, prompt, &mut input, &mut output)
+    }
+
+    /// Prompts for a `[y/N]` confirmation using explicit terminal status and
+    /// I/O streams.
+    ///
+    /// Returns [`CliError::NeedsYes`] when `self.is_json()` is true or
+    /// `!self.is_interactive(is_terminal)`.
+    pub fn confirm_yes_no_with_io(
+        &self,
+        yes: bool,
+        is_terminal: bool,
+        prompt: &str,
+        input: &mut dyn io::BufRead,
+        output: &mut dyn Write,
+    ) -> Result<bool, CliError> {
+        if yes {
+            return Ok(true);
+        }
+        if self.is_json() || !self.is_interactive(is_terminal) {
+            return Err(CliError::NeedsYes);
+        }
+        output
+            .write_all(prompt.as_bytes())
+            .and_then(|()| output.flush())
+            .map_err(|source| CliError::Io {
+                path: PathBuf::from("<standard output>"),
+                source,
+            })?;
+        let mut answer = String::new();
+        input
+            .read_line(&mut answer)
+            .map_err(|source| CliError::Io {
+                path: PathBuf::from("<standard input>"),
+                source,
+            })?;
+        Ok(matches!(
+            answer.trim().to_ascii_lowercase().as_str(),
+            "y" | "yes"
+        ))
+    }
+
     /// Attaches explicit in-memory capture buffers for stdout and stderr.
     pub fn with_output_buffers(mut self, stdout: OutputBuffer, stderr: OutputBuffer) -> Self {
         self.stdout = OutputSink::Buffer(stdout);
@@ -853,60 +929,5 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::env::EnvGuard;
-
-    #[test]
-    fn is_interactive_gates_on_tty_flag_env_and_agent_run() {
-        let mut env = EnvGuard::new();
-        env.remove(NON_INTERACTIVE_VAR);
-        env.remove(AGENT_RUN_VAR);
-        env.remove(AGENT_KEY_VAR);
-
-        let ctx = RunContext::without_directory(Presentation::plain());
-        assert!(!ctx.non_interactive());
-        assert!(!ctx.is_interactive(false));
-        assert!(ctx.is_interactive(true));
-
-        // Explicit --non-interactive disables interactivity even on a TTY.
-        let non_interactive_ctx = ctx.clone().with_non_interactive(true);
-        assert!(non_interactive_ctx.non_interactive());
-        assert!(!non_interactive_ctx.is_interactive(true));
-        assert!(!non_interactive_ctx.is_interactive(false));
-
-        // Non-empty ORD_NON_INTERACTIVE disables interactivity on a TTY.
-        env.set(NON_INTERACTIVE_VAR, "1");
-        assert!(!ctx.is_interactive(true));
-
-        // Empty ORD_NON_INTERACTIVE="" is treated as unset (matching NO_COLOR).
-        env.set(NON_INTERACTIVE_VAR, "");
-        assert!(ctx.is_interactive(true));
-        env.remove(NON_INTERACTIVE_VAR);
-
-        // Explicit agent credentials disable interactivity on a TTY.
-        let agent_ctx = ctx
-            .clone()
-            .with_agent_credentials(AgentCredentials::from_str_pair("00112233", "secret-key"));
-        assert!(agent_ctx.in_agent_run());
-        assert!(!agent_ctx.is_interactive(true));
-
-        // ORD_AGENT_RUN / ORD_AGENT_KEY env vars disable interactivity on a TTY.
-        env.set(AGENT_RUN_VAR, "00112233");
-        assert!(ctx.in_agent_run());
-        assert!(!ctx.is_interactive(true));
-
-        // Explicit device-only credentials ignore process-global agent env vars.
-        let device_ctx = ctx.clone().without_agent_credentials();
-        assert!(!device_ctx.in_agent_run());
-        assert!(device_ctx.is_interactive(true));
-
-        env.remove(AGENT_RUN_VAR);
-        env.set(AGENT_KEY_VAR, "secret-key");
-        assert!(ctx.in_agent_run());
-        assert!(!ctx.is_interactive(true));
-        env.remove(AGENT_KEY_VAR);
-
-        assert!(ctx.is_interactive(true));
-    }
-}
+#[path = "run_context_tests.rs"]
+mod tests;

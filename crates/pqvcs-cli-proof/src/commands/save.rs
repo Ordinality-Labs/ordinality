@@ -1,7 +1,7 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
 //! 11.3).
 
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -102,7 +102,7 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = ctx.key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    save_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
+    save_with_terminal_and_input(args, ctx, &key_store, ctx.stdin_is_terminal(), &mut input)
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -166,10 +166,8 @@ fn save_with_terminal_and_input(
             "ord save -p/--patch cannot be combined with --json".to_owned(),
         ));
     }
-    if args.patch && !ctx.is_interactive(is_terminal) {
-        return Err(CliError::Editor(
-            "ord save -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive(is_terminal, "ord save -p/--patch")?;
     }
     if ctx.is_json() && args.message.is_none() && !args.amend {
         return Err(CliError::Editor(
@@ -178,7 +176,7 @@ fn save_with_terminal_and_input(
     }
     let (hunk_selection, patch_pre_scan, patch_pre_tree, patch_verified_key_store) = if args.patch {
         let (sel, pre_scan, pre_tree, verified) =
-            patch::prompt_save_hunk_selection(args, ctx, key_store, input)?;
+            patch::prompt_save_hunk_selection(args, ctx, key_store, is_terminal, input)?;
         (Some(sel), Some(pre_scan), Some(pre_tree), Some(verified))
     } else {
         (None, None, None, None)
@@ -272,7 +270,8 @@ fn save_with_terminal_and_input(
                 parent: parent_change.as_ref().map(ParentDisplay::from_change),
                 verbose_diff: verbose_diff.as_deref(),
             });
-            let editor_spec = editor::resolve_editor_for_repo(&repo)?;
+            let editor_spec =
+                editor::resolve_editor_for_repo_interactive(&repo, ctx, is_terminal, "ord save")?;
             let colocated = crate::git::colocate::is_colocated(&repo);
             let pre_scan = PreEditorScan {
                 overlay: overlay.into_detached(),

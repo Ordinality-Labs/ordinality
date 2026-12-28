@@ -1,8 +1,6 @@
 //! `ord merge <REV>... [-m MSG] [--no-ff]` — conflict-preserving multi-parent
 //! merge creation (or fast-forward when applicable).
 
-use std::io::{self, IsTerminal};
-
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -80,7 +78,7 @@ pub fn merge(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         return merge_dry_run(args, ctx);
     }
     let key_store = crate::keys::device_key_store()?;
-    merge_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
+    merge_with_terminal(args, ctx, &key_store, ctx.stdin_is_terminal())
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -123,7 +121,15 @@ fn merge_with_terminal(
             };
 
             match prepare_merge_prompt(&repo, &overlay, &idx, &view, args)? {
-                Some(template) => Some((editor::resolve_editor_for_repo(&repo)?, template)),
+                Some(template) => Some((
+                    editor::resolve_editor_for_repo_interactive(
+                        &repo,
+                        ctx,
+                        is_terminal,
+                        "ord merge",
+                    )?,
+                    template,
+                )),
                 None => None,
             }
         };

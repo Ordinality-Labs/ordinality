@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::record::op_type;
@@ -253,6 +253,18 @@ impl RepairSummary {
 }
 
 pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let is_terminal = ctx.stdin_is_terminal() && ctx.stdout_is_terminal();
+    run_fix_with_terminal_and_input(args, ctx, is_terminal, &mut input)
+}
+
+pub(super) fn run_fix_with_terminal_and_input(
+    args: &DoctorArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
     let snapshot = collect_diagnostics(ctx);
 
     let Some(repo) = snapshot.opened_repo.as_ref() else {
@@ -298,7 +310,7 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
         return emit_report(ctx, &snapshot, Some(&summary), args.strict);
     }
 
-    if !confirm_fix(ctx, args.yes, &plan.repairable)? {
+    if !confirm_fix(ctx, args.yes, is_terminal, &plan.repairable, input)? {
         let summary = RepairSummary {
             dry_run: false,
             cancelled: true,
@@ -905,37 +917,20 @@ fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOutcome, CliEr
     }
 }
 
-fn confirm_fix(ctx: &RunContext, yes: bool, planned: &[PlannedRepair]) -> Result<bool, CliError> {
-    if yes {
-        return Ok(true);
-    }
-    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
-        return Err(CliError::NeedsYes);
-    }
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut output = ctx.stdout_writer();
+fn confirm_fix(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    planned: &[PlannedRepair],
+    input: &mut dyn BufRead,
+) -> Result<bool, CliError> {
     let mut prompt = format!("ord doctor --fix will apply {} repair(s):\n", planned.len());
     for item in planned {
         let _ = writeln!(prompt, "  - {}: {}", item.id(), item.action());
     }
     prompt.push_str("Proceed? [y/N] ");
-    output
-        .write_all(prompt.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let accepted = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-    Ok(accepted)
+    let mut output = ctx.stdout_writer();
+    ctx.confirm_yes_no_with_io(yes, is_terminal, &prompt, input, &mut output)
 }
 
 fn collect_known_run_hexes(idx: &OpIndex) -> HashSet<String> {
@@ -954,3 +949,7 @@ fn collect_known_run_hexes(idx: &OpIndex) -> HashSet<String> {
 fn short_hex(hex_str: &str) -> &str {
     hex_str.get(..SHORT_ID_LEN).unwrap_or(hex_str)
 }
+
+#[cfg(test)]
+#[path = "repair_tests.rs"]
+mod tests;

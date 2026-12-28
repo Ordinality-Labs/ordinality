@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, BufRead};
+use std::path::Path;
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
@@ -150,6 +150,18 @@ struct PlannedImportEntry {
 }
 
 pub(super) fn import_manifest(args: &KeyImportArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let is_terminal = ctx.stdin_is_terminal() && ctx.stdout_is_terminal();
+    import_manifest_with_terminal_and_input(args, ctx, is_terminal, &mut input)
+}
+
+pub(super) fn import_manifest_with_terminal_and_input(
+    args: &KeyImportArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
     let manifest_path = ctx.resolve_external(&args.path);
     let manifest = TrustManifest::load(&manifest_path)?;
     let manifest_dir = manifest_path
@@ -310,7 +322,7 @@ pub(super) fn import_manifest(args: &KeyImportArgs, ctx: &RunContext) -> Result<
 
     print(&summary, ctx)?;
 
-    if !confirm_key_import(ctx, args.yes, change_count, scope_name)? {
+    if !confirm_key_import(ctx, args.yes, is_terminal, change_count, scope_name, input)? {
         return print("aborted; no changes made\n", ctx);
     }
 
@@ -366,34 +378,17 @@ pub(super) fn import_manifest(args: &KeyImportArgs, ctx: &RunContext) -> Result<
 fn confirm_key_import(
     ctx: &RunContext,
     yes: bool,
+    is_terminal: bool,
     change_count: usize,
     scope_name: &str,
+    input: &mut dyn BufRead,
 ) -> Result<bool, CliError> {
-    if yes {
-        return Ok(true);
-    }
-    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
-        return Err(CliError::NeedsYes);
-    }
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut output = ctx.stdout_writer();
     let prompt =
         format!("Apply {change_count} trust change(s) to the {scope_name} trust store? [y/N] ");
-    output
-        .write_all(prompt.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let trimmed = answer.trim().to_ascii_lowercase();
-    Ok(matches!(trimmed.as_str(), "y" | "yes"))
+    let mut output = ctx.stdout_writer();
+    ctx.confirm_yes_no_with_io(yes, is_terminal, &prompt, input, &mut output)
 }
+
+#[cfg(test)]
+#[path = "manifest_tests.rs"]
+mod tests;

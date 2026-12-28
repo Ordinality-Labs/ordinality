@@ -12,7 +12,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::editor::{prompt_message_with, prompt_raw_with, resolve_editor_for_repo};
+use super::editor::{prompt_message_with, prompt_raw_with, resolve_editor_for_repo_interactive};
 use super::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
     load_change, load_current_view, parents_tree, reachable_children, resolve_revisions,
@@ -44,17 +44,28 @@ fn first_line_summary(description: &[u8]) -> String {
 }
 
 /// Entry point for `ord rebase -i` / `--exec` / `--continue` / `--abort`.
-pub(crate) fn run_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn run_interactive_rebase(
+    args: &RebaseArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+) -> Result<(), CliError> {
     if args.abort {
         return abort_rebase(args, ctx);
     }
     if args.continue_rebase {
-        return continue_rebase(args, ctx);
+        return continue_rebase(args, ctx, is_terminal);
     }
-    start_interactive_rebase(args, ctx)
+    start_interactive_rebase(args, ctx, is_terminal)
 }
 
-fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn start_interactive_rebase(
+    args: &RebaseArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+) -> Result<(), CliError> {
+    if args.interactive {
+        ctx.require_interactive(is_terminal, "ord rebase -i/--interactive")?;
+    }
     // Phase 1: prepare snapshot, collect commits to rebase, and resolve editor
     // while holding the repo lock, then release the lock before `$EDITOR`.
     let (editor_spec, original_view_id, dest_id, commits_with_summaries, trailing_empty_wc) = {
@@ -113,7 +124,12 @@ fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), C
         }
 
         let editor_spec = if args.interactive {
-            Some(resolve_editor_for_repo(&repo)?)
+            Some(resolve_editor_for_repo_interactive(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord rebase -i/--interactive",
+            )?)
         } else {
             None
         };
@@ -162,7 +178,7 @@ fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), C
         remaining: steps.into(),
     };
 
-    execute_todo_state(state, args.force, ctx)
+    execute_todo_state(state, args.force, ctx, is_terminal)
 }
 
 fn collect_interactive_order(
@@ -223,7 +239,7 @@ fn collect_interactive_order(
     Ok((order, trailing_empty_wc))
 }
 
-fn continue_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn continue_rebase(args: &RebaseArgs, ctx: &RunContext, is_terminal: bool) -> Result<(), CliError> {
     let state = {
         let repo = ctx.open_repo(LockMode::Write)?;
         refuse_git_in_progress(&repo, args.force)?;
@@ -263,7 +279,7 @@ fn continue_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> 
         }
         state
     };
-    execute_todo_state(state, args.force, ctx)
+    execute_todo_state(state, args.force, ctx, is_terminal)
 }
 
 fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -432,6 +448,7 @@ fn execute_todo_state(
     mut state: RebaseState,
     force: bool,
     ctx: &RunContext,
+    is_terminal: bool,
 ) -> Result<(), CliError> {
     while let Some(next) = state.remaining.front() {
         if is_non_interactive_step(next) {
@@ -459,6 +476,9 @@ fn execute_todo_state(
                 let oid = oid.clone();
                 let is_reword = matches!(step, TodoStep::Reword(_));
                 let is_edit = matches!(step, TodoStep::Edit(_));
+                if is_reword {
+                    ctx.require_interactive(is_terminal, "ord rebase -i reword")?;
+                }
 
                 let (replayed_id, replayed_change, conflicts, editor_spec) = {
                     let repo = ctx.open_repo(LockMode::Write)?;
@@ -478,7 +498,12 @@ fn execute_todo_state(
                     })?;
                     let new_change = load_change(repo.store(), &new_id)?;
                     let spec = if is_reword {
-                        Some(resolve_editor_for_repo(&repo)?)
+                        Some(resolve_editor_for_repo_interactive(
+                            &repo,
+                            ctx,
+                            is_terminal,
+                            "ord rebase -i reword",
+                        )?)
                     } else {
                         None
                     };
@@ -529,6 +554,7 @@ fn execute_todo_state(
                             .to_owned(),
                     ));
                 }
+                ctx.require_interactive(is_terminal, "ord rebase -i squash")?;
                 let (prev_change, merged_tree, conflicts, combined_template, editor_spec) = {
                     let repo = ctx.open_repo(LockMode::Write)?;
                     let hash_alg = repo.config().hash;
@@ -566,7 +592,12 @@ fn execute_todo_state(
                     } else {
                         format!("{prev_msg}\n\n{src_msg}")
                     };
-                    let spec = resolve_editor_for_repo(&repo)?;
+                    let spec = resolve_editor_for_repo_interactive(
+                        &repo,
+                        ctx,
+                        is_terminal,
+                        "ord rebase -i squash",
+                    )?;
                     (prev_change, merged_tree, conflicts, combined_template, spec)
                 };
 

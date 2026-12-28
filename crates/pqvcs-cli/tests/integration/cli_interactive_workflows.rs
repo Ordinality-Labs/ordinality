@@ -7,16 +7,59 @@ use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 
+#[cfg(unix)]
+use pqvcs_cli::commands::rebase::{rebase_with_terminal_for_test, RebaseArgs};
 use pqvcs_cli::commands::restore::{restore_with_terminal_and_input_for_test, RestoreArgs};
 use pqvcs_cli::commands::RunContext;
+#[cfg(unix)]
+use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli_mutate::commands::stash::{
     stash_push_with_terminal_and_input_for_test, StashPushArgs,
 };
+#[cfg(unix)]
+use pqvcs_cli_runtime::OutputBuffer;
+#[cfg(unix)]
+use pqvcs_cli_test_support::read_work as read;
 use pqvcs_cli_test_support::{
     init_repo_with_snapshot as init_repo, ok_output as ok, stdout, write_work as write, OrdHarness,
 };
+
 #[cfg(unix)]
-use pqvcs_cli_test_support::{read_work as read, stderr};
+fn run_interactive_rebase_tty(
+    ord: &OrdHarness,
+    source: &str,
+    dest: &str,
+    editor: &std::path::Path,
+) -> Result<String, pqvcs_cli::error::CliError> {
+    let mut env = EnvGuard::new();
+    env.remove("VISUAL");
+    env.remove("ORD_NON_INTERACTIVE");
+    env.set("ORD_KEY_DIR", ord.key_dir().as_os_str());
+    env.set("EDITOR", editor.as_os_str());
+    let out_buf = OutputBuffer::new();
+    let err_buf = OutputBuffer::new();
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .without_agent_credentials()
+        .with_output_buffers(out_buf.clone(), err_buf);
+    let args = RebaseArgs {
+        revision: None,
+        source: Some(source.to_owned()),
+        branch: None,
+        destination: vec![dest.to_owned()],
+        insert_after: None,
+        insert_before: None,
+        interactive: true,
+        base: None,
+        exec: Vec::new(),
+        continue_rebase: false,
+        abort: false,
+        force: false,
+        dry_run: false,
+    };
+    rebase_with_terminal_for_test(&args, &ctx, true)?;
+    Ok(String::from_utf8(out_buf.take_bytes()).unwrap())
+}
 
 #[cfg(unix)]
 fn write_executable_script(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
@@ -88,17 +131,8 @@ fi
         ),
     );
 
-    let out = ord
-        .command(["rebase", "-i", "-s", "@----", "-d", "@-----"])
-        .env("EDITOR", &script)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "interactive rebase failed: stdout={} stderr={}",
-        stdout(&out),
-        stderr(&out)
-    );
+    run_interactive_rebase_tty(&ord, "@----", "@-----", &script)
+        .expect("interactive rebase failed");
 
     // Verify resulting files: dropme.txt is gone, b.txt has b-v2, a.txt has a-v1.
     assert!(!ord.work().join("dropme.txt").exists());
@@ -265,21 +299,11 @@ fi
         ),
     );
 
-    let paused = ord
-        .command(["rebase", "-i", "-s", "@--------", "-d", "@---------"])
-        .env("EDITOR", &script)
-        .output()
-        .unwrap();
+    let paused_out = run_interactive_rebase_tty(&ord, "@--------", "@---------", &script)
+        .expect("expected pause at edit step");
     assert!(
-        paused.status.success(),
-        "expected pause at edit step: stdout={} stderr={}",
-        stdout(&paused),
-        stderr(&paused)
-    );
-    assert!(
-        stdout(&paused).contains("stopped at") && stdout(&paused).contains("for editing"),
-        "stdout={}",
-        stdout(&paused)
+        paused_out.contains("stopped at") && paused_out.contains("for editing"),
+        "stdout={paused_out}"
     );
     assert_eq!(read(&ord, "f1.txt"), b"1-fixed\n");
     assert!(!ord.work().join("drop.txt").exists());
@@ -354,19 +378,11 @@ L4=$(grep "c4-after$" "$FILE" | head -n 1)
     );
 
     // 1. Trigger mid-batch conflict, then `--abort`.
-    let paused_abort = ord
-        .command(["rebase", "-i", "-s", "@----", "-d", "@-----"])
-        .env("EDITOR", &script)
-        .output()
-        .unwrap();
+    let paused_abort = run_interactive_rebase_tty(&ord, "@----", "@-----", &script)
+        .expect_err("expected conflict pause during batched pick");
     assert!(
-        !paused_abort.status.success(),
-        "expected conflict pause during batched pick"
-    );
-    assert!(
-        stderr(&paused_abort).contains("conflict while rebasing"),
-        "stderr={}",
-        stderr(&paused_abort)
+        paused_abort.to_string().contains("conflict while rebasing"),
+        "stderr={paused_abort}"
     );
     assert_eq!(read(&ord, "ok.txt"), b"ok\n");
 
@@ -393,34 +409,23 @@ L4=$(grep "c4-after$" "$FILE" | head -n 1)
 } > "$FILE"
 "#,
     );
-    let paused_fixup = ord
-        .command(["rebase", "-i", "-s", "@----", "-d", "@-----"])
-        .env("EDITOR", &fixup_script)
-        .output()
-        .unwrap();
+    let paused_fixup = run_interactive_rebase_tty(&ord, "@----", "@-----", &fixup_script)
+        .expect_err("expected conflict pause during batched fixup");
     assert!(
-        !paused_fixup.status.success(),
-        "expected conflict pause during batched fixup"
-    );
-    assert!(
-        stderr(&paused_fixup).contains("conflict while squashing into"),
-        "stderr={}",
-        stderr(&paused_fixup)
+        paused_fixup
+            .to_string()
+            .contains("conflict while squashing into"),
+        "stderr={paused_fixup}"
     );
     ok(ord.run(["rebase", "--abort"]));
     ok(ord.run(["verify"]));
 
     // 3. Trigger mid-batch pick conflict again, resolve, and `--continue`.
-    let paused_cont = ord
-        .command(["rebase", "-i", "-s", "@----", "-d", "@-----"])
-        .env("EDITOR", &script)
-        .output()
-        .unwrap();
-    assert!(!paused_cont.status.success());
+    let paused_cont = run_interactive_rebase_tty(&ord, "@----", "@-----", &script)
+        .expect_err("expected conflict pause");
     assert!(
-        stderr(&paused_cont).contains("conflict while rebasing"),
-        "stderr={}",
-        stderr(&paused_cont)
+        paused_cont.to_string().contains("conflict while rebasing"),
+        "stderr={paused_cont}"
     );
 
     write(&ord, "shared.txt", b"resolved\n");
@@ -468,20 +473,13 @@ LB=$(grep "commit B$" "$FILE" | head -n 1)
 "#,
     );
 
-    let failed = ord
-        .command(["rebase", "-i", "-s", "@--", "-d", "@---"])
-        .env("EDITOR", &script)
-        .output()
-        .unwrap();
+    let failed = run_interactive_rebase_tty(&ord, "@--", "@---", &script)
+        .expect_err("expected fixup without prior commit to fail");
     assert!(
-        !failed.status.success(),
-        "expected fixup without prior commit to fail"
-    );
-    assert!(
-        stderr(&failed)
+        failed
+            .to_string()
             .contains("cannot squash or fixup without a previous commit in the todo list"),
-        "stderr={}",
-        stderr(&failed)
+        "stderr={failed}"
     );
     assert!(!ord.work().join(".ord/rebase-state").exists());
     assert_eq!(read(&ord, "a.txt"), b"a\n");

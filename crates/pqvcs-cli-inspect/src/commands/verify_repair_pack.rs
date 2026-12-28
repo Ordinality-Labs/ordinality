@@ -1,7 +1,7 @@
 //! Pack index inspection and guarded rebuild helpers for `ord verify` and
 //! `ord verify --repair [--dry-run] [--yes]`.
 
-use std::io::{self, IsTerminal};
+use std::io;
 use std::path::Path;
 
 use pqvcs_cli_runtime::term::ProgressReporter;
@@ -126,7 +126,7 @@ fn confirm_pack_index_repair(
     run_repair_confirmation(
         ctx,
         yes,
-        stdin.is_terminal() && ctx.stdout_is_terminal(),
+        ctx.stdin_is_terminal() && ctx.stdout_is_terminal(),
         &prompt,
         &mut input,
         &mut output,

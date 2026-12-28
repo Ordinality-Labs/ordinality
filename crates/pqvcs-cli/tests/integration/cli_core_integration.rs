@@ -23,6 +23,7 @@ mod cli_hooks;
 mod cli_hooks_gating;
 mod cli_hosted;
 mod cli_init;
+mod cli_interactivity_lint;
 mod cli_json;
 mod cli_key;
 mod cli_local_metadata_unification;

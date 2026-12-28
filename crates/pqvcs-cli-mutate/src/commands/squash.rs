@@ -4,7 +4,7 @@
 //! descendants with conflict preservation.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -86,7 +86,7 @@ pub fn squash(args: &SquashArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = crate::keys::device_key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    squash_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
+    squash_with_terminal_and_input(args, ctx, &key_store, ctx.stdin_is_terminal(), &mut input)
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -122,10 +122,8 @@ fn squash_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !ctx.is_interactive(is_terminal) {
-        return Err(CliError::Editor(
-            "ord squash -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive(is_terminal, "ord squash -p/--patch")?;
     }
 
     let interactive = if args.patch {
@@ -177,7 +175,12 @@ fn squash_with_terminal_and_input(
                     "no changes to squash in the source revision".to_owned(),
                 ));
             }
-            let editor = editor::resolve_editor_for_repo(&repo);
+            let editor = editor::resolve_editor_for_repo_interactive(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord squash -p/--patch",
+            );
             (candidates, source_change.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
@@ -245,7 +248,15 @@ fn squash_with_terminal_and_input(
                 let combined =
                     combine_descriptions(&dest_change.description, &source_change.description);
                 let template = squash_editor_template(&combined, &source_id, &dest_id);
-                Some((editor::resolve_editor_for_repo(&repo)?, template))
+                Some((
+                    editor::resolve_editor_for_repo_interactive(
+                        &repo,
+                        ctx,
+                        is_terminal,
+                        "ord squash",
+                    )?,
+                    template,
+                ))
             } else {
                 None
             }

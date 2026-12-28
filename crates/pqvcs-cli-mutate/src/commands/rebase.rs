@@ -132,19 +132,38 @@ pub(super) struct RebasePlan {
 /// a linear stack, or executes an atomic interactive rebase plan, preserving
 /// any conflicts as first-class tree entries.
 pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    rebase_with_terminal(args, ctx, ctx.stdin_is_terminal())
+}
+
+/// Test-only entrypoint allowing integration tests to drive `ord rebase -i`
+/// deterministically without allocating a platform PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn rebase_with_terminal_for_test(
+    args: &RebaseArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+) -> Result<(), CliError> {
+    rebase_with_terminal(args, ctx, is_terminal)
+}
+
+fn rebase_with_terminal(
+    args: &RebaseArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+) -> Result<(), CliError> {
     if args.continue_rebase || args.abort || !args.exec.is_empty() {
         if !args.continue_rebase && !args.abort && args.destination.is_empty() {
             return Err(CliError::Integrate(
                 "rebase requires at least one destination revision (-d/--destination)".to_owned(),
             ));
         }
-        return super::rebase_interactive::run_interactive_rebase(args, ctx);
+        return super::rebase_interactive::run_interactive_rebase(args, ctx, is_terminal);
     }
     if args.interactive {
         if args.base.is_some() || args.destination.is_empty() {
-            return interactive::rebase_interactive(args, ctx);
+            return interactive::rebase_interactive(args, ctx, is_terminal);
         }
-        return super::rebase_interactive::run_interactive_rebase(args, ctx);
+        return super::rebase_interactive::run_interactive_rebase(args, ctx, is_terminal);
     }
     if args.dry_run {
         return rebase_dry_run(args, ctx);

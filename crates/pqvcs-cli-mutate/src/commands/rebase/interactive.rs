@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -76,7 +76,11 @@ struct PreparedInteractive {
 }
 
 /// Runs `ord rebase -i` / `--interactive` atomically.
-pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(super) fn rebase_interactive(
+    args: &RebaseArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+) -> Result<(), CliError> {
     if args.dry_run {
         return Err(CliError::Integrate(
             "cannot combine --interactive with --dry-run".to_owned(),
@@ -93,7 +97,7 @@ pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<
         ));
     }
 
-    let is_terminal = io::stdin().is_terminal();
+    ctx.require_interactive(is_terminal, "ord rebase -i/--interactive")?;
 
     // Phase 1: Inspect the repository under `LockMode::Read`, validate range
     // and editor availability, then drop the lock before spawning any editor.
@@ -102,7 +106,12 @@ pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<
         super::super::bisect::refuse_bisect_in_progress(&repo)?;
         refuse_git_in_progress(&repo, args.force)?;
 
-        let editor_spec = resolve_interactive_editor(&repo, is_terminal)?;
+        let editor_spec = editor::resolve_editor_for_repo_interactive(
+            &repo,
+            ctx,
+            is_terminal,
+            "ord rebase -i/--interactive",
+        )?;
 
         let idx = super::super::open_index_read_only(&repo)?;
         let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -197,46 +206,6 @@ pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<
         plan,
         ctx,
     )
-}
-
-fn resolve_interactive_editor(repo: &Repo, is_terminal: bool) -> Result<EditorCommand, CliError> {
-    if !is_terminal && !has_explicit_editor(repo)? {
-        return Err(CliError::Editor(
-            "ord rebase -i/--interactive requires an interactive terminal or an explicitly configured editor ($VISUAL, $EDITOR, or core.editor)"
-                .to_owned(),
-        ));
-    }
-    editor::resolve_editor_for_repo(repo)
-}
-
-fn has_explicit_editor(repo: &Repo) -> Result<bool, CliError> {
-    let has_env = |var: &str| {
-        crate::env::var(var)
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty())
-    };
-    if has_env("VISUAL") || has_env("EDITOR") {
-        return Ok(true);
-    }
-    let prefs = crate::prefs::LayeredPreferences::load(Some(repo.dir()))?;
-    if prefs
-        .local()
-        .get(&crate::prefs::PrefKey::CoreEditor)
-        .or_else(|| prefs.global().get(&crate::prefs::PrefKey::CoreEditor))
-        .is_some_and(|v| !v.trim().is_empty())
-    {
-        return Ok(true);
-    }
-    if pqvcs_cli_git::git::colocate::is_colocated(repo)
-        && let Ok(pqvcs_cli_git::git::config::FoundGitConfig::Ready(_, git_config)) =
-            pqvcs_cli_git::git::config::find_and_read_read_only(repo)
-        && let Some(bytes) = git_config.editor
-        && let Ok(s) = String::from_utf8(bytes)
-        && !s.trim().is_empty()
-    {
-        return Ok(true);
-    }
-    Ok(false)
 }
 
 struct TempTodoDir(PathBuf);

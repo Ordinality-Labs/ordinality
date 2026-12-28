@@ -3,7 +3,6 @@
 //! descendants onto the updated revision.
 
 use std::collections::HashMap;
-use std::io::{self, IsTerminal};
 
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -55,7 +54,7 @@ pub fn describe(args: &DescribeArgs, ctx: &RunContext) -> Result<(), CliError> {
         return describe_dry_run(args, ctx);
     }
     let key_store = crate::keys::device_key_store()?;
-    describe_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
+    describe_with_terminal(args, ctx, &key_store, ctx.stdin_is_terminal())
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY
@@ -102,7 +101,15 @@ fn describe_with_terminal(
                 let target_id = resolve_single(&repo, &overlay, &idx, &view, rev_expr)?;
                 let target_change = load_change(&overlay, &target_id)?;
                 let template = describe_editor_template(&target_id, &target_change);
-                (editor::resolve_editor_for_repo(&repo)?, template)
+                (
+                    editor::resolve_editor_for_repo_interactive(
+                        &repo,
+                        ctx,
+                        is_terminal,
+                        "ord describe",
+                    )?,
+                    template,
+                )
             };
             // `repo` and its read lock are dropped before spawning the editor.
             editor::prompt_message_with(&editor_spec, &template)?

@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -325,27 +325,7 @@ pub(super) fn run_repair_confirmation(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> Result<bool, CliError> {
-    if yes {
-        return Ok(true);
-    }
-    if ctx.is_json() || !ctx.is_interactive(is_terminal) {
-        return Err(CliError::NeedsYes);
-    }
-    output
-        .write_all(prompt.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let accepted = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+    let accepted = ctx.confirm_yes_no_with_io(yes, is_terminal, prompt, input, output)?;
     if !accepted {
         output
             .write_all(b"repair cancelled; .ord was not modified\n")
@@ -379,7 +359,7 @@ fn confirm_repair(
     run_repair_confirmation(
         ctx,
         yes,
-        stdin.is_terminal() && ctx.stdout_is_terminal(),
+        ctx.stdin_is_terminal() && ctx.stdout_is_terminal(),
         &prompt,
         &mut input,
         &mut output,
@@ -617,7 +597,7 @@ fn confirm_local_metadata_repair(
     run_repair_confirmation(
         ctx,
         yes,
-        stdin.is_terminal() && ctx.stdout_is_terminal(),
+        ctx.stdin_is_terminal() && ctx.stdout_is_terminal(),
         &prompt,
         &mut input,
         &mut output,

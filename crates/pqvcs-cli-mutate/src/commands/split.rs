@@ -4,7 +4,7 @@
 //! new `ChangeId` with the remaining changes.
 
 use std::collections::HashMap;
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -15,7 +15,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use super::editor::resolve_editor_for_repo;
+use super::editor::resolve_editor_for_repo_interactive;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection,
 };
@@ -73,7 +73,7 @@ pub fn split(args: &SplitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = crate::keys::device_key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    split_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
+    split_with_terminal_and_input(args, ctx, &key_store, ctx.stdin_is_terminal(), &mut input)
 }
 
 /// Test-only entrypoint allowing integration tests to drive interactive
@@ -96,10 +96,8 @@ fn split_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !ctx.is_interactive(is_terminal) {
-        return Err(CliError::Editor(
-            "ord split -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive(is_terminal, "ord split -p/--patch")?;
     }
 
     let interactive = if args.patch {
@@ -151,7 +149,12 @@ fn split_with_terminal_and_input(
                     "no changes to split in this revision".to_owned(),
                 ));
             }
-            let editor = resolve_editor_for_repo(&repo);
+            let editor = resolve_editor_for_repo_interactive(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord split -p/--patch",
+            );
             (candidates, target_change.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.

@@ -234,9 +234,36 @@ fn concurrent_bisect_and_interactive_rebase_are_isolated_per_workspace() {
         perms.set_mode(0o755);
         fs::set_permissions(&editor, perms).unwrap();
 
-        let mut rebase_primary = ord_command(&ord, &["rebase", "-i", "-d", "b-good"]);
-        rebase_primary.env("EDITOR", &editor).env("VISUAL", &editor);
-        ok(rebase_primary);
+        use pqvcs_cli::commands::rebase::{rebase_with_terminal_for_test, RebaseArgs};
+        use pqvcs_cli::commands::RunContext;
+        use pqvcs_cli::test_env::EnvGuard;
+
+        let rebase_args = RebaseArgs {
+            revision: None,
+            source: None,
+            branch: None,
+            destination: vec!["b-good".to_owned()],
+            insert_after: None,
+            insert_before: None,
+            interactive: true,
+            base: None,
+            exec: Vec::new(),
+            continue_rebase: false,
+            abort: false,
+            force: false,
+            dry_run: false,
+        };
+        {
+            let mut env = EnvGuard::new();
+            env.remove("ORD_NON_INTERACTIVE");
+            env.set("ORD_KEY_DIR", ord.key_dir().as_os_str());
+            env.set("EDITOR", editor.as_os_str());
+            env.set("VISUAL", editor.as_os_str());
+            let ctx = RunContext::resolve_from(&ord.work(), &[], None)
+                .unwrap()
+                .without_agent_credentials();
+            rebase_with_terminal_for_test(&rebase_args, &ctx, true).unwrap();
+        }
         assert!(ord.work().join(".ord/rebase-state").is_file());
         assert!(!ws2.join(".ord/rebase-state").exists());
 
@@ -248,11 +275,17 @@ fn concurrent_bisect_and_interactive_rebase_are_isolated_per_workspace() {
             &["save", "-m", "secondary save during primary rebase"],
         ));
 
-        let mut rebase_secondary = ord_in(&ord, &ws2, &["rebase", "-i", "-d", "b-good"]);
-        rebase_secondary
-            .env("EDITOR", &editor)
-            .env("VISUAL", &editor);
-        ok(rebase_secondary);
+        {
+            let mut env = EnvGuard::new();
+            env.remove("ORD_NON_INTERACTIVE");
+            env.set("ORD_KEY_DIR", ord.key_dir().as_os_str());
+            env.set("EDITOR", editor.as_os_str());
+            env.set("VISUAL", editor.as_os_str());
+            let ctx = RunContext::resolve_from(&ws2, &[], None)
+                .unwrap()
+                .without_agent_credentials();
+            rebase_with_terminal_for_test(&rebase_args, &ctx, true).unwrap();
+        }
         assert!(ws2.join(".ord/rebase-state").is_file());
 
         // Abort both independently.
