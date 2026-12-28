@@ -2,94 +2,60 @@
 //! with lock-free `$EDITOR` / subprocess execution and signed operation-log
 //! recording so `ord undo` and `ord verify` work cleanly.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
+use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::editor::{prompt_message_with, prompt_raw_with, resolve_interactive_editor_for_repo};
-use super::integrate::{
-    after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
-    load_change, load_current_view, parents_tree, reachable_children, resolve_revisions,
-    resolve_single, rev_prefix, topo_sort,
-};
+use super::editor::{prompt_message_with, resolve_interactive_editor_for_repo};
+use super::integrate::{after_snapshot, load_change, load_current_view, parents_tree, rev_prefix};
 use super::rebase::{replay_revision, RebaseArgs, REBASE_JSON_SCHEMA};
-pub(crate) use super::rebase_todo::has_rebase_in_progress;
-use super::rebase_todo::{
-    format_todo_list, load_state, parse_todo_list, remove_state, save_state, RebaseState, TodoStep,
+use super::rebase_state::{
+    load_state, refuse_rebase_in_progress, remove_state, save_state, RebaseState, TodoStep,
 };
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
-use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::PendingOp;
-use crate::repo::{LockMode, Repo};
-use crate::revset;
+use crate::repo::LockMode;
 use crate::wc::checkout;
-use crate::wc::tree::TreeCache;
+use crate::wc::tree::{CachedTrees, TreeCache};
 use crate::wc::tree_merge;
 
 const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interactive', or re-run in an interactive terminal without '--non-interactive'";
 
-fn first_line_summary(description: &[u8]) -> String {
-    let text = String::from_utf8_lossy(description);
-    text.lines().next().unwrap_or("").trim().to_owned()
-}
-
-/// Entry point for `ord rebase -i` / `--exec` / `--continue` / `--abort`.
-pub(crate) fn run_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+/// Entry point for `ord rebase --continue` and `ord rebase --abort`.
+pub(crate) fn run_continue_or_abort(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.abort {
         return abort_rebase(args, ctx);
     }
-    if args.continue_rebase {
-        return continue_rebase(args, ctx);
-    }
-    start_interactive_rebase_with_terminal(args, ctx, ctx.stdin_is_interactive())
+    continue_rebase(args, ctx)
 }
 
-pub(crate) fn start_interactive_rebase_with_terminal(
-    args: &RebaseArgs,
+/// Starts stateful execution (`.ord/rebase-state`) for a validated todo plan
+/// containing at least one `edit` or `exec` step.
+pub(crate) fn start_stateful_plan(
+    target_base: Option<ObjectId>,
+    trailing_wc: Option<ObjectId>,
+    simulated_wc: Option<(ObjectId, ObjectId)>,
+    steps: Vec<TodoStep>,
+    force: bool,
     ctx: &RunContext,
-    is_terminal: bool,
 ) -> Result<(), CliError> {
-    if args.interactive && ctx.is_non_interactive_enforced() {
-        return Err(CliError::interactive_required(
-            "ord rebase -i/--interactive cannot launch an interactive editor in non-interactive mode",
-            REBASE_INTERACTIVE_HINT,
-        ));
-    }
-    // Phase 1: prepare snapshot, collect commits to rebase, and resolve editor
-    // while holding the repo lock, then release the lock before `$EDITOR`.
-    let (editor_spec, original_view_id, dest_id, commits_with_summaries, trailing_empty_wc) = {
+    let state = {
         let repo = ctx.open_repo(LockMode::Write)?;
+        refuse_rebase_in_progress(&repo)?;
         super::bisect::refuse_bisect_in_progress(&repo)?;
-        refuse_git_in_progress(&repo, args.force)?;
-        if has_rebase_in_progress(&repo) {
-            return Err(CliError::Integrate(
-                "an interactive rebase is already in progress; run 'ord rebase --continue' or 'ord rebase --abort'"
-                    .to_owned(),
-            ));
-        }
-        let editor_spec = if args.interactive {
-            Some(resolve_interactive_editor_for_repo(
-                &repo,
-                ctx,
-                is_terminal,
-                "ord rebase -i/--interactive",
-                REBASE_INTERACTIVE_HINT,
-            )?)
-        } else {
-            None
-        };
+        refuse_git_in_progress(&repo, force)?;
         let mut idx = super::open_index_write(&repo)?;
         let key_store = crate::keys::device_key_store()?;
         let signer =
@@ -106,138 +72,65 @@ pub(crate) fn start_interactive_rebase_with_terminal(
         })?;
         let view = load_view(repo.store(), &view_id)
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-        let destinations = dedup_preserving_order(
-            resolve_revisions(&repo, repo.store(), &idx, &view, &args.destination)
-                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?,
-        );
-        let Some(dest_id) = destinations.first().cloned() else {
-            return Err(CliError::Integrate(
-                "rebase requires at least one destination revision".to_owned(),
-            ));
+        let active_wc = repo.workspace_working_copy(&view)?.clone();
+
+        let remap_id = |id: &ObjectId| -> Result<ObjectId, CliError> {
+            if let Some((sim_id, sim_tree)) = &simulated_wc
+                && id == sim_id
+            {
+                let real_wc = load_change(repo.store(), &active_wc)?;
+                if real_wc.tree != *sim_tree {
+                    return Err(CliError::Integrate(
+                        "working copy changed while the interactive rebase editor was open; please retry"
+                            .to_owned(),
+                    ));
+                }
+                return Ok(active_wc.clone());
+            }
+            Ok(id.clone())
         };
 
-        let active_wc = repo.workspace_working_copy(&view)?;
-        let mut cache = TreeCache::new(repo.store());
-        let dest_change = load_change(repo.store(), &dest_id)?;
-        ensure_no_existing_conflicts(&mut cache, &dest_id, &dest_change, active_wc, "rebase onto")?;
+        let dest_id = target_base
+            .as_ref()
+            .map(&remap_id)
+            .transpose()?
+            .ok_or_else(|| {
+                after_snapshot(
+                    snapshot_op.as_ref(),
+                    CliError::Integrate(
+                        "interactive rebase with edit/exec requires a base revision".to_owned(),
+                    ),
+                )
+            })?;
+        let trailing_empty_wc = trailing_wc.as_ref().map(&remap_id).transpose()?;
+        let remapped_steps: Vec<TodoStep> = steps
+            .into_iter()
+            .map(|step| match step {
+                TodoStep::Pick(id) => Ok(TodoStep::Pick(remap_id(&id)?)),
+                TodoStep::Reword(id) => Ok(TodoStep::Reword(remap_id(&id)?)),
+                TodoStep::Squash(id) => Ok(TodoStep::Squash(remap_id(&id)?)),
+                TodoStep::Fixup(id) => Ok(TodoStep::Fixup(remap_id(&id)?)),
+                TodoStep::Drop(id) => Ok(TodoStep::Drop(remap_id(&id)?)),
+                TodoStep::Edit(id) => Ok(TodoStep::Edit(remap_id(&id)?)),
+                TodoStep::Exec(cmd) => Ok(TodoStep::Exec(cmd)),
+            })
+            .collect::<Result<Vec<_>, CliError>>()
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
-        let (order, trailing_empty_wc) =
-            collect_interactive_order(&repo, repo.store(), &idx, &view, &destinations, args)?;
-        if order.is_empty() {
-            super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-            return write_stdout(ctx, "nothing to rebase\n");
-        }
+        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
 
-        let mut commits_with_summaries = Vec::with_capacity(order.len());
-        for oid in &order {
-            let change = load_change(repo.store(), oid)?;
-            ensure_no_existing_conflicts(&mut cache, oid, &change, active_wc, "rebase")?;
-            commits_with_summaries.push((oid.clone(), first_line_summary(&change.description)));
-        }
-
-        (
-            editor_spec,
-            view_id,
-            dest_id,
-            commits_with_summaries,
+        RebaseState {
+            original_view_id: view_id,
+            current_head: dest_id,
+            had_commit_step: false,
             trailing_empty_wc,
-        )
-    };
-    // Lock is released here before launching `$EDITOR`.
-
-    let known_oids: Vec<ObjectId> = commits_with_summaries
-        .iter()
-        .map(|(oid, _)| oid.clone())
-        .collect();
-
-    let steps = if let Some(spec) = editor_spec {
-        let template = format_todo_list(&commits_with_summaries, &args.exec);
-        let raw = prompt_raw_with(&spec, "ord-rebase-todo", &template)?;
-        let parsed = parse_todo_list(&raw, &known_oids)?;
-        if parsed.is_empty() {
-            return write_stdout(ctx, "interactive rebase aborted (empty todo list)\n");
+            rewritten: HashMap::new(),
+            created: Vec::new(),
+            remaining: remapped_steps.into(),
         }
-        parsed
-    } else {
-        let mut generated = Vec::new();
-        for (oid, _) in &commits_with_summaries {
-            generated.push(TodoStep::Pick(oid.clone()));
-            for cmd in &args.exec {
-                generated.push(TodoStep::Exec(cmd.clone()));
-            }
-        }
-        generated
     };
-
-    let state = RebaseState {
-        original_view_id,
-        current_head: dest_id,
-        had_commit_step: false,
-        trailing_empty_wc,
-        rewritten: HashMap::new(),
-        created: Vec::new(),
-        remaining: steps.into(),
-    };
-
-    execute_todo_state(state, args.force, ctx)
-}
-
-fn collect_interactive_order(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    idx: &crate::ops::OpIndex,
-    view: &View,
-    destinations: &[ObjectId],
-    args: &RebaseArgs,
-) -> Result<(Vec<ObjectId>, Option<ObjectId>), CliError> {
-    let children = reachable_children(store, view)?;
-    let to_rebase: HashSet<ObjectId> = if let Some(rev_expr) = args.revision.as_deref() {
-        let target = resolve_single(repo, store, idx, view, rev_expr)?;
-        let mut set = HashSet::new();
-        set.insert(target);
-        set
-    } else if let Some(src_expr) = args.source.as_deref() {
-        let source = resolve_single(repo, store, idx, view, src_expr)?;
-        let mut set = descendants_of([source.clone()], &children);
-        set.insert(source);
-        set
-    } else {
-        let branch_expr = args.branch.as_deref().unwrap_or("@");
-        let branch_rev = resolve_single(repo, store, idx, view, branch_expr)?;
-        let dest_ancestors = revset::ancestors_of_with(store, destinations.to_vec())?;
-        let branch_ancestors = revset::ancestors_of_with(store, [branch_rev])?;
-        branch_ancestors
-            .difference(&dest_ancestors)
-            .cloned()
-            .collect()
-    };
-
-    let mut order = topo_sort(store, &to_rebase)?;
-
-    // If the last revision in `order` is an empty trailing working-copy
-    // placeholder (`@` with empty description, identical tree to its single
-    // parent, and no branch pointing directly to it), detach it from the todo
-    // list and re-attach a fresh empty working-copy change at the tip when done.
-    let active_wc = repo.workspace_working_copy(view)?;
-    let mut trailing_empty_wc = None;
-    if let Some(last) = order.last()
-        && last == active_wc
-    {
-        let wc_change = load_change(store, last)?;
-        let has_branch = view.branches().iter().any(|(_, tip)| tip == last);
-        if !has_branch
-            && wc_change.description.is_empty()
-            && wc_change.parents.len() == 1
-            && let Some(parent_id) = wc_change.parents.first()
-        {
-            let parent_change = load_change(store, parent_id)?;
-            if wc_change.tree == parent_change.tree {
-                trailing_empty_wc = order.pop();
-            }
-        }
-    }
-
-    Ok((order, trailing_empty_wc))
+    // Write lock is released before running any `$EDITOR` or `--exec` subprocess.
+    execute_todo_state(state, force, ctx, None)
 }
 
 fn continue_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -280,7 +173,7 @@ fn continue_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> 
         }
         state
     };
-    execute_todo_state(state, args.force, ctx)
+    execute_todo_state(state, args.force, ctx, None)
 }
 
 fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -355,11 +248,21 @@ enum BatchConflict {
 fn execute_non_interactive_batch(
     state: &mut RebaseState,
     ctx: &RunContext,
+    cached_trees: &mut Option<CachedTrees>,
 ) -> Result<Option<BatchConflict>, CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let hash_alg = repo.config().hash;
-    repo.with_store_batch(|batch| {
-        let mut cache = TreeCache::new(batch);
+    let incoming = cached_trees.take();
+    let (conflict, exported) = repo.with_store_batch(|batch| {
+        let mut cache = match incoming {
+            Some(cached) => TreeCache::with_cached_trees(batch, cached),
+            None => {
+                let mut c = TreeCache::new(batch);
+                c.load_local_stats(&repo);
+                c
+            }
+        };
+        let mut conflict = None;
         while state.remaining.front().is_some_and(is_non_interactive_step) {
             let Some(step) = state.remaining.pop_front() else {
                 break;
@@ -384,7 +287,8 @@ fn execute_non_interactive_batch(
                     state.rewritten.insert(oid, new_id.clone());
                     state.created.push(new_id.clone());
                     if !conflicts.is_empty() {
-                        return Ok(Some(BatchConflict::Pick(new_id)));
+                        conflict = Some(BatchConflict::Pick(new_id));
+                        break;
                     }
                 }
                 TodoStep::Fixup(oid) => {
@@ -435,25 +339,33 @@ fn execute_non_interactive_batch(
                     state.rewritten.insert(oid, folded_id.clone());
                     state.created.push(folded_id.clone());
                     if !conflicts.is_empty() {
-                        return Ok(Some(BatchConflict::Fixup(folded_id)));
+                        conflict = Some(BatchConflict::Fixup(folded_id));
+                        break;
                     }
                 }
                 _ => unreachable!("guarded by is_non_interactive_step"),
             }
         }
-        Ok(None)
-    })
+        cache.persist_local_stats(&repo);
+        Ok((conflict, cache.into_cached_trees()))
+    })?;
+    *cached_trees = Some(exported);
+    Ok(conflict)
 }
 
 fn execute_todo_state(
     mut state: RebaseState,
     force: bool,
     ctx: &RunContext,
+    mut cached_trees: Option<CachedTrees>,
 ) -> Result<(), CliError> {
+    let mut disk_tree: Option<ObjectId> = None;
     while let Some(next) = state.remaining.front() {
         if is_non_interactive_step(next) {
-            if let Some(conflict) = execute_non_interactive_batch(&mut state, ctx)? {
-                pause_rebase(&state, force, ctx)?;
+            if let Some(conflict) =
+                execute_non_interactive_batch(&mut state, ctx, &mut cached_trees)?
+            {
+                pause_rebase(&state, disk_tree, force, ctx)?;
                 return Err(match conflict {
                     BatchConflict::Pick(final_id) => CliError::Integrate(format!(
                         "conflict while rebasing {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
@@ -482,17 +394,28 @@ fn execute_todo_state(
                     let hash_alg = repo.config().hash;
                     let old_change = load_change(repo.store(), &oid)?;
                     let now = SystemClock.now();
-                    let (new_id, conflicts) = repo.with_store_batch(|batch| {
-                        let mut cache = TreeCache::new(batch);
-                        replay_revision(
+                    let incoming = cached_trees.take();
+                    let (new_id, conflicts, exported) = repo.with_store_batch(|batch| {
+                        let mut cache = match incoming {
+                            Some(cached) => TreeCache::with_cached_trees(batch, cached),
+                            None => {
+                                let mut c = TreeCache::new(batch);
+                                c.load_local_stats(&repo);
+                                c
+                            }
+                        };
+                        let (new_id, conflicts) = replay_revision(
                             &mut cache,
                             hash_alg,
                             &oid,
                             &old_change,
                             vec![state.current_head.clone()],
                             now,
-                        )
+                        )?;
+                        cache.persist_local_stats(&repo);
+                        Ok((new_id, conflicts, cache.into_cached_trees()))
                     })?;
+                    cached_trees = Some(exported);
                     let new_change = load_change(repo.store(), &new_id)?;
                     let spec = if is_reword {
                         Some(resolve_interactive_editor_for_repo(
@@ -528,14 +451,14 @@ fn execute_todo_state(
                 state.created.push(final_id.clone());
 
                 if !conflicts.is_empty() {
-                    pause_rebase(&state, force, ctx)?;
+                    pause_rebase(&state, disk_tree, force, ctx)?;
                     return Err(CliError::Integrate(format!(
                         "conflict while rebasing {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
                         rev_prefix(&final_id)
                     )));
                 }
                 if is_edit {
-                    pause_rebase(&state, force, ctx)?;
+                    pause_rebase(&state, disk_tree, force, ctx)?;
                     return write_stdout(
                         ctx,
                         &format!(
@@ -557,8 +480,16 @@ fn execute_todo_state(
                     let hash_alg = repo.config().hash;
                     let prev_change = load_change(repo.store(), &state.current_head)?;
                     let src_change = load_change(repo.store(), &oid)?;
-                    let (merged_tree, conflicts) = repo.with_store_batch(|batch| {
-                        let mut cache = TreeCache::new(batch);
+                    let incoming = cached_trees.take();
+                    let (merged_tree, conflicts, exported) = repo.with_store_batch(|batch| {
+                        let mut cache = match incoming {
+                            Some(cached) => TreeCache::with_cached_trees(batch, cached),
+                            None => {
+                                let mut c = TreeCache::new(batch);
+                                c.load_local_stats(&repo);
+                                c
+                            }
+                        };
                         let src_parent_tree = parents_tree(
                             &mut cache,
                             hash_alg,
@@ -566,8 +497,8 @@ fn execute_todo_state(
                             ConflictOrigin::Rebase,
                         )?
                         .tree;
-                        if src_parent_tree == prev_change.tree {
-                            Ok((src_change.tree.clone(), Vec::new()))
+                        let (merged_tree, conflicts) = if src_parent_tree == prev_change.tree {
+                            (src_change.tree.clone(), Vec::new())
                         } else {
                             let merged = tree_merge::merge_trees_with_cache(
                                 &mut cache,
@@ -577,9 +508,12 @@ fn execute_todo_state(
                                 &src_change.tree,
                                 ConflictOrigin::Rebase,
                             )?;
-                            Ok((merged.tree, merged.conflicts))
-                        }
+                            (merged.tree, merged.conflicts)
+                        };
+                        cache.persist_local_stats(&repo);
+                        Ok((merged_tree, conflicts, cache.into_cached_trees()))
                     })?;
+                    cached_trees = Some(exported);
                     let prev_msg = String::from_utf8_lossy(&prev_change.description).into_owned();
                     let src_msg = String::from_utf8_lossy(&src_change.description).into_owned();
                     let combined_template = if prev_msg.is_empty() {
@@ -626,7 +560,7 @@ fn execute_todo_state(
                 state.created.push(folded_id.clone());
 
                 if !conflicts.is_empty() {
-                    pause_rebase(&state, force, ctx)?;
+                    pause_rebase(&state, disk_tree, force, ctx)?;
                     return Err(CliError::Integrate(format!(
                         "conflict while squashing into {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
                         rev_prefix(&folded_id)
@@ -636,17 +570,15 @@ fn execute_todo_state(
             TodoStep::Exec(cmd) => {
                 // Materialize `state.current_head`'s tree into the working copy,
                 // then release all repository locks before running the command.
-                let work_root = materialize_tree_for_exec(&state.current_head, force, ctx)?;
+                let work_root =
+                    materialize_tree_for_exec(&state.current_head, &mut disk_tree, force, ctx)?;
                 let status = run_shell_command(&work_root, &cmd)?;
                 if !status.success() {
-                    let code = status
-                        .code()
-                        .map_or_else(|| "signal".to_owned(), |c| c.to_string());
-                    pause_rebase(&state, force, ctx)?;
-                    return Err(CliError::Integrate(format!(
-                        "exec command failed (exit status {code}): {}\nfix the issue and run 'ord rebase --continue' or 'ord rebase --abort'",
-                        escape(cmd.as_bytes())
-                    )));
+                    pause_rebase(&state, disk_tree, force, ctx)?;
+                    return Err(CliError::RebaseExecFailed {
+                        command: cmd,
+                        status: status.code(),
+                    });
                 }
             }
             TodoStep::Pick(_) | TodoStep::Fixup(_) | TodoStep::Drop(_) => {
@@ -655,11 +587,12 @@ fn execute_todo_state(
         }
     }
 
-    finish_interactive_rebase(state, force, ctx)
+    finish_interactive_rebase(state, disk_tree, force, ctx)
 }
 
 fn materialize_tree_for_exec(
     head_id: &ObjectId,
+    disk_tree: &mut Option<ObjectId>,
     force: bool,
     ctx: &RunContext,
 ) -> Result<PathBuf, CliError> {
@@ -671,10 +604,12 @@ fn materialize_tree_for_exec(
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let view = load_current_view(repo.store(), &idx)?;
     let current_wc_tree = load_change(repo.store(), repo.workspace_working_copy(&view)?)?.tree;
+    let from_tree = disk_tree.as_ref().unwrap_or(&current_wc_tree);
     let target_tree = load_change(repo.store(), head_id)?.tree;
-    if current_wc_tree != target_tree {
-        checkout::begin(&repo, &current_wc_tree, &target_tree)?;
-        checkout::checkout(&repo, &mut idx, &signer, &current_wc_tree, &target_tree)?;
+    if *from_tree != target_tree {
+        checkout::begin(&repo, from_tree, &target_tree)?;
+        checkout::checkout(&repo, &mut idx, &signer, from_tree, &target_tree)?;
+        *disk_tree = Some(target_tree);
     }
     Ok(repo.root().to_path_buf())
 }
@@ -689,7 +624,12 @@ fn run_shell_command(work_root: &Path, cmd: &str) -> Result<std::process::ExitSt
     })
 }
 
-fn pause_rebase(state: &RebaseState, force: bool, ctx: &RunContext) -> Result<(), CliError> {
+fn pause_rebase(
+    state: &RebaseState,
+    disk_tree: Option<ObjectId>,
+    force: bool,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -698,7 +638,8 @@ fn pause_rebase(state: &RebaseState, force: bool, ctx: &RunContext) -> Result<()
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let view = load_current_view(repo.store(), &idx)?;
-    let old_wc_tree = load_change(repo.store(), repo.workspace_working_copy(&view)?)?.tree;
+    let old_wc_tree =
+        disk_tree.unwrap_or(load_change(repo.store(), repo.workspace_working_copy(&view)?)?.tree);
     let target_tree = load_change(repo.store(), &state.current_head)?.tree;
     let next_view =
         view.with_workspace_revision(repo.workspace_name().as_bytes(), state.current_head.clone())?;
@@ -743,6 +684,7 @@ fn pause_rebase(state: &RebaseState, force: bool, ctx: &RunContext) -> Result<()
 
 fn finish_interactive_rebase(
     mut state: RebaseState,
+    disk_tree: Option<ObjectId>,
     force: bool,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
@@ -754,7 +696,8 @@ fn finish_interactive_rebase(
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let current_view = load_current_view(repo.store(), &idx)?;
-    let old_wc_tree = load_change(repo.store(), repo.workspace_working_copy(&current_view)?)?.tree;
+    let old_wc_tree = disk_tree
+        .unwrap_or(load_change(repo.store(), repo.workspace_working_copy(&current_view)?)?.tree);
     let base_view = load_view(repo.store(), &state.original_view_id)?;
     let head_change = load_change(repo.store(), &state.current_head)?;
 
@@ -864,51 +807,6 @@ fn finish_interactive_rebase(
             op: id_prefix(&op),
             source: Box::new(source),
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use pqvcs_kernel::hash::HashAlgorithm;
-
-    use super::*;
-
-    #[test]
-    fn todo_list_round_trip_parses_all_actions() {
-        let id1 = ObjectId::of_encoded(HashAlgorithm::Sha384, b"rev1");
-        let id2 = ObjectId::of_encoded(HashAlgorithm::Sha384, b"rev2");
-        let id3 = ObjectId::of_encoded(HashAlgorithm::Sha384, b"rev3");
-        let known = vec![id1.clone(), id2.clone(), id3.clone()];
-
-        let raw = format!(
-            "# comment\n\
-             pick {} first\n\
-             x echo hello\n\
-             reword {} second\n\
-             s {} third\n\
-             f {}\n\
-             d {}\n\
-             e {}\n",
-            rev_prefix(&id1),
-            rev_prefix(&id2),
-            rev_prefix(&id3),
-            rev_prefix(&id1),
-            rev_prefix(&id2),
-            rev_prefix(&id3),
-        );
-        let steps = parse_todo_list(&raw, &known).unwrap();
-        assert_eq!(
-            steps,
-            vec![
-                TodoStep::Pick(id1.clone()),
-                TodoStep::Exec("echo hello".to_owned()),
-                TodoStep::Reword(id2.clone()),
-                TodoStep::Squash(id3.clone()),
-                TodoStep::Fixup(id1),
-                TodoStep::Drop(id2),
-                TodoStep::Edit(id3),
-            ]
-        );
-    }
 }
 
 #[cfg(test)]

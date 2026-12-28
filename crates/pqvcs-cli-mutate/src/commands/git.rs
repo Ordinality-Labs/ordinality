@@ -44,6 +44,8 @@ pub enum GitCommand {
     Lfs(LfsArgs),
     /// Delegate Git submodule operations and keep Ordinality synchronized.
     Submodule(SubmoduleArgs),
+    /// Manage Git sparse-checkout patterns in a colocated repository.
+    Sparse(SparseArgs),
     /// List every Git commit the Repository records, with its Revision.
     Mapping(MappingArgs),
     /// Configure forge-compatible SSH (or dual SSH + .pqsig) Git commit and tag signing.
@@ -169,6 +171,14 @@ pub struct GitPassthroughArgs {
     pub args: Vec<String>,
 }
 
+/// Arguments of `ord git sparse`.
+#[derive(Debug, Args)]
+pub struct SparseArgs {
+    /// Git sparse-checkout subcommand to run.
+    #[command(subcommand)]
+    pub command: super::sparse::SparseCommand,
+}
+
 /// Arguments of `ord git mapping`.
 #[derive(Debug, Args)]
 pub struct MappingArgs {}
@@ -185,6 +195,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
         GitCommand::Push(args) => push(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
         GitCommand::Submodule(args) => git_submodule(args, ctx),
+        GitCommand::Sparse(args) => super::sparse::git_sparse(&args.command, ctx),
         GitCommand::Mapping(args) => mapping(args, ctx),
         GitCommand::SetupSigning(args) => setup_signing::setup_signing(args, ctx),
     }
