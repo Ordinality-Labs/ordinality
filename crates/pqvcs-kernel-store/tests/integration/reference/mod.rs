@@ -3,4 +3,5 @@
 #![allow(dead_code)]
 
 pub mod hash;
+pub mod loose;
 pub mod pack;
