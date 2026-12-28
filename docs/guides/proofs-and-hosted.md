@@ -52,16 +52,16 @@ Arguments and flags:
   - when accepted (exit status `0`), written to standard output with `ok: true` and the verify result under `data`;
   - when refused or malformed (exit status `1`), written to standard error with `ok: false` and `error.kind = "proof_refused"`;
   - when required dependency objects or capsule sections are missing (exit status `3`), written to standard error with `ok: false` and `error.kind = "proof_incomplete"`;
-  - on I/O errors (exit status `74`), written to standard error with `ok: false` and `error.kind = "io"` (stdout empty).
-  - set `ORD_LEGACY_PROOF_JSON=1` to opt into the legacy `pqvcs/proof-verify-result/v1`, `pqvcs/proof-refusal/v1`, and `pqvcs/proof-incomplete/v1` stdout schemas (exit status `3` still signals incomplete proofs; I/O errors still exit `74` with an `ordinality.cli.v1` `io` envelope on stderr).
+  - on I/O errors (exit status `1`), written to standard error with `ok: false` and `error.kind = "io"`.
+  - set `ORD_LEGACY_PROOF_JSON=1` to opt into the legacy `pqvcs/proof-verify-result/v1`, `pqvcs/proof-refusal/v1`, and `pqvcs/proof-incomplete/v1` stdout schemas (exit status `3` still signals incomplete proofs).
 
 Exit codes for `ord proof verify`:
 
 - `0`: proof accepted.
-- `1`: proof refused or malformed.
+- `1`: proof refused or malformed, or I/O error in `--json` mode.
 - `2` / `64`: usage error from argument parsing (`64` (`EX_USAGE`) for `ord proof verify` flag/argument errors; `2` for global CLI flag conflicts such as `--json` with `--quiet`).
 - `3`: `IncompleteProof` (missing dependency objects or capsule sections).
-- `74` (`EX_IOERR`): I/O error while reading the bundle or supporting input files (emits an `ordinality.cli.v1` `io` envelope on stderr with empty stdout in `--json` mode, or a plain diagnostic on stderr in human mode).
+- `74` (`EX_IOERR`): I/O error while reading the bundle or supporting input files in human (non-`--json`) mode.
 
 #### `ord proof protect <proof> --descriptor <path> --reconciliation <path> --evaluation-time <ms> --output <path> [options]`
 

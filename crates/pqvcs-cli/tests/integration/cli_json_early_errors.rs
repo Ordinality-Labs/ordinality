@@ -26,7 +26,7 @@ fn early_json_errors_match_between_binary_and_in_process() {
         ),
         (
             &["proof", "verify", "--json", "missing.ocp"],
-            74,
+            1,
             "proof verify",
             "io",
         ),

@@ -345,8 +345,8 @@
       "path": "docs/m5/verifier-contract.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 25449,
-      "sha384": "sha384:e4cab6f5cede0aca4c78522caa1c68e3ec702f1c39f2c9d26f60a74bb5fd0c52e91503614c7b11952b97830ddfd6416b",
+      "bytes": 25372,
+      "sha384": "sha384:6e1fb86fcdfc91022555a498c9e602578fcc19594a2734a3a22b3b7ad1c2b4f4ed4cca51224a27904db2e2f190b3dffe",
       "notes": "M5 read-only verifier oracle contract"
     },
     {
@@ -462,8 +462,8 @@
       "path": "docs/onramp/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 41424,
-      "sha384": "sha384:57b44ecb8b57f878633eb482977f7bc6df2ec8ab41109791ba8a1ab9eb31d4e89a158e1fc9b02c18b7ab68b24c8c377b",
+      "bytes": 49932,
+      "sha384": "sha384:4e11d9001422e03cba25403927047ec4df798d11598e061f0463ecc6a6b0bc6497da5b1ec135b7deef41f18974edfad2",
       "notes": "signing on-ramp formats"
     },
     {

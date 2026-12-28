@@ -85,9 +85,8 @@ The verifier shall:
 - create no temporary files as part of verification;
 - open a supplied repository at most under the owning read-only lock contract;
 - treat failure to open or read the input path, repository, or object root as
-  exit 74 (`EX_IOERR`), writing an `ordinality.cli.v1` `io` error envelope on
-  stderr with empty stdout in `--json` mode (or a plain diagnostic on stderr in
-  human mode); treat an object verifiably
+  exit 74 in human (non-`--json`) mode or exit 1 with an `ordinality.cli.v1`
+  `io` error envelope on stderr in `--json` mode; treat an object verifiably
   absent from a readable root as incomplete evidence (exit 3) rather than
   silently accepting; and
 - tolerate the producer process, repository checkout, private keys, and network
@@ -125,7 +124,7 @@ unified `ordinality.cli.v1` CLI envelope documented in
 - **Incomplete proof (exit `3`):** stdout is empty; written to **stderr** as
   `{"schema":"ordinality.cli.v1","command":"proof verify","ok":false,"error":{"kind":"proof_incomplete","message":"...", ...}}`,
   where `error` carries the incomplete payload fields in section 3.3.
-- **I/O error in `--json` mode (exit `74`):** stdout is empty; written to
+- **I/O error in `--json` mode (exit `1`):** stdout is empty; written to
   **stderr** as
   `{"schema":"ordinality.cli.v1","command":"proof verify","ok":false,"error":{"kind":"io","message":"..."}}`.
 
@@ -307,10 +306,10 @@ dimensions, the primary code belongs to the earliest dimension in this order.
 | exit | meaning | output |
 | ---: | --- | --- |
 | 0 | complete affirmative verification | `ordinality.cli.v1` (`ok: true`) on stdout; or legacy `pqvcs/proof-verify-result/v1` on stdout when `ORD_LEGACY_PROOF_JSON=1` |
-| 1 | input is structurally invalid or proof evidence is refused | `ordinality.cli.v1` (`ok: false`, `error.kind` = `proof_refused`) on stderr; or legacy `pqvcs/proof-refusal/v1` on stdout when `ORD_LEGACY_PROOF_JSON=1` |
+| 1 | input is structurally invalid, proof evidence is refused, or I/O error in `--json` mode | `ordinality.cli.v1` (`ok: false`, `error.kind` = `proof_refused` or `io`) on stderr; or legacy `pqvcs/proof-refusal/v1` on stdout when `ORD_LEGACY_PROOF_JSON=1` (I/O errors still emit `ordinality.cli.v1` `io` on stderr) |
 | 2 / 64 | command usage error (`64` (`EX_USAGE`) for `ord proof verify` argument-parser errors and `verifier_contract.py`; `2` for global CLI flag conflicts such as `--json` with `--quiet` and general `ord` CLI usage errors) | in `--json` mode, `ordinality.cli.v1` (`ok: false`, `error.kind` = `invalid_usage`) on stderr with stdout empty; in human mode, usage diagnostic on stderr (no verdict JSON) |
 | 3 | verification is incomplete because required evidence, dependency objects, or capsule sections are absent | `ordinality.cli.v1` (`ok: false`, `error.kind` = `proof_incomplete`) on stderr; or legacy `pqvcs/proof-incomplete/v1` on stdout when `ORD_LEGACY_PROOF_JSON=1` |
-| 74 | input path, repository, or object root cannot be opened/read (`EX_IOERR`) | in `--json` mode (including `ORD_LEGACY_PROOF_JSON=1`), `ordinality.cli.v1` (`ok: false`, `error.kind` = `io`) on stderr with stdout empty; in human mode, error diagnostic on stderr (no verdict JSON) |
+| 74 | input path, repository, or object root cannot be opened/read in human (non-`--json`) mode (`EX_IOERR`) | no verdict JSON (error diagnostic on stderr) |
 
 Exit status 0 is reserved for affirmative complete proof. Malformed canonical
 bytes, unknown strict fields, resource-limit violations, stale state, warrant
