@@ -19,6 +19,7 @@ pub(crate) mod rebase_todo;
 pub(crate) mod reshape;
 pub mod resolve;
 pub mod restore;
+pub mod revert;
 pub mod shelve;
 pub mod sparse;
 pub mod split;

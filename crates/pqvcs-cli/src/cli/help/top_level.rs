@@ -352,7 +352,7 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = concat!(
@@ -396,6 +396,7 @@ History editing and conflict resolution:
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
   cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
+  revert       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
@@ -509,7 +510,7 @@ Options:
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
@@ -553,6 +554,7 @@ History editing and conflict resolution:
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
   cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
+  revert       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
