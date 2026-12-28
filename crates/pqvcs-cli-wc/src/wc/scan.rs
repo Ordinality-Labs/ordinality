@@ -43,7 +43,8 @@ pub use helpers::{scan_revision_with_rules, scan_revision_with_store};
 pub use helpers::{
     scan_revision_with_store_against_tree, scan_revision_with_store_and_rules,
     scan_revision_with_store_and_rules_options, scan_revision_with_store_at,
-    scan_revision_with_store_for_status, scan_revision_with_store_scoped,
+    scan_revision_with_store_for_status, scan_revision_with_store_from_view,
+    scan_revision_with_store_scoped,
 };
 pub use helpers::{snapshot, snapshot_preserving_conflicts, snapshot_with};
 pub use helpers::{snapshot_with_rules, snapshot_with_rules_and_options};
@@ -75,6 +76,7 @@ fn scan_revision_with_store_and_rules_inner(
     scan_revision_with_store_and_rules_configured(
         repo,
         idx,
+        None,
         include,
         path_scope,
         preserve_conflicts,
@@ -94,6 +96,7 @@ fn scan_revision_with_store_and_rules_inner(
 fn scan_revision_with_store_and_rules_configured(
     repo: &Repo,
     idx: &OpIndex,
+    explicit_view: Option<(&ObjectId, &View)>,
     include: &[Vec<u8>],
     path_scope: &[Vec<u8>],
     preserve_conflicts: &[Vec<u8>],
@@ -108,14 +111,23 @@ fn scan_revision_with_store_and_rules_configured(
     parallel_min_entries: usize,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "snapshot needs the init operation first",
-        ))?;
-    let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
-    let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
+    let (view_id, view, ws_rev) = match explicit_view {
+        Some((view_id, view)) => {
+            let ws_rev = repo.workspace_working_copy(view)?.clone();
+            (view_id.clone(), view.clone(), ws_rev)
+        }
+        None => {
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "snapshot needs the init operation first",
+                ))?;
+            let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
+            let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
+            (view_id, view, ws_rev)
+        }
+    };
     let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
     let base_tree_id = base_tree.unwrap_or(&old_rev.tree);
     let old_state_on_disk = match cached_wc_state {

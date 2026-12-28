@@ -27,7 +27,10 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
 use super::meta::{list_dir_std, DirEntryKind};
-use super::scan_revision_with_store_and_rules_inner;
+use super::{
+    parallel, scan_revision_with_store_and_rules_configured,
+    scan_revision_with_store_and_rules_inner,
+};
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -837,6 +840,43 @@ pub fn scan_revision_with_store_and_rules_options(
         true,
         retain_snapshot_tree,
         None,
+    )
+}
+
+/// Full working-copy scan over a caller-supplied object store and [`GitWcRules`],
+/// starting from an explicit staged [`View`] (not yet recorded in `idx`) so
+/// `GIT_IMPORT` and `SNAPSHOT` can share a single `FsStoreBatch`.
+#[allow(clippy::too_many_arguments)]
+pub fn scan_revision_with_store_from_view(
+    repo: &Repo,
+    idx: &OpIndex,
+    starting_view_id: &ObjectId,
+    starting_view: &View,
+    include: &[Vec<u8>],
+    preserve_conflicts: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    change_time: Option<u64>,
+    git_rules: GitWcRules,
+    cached_wc_state: Option<WcState>,
+    check_portability: bool,
+    retain_snapshot_tree: bool,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_rules_configured(
+        repo,
+        idx,
+        Some((starting_view_id, starting_view)),
+        include,
+        &[],
+        preserve_conflicts,
+        scan_store,
+        change_time,
+        git_rules,
+        cached_wc_state,
+        check_portability,
+        retain_snapshot_tree,
+        None,
+        None,
+        parallel::PARALLEL_MIN_ENTRIES,
     )
 }
 
