@@ -39,15 +39,18 @@ tls:
   mountPath: /etc/ordinality/tls
 
 license:
-  # Pre-existing Kubernetes Secret containing a vendor-signed offline ML-DSA-87 license file.
-  # Unconfigured deployments fail closed at bootstrap with ERR_LICENSE_MISSING.
+  # Pre-existing Kubernetes Secret containing a vendor-signed offline ML-DSA-87 license.txt.
+  # Unconfigured deployments fail fast at render time (and fail closed at bootstrap with ERR_LICENSE_MISSING).
   existingSecret: ""
-  # Key within license.existingSecret containing the signed license text.
+  # Key inside existingSecret (or generated inline license Secret) holding the signed license text.
   secretKey: "license.txt"
+  # Optional inline vendor-signed license text (creates a Kubernetes Secret when existingSecret is empty).
+  inlineText: ""
   # Read-only mount path inside the bootstrap container for the license secret.
   mountPath: /etc/ordinality/license
-  # Non-production local evaluation only: set to true to pass --local-evaluation-pilot
-  # and self-mint a 30-day pilot license. Cannot be combined with license.existingSecret.
+  # Explicit non-production local evaluation mode (self-mints a 30-day pilot license and writes
+  # deploymentMode=self-hosted-local-evaluation). Must remain false in production clusters and
+  # cannot be combined with license.existingSecret or license.inlineText.
   localEvaluationPilot: false
 
 oidc:
