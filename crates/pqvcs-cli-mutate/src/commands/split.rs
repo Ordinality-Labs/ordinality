@@ -97,7 +97,11 @@ fn split_with_terminal_and_input(
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     if args.patch {
-        ctx.require_interactive(is_terminal, "ord split -p/--patch")?;
+        ctx.require_interactive_patch(
+            "ord split",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to split non-interactively",
+        )?;
     }
 
     let interactive = if args.patch {

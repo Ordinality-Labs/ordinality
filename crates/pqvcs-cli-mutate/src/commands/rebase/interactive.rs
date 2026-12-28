@@ -61,6 +61,8 @@ struct DiscoveredStack {
     trailing_wc: Option<ObjectId>,
 }
 
+const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interactive', or re-run in an interactive terminal without '--non-interactive'";
+
 /// Snapshot of the interactive rebase scope collected under `LockMode::Read`
 /// before releasing all locks to run the external editor.
 struct PreparedInteractive {
@@ -97,8 +99,6 @@ pub(super) fn rebase_interactive(
         ));
     }
 
-    ctx.require_interactive(is_terminal, "ord rebase -i/--interactive")?;
-
     // Phase 1: Inspect the repository under `LockMode::Read`, validate range
     // and editor availability, then drop the lock before spawning any editor.
     let prepared = {
@@ -106,11 +106,12 @@ pub(super) fn rebase_interactive(
         super::super::bisect::refuse_bisect_in_progress(&repo)?;
         refuse_git_in_progress(&repo, args.force)?;
 
-        let editor_spec = editor::resolve_editor_for_repo_interactive(
+        let editor_spec = editor::resolve_interactive_editor_for_repo(
             &repo,
             ctx,
             is_terminal,
             "ord rebase -i/--interactive",
+            REBASE_INTERACTIVE_HINT,
         )?;
 
         let idx = super::super::open_index_read_only(&repo)?;

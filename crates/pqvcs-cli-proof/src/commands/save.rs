@@ -168,7 +168,11 @@ fn save_with_terminal_and_input(
         ));
     }
     if args.patch {
-        ctx.require_interactive(is_terminal, "ord save -p/--patch")?;
+        ctx.require_interactive_patch(
+            "ord save",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to save non-interactively",
+        )?;
     }
     if ctx.is_json() && args.message.is_none() && !args.amend {
         return Err(CliError::Editor(

@@ -638,12 +638,13 @@ fn interactive_rebase_refuses_dry_run_merge_commits_and_non_tty_without_editor()
             );
 
             env.set("EDITOR", noop_editor.as_os_str());
-            let err_with_editor = ord.run_in_process(["rebase", "-i", &rev_hex12(&base)]);
+            let err_with_editor =
+                ord.run_in_process(["--non-interactive", "rebase", "-i", &rev_hex12(&base)]);
             assert!(!err_with_editor.status.success());
             let stderr = text(&err_with_editor.stderr);
             assert!(
-                stderr.contains("interactive terminal"),
-                "expected non-TTY refusal even with $EDITOR, got: {stderr}"
+                stderr.contains("non-interactive"),
+                "expected --non-interactive refusal even with $EDITOR, got: {stderr}"
             );
         }
 

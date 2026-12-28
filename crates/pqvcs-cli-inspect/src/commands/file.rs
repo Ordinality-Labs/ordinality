@@ -20,11 +20,21 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod check_ignore;
+mod ignore_load;
 mod search;
+mod track;
+mod untrack;
 
+use check_ignore::check_ignore;
+pub use check_ignore::FileCheckIgnoreArgs;
 pub use search::search;
 #[cfg(test)]
 use search::{highlight_search_line, search_file_streaming, stream_text_lines};
+use track::track;
+pub use track::FileTrackArgs;
+use untrack::untrack;
+pub use untrack::FileUntrackArgs;
 
 #[cfg(test)]
 use pqvcs_cli_engine::commands::file_blame::{blame_dag, split_blame_lines as split_lines};
@@ -70,6 +80,13 @@ pub enum FileCommand {
     List(FileListArgs),
     /// Search tracked text files in a revision tree for a pattern.
     Search(FileSearchArgs),
+    /// Stop tracking ignored files in `@` while keeping them on disk.
+    Untrack(FileUntrackArgs),
+    /// Snapshot untracked or oversized files into `@` without running `ord save`.
+    Track(FileTrackArgs),
+    /// Check which ignore rule matches a path and whether it is tracked (read-only).
+    #[command(name = "check-ignore")]
+    CheckIgnore(FileCheckIgnoreArgs),
 }
 
 /// Arguments of `ord file annotate` (and its alias `ord blame`).
@@ -162,6 +179,9 @@ pub fn file(command: &FileCommand, ctx: &RunContext) -> Result<(), CliError> {
         FileCommand::Show(args) => show(args, ctx),
         FileCommand::List(args) => list(args, ctx),
         FileCommand::Search(args) => search(args, ctx),
+        FileCommand::Untrack(args) => untrack(args, ctx),
+        FileCommand::Track(args) => track(args, ctx),
+        FileCommand::CheckIgnore(args) => check_ignore(args, ctx),
     }
 }
 

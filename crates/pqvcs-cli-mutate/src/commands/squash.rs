@@ -123,7 +123,11 @@ fn squash_with_terminal_and_input(
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     if args.patch {
-        ctx.require_interactive(is_terminal, "ord squash -p/--patch")?;
+        ctx.require_interactive_patch(
+            "ord squash",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to squash non-interactively",
+        )?;
     }
 
     let interactive = if args.patch {

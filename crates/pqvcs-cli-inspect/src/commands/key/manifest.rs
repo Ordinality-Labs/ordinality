@@ -375,6 +375,18 @@ pub(super) fn import_manifest_with_terminal_and_input(
     )
 }
 
+#[cfg(test)]
+fn confirm_key_import_with_terminal(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    change_count: usize,
+    scope_name: &str,
+) -> Result<bool, CliError> {
+    let mut empty = io::Cursor::new(Vec::<u8>::new());
+    confirm_key_import(ctx, yes, is_terminal, change_count, scope_name, &mut empty)
+}
+
 fn confirm_key_import(
     ctx: &RunContext,
     yes: bool,
@@ -391,3 +403,6 @@ fn confirm_key_import(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod confirm_tests;

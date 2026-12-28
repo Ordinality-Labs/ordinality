@@ -253,7 +253,11 @@ fn push_with_terminal_and_input(
         validate_shelf_name(name)?;
     }
     if args.patch {
-        ctx.require_interactive(is_terminal, "ord stash push -p/--patch")?;
+        ctx.require_interactive_patch(
+            "ord stash push",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to stash non-interactively",
+        )?;
     }
 
     let interactive: Option<(HunkSelection, ObjectId)> = if args.patch {

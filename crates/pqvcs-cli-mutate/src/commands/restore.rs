@@ -96,7 +96,11 @@ fn restore_with_terminal_and_input(
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
     if args.patch {
-        ctx.require_interactive(is_terminal, "ord restore -p/--patch")?;
+        ctx.require_interactive_patch(
+            "ord restore",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to restore non-interactively",
+        )?;
     }
     let interactive: Option<(HunkSelection, ObjectId, String)> = if args.patch {
         let (candidates, expected_wc_tree, source_label, editor) = {

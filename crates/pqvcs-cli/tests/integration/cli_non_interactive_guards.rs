@@ -192,7 +192,10 @@ fn restore_patch_and_stash_push_patch_fail_fast_when_non_interactive_even_on_tty
             &mut PanicReader,
         )
         .unwrap_err();
-        assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+        assert!(
+            matches!(err, CliError::InteractiveRequired { .. }),
+            "{err:?}"
+        );
 
         let err = stash_push_with_terminal_and_input_for_test(
             &stash_args,
@@ -201,19 +204,28 @@ fn restore_patch_and_stash_push_patch_fail_fast_when_non_interactive_even_on_tty
             &mut PanicReader,
         )
         .unwrap_err();
-        assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+        assert!(
+            matches!(err, CliError::InteractiveRequired { .. }),
+            "{err:?}"
+        );
     }
 
     env.set(NON_INTERACTIVE_VAR, "1");
     let err =
         restore_with_terminal_and_input_for_test(&restore_args, &base_ctx, true, &mut PanicReader)
             .unwrap_err();
-    assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+    assert!(
+        matches!(err, CliError::InteractiveRequired { .. }),
+        "{err:?}"
+    );
 
     let err =
         stash_push_with_terminal_and_input_for_test(&stash_args, &base_ctx, true, &mut PanicReader)
             .unwrap_err();
-    assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+    assert!(
+        matches!(err, CliError::InteractiveRequired { .. }),
+        "{err:?}"
+    );
     env.remove(NON_INTERACTIVE_VAR);
 }
 
@@ -301,16 +313,27 @@ fn rebase_interactive_atomic_and_stepwise_fail_fast_without_spawning_editor_or_m
     for args in [&atomic_args, &stepwise_args] {
         for ctx_case in [&non_interactive_ctx, &agent_ctx] {
             let err = rebase_with_terminal_for_test(args, ctx_case, true).unwrap_err();
-            assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+            assert!(
+                matches!(err, CliError::InteractiveRequired { .. }),
+                "{err:?}"
+            );
         }
         env.set(NON_INTERACTIVE_VAR, "1");
         let err = rebase_with_terminal_for_test(args, &base_ctx, true).unwrap_err();
-        assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+        assert!(
+            matches!(err, CliError::InteractiveRequired { .. }),
+            "{err:?}"
+        );
         env.remove(NON_INTERACTIVE_VAR);
 
-        // Non-TTY also fails fast even when $EDITOR is set.
+        // Non-TTY without an explicitly configured editor also fails fast.
+        env.remove("EDITOR");
         let err = rebase_with_terminal_for_test(args, &base_ctx, false).unwrap_err();
-        assert!(matches!(err, CliError::Editor(_)), "{err:?}");
+        assert!(
+            matches!(err, CliError::InteractiveRequired { .. }),
+            "{err:?}"
+        );
+        env.set("EDITOR", sentinel_editor.as_os_str());
     }
     assert!(
         !sentinel_marker.exists(),
@@ -404,21 +427,21 @@ LC=$(grep "commit C$" "$FILE" | head -n 1)
         let err =
             rebase_with_terminal_for_test(&continue_args, &non_interactive_ctx, true).unwrap_err();
         assert!(
-            matches!(err, CliError::Editor(_)),
+            matches!(err, CliError::InteractiveRequired { .. }),
             "{step_name} --non-interactive: {err:?}"
         );
 
         env.set(NON_INTERACTIVE_VAR, "1");
         let err = rebase_with_terminal_for_test(&continue_args, &base_ctx, true).unwrap_err();
         assert!(
-            matches!(err, CliError::Editor(_)),
+            matches!(err, CliError::InteractiveRequired { .. }),
             "{step_name} ORD_NON_INTERACTIVE: {err:?}"
         );
         env.remove(NON_INTERACTIVE_VAR);
 
         let err = rebase_with_terminal_for_test(&continue_args, &agent_ctx, true).unwrap_err();
         assert!(
-            matches!(err, CliError::Editor(_)),
+            matches!(err, CliError::InteractiveRequired { .. }),
             "{step_name} agent run: {err:?}"
         );
 
