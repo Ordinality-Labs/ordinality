@@ -45,6 +45,8 @@ class CiScopeMacosContractsMixin:
                     "windows_rust",
                     "macos_rust",
                     "macos_specific",
+                    "local_rust",
+                    "local_rust_workspace",
                     "static_scripts",
                     "deps",
                 )
@@ -55,6 +57,8 @@ class CiScopeMacosContractsMixin:
                 "windows_rust": "false",
                 "macos_rust": "false",
                 "macos_specific": "false",
+                "local_rust": "false",
+                "local_rust_workspace": "false",
                 "static_scripts": "false",
                 "deps": "false",
             },
@@ -63,7 +67,7 @@ class CiScopeMacosContractsMixin:
             self.classify_graph_in_process(
                 ["crates/pqvcs-bench/src/lib.rs", "scripts/agent-workflows-doc-smoke.sh"]
             ),
-            {"fault": "true", "no_default": "true", "e5": "true", "doctest": "true"},
+            {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
         )
 
         # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
