@@ -1,4 +1,9 @@
 {{- if .Values.bootstrap.enabled }}
+{{- include "ordinality-appliance.validateLicense" . -}}
+{{- $hasExistingLicense := ne (trim (.Values.license.existingSecret | default "" | toString)) "" -}}
+{{- $hasInlineLicense := ne (trim (.Values.license.inlineText | default "" | toString)) "" -}}
+{{- $mountLicenseSecret := or $hasExistingLicense $hasInlineLicense -}}
+{{- $licenseKey := .Values.license.secretKey | default "license.txt" -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -43,7 +48,12 @@ spec:
                   --witness2-bind "0.0.0.0:{{ .Values.witnessOperator.ports.witness2 }}" \
                   --backup-bind "0.0.0.0:{{ .Values.backupCustody.port }}" \
                   --telemetry-bind "0.0.0.0:{{ .Values.telemetryServer.port }}" \
-                  --target "$APPLIANCE_TARGET_REF"
+                  --target "$APPLIANCE_TARGET_REF" \
+                  {{- if $mountLicenseSecret }}
+                  --license-file "/etc/ordinality/license/{{ $licenseKey }}"
+                  {{- else if .Values.license.localEvaluationPilot }}
+                  --local-evaluation-pilot
+                  {{- end }}
               fi
               {{- if .Values.oidc.enabled }}
               if [ -n "${OIDC_JWKS_URI:-}" ] || [ -s /etc/ordinality/oidc/jwks.json ]; then
@@ -84,6 +94,11 @@ spec:
           volumeMounts:
             - name: appliance-state
               mountPath: /var/lib/ordinality
+            {{- if $mountLicenseSecret }}
+            - name: appliance-license
+              mountPath: /etc/ordinality/license
+              readOnly: true
+            {{- end }}
             {{- if .Values.oidc.enabled }}
             - name: oidc-jwks
               mountPath: /etc/ordinality/oidc
@@ -102,6 +117,11 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- if $mountLicenseSecret }}
+        - name: appliance-license
+          secret:
+            secretName: {{ include "ordinality-appliance.licenseSecretName" . }}
+        {{- end }}
         {{- if .Values.oidc.enabled }}
         - name: oidc-jwks
           secret:

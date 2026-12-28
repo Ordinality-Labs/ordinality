@@ -20,7 +20,9 @@ use pqvcs_hosted_service::appliance::{
     record_witness, register_repository, revoke_user_credential, BootstrapOptions, BootstrapOutput,
     JwkKey, OidcConfig, OidcExchangeServer, OidcGroupBinding, RegisterRepoOptions,
 };
-use pqvcs_hosted_service::license::{current_time_ms, inspect_license_file_with_usage};
+use pqvcs_hosted_service::license::{
+    current_time_ms, inspect_license_file_with_usage, DeploymentMode,
+};
 
 fn main() {
     if let Err(err) = run() {
@@ -91,6 +93,7 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
                 println!(
                     "pqvcs-appliance bootstrap --output-dir <DIR> [--postgres-url <URL>] [--skip-db]\n\
                      [--license-file <FILE>] [--license-issuer-key <PUBKEY_FILE>] [--local-evaluation-pilot]\n\
+                     [--deployment-mode <self-hosted-single-tenant|self-hosted-local-evaluation>]\n\
                      [--service-bind <ADDR>] [--service-endpoint <HOST:PORT>] [--service-identity <DNS>]\n\
                      [--witness1-bind <ADDR>] [--witness2-bind <ADDR>] [--backup-bind <ADDR>] [--telemetry-bind <ADDR>]\n\
                      [--target <REF>] [--client-identity <DNS>] [--operator-identity <DNS>]"
@@ -173,13 +176,30 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
                 )?));
             }
             "--local-evaluation-pilot" => opts.local_evaluation_pilot = true,
+            "--deployment-mode" => {
+                let raw = next_arg(args, &mut i, "--deployment-mode")?;
+                let parsed = DeploymentMode::parse(&raw).ok_or_else(|| {
+                    format!(
+                        "invalid --deployment-mode `{raw}` \
+                         (expected `self-hosted-single-tenant` or `self-hosted-local-evaluation`)"
+                    )
+                })?;
+                opts.deployment_mode = Some(parsed);
+            }
             other => return Err(format!("unknown bootstrap flag `{other}`")),
         }
         i += 1;
     }
 
     let out: BootstrapOutput = bootstrap_appliance(&opts)?;
+    if out.deployment_mode.is_local_evaluation() {
+        eprintln!(
+            "WARNING: NON-PRODUCTION LOCAL EVALUATION MODE ({}) — local self-signed pilot license accepted; NOT for production use.",
+            out.deployment_mode
+        );
+    }
     println!("Appliance bootstrapped in {}", out.output_dir.display());
+    println!("  deployment_mode:      {}", out.deployment_mode);
     println!("  service_config:       {}", out.service_config.display());
     println!(
         "  enrollment_bundle:    {}",
@@ -574,6 +594,19 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
     }
 
     let dir = appliance_dir.ok_or("--appliance-dir is required")?;
+    if let Ok(bytes) = std::fs::read(dir.join("service-config.json"))
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        && val
+            .get("deploymentMode")
+            .and_then(serde_json::Value::as_str)
+            .and_then(DeploymentMode::parse)
+            .is_some_and(DeploymentMode::is_local_evaluation)
+    {
+        eprintln!(
+            "WARNING: pqvcs-appliance oidc-serve starting in NON-PRODUCTION LOCAL EVALUATION MODE \
+             (deploymentMode=self-hosted-local-evaluation) — NOT for production use."
+        );
+    }
     let server = OidcExchangeServer::bind(dir, bind)?;
     let addr = server.local_addr()?;
     println!("OIDC TLS 1.3 exchange server listening on https://{addr}/v1/oidc/exchange");
