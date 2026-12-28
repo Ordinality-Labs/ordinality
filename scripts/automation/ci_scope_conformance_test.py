@@ -320,6 +320,70 @@ class CiScopeConformanceMixin:
                 },
             ),
             (
+                "docs/onramp/schemas/tlog-proof-v1.schema.json",
+                {
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                    "docs_static": "true",
+                    "rust_workspace": "false",
+                    "affected_crates": "pqvcs-sign",
+                },
+            ),
+            (
+                "docs/m8/qualification-evidence-schema.json",
+                {
+                    "binary_replay": "true",
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                    "tier": "docs",
+                },
+            ),
+            (
+                "docs/m8/disposable-topology-contract.md",
+                {
+                    "binary_replay": "true",
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                    "tier": "docs",
+                },
+            ),
+            (
+                "docs/m8/qualification-case-registry.json",
+                {
+                    "binary_replay": "true",
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                    "tier": "docs",
+                },
+            ),
+            (
+                "docs/m8/case-fragments/backup.json",
+                {
+                    "binary_replay": "true",
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                    "tier": "docs",
+                },
+            ),
+            (
                 "scripts/onramp-action-test.sh",
                 {
                     "rust": "true",
@@ -337,6 +401,11 @@ class CiScopeConformanceMixin:
                     self.assertEqual(out[key], val, f"{path}: {key}")
         for path in (
             "docs/onramp/format.md",
+            "docs/onramp/schemas/tlog-proof-v1.schema.json",
+            "docs/m8/qualification-evidence-schema.json",
+            "docs/m8/disposable-topology-contract.md",
+            "docs/m8/qualification-case-registry.json",
+            "docs/m8/case-fragments/backup.json",
             "docs/format-spec/index.md",
             "docs/format-spec/01-encoding.md",
             "docs/m2/format.md",
