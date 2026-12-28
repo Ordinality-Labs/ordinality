@@ -8,7 +8,10 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 
-use super::stack::collect_ordered_stack_from_view;
+use super::stack::{
+    build_stack_links, collect_ordered_stack_from_view, remove_stack_section, sync_stack_section,
+    upsert_stack_section,
+};
 use super::sync::plan_branch_replay;
 
 struct CountingStore {
@@ -405,4 +408,91 @@ fn benchmark_bounded_sync_and_stack_ordering_vs_unbounded_full_walks() {
     eprintln!(
         "benchmark (H=500, 25 unrelated, 8 stack): sync reads {before_sync_reads} -> {after_sync_reads} ({before_sync_elapsed:?} -> {after_sync_elapsed:?}), stack ordering reads={stack_reads} ({stack_elapsed:?})"
     );
+}
+
+#[test]
+fn remove_stack_section_preserves_surrounding_user_text() {
+    let links = build_stack_links([
+        (10, "feat/a", "main", "https://github.com/acme/repo/pull/10"),
+        (
+            11,
+            "feat/b",
+            "feat/a",
+            "https://github.com/acme/repo/pull/11",
+        ),
+    ]);
+
+    let mut trailing = "User summary".to_owned();
+    upsert_stack_section(&mut trailing, &links, "feat/b");
+    remove_stack_section(&mut trailing);
+    assert_eq!(trailing, "User summary");
+
+    let mut only_nav = String::new();
+    upsert_stack_section(&mut only_nav, &links, "feat/b");
+    remove_stack_section(&mut only_nav);
+    assert_eq!(only_nav, "");
+
+    let mut middle = "Intro".to_owned();
+    upsert_stack_section(&mut middle, &links, "feat/b");
+    middle.push_str("\n\nFooter notes");
+    remove_stack_section(&mut middle);
+    assert_eq!(middle, "Intro\n\nFooter notes");
+
+    let mut untouched = "Plain body without markers".to_owned();
+    remove_stack_section(&mut untouched);
+    assert_eq!(untouched, "Plain body without markers");
+}
+
+#[test]
+fn plan_stack_nav_edits_combines_retarget_and_body_skips_unchanged_and_removes_single() {
+    let initial_links = build_stack_links([
+        (10, "feat/a", "main", "https://github.com/acme/repo/pull/10"),
+        (
+            11,
+            "feat/b",
+            "feat/a",
+            "https://github.com/acme/repo/pull/11",
+        ),
+        (
+            12,
+            "feat/c",
+            "feat/b",
+            "https://github.com/acme/repo/pull/12",
+        ),
+    ]);
+    let mut b_body = "Layer B".to_owned();
+    upsert_stack_section(&mut b_body, &initial_links, "feat/b");
+    let mut c_body = "Layer C".to_owned();
+    upsert_stack_section(&mut c_body, &initial_links, "feat/c");
+
+    // Updating with two surviving links updates the section and drops merged #10.
+    let surviving_links = build_stack_links([
+        (11, "feat/b", "main", "https://github.com/acme/repo/pull/11"),
+        (
+            12,
+            "feat/c",
+            "feat/b",
+            "https://github.com/acme/repo/pull/12",
+        ),
+    ]);
+    sync_stack_section(&mut b_body, &surviving_links, "feat/b");
+    assert!(!b_body.contains("#10"), "{b_body}");
+    assert!(
+        b_body.contains("**[#11](https://github.com/acme/repo/pull/11) `feat/b`** <- `main`"),
+        "{b_body}"
+    );
+    let b_body_after_first = b_body.clone();
+    sync_stack_section(&mut b_body, &surviving_links, "feat/b");
+    assert_eq!(
+        b_body, b_body_after_first,
+        "idempotent second sync must not alter body"
+    );
+
+    sync_stack_section(&mut c_body, &surviving_links, "feat/c");
+    assert!(!c_body.contains("#10"), "{c_body}");
+
+    // sync_stack_section removes markers when <= 1 link remains.
+    let mut single_body = c_body.clone();
+    sync_stack_section(&mut single_body, &initial_links[..1], "feat/c");
+    assert_eq!(single_body, "Layer C");
 }
