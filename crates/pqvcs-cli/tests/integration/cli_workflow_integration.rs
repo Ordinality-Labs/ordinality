@@ -23,6 +23,8 @@ mod cli_pr;
 mod cli_pr_doctor_progress;
 mod cli_pr_lifecycle;
 mod cli_pr_lifecycle_warnings;
+mod cli_pr_presentation;
+mod cli_pr_reviews_and_stack;
 mod cli_pr_stack_batching;
 mod cli_rebase_splice_interactive;
 mod cli_rehearse;
@@ -36,6 +38,7 @@ mod cli_resolve_parity;
 #[cfg(unix)]
 mod cli_resolve_symlink;
 mod cli_restore;
+mod cli_revert;
 mod cli_shelve;
 mod cli_show_range_diff;
 mod cli_switch_dirty;

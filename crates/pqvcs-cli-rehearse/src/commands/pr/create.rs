@@ -589,47 +589,75 @@ fn render_create_output(
         ]);
         ctx.print_stdout(&json::success("pr create", data))
     } else {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         if dry_run && !pushed.is_empty() {
-            let _ = writeln!(out, "Would push branches: {}", pushed.join(", "));
+            let branch_list = pushed
+                .iter()
+                .map(|b| super::render::style_branch(style, b))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                out,
+                "{} {branch_list}",
+                style.warning("Would push branches:")
+            );
         }
         for o in outcomes {
             if dry_run {
                 let _ = writeln!(
                     out,
-                    "Would create {} for {} -> {}: {}",
+                    "{} {} for {}: {}",
+                    style.warning("Would create"),
                     target.kind.short_label(),
-                    o.head_ref,
-                    o.base_ref,
+                    super::render::style_refs_right(style, &o.head_ref, &o.base_ref),
                     escape(o.title.as_bytes())
                 );
                 if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(out, "  proof: {digest}");
+                    let _ = writeln!(
+                        out,
+                        "{} {}",
+                        style.dim("  proof:"),
+                        style.revision_id_unique(&escape(digest.as_bytes()))
+                    );
                 }
                 if let Some(cmd) = &o.command {
-                    let _ = writeln!(out, "  command: {}", cmd.join(" "));
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        style.dim(&format!(
+                            "  command: {}",
+                            super::render::escape_command(cmd)
+                        ))
+                    );
                 }
             } else {
-                let num_part = if o.number > 0 {
-                    format!(" #{}", o.number)
+                let action_styled = match o.action {
+                    "created" | "updated" => style.ok(o.action),
+                    _ => style.dim(o.action),
+                };
+                let pr_part = if o.number > 0 {
+                    super::render::style_pr_id(style, target.kind.short_label(), o.number)
                 } else {
-                    String::new()
+                    target.kind.short_label().to_owned()
                 };
                 let url_part = if o.url.is_empty() {
                     String::new()
                 } else {
-                    format!(" ({})", o.url)
+                    format!(" {}", style.dim(&format!("({})", escape(o.url.as_bytes()))))
                 };
                 let _ = writeln!(
                     out,
-                    "{} {}{num_part}: {} -> {}{url_part}",
-                    o.action,
-                    target.kind.short_label(),
-                    o.head_ref,
-                    o.base_ref
+                    "{action_styled} {pr_part}: {}{url_part}",
+                    super::render::style_refs_right(style, &o.head_ref, &o.base_ref)
                 );
                 if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(out, "  proof: {digest}");
+                    let _ = writeln!(
+                        out,
+                        "{} {}",
+                        style.dim("  proof:"),
+                        style.revision_id_unique(&escape(digest.as_bytes()))
+                    );
                 }
             }
         }

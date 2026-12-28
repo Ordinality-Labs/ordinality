@@ -372,7 +372,11 @@ impl RescueTreeImporter<'_> {
     }
 }
 
-fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, CliError> {
+fn rescue_parent(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+) -> Result<ObjectId, CliError> {
     let op = idx
         .ops()
         .iter()
@@ -381,10 +385,12 @@ fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, Cli
         .ok_or(KernelError::InvalidParams(
             "Git index rescue needs an earlier operation",
         ))?;
-    let view = op.input_view.as_ref().unwrap_or(&op.output_view);
-    Ok(View::decode(&store.get(view)?)
-        .map_err(KernelError::from)?
-        .working_copy)
+    let view_id = op.input_view.as_ref().unwrap_or(&op.output_view);
+    let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
+    Ok(repo
+        .workspace_working_copy(&view)
+        .unwrap_or_else(|_| view.default_working_copy())
+        .clone())
 }
 
 pub(super) fn record_rescue_operation(
@@ -505,7 +511,7 @@ pub fn ensure_rescue(
             let tree = importer.tree(staged_tree, b"", base_git, base_ord)?;
             (tree, importer.warnings)
         };
-        let parent = rescue_parent(batch, idx)?;
+        let parent = rescue_parent(repo, batch, idx)?;
         let change = Change {
             id: ChangeId::random()?,
             parents: vec![parent],

@@ -312,8 +312,8 @@ fn changed_by_run_skips_untouched_sibling_directories() {
 
     let root_view =
         View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-    let root_change =
-        Change::decode(&f.repo.store().get(&root_view.working_copy).unwrap()).unwrap();
+    let wc = root_view.default_working_copy();
+    let root_change = Change::decode(&f.repo.store().get(wc).unwrap()).unwrap();
     let root_tree =
         pqvcs_kernel::history::Tree::decode(&f.repo.store().get(&root_change.tree).unwrap())
             .unwrap();
