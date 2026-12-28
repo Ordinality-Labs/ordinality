@@ -3237,14 +3237,14 @@
         inspectorBody.innerHTML =
           '<button type="button" class="affected-file-row affected-file-btn mb-2" data-rehearsal-open-file="' +
           escapeHtml(c0.path) +
-          '" aria-label="Open ' +
+          '" aria-label="' +
           escapeHtml(c0.path) +
           ' line ' +
           escapeHtml(c0.line) +
-          ' in Conflict Resolver">' +
+          ', open in Conflict Resolver">' +
           '<span class="mono" style="font-size: 12px; font-weight: 600;">' +
           escapeHtml(c0.path) +
-          '</span>' +
+          '</span> ' +
           '<span class="mono text-muted" style="font-size: 11px;">line ' +
           escapeHtml(c0.line) +
           ' \u2192</span>' +
@@ -3274,12 +3274,12 @@
               return (
                 '<button type="button" class="affected-file-row affected-file-btn" data-rehearsal-open-file="' +
                 escapeHtml(p) +
-                '" aria-label="Inspect ' +
+                '" aria-label="' +
                 escapeHtml(p) +
-                ' in Conflict Resolver">' +
+                ' clean, inspect in Conflict Resolver">' +
                 '<span class="mono" style="font-size: 12px;">' +
                 escapeHtml(p) +
-                '</span><span class="badge badge-ok">clean \u2192</span></button>'
+                '</span> <span class="badge badge-ok">clean \u2192</span></button>'
               );
             })
             .join('');
