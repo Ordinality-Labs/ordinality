@@ -10,6 +10,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = path.resolve(__dirname, "..");
 const PACKAGE_JSON_PATH = path.join(EXTENSION_DIR, "package.json");
 const EXTENSION_JS_PATH = path.join(EXTENSION_DIR, "out", "extension.js");
+const RECOVERY_COMMANDS_JS_PATH = path.join(
+  EXTENSION_DIR,
+  "out",
+  "recoveryCommands.js"
+);
 const PROVIDERS_JS_PATH = path.join(EXTENSION_DIR, "out", "providers.js");
 const SCM_PROVIDER_JS_PATH = path.join(EXTENSION_DIR, "out", "scmProvider.js");
 const WORKSPACE_MANAGER_JS_PATH = path.join(
@@ -231,6 +236,7 @@ function createRuntimeVscodeMock({
 function clearModuleCache() {
   for (const modPath of [
     EXTENSION_JS_PATH,
+    RECOVERY_COMMANDS_JS_PATH,
     PROVIDERS_JS_PATH,
     SCM_PROVIDER_JS_PATH,
     WORKSPACE_MANAGER_JS_PATH,
@@ -659,4 +665,157 @@ test("multi-root blameActiveFile uses getWorkspaceFolder and rejects out-of-work
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
+});
+
+test("package.json contributes ordinality.oplog view, recovery commands, and inline menus", () => {
+  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8"));
+  const views = pkg.contributes?.views?.ordinality ?? [];
+  assert.ok(
+    views.some((v) => v.id === "ordinality.oplog" && v.name === "Operation Log"),
+    "expected ordinality.oplog view contribution"
+  );
+
+  const commands = pkg.contributes?.commands ?? [];
+  for (const id of [
+    "ordinality.undo",
+    "ordinality.redo",
+    "ordinality.discardFile",
+    "ordinality.restoreOperation",
+    "ordinality.resolveConflict",
+  ]) {
+    assert.ok(
+      commands.some((c) => c.command === id),
+      `expected command contribution ${id}`
+    );
+  }
+
+  const menus = pkg.contributes?.menus ?? {};
+  const scmTitle = menus["scm/title"] ?? [];
+  assert.ok(scmTitle.some((m) => m.command === "ordinality.undo"));
+  assert.ok(scmTitle.some((m) => m.command === "ordinality.redo"));
+
+  const scmResource = menus["scm/resourceState/context"] ?? [];
+  assert.ok(
+    scmResource.some(
+      (m) =>
+        m.command === "ordinality.discardFile" &&
+        m.when.includes("scmResourceGroup == changes")
+    )
+  );
+  assert.ok(
+    scmResource.some(
+      (m) =>
+        m.command === "ordinality.resolveConflict" &&
+        m.when.includes("scmResourceGroup == conflicts")
+    )
+  );
+
+  const viewItem = menus["view/item/context"] ?? [];
+  assert.ok(
+    viewItem.some(
+      (m) =>
+        m.command === "ordinality.discardFile" &&
+        m.when === "view == ordinality.status && viewItem == statusChange"
+    )
+  );
+  assert.ok(
+    viewItem.some(
+      (m) =>
+        m.command === "ordinality.restoreOperation" &&
+        m.when === "view == ordinality.oplog && viewItem == opLogEntry"
+    )
+  );
+  assert.ok(
+    viewItem.some(
+      (m) =>
+        m.command === "ordinality.resolveConflict" &&
+        m.when === "view == ordinality.conflicts && viewItem == conflictFile"
+    )
+  );
+});
+
+test("OpLogTreeProvider and ConflictsTreeProvider emit typed items with contextValues and metadata", async () => {
+  const repoRoot = path.join(os.tmpdir(), "ord-providers-test-repo");
+  const harness = createRuntimeVscodeMock({ folders: [repoRoot] });
+
+  await withMockedVscode(harness.vscodeMock, async ({ ext, providers }) => {
+    const context = { subscriptions: [] };
+    ext.activate(context);
+
+    assert.ok(
+      harness.treeProviders.has("ordinality.oplog"),
+      "expected ordinality.oplog tree provider to be registered"
+    );
+
+    const fakeClient = {
+      opLog: async () => ({
+        operations: [
+          {
+            op_id: "sha384:abcdef1234567890",
+            position: 2,
+            time: 1700000000000,
+            timestamp: "2026-01-01T00:00:00Z",
+            op_type: "save",
+            signer: "dev@example.com",
+            signer_key_id: "key1",
+            output_view: "sha384:view1",
+            created: ["sha384:rev1"],
+            undone: false,
+          },
+        ],
+      }),
+      conflicts: async () => ({
+        schema: "pqvcs/resolve/v1",
+        mode: "list",
+        revision: "sha384:rev1",
+        is_working_copy: true,
+        conflicts: [
+          {
+            path: "src/app.ts",
+            kind: "text",
+            modified: true,
+          },
+        ],
+      }),
+    };
+
+    const opLogProvider = new providers.OpLogTreeProvider(
+      () => fakeClient,
+      () => repoRoot
+    );
+    const opItems = await opLogProvider.getChildren();
+    assert.equal(opItems.length, 1);
+    assert.ok(opItems[0] instanceof providers.OpLogTreeItem);
+    assert.equal(opItems[0].contextValue, "opLogEntry");
+    assert.equal(opItems[0].entry.op_id, "sha384:abcdef1234567890");
+    assert.equal(opItems[0].repoRoot, repoRoot);
+
+    const conflictsProvider = new providers.ConflictsTreeProvider(
+      () => fakeClient,
+      () => repoRoot
+    );
+    const conflictItems = await conflictsProvider.getChildren();
+    assert.equal(conflictItems.length, 1);
+    assert.ok(conflictItems[0] instanceof providers.ConflictTreeItem);
+    assert.equal(conflictItems[0].contextValue, "conflictFile");
+    assert.equal(conflictItems[0].path, "src/app.ts");
+    assert.equal(conflictItems[0].kind, "text");
+    assert.equal(conflictItems[0].modified, true);
+    assert.equal(conflictItems[0].repoRoot, repoRoot);
+
+    // Guard missing arguments on discardFile and resolveConflict
+    const discardFile = harness.registeredCommands.get("ordinality.discardFile");
+    const resolveConflict = harness.registeredCommands.get(
+      "ordinality.resolveConflict"
+    );
+    assert.ok(discardFile);
+    assert.ok(resolveConflict);
+    await assert.doesNotReject(() => discardFile());
+    await assert.doesNotReject(() => resolveConflict());
+    assert.ok(harness.infoMessages.length >= 2);
+
+    for (const sub of context.subscriptions) {
+      sub.dispose?.();
+    }
+  });
 });
