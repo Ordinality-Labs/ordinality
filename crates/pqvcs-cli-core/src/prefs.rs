@@ -100,6 +100,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "backout",
     "resolve",
     "restore",
+    "clean",
     "shelve",
     "sparse",
     "apply",

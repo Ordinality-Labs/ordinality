@@ -34,6 +34,7 @@ use crate::commands::bisect::BisectCommand;
 use crate::commands::branch::BranchArgs;
 use crate::commands::bugreport::BugreportArgs;
 use crate::commands::cherry_pick::CherryPickArgs;
+use crate::commands::clean::CleanArgs;
 use crate::commands::completions::CompletionsArgs;
 use crate::commands::config::ConfigCommand;
 use crate::commands::describe::DescribeArgs;
@@ -102,6 +103,7 @@ pub(super) enum TopCommand {
     Revert,
     Resolve,
     Restore,
+    Clean,
     Shelve,
     Apply,
     Undo,
@@ -159,6 +161,7 @@ impl TopCommand {
         Self::Revert,
         Self::Resolve,
         Self::Restore,
+        Self::Clean,
         Self::Shelve,
         Self::Apply,
         Self::Undo,
@@ -215,6 +218,7 @@ impl TopCommand {
             "revert" | "backout" => Some(Self::Revert),
             "resolve" => Some(Self::Resolve),
             "restore" => Some(Self::Restore),
+            "clean" => Some(Self::Clean),
             "shelve" => Some(Self::Shelve),
             "apply" => Some(Self::Apply),
             "undo" => Some(Self::Undo),
@@ -273,6 +277,7 @@ impl TopCommand {
             Self::Revert => "revert",
             Self::Resolve => "resolve",
             Self::Restore => "restore",
+            Self::Clean => "clean",
             Self::Shelve => "shelve",
             Self::Apply => "apply",
             Self::Undo => "undo",
@@ -373,6 +378,9 @@ impl TopCommand {
             Self::Revert => "Create inverse commits that undo the changes of one or more revisions",
             Self::Resolve => "Inspect and resolve working-copy conflicts",
             Self::Restore => "Take files back from another revision",
+            Self::Clean => {
+                "Preview or remove ignored and oversized untracked artifacts from the working copy"
+            }
             Self::Shelve => {
                 "Park and reapply uncommitted working-copy edits as named local shelves"
             }
@@ -737,6 +745,7 @@ fn build_top_subcommand(
             TopCommand::Revert => RevertArgs::augment_args(base),
             TopCommand::Resolve => ResolveArgs::augment_args(base),
             TopCommand::Restore => RestoreArgs::augment_args(base),
+            TopCommand::Clean => CleanArgs::augment_args(base),
             TopCommand::Apply => ApplyArgs::augment_args(base),
             TopCommand::Undo => UndoArgs::augment_args(base),
             TopCommand::Redo => RedoArgs::augment_args(base),
@@ -864,6 +873,7 @@ fn extract_top_command(
         TopCommand::Revert => Command::Revert(RevertArgs::from_arg_matches(sub_matches)?),
         TopCommand::Resolve => Command::Resolve(ResolveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Restore => Command::Restore(RestoreArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Clean => Command::Clean(CleanArgs::from_arg_matches(sub_matches)?),
         TopCommand::Shelve => Command::Shelve(ShelveCommand::from_arg_matches(sub_matches)?),
         TopCommand::Apply => Command::Apply(ApplyArgs::from_arg_matches(sub_matches)?),
         TopCommand::Undo => Command::Undo(UndoArgs::from_arg_matches(sub_matches)?),

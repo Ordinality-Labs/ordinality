@@ -51,6 +51,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
         heading: "Setup, maintenance, and diagnostics",
         commands: &[
             "gc",
+            "clean",
             "doctor",
             "config",
             "version",
