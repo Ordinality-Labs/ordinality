@@ -132,20 +132,50 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             self.assertIn("duplicate allowlist entry `kept-bin`", result.stderr)
             self.assertIn("allowlisted binary `ghost-bin` is not declared", result.stderr)
 
+    def test_print_bins_filters_allowlist_by_selected_packages(self) -> None:
+        macos_pkgs = [
+            "-p", "pqvcs-path-guard", "-p", "pqvcs-kernel", "-p", "pqvcs-keystore", "-p", "pqvcs-sign",
+            "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli-runtime",
+            "-p", "pqvcs-cli-hosted", "-p", "pqvcs-cli-engine", "-p", "pqvcs-cli-proof", "-p", "pqvcs-cli-rehearse",
+            "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-inspect", "-p", "pqvcs-cli-mutate", "-p", "pqvcs-cli",
+            "-p", "pqvcs-wire", "-p", "pqvcs-wire-proofs", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-hosted-client",
+            "-p", "pqvcs-test-git-shim",
+        ]
+        pr_core_pkgs = [
+            "-p", "pqvcs-kernel", "-p", "pqvcs-keystore", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core",
+            "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier",
+            "-p", "pqvcs-test-git-shim",
+        ]
+        expected_scoped = ["ord", "pqvcs-sign", "race_git", "fake_git", "probe_git", "filter_process"]
+        for label, pkg_args in (("macos", macos_pkgs), ("pr_core", pr_core_pkgs)):
+            with self.subTest(scope=label):
+                result = self._run_guard(ROOT, "--print-bins", *pkg_args)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.splitlines(), expected_scoped)
+
+        unknown = self._run_guard(ROOT, "--print-bins", "-p", "pqvcs-does-not-exist")
+        self.assertEqual(unknown.returncode, 1)
+        self.assertIn("unknown workspace package `pqvcs-does-not-exist`", unknown.stderr)
+
     def test_check_scripts_wire_allowlist_and_static_guard(self) -> None:
         check_sh = CHECK_SH.read_text(encoding="utf-8")
         self.assertIn(".config/nextest-archive-bins.txt", check_sh)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
 
         check_ps1 = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn(".config/nextest-archive-bins.txt", check_ps1)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_ps1)
+        self.assertIn("scripts/check-archive-bin-allowlist.py --print-bins @Packages", check_ps1)
         self.assertIn(
-            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs",
+            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 6 --locked @cargoWrapperArgs @prCorePackages @prCoreTargetArgs @featureArgs",
+            check_ps1,
+        )
+        self.assertIn(
+            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 6 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs",
             check_ps1,
         )
 
