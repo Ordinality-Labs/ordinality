@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs Ordinality's ord without overwriting or shadowing an unrelated ord.
 #
-# Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH] [--no-assets] [--skip-attestation]
+# Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH] [--with-tui] [--tui-bin PATH] [--no-assets] [--skip-attestation]
 #
 # By default, downloads the matching prebuilt GitHub Release archive, verifies
 # its SHA-256 digest against SHA256SUMS and its GitHub build provenance
@@ -13,28 +13,30 @@
 # default mode refuses before writing anything; --alias-only installs only
 # <prefix>/ordinality. Existing files are never overwritten unless --upgrade is
 # given and the existing file positively identifies itself as Ordinality's ord
-# through `ord version --json` (or `pqvcs-sign --version --json` for pqvcs-sign).
+# through `ord version --json` (or `pqvcs-sign --version --json` / `ord-tui --version --json`).
 #
 # Exit codes: 0 success, 1 install or collision failure, 2 usage error.
 set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH] [--no-assets] [--skip-attestation]
+Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH] [--with-tui] [--tui-bin PATH] [--no-assets] [--skip-attestation]
 
 Options:
   --bin PATH          Install this already-built ord binary instead of downloading.
-  --from-source       Compile pqvcs-cli (and pqvcs-sign with --with-sign) from the
-                      local repository instead of downloading a prebuilt GitHub
-                      Release archive.
+  --from-source       Compile pqvcs-cli (plus pqvcs-sign with --with-sign and
+                      ord-tui with --with-tui) from the local repository instead
+                      of downloading a prebuilt GitHub Release archive.
   --version TAG       Release tag to download (default: latest).
   --prefix DIR        Installation directory (default: ~/.local/bin).
   --alias-only        Install only the explicit `ordinality` command, not `ord`.
   --upgrade           Replace existing files only when they positively identify as
-                      Ordinality's ord or pqvcs-sign. Never replaces an unrelated
-                      or unidentified file.
+                      Ordinality's ord, pqvcs-sign, or ord-tui. Never replaces an
+                      unrelated or unidentified file.
   --with-sign         Also install `pqvcs-sign` alongside `ord`/`ordinality`.
   --sign-bin PATH     Install this already-built pqvcs-sign binary (implies --with-sign).
+  --with-tui          Also install `ord-tui` alongside `ord`/`ordinality`.
+  --tui-bin PATH      Install this already-built ord-tui binary (implies --with-tui).
   --no-assets         Install binaries only; skip bundled shell completions and man pages.
   --skip-attestation  Bypass `gh attestation verify` build provenance checks for
                       prebuilt downloads (SHA-256 verification still applies).
@@ -57,7 +59,9 @@ prefix="$HOME/.local/bin"
 prefix_explicit=0
 source_bin=""
 source_sign_bin=""
+source_tui_bin=""
 with_sign=0
+with_tui=0
 from_source=0
 release_version="latest"
 alias_only=0
@@ -79,6 +83,15 @@ while [ "$#" -gt 0 ]; do
             ;;
         --with-sign)
             with_sign=1
+            ;;
+        --tui-bin)
+            [ "$#" -ge 2 ] || usage_error "--tui-bin needs a path"
+            source_tui_bin="$2"
+            with_tui=1
+            shift
+            ;;
+        --with-tui)
+            with_tui=1
             ;;
         --from-source)
             from_source=1
@@ -343,6 +356,13 @@ build_release_dist() {
     )
 }
 
+build_tui_release() {
+    (
+        cd "$root"
+        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" cargo build --release --locked --manifest-path "$root/sidecars/ord-tui/Cargo.toml"
+    )
+}
+
 if [ "$from_source" -eq 1 ]; then
     build_pkgs=(-p pqvcs-cli)
     if [ "$with_sign" -eq 1 ] && [ -z "$source_sign_bin" ]; then
@@ -359,12 +379,23 @@ if [ "$from_source" -eq 1 ]; then
             source_sign_bin="$source_sign_bin.exe"
         fi
     fi
+    if [ "$with_tui" -eq 1 ] && [ -z "$source_tui_bin" ]; then
+        build_tui_release
+        source_tui_bin="$root/sidecars/ord-tui/target/release/ord-tui"
+        if [ ! -x "$source_tui_bin" ] && [ -x "$source_tui_bin.exe" ]; then
+            source_tui_bin="$source_tui_bin.exe"
+        fi
+    fi
 elif [ -z "$source_bin" ]; then
     download_prebuilt_tool "ord"
     source_bin="$downloaded_tool_bin"
     if [ "$with_sign" -eq 1 ] && [ -z "$source_sign_bin" ]; then
         download_prebuilt_tool "pqvcs-sign"
         source_sign_bin="$downloaded_tool_bin"
+    fi
+    if [ "$with_tui" -eq 1 ] && [ -z "$source_tui_bin" ]; then
+        download_prebuilt_tool "ord-tui"
+        source_tui_bin="$downloaded_tool_bin"
     fi
 fi
 [ -x "$source_bin" ] || fail "ord binary is not executable: $source_bin"
@@ -384,6 +415,22 @@ fi
 if [ "$with_sign" -eq 1 ]; then
     [ -x "$source_sign_bin" ] || fail "pqvcs-sign binary is not executable: $source_sign_bin"
     source_sign_bin="$(resolve_file "$source_sign_bin")" || fail "could not resolve pqvcs-sign binary: $source_sign_bin"
+fi
+
+if [ "$with_tui" -eq 1 ] && [ -z "$source_tui_bin" ]; then
+    sibling_dir="$(dirname "$source_bin")"
+    if [ -x "$sibling_dir/ord-tui" ]; then
+        source_tui_bin="$sibling_dir/ord-tui"
+    elif [ -x "$sibling_dir/ord-tui.exe" ]; then
+        source_tui_bin="$sibling_dir/ord-tui.exe"
+    else
+        download_prebuilt_tool "ord-tui"
+        source_tui_bin="$downloaded_tool_bin"
+    fi
+fi
+if [ "$with_tui" -eq 1 ]; then
+    [ -x "$source_tui_bin" ] || fail "ord-tui binary is not executable: $source_tui_bin"
+    source_tui_bin="$(resolve_file "$source_tui_bin")" || fail "could not resolve ord-tui binary: $source_tui_bin"
 fi
 
 ord_json_is_ordinality() {
@@ -418,11 +465,28 @@ binary_is_pqvcs_sign() {
     sign_json_is_ordinality "$output"
 }
 
+tui_json_is_ordinality() {
+    case "$1" in
+        *'"schema":"ordinality.tui.v1"'*'"command":"version"'*'"ok":true'*'"product":"ord-tui"'*)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+binary_is_ord_tui() {
+    local candidate="$1" output
+    [ -x "$candidate" ] || return 1
+    output="$("$candidate" --version --json 2>/dev/null)" || return 1
+    tui_json_is_ordinality "$output"
+}
+
 binary_matches_kind() {
     local kind="$1" candidate="$2"
     case "$kind" in
         ord) binary_is_ordinality "$candidate" ;;
         pqvcs-sign) binary_is_pqvcs_sign "$candidate" ;;
+        ord-tui) binary_is_ord_tui "$candidate" ;;
         *) return 1 ;;
     esac
 }
@@ -430,6 +494,9 @@ binary_matches_kind() {
 binary_is_ordinality "$source_bin" || fail "the selected binary does not identify as Ordinality's ord: $source_bin"
 if [ "$with_sign" -eq 1 ]; then
     binary_is_pqvcs_sign "$source_sign_bin" || fail "the selected binary does not identify as Ordinality's pqvcs-sign: $source_sign_bin"
+fi
+if [ "$with_tui" -eq 1 ]; then
+    binary_is_ord_tui "$source_tui_bin" || fail "the selected binary does not identify as Ordinality's ord-tui: $source_tui_bin"
 fi
 
 case "$(basename "$source_bin")" in
@@ -446,6 +513,14 @@ if [ "$with_sign" -eq 1 ]; then
     esac
     sign_target_name="pqvcs-sign$sign_exe_ext"
 fi
+tui_target=""
+if [ "$with_tui" -eq 1 ]; then
+    case "$(basename "$source_tui_bin")" in
+        *.exe) tui_exe_ext=".exe" ;;
+        *) tui_exe_ext="" ;;
+    esac
+    tui_target_name="ord-tui$tui_exe_ext"
+fi
 
 mkdir -p "$prefix" || fail "could not create installation directory: $prefix"
 [ -d "$prefix" ] && [ ! -L "$prefix" ] || fail "installation directory is not a real directory: $prefix"
@@ -454,6 +529,9 @@ ord_target="$prefix/$ord_target_name"
 alias_target="$prefix/$alias_target_name"
 if [ "$with_sign" -eq 1 ]; then
     sign_target="$prefix/$sign_target_name"
+fi
+if [ "$with_tui" -eq 1 ]; then
+    tui_target="$prefix/$tui_target_name"
 fi
 
 dir_on_path() {
@@ -553,6 +631,9 @@ check_target "$source_bin" "$alias_target" "ord"
 if [ "$with_sign" -eq 1 ]; then
     check_target "$source_sign_bin" "$sign_target" "pqvcs-sign"
 fi
+if [ "$with_tui" -eq 1 ]; then
+    check_target "$source_tui_bin" "$tui_target" "ord-tui"
+fi
 
 if [ "$alias_only" -eq 0 ]; then
     write_target "$source_bin" "$ord_target" "ord"
@@ -560,6 +641,9 @@ fi
 write_target "$source_bin" "$alias_target" "ord"
 if [ "$with_sign" -eq 1 ]; then
     write_target "$source_sign_bin" "$sign_target" "pqvcs-sign"
+fi
+if [ "$with_tui" -eq 1 ]; then
+    write_target "$source_tui_bin" "$tui_target" "ord-tui"
 fi
 
 resolve_share_dir() {
