@@ -15,7 +15,7 @@ path = "tests/softhsm2_e2e.rs"
 required-features = ["pkcs11"]
 
 [features]
-default = ["mldsa-context"]
+default = ["mldsa-context", "pqvcs-kernel?/default"]
 mldsa-context = ["pqvcs-kernel?/mldsa-context"]
 # Opt-in native PKCS#11 HSM / smart-card module loading via cryptoki.
 # Off by default so CLI crates that never load native PKCS#11 modules skip

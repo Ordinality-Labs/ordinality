@@ -265,7 +265,7 @@ fn build_live_export_bundles(request: &Value, case_id: &str) -> Result<LiveExpor
                 let full_hex = format!("{shard_name}{rest}");
                 let raw_bytes = fs::read(obj_entry.path())
                     .map_err(|err| format!("ERR_M8_ADAPTER_CASE: read object bytes: {err}"))?;
-                let bytes = pqvcs_kernel::store::decode_loose_sha384_hex(&full_hex, raw_bytes)
+                let bytes = pqvcs_kernel_store::decode_loose_sha384_hex(&full_hex, raw_bytes)
                     .map_err(|err| format!("ERR_M8_ADAPTER_CASE: decode loose object: {err}"))?;
                 fs::write(objects_out.join(&full_hex), &bytes)
                     .map_err(|err| format!("ERR_M8_ADAPTER_CASE: write export object: {err}"))?;

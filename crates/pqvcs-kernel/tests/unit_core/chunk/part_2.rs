@@ -67,24 +67,6 @@ fn store_file_pipelined_matches_serial_and_single_chunk_manifests() {
     assert_eq!(mem.get(&mem_id).unwrap(), expected_manifest_bytes);
     assert_eq!(read_file(&mem, &mem_id).unwrap(), data);
 
-    // Pipelined FsStore.
-    let dir_fs = crate::test_dir::TestDir::new("chunk-pipelined-fs");
-    let fs_store = pqvcs_kernel::store::FsStore::new(dir_fs.path(), HashAlgorithm::Sha384);
-    let fs_id = store_file(&fs_store, HashAlgorithm::Sha384, &data, &params).unwrap();
-    assert_eq!(fs_id, expected_id);
-    assert_eq!(fs_store.get(&fs_id).unwrap(), expected_manifest_bytes);
-    assert_eq!(read_file(&fs_store, &fs_id).unwrap(), data);
-
-    // Pipelined FsStoreBatch.
-    let dir_batch = crate::test_dir::TestDir::new("chunk-pipelined-batch");
-    let fs_store_b = pqvcs_kernel::store::FsStore::new(dir_batch.path(), HashAlgorithm::Sha384);
-    let batch = fs_store_b.batch();
-    let batch_id = store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap();
-    batch.finish().unwrap();
-    assert_eq!(batch_id, expected_id);
-    assert_eq!(fs_store_b.get(&batch_id).unwrap(), expected_manifest_bytes);
-    assert_eq!(read_file(&fs_store_b, &batch_id).unwrap(), data);
-
     // Pipelined !Sync store.
     let non_sync = NonSyncStore {
         inner: MemoryStore::new(HashAlgorithm::Sha384),
@@ -148,20 +130,6 @@ fn store_file_chunked_rejects_mismatched_algorithm_across_stores() {
         store_file(&mem, HashAlgorithm::Sha384, &data, &params),
         Err(KernelError::InvalidParams(_))
     ));
-
-    let dir = crate::test_dir::TestDir::new("chunk-alg-mismatch-fs");
-    let fs_store = pqvcs_kernel::store::FsStore::new(dir.path(), HashAlgorithm::Sha512);
-    assert!(matches!(
-        store_file(&fs_store, HashAlgorithm::Sha384, &data, &params),
-        Err(KernelError::InvalidParams(_))
-    ));
-
-    let batch = fs_store.batch();
-    assert!(matches!(
-        store_file(&batch, HashAlgorithm::Sha384, &data, &params),
-        Err(KernelError::InvalidParams(_))
-    ));
-    batch.finish().unwrap();
 
     let non_sync = NonSyncStore {
         inner: MemoryStore::new(HashAlgorithm::Sha512),
@@ -571,26 +539,6 @@ fn store_file_reader_and_read_file_to_writer_batch_error_paths() {
         1,
         "should stop after first window when writer fails mid-window"
     );
-
-    // Deterministic lowest-index corruption error across multiple corrupt chunks in FsStore.
-    let dir = crate::test_dir::TestDir::new("chunk-rftw-corrupt-lowest");
-    let fs_store = pqvcs_kernel::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let fs_id = store_file(&fs_store, HashAlgorithm::Sha384, &data, &params).unwrap();
-    let manifest = FileManifest::decode(&fs_store.get(&fs_id).unwrap()).unwrap();
-    assert!(manifest.chunks.len() >= 4);
-    let corrupt_low = manifest.chunks[1].0.clone();
-    let corrupt_high = manifest.chunks[3].0.clone();
-    for bad_cid in [&corrupt_low, &corrupt_high] {
-        let path = fs_store.object_path(bad_cid);
-        let mut bytes = std::fs::read(&path).unwrap();
-        bytes[0] ^= 0xff;
-        std::fs::write(&path, bytes).unwrap();
-    }
-    let mut out = Vec::new();
-    assert!(matches!(
-        read_file_to_writer(&fs_store, &fs_id, &mut out),
-        Err(KernelError::Integrity(ref bad)) if *bad == corrupt_low
-    ));
 }
 
 #[test]
