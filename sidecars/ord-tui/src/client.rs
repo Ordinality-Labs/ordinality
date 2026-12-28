@@ -7,11 +7,11 @@ use std::process::Command;
 use serde::de::DeserializeOwned;
 
 use crate::model::{
-    AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData, BranchListData,
-    CliEnvelope, DescribeData, DiffData, EnvelopeError, EvologData, FileListData, LogData,
-    ProofShowData, RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData, ResolveListData,
-    RestoreData, SaveData, SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData,
-    VerifyData, ENVELOPE_SCHEMA,
+    AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
+    BranchListData, CliEnvelope, DescribeData, DiffData, EnvelopeError, EvologData, FileListData,
+    LogData, ProofShowData, RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData,
+    ResolveListData, RestoreData, SaveData, SquashData, StatusData, SwitchData, UndoOpData,
+    UndoPlanData, VerifyData, ENVELOPE_SCHEMA,
 };
 
 /// Errors returned by [`OrdClient`] when invoking `ord --json`.
@@ -315,6 +315,12 @@ impl OrdClient {
         self.call_json_owned(&args)
     }
 
+    /// Abandon a revision (`ord abandon [--dry-run] -- <rev> --json`).
+    pub fn abandon(&self, revision: &str, dry_run: bool) -> Result<AbandonData, ClientError> {
+        let args = build_abandon_args(revision, dry_run);
+        self.call_json_owned(&args)
+    }
+
     /// Undo the latest operation (`ord undo [--dry-run] --json`).
     pub fn undo(&self, dry_run: bool) -> Result<UndoOpData, ClientError> {
         let args = build_undo_args(dry_run);
@@ -507,6 +513,16 @@ pub(crate) fn build_rebase_args(
     if dry_run {
         args.push("--dry-run".to_owned());
     }
+    args
+}
+
+pub(crate) fn build_abandon_args(revision: &str, dry_run: bool) -> Vec<String> {
+    let mut args = vec!["abandon".to_owned()];
+    if dry_run {
+        args.push("--dry-run".to_owned());
+    }
+    args.push("--".to_owned());
+    args.push(revision.to_owned());
     args
 }
 

@@ -20,8 +20,8 @@ use super::proof::{
     ProofReceiptSummary,
 };
 use super::stack::{
-    branch_revision_and_description, collect_ordered_stack, git_rev_parse_head, split_description,
-    upsert_stack_section, StackLink,
+    branch_revision_and_description, build_stack_links, collect_ordered_stack, git_rev_parse_head,
+    split_description, upsert_stack_section,
 };
 use super::PrCreateArgs;
 use crate::commands::{open_index_read_only, RunContext};
@@ -126,6 +126,27 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         }
         None => resolve_remote_trunk(&git, &remote).unwrap_or_else(|| "main".to_owned()),
     };
+
+    if ctx.in_agent_run() && !args.dry_run {
+        let repo_dir = repo.dir().to_path_buf();
+        drop(idx);
+        drop(repo);
+        let mode = if args.stack { "stacked" } else { "single" };
+        let push_note = if args.push { " (with --push)" } else { "" };
+        let summary = format!(
+            "{mode} {} in {} (remote: {remote}, base: {trunk}){push_note}",
+            target.kind.short_label(),
+            target.repo_arg(),
+        );
+        pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
+            ctx,
+            Some(&repo_dir),
+            "ord pr create",
+            &summary,
+        )?;
+        repo = ctx.open_repo(LockMode::Read)?;
+        idx = open_index_read_only(&repo)?;
+    }
 
     let mut planned = Vec::new();
     let mut push_branches = Vec::new();
@@ -432,15 +453,14 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     // Pass 2 (for `--stack`): synchronize base branches, deterministic stack
     // navigation links, and `.ocp` proof summaries across all PRs in bounded parallel.
     if args.stack {
-        let links: Vec<StackLink> = outcomes
-            .iter()
-            .map(|o| StackLink {
-                number: o.number,
-                head_ref: o.head_ref.clone(),
-                base_ref: o.base_ref.clone(),
-                url: o.url.clone(),
-            })
-            .collect();
+        let links = build_stack_links(outcomes.iter().map(|o| {
+            (
+                o.number,
+                o.head_ref.as_str(),
+                o.base_ref.as_str(),
+                o.url.as_str(),
+            )
+        }));
 
         struct PendingEdit {
             outcome_idx: usize,
@@ -589,47 +609,75 @@ fn render_create_output(
         ]);
         ctx.print_stdout(&json::success("pr create", data))
     } else {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         if dry_run && !pushed.is_empty() {
-            let _ = writeln!(out, "Would push branches: {}", pushed.join(", "));
+            let branch_list = pushed
+                .iter()
+                .map(|b| super::render::style_branch(style, b))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                out,
+                "{} {branch_list}",
+                style.warning("Would push branches:")
+            );
         }
         for o in outcomes {
             if dry_run {
                 let _ = writeln!(
                     out,
-                    "Would create {} for {} -> {}: {}",
+                    "{} {} for {}: {}",
+                    style.warning("Would create"),
                     target.kind.short_label(),
-                    o.head_ref,
-                    o.base_ref,
+                    super::render::style_refs_right(style, &o.head_ref, &o.base_ref),
                     escape(o.title.as_bytes())
                 );
                 if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(out, "  proof: {digest}");
+                    let _ = writeln!(
+                        out,
+                        "{} {}",
+                        style.dim("  proof:"),
+                        style.revision_id_unique(&escape(digest.as_bytes()))
+                    );
                 }
                 if let Some(cmd) = &o.command {
-                    let _ = writeln!(out, "  command: {}", cmd.join(" "));
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        style.dim(&format!(
+                            "  command: {}",
+                            super::render::escape_command(cmd)
+                        ))
+                    );
                 }
             } else {
-                let num_part = if o.number > 0 {
-                    format!(" #{}", o.number)
+                let action_styled = match o.action {
+                    "created" | "updated" => style.ok(o.action),
+                    _ => style.dim(o.action),
+                };
+                let pr_part = if o.number > 0 {
+                    super::render::style_pr_id(style, target.kind.short_label(), o.number)
                 } else {
-                    String::new()
+                    target.kind.short_label().to_owned()
                 };
                 let url_part = if o.url.is_empty() {
                     String::new()
                 } else {
-                    format!(" ({})", o.url)
+                    format!(" {}", style.dim(&format!("({})", escape(o.url.as_bytes()))))
                 };
                 let _ = writeln!(
                     out,
-                    "{} {}{num_part}: {} -> {}{url_part}",
-                    o.action,
-                    target.kind.short_label(),
-                    o.head_ref,
-                    o.base_ref
+                    "{action_styled} {pr_part}: {}{url_part}",
+                    super::render::style_refs_right(style, &o.head_ref, &o.base_ref)
                 );
                 if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(out, "  proof: {digest}");
+                    let _ = writeln!(
+                        out,
+                        "{} {}",
+                        style.dim("  proof:"),
+                        style.revision_id_unique(&escape(digest.as_bytes()))
+                    );
                 }
             }
         }

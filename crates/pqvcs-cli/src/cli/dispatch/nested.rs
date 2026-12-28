@@ -45,7 +45,7 @@ use crate::commands::workspace::{
 };
 use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCheckpointArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs,
-    AgentPolicyArgs, AgentReviewArgs, AgentRollbackArgs, AgentShowArgs,
+    AgentPolicyArgs, AgentReviewArgs, AgentRollbackArgs, AgentShowArgs, AgentWatchArgs,
 };
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -62,9 +62,9 @@ use pqvcs_cli_mutate::commands::stash::{
     StashPopArgs, StashPushArgs, StashShowArgs,
 };
 use pqvcs_cli_rehearse::commands::pr::{
-    PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCreateArgs, PrDiffArgs,
-    PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReviewArgs, PrStatusArgs,
-    PrSyncArgs, PrViewArgs,
+    PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCommentsArgs,
+    PrCreateArgs, PrDiffArgs, PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs,
+    PrReviewArgs, PrStatusArgs, PrSyncArgs, PrViewArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +112,7 @@ pub(in crate::cli) enum NestedChild {
     PrCheck,
     PrList,
     PrView,
+    PrComments,
     PrCreate,
     PrSync,
     PrCheckout,
@@ -174,6 +175,7 @@ pub(in crate::cli) enum NestedChild {
     AgentDiff,
     AgentPolicy,
     AgentClose,
+    AgentWatch,
     AgentReview,
     AgentCheckpoint,
     AgentRollback,
@@ -241,6 +243,7 @@ impl NestedChild {
             (TopCommand::Pr, "check") => Some(Self::PrCheck),
             (TopCommand::Pr, "list") => Some(Self::PrList),
             (TopCommand::Pr, "view") => Some(Self::PrView),
+            (TopCommand::Pr, "comments") => Some(Self::PrComments),
             (TopCommand::Pr, "create") => Some(Self::PrCreate),
             (TopCommand::Pr, "sync") => Some(Self::PrSync),
             (TopCommand::Pr, "checkout") => Some(Self::PrCheckout),
@@ -303,6 +306,7 @@ impl NestedChild {
             (TopCommand::Agent, "diff") => Some(Self::AgentDiff),
             (TopCommand::Agent, "policy") => Some(Self::AgentPolicy),
             (TopCommand::Agent, "close") => Some(Self::AgentClose),
+            (TopCommand::Agent, "watch") => Some(Self::AgentWatch),
             (TopCommand::Agent, "review") => Some(Self::AgentReview),
             (TopCommand::Agent, "checkpoint") => Some(Self::AgentCheckpoint),
             (TopCommand::Agent, "rollback") => Some(Self::AgentRollback),
@@ -377,6 +381,7 @@ impl NestedChild {
             Self::PrCheck => PrCheckArgs::augment_args(ClapCommand::new("check")),
             Self::PrList => PrListArgs::augment_args(ClapCommand::new("list")),
             Self::PrView => PrViewArgs::augment_args(ClapCommand::new("view")),
+            Self::PrComments => PrCommentsArgs::augment_args(ClapCommand::new("comments")),
             Self::PrCreate => PrCreateArgs::augment_args(ClapCommand::new("create")),
             Self::PrSync => PrSyncArgs::augment_args(ClapCommand::new("sync")),
             Self::PrCheckout => PrCheckoutArgs::augment_args(ClapCommand::new("checkout")),
@@ -445,6 +450,7 @@ impl NestedChild {
             Self::AgentDiff => AgentDiffArgs::augment_args(ClapCommand::new("diff")),
             Self::AgentPolicy => AgentPolicyArgs::augment_args(ClapCommand::new("policy")),
             Self::AgentClose => AgentCloseArgs::augment_args(ClapCommand::new("close")),
+            Self::AgentWatch => AgentWatchArgs::augment_args(ClapCommand::new("watch")),
             Self::AgentReview => AgentReviewArgs::augment_args(ClapCommand::new("review")),
             Self::AgentCheckpoint => {
                 AgentCheckpointArgs::augment_args(ClapCommand::new("checkpoint"))
@@ -519,6 +525,9 @@ impl NestedChild {
             Self::PrCheck => "Run local read-only readiness checks (verify, provenance, rehearsal, proof)",
             Self::PrList => "List pull requests or merge requests on the detected forge",
             Self::PrView => "View metadata and diff for a pull request or merge request",
+            Self::PrComments => {
+                "Inspect review decisions, top-level comments, and inline review threads"
+            }
             Self::PrCreate => "Create a single or stacked pull request / merge request",
             Self::PrSync => "Sync a local PR/MR stack after upstream merges (fetch, prune, rebase, push, retarget)",
             Self::PrCheckout => "Check out a pull request or merge request branch locally",
@@ -583,6 +592,9 @@ impl NestedChild {
             Self::AgentDiff => "Show unified diffs or file stats for one agent run",
             Self::AgentPolicy => "Show the resolved effective agent guardrails and their source layers",
             Self::AgentClose => "Explicitly close one or all dead agent runs",
+            Self::AgentWatch => {
+                "Watch an active agent run and stream live read-only working-copy changes"
+            }
             Self::AgentReview => {
                 "Interactively review hunks from a finished agent run and optionally save"
             }
@@ -708,6 +720,9 @@ impl NestedChild {
             Self::PrCheck => Command::Pr(PrCommand::Check(PrCheckArgs::from_arg_matches(matches)?)),
             Self::PrList => Command::Pr(PrCommand::List(PrListArgs::from_arg_matches(matches)?)),
             Self::PrView => Command::Pr(PrCommand::View(PrViewArgs::from_arg_matches(matches)?)),
+            Self::PrComments => Command::Pr(PrCommand::Comments(PrCommentsArgs::from_arg_matches(
+                matches,
+            )?)),
             Self::PrCreate => {
                 Command::Pr(PrCommand::Create(PrCreateArgs::from_arg_matches(matches)?))
             }
@@ -879,6 +894,9 @@ impl NestedChild {
             )),
             Self::AgentClose => agent_subcommand(AgentCommand::Close(
                 AgentCloseArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentWatch => agent_subcommand(AgentCommand::Watch(
+                AgentWatchArgs::from_arg_matches(matches)?,
             )),
             Self::AgentReview => agent_subcommand(AgentCommand::Review(
                 AgentReviewArgs::from_arg_matches(matches)?,
