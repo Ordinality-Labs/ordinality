@@ -286,9 +286,9 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let template = if ctx.is_json() {
         None
     } else if let Some(raw) = args.template.as_deref() {
-        Some(LogTemplate::parse_cli(raw)?)
+        Some(LogTemplate::resolve_cli(raw, &prefs.template_aliases())?)
     } else if let Some((raw, _)) = prefs.configured_get(&PrefKey::LogTemplate) {
-        Some(LogTemplate::parse(raw)?)
+        Some(LogTemplate::resolve_config(raw, &prefs.template_aliases())?)
     } else {
         None
     };
@@ -433,7 +433,7 @@ struct OperationDetails {
 /// loaded per-operation details (Delegation and outputs) fetched on demand.
 pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     repo: &'a Repo,
-    store: &'a S,
+    pub(crate) store: &'a S,
     pub(crate) idx: &'a OpIndex,
     /// This computer's Device_Key, when it has one.
     you: Option<KeyId>,

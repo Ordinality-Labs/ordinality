@@ -143,6 +143,19 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             "refusing --no-verify during an agent run: repository hooks are mandatory for agents",
             "retry the command without '--no-verify'",
         ),
+        CliError::AgentRemoteActionBlocked {
+            action,
+            policy,
+            reason,
+        } => CliDiagnostic::with_hint(
+            format!(
+                "refusing '{}' during an agent run (agent.remote_actions = {}): {}",
+                escape(action.as_bytes()),
+                escape(policy.as_bytes()),
+                escape(reason.as_bytes()),
+            ),
+            "re-run interactively on a terminal to approve, use '--dry-run' to preview, or set 'ord config set agent.remote_actions allow' if unattended remote actions are intended",
+        ),
         CliError::AgentGcForce => CliDiagnostic::with_hint(
             "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched",
             "run 'ord doctor' or re-run 'ord gc --force' outside the agent run",
@@ -387,10 +400,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "check the arguments passed to 'ord rehearse' and retry",
         ),
-        CliError::Forge(msg) => CliDiagnostic::with_hint(
-            msg.clone(),
-            "check your Git remote, forge CLI authentication (`gh`/`glab`), or pass `--forge`/`--repo` explicitly",
-        ),
+        CliError::Forge(msg) => forge::format_forge_diagnostic(msg),
         CliError::Bisect(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord bisect status' to inspect bisect state or 'ord bisect reset' to end the session",
@@ -973,6 +983,7 @@ fn io_recovery_hint(source: &std::io::Error) -> &'static str {
 mod artifact;
 #[cfg(test)]
 mod extra_tests;
+mod forge;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

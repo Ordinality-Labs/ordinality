@@ -4,10 +4,21 @@
 //! forge CLIs (`gh` via `ORD_GH`, `glab` via `ORD_GLAB`) with interactive
 //! prompts disabled. No HTTP client crate or credential store is linked.
 
+#[cfg(test)]
+mod failure_tests;
 pub(crate) mod github;
 pub(crate) mod gitlab;
+pub(crate) mod gitlab_reviews;
 pub(crate) mod parallel;
 pub mod remote;
+pub(crate) mod reviews;
+#[cfg(test)]
+mod reviews_tests;
+
+pub(crate) use self::reviews::{
+    derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
+    TopLevelComment,
+};
 
 use clap::ValueEnum;
 use pqvcs_kernel::json::{
@@ -373,14 +384,6 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
         request: &EditChangeRequest,
     ) -> Result<ChangeRequestView, CliError>;
 
-    /// Updates the target/base branch of an existing change request.
-    fn update_base(
-        &self,
-        target: &ForgeTarget,
-        number: u64,
-        base_ref: &str,
-    ) -> Result<ChangeRequestView, CliError>;
-
     /// Closes an open change request.
     fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError>;
 
@@ -399,6 +402,9 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
 
     /// Submits a review (approve, comment, or request changes) on a change request.
     fn review(&self, target: &ForgeTarget, request: &ReviewRequest) -> Result<(), CliError>;
+
+    /// Fetches normalized review decision, top-level reviews/comments, and inline diff threads.
+    fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError>;
 
     /// Merges a change request.
     fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError>;
@@ -597,6 +603,52 @@ pub(crate) fn validate_label_name(label: &str) -> Result<(), CliError> {
         )));
     }
     Ok(())
+}
+
+/// Maximum number of raw stderr bytes preserved from a failed forge CLI invocation.
+pub(crate) const MAX_FORGE_STDERR_BYTES: usize = 4096;
+
+/// Formats a failed external forge CLI invocation (`gh`/`glab`), preserving the
+/// exit status and bounded, control-escaped multi-line stderr.
+pub(crate) fn format_forge_command_failure(
+    tool: &str,
+    status: std::process::ExitStatus,
+    stderr: &[u8],
+) -> CliError {
+    let exit_desc = match status.code() {
+        Some(code) => format!("exit status {code}"),
+        None => "terminated by signal".to_owned(),
+    };
+    let truncated = stderr.len() > MAX_FORGE_STDERR_BYTES;
+    let slice = stderr.get(..MAX_FORGE_STDERR_BYTES).unwrap_or(stderr);
+    let mut lines = Vec::new();
+    for raw_line in slice.split(|&b| b == b'\n') {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        let trimmed = trim_ascii_spaces(line);
+        if !trimmed.is_empty() {
+            lines.push(escape(trimmed));
+        }
+    }
+    let detail = if lines.is_empty() {
+        "no error output".to_owned()
+    } else if truncated {
+        format!("{} ... (stderr truncated)", lines.join(" | "))
+    } else {
+        lines.join(" | ")
+    };
+    CliError::Forge(format!("{tool} failed ({exit_desc}): {detail}"))
+}
+
+fn trim_ascii_spaces(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|&b| !matches!(b, b' ' | b'\t'))
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|&b| !matches!(b, b' ' | b'\t'))
+        .map_or(start, |idx| idx.saturating_add(1));
+    bytes.get(start..end).unwrap_or(&[])
 }
 
 #[cfg(test)]

@@ -3,25 +3,23 @@
 
 from __future__ import annotations
 
-import functools
 import hashlib
-import http.server
 import os
 import shutil
-import socketserver
 import stat
 import subprocess
 import tarfile
 import tempfile
-import threading
 import unittest
 import zipfile
 from pathlib import Path
 
 try:
     from scripts.automation import release_workflow_test_support as wf_support
+    from scripts.automation.harness_helpers import serve_directory
 except ModuleNotFoundError:
     import release_workflow_test_support as wf_support
+    from harness_helpers import serve_directory
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL_SH = ROOT / "scripts" / "install-ord.sh"
@@ -111,20 +109,6 @@ def create_zip(archive_path: Path, files: dict[str, Path]) -> str:
         for arcname, src in files.items():
             zf.write(src, arcname=arcname)
     return sha256_file(archive_path)
-
-
-class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
-def start_file_server(directory: Path) -> tuple[socketserver.TCPServer, str]:
-    handler = functools.partial(_QuietHandler, directory=str(directory))
-    server = socketserver.TCPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server, f"http://127.0.0.1:{port}"
 
 
 def parse_github_output(path: Path) -> dict[str, str]:
@@ -694,8 +678,7 @@ class ReleaseDistributionTests(unittest.TestCase):
             # 3. HTTP 404 (unreleased ref/tag) with --allow-fallback emits used-binary=false.
             empty_dir = tmp_path / "empty-http"
             empty_dir.mkdir()
-            server, base_url = start_file_server(empty_dir)
-            try:
+            with serve_directory(empty_dir) as base_url:
                 gh_404 = tmp_path / "gh-404.out"
                 gh_404.write_text("", encoding="utf-8")
                 proc_404 = subprocess.run(
@@ -818,9 +801,6 @@ exit 1
                 self.assertIn("INPUT_KEY=UNSET", token_log_text)
                 self.assertIn("PQVCS_SIGNING_KEY=UNSET", token_log_text)
                 self.assertIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET", token_log_text)
-            finally:
-                server.shutdown()
-                server.server_close()
 
     def test_render_homebrew_formula_generates_valid_ruby_and_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -833,12 +813,16 @@ exit 1
                     [
                         f"{'1' * 64}  ord-v0.1.0-x86_64-apple-darwin.tar.gz",
                         f"{'2' * 64}  pqvcs-sign-v0.1.0-x86_64-apple-darwin.tar.gz",
+                        f"{'9' * 64}  ord-tui-v0.1.0-x86_64-apple-darwin.tar.gz",
                         f"{'3' * 64}  ord-v0.1.0-aarch64-apple-darwin.tar.gz",
                         f"{'4' * 64}  pqvcs-sign-v0.1.0-aarch64-apple-darwin.tar.gz",
+                        f"{'a' * 64}  ord-tui-v0.1.0-aarch64-apple-darwin.tar.gz",
                         f"{'5' * 64}  ord-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
                         f"{'6' * 64}  pqvcs-sign-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+                        f"{'b' * 64}  ord-tui-v0.1.0-x86_64-unknown-linux-gnu.tar.gz",
                         f"{'7' * 64}  ord-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
                         f"{'8' * 64}  pqvcs-sign-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
+                        f"{'c' * 64}  ord-tui-v0.1.0-aarch64-unknown-linux-gnu.tar.gz",
                     ]
                 )
                 + "\n",
@@ -864,18 +848,14 @@ exit 1
             self.assertEqual(proc.returncode, 0, proc.stderr)
             formula = out.read_text(encoding="utf-8")
             self.assertIn('version "0.1.0"', formula)
-            self.assertIn("ord-v0.1.0-x86_64-apple-darwin.tar.gz", formula)
-            self.assertIn("pqvcs-sign-v0.1.0-x86_64-apple-darwin.tar.gz", formula)
-            self.assertIn("ord-v0.1.0-aarch64-apple-darwin.tar.gz", formula)
-            self.assertIn("pqvcs-sign-v0.1.0-aarch64-apple-darwin.tar.gz", formula)
-            self.assertIn("ord-v0.1.0-x86_64-unknown-linux-gnu.tar.gz", formula)
-            self.assertIn("pqvcs-sign-v0.1.0-x86_64-unknown-linux-gnu.tar.gz", formula)
-            self.assertIn("ord-v0.1.0-aarch64-unknown-linux-gnu.tar.gz", formula)
-            self.assertIn("pqvcs-sign-v0.1.0-aarch64-unknown-linux-gnu.tar.gz", formula)
+            for target in ("x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+                for tool in ("ord", "pqvcs-sign", "ord-tui"):
+                    self.assertIn(f"{tool}-v0.1.0-{target}.tar.gz", formula)
             self.assertEqual(formula.count("on_intel do"), 2)
             self.assertEqual(formula.count("on_arm do"), 2)
             self.assertIn('bin.install_symlink "ord" => "ordinality"', formula)
             self.assertIn("ordinality version --json", formula)
+            self.assertIn("ord-tui --version --json", formula)
             self.assertIn('bash_completion.install "completions/pqvcs-sign.bash" => "pqvcs-sign"', formula)
             self.assertIn('zsh_completion.install "completions/_pqvcs-sign"', formula)
             self.assertIn('fish_completion.install "completions/pqvcs-sign.fish"', formula)

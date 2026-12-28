@@ -138,7 +138,7 @@ pub struct Exporter<'a, S: SignerProvider + ?Sized> {
 
 impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
     #[doc(hidden)]
-    pub fn resolve(&mut self, root: &ObjectId, wc: &ObjectId) -> Result<(), CliError> {
+    pub fn resolve(&mut self, root: &ObjectId, wcs: &HashSet<&ObjectId>) -> Result<(), CliError> {
         let mut work = vec![Visit::Enter(root.clone())];
         let mut active = HashSet::new();
         while let Some(visit) = work.pop() {
@@ -147,7 +147,7 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
                     if self.resolved.contains_key(&id) {
                         continue;
                     }
-                    if &id == wc {
+                    if wcs.contains(&id) {
                         self.resolved
                             .insert(id, Err("it names the working-copy change".to_owned()));
                         continue;
@@ -1096,7 +1096,7 @@ pub fn plan_refs(
     let mut desired_refs = branches.clone();
     for (tag, revision) in view.tags() {
         let name = ref_for_tag(tag);
-        if revision == &view.working_copy {
+        if view.all_working_copies().any(|(_, wc)| wc == revision) {
             warn_unchanged(report, &name, "it names the working-copy change");
             desired_refs.insert(name, None);
             continue;

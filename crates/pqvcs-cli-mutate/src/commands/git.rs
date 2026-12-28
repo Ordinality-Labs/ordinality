@@ -373,7 +373,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         let _ = git.run(&git_args, b"")?;
     } else {
-        git.run_interactive(&git_args)?;
+        git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -572,6 +572,27 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.no_verify && signer.is_agent() {
         return Err(CliError::AgentNoVerify);
     }
+    if ctx.in_agent_run() || signer.is_agent() {
+        let mut details = format!("remote: {}", args.remote.as_deref().unwrap_or("<default>"));
+        if args.stack {
+            details.push_str(", stack: true");
+        }
+        if args.tags {
+            details.push_str(", tags: true");
+        }
+        if !args.delete.is_empty() {
+            details.push_str(&format!(", delete: {}", args.delete.join(", ")));
+        }
+        if !args.refspecs.is_empty() {
+            details.push_str(&format!(", refspecs: {}", args.refspecs.join(", ")));
+        }
+        pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
+            ctx,
+            Some(repo.dir()),
+            "ord git push",
+            &details,
+        )?;
+    }
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
@@ -670,9 +691,9 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
             let _ = git.run(&git_args, b"")?;
         }
     } else if run_push_hooks {
-        git.run_interactive_with_hooks(&git_args)?;
+        git.run_interactive_with_hooks(&git_args, ctx.stdin_is_interactive())?;
     } else {
-        git.run_interactive(&git_args)?;
+        git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -757,7 +778,7 @@ fn run_delegated_git_subcommand(
     // Release the repository lock during Git execution / network I/O so
     // concurrent `ord` commands do not block until `LOCK_WAIT`.
     drop(repo);
-    git.run_interactive(&git_args)?;
+    git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
 
     if mutating {
         let (repo, mut idx, key_store) = open_write(ctx)?;

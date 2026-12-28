@@ -22,6 +22,8 @@ mod zstd_codec;
 
 #[doc(hidden)]
 pub use batch_pool::StoreBatchPool;
+#[cfg(all(feature = "storage", target_os = "linux"))]
+pub use fs::PublishedLooseBatch;
 #[cfg(feature = "storage")]
 pub use fs::{
     decode_loose_object_bytes, decode_loose_sha384_bytes, decode_loose_sha384_hex,
@@ -57,6 +59,23 @@ pub(crate) fn check_object_len(len: u64) -> io::Result<()> {
         return Err(object_too_large());
     }
     Ok(())
+}
+
+/// Compresses bytes using the thread-local fast (level 1) Zstandard
+/// compressor with an embedded frame content checksum.
+#[cfg(feature = "storage")]
+#[doc(hidden)]
+pub fn compress_zstd_fast(data: &[u8]) -> io::Result<Vec<u8>> {
+    zstd_codec::compress_fast_checksummed(data)
+}
+
+/// Decompresses a Zstandard frame into an exact-size output buffer bounded by
+/// [`MAX_OBJECT_LEN`], rejecting truncated frames, trailing bytes, or
+/// length mismatches.
+#[cfg(feature = "storage")]
+#[doc(hidden)]
+pub fn decompress_zstd_exact(compressed: &[u8], expected_len: usize) -> io::Result<Vec<u8>> {
+    zstd_codec::decompress_exact_io(compressed, expected_len)
 }
 
 /// Upper bound on worker threads used by parallel batch operations.
@@ -180,6 +199,42 @@ pub trait ObjectStore {
             out.push(self.get(id)?);
         }
         Ok(out)
+    }
+}
+
+impl<S: ObjectStore + ?Sized> ObjectStore for &S {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        (**self).put(encoded)
+    }
+
+    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        (**self).get(id)
+    }
+
+    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        (**self).contains(id)
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        (**self).put_batch(encoded)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        (**self).put_prepared_batch(objects)
+    }
+
+    fn put_prepared_batch_reclaim(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
+        (**self).put_prepared_batch_reclaim(objects)
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        (**self).get_batch(ids)
     }
 }
 
