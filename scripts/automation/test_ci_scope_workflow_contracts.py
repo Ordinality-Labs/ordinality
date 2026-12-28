@@ -546,6 +546,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/check-no-path-attrs.py",
             "scripts/check-wildcard-reexports.py",
             "scripts/test_check_wildcard_reexports.py",
+            "scripts/wildcard-ratchet-baseline.json",
             "scripts/rust_lexer.py",
             "scripts/check-python-imports.py",
             "scripts/test_check_python_imports.py",
