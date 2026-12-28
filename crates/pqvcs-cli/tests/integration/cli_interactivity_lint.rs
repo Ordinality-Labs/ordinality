@@ -18,8 +18,11 @@ const SCANNED_CRATES: &[&str] = &[
     "crates/pqvcs-cli-runtime/src",
 ];
 
-/// Allowlisted helper module permitted to inspect raw `io::stdin().is_terminal()`.
-const STDIN_IS_TERMINAL_ALLOWLIST: &[&str] = &["crates/pqvcs-cli-runtime/src/run_context.rs"];
+/// Allowlisted helper modules permitted to inspect raw `io::stdin().is_terminal()`.
+const STDIN_IS_TERMINAL_ALLOWLIST: &[&str] = &[
+    "crates/pqvcs-cli-runtime/src/run_context.rs",
+    "crates/pqvcs-cli-runtime/src/run_context/interactive.rs",
+];
 
 /// Allowlisted helper module permitted to call `resolve_editor_for_repo(...)` directly.
 const RESOLVE_EDITOR_ALLOWLIST: &[&str] = &["crates/pqvcs-cli-engine/src/commands/editor.rs"];
@@ -126,8 +129,9 @@ fn is_direct_stdin_terminal_check(line: &str) -> bool {
         return true;
     }
     if compact.contains("is_terminal(") && compact.contains("stdin") {
-        // Ignore legitimate helper calls like `ctx.stdin_is_terminal()`.
-        if !compact.contains("stdin_is_terminal(") {
+        // Ignore legitimate helper calls like `ctx.stdin_is_terminal()` or
+        // `ctx.stdin_is_interactive() && ctx.stdout_is_terminal()`.
+        if !compact.contains("stdin_is_terminal(") && !compact.contains("stdin_is_interactive(") {
             return true;
         }
     }

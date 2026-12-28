@@ -73,7 +73,13 @@ pub fn split(args: &SplitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = crate::keys::device_key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    split_with_terminal_and_input(args, ctx, &key_store, ctx.stdin_is_terminal(), &mut input)
+    split_with_terminal_and_input(
+        args,
+        ctx,
+        &key_store,
+        ctx.stdin_is_interactive(),
+        &mut input,
+    )
 }
 
 /// Test-only entrypoint allowing integration tests to drive interactive

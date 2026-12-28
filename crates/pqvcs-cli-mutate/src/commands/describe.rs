@@ -54,7 +54,7 @@ pub fn describe(args: &DescribeArgs, ctx: &RunContext) -> Result<(), CliError> {
         return describe_dry_run(args, ctx);
     }
     let key_store = crate::keys::device_key_store()?;
-    describe_with_terminal(args, ctx, &key_store, ctx.stdin_is_terminal())
+    describe_with_terminal(args, ctx, &key_store, ctx.stdin_is_interactive())
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY

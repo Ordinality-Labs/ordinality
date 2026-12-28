@@ -326,7 +326,7 @@ pub(super) fn run_repair_confirmation(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> Result<bool, CliError> {
-    let accepted = ctx.confirm_yes_no_with_io(yes, is_terminal, prompt, input, output)?;
+    let accepted = ctx.confirm_prompt_in(yes, is_terminal, prompt, input, output)?;
     if !accepted {
         output
             .write_all(b"repair cancelled; .ord was not modified\n")
@@ -360,7 +360,7 @@ fn confirm_repair(
     run_repair_confirmation(
         ctx,
         yes,
-        ctx.stdin_is_terminal() && ctx.stdout_is_terminal(),
+        ctx.stdin_is_interactive() && ctx.stdout_is_terminal(),
         &prompt,
         &mut input,
         &mut output,
@@ -648,7 +648,7 @@ fn confirm_local_metadata_repair(
     run_repair_confirmation(
         ctx,
         yes,
-        ctx.stdin_is_terminal() && ctx.stdout_is_terminal(),
+        ctx.stdin_is_interactive() && ctx.stdout_is_terminal(),
         &prompt,
         &mut input,
         &mut output,

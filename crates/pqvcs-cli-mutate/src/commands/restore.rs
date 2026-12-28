@@ -73,7 +73,7 @@ struct RestorePlan {
 pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    restore_with_terminal_and_input(args, ctx, ctx.stdin_is_terminal(), &mut input)
+    restore_with_terminal_and_input(args, ctx, ctx.stdin_is_interactive(), &mut input)
 }
 
 /// Test-only entrypoint allowing integration tests to drive interactive

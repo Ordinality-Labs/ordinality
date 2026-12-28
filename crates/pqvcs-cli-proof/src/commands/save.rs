@@ -103,7 +103,13 @@ pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = ctx.key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    save_with_terminal_and_input(args, ctx, &key_store, ctx.stdin_is_terminal(), &mut input)
+    save_with_terminal_and_input(
+        args,
+        ctx,
+        &key_store,
+        ctx.stdin_is_interactive(),
+        &mut input,
+    )
 }
 
 /// Test-only entrypoint allowing integration tests to exercise interactive TTY

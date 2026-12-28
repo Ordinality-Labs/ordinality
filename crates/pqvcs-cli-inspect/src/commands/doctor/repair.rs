@@ -786,6 +786,15 @@ fn confirm_fix_with_terminal(
     confirm_fix(ctx, yes, is_terminal, planned, &mut empty)
 }
 
+fn format_fix_prompt(planned: &[PlannedRepair]) -> String {
+    let mut prompt = format!("ord doctor --fix will apply {} repair(s):\n", planned.len());
+    for item in planned {
+        let _ = writeln!(prompt, "  - {}: {}", item.id(), item.action());
+    }
+    prompt.push_str("Proceed? [y/N] ");
+    prompt
+}
+
 fn confirm_fix(
     ctx: &RunContext,
     yes: bool,
@@ -793,13 +802,28 @@ fn confirm_fix(
     planned: &[PlannedRepair],
     input: &mut dyn BufRead,
 ) -> Result<bool, CliError> {
-    let mut prompt = format!("ord doctor --fix will apply {} repair(s):\n", planned.len());
-    for item in planned {
-        let _ = writeln!(prompt, "  - {}: {}", item.id(), item.action());
+    if yes {
+        return Ok(true);
     }
-    prompt.push_str("Proceed? [y/N] ");
+    let prompt = format_fix_prompt(planned);
     let mut output = ctx.stdout_writer();
-    ctx.confirm_yes_no_with_io(yes, is_terminal, &prompt, input, &mut output)
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, input, &mut output)
+}
+
+#[cfg(test)]
+fn confirm_fix_in(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    planned: &[PlannedRepair],
+    input: &mut dyn std::io::BufRead,
+    output: &mut dyn std::io::Write,
+) -> Result<bool, CliError> {
+    if yes {
+        return Ok(true);
+    }
+    let prompt = format_fix_prompt(planned);
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, input, output)
 }
 
 fn collect_known_run_hexes(idx: &OpIndex) -> HashSet<String> {
@@ -820,7 +844,6 @@ fn short_hex(hex_str: &str) -> &str {
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
 mod confirm_tests;
+#[cfg(test)]
+mod tests;

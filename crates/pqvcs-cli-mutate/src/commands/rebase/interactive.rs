@@ -83,6 +83,14 @@ pub(super) fn rebase_interactive(
     ctx: &RunContext,
     is_terminal: bool,
 ) -> Result<(), CliError> {
+    rebase_interactive_with_terminal(args, ctx, is_terminal)
+}
+
+pub(in crate::commands) fn rebase_interactive_with_terminal(
+    args: &RebaseArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+) -> Result<(), CliError> {
     if args.dry_run {
         return Err(CliError::Integrate(
             "cannot combine --interactive with --dry-run".to_owned(),
@@ -96,6 +104,12 @@ pub(super) fn rebase_interactive(
     if args.revision.is_some() {
         return Err(CliError::Integrate(
             "cannot combine --interactive with -r/--revision; pass <base> or -s <rev>".to_owned(),
+        ));
+    }
+    if ctx.is_non_interactive_enforced() {
+        return Err(CliError::interactive_required(
+            "ord rebase -i/--interactive cannot launch an interactive editor in non-interactive mode",
+            REBASE_INTERACTIVE_HINT,
         ));
     }
 

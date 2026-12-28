@@ -57,14 +57,20 @@ pub(crate) fn run_interactive_rebase(
     if args.continue_rebase {
         return continue_rebase(args, ctx, is_terminal);
     }
-    start_interactive_rebase(args, ctx, is_terminal)
+    start_interactive_rebase_with_terminal(args, ctx, is_terminal)
 }
 
-fn start_interactive_rebase(
+pub(crate) fn start_interactive_rebase_with_terminal(
     args: &RebaseArgs,
     ctx: &RunContext,
     is_terminal: bool,
 ) -> Result<(), CliError> {
+    if args.interactive && ctx.is_non_interactive_enforced() {
+        return Err(CliError::interactive_required(
+            "ord rebase -i/--interactive cannot launch an interactive editor in non-interactive mode",
+            REBASE_INTERACTIVE_HINT,
+        ));
+    }
     // Phase 1: prepare snapshot, collect commits to rebase, and resolve editor
     // while holding the repo lock, then release the lock before `$EDITOR`.
     let (editor_spec, original_view_id, dest_id, commits_with_summaries, trailing_empty_wc) = {
@@ -908,3 +914,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod non_interactive_tests;

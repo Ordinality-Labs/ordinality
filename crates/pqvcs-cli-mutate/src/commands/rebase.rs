@@ -2,7 +2,7 @@
 //! and `ord rebase -i [<BASE> | -s REV]` — conflict-preserving revision
 //! rebasing, linear splicing, and atomic interactive plan execution.
 
-mod interactive;
+pub(in crate::commands) mod interactive;
 mod splice;
 mod stack;
 mod todo;

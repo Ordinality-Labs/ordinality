@@ -395,14 +395,34 @@ fn confirm_key_import(
     scope_name: &str,
     input: &mut dyn BufRead,
 ) -> Result<bool, CliError> {
+    if yes {
+        return Ok(true);
+    }
     let prompt =
         format!("Apply {change_count} trust change(s) to the {scope_name} trust store? [y/N] ");
     let mut output = ctx.stdout_writer();
-    ctx.confirm_yes_no_with_io(yes, is_terminal, &prompt, input, &mut output)
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, input, &mut output)
 }
 
 #[cfg(test)]
-mod tests;
+fn confirm_key_import_in(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    change_count: usize,
+    scope_name: &str,
+    input: &mut dyn std::io::BufRead,
+    output: &mut dyn std::io::Write,
+) -> Result<bool, CliError> {
+    if yes {
+        return Ok(true);
+    }
+    let prompt =
+        format!("Apply {change_count} trust change(s) to the {scope_name} trust store? [y/N] ");
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, input, output)
+}
 
 #[cfg(test)]
 mod confirm_tests;
+#[cfg(test)]
+mod tests;

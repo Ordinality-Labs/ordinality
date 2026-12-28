@@ -145,14 +145,19 @@ fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal) {
 
 /// Renders the global keybinding help overlay.
 pub fn render_help_modal(frame: &mut Frame<'_>) {
-    let area = centered_rect(76, 78, frame.area());
+    let area = centered_rect(80, 86, frame.area());
     frame.render_widget(Clear, area);
     let lines = vec![
         Line::from("Ordinality TUI Keybindings (all reads & mutations via `ord --json`)"),
         Line::from(""),
-        Line::from("  1..8 / Tab / Shift+Tab : Switch pane"),
-        Line::from("  j / k / Up / Down      : Move selection"),
-        Line::from("  PgUp / PgDn            : Scroll diff / blame / waves"),
+        Line::from("  1..8 / [ / ]           : Switch tabs (lazy-loaded on first visit)"),
+        Line::from("  Tab / Shift+Tab        : Toggle focus between left and right panes"),
+        Line::from("  j / k / Up / Down      : Move selection or scroll focused detail pane"),
+        Line::from("  g / G                  : Jump to top / bottom of focused pane"),
+        Line::from("  Ctrl+d / Ctrl+u        : Scroll half-page down / up"),
+        Line::from("  PgUp / PgDn            : Scroll detail pane by 10 lines"),
+        Line::from("  / (non-Log) / f        : Filter active list (Enter: keep, Esc: clear)"),
+        Line::from("  / (on Log)             : Filter log by revset (`ord log -r`, empty clears)"),
         Line::from("  Enter                  : Open diff for selected file or revision"),
         Line::from("  b (on Status)          : Open Blame for selected file"),
         Line::from("  e (on Log)             : Open Evolution Log for selected revision"),
@@ -160,13 +165,13 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("  d (on Status / Log)    : Describe `@` or selected revision"),
         Line::from("  c / n / D (Status/Log) : Switch / Create / Delete branch"),
         Line::from("  x (on Status)          : Dry-run restore selected file (`ord restore`)"),
-        Line::from("  / (on Log)             : Filter log by revset (`ord log -r`, empty clears)"),
-        Line::from("  S / R (on Log)         : Dry-run Squash / Rebase selected revision"),
+        Line::from("  S / R / A (on Log)     : Dry-run Squash / Rebase / Abandon revision"),
         Line::from("  t / m (on Conflicts)   : Resolve `--take <side>` / `--mark-resolved`"),
         Line::from("  u (on Agents)          : Dry-run preview of `ord undo --run`"),
         Line::from("  u (other tabs) / U     : Dry-run preview of `ord undo` / `ord redo`"),
-        Line::from("  r                      : Refresh active view"),
-        Line::from("  ? / Esc / q / Ctrl+C   : Toggle help / Cancel modal / Quit"),
+        Line::from("  r                      : Refresh active tab (marks other tabs dirty)"),
+        Line::from("  ? / Esc                : Toggle help / Cancel modal / Clear filter"),
+        Line::from("  q / Ctrl+c             : Quit (Ctrl+c exits from all modes & modals)"),
     ];
     let help = Paragraph::new(lines)
         .block(Block::default().borders(Borders::ALL).title(" Help "))

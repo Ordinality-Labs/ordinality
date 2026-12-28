@@ -126,7 +126,7 @@ fn confirm_pack_index_repair(
     run_repair_confirmation(
         ctx,
         yes,
-        ctx.stdin_is_terminal() && ctx.stdout_is_terminal(),
+        ctx.stdin_is_interactive() && ctx.stdout_is_terminal(),
         &prompt,
         &mut input,
         &mut output,

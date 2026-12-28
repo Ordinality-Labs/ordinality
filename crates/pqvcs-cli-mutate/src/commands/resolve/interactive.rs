@@ -28,7 +28,7 @@ pub(super) fn resolve_interactive(
     force: bool,
     raw_paths: &[PathBuf],
 ) -> Result<(), CliError> {
-    let is_tty = ctx.stdin_is_terminal() && ctx.stdout_is_terminal();
+    let is_tty = ctx.stdin_is_interactive() && ctx.stdout_is_terminal();
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut output = ctx.stdout_writer();

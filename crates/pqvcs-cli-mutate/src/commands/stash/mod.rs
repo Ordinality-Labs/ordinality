@@ -240,7 +240,7 @@ pub(crate) fn active_stashes(idx: &OpIndex) -> Vec<ActiveStash> {
 fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    push_with_terminal_and_input(args, ctx, ctx.stdin_is_terminal(), &mut input)
+    push_with_terminal_and_input(args, ctx, ctx.stdin_is_interactive(), &mut input)
 }
 
 fn push_with_terminal_and_input(
