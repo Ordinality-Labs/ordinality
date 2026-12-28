@@ -37,7 +37,7 @@ pub use batch::FsStoreBatch;
 pub use batch::BATCH_CHUNK_SIZE;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub use batch::LINUX_SYNCFS_THRESHOLD;
+pub use batch::{PublishedLooseBatch, LINUX_SYNCFS_THRESHOLD};
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use batch_hooks::{batch_get_hook, stage_write_hook};
@@ -61,27 +61,16 @@ pub use temp::{create_temp, create_temp_with};
 
 use super::pack::{self, PackFileInfo, PackSummary};
 use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
-use super::{try_map_parallel, verified, ObjectStore, PreparedObject};
+#[doc(hidden)]
+pub use super::MAX_OBJECT_LEN;
+use super::{
+    check_object_len, object_too_large, try_map_parallel, verified, ObjectStore, PreparedObject,
+};
 use crate::atomic_rename;
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::check_object;
 use crate::regular_file;
-
-// Store chunks are at most 16 MiB; metadata can describe much larger trees.
-#[doc(hidden)]
-pub const MAX_OBJECT_LEN: u64 = 256 << 20;
-
-pub(super) fn object_too_large() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
-}
-
-pub(super) fn check_object_len(len: u64) -> io::Result<()> {
-    if len > MAX_OBJECT_LEN {
-        return Err(object_too_large());
-    }
-    Ok(())
-}
 
 fn read_object(path: &Path) -> io::Result<Vec<u8>> {
     let (file, metadata) = regular_file::open_with_metadata(path, false)?;

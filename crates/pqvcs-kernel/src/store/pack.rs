@@ -591,6 +591,29 @@ pub(super) fn load_index(idx_path: &Path) -> Result<LoadedPackIndex, KernelError
 
     buf.truncate(body_end);
 
+    let table = buf
+        .get(HEADER_LEN..)
+        .ok_or_else(|| pack_index_err(idx_path, "pack index header truncated"))?;
+    let mut prev_digest: Option<&[u8]> = None;
+    for i in 0..count {
+        let rec_start = i
+            .checked_mul(record_len)
+            .ok_or_else(|| pack_index_err(idx_path, "index offset overflow"))?;
+        let digest_end = rec_start
+            .checked_add(digest_len)
+            .ok_or_else(|| pack_index_err(idx_path, "index digest offset overflow"))?;
+        let digest = table
+            .get(rec_start..digest_end)
+            .ok_or_else(|| pack_index_err(idx_path, "index record out of bounds"))?;
+        if prev_digest.is_some_and(|prev| prev >= digest) {
+            return Err(pack_index_err(
+                idx_path,
+                "pack index digests not strictly ascending",
+            ));
+        }
+        prev_digest = Some(digest);
+    }
+
     Ok(LoadedPackIndex {
         idx_path: idx_path.to_path_buf(),
         pack_path: idx_path.with_extension("pack"),
