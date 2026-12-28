@@ -1,0 +1,22 @@
+name: full-ci
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-ci-${{ (github.event_name == 'pull_request' && github.event.pull_request.draft == false && github.event.label.name == 'full-ci') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  full_ci:
+    name: full-ci
+    if: github.event.pull_request.draft == false && github.event.label.name == 'full-ci'
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/check.yml
