@@ -8,6 +8,7 @@
 
 mod create;
 mod lifecycle;
+mod merge;
 mod proof;
 mod stack;
 #[cfg(test)]
@@ -255,9 +256,25 @@ pub struct PrReviewArgs {
 /// Arguments of `ord pr merge`.
 #[derive(Debug, Args)]
 pub struct PrMergeArgs {
-    /// Pull request or merge request number.
-    #[arg(value_name = "NUMBER")]
-    pub number: u64,
+    /// Pull request or merge request number (required unless `--stack` is set).
+    #[arg(
+        value_name = "NUMBER",
+        required_unless_present = "stack",
+        conflicts_with = "stack"
+    )]
+    pub number: Option<u64>,
+    /// Discover and merge the current PR/MR stack from bottom to top after preflight validation.
+    #[arg(long)]
+    pub stack: bool,
+    /// Stop stack merge after this branch (inclusive; requires `--stack`).
+    #[arg(long, value_name = "BRANCH", requires = "stack")]
+    pub up_to: Option<String>,
+    /// Override the trunk / base branch for stack discovery (defaults to remote trunk or `main`; requires `--stack`).
+    #[arg(long, value_name = "BRANCH", requires = "stack")]
+    pub base: Option<String>,
+    /// Skip CI check / pipeline preflight validation during `--stack` merge (requires `--stack`).
+    #[arg(long, requires = "stack")]
+    pub skip_checks: bool,
     /// Create a merge commit (default).
     #[arg(long, conflicts_with_all = ["squash", "rebase"])]
     pub merge: bool,
@@ -549,7 +566,6 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
-    validate_pr_number(args.number)?;
     let method = if args.squash {
         MergeMethod::Squash
     } else if args.rebase {
@@ -558,11 +574,20 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         MergeMethod::Merge
     };
 
+    if args.stack {
+        return merge::merge_stack(args, method, ctx);
+    }
+
+    let number = args.number.ok_or_else(|| {
+        CliError::Forge("request number is required unless --stack is specified".to_owned())
+    })?;
+    validate_pr_number(number)?;
+
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
     let options = MergeRequestOptions {
-        number: args.number,
+        number,
         method,
         delete_branch: args.delete_branch,
         auto: args.auto,
@@ -577,7 +602,7 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         let mut fields = vec![
             ("forge", Json::text(target.kind.as_str())),
             ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(args.number)),
+            ("number", Json::Number(number)),
             ("method", Json::text(method.as_str())),
             ("delete_branch", Json::Bool(args.delete_branch)),
             ("auto", Json::Bool(args.auto)),
@@ -596,7 +621,7 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
             out,
             "Would merge {} #{} ({}) in {}.",
             target.kind.short_label(),
-            args.number,
+            number,
             method.as_str(),
             target.repo_arg()
         );
@@ -606,7 +631,7 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         ctx.print_human(&format!(
             "Merged {} #{} ({}) in {}.\n",
             target.kind.short_label(),
-            args.number,
+            number,
             method.as_str(),
             target.repo_arg()
         ))
