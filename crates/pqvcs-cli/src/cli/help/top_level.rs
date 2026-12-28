@@ -323,13 +323,13 @@ pub(in crate::cli) fn resolve_top_level_help(
 #[cfg(not(feature = "hosted-client"))]
 macro_rules! short_after_help {
     () => {
-        "Run `ord --help` for all 49 commands, or `ord help --all` for hidden commands and additional help topics."
+        "Run `ord --help` for all 50 commands, or `ord help --all` for hidden commands and additional help topics."
     };
 }
 #[cfg(feature = "hosted-client")]
 macro_rules! short_after_help {
     () => {
-        "Run `ord --help` for all 50 commands, or `ord help --all` for hidden commands and additional help topics."
+        "Run `ord --help` for all 51 commands, or `ord help --all` for hidden commands and additional help topics."
     };
 }
 
@@ -413,6 +413,7 @@ macro_rules! long_categories_body {
 
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
+  clean        Preview or remove ignored and oversized untracked artifacts from the working copy
   doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary

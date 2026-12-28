@@ -123,6 +123,17 @@ gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinalit
 
 To build from local source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+### Interactive TUI (`ord-tui`)
+
+Build and run the standalone Ratatui TUI sidecar from source (requires an interactive terminal and `ord` on `PATH` or `--ord-bin`):
+
+```console
+cargo build --manifest-path sidecars/ord-tui/Cargo.toml
+cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- -C /path/to/repo --ord-bin /path/to/ord
+```
+
+See [`sidecars/ord-tui/README.md`](sidecars/ord-tui/README.md) for keybindings, architecture guardrails, and prebuilt release archives.
+
 ## Evaluate in a container
 
 Run the published Linux evaluation container from GHCR without installing Rust locally (includes `ord` with `hosted-client` and `pqvcs-sign` with `https-transport`; build with `--build-arg ORD_OFFLINE_ONLY=true` for an offline-only image):
@@ -137,7 +148,7 @@ VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devco
 
 ## Command overview
 
-The `ord` CLI ships 49 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
+The `ord` CLI ships 50 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
 | Workflow group | Key commands |
 | --- | --- |
@@ -145,7 +156,7 @@ The `ord` CLI ships 49 visible commands across five workflow groups (see the ful
 | **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord resolve` |
 | **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
 | **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord pr`, `ord rehearse` |
-| **Maintenance & diagnostics** | `ord gc`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
+| **Maintenance & diagnostics** | `ord gc`, `ord clean`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
 
 > **Self-hosted governance controls (hidden from default `ord --help`):**
 > `ord hosted` is hidden from default `ord --help` unless built with `--features hosted-client`, and remains accessible via `ord hosted --help` and `ord help --all`. In default builds it operates strictly offline on local enrollment pins, signed policies, and sync gates; opt-in `--features hosted-client` makes it visible in `ord --help` and adds TLS appliance sync and HTTPS bundle fetches against the self-hosted single-tenant governance appliance in [`deploy/appliance/README.md`](deploy/appliance/README.md).

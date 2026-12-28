@@ -560,7 +560,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     );
 
     // Verify all five category headings appear in `ord --help` and list
-    // all 49 visible local-ready commands, including `rehearse` and omitting `hosted`.
+    // all 50 visible local-ready commands, including `rehearse` and omitting `hosted`.
     let category_headings = [
         "Repository and everyday workflow:\n",
         "Setup, maintenance, and diagnostics:\n",
@@ -596,9 +596,9 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         .collect();
 
     #[cfg(not(feature = "hosted-client"))]
-    let expected_visible_count = 49;
-    #[cfg(feature = "hosted-client")]
     let expected_visible_count = 50;
+    #[cfg(feature = "hosted-client")]
+    let expected_visible_count = 51;
     assert_eq!(
         listed_commands.len(),
         expected_visible_count,

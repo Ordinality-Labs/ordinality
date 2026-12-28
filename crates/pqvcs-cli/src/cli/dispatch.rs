@@ -34,6 +34,7 @@ use crate::commands::bisect::BisectCommand;
 use crate::commands::branch::BranchArgs;
 use crate::commands::bugreport::BugreportArgs;
 use crate::commands::cherry_pick::CherryPickArgs;
+use crate::commands::clean::CleanArgs;
 use crate::commands::completions::CompletionsArgs;
 use crate::commands::config::ConfigCommand;
 use crate::commands::describe::DescribeArgs;
@@ -100,6 +101,7 @@ pub(super) enum TopCommand {
     CherryPick,
     Resolve,
     Restore,
+    Clean,
     Shelve,
     Apply,
     Undo,
@@ -133,7 +135,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 51] = [
+    pub(super) const ALL: [Self; 52] = [
         Self::Init,
         Self::Clone,
         Self::Pull,
@@ -156,6 +158,7 @@ impl TopCommand {
         Self::CherryPick,
         Self::Resolve,
         Self::Restore,
+        Self::Clean,
         Self::Shelve,
         Self::Apply,
         Self::Undo,
@@ -211,6 +214,7 @@ impl TopCommand {
             "cherry-pick" | "pick" => Some(Self::CherryPick),
             "resolve" => Some(Self::Resolve),
             "restore" => Some(Self::Restore),
+            "clean" => Some(Self::Clean),
             "shelve" => Some(Self::Shelve),
             "apply" => Some(Self::Apply),
             "undo" => Some(Self::Undo),
@@ -268,6 +272,7 @@ impl TopCommand {
             Self::CherryPick => "cherry-pick",
             Self::Resolve => "resolve",
             Self::Restore => "restore",
+            Self::Clean => "clean",
             Self::Shelve => "shelve",
             Self::Apply => "apply",
             Self::Undo => "undo",
@@ -371,6 +376,9 @@ impl TopCommand {
             Self::CherryPick => "Replay revisions linearly onto the active branch or working copy",
             Self::Resolve => "Inspect and resolve working-copy conflicts",
             Self::Restore => "Take files back from another revision",
+            Self::Clean => {
+                "Preview or remove ignored and oversized untracked artifacts from the working copy"
+            }
             Self::Shelve => {
                 "Park and reapply uncommitted working-copy edits as named local shelves"
             }
@@ -733,6 +741,7 @@ fn build_top_subcommand(
             TopCommand::CherryPick => CherryPickArgs::augment_args(base),
             TopCommand::Resolve => ResolveArgs::augment_args(base),
             TopCommand::Restore => RestoreArgs::augment_args(base),
+            TopCommand::Clean => CleanArgs::augment_args(base),
             TopCommand::Apply => ApplyArgs::augment_args(base),
             TopCommand::Undo => UndoArgs::augment_args(base),
             TopCommand::Redo => RedoArgs::augment_args(base),
@@ -867,6 +876,7 @@ fn extract_top_command(
         }
         TopCommand::Resolve => Command::Resolve(ResolveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Restore => Command::Restore(RestoreArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Clean => Command::Clean(CleanArgs::from_arg_matches(sub_matches)?),
         TopCommand::Shelve => Command::Shelve(ShelveCommand::from_arg_matches(sub_matches)?),
         TopCommand::Apply => Command::Apply(ApplyArgs::from_arg_matches(sub_matches)?),
         TopCommand::Undo => Command::Undo(UndoArgs::from_arg_matches(sub_matches)?),
@@ -959,38 +969,4 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     let matches =
         apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;
     Cli::from_arg_matches(&matches)
-}
-
-pub(super) fn parse_lock_timeout(raw: &str) -> Result<std::time::Duration, String> {
-    if raw.is_empty() {
-        return Err("lock timeout cannot be empty".to_owned());
-    }
-    if let Some(ms_str) = raw.strip_suffix("ms") {
-        let ms = parse_unsigned_digits(ms_str, raw)?;
-        return Ok(std::time::Duration::from_millis(ms));
-    }
-    if let Some(sec_str) = raw.strip_suffix('s') {
-        let secs = parse_unsigned_digits(sec_str, raw)?;
-        return Ok(std::time::Duration::from_secs(secs));
-    }
-    if let Some(min_str) = raw.strip_suffix('m') {
-        let mins = parse_unsigned_digits(min_str, raw)?;
-        let secs = mins
-            .checked_mul(60)
-            .ok_or_else(|| format!("lock timeout '{raw}' is too large"))?;
-        return Ok(std::time::Duration::from_secs(secs));
-    }
-    let ms = parse_unsigned_digits(raw, raw)?;
-    Ok(std::time::Duration::from_millis(ms))
-}
-
-fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "invalid lock timeout '{raw}': expected milliseconds or a duration like 500ms, 10s, or 2m"
-        ));
-    }
-    digits
-        .parse::<u64>()
-        .map_err(|_| format!("lock timeout '{raw}' is too large"))
 }

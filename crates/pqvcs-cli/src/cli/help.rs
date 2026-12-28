@@ -12,10 +12,10 @@ use super::dispatch::{skip_global_flags, TopCommand};
 
 #[cfg(not(feature = "hosted-client"))]
 pub(super) const CLI_SHORT_AFTER_HELP: &str =
-    "Run `ord --help` for all 49 commands, or `ord help --all` for hidden commands and additional help topics.";
+    "Run `ord --help` for all 50 commands, or `ord help --all` for hidden commands and additional help topics.";
 #[cfg(feature = "hosted-client")]
 pub(super) const CLI_SHORT_AFTER_HELP: &str =
-    "Run `ord --help` for all 50 commands, or `ord help --all` for hidden commands and additional help topics.";
+    "Run `ord --help` for all 51 commands, or `ord help --all` for hidden commands and additional help topics.";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
@@ -62,6 +62,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
         heading: "Setup, maintenance, and diagnostics",
         commands: &[
             "gc",
+            "clean",
             "doctor",
             "config",
             "version",
