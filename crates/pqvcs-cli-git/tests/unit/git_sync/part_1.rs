@@ -90,6 +90,7 @@ fn marker_round_trips_and_rejects_unknown_keys() {
     )
     .unwrap();
     let marker = Marker {
+        workspace: Some(scratch.fixture.repo.workspace_name().to_owned()),
         sync: sync.clone(),
         from: None,
         before_head: Some(HeadState::Detached(
@@ -120,6 +121,7 @@ fn marker_round_trips_and_rejects_unknown_keys() {
     };
     write_marker(&scratch.fixture.repo, &marker).unwrap();
     let read = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
+    assert_eq!(read.workspace, marker.workspace);
     assert_eq!(read.sync, marker.sync);
     assert_eq!(read.from, None);
     assert_eq!(read.before_head, marker.before_head);
@@ -149,7 +151,8 @@ fn marker_round_trips_and_rejects_unknown_keys() {
     let legacy: String = text
         .lines()
         .filter(|line| {
-            !line.starts_with("before-head = ")
+            !line.starts_with("workspace = ")
+                && !line.starts_with("before-head = ")
                 && !line.starts_with("before-ref = ")
                 && !line.starts_with("rescue-tree = ")
         })
@@ -157,6 +160,10 @@ fn marker_round_trips_and_rejects_unknown_keys() {
         .collect();
     fs::write(&path, legacy).unwrap();
     let read = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
+    assert_eq!(
+        read.workspace, None,
+        "legacy markers without workspace still parse"
+    );
     assert_eq!(read.before_head, None, "legacy markers still parse");
     assert_eq!(read.before_refs, None);
     assert_eq!(
@@ -239,6 +246,7 @@ fn marker_parser_rejects_structurally_inconsistent_files() {
     let object = ObjectId::of_encoded(repo.config().hash, b"marker object");
     let git_id = GitId::new(ObjectFormat::Sha1, &[7; 20]).unwrap();
     let marker = Marker {
+        workspace: Some(repo.workspace_name().to_owned()),
         sync: object.clone(),
         from: Some(object.clone()),
         before_head: Some(HeadState::Attached(b"refs/heads/main".to_vec())),
@@ -265,6 +273,25 @@ fn marker_parser_rejects_structurally_inconsistent_files() {
     let valid = fs::read_to_string(&path).unwrap();
 
     assert_marker_rejected(repo, b"\xff", "export marker is not UTF-8");
+    assert_marker_rejected(
+        repo,
+        valid
+            .replacen("workspace = default\n", "workspace = other-ws\n", 1)
+            .as_bytes(),
+        "export marker belongs to a different workspace",
+    );
+    assert_marker_rejected(
+        repo,
+        valid
+            .replacen("workspace = default\n", "workspace = \n", 1)
+            .as_bytes(),
+        "malformed export marker workspace",
+    );
+    assert_marker_rejected(
+        repo,
+        format!("{valid}workspace = default\n").as_bytes(),
+        "unknown or repeated export marker key",
+    );
     assert_marker_rejected(
         repo,
         format!("{valid}broken\n").as_bytes(),
