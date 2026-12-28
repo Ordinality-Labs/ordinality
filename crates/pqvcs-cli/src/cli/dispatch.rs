@@ -75,6 +75,7 @@ use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::WhoArgs;
 use crate::commands::workspace::WorkspaceCommand;
 use pqvcs_cli_mutate::commands::absorb::AbsorbArgs;
+use pqvcs_cli_mutate::commands::fix::FixArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopCommand {
@@ -92,6 +93,7 @@ pub(super) enum TopCommand {
     Describe,
     Squash,
     Absorb,
+    Fix,
     Split,
     Abandon,
     Rebase,
@@ -133,7 +135,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 51] = [
+    pub(super) const ALL: [Self; 52] = [
         Self::Init,
         Self::Clone,
         Self::Pull,
@@ -148,6 +150,7 @@ impl TopCommand {
         Self::Describe,
         Self::Squash,
         Self::Absorb,
+        Self::Fix,
         Self::Split,
         Self::Abandon,
         Self::Rebase,
@@ -203,6 +206,7 @@ impl TopCommand {
             "describe" => Some(Self::Describe),
             "squash" => Some(Self::Squash),
             "absorb" => Some(Self::Absorb),
+            "fix" => Some(Self::Fix),
             "split" => Some(Self::Split),
             "abandon" => Some(Self::Abandon),
             "rebase" => Some(Self::Rebase),
@@ -260,6 +264,7 @@ impl TopCommand {
             Self::Describe => "describe",
             Self::Squash => "squash",
             Self::Absorb => "absorb",
+            Self::Fix => "fix",
             Self::Split => "split",
             Self::Abandon => "abandon",
             Self::Rebase => "rebase",
@@ -355,6 +360,7 @@ impl TopCommand {
             Self::Absorb => {
                 "Conservatively fold unambiguous hunks into their originating ancestor revisions"
             }
+            Self::Fix => "Format matching files across mutable revisions in one signed operation",
             Self::Split => "Partition a revision into two sequential revisions by path",
             Self::Abandon => {
                 "Remove revisions from the active history and reparent their children"
@@ -721,6 +727,7 @@ fn build_top_subcommand(
             TopCommand::Describe => DescribeArgs::augment_args(base),
             TopCommand::Squash => SquashArgs::augment_args(base),
             TopCommand::Absorb => AbsorbArgs::augment_args(base),
+            TopCommand::Fix => FixArgs::augment_args(base),
             TopCommand::Split => SplitArgs::augment_args(base),
             TopCommand::Abandon => AbandonArgs::augment_args(base),
             TopCommand::Rebase => RebaseArgs::augment_args(base),
@@ -845,6 +852,7 @@ fn extract_top_command(
         TopCommand::Describe => Command::Describe(DescribeArgs::from_arg_matches(sub_matches)?),
         TopCommand::Squash => Command::Squash(SquashArgs::from_arg_matches(sub_matches)?),
         TopCommand::Absorb => Command::Absorb(AbsorbArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Fix => Command::Fix(FixArgs::from_arg_matches(sub_matches)?),
         TopCommand::Split => Command::Split(SplitArgs::from_arg_matches(sub_matches)?),
         TopCommand::Abandon => Command::Abandon(AbandonArgs::from_arg_matches(sub_matches)?),
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),

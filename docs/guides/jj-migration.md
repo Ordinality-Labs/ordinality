@@ -88,6 +88,7 @@ verify completely offline.
 | `jj edit <rev>` / `jj new <branch>` | `ord switch <branch-or-rev>` | Switches working copy, `.ord/head`, and colocated Git `HEAD`. |
 | `jj squash` | `ord squash` | Folds changes from one revision into another. |
 | `jj absorb` | `ord absorb` | Conservatively folds unambiguous hunks into originating ancestor revisions. |
+| `jj fix` | `ord fix` | Formats matching files across mutable revisions in one signed operation. |
 | `jj split` | `ord split` | Partitions a revision into two sequential revisions by path. |
 | `jj rebase -d <dest>` | `ord rebase -d <dest>` | Rebases revisions while preserving conflicts. |
 | `jj new <rev1> <rev2>` (merge) | `ord merge <rev>...` | Creates a multi-parent merge revision. |

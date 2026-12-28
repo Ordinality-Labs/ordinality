@@ -386,6 +386,8 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
         | PrefKey::LogTemplate
         | PrefKey::RevsetTrunk
         | PrefKey::RevsetImmutableHeads
+        | PrefKey::FixDefaultRevset
+        | PrefKey::FixTool { .. }
         | PrefKey::Alias(_)
         | PrefKey::RevsetAlias(_) => Ok(()),
     }

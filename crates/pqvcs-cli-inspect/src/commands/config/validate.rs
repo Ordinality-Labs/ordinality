@@ -1,8 +1,8 @@
 //! Validation for user preference values set via `ord config set`.
 
 use pqvcs_cli_core::prefs::{
-    parse_diff_context, tokenize_alias_value, validate_agent_pref_value, validate_raw_value,
-    LogTemplate, PrefKey,
+    parse_diff_context, tokenize_alias_value, validate_agent_pref_value, validate_fix_pref_value,
+    validate_raw_value, LogTemplate, PrefKey,
 };
 use pqvcs_cli_engine::commands::{difftool, mergetool};
 use pqvcs_cli_runtime::term::{validate_pager_command, ColorChoice, TimePref};
@@ -65,6 +65,7 @@ pub(super) fn validate_pref_value(
         | PrefKey::AgentDefaultScope
         | PrefKey::AgentDenyPaths
         | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
+        PrefKey::FixDefaultRevset | PrefKey::FixTool { .. } => validate_fix_pref_value(key, value),
         PrefKey::Alias(_) => {
             let _ = tokenize_alias_value(value)?;
             Ok(())

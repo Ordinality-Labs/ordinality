@@ -29,6 +29,7 @@ use crate::repo::{bad, flush_dir};
 
 mod agent;
 mod alias;
+mod fix;
 mod template;
 use agent::{merge_additive_deny, DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_TTL_STR};
 pub use agent::{
@@ -36,6 +37,8 @@ pub use agent::{
     validate_agent_pref_value, validate_agent_profile_name, AgentDuration, ScopeViolationAction,
     AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
+use fix::validate_fix_tool_name;
+pub use fix::{validate_fix_pref_value, FixToolConfig, FixToolField};
 pub use template::{
     LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
     ALL_LOG_PLACEHOLDER_NAMES,
@@ -89,6 +92,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "describe",
     "squash",
     "absorb",
+    "fix",
     "split",
     "abandon",
     "rebase",
@@ -276,6 +280,15 @@ pub enum PrefKey {
         /// Profile field (`name`, `hours`, `scope`, or `deny_paths`).
         field: AgentProfileField,
     },
+    /// Default revset expression for `ord fix` (`fix.default_revset`).
+    FixDefaultRevset,
+    /// Named formatter tool field (`fix.tool.<name>.<field>`).
+    FixTool {
+        /// Validated formatter tool identifier.
+        name: String,
+        /// Tool field (`command`, `patterns`, or `enabled`).
+        field: FixToolField,
+    },
     /// Command alias (`alias.<name>`).
     Alias(String),
     /// Revset alias (`revset-alias.<name>`).
@@ -319,6 +332,10 @@ impl PrefKey {
             "agent.deny_paths",
             "preference: denied repository-relative path globs",
         ),
+        (
+            "fix.default_revset",
+            "preference: default revset for ord fix",
+        ),
     ];
 
     /// Parses a preference key string, validating namespace, profile, and alias names.
@@ -346,6 +363,7 @@ impl PrefKey {
             "agent.on_scope_violation" => Ok(Self::AgentOnScopeViolation),
             "agent.default_scope" => Ok(Self::AgentDefaultScope),
             "agent.deny_paths" => Ok(Self::AgentDenyPaths),
+            "fix.default_revset" => Ok(Self::FixDefaultRevset),
             _ => {
                 if let Some(rest) = key.strip_prefix("agent.profile.") {
                     if let Some((name, raw_field)) = rest.rsplit_once('.')
@@ -353,6 +371,18 @@ impl PrefKey {
                     {
                         validate_agent_profile_name(name)?;
                         return Ok(Self::AgentProfile {
+                            name: name.to_owned(),
+                            field,
+                        });
+                    }
+                    return Err(CliError::ConfigUnknownKey(key.to_owned()));
+                }
+                if let Some(rest) = key.strip_prefix("fix.tool.") {
+                    if let Some((name, raw_field)) = rest.rsplit_once('.')
+                        && let Some(field) = FixToolField::parse(raw_field)
+                    {
+                        validate_fix_tool_name(name)?;
+                        return Ok(Self::FixTool {
                             name: name.to_owned(),
                             field,
                         });
@@ -399,6 +429,10 @@ impl PrefKey {
             Self::AgentDenyPaths => "agent.deny_paths".to_owned(),
             Self::AgentProfile { name, field } => {
                 format!("agent.profile.{name}.{}", field.as_str())
+            }
+            Self::FixDefaultRevset => "fix.default_revset".to_owned(),
+            Self::FixTool { name, field } => {
+                format!("fix.tool.{name}.{}", field.as_str())
             }
             Self::Alias(name) => format!("alias.{name}"),
             Self::RevsetAlias(name) => format!("revset-alias.{name}"),
@@ -558,6 +592,7 @@ impl Preferences {
         let key_str = key.as_key_string();
         validate_raw_value(&key_str, &value)?;
         validate_agent_pref_value(&key, &value)?;
+        validate_fix_pref_value(&key, &value)?;
         self.entries.insert(key, value);
         Ok(())
     }
@@ -613,6 +648,7 @@ impl Preferences {
             })?;
             validate_raw_value(raw_key, value)?;
             validate_agent_pref_value(&key, value)?;
+            validate_fix_pref_value(&key, value)?;
             if entries.insert(key, value.to_owned()).is_some() {
                 return Err(bad(raw_key, "duplicate key"));
             }
@@ -782,6 +818,30 @@ impl LayeredPreferences {
     pub fn revset_immutable_heads(&self) -> Option<&str> {
         self.configured_get(&PrefKey::RevsetImmutableHeads)
             .map(|(v, _)| v)
+    }
+
+    /// Configured `fix.default_revset` override (Local > Global), if any.
+    pub fn fix_default_revset(&self) -> Option<&str> {
+        self.configured_get(&PrefKey::FixDefaultRevset)
+            .map(|(v, _)| v)
+    }
+
+    /// Returns all configured formatter tool names in sorted order across both
+    /// global and local layers.
+    pub fn fix_tool_names(&self) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for (key, _) in self.global.iter().chain(self.local.iter()) {
+            if let PrefKey::FixTool { name, .. } = key {
+                names.insert(name.clone());
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// Resolves all configured formatter tools in deterministic sorted order
+    /// with Local overriding Global per field.
+    pub fn resolve_fix_tools(&self) -> Result<Vec<FixToolConfig>, CliError> {
+        fix::resolve_fix_tools_impl(self)
     }
 }
 
