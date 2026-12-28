@@ -250,6 +250,7 @@ struct StatusReport {
     parent_prefix: Option<String>,
     git: Option<(GitObservation, View)>,
     bisect: Option<bisect::BisectStatus>,
+    rebase: Option<rebase::RebaseStatus>,
     changes: Vec<PathChange>,
     conflicts: Vec<ConflictItem>,
     unmaterialized: Vec<PathReason>,
@@ -429,6 +430,9 @@ fn collect_status_with_store_and_view(
     } else {
         git.map(|observation| (observation, view))
     };
+    let rebase = pqvcs_cli_engine::commands::rebase_state::load_state_optional(repo)?
+        .as_ref()
+        .map(rebase::RebaseStatus::from_state);
     Ok(StatusReport {
         working_copy,
         working_copy_prefix,
@@ -436,6 +440,7 @@ fn collect_status_with_store_and_view(
         parent_prefix: parent_revision.as_ref().map(revision_prefix),
         git: git_report,
         bisect,
+        rebase,
         changes,
         conflicts,
         unmaterialized,
@@ -981,6 +986,9 @@ mod bisect;
 mod crlf;
 #[cfg(test)]
 mod lfs_tests;
+mod rebase;
+#[cfg(test)]
+mod rebase_tests;
 mod snapshot;
 #[cfg(test)]
 mod snapshot_reuse_tests;
