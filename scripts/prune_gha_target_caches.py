@@ -13,6 +13,7 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
   - `cargo-deny-advisory-db-<os>-<arch>-*`
   - `sentry-sidecar`: `sentry-sidecar-target-<os>-<arch>-*` and
     `sentry-sidecar-cargo-registry-<os>-<arch>-*`
+  - `ord-tui-target-<os>-<arch>-*`
   - `aws-lc-prefix-[v<N>-]<os>-<arch>-*`
   - `sccache-gha-<os>-<arch>-*` (age-only expiration + LRU cap)
   - `index-<scope>-<version>*` (`buildkit-index`: Docker Buildx GHA manifest index keys, deduplicated per scope)
@@ -70,6 +71,10 @@ SENTRY_SIDECAR_KEY_RE = re.compile(
     r"^(sentry-sidecar-(?:target|cargo-registry-packed|cargo-registry)-(?:Linux|Windows|macOS)-[^-]+)-",
     re.IGNORECASE,
 )
+ORD_TUI_TARGET_KEY_RE = re.compile(
+    r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-",
+    re.IGNORECASE,
+)
 AWS_LC_PREFIX_KEY_RE = re.compile(
     r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-",
     re.IGNORECASE,
@@ -103,6 +108,7 @@ FAMILY_ORDER = (
     "action-build",
     "cargo-deny-advisory-db",
     "sentry-sidecar",
+    "ord-tui-target",
     "aws-lc-prefix",
     "sccache-gha",
     "buildkit-index",
@@ -174,6 +180,9 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith(("sentry-sidecar-target-", "sentry-sidecar-cargo-registry-")):
         match = SENTRY_SIDECAR_KEY_RE.match(cache_key)
         return ("sentry-sidecar", match.group(1)) if match else None
+    if cache_key.startswith("ord-tui-target-"):
+        match = ORD_TUI_TARGET_KEY_RE.match(cache_key)
+        return ("ord-tui-target", match.group(1)) if match else None
     if cache_key.startswith("aws-lc-prefix-"):
         match = AWS_LC_PREFIX_KEY_RE.match(cache_key)
         return ("aws-lc-prefix", f"aws-lc-prefix-{match.group(1)}") if match else None
@@ -679,7 +688,7 @@ def main(argv: list[str]) -> int:
             "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, "
             "codeql-rust-target-*, ord-verify-proof-build-*, pqvcs-sign-build-*, "
             "pqvcs-build-firewall-*, cargo-deny-advisory-db-*, sentry-sidecar-target-*, "
-            "sentry-sidecar-cargo-registry-*, aws-lc-prefix-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
+            "sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
             "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
