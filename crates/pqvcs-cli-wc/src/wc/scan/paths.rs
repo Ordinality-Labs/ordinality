@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::fs;
 use std::ops::Bound;
 use std::path::Path;
@@ -150,19 +149,6 @@ pub(super) fn has_key_under<V>(map: &BTreeMap<Vec<u8>, V>, path: &[u8]) -> bool 
 /// The keys of `map` at `path` and below it.
 pub(super) fn keys_under<V>(map: &BTreeMap<Vec<u8>, V>, path: &[u8]) -> Vec<Vec<u8>> {
     iter_under(map, path).map(|(k, _)| k.clone()).collect()
-}
-
-/// A file name as Tree bytes: the raw bytes on Unix, UTF-8 elsewhere, or
-/// `None` when the name isn't valid Unicode (Requirement 10.6).
-#[cfg(unix)]
-pub(super) fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-pub(super) fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
 /// Stores `data` as one Blob, never chunked: symlink targets (Requirement 8.4).
