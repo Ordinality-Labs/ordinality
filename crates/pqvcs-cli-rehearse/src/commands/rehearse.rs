@@ -3,22 +3,17 @@
 //!
 //! The command name is a proposal pending decision D5.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand, ValueEnum};
 
-use super::pr::{resolve_target_releasing_lock, ForgeOverrideArgs};
+use super::pr::{resolve_target_releasing_lock, ForgeOverrideArgs, PrViewArgs};
 use super::RunContext;
 use crate::error::CliError;
 use crate::forge::remote::ForgeOverrides;
-use crate::forge::{
-    diff_change_request, list_change_requests, validate_pr_number, view_change_request, ForgeKind,
-    ForgeTarget,
-};
-use crate::json::{self, Json};
+use crate::forge::{list_change_requests, ForgeKind, ForgeTarget};
 use crate::rehearse::capped::DEFAULT_CAP_BYTES;
 use crate::rehearse::github::{self, PullRequest};
 use crate::rehearse::groups::{DEFAULT_GROUP_SIZE, DEFAULT_MAX_GROUPS};
@@ -49,6 +44,7 @@ pub enum RehearseCommand {
     /// candidate (`pqvcs/repair-package/v1` JSON or plain text).
     Package(PackageArgs),
     /// Inspect one pull request or merge request's metadata and diff via `gh`/`glab` (read-only).
+    #[command(hide = true)]
     Pr(PrArgs),
 }
 
@@ -367,85 +363,29 @@ fn prefetch_forge_candidates(
 
 fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    validate_pr_number(args.number).map_err(|err| CliError::Rehearse(err.to_string()))?;
-    let target = if let Some(repo_spec) = args.github.as_deref() {
+    ctx.write_warning("`ord rehearse pr` is deprecated; use `ord pr view` instead.");
+    let overrides = if let Some(repo_spec) = args.github.as_deref() {
         github::validate_repo(repo_spec)?;
-        ForgeTarget {
-            kind: ForgeKind::GitHub,
-            host: None,
-            repo: repo_spec.to_owned(),
+        ForgeOverrideArgs {
+            forge: Some(ForgeKind::GitHub),
+            remote: args.overrides.remote.clone(),
+            repo: Some(repo_spec.to_owned()),
         }
     } else {
-        let overrides = args.overrides.to_overrides();
-        let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
-        target
+        ForgeOverrideArgs {
+            forge: args.overrides.forge,
+            remote: args.overrides.remote.clone(),
+            repo: args.overrides.repo.clone(),
+        }
     };
-
-    // Strictly read-only: only `view` and `diff` are ever invoked by `ord rehearse pr`.
-    let view = view_change_request(&target, args.number)
-        .map_err(|err| CliError::Rehearse(err.to_string()))?;
-    let diff = if args.no_diff {
-        None
-    } else {
-        Some(
-            diff_change_request(&target, args.number)
-                .map_err(|err| CliError::Rehearse(err.to_string()))?,
-        )
+    let view_args = PrViewArgs {
+        number: args.number,
+        overrides,
+        no_diff: args.no_diff,
+        comments: false,
+        unresolved: false,
     };
-    let repo_label = target.repo_arg();
-
-    if ctx.is_json() {
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(&repo_label)),
-            ("number", Json::Number(view.number)),
-            ("title", Json::text(&view.title)),
-            ("state", Json::text(&view.state)),
-            ("author", Json::text(&view.author)),
-            ("base_ref", Json::text(&view.base_ref)),
-            ("head_ref", Json::text(&view.head_ref)),
-            ("head_oid", Json::text(&view.head_oid)),
-            ("url", Json::text(&view.url)),
-            ("body", Json::text(&view.body)),
-            ("diff", diff.as_deref().map_or(Json::Null, Json::text)),
-        ]);
-        ctx.print_stdout(&json::success("rehearse pr", data))
-    } else {
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "{} #{}: {}",
-            target.kind.short_label(),
-            view.number,
-            view.title
-        );
-        let _ = writeln!(out, "Repo:   {repo_label}");
-        let _ = writeln!(out, "State:  {}", view.state);
-        if !view.author.is_empty() {
-            let _ = writeln!(out, "Author: {}", view.author);
-        }
-        let _ = writeln!(out, "Refs:   {} <- {}", view.base_ref, view.head_ref);
-        if !view.head_oid.is_empty() {
-            let _ = writeln!(out, "Head:   {}", view.head_oid);
-        }
-        if !view.url.is_empty() {
-            let _ = writeln!(out, "URL:    {}", view.url);
-        }
-        if !view.body.trim().is_empty() {
-            let _ = writeln!(out);
-            let _ = writeln!(out, "{}", view.body.trim_end());
-        }
-        if let Some(ref patch) = diff
-            && !patch.is_empty()
-        {
-            let _ = writeln!(out);
-            out.push_str(patch);
-            if !patch.ends_with('\n') {
-                out.push('\n');
-            }
-        }
-        ctx.print_human(&out)
-    }
+    super::pr::view_with_command_name(&view_args, ctx, "rehearse pr")
 }
 
 fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {

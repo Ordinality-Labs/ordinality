@@ -46,6 +46,66 @@ pub(super) const RENEWAL_INSTRUCTIONS: &str =
      replace the mounted license file, and reload the appliance. Read-only audit inspection, \
      `pqvcs-appliance export`, and offline `ord proof verify` remain permanently unlocked.";
 
+/// Recognized deployment modes for `pqvcs-m8-production-service`, enterprise
+/// appliance daemons, IAM authorization, and `pqvcs-appliance license-status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeploymentMode {
+    /// Local synthetic M8 development/qualification boundary (`m8-local`).
+    M8Local,
+    /// Production single-tenant self-hosted appliance (`self-hosted-single-tenant`).
+    /// Strictly verifies licenses against compiled-in vendor issuer root keys.
+    SelfHostedSingleTenant,
+    /// Explicit non-production local evaluation mode (`self-hosted-local-evaluation`).
+    /// Permits a local self-minted ML-DSA-87 issuer key for evaluation only.
+    SelfHostedLocalEvaluation,
+}
+
+impl DeploymentMode {
+    /// Canonical string identifier used in `service-config.json` and daemon configs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::M8Local => "m8-local",
+            Self::SelfHostedSingleTenant => "self-hosted-single-tenant",
+            Self::SelfHostedLocalEvaluation => "self-hosted-local-evaluation",
+        }
+    }
+
+    /// Parses a canonical deployment mode identifier.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "m8-local" => Some(Self::M8Local),
+            "self-hosted-single-tenant" => Some(Self::SelfHostedSingleTenant),
+            "self-hosted-local-evaluation" => Some(Self::SelfHostedLocalEvaluation),
+            _ => None,
+        }
+    }
+
+    /// Whether this mode represents a self-hosted appliance deployment
+    /// (production or local evaluation) rather than `m8-local`.
+    pub const fn is_self_hosted(self) -> bool {
+        matches!(
+            self,
+            Self::SelfHostedSingleTenant | Self::SelfHostedLocalEvaluation
+        )
+    }
+
+    /// Whether this mode strictly requires compiled-in vendor root pinning.
+    pub const fn requires_pinned_vendor_root(self) -> bool {
+        matches!(self, Self::SelfHostedSingleTenant)
+    }
+
+    /// Whether this mode is the explicit non-production local evaluation mode.
+    pub const fn is_local_evaluation(self) -> bool {
+        matches!(self, Self::SelfHostedLocalEvaluation)
+    }
+}
+
+impl fmt::Display for DeploymentMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Commercial license tier encoded in a signed appliance license.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LicenseTier {

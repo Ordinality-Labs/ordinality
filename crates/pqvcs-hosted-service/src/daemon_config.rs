@@ -20,7 +20,8 @@ use pqvcs_hosted_net::{HostedScope, PeerCredential, PeerRole, ServiceConfig, Tra
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 
 use crate::license::{
-    current_time_ms, daemon_required_entitlement, load_and_verify_license, LicenseError,
+    current_time_ms, daemon_required_entitlement, load_and_verify_license,
+    load_and_verify_pinned_license, pinned_vendor_issuer_keys, DeploymentMode, LicenseError,
     VerifiedApplianceLicense,
 };
 
@@ -481,12 +482,16 @@ fn parse_leaf_digests(
     Ok(out)
 }
 
+fn parse_daemon_deployment_mode(config: &TextConfig) -> Result<DeploymentMode, DaemonError> {
+    match config.optional_one("deployment_mode")? {
+        None => Ok(DeploymentMode::M8Local),
+        Some(raw) => DeploymentMode::parse(raw).ok_or_else(|| config_error("deployment_mode")),
+    }
+}
+
 fn load_tls(config: &TextConfig, root: &Path) -> Result<DaemonTls, DaemonError> {
-    let self_hosted_appliance = match config.optional_one("deployment_mode")? {
-        None | Some("m8-local") => false,
-        Some("self-hosted-single-tenant") => true,
-        Some(_) => return Err(config_error("deployment_mode")),
-    };
+    let deployment_mode = parse_daemon_deployment_mode(config)?;
+    let self_hosted_appliance = deployment_mode.is_self_hosted();
     let bind = config
         .one("bind")?
         .parse::<SocketAddr>()
@@ -652,6 +657,8 @@ fn load_tls(config: &TextConfig, root: &Path) -> Result<DaemonTls, DaemonError> 
 pub struct DaemonConfig {
     /// Daemon discriminator (`backup-custody`, `telemetry`, or `witness-operator`).
     pub daemon: String,
+    /// Recognized deployment mode (`m8-local`, `self-hosted-single-tenant`, or `self-hosted-local-evaluation`).
+    pub deployment_mode: DeploymentMode,
     /// Independent logical/administration/access/failure/key-custody identity.
     pub independence: DaemonIndependence,
     /// Local durable state root.
@@ -680,25 +687,35 @@ fn load_daemon_license(
     parsed: &TextConfig,
     root: &Path,
     daemon: &str,
-    self_hosted_appliance: bool,
+    deployment_mode: DeploymentMode,
 ) -> Result<Option<VerifiedApplianceLicense>, DaemonError> {
     let license_file = parsed.optional_one("license.file")?;
     let issuer_key_file = parsed.optional_one("license.issuer_public_key_file")?;
-    if !self_hosted_appliance && license_file.is_none() && issuer_key_file.is_none() {
+    if !deployment_mode.is_self_hosted() && license_file.is_none() && issuer_key_file.is_none() {
         return Ok(None);
     }
     let Some(license_rel) = license_file else {
         let err = LicenseError::Missing;
         return Err(DaemonError::new(err.code(), err.to_string()));
     };
-    let Some(issuer_rel) = issuer_key_file else {
-        let err = LicenseError::Missing;
-        return Err(DaemonError::new(err.code(), err.to_string()));
-    };
     let license_path = resolve(root, license_rel)?;
-    let issuer_path = resolve(root, issuer_rel)?;
-    let verified = load_and_verify_license(&license_path, &issuer_path)
-        .map_err(|err| DaemonError::new(err.code(), err.to_string()))?;
+    let verified = if deployment_mode.requires_pinned_vendor_root() {
+        let issuer_path = issuer_key_file.map(|rel| resolve(root, rel)).transpose()?;
+        load_and_verify_pinned_license(
+            &license_path,
+            issuer_path.as_deref(),
+            &pinned_vendor_issuer_keys(),
+        )
+        .map_err(|err| DaemonError::new(err.code(), err.to_string()))?
+    } else {
+        let Some(issuer_rel) = issuer_key_file else {
+            let err = LicenseError::Missing;
+            return Err(DaemonError::new(err.code(), err.to_string()));
+        };
+        let issuer_path = resolve(root, issuer_rel)?;
+        load_and_verify_license(&license_path, &issuer_path)
+            .map_err(|err| DaemonError::new(err.code(), err.to_string()))?
+    };
     let check_time_ms = match parsed.optional_one("license.check_time_ms")? {
         Some(raw) => raw
             .parse::<u64>()
@@ -724,17 +741,14 @@ impl DaemonConfig {
         if daemon != expected_daemon {
             return Err(config_error("daemon"));
         }
-        let self_hosted_appliance = match parsed.optional_one("deployment_mode")? {
-            None | Some("m8-local") => false,
-            Some("self-hosted-single-tenant") => true,
-            Some(_) => return Err(config_error("deployment_mode")),
-        };
-        let license = load_daemon_license(&parsed, &root, daemon, self_hosted_appliance)?;
+        let deployment_mode = parse_daemon_deployment_mode(&parsed)?;
+        let license = load_daemon_license(&parsed, &root, daemon, deployment_mode)?;
         let independence = DaemonIndependence::parse(&parsed)?;
         let storage_dir = resolve(&root, parsed.one("storage_dir")?)?;
         let tls = load_tls(&parsed, &root)?;
         Ok(Self {
             daemon: daemon.to_owned(),
+            deployment_mode,
             independence,
             storage_dir,
             tls,
