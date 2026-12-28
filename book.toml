@@ -26,3 +26,10 @@ boost-hierarchy = 1
 boost-paragraph = 1
 expand = true
 heading-split-level = 3
+
+[output.html.redirect]
+"README.html" = "index.html"
+"m2/README.html" = "index.html"
+"m3/README.html" = "index.html"
+"onramp/README.html" = "index.html"
+"format-spec/README.html" = "index.html"
