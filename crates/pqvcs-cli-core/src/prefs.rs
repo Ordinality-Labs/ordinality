@@ -98,6 +98,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "pick",
     "resolve",
     "restore",
+    "clean",
     "shelve",
     "sparse",
     "apply",
@@ -282,12 +283,47 @@ pub enum PrefKey {
     RevsetAlias(String),
 }
 
+/// Repository storage configuration key names accepted by `ord config`.
+pub const STORAGE_KEY_NAMES: &[&str] = &[
+    "format",
+    "repository",
+    "hash",
+    "profile",
+    "case_insensitive",
+    "normalization",
+    "max_new_file_size",
+    "git_provenance_trailers",
+    "mergetool",
+    "pre_save_hook",
+    "commit_msg_hook",
+    "post_save_hook",
+    "pre_push_hook",
+    "allow_tracked_pre_save_hook",
+    "allow_tracked_hooks",
+    "git_pre_commit_hook",
+    "git_hooks",
+    "git_pre_push_hook",
+    "hook_timeout_seconds",
+    "lock_timeout_ms",
+    "auto_pack_loose_objects",
+    "auto_pack_loose_bytes",
+];
+
 impl PrefKey {
     /// Static preference keys and short descriptions for shell completion.
     pub const KNOWN_KEYS: &'static [(&'static str, &'static str)] = &[
         ("core.editor", "preference: interactive commit/merge editor"),
         ("user.name", "preference: author display name"),
         ("user.email", "preference: author email address"),
+        ("ui.color", "preference: default terminal color mode"),
+        ("ui.pager", "preference: default pager mode or command"),
+        ("ui.time", "preference: default timestamp display mode"),
+        (
+            "diff.context",
+            "preference: default unified diff context lines",
+        ),
+        ("diff.tool", "preference: default diff tool preset"),
+        ("diff.tool_cmd", "preference: custom diff tool command"),
         ("merge.tool", "preference: default merge tool preset"),
         ("merge.tool_cmd", "preference: custom merge tool command"),
         (
@@ -310,6 +346,18 @@ impl PrefKey {
         (
             "agent.default_hours",
             "preference: default agent delegation hours",
+        ),
+        (
+            "agent.default_ttl",
+            "preference: default agent delegation TTL",
+        ),
+        (
+            "agent.default_timeout",
+            "preference: default agent wall-clock timeout",
+        ),
+        (
+            "agent.on_scope_violation",
+            "preference: default action on out-of-scope edits",
         ),
         (
             "agent.default_scope",

@@ -55,6 +55,7 @@ use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::branch::{self, BranchArgs};
 use crate::commands::bugreport::{self, BugreportArgs};
+use crate::commands::clean::{self, CleanArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand};
 use crate::commands::describe::{self, DescribeArgs};
@@ -256,6 +257,8 @@ enum Command {
     Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
+    /// Preview or remove ignored and oversized untracked artifacts from the working copy.
+    Clean(CleanArgs),
     /// Park and reapply uncommitted working-copy edits as named local shelves.
     #[command(subcommand)]
     Shelve(ShelveCommand),
@@ -486,6 +489,7 @@ fn run_with_sinks(
         Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
+        Command::Clean(a) => clean::clean(a, &ctx),
         Command::Shelve(command) => shelve::shelve(command, &ctx),
         Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),

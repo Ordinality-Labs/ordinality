@@ -25,6 +25,7 @@ use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
+use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
@@ -49,6 +50,59 @@ pub struct CherryPickArgs {
     pub dry_run: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CherryPickSummaryEntry {
+    AppliedToWorkingCopy {
+        dry_run: bool,
+        source_rev_prefix: String,
+    },
+    CherryPicked {
+        dry_run: bool,
+        source_rev_prefix: String,
+        new_change_id: String,
+        new_rev_prefix: String,
+    },
+}
+
+impl CherryPickSummaryEntry {
+    fn render(&self, style: Style) -> String {
+        match self {
+            Self::AppliedToWorkingCopy {
+                dry_run,
+                source_rev_prefix,
+            } => {
+                let verb = if *dry_run {
+                    style.header("would apply")
+                } else {
+                    style.ok("applied")
+                };
+                format!(
+                    "{verb} {} into working copy",
+                    style.revision_id_unique(source_rev_prefix),
+                )
+            }
+            Self::CherryPicked {
+                dry_run,
+                source_rev_prefix,
+                new_change_id,
+                new_rev_prefix,
+            } => {
+                let verb = if *dry_run {
+                    style.header("would cherry-pick")
+                } else {
+                    style.ok("cherry-picked")
+                };
+                format!(
+                    "{verb} {} as {} ({})",
+                    style.revision_id_unique(source_rev_prefix),
+                    style.change_id_unique(new_change_id),
+                    style.revision_id_unique(new_rev_prefix),
+                )
+            }
+        }
+    }
+}
+
 struct CherryPickPlan {
     old_wc_tree: ObjectId,
     new_wc_tree: ObjectId,
@@ -57,7 +111,7 @@ struct CherryPickPlan {
     op_kind: u64,
     advanced_branch: Option<String>,
     created: Vec<ObjectId>,
-    summary_lines: Vec<String>,
+    summary_entries: Vec<CherryPickSummaryEntry>,
     conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
 }
 
@@ -136,8 +190,8 @@ pub fn cherry_pick(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), CliErr
                     }
                 });
                 obj.field_array("summary", |arr| {
-                    for line in &plan.summary_lines {
-                        arr.str(line);
+                    for entry in &plan.summary_entries {
+                        arr.str(&entry.render(Style::plain()));
                     }
                 });
                 obj.field_array("conflicts", |arr| {
@@ -163,16 +217,17 @@ pub fn cherry_pick(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), CliErr
             });
     }
 
+    let style = ctx.presentation().style();
     let mut out = String::new();
-    for line in &plan.summary_lines {
-        out.push_str(line);
+    for entry in &plan.summary_entries {
+        out.push_str(&entry.render(style));
         out.push('\n');
     }
     if !plan.conflicted_revs.is_empty() {
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
             &plan.next_wc,
-            ctx.presentation().style(),
+            style,
         ));
     }
 
@@ -201,8 +256,8 @@ fn cherry_pick_dry_run(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), Cl
                     obj.field_bool("no_commit", args.no_commit);
                     obj.field_opt_str("advanced_branch", plan.advanced_branch.as_deref());
                     obj.field_array("summary", |arr| {
-                        for line in &plan.summary_lines {
-                            arr.str(line);
+                        for entry in &plan.summary_entries {
+                            arr.str(&entry.render(Style::plain()));
                         }
                     });
                     obj.field_array("conflicts", |arr| {
@@ -223,20 +278,18 @@ fn cherry_pick_dry_run(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), Cl
             return write_stdout(ctx, &out);
         }
 
+        let style = ctx.presentation().style();
         let mut out = String::new();
-        for line in &plan.summary_lines {
-            out.push_str(line);
+        for entry in &plan.summary_entries {
+            out.push_str(&entry.render(style));
             out.push('\n');
         }
-        out.push_str(&format_dry_run_conflicts(
-            &plan.conflicted_revs,
-            ctx.presentation().style(),
-        ));
+        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })
@@ -306,9 +359,8 @@ fn compute_cherry_pick(
         )?;
 
         let mut current_tree = wc_change.tree.clone();
-        let mut summary_lines = Vec::with_capacity(targets.len());
+        let mut summary_entries = Vec::with_capacity(targets.len());
         let mut all_conflicts: Vec<Vec<u8>> = Vec::new();
-        let verb = if dry_run { "would apply" } else { "applied" };
 
         for rev_id in &targets {
             let old_change = load_change(store, rev_id)?;
@@ -333,7 +385,10 @@ fn compute_cherry_pick(
                 current_tree = merged.tree;
                 all_conflicts.extend(merged.conflicts);
             }
-            summary_lines.push(format!("{verb} {} into working copy", rev_prefix(rev_id)));
+            summary_entries.push(CherryPickSummaryEntry::AppliedToWorkingCopy {
+                dry_run,
+                source_rev_prefix: rev_prefix(rev_id),
+            });
         }
 
         all_conflicts.sort();
@@ -364,7 +419,7 @@ fn compute_cherry_pick(
             op_kind: op_type::RESTORE,
             advanced_branch: None,
             created: vec![updated_wc_id],
-            summary_lines,
+            summary_entries,
             conflicted_revs,
         });
     }
@@ -383,13 +438,8 @@ fn compute_cherry_pick(
     let mut current_base_id = base_id.clone();
     let mut current_base_tree = base_change.tree;
     let mut created: Vec<ObjectId> = Vec::with_capacity(targets.len().saturating_add(1));
-    let mut summary_lines: Vec<String> = Vec::with_capacity(targets.len());
+    let mut summary_entries: Vec<CherryPickSummaryEntry> = Vec::with_capacity(targets.len());
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
-    let verb = if dry_run {
-        "would cherry-pick"
-    } else {
-        "cherry-picked"
-    };
 
     for rev_id in &targets {
         let old_change = load_change(store, rev_id)?;
@@ -424,12 +474,12 @@ fn compute_cherry_pick(
             time: now,
         };
         let new_id = store.put(&new_change.encode()?)?;
-        summary_lines.push(format!(
-            "{verb} {} as {} ({})",
-            rev_prefix(rev_id),
-            new_change_id.render(),
-            rev_prefix(&new_id)
-        ));
+        summary_entries.push(CherryPickSummaryEntry::CherryPicked {
+            dry_run,
+            source_rev_prefix: rev_prefix(rev_id),
+            new_change_id: new_change_id.render(),
+            new_rev_prefix: rev_prefix(&new_id),
+        });
         created.push(new_id.clone());
         if !conflicts.is_empty() {
             conflicted_revs.push((new_id.clone(), conflicts));
@@ -472,7 +522,10 @@ fn compute_cherry_pick(
         op_kind: op_type::DUPLICATE,
         advanced_branch,
         created,
-        summary_lines,
+        summary_entries,
         conflicted_revs,
     })
 }
+
+#[cfg(test)]
+mod tests;

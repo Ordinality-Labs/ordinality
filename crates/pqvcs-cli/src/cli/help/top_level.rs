@@ -411,7 +411,7 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = concat!(
@@ -439,6 +439,7 @@ Repository and everyday workflow:
 
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
+  clean        Preview or remove ignored and oversized untracked artifacts from the working copy
   doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary
@@ -568,7 +569,7 @@ Local-first signed, undoable version control with Git colocation, coding-agent a
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
@@ -596,6 +597,7 @@ pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
 
 \x1b[1m\x1b[4mSetup, maintenance, and diagnostics:\x1b[0m
   \x1b[1mgc\x1b[0m           Pack loose objects into compressed packfiles and clean up stale files
+  \x1b[1mclean\x1b[0m        Preview or remove ignored and oversized untracked artifacts from the working copy
   \x1b[1mdoctor\x1b[0m       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   \x1b[1mconfig\x1b[0m       Inspect or update repository configuration in `.ord/config`
   \x1b[1mversion\x1b[0m      Identify this Ordinality binary
