@@ -468,7 +468,6 @@ fn capture_working_copy_for_proof<'a>(
 pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
     let repo = ctx.open_repo(LockMode::Write)?;
-    let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
     let signer = crate::keys::current_signer(&repo, &key_store, SystemClock.now())?;
     let human = matches!(signer, Signer::Device(_));
@@ -545,7 +544,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
     let mut bridge = super::BridgeContext::default();
     let (mut captured, overlay) = capture_working_copy_for_proof(
         &repo,
-        &idx,
+        &super::open_index_read_only(&repo)?,
         args.message.as_deref(),
         input,
         repo.store(),
@@ -711,6 +710,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         validate_output_target(output_path)?;
     }
     progress.phase("recording operation and objects...");
+    let mut idx = super::open_index_write(&repo)?;
     let scan_change = Change::decode(&overlay.get(&scan_revision)?).map_err(KernelError::from)?;
     let persisted = persist::stage_and_record_proof_save(
         &repo,
