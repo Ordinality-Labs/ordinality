@@ -1,51 +1,88 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import Module, { createRequire } from "node:module";
+import Module from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import type * as vscode from "vscode";
+import type * as ExtensionModule from "../src/extension";
+import type * as ProvidersModule from "../src/providers";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const EXTENSION_DIR = path.resolve(__dirname, "..");
+const EXTENSION_DIR = path.resolve(__dirname, "..", "..");
 const REPO_ROOT = path.resolve(EXTENSION_DIR, "..", "..");
-const EXTENSION_JS_PATH = path.join(EXTENSION_DIR, "out", "extension.js");
-const RECOVERY_COMMANDS_JS_PATH = path.join(
-  EXTENSION_DIR,
-  "out",
-  "recoveryCommands.js"
-);
-const PROVIDERS_JS_PATH = path.join(EXTENSION_DIR, "out", "providers.js");
 const ORD_BIN = path.join(
   REPO_ROOT,
   "target",
   "debug",
   process.platform === "win32" ? "ord.exe" : "ord"
 );
-const require = createRequire(import.meta.url);
 
-function createMultiRootVscodeMock({ folders, executablePath }) {
-  const registeredCommands = new Map();
-  const contentProviders = new Map();
-  const sourceControls = [];
-  const warningPrompts = [];
-  const infoMessages = [];
-  const errorMessages = [];
-  let folderListeners = [];
-  let nextWarningResponse;
-  let nextInputResponses = [];
-  let nextQuickPickResponses = [];
+type ModuleLoader = (
+  request: string,
+  parent: NodeJS.Module | undefined,
+  isMain: boolean
+) => unknown;
 
-  class EventEmitter {
-    constructor() {
-      this._listeners = [];
-      this.event = (listener) => {
-        this._listeners.push(listener);
-        return { dispose() {} };
-      };
-    }
-    fire(data) {
+const moduleApi = Module as unknown as { _load: ModuleLoader };
+
+interface MockUri {
+  scheme: string;
+  path: string;
+  fsPath: string;
+  query: string;
+}
+
+interface MockSourceControl {
+  id: string;
+  label: string;
+  rootUri: MockUri;
+  inputBox: { value: string; placeholder: string };
+  count: number;
+  disposed: boolean;
+  groups: Map<string, unknown>;
+  quickDiffProvider?: {
+    provideOriginalResource: (uri: MockUri) => MockUri | undefined;
+  };
+  createResourceGroup: (gid: string, glabel: string) => unknown;
+  dispose: () => void;
+}
+
+type CommandHandler = (...args: unknown[]) => unknown;
+type QuickPickSelector = (items: Array<Record<string, unknown>>) => unknown;
+
+function createMultiRootVscodeMock({
+  folders,
+  executablePath,
+}: {
+  folders: string[];
+  executablePath: string;
+}) {
+  const registeredCommands = new Map<string, CommandHandler>();
+  const contentProviders = new Map<
+    string,
+    { provideTextDocumentContent: (uri: MockUri) => Promise<string> }
+  >();
+  const sourceControls: MockSourceControl[] = [];
+  const warningPrompts: Array<{
+    msg: string;
+    opts?: { modal?: boolean };
+    actions: unknown[];
+  }> = [];
+  const infoMessages: string[] = [];
+  const errorMessages: string[] = [];
+  const folderListeners: Array<(e: { added: unknown[]; removed: unknown[] }) => void> = [];
+  let nextWarningResponse: string | undefined;
+  const nextInputResponses: Array<string | undefined> = [];
+  const nextQuickPickResponses: Array<QuickPickSelector | unknown> = [];
+
+  class EventEmitter<T = unknown> {
+    private _listeners: Array<(data: T) => void> = [];
+    readonly event = (listener: (data: T) => void) => {
+      this._listeners.push(listener);
+      return { dispose() {} };
+    };
+    fire(data: T) {
       for (const listener of this._listeners) {
         listener(data);
       }
@@ -54,20 +91,25 @@ function createMultiRootVscodeMock({ folders, executablePath }) {
   }
 
   class TreeItem {
-    constructor(label, collapsibleState = 0) {
+    label: string;
+    collapsibleState: number;
+    constructor(label: string, collapsibleState = 0) {
       this.label = label;
       this.collapsibleState = collapsibleState;
     }
   }
 
   class ThemeIcon {
-    constructor(id) {
+    id: string;
+    constructor(id: string) {
       this.id = id;
     }
   }
 
   class RelativePattern {
-    constructor(base, pattern) {
+    base: unknown;
+    pattern: string;
+    constructor(base: unknown, pattern: string) {
       this.base = base;
       this.pattern = pattern;
     }
@@ -80,8 +122,13 @@ function createMultiRootVscodeMock({ folders, executablePath }) {
     ThemeIcon,
     RelativePattern,
     Uri: {
-      file: (fsPath) => ({ scheme: "file", path: fsPath, fsPath, query: "" }),
-      from: (parts) => ({
+      file: (fsPath: string): MockUri => ({
+        scheme: "file",
+        path: fsPath,
+        fsPath,
+        query: "",
+      }),
+      from: (parts: { scheme: string; path?: string; query?: string }): MockUri => ({
         scheme: parts.scheme,
         path: parts.path ?? "",
         query: parts.query ?? "",
@@ -89,9 +136,9 @@ function createMultiRootVscodeMock({ folders, executablePath }) {
       }),
     },
     scm: {
-      createSourceControl: (id, label, rootUri) => {
-        const groups = new Map();
-        const sc = {
+      createSourceControl: (id: string, label: string, rootUri: MockUri) => {
+        const groups = new Map<string, unknown>();
+        const sc: MockSourceControl = {
           id,
           label,
           rootUri,
@@ -99,7 +146,7 @@ function createMultiRootVscodeMock({ folders, executablePath }) {
           count: 0,
           disposed: false,
           groups,
-          createResourceGroup: (gid, glabel) => {
+          createResourceGroup: (gid: string, glabel: string) => {
             const group = {
               id: gid,
               label: glabel,
@@ -124,18 +171,20 @@ function createMultiRootVscodeMock({ folders, executablePath }) {
         name: path.basename(f),
         uri: { scheme: "file", fsPath: f, path: f },
       })),
-      onDidChangeWorkspaceFolders: (listener) => {
+      onDidChangeWorkspaceFolders: (
+        listener: (e: { added: unknown[]; removed: unknown[] }) => void
+      ) => {
         folderListeners.push(listener);
         return { dispose() {} };
       },
       getConfiguration: () => ({
-        get: (key, defaultValue) => {
+        get: (key: string, defaultValue?: unknown) => {
           if (key === "lockTimeout") {
             return "5s";
           }
           return defaultValue;
         },
-        inspect: (key) =>
+        inspect: (key: string) =>
           key === "executablePath"
             ? {
                 key: "ordinality.executablePath",
@@ -144,7 +193,10 @@ function createMultiRootVscodeMock({ folders, executablePath }) {
               }
             : undefined,
       }),
-      registerTextDocumentContentProvider: (scheme, provider) => {
+      registerTextDocumentContentProvider: (
+        scheme: string,
+        provider: { provideTextDocumentContent: (uri: MockUri) => Promise<string> }
+      ) => {
         contentProviders.set(scheme, provider);
         return { dispose() {} };
       },
@@ -160,29 +212,33 @@ function createMultiRootVscodeMock({ folders, executablePath }) {
       activeTextEditor: undefined,
       onDidChangeActiveTextEditor: () => ({ dispose() {} }),
       registerTreeDataProvider: () => ({ dispose() {} }),
-      showWarningMessage: (msg, opts, ...actions) => {
+      showWarningMessage: (
+        msg: string,
+        opts?: { modal?: boolean },
+        ...actions: unknown[]
+      ) => {
         warningPrompts.push({ msg, opts, actions });
         return Promise.resolve(nextWarningResponse);
       },
-      showErrorMessage: (msg) => {
+      showErrorMessage: (msg: string) => {
         errorMessages.push(msg);
         return Promise.resolve(undefined);
       },
-      showInformationMessage: (msg) => {
+      showInformationMessage: (msg: string) => {
         infoMessages.push(msg);
         return Promise.resolve(undefined);
       },
       showInputBox: () => Promise.resolve(nextInputResponses.shift()),
-      showQuickPick: (items) => {
+      showQuickPick: (items: Array<Record<string, unknown>>) => {
         const selector = nextQuickPickResponses.shift();
         if (typeof selector === "function") {
-          return Promise.resolve(selector(items));
+          return Promise.resolve((selector as QuickPickSelector)(items));
         }
         return Promise.resolve(items[0]);
       },
     },
     commands: {
-      registerCommand: (id, handler) => {
+      registerCommand: (id: string, handler: CommandHandler) => {
         registeredCommands.set(id, handler);
         return { dispose() {} };
       },
@@ -198,7 +254,7 @@ function createMultiRootVscodeMock({ folders, executablePath }) {
     warningPrompts,
     infoMessages,
     errorMessages,
-    setWorkspaceFolders(newFolders) {
+    setWorkspaceFolders(newFolders: string[]) {
       vscodeMock.workspace.workspaceFolders = newFolders.map((f) => ({
         name: path.basename(f),
         uri: { scheme: "file", fsPath: f, path: f },
@@ -207,24 +263,36 @@ function createMultiRootVscodeMock({ folders, executablePath }) {
         listener({ added: [], removed: [] });
       }
     },
-    setNextWarningResponse(val) {
+    setNextWarningResponse(val: string | undefined) {
       nextWarningResponse = val;
     },
-    queueInputs(...vals) {
+    queueInputs(...vals: Array<string | undefined>) {
       nextInputResponses.push(...vals);
     },
-    queueQuickPicks(...vals) {
+    queueQuickPicks(...vals: QuickPickSelector[]) {
       nextQuickPickResponses.push(...vals);
     },
   };
 }
 
-function withMockedVscode(vscodeMock, fn) {
-  const originalLoad = Module._load;
-  delete require.cache[EXTENSION_JS_PATH];
-  delete require.cache[RECOVERY_COMMANDS_JS_PATH];
-  delete require.cache[PROVIDERS_JS_PATH];
-  Module._load = function patchedLoad(request, parent, isMain) {
+function clearModuleCache(): void {
+  delete require.cache[require.resolve("../src/extension")];
+  delete require.cache[require.resolve("../src/recoveryCommands")];
+  delete require.cache[require.resolve("../src/providers")];
+}
+
+function withMockedVscode<T>(
+  vscodeMock: unknown,
+  fn: (ext: typeof ExtensionModule) => T | Promise<T>
+): Promise<T> {
+  const originalLoad = moduleApi._load;
+  clearModuleCache();
+  moduleApi._load = function patchedLoad(
+    this: unknown,
+    request: string,
+    parent: NodeJS.Module | undefined,
+    isMain: boolean
+  ) {
     if (request === "vscode") {
       return vscodeMock;
     }
@@ -232,14 +300,12 @@ function withMockedVscode(vscodeMock, fn) {
   };
   return Promise.resolve()
     .then(() => {
-      const ext = require(EXTENSION_JS_PATH);
+      const ext = require("../src/extension") as typeof ExtensionModule;
       return fn(ext);
     })
     .finally(() => {
-      Module._load = originalLoad;
-      delete require.cache[EXTENSION_JS_PATH];
-      delete require.cache[RECOVERY_COMMANDS_JS_PATH];
-      delete require.cache[PROVIDERS_JS_PATH];
+      moduleApi._load = originalLoad;
+      clearModuleCache();
     });
 }
 
@@ -262,7 +328,7 @@ test("multi-root workspace discovers .ord repos, registers native SCM + QuickDif
   const prevKeyDir = process.env.PQVCS_KEY_DIR;
   process.env.PQVCS_KEY_DIR = keyDir;
 
-  const runOrd = (cwd, args) =>
+  const runOrd = (cwd: string, args: string[]): string =>
     execFileSync(ORD_BIN, args, { cwd, env: process.env, encoding: "utf8" });
 
   try {
@@ -284,8 +350,10 @@ test("multi-root workspace discovers .ord repos, registers native SCM + QuickDif
     });
 
     await withMockedVscode(harness.vscodeMock, async ({ activate }) => {
-      const context = { subscriptions: [] };
-      activate(context);
+      const context = {
+        subscriptions: [] as Array<{ dispose?: () => void }>,
+      };
+      activate(context as unknown as vscode.ExtensionContext);
 
       // Only repoA (which has .ord) gets a native SourceControl provider
       assert.equal(harness.sourceControls.length, 1);
@@ -299,6 +367,8 @@ test("multi-root workspace discovers .ord repos, registers native SCM + QuickDif
       // QuickDiffProvider produces ordinality-rev URIs scoped to each repo
       const scA = harness.sourceControls[0];
       const scB = harness.sourceControls[1];
+      assert.ok(scA.quickDiffProvider);
+      assert.ok(scB.quickDiffProvider);
       const origA = scA.quickDiffProvider.provideOriginalResource(
         harness.vscodeMock.Uri.file(path.join(repoA, "a.txt"))
       );
@@ -309,6 +379,7 @@ test("multi-root workspace discovers .ord repos, registers native SCM + QuickDif
       assert.ok(origB && origB.scheme === "ordinality-rev");
 
       const revContentProvider = harness.contentProviders.get("ordinality-rev");
+      assert.ok(revContentProvider);
       assert.equal(
         await revContentProvider.provideTextDocumentContent(origA),
         "alpha-v1\n"
@@ -376,7 +447,7 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
   const prevKeyDir = process.env.PQVCS_KEY_DIR;
   process.env.PQVCS_KEY_DIR = keyDir;
 
-  const runOrd = (cwd, args) =>
+  const runOrd = (cwd: string, args: string[]): string =>
     execFileSync(ORD_BIN, args, { cwd, env: process.env, encoding: "utf8" });
 
   try {
@@ -401,9 +472,11 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
     });
 
     await withMockedVscode(harness.vscodeMock, async ({ activate }) => {
-      const providers = require(PROVIDERS_JS_PATH);
-      const context = { subscriptions: [] };
-      activate(context);
+      const providers = require("../src/providers") as typeof ProvidersModule;
+      const context = {
+        subscriptions: [] as Array<{ dispose?: () => void }>,
+      };
+      activate(context as unknown as vscode.ExtensionContext);
 
       // 1. Discard single file in repoB via SCM ResourceState while repoA is active
       const discardCmd = harness.registeredCommands.get("ordinality.discardFile");
@@ -443,7 +516,7 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
       // 3. Operation Log restore on repoA via OpLogTreeItem
       const opLogJson = JSON.parse(
         runOrd(repoA, ["--json", "op", "log", "-n", "20"])
-      );
+      ) as { data: { operations: Array<{ op_type: string } & Record<string, unknown>> } };
       const saveOps = opLogJson.data.operations.filter(
         (op) => op.op_type === "save"
       );
@@ -454,7 +527,10 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
         "ordinality.restoreOperation"
       );
       assert.ok(restoreOpCmd);
-      const opItem = new providers.OpLogTreeItem(saveV1, repoA);
+      const opItem = new providers.OpLogTreeItem(
+        saveV1 as unknown as ConstructorParameters<typeof providers.OpLogTreeItem>[0],
+        repoA
+      );
       harness.setNextWarningResponse("Restore Operation");
       await restoreOpCmd(opItem);
       assert.equal(fs.readFileSync(path.join(repoA, "a.txt"), "utf8"), "a-v1\n");
@@ -466,7 +542,9 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
       fs.writeFileSync(path.join(repoB, "b1.txt"), "left-change\n");
       runOrd(repoB, ["save", "-m", "left edit", "--non-interactive"]);
 
-      const logB = JSON.parse(runOrd(repoB, ["--json", "log", "--all", "-n", "20"]));
+      const logB = JSON.parse(runOrd(repoB, ["--json", "log", "--all", "-n", "20"])) as {
+        data: { revisions: Array<{ description: string; revision: string }> };
+      };
       const baseB = logB.data.revisions.find((r) => r.description.includes("b v1"));
       assert.ok(baseB);
       runOrd(repoB, ["switch", "--detach", baseB.revision, "--non-interactive"]);
@@ -479,7 +557,7 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
 
       const conflictsBefore = JSON.parse(
         runOrd(repoB, ["--json", "resolve", "--list"])
-      );
+      ) as { data: { conflicts: Array<ConstructorParameters<typeof providers.ConflictTreeItem>[1]> } };
       assert.equal(conflictsBefore.data.conflicts.length, 1);
 
       const resolveCmd = harness.registeredCommands.get(
@@ -498,7 +576,7 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
 
       const conflictsAfter = JSON.parse(
         runOrd(repoB, ["--json", "resolve", "--list"])
-      );
+      ) as { data: { conflicts: unknown[] } };
       assert.equal(conflictsAfter.data.conflicts.length, 0);
 
       for (const sub of context.subscriptions) {
