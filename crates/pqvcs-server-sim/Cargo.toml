@@ -42,6 +42,7 @@ pqvcs-server-sim-helper.workspace = true
 pqvcs-wire.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
