@@ -9,6 +9,7 @@ import type * as ExtensionModule from "../src/extension";
 import type { OrdClient } from "../src/ordClient";
 import type * as ProvidersModule from "../src/providers";
 import type * as WatcherFilterModule from "../src/watcherFilter";
+import { createMockOrdScript } from "./scmWorkflowsHarness";
 
 const EXTENSION_DIR = path.resolve(__dirname, "..", "..");
 const PACKAGE_JSON_PATH = path.join(EXTENSION_DIR, "package.json");
@@ -51,11 +52,15 @@ function createRuntimeVscodeMock({
   folders = [],
   watcherExclude = {},
   textDocuments = [],
+  executablePath = "ord",
+  enableScm = false,
   getWorkspaceFolder,
 }: {
   folders?: string[];
   watcherExclude?: Record<string, boolean>;
   textDocuments?: Array<{ uri: Partial<MockUri> }>;
+  executablePath?: string;
+  enableScm?: boolean;
   getWorkspaceFolder?: (uri: MockUri) => MockWorkspaceFolder | undefined;
 } = {}) {
   const registeredCommands = new Map<string, CommandHandler>();
@@ -148,6 +153,25 @@ function createRuntimeVscodeMock({
         fsPath: parts.path ?? "",
       }),
     },
+    scm: enableScm
+      ? {
+          createSourceControl: (id: string, label: string, rootUri: MockUri) => ({
+            id,
+            label,
+            rootUri,
+            inputBox: { value: "", placeholder: "" },
+            count: 0,
+            createResourceGroup: (gid: string, glabel: string) => ({
+              id: gid,
+              label: glabel,
+              resourceStates: [],
+              hideWhenEmpty: false,
+              dispose() {},
+            }),
+            dispose() {},
+          }),
+        }
+      : undefined,
     workspace: {
       isTrusted: true,
       workspaceFolders,
@@ -174,7 +198,7 @@ function createRuntimeVscodeMock({
               ? {
                   key: "ordinality.executablePath",
                   defaultValue: "ord",
-                  globalValue: "ord",
+                  globalValue: executablePath,
                 }
               : undefined,
         };
@@ -553,114 +577,144 @@ test("ordinality.refresh fires onDidChange for open ordinality-rev and ordinalit
 });
 
 test("watcher ignores .ord, .git, target, node_modules, and files.watcherExclude and cancels timer on dispose", async () => {
-  const repoRoot = path.join(os.tmpdir(), "ord-watcher-repo");
-  const harness = createRuntimeVscodeMock({
-    folders: [repoRoot],
-    watcherExclude: {
-      "**/dist/**": true,
-      "**/*.tmp": true,
-      "**/keep/**": false,
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-watcher-repo-"));
+  const repoRoot = path.join(base, "repo");
+  fs.mkdirSync(path.join(repoRoot, ".ord"), { recursive: true });
+  const logFile = path.join(base, "ord.log");
+  const mockOrd = createMockOrdScript(base, logFile, {
+    status: {
+      data: {
+        working_copy: "chg1234567890",
+        working_copy_prefix: "chg12345",
+        parent_prefix: "par12345",
+        changes: [],
+        conflicts: [],
+        warnings: [],
+      },
     },
   });
 
-  await withMockedVscode(
-    harness.vscodeMock,
-    async ({ ext, watcherFilter }) => {
-      // Direct unit checks including Windows separators and workspace root containing 'target'
-      const rootWithTarget = path.join(os.tmpdir(), "target", "my-repo");
-      assert.equal(
-        watcherFilter.shouldIgnoreWatcherPath(
-          path.join(rootWithTarget, "src", "app.ts"),
-          [rootWithTarget]
-        ),
-        false
-      );
-      assert.equal(
-        watcherFilter.shouldIgnoreWatcherPath(
-          "C:\\workspace\\repo\\.ord\\op.log",
-          ["C:\\workspace\\repo"]
-        ),
-        true
-      );
-      assert.equal(
-        watcherFilter.shouldIgnoreWatcherPath(
-          "C:\\workspace\\repo\\target\\debug\\ord.exe",
-          ["C:\\workspace\\repo"]
-        ),
-        true
-      );
+  try {
+    const harness = createRuntimeVscodeMock({
+      folders: [repoRoot],
+      executablePath: mockOrd,
+      enableScm: true,
+      watcherExclude: {
+        "**/dist/**": true,
+        "**/*.tmp": true,
+        "**/keep/**": false,
+      },
+    });
 
-      const context = {
-        subscriptions: [] as Array<{ dispose?: () => void }>,
-      };
-      ext.activate(context as unknown as vscode.ExtensionContext);
+    await withMockedVscode(
+      harness.vscodeMock,
+      async ({ ext, watcherFilter }) => {
+        // Direct unit checks including Windows separators and workspace root containing 'target'
+        const rootWithTarget = path.join(os.tmpdir(), "target", "my-repo");
+        assert.equal(
+          watcherFilter.shouldIgnoreWatcherPath(
+            path.join(rootWithTarget, "src", "app.ts"),
+            [rootWithTarget]
+          ),
+          false
+        );
+        assert.equal(
+          watcherFilter.shouldIgnoreWatcherPath(
+            "C:\\workspace\\repo\\.ord\\op.log",
+            ["C:\\workspace\\repo"]
+          ),
+          true
+        );
+        assert.equal(
+          watcherFilter.shouldIgnoreWatcherPath(
+            "C:\\workspace\\repo\\target\\debug\\ord.exe",
+            ["C:\\workspace\\repo"]
+          ),
+          true
+        );
 
-      const statusProvider = harness.treeProviders.get("ordinality.status");
-      const conflictsProvider = harness.treeProviders.get("ordinality.conflicts");
-      assert.ok(statusProvider);
-      assert.ok(conflictsProvider);
+        const context = {
+          subscriptions: [] as Array<{ dispose?: () => void }>,
+        };
+        ext.activate(context as unknown as vscode.ExtensionContext);
 
-      let statusRefreshes = 0;
-      let conflictRefreshes = 0;
-      statusProvider.onDidChangeTreeData(() => {
-        statusRefreshes += 1;
-      });
-      conflictsProvider.onDidChangeTreeData(() => {
-        conflictRefreshes += 1;
-      });
+        const statusProvider = harness.treeProviders.get("ordinality.status");
+        const conflictsProvider = harness.treeProviders.get("ordinality.conflicts");
+        assert.ok(statusProvider);
+        assert.ok(conflictsProvider);
 
-      assert.equal(harness.watchers.length, 1);
-      const [watcher] = harness.watchers;
+        let statusRefreshes = 0;
+        let conflictRefreshes = 0;
+        statusProvider.onDidChangeTreeData(() => {
+          statusRefreshes += 1;
+        });
+        conflictsProvider.onDidChangeTreeData(() => {
+          conflictRefreshes += 1;
+        });
 
-      const ignoredPaths = [
-        path.join(repoRoot, ".ord", "store", "ops.log"),
-        path.join(repoRoot, ".git", "index"),
-        path.join(repoRoot, "target", "debug", "ord"),
-        path.join(repoRoot, "node_modules", "pkg", "index.js"),
-        path.join(repoRoot, "web", "dist", "bundle.js"),
-        path.join(repoRoot, "scratch.tmp"),
-      ];
+        assert.equal(harness.watchers.length, 1);
+        const [watcher] = harness.watchers;
 
-      for (const p of ignoredPaths) {
-        const uri = harness.vscodeMock.Uri.file(p);
-        watcher.emitChange(uri);
-        watcher.emitCreate(uri);
-        watcher.emitDelete(uri);
+        const ignoredPaths = [
+          path.join(repoRoot, ".ord", "store", "ops.log"),
+          path.join(repoRoot, ".ord", "lock"),
+          path.join(repoRoot, ".ord", "oplog.lock"),
+          path.join(repoRoot, ".ord", "oplog.lock.info"),
+          path.join(repoRoot, ".ord", "wc-state"),
+          path.join(repoRoot, ".ord", "wc-state.journal"),
+          path.join(repoRoot, ".ord", "objects", "ab", "cd1234"),
+          path.join(repoRoot, ".ord", "runs", "run1", "active.lock"),
+          path.join(repoRoot, "target", "tmp", ".ord", "oplog"),
+          path.join(repoRoot, ".git", "index"),
+          path.join(repoRoot, "target", "debug", "ord"),
+          path.join(repoRoot, "node_modules", "pkg", "index.js"),
+          path.join(repoRoot, "web", "dist", "bundle.js"),
+          path.join(repoRoot, "scratch.tmp"),
+        ];
+
+        for (const p of ignoredPaths) {
+          const uri = harness.vscodeMock.Uri.file(p);
+          watcher.emitChange(uri);
+          watcher.emitCreate(uri);
+          watcher.emitDelete(uri);
+        }
+
+        // Wait longer than the 400ms debounce window to confirm no refresh was scheduled
+        await new Promise((resolve) => setTimeout(resolve, 550));
+        assert.equal(statusRefreshes, 0, "ignored paths must not refresh status");
+        assert.equal(
+          conflictRefreshes,
+          0,
+          "ignored paths must not refresh conflicts"
+        );
+
+        // A normal file (or pattern with watcherExclude=false) schedules refresh
+        watcher.emitChange(
+          harness.vscodeMock.Uri.file(path.join(repoRoot, "keep", "main.ts"))
+        );
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        assert.equal(statusRefreshes, 1);
+        assert.equal(conflictRefreshes, 1);
+
+        // Pending timer is cancelled on disposal
+        watcher.emitChange(
+          harness.vscodeMock.Uri.file(path.join(repoRoot, "src", "other.ts"))
+        );
+        for (const sub of context.subscriptions) {
+          sub.dispose?.();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        assert.equal(
+          statusRefreshes,
+          1,
+          "disposing subscriptions must cancel pending debounce timer"
+        );
+        assert.equal(conflictRefreshes, 1);
       }
-
-      // Wait longer than the 500ms debounce window to confirm no refresh was scheduled
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      assert.equal(statusRefreshes, 0, "ignored paths must not refresh status");
-      assert.equal(
-        conflictRefreshes,
-        0,
-        "ignored paths must not refresh conflicts"
-      );
-
-      // A normal file (or pattern with watcherExclude=false) schedules refresh
-      watcher.emitChange(
-        harness.vscodeMock.Uri.file(path.join(repoRoot, "keep", "main.ts"))
-      );
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      assert.equal(statusRefreshes, 1);
-      assert.equal(conflictRefreshes, 1);
-
-      // Pending timer is cancelled on disposal
-      watcher.emitChange(
-        harness.vscodeMock.Uri.file(path.join(repoRoot, "src", "other.ts"))
-      );
-      for (const sub of context.subscriptions) {
-        sub.dispose?.();
-      }
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      assert.equal(
-        statusRefreshes,
-        1,
-        "disposing subscriptions must cancel pending debounce timer"
-      );
-      assert.equal(conflictRefreshes, 1);
-    }
-  );
+    );
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test("multi-root blameActiveFile uses getWorkspaceFolder and rejects out-of-workspace files", async () => {
