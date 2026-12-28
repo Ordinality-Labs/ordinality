@@ -2914,11 +2914,7 @@ textarea.hunk-card-editor:focus-visible {
   padding: 1px 10px;
   white-space: pre;
 }
-
-.unified-diff-box .udiff-sign {
-  width: auto;
-  text-align: left;
-}
+.unified-diff-box .udiff-sign { width: auto; text-align: left; }
 
 .udiff-meta {
   background: var(--surface-low);
@@ -2935,7 +2931,6 @@ textarea.hunk-card-editor:focus-visible {
   background: var(--add-bg);
   color: var(--add-fg);
 }
-
 .udiff-del {
   background: var(--del-bg);
   color: var(--del-fg);
