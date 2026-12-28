@@ -4,7 +4,7 @@
 
 This document defines the Git bridge objects and the bytes that tie Git commits to Revisions. An independent verifier needs this document, the [M1 specification](../format-spec/README.md) and the [M2 formats](../m2/format.md). Existing layouts are not repeated here.
 
-Sources, highest first: the kernel ([Git formats](../../crates/pqvcs-kernel/src/git.rs), [object dispatch](../../crates/pqvcs-kernel/src/object.rs), [entry kinds](../../crates/pqvcs-kernel/src/history.rs) and [Operation types](../../crates/pqvcs-kernel/src/record/localop.rs)), and the [golden vectors](../../crates/pqvcs-kernel/vectors/git/) and their [reference encoder](../../crates/pqvcs-kernel/tests/integration/reference/git.rs). Historical requirement numbers such as "Requirement N.M" below are internal milestone labels not shipped in this repository.
+Sources, highest first: the kernel ([Git formats](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/src/git.rs), [object dispatch](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/src/object.rs), [entry kinds](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/src/history.rs) and [Operation types](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/src/record/localop.rs)), and the [golden vectors](https://github.com/Ordinality-Labs/ordinality/tree/main/crates/pqvcs-kernel/vectors/git) and their [reference encoder](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/tests/integration/reference/git.rs). Historical requirement numbers such as "Requirement N.M" below are internal milestone labels not shipped in this repository.
 
 ## 1. Conventions
 
@@ -39,7 +39,7 @@ A bridge record stores its Object_Format once. Its Git_IDs are length-prefixed r
 
 ### Worked examples: Git known answers
 
-[Vector `object-ids.txt`](../../crates/pqvcs-kernel/vectors/git/object-ids.txt) records the `git hash-object` command for each case. `format` and `type` are inputs to the hash calculation; their vector representations are not themselves prepended to the body. The empty blob and empty tree have the same body but different type headers. The other blob ends with LF.
+[Vector `object-ids.txt`](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/vectors/git/object-ids.txt) records the `git hash-object` command for each case. `format` and `type` are inputs to the hash calculation; their vector representations are not themselves prepended to the body. The empty blob and empty tree have the same body but different type headers. The other blob ends with LF.
 
 | Case (`tcId`) | `format` | `type` | `body` | `id` |
 | --- | --- | --- | --- | --- |
@@ -134,7 +134,7 @@ Decoding does not parse the body, recompute the Git_ID or resolve the Revision. 
 
 ### Worked examples: SHA-1 commit records
 
-[Vector `commit-records.txt`](../../crates/pqvcs-kernel/vectors/git/commit-records.txt) uses the fixed Git commit for both origins and both foreign-list sizes. In the populated cases `.ord/notes` sorts before `vendor/module`. The body and its Git_ID stay the same as the origin and list change; the record's Object_ID does not. Revision digests and the foreign entries are fixtures for encoding, not a complete repository history.
+[Vector `commit-records.txt`](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/vectors/git/commit-records.txt) uses the fixed Git commit for both origins and both foreign-list sizes. In the populated cases `.ord/notes` sorts before `vendor/module`. The body and its Git_ID stay the same as the origin and list change; the record's Object_ID does not. Revision digests and the foreign entries are fixtures for encoding, not a complete repository history.
 
 **Case `sha1-exported-empty` (`commit-records.txt`).**
 
@@ -386,7 +386,7 @@ d513ba251bf0029a3708fadf6f919c9602cf68e1c6ea6552a58d34c6b245b14774214addb64bff89
 
 ## 5. Parsing a Git commit body
 
-[The kernel parser](../../crates/pqvcs-kernel/src/git.rs#L686) takes the Object_Format and the body, not the loose-object header. It scans bytes up to the first empty LF-terminated line. A line ends at LF and excludes that LF; nothing else is stripped. In particular, CRLF is not normalized, a line containing only spaces or CR is not empty, and bodies need not be UTF-8. The message is all bytes after the empty line, unchanged. It can be empty, can contain header-like text and need not end in LF.
+[The kernel parser](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/src/git.rs#L686) takes the Object_Format and the body, not the loose-object header. It scans bytes up to the first empty LF-terminated line. A line ends at LF and excludes that LF; nothing else is stripped. In particular, CRLF is not normalized, a line containing only spaces or CR is not empty, and bodies need not be UTF-8. The message is all bytes after the empty line, unchanged. It can be empty, can contain header-like text and need not end in LF.
 
 A nonempty line must pass the rule for the current stage in this order:
 
@@ -447,7 +447,7 @@ An undefined object format or `HEAD` kind, an incorrect detached or ref Git_ID l
 
 ### Worked examples: SHA-1 sync records
 
-In [vector `sync-records.txt`](../../crates/pqvcs-kernel/vectors/git/sync-records.txt), attached and detached `HEAD` have the same two refs and point to the same Git commit. The `commits` entry is the SHA-384 Object_ID of `commit-records.txt` case `sha1-exported-foreign`. The unborn case names a ref in `head_value` but all three lists are empty. The Revision digests are illustrative.
+In [vector `sync-records.txt`](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/vectors/git/sync-records.txt), attached and detached `HEAD` have the same two refs and point to the same Git commit. The `commits` entry is the SHA-384 Object_ID of `commit-records.txt` case `sha1-exported-foreign`. The unborn case names a ref in `head_value` but all three lists are empty. The Revision digests are illustrative.
 
 **Case `sha1-attached` (`sync-records.txt`).**
 
@@ -607,7 +607,7 @@ bc0cf692d21fdf45eaf2514b1ae99e657f3dc508450a8cbe0bc923e16ad5d9a84be53abf6244333a
 
 ### 6.3 Multi-workspace `pqvcs/gitsync/v2` vectors
 
-When one or more secondary workspaces have recorded `HEAD` states, `Git_Sync_Record` uses domain tag `pqvcs/gitsync/v2` and appends field 7: a non-empty list of `(workspace_name: bytes, head_kind: u64, head_value: bytes)` entries sorted strictly ascending by `workspace_name`, excluding empty names and `default`. In [vector `sync-records-v2.txt`](../../crates/pqvcs-kernel/vectors/git/sync-records-v2.txt):
+When one or more secondary workspaces have recorded `HEAD` states, `Git_Sync_Record` uses domain tag `pqvcs/gitsync/v2` and appends field 7: a non-empty list of `(workspace_name: bytes, head_kind: u64, head_value: bytes)` entries sorted strictly ascending by `workspace_name`, excluding empty names and `default`. In [vector `sync-records-v2.txt`](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/vectors/git/sync-records-v2.txt):
 
 **Case `sha1-with-secondary-workspaces` (`sync-records-v2.txt`).**
 
@@ -681,7 +681,7 @@ The Tree decoder accepts any well-formed target Object_ID for kind 6, without re
 
 ### Worked examples: submodule IDs and a Tree entry
 
-In [vector `links.txt`](../../crates/pqvcs-kernel/vectors/git/links.txt), each link holds the ID of the `object-ids.txt` fixed commit of its format. In [vector `tree-submodule.txt`](../../crates/pqvcs-kernel/vectors/git/tree-submodule.txt), the `module` entry names the SHA-384 Object_ID from `links.txt` case `sha1`: it stores the link object's ID, not the Git_ID inside it.
+In [vector `links.txt`](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/vectors/git/links.txt), each link holds the ID of the `object-ids.txt` fixed commit of its format. In [vector `tree-submodule.txt`](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/vectors/git/tree-submodule.txt), the `module` entry names the SHA-384 Object_ID from `links.txt` case `sha1`: it stores the link object's ID, not the Git_ID inside it.
 
 **Case `sha1` (`links.txt`).**
 
@@ -747,7 +747,7 @@ The second output names the sync object, not a Revision. Use that object's `comm
 
 ### Worked examples: import then export
 
-[Vector `operations.txt`](../../crates/pqvcs-kernel/vectors/git/operations.txt) contains payloads only, with fixed device and View fields. The import changes the View and names `sync-records.txt` case `sha1-attached`. The export takes the import's output View as its input, outputs the same View and names `sha1-detached`. The `previous` field in the export is the import's SHA-384 Op_ID; neither hash includes a signature. The `sha384` and `sha512` blocks give payload digests, not Git_IDs.
+[Vector `operations.txt`](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/vectors/git/operations.txt) contains payloads only, with fixed device and View fields. The import changes the View and names `sync-records.txt` case `sha1-attached`. The export takes the import's output View as its input, outputs the same View and names `sha1-detached`. The `previous` field in the export is the import's SHA-384 Op_ID; neither hash includes a signature. The `sha384` and `sha512` blocks give payload digests, not Git_IDs.
 
 **Case `git-import` (`operations.txt`).**
 
@@ -827,4 +827,4 @@ The CLI bridge (`crates/pqvcs-cli-git/src/git/sync.rs` and `crates/pqvcs-cli-git
 
 ## 10. How the worked examples were checked
 
-All 27 cases in the six vector files are shown (Requirements 2.10, 19.2). The worked blocks and known-answer table are verified byte for byte against `crates/pqvcs-kernel/vectors/git/` by the automated integration test in [`format_doc_git.rs`](../../crates/pqvcs-kernel/tests/integration/format_doc_git.rs). The object and payload digests were recomputed over the canonical encodings; the Git_IDs were recomputed over the Git object headers and bodies and checked with `git hash-object`. The repository's [golden tests](../../crates/pqvcs-kernel/tests/integration/golden_git.rs) check all six vector files against both the reference encoder and the kernel.
+All 27 cases in the six vector files are shown (Requirements 2.10, 19.2). The worked blocks and known-answer table are verified byte for byte against `crates/pqvcs-kernel/vectors/git/` by the automated integration test in [`format_doc_git.rs`](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/tests/integration/format_doc_git.rs). The object and payload digests were recomputed over the canonical encodings; the Git_IDs were recomputed over the Git object headers and bodies and checked with `git hash-object`. The repository's [golden tests](https://github.com/Ordinality-Labs/ordinality/blob/main/crates/pqvcs-kernel/tests/integration/golden_git.rs) check all six vector files against both the reference encoder and the kernel.

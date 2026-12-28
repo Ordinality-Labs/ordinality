@@ -8,6 +8,7 @@ on:
       - "README.md"
       - "book.toml"
       - ".github/workflows/pages.yml"
+      - "scripts/automation/check_book_links.py"
       - "scripts/automation/check_pages_enabled.py"
   workflow_dispatch:
 
@@ -60,6 +61,9 @@ jobs:
           find book/prototypes -type d -name '__pycache__' -exec rm -rf {} +
           find book/prototypes -type f \( -name '*.py' -o -name '*.pyc' \) -delete
           touch book/.nojekyll
+
+      - name: Verify built book local links
+        run: python3 scripts/automation/check_book_links.py --book-dir book --book-toml book.toml
 
       - name: Check GitHub Pages availability
         id: pages_check
