@@ -16,7 +16,7 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use crate::m6_cache::{
     current_linux_unshare_cache_key, load_or_probe_linux_unshare_candidate_in,
     load_or_produce_real_proof_in, m6_cache_dir, ord_binary_sha384_hex, staged_trust_anchors_arg,
-    target_dir, target_tmp_dir, LinuxUnshareCandidate, SignerKeyPairs,
+    target_dir, target_tmp_dir, LinuxIsolationMode, LinuxUnshareCandidate, SignerKeyPairs,
 };
 use pqvcs_server_hosted::hosted_archive::{
     decode_export_package, ArchiveObjectInput, ArchiveObjectKind, ArchiveReceipt, ExportArtifact,
@@ -524,13 +524,6 @@ pub(crate) fn snapshot(directory: &Path) -> BTreeMap<String, Option<(u64, [u8; 4
     out
 }
 
-pub(crate) fn executable_on_path(name: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
-        .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file())
-}
-
 pub(crate) fn offline_runner_setting() -> Option<String> {
     std::env::var("ORD_M6_OFFLINE_RUNNER")
         .ok()
@@ -678,53 +671,21 @@ fn split_offline_runner(command_line: &str) -> Vec<String> {
     }
 }
 
-pub(crate) const LINUX_SHELL_EXECUTABLE: &str = "/bin/sh";
-
-pub(crate) const LINUX_READ_ONLY_BOOTSTRAP: &str = r#"if [ "$#" -lt 3 ] || [ "$2" != "--" ]; then exit 64; fi; mount_bin=$1; shift 2; root=$(pwd -P); "$mount_bin" --bind -- "$root" "$root"; "$mount_bin" -o remount,bind,ro -- "$root"; cd -- "$root"; exec "$@""#;
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OfflineIsolationStrategy {
+    ExternalPrefix(Vec<String>),
+    LinuxPreExec(LinuxIsolationMode),
+}
 
 fn probe_linux_unshare_candidate() -> LinuxUnshareCandidate {
-    let unshare = executable_on_path("unshare")?;
-    let mount = executable_on_path("mount")?;
-    for (label, namespace_args) in [
-        (
-            "linux-unshare-user-net",
-            vec![
-                "--user",
-                "--map-root-user",
-                "--net",
-                "--mount",
-                "--propagation",
-                "private",
-            ],
-        ),
-        (
-            "linux-unshare-net",
-            vec!["--net", "--mount", "--propagation", "private"],
-        ),
-    ] {
-        let bootstrap = [
-            LINUX_SHELL_EXECUTABLE.to_owned(),
-            "-euc".to_owned(),
-            LINUX_READ_ONLY_BOOTSTRAP.to_owned(),
-            "m6-ro-bootstrap".to_owned(),
-            mount.to_string_lossy().into_owned(),
-            "--".to_owned(),
-        ];
-        let probe = Command::new(&unshare)
-            .args(&namespace_args)
-            .args(&bootstrap)
-            .arg(LINUX_SHELL_EXECUTABLE)
-            .arg("-c")
-            .arg(":")
-            .output();
-        if probe.is_ok_and(|output| output.status.success()) {
-            let mut prefix = vec![unshare.to_string_lossy().into_owned()];
-            prefix.extend(namespace_args.into_iter().map(str::to_owned));
-            prefix.extend(bootstrap);
-            return Some((prefix, label));
-        }
+    #[cfg(target_os = "linux")]
+    {
+        crate::m6_linux_isolation::probe_linux_isolation_mode()
     }
-    None
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 pub(crate) fn cached_linux_unshare_candidate_with<F>(
@@ -734,7 +695,7 @@ pub(crate) fn cached_linux_unshare_candidate_with<F>(
 where
     F: FnOnce() -> LinuxUnshareCandidate,
 {
-    cache.get_or_init(probe).clone()
+    *cache.get_or_init(probe)
 }
 
 fn linux_unshare_candidate() -> LinuxUnshareCandidate {
@@ -753,7 +714,7 @@ fn resolve_offline_prefix_with<F>(
     offline_runner: Option<String>,
     is_linux: bool,
     linux_candidate: F,
-) -> (Vec<String>, &'static str)
+) -> (OfflineIsolationStrategy, &'static str)
 where
     F: FnOnce() -> LinuxUnshareCandidate,
 {
@@ -769,18 +730,32 @@ where
         } else {
             "caller-supplied"
         };
-        (prefix, label)
+        (OfflineIsolationStrategy::ExternalPrefix(prefix), label)
     } else if is_linux {
-        linux_candidate().unwrap_or_else(|| {
+        let mode = linux_candidate().unwrap_or_else(|| {
             panic!(
                 "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE: Linux network isolation with unshare is required"
             )
-        })
+        });
+        (OfflineIsolationStrategy::LinuxPreExec(mode), mode.label())
     } else {
         panic!(
             "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE: no strong network-isolation runner is available; set ORD_M6_OFFLINE_RUNNER"
         )
     }
+}
+
+fn format_command_parts<'a>(parts: impl Iterator<Item = &'a String>) -> String {
+    parts
+        .map(|part| {
+            if part.chars().any(char::is_whitespace) {
+                format!("\"{}\"", part.replace('"', "\\\""))
+            } else {
+                part.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub(crate) fn verify_in_isolated(
@@ -812,41 +787,54 @@ pub(crate) fn verify_in_isolated(
     }
     verifier_command.push("--json".to_owned());
 
-    let (prefix, label) = resolve_offline_prefix_with(
+    let (strategy, label) = resolve_offline_prefix_with(
         offline_runner_setting(),
         cfg!(target_os = "linux"),
         linux_unshare_candidate,
     );
 
-    let command_display = prefix
-        .iter()
-        .chain(verifier_command.iter())
-        .map(|part| {
-            if part.chars().any(char::is_whitespace) {
-                format!("\"{}\"", part.replace('"', "\\\""))
-            } else {
-                part.clone()
+    match strategy {
+        OfflineIsolationStrategy::ExternalPrefix(prefix) => {
+            let command_display =
+                format_command_parts(prefix.iter().chain(verifier_command.iter()));
+            let mut command = Command::new(&prefix[0]);
+            command
+                .args(prefix.iter().skip(1))
+                .args(&verifier_command)
+                .current_dir(directory)
+                .env_remove("PQVCS_KEY_DIR")
+                .env_remove("PQVCS_SIGN_KEY_DIR")
+                .env_remove("ORD_AGENT_RUN")
+                .env_remove("ORD_AGENT_KEY");
+            let output = command.output().unwrap_or_else(|error| {
+                panic!(
+                    "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE: offline runner {} could not start: {error}",
+                    prefix[0]
+                )
+            });
+            (output, label.to_owned(), command_display)
+        }
+        OfflineIsolationStrategy::LinuxPreExec(mode) => {
+            #[cfg(target_os = "linux")]
+            {
+                let args_display = format_command_parts(verifier_command.iter());
+                let (output, command_display) = crate::m6_linux_isolation::run_isolated_command(
+                    directory,
+                    mode,
+                    &verifier_command,
+                    &args_display,
+                );
+                (output, label.to_owned(), command_display)
             }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    let mut command = Command::new(&prefix[0]);
-    command
-        .args(prefix.iter().skip(1))
-        .args(&verifier_command)
-        .current_dir(directory)
-        .env_remove("PQVCS_KEY_DIR")
-        .env_remove("PQVCS_SIGN_KEY_DIR")
-        .env_remove("ORD_AGENT_RUN")
-        .env_remove("ORD_AGENT_KEY");
-    let output = command.output().unwrap_or_else(|error| {
-        panic!(
-            "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE: offline runner {} could not start: {error}",
-            prefix[0]
-        )
-    });
-    (output, label.to_owned(), command_display)
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = mode;
+                panic!(
+                    "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE: Linux pre_exec isolation is unavailable on this platform"
+                )
+            }
+        }
+    }
 }
 
 pub(crate) fn verify_in(directory: &Path, object_root: bool, signers: &Path) -> Output {
@@ -871,8 +859,11 @@ fn m7_offline_runner_command_line_parsing() {
 
 #[test]
 fn offline_prefix_resolution_bypasses_probe_cache_for_explicit_runner() {
+    let ext = |parts: &[&str]| {
+        OfflineIsolationStrategy::ExternalPrefix(parts.iter().map(|s| (*s).to_owned()).collect())
+    };
     let mut probe_calls = 0usize;
-    let (m7_prefix, m7_label) = resolve_offline_prefix_with(
+    let (m7_strategy, m7_label) = resolve_offline_prefix_with(
         Some("python3 /opt/m7-offline.py run".to_owned()),
         true,
         || {
@@ -880,17 +871,25 @@ fn offline_prefix_resolution_bypasses_probe_cache_for_explicit_runner() {
             None
         },
     );
-    assert_eq!(m7_prefix, vec!["python3", "/opt/m7-offline.py", "run"]);
+    assert_eq!(m7_strategy, ext(&["python3", "/opt/m7-offline.py", "run"]));
     assert_eq!(m7_label, "m7-offline-runner");
 
-    let (custom_prefix, custom_label) =
+    let (custom_strategy, custom_label) =
         resolve_offline_prefix_with(Some("custom-isolate --net".to_owned()), true, || {
             probe_calls += 1;
             None
         });
-    assert_eq!(custom_prefix, vec!["custom-isolate", "--net"]);
+    assert_eq!(custom_strategy, ext(&["custom-isolate", "--net"]));
     assert_eq!(custom_label, "caller-supplied");
     assert_eq!(probe_calls, 0);
+
+    let (linux_strategy, linux_label) =
+        resolve_offline_prefix_with(None, true, || Some(LinuxIsolationMode::UserNetMount));
+    assert_eq!(
+        linux_strategy,
+        OfflineIsolationStrategy::LinuxPreExec(LinuxIsolationMode::UserNetMount)
+    );
+    assert_eq!(linux_label, "linux-unshare-user-net");
 }
 
 #[test]
