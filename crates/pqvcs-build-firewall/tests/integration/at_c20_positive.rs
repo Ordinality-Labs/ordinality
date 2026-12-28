@@ -322,6 +322,37 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         "pqvcs-platform-signers feature drift in pqvcs-sign: workspace={workspace_platform_signers:?}, pqvcs-sign={sign_platform_signers:?}"
     );
 
+    let workspace_keystore = resolved_features(
+        &root,
+        precomputed.as_ref(),
+        "workspace",
+        &workspace_args,
+        "pqvcs-keystore",
+    );
+    assert_eq!(
+        workspace_keystore,
+        vec!["default,mldsa-context"],
+        "unexpected workspace pqvcs-keystore feature set: {workspace_keystore:?}"
+    );
+    for (scope_name, scope_args) in [
+        ("pqvcs-cli", &["-p", "pqvcs-cli"][..]),
+        ("pqvcs-cli-no-dev", &["-p", "pqvcs-cli", "-e", "no-dev"][..]),
+        ("pqvcs-sign", &["-p", "pqvcs-sign"][..]),
+        ("pqvcs-keystore", &["-p", "pqvcs-keystore"][..]),
+    ] {
+        let scope_features = resolved_features(
+            &root,
+            precomputed.as_ref(),
+            scope_name,
+            scope_args,
+            "pqvcs-keystore",
+        );
+        assert_eq!(
+            workspace_keystore, scope_features,
+            "pqvcs-keystore feature drift in {scope_name}: workspace={workspace_keystore:?}, {scope_name}={scope_features:?}"
+        );
+    }
+
     let workspace_kernel = resolved_features(
         &root,
         precomputed.as_ref(),
