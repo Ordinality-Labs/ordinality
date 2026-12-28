@@ -115,9 +115,8 @@ pub(super) fn scan_stale_locks_and_roots(
     }
 
     // 3. Stale Git lock files when colocated.
-    if colocated && let Ok(dot_git) = colocate::validate_dot_git(repo.root()) {
-        for lock_name in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
-            let lock_path = dot_git.join(lock_name);
+    if colocated && let Ok(git_dirs) = colocate::resolve_git_dirs(repo.root()) {
+        for (lock_name, lock_path, _parent_dir) in git_dirs.lock_paths() {
             if lock_path.exists() {
                 let is_bridge_owned = lock_name == "index.lock"
                     && crate::git::index::lock::is_owned_index_lock(&lock_path).unwrap_or(false);
