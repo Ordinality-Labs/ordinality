@@ -86,6 +86,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             Some(AgentCommand::Diff(_)) => "agent diff",
             Some(AgentCommand::Policy(_)) => "agent policy",
             Some(AgentCommand::Close(_)) => "agent close",
+            Some(AgentCommand::Watch(_)) => "agent watch",
             None => "agent",
         },
         Command::Hosted(cmd) => match &**cmd {

@@ -546,15 +546,16 @@ ord: the agent run's delegation expired; recording no end operation
 
 Do not treat agent attribution as containment. The agent key is in the environment of the agent's process tree. A process running as the same OS user can also read your device key file. Local agent attribution is cooperative in this preview. Real containment needs a sandbox without access to the key directory.
 
-### `ord agent` subcommands: `list`, `show`, `diff`, `policy`, and `close`
+### `ord agent` subcommands: `list`, `show`, `diff`, `policy`, `close`, and `watch`
 
-In addition to running a child command, `ord agent` provides five subcommands (the first four are read-only under a shared read lock with no working-copy snapshot; `close` acquires an exclusive write lock):
+In addition to running a child command, `ord agent` provides six subcommands (`list`, `show`, `diff`, `policy`, and `watch` are read-only under a shared read lock with no working-copy snapshot; `close` acquires an exclusive write lock):
 
 - `ord agent list [-n <count>] [--status <active|ended|closed|dead>] [--failed] [--json]`: lists recorded agent runs newest first. Use `-n <count>` to limit results, `--status` to filter by lifecycle status (`active`, `ended`, `closed`, or `dead`), `--failed` to show only runs that exited with a non-zero exit code, and `--json` for `ordinality.cli.v1` output.
 - `ord agent show <Run_ID prefix> [--stat] [--patch] [--json]`: shows metadata, delegation details, lifecycle status, and changed files for a single agent run identified by a unique `Run_ID` hex prefix. Pass `--stat` for per-file change kinds and line counts, `--patch` for unified diffs, and `--json` for `ordinality.cli.v1` output.
 - `ord agent diff <Run_ID prefix> [--stat] [--json] [<path>...]`: shows unified diffs (or per-file line counts with `--stat`) for one agent run, optionally filtered by `<path>...`. Pass `--json` for `ordinality.cli.v1` output.
-- `ord agent policy [--profile <name>] [--json]`: shows the resolved effective agent guardrails (name, hours, allowed scope, and deny paths) together with the source layer (`default`, `global`, `local`, or named profile) for each value. Pass `--profile <name>` to preview a specific profile and `--json` for `ordinality.cli.v1` output.
+- `ord agent policy [--profile <name>] [--json]`: shows the resolved effective agent guardrails (name, hours, TTL, timeout, `on_scope_violation`, `remote_actions`, allowed scope, and deny paths) together with the source layer (`default`, `global`, `local`, or named profile) for each value. Pass `--profile <name>` to preview a specific profile and `--json` for `ordinality.cli.v1` output.
 - `ord agent close (<Run_ID prefix> | --all) [--snapshot] [--json]`: explicitly closes one dead agent run identified by `<Run_ID prefix>`, or all dead agent runs with `--all` (`<Run_ID prefix>` and `--all` are mutually exclusive; one is required). By default records a zero-revision `run closed` operation; pass `--snapshot` to snapshot the current working copy into the `run closed` operation, and `--json` for `ordinality.cli.v1` output.
+- `ord agent watch [<Run_ID prefix>] [--interval <DURATION>] [--stat] [--patch] [--json]`: watches an active agent run read-only (`LockMode::Read` per poll cycle, released between intervals) and streams live uncommitted working-copy file changes and scope annotations against the run's starting view until the run ends. Omit `<Run_ID prefix>` to follow the sole active run, pass `--interval` (default `500ms`) to adjust polling cadence, `--stat` or `--patch` for diff details, and `--json` for newline-delimited JSON events.
 
 ### Ctrl-C and the run closed case
 
