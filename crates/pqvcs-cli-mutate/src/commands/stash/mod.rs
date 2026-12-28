@@ -621,6 +621,7 @@ fn plan_apply(
     idx: &OpIndex,
     view: &View,
     selector: Option<&str>,
+    persist_stats: bool,
 ) -> Result<ApplyPlan, CliError> {
     let resolved = resolve_unified_stash(repo, store, idx, selector)?;
     let current_wc = load_change(store, repo.workspace_working_copy(view)?)?;
@@ -631,6 +632,7 @@ fn plan_apply(
         (stash_tree.clone(), Vec::new())
     } else {
         let mut cache = TreeCache::new(store);
+        cache.load_local_stats(repo);
         let merged = tree_merge::merge_trees_with_cache(
             &mut cache,
             repo.config().hash,
@@ -639,6 +641,9 @@ fn plan_apply(
             stash_tree,
             ConflictOrigin::Rebase,
         )?;
+        if persist_stats {
+            cache.persist_local_stats(repo);
+        }
         (merged.tree, merged.conflicts)
     };
 
@@ -684,7 +689,7 @@ pub(crate) fn apply_or_pop(
             load_view(&batch, &view_id)?
         }
     };
-    let plan = plan_apply(&repo, &batch, &idx, &view, selector)?;
+    let plan = plan_apply(&repo, &batch, &idx, &view, selector, true)?;
 
     let active_wc = repo.workspace_working_copy(&view)?.clone();
     let new_wc_change = Change {
@@ -863,7 +868,7 @@ fn apply_or_pop_dry_run(
     let verb = if drop_after { "pop" } else { "apply" };
     run_dry_run(ctx, force, cmd_label, |state| {
         let view = state.effective_view()?;
-        let plan = plan_apply(state.repo, state.overlay, state.idx, &view, selector)?;
+        let plan = plan_apply(state.repo, state.overlay, state.idx, &view, selector, false)?;
         if ctx.is_json() {
             let cmd = if drop_after {
                 "stash pop"
