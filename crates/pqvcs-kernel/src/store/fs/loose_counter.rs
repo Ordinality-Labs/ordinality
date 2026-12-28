@@ -130,7 +130,7 @@ pub(super) fn record_loose_objects_removed(
 }
 
 fn create_counter_temp(root: &Path) -> io::Result<(PathBuf, File)> {
-    let pid = std::process::id();
+    let pid = super::cached_pid();
     let mut attempts: u32 = 0;
     loop {
         let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
