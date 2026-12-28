@@ -26,7 +26,7 @@ use pqvcs_kernel::encoding::DomainTag;
 use crate::base64::{decode_standard_whitespace, decode_url};
 use crate::error::ToolError;
 use crate::json::{parse_json, JsonValue};
-use crate::keys::{ProfileArg, SignerBackendArg};
+use crate::keys::{ProfileArg, SignerBackendArg, KEY_URI_HELP, SIGNER_BACKEND_HELP};
 use crate::oidc_jwks::read_bounded_utf8;
 pub(crate) use crate::oidc_jwks::{load_trusted_tsa_keys, JwksResolver};
 use crate::oidc_pool::{JwtJobHandle, OidcVerifyPool};
@@ -104,11 +104,11 @@ pub struct AttestOidcArgs {
     /// Use the ephemeral key in this file instead of PQVCS_SIGNING_KEY.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).
-    #[arg(long, value_enum, value_name = "BACKEND")]
+    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
+    #[arg(long, value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`, `file://...`).
-    #[arg(long, value_name = "URI")]
+    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
+    #[arg(long, value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Optional PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`, or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
     #[arg(long, value_name = "PATH")]
