@@ -3,10 +3,11 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Tabs, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Tab};
+use crate::modal_ui;
 use crate::model::short_id;
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 
@@ -44,9 +45,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     render_footer(frame, app, chunks[2]);
 
     if app.show_help {
-        render_help_modal(frame);
+        modal_ui::render_help_modal(frame);
     } else if let Some(modal) = &app.undo_modal {
-        render_undo_modal(frame, modal);
+        modal_ui::render_undo_modal(frame, modal);
+    } else if let Some(modal) = &app.write_modal {
+        modal_ui::render_write_modal(frame, modal);
     }
 }
 
@@ -128,7 +131,7 @@ fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Working Copy Changes (Enter: Diff, b: Blame) "),
+                .title(" Working Copy Changes (Enter: Diff, b: Blame, s: Save, x: Restore) "),
         )
         .highlight_style(
             Style::default()
@@ -269,11 +272,9 @@ fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
         list_state.select(Some(app.log_selected));
     }
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Revision Graph (Enter: Diff, e: Evolog) "),
-        )
+        .block(Block::default().borders(Borders::ALL).title(
+            " Revision Graph (Enter: Diff, e: Evolog, d: Desc, S: Squash, R: Rebase, A: Abandon) ",
+        ))
         .highlight_style(
             Style::default()
                 .bg(Color::DarkGray)
@@ -903,94 +904,9 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Span::raw(sanitize_display(&banner.message)),
         ])],
         None => vec![Line::from(
-            "1-8/Tab: Switch View | j/k: Move | Enter: Inspect | u: Preview Agent Undo | r: Refresh | ?: Help | q: Quit",
+            "1-8/Tab: Views | s: Save | d: Describe | B/D: Branch | w: Switch | S/R/A/x: Rewrite/Restore | ?: Help | q: Quit",
         )],
     };
     let footer = Paragraph::new(lines).block(block);
     frame.render_widget(footer, area);
-}
-
-fn render_undo_modal(frame: &mut Frame<'_>, modal: &crate::app::UndoPreviewModal) {
-    let area = centered_rect(70, 60, frame.area());
-    frame.render_widget(Clear, area);
-
-    let mut lines = vec![
-        Line::from(Span::styled(
-            format!(
-                "Dry-Run Preview: ord undo --run {}",
-                sanitize_display(&modal.run_id)
-            ),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-    ];
-    if modal.plan.noop || modal.plan.plans.is_empty() {
-        lines.push(Line::from("Nothing to undo for this run."));
-    } else {
-        lines.push(Line::from("Planned file actions:"));
-        for p in &modal.plan.plans {
-            lines.push(Line::from(format!(
-                "  - [{}] {}",
-                sanitize_display(&p.action),
-                sanitize_display(&p.path)
-            )));
-        }
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Press [y] to execute `ord undo --run --yes --json`, or [n]/[Esc] to cancel.",
-        Style::default().fg(Color::Cyan),
-    )));
-
-    let paragraph = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Confirm Selective Agent Run Undo "),
-        )
-        .wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, area);
-}
-
-fn render_help_modal(frame: &mut Frame<'_>) {
-    let area = centered_rect(65, 60, frame.area());
-    frame.render_widget(Clear, area);
-    let lines = vec![
-        Line::from("Ordinality TUI Keybindings (all data via `ord --json`)"),
-        Line::from(""),
-        Line::from("  1..8 / Tab / Shift+Tab : Switch pane"),
-        Line::from("  j / k / Up / Down      : Move selection"),
-        Line::from("  PgUp / PgDn            : Scroll diff / blame / waves"),
-        Line::from("  Enter                  : Open diff for selected file or revision"),
-        Line::from("  b (on Status)          : Open Blame for selected file"),
-        Line::from("  e (on Log)             : Open Evolution Log for selected revision"),
-        Line::from("  u (on Agents)          : Dry-run preview of `ord undo --run`"),
-        Line::from("  r                      : Refresh active view"),
-        Line::from("  ? / Esc / q / Ctrl+C   : Toggle help / Close modal / Quit"),
-    ];
-    let help = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title(" Help "))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(help, area);
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(r);
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1])[1]
 }
