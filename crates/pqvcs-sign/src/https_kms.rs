@@ -15,8 +15,9 @@ use crate::json::{parse_json, Json, JsonValue};
 /// Maximum response size from a custom HTTPS KMS proxy endpoint (64 KiB).
 const MAX_KMS_RESPONSE_BYTES: usize = 64 * 1024;
 
-/// Custom HTTPS cloud KMS proxy [`SignerBackend`] (`PQVCS_KMS_ENDPOINT`; not a
-/// native cloud SDK) that signs payloads remotely over TLS without ever holding
+/// Custom HTTPS cloud KMS proxy [`SignerBackend`] (`PQVCS_KMS_ENDPOINT`;
+/// optional proxy fallback alongside the native HTTPS cloud KMS signers in
+/// `cloud_kms`) that signs payloads remotely over TLS without ever holding
 /// private key material in `pqvcs-sign` memory.
 #[derive(Debug)]
 pub(crate) struct HttpsKmsSigner {
