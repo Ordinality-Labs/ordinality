@@ -14,6 +14,7 @@ pub mod log;
 pub mod log_export;
 pub(crate) mod log_export_html;
 pub mod op;
+pub(crate) mod op_restore;
 pub mod orphan;
 pub mod provenance;
 pub mod range_diff;
