@@ -14,6 +14,7 @@ import unittest
 from docs.prototypes.prototype_audit import audit
 from docs.prototypes.prototype_cli_coverage import (
     CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
+    CLI_SINGLE_VERB_EXCLUSIONS,
     audit_cli_family_prototype_coverage,
 )
 from docs.prototypes.prototype_content_audit import CLI_COMMAND_DIRS, CLI_RS
@@ -35,12 +36,20 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertEqual(cov["uncategorized_count"], 0)
         self.assertEqual(cov["uncategorized"], [])
         self.assertEqual(cov["stale_exclusions"], [])
-        self.assertGreaterEqual(cov["total_families"], 17)
+        self.assertEqual(cov["total_commands"], 54)
+        self.assertGreaterEqual(cov["total_families"], 18)
+        self.assertEqual(cov["single_verb_total"], 36)
         self.assertIn("pr", cov["covered"])
         self.assertIn("rehearse", cov["covered"])
         self.assertIn("git", cov["covered"])
+        self.assertIn("absorb", cov["covered"])
+        self.assertIn("rebase", cov["covered"])
+        self.assertIn("range-diff", cov["covered"])
+        self.assertIn("doctor", cov["covered"])
         self.assertIn("bisect", cov["excluded"])
         self.assertIn("config", cov["excluded"])
+        self.assertIn("completions", cov["excluded"])
+        self.assertIn("cherry-pick", cov["excluded"])
 
     def test_cli_family_coverage_flags_uncategorized_family_on_drift(self) -> None:
         # Removing a non-covered family from exclusions must fail the coverage check.
@@ -68,6 +77,33 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         )
         self.assertFalse(cov["passed"])
         self.assertIn("pr", cov["stale_exclusions"])
+
+    def test_cli_single_verb_coverage_flags_uncategorized_and_stale_exclusions(self) -> None:
+        trimmed_single = {
+            k: v for k, v in CLI_SINGLE_VERB_EXCLUSIONS.items() if k != "completions"
+        }
+        cov = audit_cli_family_prototype_coverage(
+            PROTOTYPES_DIR,
+            CLI_RS,
+            CLI_COMMAND_DIRS,
+            single_verb_exclusions=trimmed_single,
+        )
+        self.assertFalse(cov["passed"])
+        self.assertIn("completions", cov["uncategorized"])
+        self.assertIn("completions", cov["single_verb_uncategorized"])
+        self.assertEqual(cov["uncategorized_count"], 1)
+
+        stale_single = dict(CLI_SINGLE_VERB_EXCLUSIONS)
+        stale_single["doctor"] = "Stale exclusion for already covered doctor command."
+        cov_stale = audit_cli_family_prototype_coverage(
+            PROTOTYPES_DIR,
+            CLI_RS,
+            CLI_COMMAND_DIRS,
+            single_verb_exclusions=stale_single,
+        )
+        self.assertFalse(cov_stale["passed"])
+        self.assertIn("doctor", cov_stale["stale_exclusions"])
+        self.assertIn("doctor", cov_stale["single_verb_stale_exclusions"])
 
     def test_cli_family_coverage_detects_missing_pr_in_empty_prototype_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -148,6 +184,105 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertIn("MR !411", page.locator("#pr-detail-title").text_content() or "")
                 page.locator("#pr-merge-btn").click()
                 self.assertIn("ord pr merge 411", page.locator("#pr-cli-output-cmd").text_content() or "")
+
+                browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        self.assertEqual(console_errors, [])
+        self.assertEqual(page_errors, [])
+
+    def test_working_copy_inline_history_and_repo_doctor_drawer_playwright(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright not installed")
+
+        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        console_errors: list[str] = []
+        page_errors: list[str] = []
+
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                )
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+                page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+                self.assertTrue(page.locator("#view-working-copy.is-active").is_visible())
+
+                # 1. ord absorb --dry-run renders target revision badge and pqvcs/absorb/v1 JSON
+                page.locator("#btn-absorb-dry-run").click()
+                badge_text = page.locator(".hunk-absorb-target").first.text_content() or ""
+                self.assertIn("-> #4090 .git Sync", badge_text)
+                absorb_out = page.locator("#command-output-pre").text_content() or ""
+                self.assertIn('"schema": "pqvcs/absorb/v1"', absorb_out)
+                self.assertIn('"dry_run": true', absorb_out)
+                self.assertEqual(page.locator("#cmd-status-code").text_content(), "exit 0")
+
+                # 2. ord rebase updates SVG preview edge and command output strip
+                page.locator("#btn-graph-rebase").click()
+                self.assertTrue(page.locator("#rebase-preview-edge").count() == 1)
+                rebase_out = page.locator("#command-output-pre").text_content() or ""
+                self.assertIn("pqvcs/rebase/v1", rebase_out)
+                self.assertIn("#4092", rebase_out)
+
+                # 3. ord range-diff highlights predecessor edge and prints inter-diff summary
+                page.locator("#btn-graph-range-diff").click()
+                self.assertTrue(page.locator("#range-diff-edge").count() == 1)
+                rd_out = page.locator("#command-output-pre").text_content() or ""
+                self.assertIn("match_method: change_id", rd_out)
+                self.assertIn("ord range-diff -r ord-change-4091 --stat", rd_out)
+
+                # 4. Repo Doctor drawer: open, check strict, dry-run fix, apply fix, verify zero overflow
+                page.locator("#toggle-doctor-btn").click()
+                self.assertTrue(page.locator("#repo-doctor-drawer.is-open").is_visible())
+                self.assertEqual(
+                    page.locator("#toggle-doctor-btn").get_attribute("aria-expanded"), "true"
+                )
+                overflow = page.evaluate(
+                    "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+                )
+                self.assertFalse(overflow, "Working Copy with Repo Doctor drawer overflows at 1280x800")
+
+                lock_row = page.locator('.doctor-check-row[data-check-id="stale-op-lock"]')
+                self.assertEqual(lock_row.get_attribute("data-check-status"), "warn")
+
+                page.locator("#doctor-strict-btn").click()
+                self.assertEqual(page.locator("#doctor-exit-code").text_content(), "exit 1")
+
+                page.locator("#doctor-fix-dry-run-btn").click()
+                self.assertEqual(page.locator("#doctor-exit-code").text_content(), "exit 0")
+                self.assertIn(
+                    "Planned fix: remove stale .ord/op.lock",
+                    page.locator("#doctor-preview-box").text_content() or "",
+                )
+                self.assertEqual(lock_row.get_attribute("data-check-status"), "warn")
+
+                page.locator("#doctor-fix-yes-btn").click()
+                self.assertEqual(lock_row.get_attribute("data-check-status"), "ok")
+                self.assertIn(
+                    '"healthy": true',
+                    page.locator("#doctor-preview-box").text_content() or "",
+                )
+
+                page.locator("#doctor-strict-btn").click()
+                self.assertEqual(page.locator("#doctor-exit-code").text_content(), "exit 0")
+
+                # Escape closes drawer and restores aria-expanded=false
+                page.keyboard.press("Escape")
+                self.assertEqual(
+                    page.locator("#toggle-doctor-btn").get_attribute("aria-expanded"), "false"
+                )
 
                 browser.close()
         finally:
