@@ -130,21 +130,19 @@ class CheckPs1ActiveUnitsTest(
 
     def test_check_ps1_ci_build_uses_fast_zstd_level_1_for_nextest_archives(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
-        self.assertIn(
-            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs",
-            text,
-        )
-        self.assertIn('"--exclude", "pqvcs-e5-test-adapter"', text)
-        self.assertIn('"--exclude", "pqvcs-feature-qualification-adapter"', text)
-        self.assertIn("Invoke-AdapterLibTests", text)
-        self.assertIn(
+        for needle in (
+            '$ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")',
+            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @ciArchiveExcludeArgs @archiveTargetArgs @featureArgs",
+            "cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs --message-format json",
+            'Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }',
+            'Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter }',
+            "PQVCS_E5_TEST_ADAPTER_BIN",
+            'Invoke-E5TestAdapter ($e5AdapterArgs + @("--archive-file", $ArchiveFile, "--extract-to", $e5ExtractDir))',
+            '"--exclude", "pqvcs-e5-test-adapter"', '"--exclude", "pqvcs-feature-qualification-adapter"', "Invoke-AdapterLibTests",
             "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration",
-            text,
-        )
-        self.assertIn(
             "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration",
-            text,
-        )
+        ):
+            self.assertIn(needle, text)
 
     def test_check_ps1_declares_precomputed_test_list_json_parameter(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
