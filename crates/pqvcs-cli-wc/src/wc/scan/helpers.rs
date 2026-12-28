@@ -444,7 +444,15 @@ pub(super) fn finalize_state_delta(
         old_state.records.apply_delta(&upserts_vec, &deletes);
     }
     let new_summary_flags = if new_base_tree.is_some() {
-        old_state.summary_flags_from_records(has_empty_dirs)
+        if !records_changed
+            && old_state.base_tree == new_base_tree
+            && old_state.has_empty_dirs() == has_empty_dirs
+            && old_state.has_extended_summary()
+        {
+            old_state.summary_flags
+        } else {
+            old_state.summary_flags_from_records(has_empty_dirs)
+        }
     } else {
         0
     };
@@ -755,6 +763,11 @@ pub fn scan_revision_with_store_scoped(
     scan_store: &dyn ObjectStore,
     git_rules: GitWcRules,
 ) -> Result<RevisionScan, CliError> {
+    if !path_scope.is_empty() && !path_scope.iter().any(Vec::is_empty) {
+        return super::scoped::scan_revision_read_only_scoped(
+            repo, idx, include, path_scope, scan_store, git_rules,
+        );
+    }
     scan_revision_with_store_and_rules_inner(
         repo,
         idx,

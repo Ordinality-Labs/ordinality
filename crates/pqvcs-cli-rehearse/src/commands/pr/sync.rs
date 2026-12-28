@@ -12,11 +12,13 @@ use std::fmt::Write as _;
 use clap::Args;
 use pqvcs_cli_core::head::{self, LocalHead};
 use pqvcs_cli_engine::commands::integrate::{
-    dedup_preserving_order, load_change, load_current_view, parents_tree, topo_sort,
+    dedup_preserving_order, load_change, load_change_cached, load_current_view, parents_tree,
+    topo_sort_cached,
 };
 use pqvcs_cli_engine::commands::{
     finish_sync_with_context, open_index_read_only, open_index_write, prepare_sync, RunContext,
 };
+use pqvcs_cli_engine::revset::{ancestors_of_bounded_cached, ancestors_of_cached};
 use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_remote_trunk};
 use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_cli_wc::wc::checkout;
@@ -114,10 +116,23 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         OsStr::new(trunk.as_str()),
     ];
     let _ = git.run(&fetch_args, b"")?;
-    fast_forward_local_trunk(&git, &remote, &trunk);
+    let warnings: Vec<String> = fast_forward_local_trunk(&git, &remote, &trunk)
+        .into_iter()
+        .collect();
 
     if stack.is_empty() {
-        return render_sync_output(ctx, &target, &remote, &trunk, &[], &[], &[], &[], &[]);
+        return render_sync_output(
+            ctx,
+            &target,
+            &remote,
+            &trunk,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &warnings,
+        );
     }
 
     // Query forge PR/MR states for every branch in the local stack in bounded
@@ -208,6 +223,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         &pushed,
         &retargeted,
         &conflicts,
+        &warnings,
     )
 }
 
@@ -226,10 +242,10 @@ fn select_best_pr(items: &[ChangeRequestSummary]) -> Option<&ChangeRequestSummar
         .or_else(|| items.iter().max_by_key(|item| item.number))
 }
 
-fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
+fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) -> Option<String> {
     let remote_ref = format!("refs/remotes/{remote}/{trunk}");
     let local_ref = format!("refs/heads/{trunk}");
-    let Ok(remote_out) = git.run(
+    let remote_out = match git.run(
         &[
             OsStr::new("rev-parse"),
             OsStr::new("--verify"),
@@ -237,23 +253,27 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
             OsStr::new(remote_ref.as_str()),
         ],
         b"",
-    ) else {
-        return;
+    ) {
+        Ok(out) => out,
+        Err(_) => {
+            return Some(format!(
+                "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' was not found"
+            ));
+        }
     };
     let Ok(remote_oid) = std::str::from_utf8(&remote_out) else {
-        return;
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' returned non-UTF-8 OID"
+        ));
     };
     let remote_oid = remote_oid.trim();
     if remote_oid.is_empty() {
-        return;
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' resolved to an empty OID"
+        ));
     }
 
-    let current = current_attached_branch(git);
-    if current.as_deref() == Some(trunk) {
-        return;
-    }
-
-    let local_exists = git
+    let local_oid = git
         .run(
             &[
                 OsStr::new("rev-parse"),
@@ -263,8 +283,23 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
             ],
             b"",
         )
-        .is_ok();
-    let can_ff = !local_exists
+        .ok()
+        .and_then(|out| String::from_utf8(out).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    if local_oid.as_deref() == Some(remote_oid) {
+        return None;
+    }
+
+    let current = current_attached_branch(git);
+    if current.as_deref() == Some(trunk) {
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}' to '{remote}/{trunk}' because '{trunk}' is currently checked out"
+        ));
+    }
+
+    let can_ff = local_oid.is_none()
         || git
             .run(
                 &[
@@ -276,16 +311,26 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
                 b"",
             )
             .is_ok();
-    if can_ff {
-        let _ = git.run(
-            &[
-                OsStr::new("update-ref"),
-                OsStr::new(local_ref.as_str()),
-                OsStr::new(remote_oid),
-            ],
-            b"",
-        );
+    if !can_ff {
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': local '{trunk}' has diverged from '{remote}/{trunk}'"
+        ));
     }
+
+    if let Err(err) = git.run(
+        &[
+            OsStr::new("update-ref"),
+            OsStr::new(local_ref.as_str()),
+            OsStr::new(remote_oid),
+        ],
+        b"",
+    ) {
+        return Some(format!(
+            "failed to fast-forward local trunk '{trunk}' to '{remote}/{trunk}': {err}"
+        ));
+    }
+
+    None
 }
 
 struct LocalSyncOutcome {
@@ -337,12 +382,11 @@ fn apply_local_sync(
         })
         .collect();
 
-    // Snapshot original ancestor sets for each branch before rewriting.
-    let mut orig_ancestors: HashMap<String, HashSet<ObjectId>> = HashMap::new();
-    for (name, rev) in &branch_tips {
-        let anc = crate::revset::ancestors_of(&repo, vec![rev.clone()])?;
-        orig_ancestors.insert(name.clone(), anc);
-    }
+    // Lazily populated ancestor sets keyed by original `old_base_ref` tip,
+    // plus one shared decoded `Change` cache across all plan branches.
+    let mut orig_base_ancestors: HashMap<ObjectId, HashSet<ObjectId>> = HashMap::new();
+    let mut change_cache: HashMap<ObjectId, Change> = HashMap::new();
+    let empty_excluded: HashSet<ObjectId> = HashSet::new();
 
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
@@ -359,34 +403,29 @@ fn apply_local_sync(
             let Some(new_base_tip) = branch_tips.get(&item.new_base_ref).cloned() else {
                 continue;
             };
+            let orig_old_base_tip = view.branch(item.old_base_ref.as_bytes()).cloned();
 
-            let old_branch_anc = orig_ancestors
-                .get(&item.head_ref)
-                .cloned()
-                .unwrap_or_default();
-            // Already descends from new_base_tip: no rebase needed.
-            if old_branch_anc.contains(&new_base_tip)
-                && !merged_set.contains(item.old_base_ref.as_str())
-            {
+            let Some(to_replay) = plan_branch_replay(
+                cache.store(),
+                &old_tip,
+                orig_old_base_tip.as_ref(),
+                &new_base_tip,
+                merged_set.contains(item.old_base_ref.as_str()),
+                &mut orig_base_ancestors,
+                &mut change_cache,
+            )?
+            else {
                 continue;
-            }
+            };
+            let excluded = orig_old_base_tip
+                .as_ref()
+                .and_then(|tip| orig_base_ancestors.get(tip))
+                .unwrap_or(&empty_excluded);
 
-            let excluded = orig_ancestors
-                .get(&item.old_base_ref)
-                .cloned()
-                .unwrap_or_default();
-            let to_replay: HashSet<ObjectId> = old_branch_anc
-                .iter()
-                .filter(|id| !excluded.contains(*id))
-                .cloned()
-                .collect();
-            if to_replay.is_empty() {
-                continue;
-            }
-            let order = topo_sort(batch, &to_replay)?;
+            let order = topo_sort_cached(cache.store(), &to_replay, &mut change_cache)?;
             let mut branch_had_conflict = false;
             for rev_id in &order {
-                let change = load_change(cache.store(), rev_id)?;
+                let change = load_change_cached(cache.store(), rev_id, &mut change_cache)?.clone();
                 let mut new_parents = Vec::new();
                 for parent in &change.parents {
                     if let Some(mapped) = rewritten.get(parent) {
@@ -555,15 +594,17 @@ fn apply_local_sync(
     )?;
 
     if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
+        let (_, wc_state, cached_trees) = checkout::checkout_with_state(
             &repo,
             &mut idx,
             &signer,
             &old_wc_change.tree,
             &next_wc_tree,
             bridge.take_wc_state(),
+            bridge.take_cached_trees(),
         )?;
         bridge.set_wc_state(wc_state);
+        bridge.set_cached_trees(cached_trees);
     }
 
     if active_was_pruned {
@@ -592,6 +633,73 @@ fn apply_local_sync(
         rebased,
         conflicts: conflict_branches,
     })
+}
+
+/// Computes the bounded set of revisions to replay for one surviving stack
+/// branch during `apply_local_sync`, returning `Ok(None)` when the branch
+/// already descends from `new_base_tip` (and its old base was not merged) or
+/// has no revisions above `orig_old_base_tip`.
+pub(super) fn plan_branch_replay(
+    store: &dyn ObjectStore,
+    old_tip: &ObjectId,
+    orig_old_base_tip: Option<&ObjectId>,
+    new_base_tip: &ObjectId,
+    old_base_merged: bool,
+    orig_base_ancestors: &mut HashMap<ObjectId, HashSet<ObjectId>>,
+    change_cache: &mut HashMap<ObjectId, Change>,
+) -> Result<Option<HashSet<ObjectId>>, CliError> {
+    let empty_excluded = HashSet::new();
+    let excluded = if let Some(base_tip) = orig_old_base_tip {
+        if !orig_base_ancestors.contains_key(base_tip) {
+            let anc = ancestors_of_cached(store, [base_tip.clone()], change_cache)?;
+            orig_base_ancestors.insert(base_tip.clone(), anc);
+        }
+        orig_base_ancestors.get(base_tip).unwrap_or(&empty_excluded)
+    } else {
+        &empty_excluded
+    };
+
+    let to_replay = ancestors_of_bounded_cached(store, [old_tip.clone()], excluded, change_cache)?;
+
+    if !old_base_merged {
+        let already_descends = if old_tip == new_base_tip || to_replay.contains(new_base_tip) {
+            true
+        } else if excluded.contains(new_base_tip) {
+            if orig_old_base_tip == Some(new_base_tip) {
+                // `new_base_tip` is the tip of `excluded`; by DAG acyclicity it is
+                // an ancestor of `old_tip` iff `old_tip == new_base_tip` (handled
+                // above) or a commit in `to_replay` has `new_base_tip` as a parent.
+                to_replay.iter().any(|rev_id| {
+                    change_cache
+                        .get(rev_id)
+                        .is_some_and(|c| c.parents.contains(new_base_tip))
+                })
+            } else {
+                let boundary_roots: Vec<ObjectId> = if excluded.contains(old_tip) {
+                    vec![old_tip.clone()]
+                } else {
+                    to_replay
+                        .iter()
+                        .filter_map(|rev_id| change_cache.get(rev_id))
+                        .flat_map(|c| c.parents.iter())
+                        .filter(|p| excluded.contains(*p))
+                        .cloned()
+                        .collect()
+                };
+                ancestors_of_cached(store, boundary_roots, change_cache)?.contains(new_base_tip)
+            }
+        } else {
+            false
+        };
+        if already_descends {
+            return Ok(None);
+        }
+    }
+
+    if to_replay.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(to_replay))
 }
 
 fn replay_revision(
@@ -692,6 +800,7 @@ fn render_sync_output(
     pushed: &[String],
     retargeted: &[RetargetOutcome],
     conflicts: &[String],
+    warnings: &[String],
 ) -> Result<(), CliError> {
     if ctx.is_json() {
         let retarget_json: Vec<Json> = retargeted
@@ -727,9 +836,18 @@ fn render_sync_output(
                 "conflicts",
                 Json::Array(conflicts.iter().map(Json::text).collect()),
             ),
+            (
+                "warnings",
+                Json::Array(warnings.iter().map(Json::text).collect()),
+            ),
         ]);
         ctx.print_stdout(&json::success("pr sync", data))
     } else {
+        if !ctx.presentation().is_quiet() {
+            for warning in warnings {
+                ctx.write_warning(warning);
+            }
+        }
         let mut out = String::new();
         let _ = writeln!(out, "Synced stack against {remote}/{trunk}:");
         if pruned.is_empty() && rebased.is_empty() && retargeted.is_empty() {

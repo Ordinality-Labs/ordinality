@@ -21,19 +21,21 @@ import zipfile
 from pathlib import Path
 
 try:
-    from scripts.release_workflow_test_support import (
+    from scripts.automation.harness_helpers import extract_workflow_job_body
+    from scripts.automation.release_workflow_test_support import (
         assert_preview_workflow_publish_isolation,
         assert_release_contract_guards_catch_regressions,
         assert_release_preview_tag_disjointness,
     )
 except ModuleNotFoundError:
+    from harness_helpers import extract_workflow_job_body
     from release_workflow_test_support import (
         assert_preview_workflow_publish_isolation,
         assert_release_contract_guards_catch_regressions,
         assert_release_preview_tag_disjointness,
     )
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 FETCH_SCRIPT = ROOT / "actions" / "fetch-preview-binary.sh"
 PREVIEW_WORKFLOW = ROOT / ".github" / "workflows" / "preview-release.yml"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
@@ -630,6 +632,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("readelf -SW", text)
         self.assertIn(r"\.symtab", text)
         self.assertIn(r"\.strtab", text)
+        self.assertIn("15728640", text)
         self.assertIn("pqvcs-sign/https-transport", text)
         self.assertIn('"https_transport":true', text)
         self.assertIn("5505024", text)
@@ -642,6 +645,8 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("(RELR)", dockerfile_text)
         self.assertIn("(RELRSZ)", dockerfile_text)
         self.assertIn("readelf -SW", dockerfile_text)
+        self.assertIn("15728640", dockerfile_text)
+        self.assertIn("14680064", dockerfile_text)
         self.assertIn("pqvcs-sign/https-transport", dockerfile_text)
         self.assertIn("4456448", dockerfile_text)
         self.assertIn("5505024", dockerfile_text)
@@ -649,30 +654,26 @@ class PreviewReleaseContractTests(unittest.TestCase):
     def test_preview_release_enables_hosted_client_and_smoke_tests_on_all_targets(self) -> None:
         text = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in preview-release.yml")
-            assert match is not None
-            return match.group(1)
-
         hosted_subcommands = ("login", "policy-pull", "proof-push", "sync-status")
 
         for unix_job in ("build_linux", "build_macos"):
-            body = job_body(unix_job)
+            body = extract_workflow_job_body(
+                text, unix_job, workflow_label="preview-release.yml"
+            )
             self.assertIn("--features pqvcs-cli/hosted-client", body, unix_job)
             self.assertIn("hosted --help", body, unix_job)
 
-        win_arm64_body = job_body("build_windows_arm64")
+        win_arm64_body = extract_workflow_job_body(
+            text, "build_windows_arm64", workflow_label="preview-release.yml"
+        )
         self.assertIn("--features pqvcs-cli/hosted-client", win_arm64_body)
         self.assertIn("ord.exe hosted --help", win_arm64_body)
         for sub in hosted_subcommands:
             self.assertIn(sub, win_arm64_body)
 
-        win_x64_body = job_body("build_windows")
+        win_x64_body = extract_workflow_job_body(
+            text, "build_windows", workflow_label="preview-release.yml"
+        )
         self.assertIn("-Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport'", win_x64_body)
         self.assertIn("ord.exe hosted --help", win_x64_body)
         for sub in hosted_subcommands:
@@ -695,15 +696,25 @@ class PreviewReleaseContractTests(unittest.TestCase):
 
         cargo_toml = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
         dist = cargo_toml["profile"]["release-dist"]
+        self.assertEqual(dist.get("opt-level"), "s")
         self.assertEqual(dist.get("strip"), "symbols")
         pkgs = dist.get("package", {})
         for bin_pkg in ("pqvcs-cli", "pqvcs-sign"):
-            self.assertEqual(pkgs[bin_pkg].get("opt-level"), "s")
-            self.assertEqual(pkgs[bin_pkg].get("strip"), "symbols")
-        for cli_pkg in ("clap", "clap_builder", "clap_complete", "anstream", "anstyle"):
-            self.assertEqual(pkgs[cli_pkg].get("opt-level"), "s")
-        for hot_pkg in ("pqvcs-kernel", "pqvcs-keystore", "aws-lc-rs", "aws-lc-sys"):
-            self.assertNotIn(hot_pkg, pkgs)
+            self.assertNotIn(bin_pkg, pkgs)
+        for cli_pkg in ("clap", "clap_builder", "clap_complete", "clap_mangen", "roff", "anstream", "anstyle"):
+            self.assertNotIn(cli_pkg, pkgs)
+        for hot_pkg in (
+            "pqvcs-kernel",
+            "pqvcs-keystore",
+            "pqvcs-proof-verifier",
+            "aws-lc-rs",
+            "aws-lc-sys",
+            "sha2",
+            "fastcdc",
+            "crc32c",
+            "lz4_flex",
+        ):
+            self.assertEqual(pkgs.get(hot_pkg, {}).get("opt-level"), 3, hot_pkg)
 
         cargo_cfg = tomllib.loads((ROOT / ".cargo" / "config.toml").read_text(encoding="utf-8"))
         cargo_env = cargo_cfg.get("env", {})
@@ -716,45 +727,36 @@ class PreviewReleaseContractTests(unittest.TestCase):
                 targets.get(linux_target, {}).get("rustflags", []),
             )
 
-        sign_bin = ROOT / "target" / "release-dist" / "pqvcs-sign"
-        if sys.platform.startswith("linux") and sign_bin.is_file() and shutil.which("readelf"):
-            secs = subprocess.run(
-                ["readelf", "-SW", str(sign_bin)],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout
-            self.assertIsNone(re.search(r"\s\.symtab\s", secs), "pqvcs-sign must not contain .symtab")
-            self.assertIsNone(re.search(r"\s\.strtab\s", secs), "pqvcs-sign must not contain .strtab")
-            dyn = subprocess.run(
-                ["readelf", "-d", str(sign_bin)],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout
-            self.assertIn("(RELR)", dyn)
-            self.assertIn("(RELRSZ)", dyn)
-            self.assertLessEqual(sign_bin.stat().st_size, 5_505_024)
+        for bin_name, limit in (("ord", 15_728_640), ("pqvcs-sign", 5_505_024)):
+            bin_path = ROOT / "target" / "release-dist" / bin_name
+            if sys.platform.startswith("linux") and bin_path.is_file() and shutil.which("readelf"):
+                secs = subprocess.run(
+                    ["readelf", "-SW", str(bin_path)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+                self.assertIsNone(re.search(r"\s\.symtab\s", secs), f"{bin_name} must not contain .symtab")
+                self.assertIsNone(re.search(r"\s\.strtab\s", secs), f"{bin_name} must not contain .strtab")
+                dyn = subprocess.run(
+                    ["readelf", "-d", str(bin_path)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+                self.assertIn("(RELR)", dyn)
+                self.assertIn("(RELRSZ)", dyn)
+                self.assertLessEqual(bin_path.stat().st_size, limit)
 
     def test_cold_runner_jobs_omit_setup_rust_toolchain(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
-        sign_cold_body = job_body("linux_sign_action_cold")
+        sign_cold_body = extract_workflow_job_body(text, "linux_sign_action_cold")
         self.assertNotIn("./actions/setup-rust-toolchain", sign_cold_body)
         self.assertIn('build-from-source: "true"', sign_cold_body)
         self.assertIn("fetch-preview-binary.sh", sign_cold_body)
 
-        verify_cold_body = job_body("linux_verify_proof_action_cold")
+        verify_cold_body = extract_workflow_job_body(text, "linux_verify_proof_action_cold")
         self.assertIn("needs: [scope]", verify_cold_body)
         self.assertNotIn("./actions/setup-rust-toolchain", verify_cold_body)
         self.assertNotIn("sccache", verify_cold_body)
@@ -764,7 +766,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn('build-from-source: "true"', verify_cold_body)
         self.assertIn("fetch-preview-binary.sh", verify_cold_body)
 
-        sign_cold_body = job_body("linux_sign_action_cold")
+        sign_cold_body = extract_workflow_job_body(text, "linux_sign_action_cold")
         self.assertIn("needs: [scope]", sign_cold_body)
         self.assertNotIn("sign-action-cold-fixtures", sign_cold_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_cold_body)
@@ -774,7 +776,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
             sign_cold_body.index("id: sign_binary"),
         )
 
-        linux_body = job_body("linux")
+        linux_body = extract_workflow_job_body(text, "linux")
         self.assertIn("linux_sign_action_cold", linux_body)
         self.assertIn("linux_verify_proof_action_cold", linux_body)
 
@@ -831,13 +833,25 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("GH_TOKEN: ${{ inputs.token }}", step_body)
         self.assertIn("GITHUB_TOKEN: ${{ inputs.token }}", step_body)
 
-    def test_release_dist_profile_cold_crate_overrides(self) -> None:
-        packages = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["profile"]["release-dist"]["package"]
-        for crate in ("clap", "clap_complete", "clap_builder", "anstream", "anstyle", "anstyle-parse", "anstyle-query", "clap_lex", "strsim",
-                      "pqvcs-cli-bridge-api", "pqvcs-wire", "pqvcs-wire-proofs", "pqvcs-server-error", "pqvcs-path-guard"):
-            self.assertEqual(packages.get(crate, {}).get("opt-level"), "s", crate)
-        for hot in ("pqvcs-kernel", "pqvcs-keystore", "pqvcs-proof-verifier", "aws-lc-rs", "aws-lc-sys", "fastcdc", "crc32c", "lz4_flex"):
-            self.assertNotIn(hot, packages, hot)
+    def test_release_dist_profile_hot_crate_overrides(self) -> None:
+        dist = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["profile"]["release-dist"]
+        self.assertEqual(dist.get("opt-level"), "s")
+        self.assertEqual(dist.get("strip"), "symbols")
+        packages = dist.get("package", {})
+        expected_hot = {
+            "pqvcs-kernel",
+            "pqvcs-keystore",
+            "pqvcs-proof-verifier",
+            "aws-lc-rs",
+            "aws-lc-sys",
+            "sha2",
+            "fastcdc",
+            "crc32c",
+            "lz4_flex",
+        }
+        self.assertEqual(set(packages.keys()), expected_hot)
+        for hot in expected_hot:
+            self.assertEqual(packages[hot], {"opt-level": 3}, hot)
 
 
 if __name__ == "__main__":

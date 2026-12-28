@@ -29,12 +29,14 @@ RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-rel
             sign_json="$(target/release-dist/pqvcs-sign --version --json)"; \
             printf "%s\n" "$sign_json"; \
             printf "%s\n" "$sign_json" | grep -Fq "\"https_transport\":false" || { echo "Expected https_transport:false for ORD_OFFLINE_ONLY=true" >&2; exit 1; }; \
+            ord_limit=14680064; \
             sign_limit=4456448; \
         else \
             cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport; \
             sign_json="$(target/release-dist/pqvcs-sign --version --json)"; \
             printf "%s\n" "$sign_json"; \
             printf "%s\n" "$sign_json" | grep -Fq "\"https_transport\":true" || { echo "Expected https_transport:true for standard container build" >&2; exit 1; }; \
+            ord_limit=15728640; \
             sign_limit=5505024; \
         fi; \
         for bin in target/release-dist/ord target/release-dist/pqvcs-sign; do \
@@ -46,6 +48,8 @@ RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-rel
             printf "%s\n" "$secs" | grep -Eq "[[:space:]]\.strtab[[:space:]]" && { echo "Unstripped .strtab in $bin" >&2; exit 1; }; \
             true; \
         done; \
+        ord_size="$(wc -c < target/release-dist/ord)"; \
+        [ "$ord_size" -le "$ord_limit" ] || { echo "ord size regression: $ord_size > $ord_limit" >&2; exit 1; }; \
         sign_size="$(wc -c < target/release-dist/pqvcs-sign)"; \
         [ "$sign_size" -le "$sign_limit" ] || { echo "pqvcs-sign size regression: $sign_size > $sign_limit" >&2; exit 1; } \
     '

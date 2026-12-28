@@ -494,13 +494,14 @@ impl<'a> FsStoreBatch<'a> {
         let (temp, mut file) = create_temp(&dir)?;
         #[cfg(debug_assertions)]
         stage_write_hook::run();
-        if let Err(e) = file.write_all(encoded) {
+        let disk_bytes = super::loose::encode_loose_bytes(encoded);
+        if let Err(e) = file.write_all(&disk_bytes) {
             drop(file);
             let _ = fs::remove_file(&temp);
             return Err(e.into());
         }
 
-        let encoded_len = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
+        let encoded_len = u64::try_from(disk_bytes.len()).unwrap_or(u64::MAX);
         #[cfg(target_os = "linux")]
         {
             let mut files_to_drop = Vec::new();
@@ -700,7 +701,8 @@ fn read_staged_or_store_with(
             Err(e) if e.kind() == io::ErrorKind::NotFound => return read_store(),
             Err(e) => return Err(e.into()),
         };
-        return verified(id, bytes);
+        let canonical = super::loose::decode_loose_bytes(id, bytes)?;
+        return verified(id, canonical);
     }
     read_store()
 }

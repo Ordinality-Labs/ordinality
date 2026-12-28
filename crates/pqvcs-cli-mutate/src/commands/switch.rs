@@ -190,6 +190,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
             ops: &pending_ops,
             batch: Some(batch),
             wc_state: Some(scan.state),
+            cached_trees: bridge.take_cached_trees(),
             head_transition: Some(HeadTransition {
                 before: before_head,
                 next: plan.next_head.clone(),
@@ -199,6 +200,9 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
     }
 
     let op = tx_res.op;

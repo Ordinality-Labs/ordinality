@@ -443,12 +443,16 @@ fn push_with_terminal_and_input(
             ops: &pending_ops,
             batch: Some(batch),
             wc_state: Some(scan.state),
+            cached_trees: bridge.take_cached_trees(),
             head_transition: None,
             skip_checkout: false,
         },
     )?;
     if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
     }
     let op = tx_res.op;
 
@@ -715,12 +719,16 @@ pub(crate) fn apply_or_pop(
             ops: &pending_ops,
             batch: Some(batch),
             wc_state: Some(scan.state),
+            cached_trees: bridge.take_cached_trees(),
             head_transition: None,
             skip_checkout: !needs_checkout,
         },
     )?;
     if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
     }
     let op = tx_res.op;
 

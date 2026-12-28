@@ -24,6 +24,7 @@ use std::sync::Arc;
 mod batch;
 #[cfg(debug_assertions)]
 mod batch_hooks;
+mod loose;
 mod loose_counter;
 mod sync_pool;
 
@@ -40,6 +41,10 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[doc(hidden)]
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
+pub use loose::{
+    decode_loose_bytes as decode_loose_object_bytes, decode_loose_sha384_bytes,
+    decode_loose_sha384_hex, materialize_decoded_sha384_dir,
+};
 pub use loose_counter::LooseObjectStats;
 #[cfg(debug_assertions)]
 use sync_pool::MAX_SYNC_WORKERS;
@@ -253,7 +258,10 @@ impl FsStore {
 
     fn read_loose_or_pack_fallback(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
         match self.read_loose_object(id) {
-            Ok(bytes) => verified(id, bytes),
+            Ok(bytes) => {
+                let canonical = loose::decode_loose_bytes(id, bytes)?;
+                verified(id, canonical)
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => match self.pack_cache.get(id)? {
                 Some(bytes) => Ok(bytes),
                 None => Err(KernelError::NotFound(id.clone())),
@@ -896,7 +904,9 @@ pub mod synced {
 /// behind after an unclean shutdown), so the caller can atomically replace it.
 pub(super) fn existing_loose_object_is_valid(path: &Path, id: &ObjectId) -> io::Result<bool> {
     match read_object(path) {
-        Ok(bytes) => Ok(verified(id, bytes).is_ok()),
+        Ok(bytes) => Ok(loose::decode_loose_bytes(id, bytes)
+            .and_then(|canonical| verified(id, canonical))
+            .is_ok()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
@@ -911,13 +921,16 @@ impl ObjectStore for FsStore {
         let path = self.object_path(&id);
         if path.try_exists()? {
             if !existing_loose_object_is_valid(&path, &id)? {
-                write_atomically(&path, encoded)?;
+                let disk_bytes = loose::encode_loose_bytes(encoded);
+                write_atomically(&path, &disk_bytes)?;
             }
         } else if !self.pack_contains(&id)? {
             // Two writers racing on the same new object both rename identical
             // bytes into place, so the result is the same either way.
-            write_atomically(&path, encoded)?;
-            self.record_loose_objects_added(1, encoded_len);
+            let disk_bytes = loose::encode_loose_bytes(encoded);
+            let disk_len = u64::try_from(disk_bytes.len()).unwrap_or(u64::MAX);
+            write_atomically(&path, &disk_bytes)?;
+            self.record_loose_objects_added(1, disk_len);
         }
         Ok(id)
     }
