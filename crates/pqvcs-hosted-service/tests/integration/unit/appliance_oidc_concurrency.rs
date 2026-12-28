@@ -433,3 +433,235 @@ fn oidc_server_concurrent_login_and_user_revoke_preserve_state_integrity() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn oidc_denied_logins_record_audit_events_without_acquiring_iam_lock() {
+    use pqvcs_hosted_service::appliance::{
+        exchange_oidc_token, export_audit_jsonl, generate_es256_signing_key, sign_es256_jwt,
+    };
+    use serde_json::{json, Value};
+    use std::fs::OpenOptions;
+
+    let (dir, _ca_der, jwts, _cfg, now_ms) = setup_oidc_appliance("pqvcs-oidc-deny-unlocked", 1);
+    let now_secs = now_ms / 1000;
+
+    // Hold an exclusive OS file lock on `.iam-state.lock` to prove denied logins
+    // record `host-deny-scope` and `host-deny-license` without acquiring it.
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join(".iam-state.lock"))
+        .expect("open .iam-state.lock");
+    lock_file
+        .lock()
+        .expect("acquire exclusive lock on .iam-state.lock");
+
+    // 1. Invalid JWT -> host-deny-scope without touching .iam-state.lock.
+    let err_jwt = exchange_oidc_token(&dir, "not.a.valid.jwt", None, now_ms)
+        .expect_err("invalid JWT must be denied");
+    assert!(
+        err_jwt.contains("host-deny-scope"),
+        "expected host-deny-scope, got: {err_jwt}"
+    );
+
+    // 2. Valid JWT signed by wrong key -> host-deny-scope without touching .iam-state.lock.
+    let rogue_key = generate_es256_signing_key().expect("es256 key");
+    let rogue_claims = json!({
+        "iss": "https://idp.example.com",
+        "aud": "ordinality-appliance",
+        "sub": "outsider@example.com",
+        "email": "outsider@example.com",
+        "groups": ["contractors"],
+        "iat": now_secs.saturating_sub(10),
+        "exp": now_secs + 600,
+    });
+    let (rogue_jwt, _) = sign_es256_jwt(&rogue_key, "idp-key-1", &rogue_claims).expect("sign");
+    let err_rogue =
+        exchange_oidc_token(&dir, &rogue_jwt, None, now_ms).expect_err("rogue JWT must be denied");
+    assert!(
+        err_rogue.contains("host-deny-scope"),
+        "expected host-deny-scope, got: {err_rogue}"
+    );
+
+    // 3. Valid JWT with missing license file -> host-deny-license without touching .iam-state.lock.
+    fs::remove_file(dir.join("license.txt")).expect("remove license.txt");
+    let err_lic = exchange_oidc_token(&dir, &jwts[0], None, now_ms)
+        .expect_err("missing license must be denied");
+    assert!(
+        err_lic.contains("ERR_LICENSE_MISSING"),
+        "expected ERR_LICENSE_MISSING, got: {err_lic}"
+    );
+
+    drop(lock_file);
+
+    let jsonl = export_audit_jsonl(&dir, None).expect("export SIEM JSONL");
+    let records: Vec<Value> = jsonl
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("valid JSONL"))
+        .collect();
+    let deny_scope_count = records
+        .iter()
+        .filter(|r| {
+            r["action"].as_str() == Some("oidc-login")
+                && r["outcome"].as_str() == Some("host-deny-scope")
+        })
+        .count();
+    let deny_license_count = records
+        .iter()
+        .filter(|r| {
+            r["action"].as_str() == Some("oidc-login")
+                && r["outcome"].as_str() == Some("host-deny-license")
+        })
+        .count();
+    assert_eq!(deny_scope_count, 2);
+    assert_eq!(deny_license_count, 1);
+
+    let mut expected_prev = hex::encode([0u8; 48]);
+    for rec in &records {
+        assert_eq!(rec["prev_digest"].as_str(), Some(expected_prev.as_str()));
+        expected_prev = rec["event_digest"]
+            .as_str()
+            .expect("event_digest")
+            .to_owned();
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn oidc_concurrent_logins_strictly_enforce_seat_quota_and_preserve_audit_chain() {
+    use pqvcs_hosted_service::appliance::{export_audit_jsonl, load_iam_state, OidcExchangeServer};
+    use pqvcs_hosted_service::license::{
+        ApplianceLicensePayload, EnterpriseEntitlement, LicenseTier, SignedApplianceLicense,
+    };
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::record::PublicKeyFile;
+    use serde_json::{json, Value};
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const CONCURRENCY: usize = 6;
+    const MAX_SEATS: u64 = 2;
+    let (dir, ca_der, jwts, _cfg, now_ms) =
+        setup_oidc_appliance("pqvcs-oidc-seat-quota", CONCURRENCY);
+    let initial_state = load_iam_state(&dir).expect("load initial iam state");
+    let team_id: [u8; 16] = hex::decode(&initial_state.team_id_hex)
+        .expect("team_id hex")
+        .try_into()
+        .expect("16 bytes");
+
+    // Replace pilot license with a 2-seat enterprise license.
+    let issuer = KeyPair::generate_exportable(Profile::Strict)
+        .expect("ml-dsa-87 keygen")
+        .0;
+    let pub_bytes = PublicKeyFile {
+        key: issuer.public().clone(),
+    }
+    .encode()
+    .expect("encode issuer public key");
+    fs::write(dir.join("keys").join("license-issuer.pub"), pub_bytes).expect("write issuer pub");
+    let payload = ApplianceLicensePayload {
+        tenant_id: team_id,
+        tier: LicenseTier::Enterprise,
+        max_seats: MAX_SEATS,
+        max_repos: 10,
+        issued_at_ms: now_ms.saturating_sub(60_000),
+        expires_at_ms: now_ms + 86_400_000,
+        grace_window_ms: 86_400_000,
+        entitlements: EnterpriseEntitlement::all_set(),
+    };
+    let signed = SignedApplianceLicense::sign(payload, &issuer).expect("sign license");
+    fs::write(
+        dir.join("license.txt"),
+        signed.encode_text().expect("encode license"),
+    )
+    .expect("write license.txt");
+
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind OIDC server");
+    let handle = server.spawn().expect("spawn OIDC server");
+    let addr = handle.addr();
+    let ca_der = Arc::new(ca_der);
+    let barrier = Arc::new(Barrier::new(CONCURRENCY));
+
+    let workers: Vec<_> = jwts
+        .into_iter()
+        .map(|jwt| {
+            let ca = Arc::clone(&ca_der);
+            let b = Arc::clone(&barrier);
+            thread::spawn(move || {
+                let body = json!({"id_token": jwt}).to_string();
+                let req = format!(
+                    "POST /v1/oidc/exchange HTTP/1.1\r\nHost: appliance.ordinality.local\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                b.wait();
+                tls13_http_request(addr, &ca, "appliance.ordinality.local", &req)
+            })
+        })
+        .collect();
+
+    let mut accepted = 0usize;
+    let mut quota_denied = 0usize;
+    for w in workers {
+        let (status, body) = w.join().expect("worker thread");
+        if status == 200 {
+            accepted += 1;
+        } else if status == 403 && body.contains("ERR_LICENSE_QUOTA_EXCEEDED") {
+            quota_denied += 1;
+        } else {
+            panic!("unexpected response ({status}): {body}");
+        }
+    }
+    handle.shutdown();
+
+    assert_eq!(accepted, MAX_SEATS as usize);
+    assert_eq!(quota_denied, CONCURRENCY - MAX_SEATS as usize);
+
+    let final_state = load_iam_state(&dir).expect("load final iam state");
+    assert_eq!(final_state.issued_credentials.len(), MAX_SEATS as usize);
+    assert_eq!(
+        final_state.next_cert_serial,
+        initial_state.next_cert_serial + MAX_SEATS
+    );
+
+    let jsonl = export_audit_jsonl(&dir, None).expect("export SIEM JSONL");
+    let records: Vec<Value> = jsonl
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("valid JSONL"))
+        .collect();
+    let accepted_audit = records
+        .iter()
+        .filter(|r| {
+            r["action"].as_str() == Some("oidc-login")
+                && r["outcome"].as_str() == Some("host-accepted")
+        })
+        .count();
+    let denied_audit = records
+        .iter()
+        .filter(|r| {
+            r["action"].as_str() == Some("oidc-login")
+                && r["outcome"].as_str() == Some("host-deny-license")
+        })
+        .count();
+    assert_eq!(accepted_audit, MAX_SEATS as usize);
+    assert_eq!(denied_audit, CONCURRENCY - MAX_SEATS as usize);
+
+    let mut expected_prev = hex::encode([0u8; 48]);
+    for rec in &records {
+        assert_eq!(rec["prev_digest"].as_str(), Some(expected_prev.as_str()));
+        expected_prev = rec["event_digest"]
+            .as_str()
+            .expect("event_digest")
+            .to_owned();
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -1,8 +1,12 @@
 //! Offline license authorization and active seat counting helpers for appliance IAM.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
+use aws_lc_rs::digest::{Context, SHA384};
 use serde_json::Value;
 
 use super::iam::load_service_config_json;
@@ -10,6 +14,126 @@ use super::iam_types::ApplianceIamState;
 use crate::license::{
     load_and_verify_license, LicenseError, LicenseStatus, VerifiedApplianceLicense,
 };
+
+/// Window within which file mtime may not yet have ticked on coarse-timestamp
+/// filesystems (e.g. Linux `CLOCK_REALTIME_COARSE`), requiring a fast content
+/// digest check before accepting a metadata match.
+const RACY_MTIME_WINDOW: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileMetadataKey {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl FileMetadataKey {
+    fn from_path(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+                ctime: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            })
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedVerifiedLicense {
+    license_meta: FileMetadataKey,
+    issuer_meta: FileMetadataKey,
+    content_digest: [u8; 48],
+    license: VerifiedApplianceLicense,
+}
+
+#[derive(Debug, Clone)]
+struct CachedApplianceLicense {
+    service_config_meta: Option<FileMetadataKey>,
+    license_path: PathBuf,
+    issuer_path: PathBuf,
+    verified: Option<CachedVerifiedLicense>,
+}
+
+fn license_cache() -> &'static Mutex<BTreeMap<PathBuf, CachedApplianceLicense>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, CachedApplianceLicense>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+#[cfg(test)]
+fn verify_counts() -> &'static Mutex<BTreeMap<PathBuf, usize>> {
+    static COUNTS: OnceLock<Mutex<BTreeMap<PathBuf, usize>>> = OnceLock::new();
+    COUNTS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+#[cfg(test)]
+pub(super) fn license_verify_count_for(appliance_dir: &Path) -> usize {
+    let key = canonical_appliance_dir(appliance_dir);
+    verify_counts()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn canonical_appliance_dir(appliance_dir: &Path) -> PathBuf {
+    fs::canonicalize(appliance_dir).unwrap_or_else(|_| appliance_dir.to_path_buf())
+}
+
+fn is_racy_mtime(modified: Option<SystemTime>, now: SystemTime) -> bool {
+    match modified {
+        None => true,
+        Some(m) => match now.duration_since(m) {
+            Ok(age) => age < RACY_MTIME_WINDOW,
+            Err(_) => true,
+        },
+    }
+}
+
+fn compute_license_pair_digest(license_path: &Path, issuer_path: &Path) -> Option<[u8; 48]> {
+    let license_bytes = fs::read(license_path).ok()?;
+    let issuer_bytes = fs::read(issuer_path).ok()?;
+    let mut ctx = Context::new(&SHA384);
+    ctx.update(&(license_bytes.len() as u64).to_be_bytes());
+    ctx.update(&license_bytes);
+    ctx.update(&(issuer_bytes.len() as u64).to_be_bytes());
+    ctx.update(&issuer_bytes);
+    let digest = ctx.finish();
+    <[u8; 48]>::try_from(digest.as_ref()).ok()
+}
+
+fn evict_verified_license(cache_key: &Path) {
+    let mut guard = license_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(entry) = guard.get_mut(cache_key) {
+        entry.verified = None;
+    }
+}
 
 /// Counts distinct active (non-revoked and non-expired) OIDC subjects at `now_ms`.
 pub(crate) fn count_active_oidc_seats(state: &ApplianceIamState, now_ms: u64) -> u64 {
@@ -30,11 +154,95 @@ pub(super) fn load_and_authorize_appliance_license(
     expected_tenant: [u8; 16],
     now_ms: u64,
 ) -> Result<VerifiedApplianceLicense, LicenseError> {
-    let (license_path, issuer_path) = resolve_appliance_license_paths(appliance_dir);
-    if !license_path.is_file() || !issuer_path.is_file() {
+    let cache_key = canonical_appliance_dir(appliance_dir);
+    let now = SystemTime::now();
+    let svc_cfg_meta = FileMetadataKey::from_path(&appliance_dir.join("service-config.json"));
+
+    let cached = {
+        let guard = license_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.get(&cache_key).cloned()
+    };
+
+    let (license_path, issuer_path) = match &cached {
+        Some(entry)
+            if entry.service_config_meta == svc_cfg_meta
+                && svc_cfg_meta.is_none_or(|m| !is_racy_mtime(m.modified, now)) =>
+        {
+            (entry.license_path.clone(), entry.issuer_path.clone())
+        }
+        _ => resolve_appliance_license_paths(appliance_dir),
+    };
+
+    let (Some(license_meta), Some(issuer_meta)) = (
+        FileMetadataKey::from_path(&license_path),
+        FileMetadataKey::from_path(&issuer_path),
+    ) else {
+        evict_verified_license(&cache_key);
         return Err(LicenseError::Missing);
-    }
-    let verified = load_and_verify_license(&license_path, &issuer_path)?;
+    };
+
+    let verified = if let Some(entry) = &cached
+        && entry.license_path == license_path
+        && entry.issuer_path == issuer_path
+        && let Some(cached_verified) = &entry.verified
+        && cached_verified.license_meta == license_meta
+        && cached_verified.issuer_meta == issuer_meta
+        && ((!is_racy_mtime(license_meta.modified, now)
+            && !is_racy_mtime(issuer_meta.modified, now))
+            || compute_license_pair_digest(&license_path, &issuer_path)
+                == Some(cached_verified.content_digest))
+    {
+        if entry.service_config_meta != svc_cfg_meta {
+            let mut guard = license_cache()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(current) = guard.get_mut(&cache_key)
+                && current.license_path == license_path
+                && current.issuer_path == issuer_path
+            {
+                current.service_config_meta = svc_cfg_meta;
+            }
+        }
+        cached_verified.license.clone()
+    } else {
+        let verified = match load_and_verify_license(&license_path, &issuer_path) {
+            Ok(v) => v,
+            Err(err) => {
+                evict_verified_license(&cache_key);
+                return Err(err);
+            }
+        };
+        #[cfg(test)]
+        {
+            let mut counts = verify_counts()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *counts.entry(cache_key.clone()).or_insert(0) += 1;
+        }
+        if let Some(content_digest) = compute_license_pair_digest(&license_path, &issuer_path) {
+            let mut guard = license_cache()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.insert(
+                cache_key,
+                CachedApplianceLicense {
+                    service_config_meta: svc_cfg_meta,
+                    license_path,
+                    issuer_path,
+                    verified: Some(CachedVerifiedLicense {
+                        license_meta,
+                        issuer_meta,
+                        content_digest,
+                        license: verified.clone(),
+                    }),
+                },
+            );
+        }
+        verified
+    };
+
     let payload = verified.payload();
     if payload.tenant_id != expected_tenant {
         return Err(LicenseError::TenantMismatch);
