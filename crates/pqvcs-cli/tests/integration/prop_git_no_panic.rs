@@ -36,7 +36,8 @@ use pqvcs_kernel::store::ObjectStore;
 
 use pqvcs_cli_test_support::fixture;
 use pqvcs_cli_test_support::git::{
-    git_ok, init_default_in_process, status_in_process, try_status_with_git_shim_in_process,
+    git_ok, init_default_in_process, rebase_config_cache, status_in_process,
+    try_status_with_git_shim_in_process,
 };
 use pqvcs_cli_test_support::git::{init_git, isolate_git, test_git_shim};
 use pqvcs_cli_test_support::{OrdHarness, Rng};
@@ -286,6 +287,7 @@ struct Template {
 fn instantiate(template: &Template, seed: u64) -> OrdHarness {
     let ord = OrdHarness::sharing_keys(&format!("git-no-panic-case-{seed}"), &template.ord);
     fixture::copy_dir_linking_objects(&template.ord.work(), &ord.work());
+    rebase_config_cache(&template.ord, &ord);
     ord
 }
 
