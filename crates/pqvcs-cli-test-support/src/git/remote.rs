@@ -1,7 +1,5 @@
 //! Cached bare-remote Git fixture templates for CLI integration tests.
 
-#![allow(dead_code)]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
