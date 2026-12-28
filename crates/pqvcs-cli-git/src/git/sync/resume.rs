@@ -328,6 +328,7 @@ fn resume_export_with_policy(
             false,
             None,
             None,
+            None,
         )?,
         super::IndexUpdateOutcome::Pending
     );
