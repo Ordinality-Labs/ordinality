@@ -1,9 +1,8 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::{Change, ChangeId, Tree};
 use pqvcs_kernel::store::MemoryStore;
+use pqvcs_kernel_test_support::CountingStore;
 
 use super::*;
 
@@ -32,43 +31,6 @@ fn put_change_at(
         time,
     };
     store.put(&change.encode().unwrap()).unwrap()
-}
-
-struct CountingStore {
-    inner: MemoryStore,
-    gets: AtomicUsize,
-}
-
-impl CountingStore {
-    fn new() -> Self {
-        Self {
-            inner: MemoryStore::new(HashAlgorithm::Sha384),
-            gets: AtomicUsize::new(0),
-        }
-    }
-
-    fn reset_gets(&self) {
-        self.gets.store(0, Ordering::SeqCst);
-    }
-
-    fn get_count(&self) -> usize {
-        self.gets.load(Ordering::SeqCst)
-    }
-}
-
-impl ObjectStore for CountingStore {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, pqvcs_kernel::KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, pqvcs_kernel::KernelError> {
-        self.gets.fetch_add(1, Ordering::SeqCst);
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, pqvcs_kernel::KernelError> {
-        self.inner.contains(id)
-    }
 }
 
 /// Reference naive implementation (unbounded good-ancestor walk + per-candidate BFS)
@@ -315,7 +277,7 @@ fn rejects_bad_ancestor_of_good() {
 
 #[test]
 fn bitset_dp_matches_naive_reference_on_multi_word_merge_dag() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     // Build a 150-commit merge-heavy DAG (> 2 u64 bitset words) with
     // branches, diamonds, merges, and skipped revisions.
     let mut revs = Vec::new();
@@ -356,7 +318,7 @@ fn bitset_dp_matches_naive_reference_on_multi_word_merge_dag() {
 
 #[test]
 fn bounded_wavefront_avoids_reading_history_older_than_suspect_range() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let mut revs = Vec::with_capacity(2_200);
     let mut prev = None;
     for i in 0..2_200u64 {
@@ -371,11 +333,11 @@ fn bounded_wavefront_avoids_reading_history_older_than_suspect_range() {
     let good = HashSet::from([revs[100].clone(), revs[1_999].clone()]);
     let skipped = HashSet::new();
 
-    store.reset_gets();
+    store.reset();
     let fast_plan = compute_plan(&store, &bad, &good, &skipped).unwrap();
     let fast_reads = store.get_count();
 
-    store.reset_gets();
+    store.reset();
     let ref_plan = naive_compute_plan(&store, &bad, &good, &skipped).unwrap();
     let ref_reads = store.get_count();
 
@@ -392,7 +354,7 @@ fn bounded_wavefront_avoids_reading_history_older_than_suspect_range() {
 
 #[test]
 fn rejects_bad_ancestor_of_good_under_equal_and_skewed_timestamps() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
 
     // 1. Equal timestamps: c1 (t=1) -> c2 (t=1), bad=c1, good={c2}.
     let eq1 = put_change_at(&store, vec![], "eq1", 1);
@@ -431,7 +393,7 @@ fn rejects_bad_ancestor_of_good_under_equal_and_skewed_timestamps() {
 
 #[test]
 fn is_ancestor_exits_early_and_find_descendant_of_shares_traversal() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let mut revs = Vec::with_capacity(500);
     let mut prev = None;
     for i in 0..500u64 {
@@ -443,12 +405,12 @@ fn is_ancestor_exits_early_and_find_descendant_of_shares_traversal() {
     let unrelated = put_change_at(&store, vec![], "unrelated", 999);
 
     // Self match: zero store reads.
-    store.reset_gets();
+    store.reset();
     assert!(is_ancestor(&store, &revs[499], &revs[499]).unwrap());
     assert_eq!(store.get_count(), 0);
 
     // Near ancestor: exits immediately without walking to root.
-    store.reset_gets();
+    store.reset();
     assert!(is_ancestor(&store, &revs[495], &revs[499]).unwrap());
     assert!(
         store.get_count() <= 5,
@@ -457,7 +419,7 @@ fn is_ancestor_exits_early_and_find_descendant_of_shares_traversal() {
     );
 
     // Multi-seed find_descendant_of: returns first matching descendant early.
-    store.reset_gets();
+    store.reset();
     let pair = [revs[495].clone(), revs[499].clone()];
     let found = find_descendant_of(&store, &revs[490], &pair).unwrap();
     assert_eq!(found, Some(&revs[495]));
@@ -468,7 +430,7 @@ fn is_ancestor_exits_early_and_find_descendant_of_shares_traversal() {
     );
 
     // Multi-seed negative lookup: visits shared ancestors at most once.
-    store.reset_gets();
+    store.reset();
     let seeds = [revs[100].clone(), revs[200].clone(), revs[300].clone()];
     let none = find_descendant_of(&store, &unrelated, &seeds).unwrap();
     assert_eq!(none, None);
@@ -481,7 +443,7 @@ fn is_ancestor_exits_early_and_find_descendant_of_shares_traversal() {
 
 #[test]
 fn deep_history_large_suspect_range_benchmark_regression() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     // 1,500 historical commits + 510 suspect commits with periodic merges.
     let mut prev = None;
     let mut time = 1u64;
@@ -517,13 +479,13 @@ fn deep_history_large_suspect_range_benchmark_regression() {
     let good = HashSet::from([good_rev]);
     let skipped = HashSet::new();
 
-    store.reset_gets();
+    store.reset();
     let t0 = std::time::Instant::now();
     let fast_plan = compute_plan(&store, &bad_rev, &good, &skipped).unwrap();
     let fast_elapsed = t0.elapsed();
     let fast_reads = store.get_count();
 
-    store.reset_gets();
+    store.reset();
     let t1 = std::time::Instant::now();
     let ref_plan = naive_compute_plan(&store, &bad_rev, &good, &skipped).unwrap();
     let ref_elapsed = t1.elapsed();
