@@ -7,9 +7,9 @@ use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Tab
 use ratatui::Frame;
 
 use crate::app::{App, Tab};
-use crate::modal_ui;
 use crate::model::short_id;
 use crate::sanitize::{sanitize_code_line, sanitize_display};
+use crate::ui_modals::{render_help_modal, render_modal};
 
 /// Renders the entire `ord-tui` screen for the current `App` state.
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
@@ -45,11 +45,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     render_footer(frame, app, chunks[2]);
 
     if app.show_help {
-        modal_ui::render_help_modal(frame);
-    } else if let Some(modal) = &app.undo_modal {
-        modal_ui::render_undo_modal(frame, modal);
-    } else if let Some(modal) = &app.write_modal {
-        modal_ui::render_write_modal(frame, modal);
+        render_help_modal(frame);
+    } else if let Some(modal) = &app.modal {
+        render_modal(frame, modal);
     }
 }
 
@@ -131,7 +129,7 @@ fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Working Copy Changes (Enter: Diff, b: Blame, s: Save, x: Restore) "),
+                .title(" Working Copy (Enter: Diff, b: Blame, s: Save, x: Restore) "),
         )
         .highlight_style(
             Style::default()
@@ -271,10 +269,15 @@ fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if !app.log.revisions.is_empty() {
         list_state.select(Some(app.log_selected));
     }
+    let log_title = match &app.log_revset {
+        Some(expr) => format!(
+            " Revision Graph [revset: {}] (/: Filter, d: Describe, S: Squash, R: Rebase) ",
+            sanitize_display(expr)
+        ),
+        None => " Revision Graph (/: Filter, d: Describe, S: Squash, R: Rebase) ".to_owned(),
+    };
     let list = List::new(items)
-        .block(Block::default().borders(Borders::ALL).title(
-            " Revision Graph (Enter: Diff, e: Evolog, d: Desc, S: Squash, R: Rebase, A: Abandon) ",
-        ))
+        .block(Block::default().borders(Borders::ALL).title(log_title))
         .highlight_style(
             Style::default()
                 .bg(Color::DarkGray)
@@ -590,7 +593,7 @@ fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Active Conflicts (use `ord resolve` in terminal to resolve) "),
+                .title(" Active Conflicts (t: Take Side, m: Mark Resolved) "),
         )
         .highlight_style(
             Style::default()
@@ -904,7 +907,7 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Span::raw(sanitize_display(&banner.message)),
         ])],
         None => vec![Line::from(
-            "1-8/Tab: Views | s: Save | d: Describe | B/D: Branch | w: Switch | S/R/A/x: Rewrite/Restore | ?: Help | q: Quit",
+            "1-8/Tab: Views | s: Save | d: Describe | c/n/D: Branch | u/U: Undo/Redo | r: Refresh | ?: Help | q: Quit",
         )],
     };
     let footer = Paragraph::new(lines).block(block);

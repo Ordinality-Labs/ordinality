@@ -197,7 +197,10 @@
       selectedProvenanceRevset: provKeys[0] || 'main..@',
       selectedHostedPreset: 'strict-evidence',
       selectedHostedRelease: nextRelease ? nextRelease.id : '',
-      hostedDisabledItems: { grants: {}, transfers: {}, evidence: {} }
+      hostedDisabledItems: { grants: {}, transfers: {}, evidence: {} },
+      activeWorkspaceName: 'default',
+      sparsePatterns: ['src/auth/**'],
+      bisectActive: false
     };
   }
 

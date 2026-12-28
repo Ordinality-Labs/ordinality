@@ -508,7 +508,7 @@ pub struct RehearseExcluded {
     pub reason: Option<String>,
 }
 
-/// Payload of `ord save [-m MSG] [--dry-run] --json`.
+/// Summary counts for `ord save --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SaveSummary {
     #[serde(default)]
@@ -519,6 +519,7 @@ pub struct SaveSummary {
     pub deleted: u64,
 }
 
+/// Payload of `ord save --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SaveData {
     #[serde(default)]
@@ -547,16 +548,16 @@ pub struct SaveData {
     pub proof_path: Option<String>,
 }
 
-/// Conflict entry reported by `describe`, `squash`, or `abandon`.
+/// Conflict summary per revision emitted by `describe`, `squash`, `rebase`, and `resolve --dry-run`.
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct ReshapeConflict {
+pub struct RevisionConflicts {
     #[serde(default)]
     pub revision: Option<String>,
     #[serde(default)]
     pub paths: Vec<String>,
 }
 
-/// Payload of `ord describe [-r REV] -m MSG [--dry-run] --json`.
+/// Payload of `ord describe --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct DescribeData {
     #[serde(default)]
@@ -574,10 +575,10 @@ pub struct DescribeData {
     #[serde(default)]
     pub replayed_descendants: u64,
     #[serde(default)]
-    pub conflicts: Vec<ReshapeConflict>,
+    pub conflicts: Vec<RevisionConflicts>,
 }
 
-/// Local HEAD state reported by `branch list` and `switch`.
+/// Local HEAD state emitted by `ord branch list --json` and `ord switch --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct BranchHead {
     #[serde(default)]
@@ -586,9 +587,9 @@ pub struct BranchHead {
     pub branch: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+/// Single local branch entry emitted by `ord branch list --json`.
+#[derive(Debug, Clone, Deserialize)]
 pub struct BranchInfo {
-    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub revision: String,
@@ -607,7 +608,7 @@ pub struct BranchListData {
     pub branches: Vec<BranchInfo>,
 }
 
-/// Payload of `ord branch create [-r REV] -- <name> --json`.
+/// Payload of `ord branch create --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct BranchCreateData {
     #[serde(default)]
@@ -624,7 +625,7 @@ pub struct BranchCreateData {
     pub op_id: Option<String>,
 }
 
-/// Payload of `ord branch delete -- <name> --json`.
+/// Payload of `ord branch delete --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct BranchDeleteData {
     #[serde(default)]
@@ -637,16 +638,7 @@ pub struct BranchDeleteData {
     pub op_id: Option<String>,
 }
 
-/// Planned working-copy file action reported by `switch --dry-run`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct SwitchPathChange {
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub action: String,
-}
-
-/// Payload of `ord switch [--dry-run] [--carry | --discard] -- <target> --json`.
+/// Payload of `ord switch --json` (both dry-run and apply).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SwitchData {
     #[serde(default)]
@@ -674,10 +666,101 @@ pub struct SwitchData {
     #[serde(default)]
     pub conflicts: Vec<String>,
     #[serde(default)]
-    pub paths: Vec<SwitchPathChange>,
+    pub paths: Vec<UndoFilePlan>,
 }
 
-/// Payload of `ord squash [-r REV] [-m MSG] [--dry-run] --json`.
+/// Checkout statistics emitted by `restore`, `resolve`, `undo`, and `redo`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CheckoutCounts {
+    #[serde(default)]
+    pub written: u64,
+    #[serde(default)]
+    pub removed: u64,
+    #[serde(default)]
+    pub rescued: u64,
+    #[serde(default)]
+    pub unmaterialized: u64,
+    #[serde(default)]
+    pub pending: u64,
+}
+
+/// Working-copy diff summary emitted by dry-run previews (`write_wc_diff_fields`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WcDiffSummary {
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub revert: u64,
+    #[serde(default)]
+    pub remove: u64,
+    #[serde(default)]
+    pub restore: u64,
+}
+
+/// Payload of `ord restore --json` (both dry-run and apply).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RestoreData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub working_copy: Option<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub checkout: Option<CheckoutCounts>,
+    #[serde(default)]
+    pub working_copy_changes: Vec<UndoFilePlan>,
+    #[serde(default)]
+    pub working_copy_summary: Option<WcDiffSummary>,
+}
+
+/// Single resolved path entry emitted by `ord resolve --take` / `--mark-resolved`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResolvedPathEntry {
+    pub path: String,
+    pub action: String,
+}
+
+/// Payload of `ord resolve --take` or `ord resolve --mark-resolved` (both dry-run and apply).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ResolveApplyData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub is_working_copy: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub resolved_revision: String,
+    #[serde(default)]
+    pub created_revisions: Vec<String>,
+    #[serde(default)]
+    pub replayed_descendants: u64,
+    #[serde(default)]
+    pub replay_conflicts: Vec<RevisionConflicts>,
+    #[serde(default)]
+    pub resolved: Vec<ResolvedPathEntry>,
+    #[serde(default)]
+    pub checkout: Option<CheckoutCounts>,
+    #[serde(default)]
+    pub working_copy_changes: Vec<UndoFilePlan>,
+    #[serde(default)]
+    pub working_copy_summary: Option<WcDiffSummary>,
+}
+
+/// Payload of `ord squash --json` (both dry-run and apply).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SquashData {
     #[serde(default)]
@@ -693,41 +776,10 @@ pub struct SquashData {
     #[serde(default)]
     pub dest_revision_prefix: String,
     #[serde(default)]
-    pub conflicts: Vec<ReshapeConflict>,
+    pub conflicts: Vec<RevisionConflicts>,
 }
 
-/// Working-copy diff entry emitted by `rebase --dry-run` and `restore --dry-run`.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct DryRunWcChange {
-    #[serde(default)]
-    pub action: String,
-    #[serde(default)]
-    pub path: String,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct DryRunWcSummary {
-    #[serde(default)]
-    pub total: u64,
-    #[serde(default)]
-    pub revert: u64,
-    #[serde(default)]
-    pub remove: u64,
-    #[serde(default)]
-    pub restore: u64,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct RebaseConflict {
-    #[serde(default)]
-    pub revision: String,
-    #[serde(default)]
-    pub is_working_copy: bool,
-    #[serde(default)]
-    pub paths: Vec<String>,
-}
-
-/// Payload of `ord rebase [-r REV] -d DEST [--dry-run] --json`.
+/// Payload of `ord rebase --json` (both dry-run and apply).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RebaseData {
     #[serde(default)]
@@ -745,30 +797,41 @@ pub struct RebaseData {
     #[serde(default)]
     pub created_revisions: Vec<String>,
     #[serde(default)]
-    pub conflicts: Vec<RebaseConflict>,
+    pub conflicts: Vec<RevisionConflicts>,
     #[serde(default)]
-    pub working_copy_changes: Vec<DryRunWcChange>,
+    pub working_copy_changes: Vec<UndoFilePlan>,
     #[serde(default)]
-    pub working_copy_summary: Option<DryRunWcSummary>,
+    pub working_copy_summary: Option<WcDiffSummary>,
 }
 
+/// Payload of general `ord undo [--dry-run] --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct RestoreCheckout {
+pub struct UndoOpData {
     #[serde(default)]
-    pub written: u64,
+    pub schema: String,
     #[serde(default)]
-    pub removed: u64,
+    pub mode: String,
     #[serde(default)]
-    pub rescued: u64,
+    pub dry_run: bool,
     #[serde(default)]
-    pub unmaterialized: u64,
+    pub op_id: Option<String>,
     #[serde(default)]
-    pub pending: u64,
+    pub target_op_id: Option<String>,
+    #[serde(default)]
+    pub target_op_type: String,
+    #[serde(default)]
+    pub working_copy: Option<String>,
+    #[serde(default)]
+    pub checkout: Option<CheckoutCounts>,
+    #[serde(default)]
+    pub working_copy_changes: Vec<UndoFilePlan>,
+    #[serde(default)]
+    pub working_copy_summary: Option<WcDiffSummary>,
 }
 
-/// Payload of `ord restore [--from REV] [--dry-run] [-- PATH...] --json`.
+/// Payload of `ord redo [--dry-run] --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct RestoreData {
+pub struct RedoOpData {
     #[serde(default)]
     pub schema: String,
     #[serde(default)]
@@ -776,20 +839,20 @@ pub struct RestoreData {
     #[serde(default)]
     pub op_id: Option<String>,
     #[serde(default)]
-    pub from: String,
+    pub target_op_id: Option<String>,
+    #[serde(default)]
+    pub target_op_type: String,
     #[serde(default)]
     pub working_copy: Option<String>,
     #[serde(default)]
-    pub paths: Vec<String>,
+    pub checkout: Option<CheckoutCounts>,
     #[serde(default)]
-    pub checkout: Option<RestoreCheckout>,
+    pub working_copy_changes: Vec<UndoFilePlan>,
     #[serde(default)]
-    pub working_copy_changes: Vec<DryRunWcChange>,
-    #[serde(default)]
-    pub working_copy_summary: Option<DryRunWcSummary>,
+    pub working_copy_summary: Option<WcDiffSummary>,
 }
 
-/// Payload of `ord abandon <REV> [--dry-run] --json`.
+/// Payload of `ord abandon [--dry-run] --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct AbandonData {
     #[serde(default)]
@@ -799,11 +862,11 @@ pub struct AbandonData {
     #[serde(default)]
     pub op_id: Option<String>,
     #[serde(default)]
-    pub abandoned_count: u64,
+    pub abandoned_count: usize,
     #[serde(default)]
-    pub replayed_descendants: u64,
+    pub replayed_descendants: usize,
     #[serde(default)]
-    pub conflicts: Vec<ReshapeConflict>,
+    pub conflicts: Vec<String>,
 }
 
 /// Shorten a hex, digest (`sha384:...`), or change ID for compact terminal display.

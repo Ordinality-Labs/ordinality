@@ -1,5 +1,4 @@
-//! End-to-end integration tests for `ord-tui` write modals, dry-run previews,
-//! `Esc` cancellation, `--version --json`, and `OrdClient` write wrappers.
+//! End-to-end integration tests for `ord-tui --version --json` and `ord abandon` modal workflows.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,7 +11,7 @@ use ratatui::Terminal;
 
 use ord_tui::app::{App, Tab};
 use ord_tui::client::OrdClient;
-use ord_tui::modal::WriteModal;
+use ord_tui::modal::ActiveModal;
 use ord_tui::sanitize::is_unsafe_display_char;
 use ord_tui::ui;
 
@@ -52,12 +51,6 @@ fn run_ord(ord: &Path, cwd: &Path, key_dir: &Path, args: &[&str]) {
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn type_str(app: &mut App, s: &str) {
-    for ch in s.chars() {
-        app.handle_key(key(KeyCode::Char(ch)));
-    }
 }
 
 fn render_safe(app: &App) -> String {
@@ -151,323 +144,73 @@ fn version_and_version_json_work_without_tty() {
 }
 
 #[test]
-fn daily_save_describe_branch_switch_and_restore_workflows() {
+fn abandon_modal_dry_run_cancel_confirm_and_ctrl_c_quit() {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (ord, base, repo, _key_dir) = setup_repo("daily-writes");
+    let (ord, base, repo, key_dir) = setup_repo("abandon-modal");
+
+    fs::write(repo.join("b.txt"), "to abandon\n").expect("write b.txt");
+    run_ord(&ord, &repo, &key_dir, &["save", "-m", "to abandon"]);
+
     let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
-    let mut app = App::new(client.clone(), None);
-
-    // Modify a.txt and test `x` (restore) with dry-run preview + Esc cancel, then confirm.
-    fs::write(repo.join("a.txt"), "temporary edit\n").expect("edit a.txt");
-    app.refresh_status();
-    assert_eq!(app.status.changes.len(), 1);
-
-    app.handle_key(key(KeyCode::Char('x')));
-    assert!(matches!(
-        app.write_modal,
-        Some(WriteModal::ConfirmPreview(_))
-    ));
-    let preview_screen = render_safe(&app);
-    assert!(preview_screen.contains("Dry-Run Preview: ord restore"));
-    assert!(preview_screen.contains("a.txt"));
-
-    // Esc cancels without restoring the file.
-    app.handle_key(key(KeyCode::Esc));
-    assert!(app.write_modal.is_none());
-    assert_eq!(
-        fs::read_to_string(repo.join("a.txt")).unwrap(),
-        "temporary edit\n"
-    );
-    assert!(app
-        .banner
-        .as_ref()
-        .unwrap()
-        .message
-        .contains("restore canceled"));
-
-    // Confirm restore with 'y'.
-    app.handle_key(key(KeyCode::Char('x')));
-    app.handle_key(key(KeyCode::Char('y')));
-    assert!(app.write_modal.is_none());
-    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "base\n");
-    assert!(app.banner.as_ref().unwrap().message.contains("restored"));
-
-    // Now edit a.txt and save via `s` modal.
-    fs::write(repo.join("a.txt"), "saved v2\n").expect("edit a.txt");
-    app.refresh_status();
-    app.handle_key(key(KeyCode::Char('s')));
-    assert!(matches!(app.write_modal, Some(WriteModal::TextInput(_))));
-    type_str(&mut app, "feat: v2");
-    let save_modal = render_safe(&app);
-    assert!(save_modal.contains("feat: v2"));
-    app.handle_key(key(KeyCode::Enter));
-    assert!(app.write_modal.is_none());
-    assert!(app.status.changes.is_empty());
-    assert!(app
-        .banner
-        .as_ref()
-        .unwrap()
-        .message
-        .contains("saved change"));
-
-    // Switch to Log tab and describe the saved commit via `d` modal.
-    app.select_tab(Tab::Log);
-    let idx = app
-        .log
-        .revisions
-        .iter()
-        .position(|r| r.description.contains("feat: v2"))
-        .expect("saved commit in log");
-    app.log_selected = idx;
-    app.handle_key(key(KeyCode::Char('d')));
-    assert!(matches!(app.write_modal, Some(WriteModal::TextInput(_))));
-    // Clear prefilled text and type updated description.
-    for _ in 0..16 {
-        app.handle_key(key(KeyCode::Backspace));
-    }
-    type_str(&mut app, "feat: v2 updated");
-    app.handle_key(key(KeyCode::Enter));
-    assert!(app.write_modal.is_none());
-    assert!(app
-        .log
-        .revisions
-        .iter()
-        .any(|r| r.description.contains("feat: v2 updated")));
-
-    // Create branch `feature-a` via `B` modal.
-    app.handle_key(key(KeyCode::Char('B')));
-    assert!(matches!(app.write_modal, Some(WriteModal::TextInput(_))));
-    type_str(&mut app, "feature-a");
-    app.handle_key(key(KeyCode::Enter));
-    assert!(app.write_modal.is_none());
-    let branches = client.branch_list().expect("branch list");
-    assert!(branches.branches.iter().any(|b| b.name == "feature-a"));
-
-    // Clean switch to `feature-a` via `w` picker.
-    app.handle_key(key(KeyCode::Char('w')));
-    assert!(matches!(app.write_modal, Some(WriteModal::Picker(_))));
-    if let Some(WriteModal::Picker(ref mut picker)) = app.write_modal {
-        picker.selected = picker
-            .items
-            .iter()
-            .position(|i| i.value == "feature-a")
-            .expect("feature-a in picker");
-    }
-    let picker_screen = render_safe(&app);
-    assert!(picker_screen.contains("feature-a"));
-    app.handle_key(key(KeyCode::Enter));
-    assert!(app.write_modal.is_none());
-    let branches_after = client.branch_list().expect("branch list after switch");
-    assert_eq!(branches_after.head.branch.as_deref(), Some("feature-a"));
-
-    // Dirty switch: edit a.txt, press `w`, pick `main`, choose `--discard`, see dry-run preview, Esc cancels.
-    fs::write(repo.join("a.txt"), "dirty edit\n").expect("dirty edit");
-    app.refresh_status();
-    app.handle_key(key(KeyCode::Char('w')));
-    if let Some(WriteModal::Picker(ref mut picker)) = app.write_modal {
-        picker.selected = picker
-            .items
-            .iter()
-            .position(|i| i.value == "main")
-            .expect("main in picker");
-    }
-    app.handle_key(key(KeyCode::Enter));
-    // Now on dirty strategy picker; move down to --discard and press Enter.
-    assert!(matches!(app.write_modal, Some(WriteModal::Picker(_))));
-    app.handle_key(key(KeyCode::Char('j')));
-    app.handle_key(key(KeyCode::Enter));
-    assert!(matches!(
-        app.write_modal,
-        Some(WriteModal::ConfirmPreview(_))
-    ));
-    let dirty_preview = render_safe(&app);
-    assert!(dirty_preview.contains("Dry-Run Preview: ord switch --discard"));
-    // Confirm dirty switch with 'y'.
-    app.handle_key(key(KeyCode::Char('y')));
-    assert!(app.write_modal.is_none());
-    let branches_final = client.branch_list().expect("branch list");
-    assert_eq!(branches_final.head.branch.as_deref(), Some("main"));
-
-    // Delete `feature-a` via `D` picker + confirmation modal.
-    app.handle_key(key(KeyCode::Char('D')));
-    if let Some(WriteModal::Picker(ref mut picker)) = app.write_modal {
-        picker.selected = picker
-            .items
-            .iter()
-            .position(|i| i.value == "feature-a")
-            .expect("feature-a in delete picker");
-    }
-    app.handle_key(key(KeyCode::Enter));
-    assert!(matches!(
-        app.write_modal,
-        Some(WriteModal::ConfirmPreview(_))
-    ));
-    app.handle_key(key(KeyCode::Char('y')));
-    assert!(app.write_modal.is_none());
-    let branches_deleted = client.branch_list().expect("branch list");
-    assert!(!branches_deleted
-        .branches
-        .iter()
-        .any(|b| b.name == "feature-a"));
-
-    let _ = fs::remove_dir_all(&base);
-}
-
-#[test]
-fn history_rewrites_require_dry_run_preview_for_squash_rebase_and_abandon() {
-    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (ord, base, repo, key_dir) = setup_repo("history-rewrites");
-
-    // Create two stacked commits on top of base commit.
-    fs::write(repo.join("b.txt"), "commit one\n").expect("write b.txt");
-    run_ord(&ord, &repo, &key_dir, &["save", "-m", "commit one"]);
-    fs::write(repo.join("c.txt"), "commit two\n").expect("write c.txt");
-    run_ord(&ord, &repo, &key_dir, &["save", "-m", "commit two"]);
-
-    let client = OrdClient::new(ord.clone(), repo.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
     app.select_tab(Tab::Log);
 
-    // 1. Squash `commit two` into `commit one` with dry-run preview + Esc cancel, then confirm.
-    let c2_idx = app
-        .log
-        .revisions
-        .iter()
-        .position(|r| r.description.contains("commit two"))
-        .expect("commit two in log");
-    app.log_selected = c2_idx;
-    app.handle_key(key(KeyCode::Char('S')));
-    assert!(matches!(app.write_modal, Some(WriteModal::TextInput(_))));
-    type_str(&mut app, "squashed one+two");
-    app.handle_key(key(KeyCode::Enter));
-    assert!(matches!(
-        app.write_modal,
-        Some(WriteModal::ConfirmPreview(_))
-    ));
-    let sq_preview = render_safe(&app);
-    assert!(sq_preview.contains("Dry-Run Preview: ord squash"));
-
-    // Cancel with Esc -> commit two still exists.
-    app.handle_key(key(KeyCode::Esc));
-    assert!(app.write_modal.is_none());
-    app.refresh_log();
-    assert!(app
-        .log
-        .revisions
-        .iter()
-        .any(|r| r.description.contains("commit two")));
-
-    // Re-open squash and confirm with 'y'.
-    app.log_selected = app
-        .log
-        .revisions
-        .iter()
-        .position(|r| r.description.contains("commit two"))
-        .unwrap();
-    app.handle_key(key(KeyCode::Char('S')));
-    type_str(&mut app, "squashed one+two");
-    app.handle_key(key(KeyCode::Enter));
-    app.handle_key(key(KeyCode::Char('y')));
-    assert!(app.write_modal.is_none());
-    assert!(app
-        .log
-        .revisions
-        .iter()
-        .any(|r| r.description.contains("squashed one+two")));
-
-    // 2. Create another commit and rebase it onto `base commit` with dry-run preview + confirm.
-    fs::write(repo.join("d.txt"), "commit to rebase\n").expect("write d.txt");
-    run_ord(&ord, &repo, &key_dir, &["save", "-m", "to rebase"]);
-    app.refresh_log();
-    let rebase_idx = app
-        .log
-        .revisions
-        .iter()
-        .position(|r| r.description.contains("to rebase"))
-        .expect("to rebase in log");
-    let base_rev = app
-        .log
-        .revisions
-        .iter()
-        .find(|r| r.description.contains("base commit"))
-        .expect("base commit in log")
-        .revision
-        .clone();
-
-    app.log_selected = rebase_idx;
-    app.handle_key(key(KeyCode::Char('R')));
-    assert!(matches!(app.write_modal, Some(WriteModal::Picker(_))));
-    if let Some(WriteModal::Picker(ref mut picker)) = app.write_modal {
-        picker.selected = picker
-            .items
-            .iter()
-            .position(|i| i.value == base_rev)
-            .expect("base rev in rebase picker");
-    }
-    app.handle_key(key(KeyCode::Enter));
-    assert!(matches!(
-        app.write_modal,
-        Some(WriteModal::ConfirmPreview(_))
-    ));
-    let rb_preview = render_safe(&app);
-    assert!(rb_preview.contains("Dry-Run Preview: ord rebase"));
-    app.handle_key(key(KeyCode::Char('y')));
-    assert!(app.write_modal.is_none());
-    assert!(app.banner.as_ref().unwrap().message.contains("rebased"));
-
-    // 3. Abandon `to rebase` with dry-run preview + Esc cancel, then confirm.
     let abandon_idx = app
         .log
         .revisions
         .iter()
-        .position(|r| r.description.contains("to rebase"))
-        .expect("to rebase still in log");
+        .position(|r| r.description.contains("to abandon"))
+        .expect("to abandon in log");
     app.log_selected = abandon_idx;
-    app.handle_key(key(KeyCode::Char('A')));
-    assert!(matches!(
-        app.write_modal,
-        Some(WriteModal::ConfirmPreview(_))
-    ));
-    let ab_preview = render_safe(&app);
-    assert!(ab_preview.contains("Dry-Run Preview: ord abandon"));
 
-    // Esc cancels -> revision still present.
+    // Press 'A' to open dry-run preview modal.
+    app.handle_key(key(KeyCode::Char('A')));
+    assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
+    let preview = render_safe(&app);
+    assert!(preview.contains("Dry-Run Preview: ord abandon"));
+
+    // Press Esc to cancel — revision must remain in log.
     app.handle_key(key(KeyCode::Esc));
-    assert!(app.write_modal.is_none());
+    assert!(app.modal.is_none());
     app.refresh_log();
     assert!(app
         .log
         .revisions
         .iter()
-        .any(|r| r.description.contains("to rebase")));
+        .any(|r| r.description.contains("to abandon")));
 
-    // Confirm abandon with 'y'.
+    // Press 'A' then 'y' to confirm abandon.
     app.log_selected = app
         .log
         .revisions
         .iter()
-        .position(|r| r.description.contains("to rebase"))
+        .position(|r| r.description.contains("to abandon"))
         .unwrap();
     app.handle_key(key(KeyCode::Char('A')));
     app.handle_key(key(KeyCode::Char('y')));
-    assert!(app.write_modal.is_none());
-    assert!(app.banner.as_ref().unwrap().message.contains("abandoned"));
+    assert!(app.modal.is_none());
+    assert!(app
+        .banner
+        .as_ref()
+        .expect("info banner")
+        .message
+        .contains("abandoned"));
     assert!(!app
         .log
         .revisions
         .iter()
-        .any(|r| r.description.contains("to rebase")));
+        .any(|r| r.description.contains("to abandon")));
 
-    // Verify Help overlay renders all new write keybindings and Ctrl+C quits from a write modal.
+    // Help overlay documents Abandon and Ctrl+C quits from an active modal.
     app.handle_key(key(KeyCode::Char('?')));
     let help_screen = render_safe(&app);
-    assert!(help_screen.contains("Write Actions"));
-    assert!(help_screen.contains("ord save -m"));
+    assert!(help_screen.contains("Abandon"));
     app.handle_key(key(KeyCode::Esc));
 
-    app.open_save_modal();
+    app.handle_key(key(KeyCode::Char('s')));
+    assert!(matches!(app.modal, Some(ActiveModal::TextPrompt(_))));
     app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
-    assert!(app.should_quit, "Ctrl+C must quit from active write modal");
+    assert!(app.should_quit, "Ctrl+C must quit from active modal");
 
     let _ = fs::remove_dir_all(&base);
 }

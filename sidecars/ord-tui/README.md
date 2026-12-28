@@ -5,8 +5,9 @@
 ## Architecture & Guardrails
 
 - **Standalone workspace**: `sidecars/ord-tui/Cargo.toml` defines its own `[workspace]`, keeping the default `ord` binary, verifier build graph, and root `Cargo.lock` completely unchanged.
-- **Zero duplicated domain logic**: All repository reads and mutations are delegated to `ord --json` subprocesses with `--lock-timeout` and `--non-interactive`.
-- **Dry-run-first history rewrites & destructive writes**: `squash`, `rebase`, `abandon`, `restore`, dirty `switch`, and agent `undo` always run `--dry-run --json` first and show a confirmation modal before executing any mutation. Pressing `Esc` cancels any modal without modifying the repository.
+- **Zero duplicated domain logic**: All repository reads and mutations are delegated to `ord --json` subprocesses with `--lock-timeout`.
+- **Read-only by default**: Inspection panes invoke read-only commands (`ord status --no-snapshot --json`, `ord log --all --json`, `ord diff --json`, `ord blame --json`, `ord evolog --json`, `ord resolve --list --json`, `ord agent list --json`, `ord verify --json`, `ord rehearse plan --json`).
+- **Dry-run-first mutations**: Destructive or history-rewriting actions (`restore`, `switch`, `squash`, `rebase`, `abandon`, `undo`, `redo`, `resolve --mark-resolved`, and `undo --run`) always run `--dry-run --json` first and display the preview in a confirmation modal before executing. Non-interactive flags (`--non-interactive`) are passed wherever supported (`save`, `switch`), and interactive external editors or prompts are never spawned inside raw mode.
 
 ## One-Command Installation
 
@@ -66,16 +67,20 @@ cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- -C /path/to/repo --ord-
 | `Enter` | Inspect diff for selected file or revision |
 | `b` (Status tab) | Open Blame for selected file |
 | `e` (Log tab) | Open Evolution Log for selected revision |
-| `s` (Status / Log) | Save working-copy changes (`ord save -m <message>`) |
-| `d` (Status / Log) | Describe revision (`ord describe -m <message>`) |
-| `B` (Status / Log) | Create branch (`ord branch create`) |
-| `D` (Status / Log) | Pick and confirm branch deletion (`ord branch delete`) |
-| `w` (Status / Log) | Switch branch (`ord switch`; dry-run `--carry`/`--discard` preview if dirty) |
-| `x` (Status tab) | Dry-run preview and restore selected file (`ord restore`) |
-| `S` (Log tab) | Dry-run preview and squash selected revision (`ord squash`) |
-| `R` (Log tab) | Pick destination, dry-run preview, and rebase selected revision (`ord rebase`) |
-| `A` (Log tab) | Dry-run preview and abandon selected revision (`ord abandon`) |
+| `s` (Status / Log tabs) | Prompt for message and run `ord save -m <msg> --non-interactive --json` |
+| `d` (Status / Log tabs) | Prompt for message and run `ord describe` on `@` or selected revision |
+| `c` (Status / Log tabs) | Open branch picker (`ord branch list --json`) and dry-run preview `ord switch --non-interactive` |
+| `n` (Status / Log tabs) | Prompt for name and create a branch (`ord branch create`) |
+| `D` (Status / Log tabs) | Open branch picker and confirm `ord branch delete` |
+| `x` (Status tab) | Dry-run preview and confirm `ord restore -- <path>` for selected file |
+| `/` (Log tab) | Filter log by revset (`ord log -r <revset> --json`; empty resets to `--all`) |
+| `S` (Log tab) | Prompt for destination and dry-run preview `ord squash` for selected revision |
+| `R` (Log tab) | Prompt for destination and dry-run preview `ord rebase` for selected revision |
+| `A` (Log tab) | Dry-run preview and confirm `ord abandon` for selected revision |
+| `t` (Conflicts tab) | Pick conflict side (`current`/`after`/`before`) and run `ord resolve --take <side>` |
+| `m` (Conflicts tab) | Dry-run preview and confirm `ord resolve --mark-resolved` for selected path |
 | `u` (Agents tab) | Dry-run preview of `ord undo --run <id>` |
+| `u` (other tabs) / `U` | Dry-run preview of `ord undo` / `ord redo` |
 | `r` | Refresh active view |
 | `?` | Toggle help overlay |
 | `Esc` | Cancel any active modal without changing the repository |
