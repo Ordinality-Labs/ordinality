@@ -49,6 +49,7 @@ use crate::output::{BatchOut, OutputMode};
 use crate::regular_file::{open_regular_file, read_signature_regular_file};
 pub(crate) use crate::sign_plan::name_bytes;
 use crate::sign_plan::{build_claims, io_error, plan, report_partial, shell_quote, verify_options};
+use crate::tlog::TlogSubmissionContext;
 use crate::verify::lpt_order;
 
 mod tlog_batch;
@@ -441,10 +442,14 @@ fn sign_batch<'a>(
     json_files: &mut Vec<SignedJsonEntry<'a>>,
 ) -> Result<(), ToolError> {
     let parsed_key = ParsedVerifyKey::from_public_key(key.public_key());
-    let tlog_pipeline = tlog_url.map(|url| TlogPipeline {
-        url,
-        ca_bundle: args.ca_bundle.as_deref(),
-    });
+    let tlog_ctx = tlog_url.map(|_| TlogSubmissionContext::default());
+    let tlog_pipeline = tlog_url
+        .zip(tlog_ctx.as_ref())
+        .map(|(url, ctx)| TlogPipeline {
+            url,
+            ca_bundle: args.ca_bundle.as_deref(),
+            ctx,
+        });
     let (staged, tlog_outcomes) = stage_batch(plans, key, &parsed_key, args, tlog_pipeline);
 
     struct PublishedItem<'a> {
