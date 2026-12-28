@@ -3,8 +3,10 @@
 use pqvcs_cli_core::prefs::{
     FixToolConfig, FixToolField, LayeredPreferences, PrefKey, Preferences,
 };
+#[cfg(unix)]
 use pqvcs_kernel::hash::HashAlgorithm;
 
+#[cfg(unix)]
 use super::runner::{FormatterCache, ToolRunOutcome};
 use super::{is_binary_or_non_utf8, matching_tools, select_tools};
 

@@ -77,7 +77,7 @@ fn upper_formatter_cmd() -> &'static str {
     }
     #[cfg(windows)]
     {
-        "python -c \"import sys; sys.stdout.write(sys.stdin.read().upper())\""
+        "python -c \"import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().upper())\""
     }
 }
 
