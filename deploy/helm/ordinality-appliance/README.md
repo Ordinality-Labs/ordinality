@@ -17,10 +17,36 @@ appliance on Kubernetes:
 
 ## Install
 
+Unconfigured installs fail closed during bootstrap with `ERR_LICENSE_MISSING`.
+Choose one of the following license modes (setting both
+`license.existingSecret` and `license.localEvaluationPilot=true` is rejected at
+render time):
+
+### Production (vendor-signed offline license)
+
+```sh
+kubectl create namespace ordinality-system --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n ordinality-system create secret generic ordinality-license \
+  --from-file=license.txt=./license.txt
+
+helm upgrade --install ordinality deploy/helm/ordinality-appliance \
+  --namespace ordinality-system \
+  --set postgres.password="$(openssl rand -hex 24)" \
+  --set license.existingSecret="ordinality-license" \
+  --set service.endpoint="appliance.internal.example.com:8443" \
+  --set service.identity="appliance.internal.example.com" \
+  --set oidc.issuer="https://idp.example.com" \
+  --set oidc.audience="ordinality-appliance" \
+  --set-file oidc.jwksJson=./jwks.json
+```
+
+### Non-production local evaluation pilot
+
 ```sh
 helm upgrade --install ordinality deploy/helm/ordinality-appliance \
   --namespace ordinality-system --create-namespace \
   --set postgres.password="$(openssl rand -hex 24)" \
+  --set license.localEvaluationPilot=true \
   --set service.endpoint="appliance.internal.example.com:8443" \
   --set service.identity="appliance.internal.example.com" \
   --set oidc.issuer="https://idp.example.com" \
