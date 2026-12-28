@@ -40,18 +40,24 @@ fn assert_ok(out: &std::process::Output, label: &str) {
 fn doctor_continues_diagnostics_when_keystore_path_is_not_a_directory() {
     let run_with_file_keystore =
         |ord: &OrdHarness, key_file: &Path, args: &[&str]| -> std::process::Output {
-            ord.command(args)
-                .env_remove("PQVCS_KEY_DIR")
-                .env("ORD_KEY_DIR", key_file)
-                .output()
-                .unwrap()
+            ord.run_in_process_with_env(
+                &ord.work(),
+                args,
+                &[
+                    ("PQVCS_KEY_DIR", None),
+                    ("ORD_KEY_DIR", Some(key_file.as_os_str())),
+                ],
+            )
         };
 
     // 1. Inside a healthy repository with `ORD_KEY_DIR` pointing to a regular file.
     let ord_healthy = OrdHarness::new("doctor-nondir-keystore-healthy");
-    assert_ok(&ord_healthy.run(["init", "--no-git"]), "init");
+    assert_ok(&ord_healthy.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord_healthy.work().join("hello.txt"), b"hello\n").unwrap();
-    assert_ok(&ord_healthy.run(["save", "-m", "initial"]), "save");
+    assert_ok(
+        &ord_healthy.run_in_process(["save", "-m", "initial"]),
+        "save",
+    );
 
     let healthy_key_file = ord_healthy.dir().join("keystore-regular-file");
     fs::write(&healthy_key_file, b"not a directory\n").unwrap();
@@ -131,7 +137,7 @@ fn doctor_continues_diagnostics_when_keystore_path_is_not_a_directory() {
 
     // 2. Inside a corrupt repository with `ORD_KEY_DIR` pointing to a regular file.
     let ord_corrupt = OrdHarness::new("doctor-nondir-keystore-corrupt");
-    assert_ok(&ord_corrupt.run(["init", "--no-git"]), "init");
+    assert_ok(&ord_corrupt.run_in_process(["init", "--no-git"]), "init");
     fs::write(
         ord_corrupt.work().join(".ord/config"),
         b"profile = invalid_value\n",
