@@ -8,8 +8,8 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::store::pack::{write_v1_pack, write_v2_pack};
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel_store::pack::{write_v1_pack, write_v2_pack};
 
 use pqvcs_cli_test_support::OrdHarness;
 
@@ -295,7 +295,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
 
 #[test]
 fn gc_orders_pack_by_path_and_recency_for_delta_compression_and_determinism() {
-    use pqvcs_kernel::store::pack::{
+    use pqvcs_kernel_store::pack::{
         COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, ENTRY_CRC_LEN,
         ENTRY_HEADER_LEN, HEADER_LEN, TRAILER_LEN,
     };
@@ -393,7 +393,7 @@ fn gc_orders_pack_by_path_and_recency_for_delta_compression_and_determinism() {
 
 #[test]
 fn gc_groups_cross_directory_copies_into_v3_offset_deltas() {
-    use pqvcs_kernel::store::pack::{
+    use pqvcs_kernel_store::pack::{
         COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN,
         TRAILER_LEN,
     };
