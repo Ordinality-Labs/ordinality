@@ -311,7 +311,8 @@ sys.exit(2)
     let helper = write_script(tool.dir(), "legacy-helper.py", &script);
 
     let mut artifacts = Vec::new();
-    for i in 0..4usize {
+    let artifact_count = MAX_HELPER_WORKERS + 4;
+    for i in 0..artifact_count {
         let path = tool.dir().join(format!("legacy-{i}.bin"));
         fs::write(&path, format!("legacy payload {i}")).unwrap();
         artifacts.push(path);
@@ -340,9 +341,14 @@ sys.exit(2)
     );
 
     let lines = read_log(&log_path);
+    let stream_spawns = count_prefix(&lines, "sign-stream:");
+    let budget = expected_worker_budget();
     assert_eq!(count_prefix(&lines, "public-key:"), 1);
-    assert_eq!(count_prefix(&lines, "sign-stream:"), 1);
-    assert_eq!(count_prefix(&lines, "sign:"), 4);
+    assert!(
+        (1..=budget).contains(&stream_spawns),
+        "expected 1..={budget} failed sign-stream probes, got {stream_spawns}: {lines:?}"
+    );
+    assert_eq!(count_prefix(&lines, "sign:"), artifact_count);
 
     let key_id = oracle.key_id_hex();
     let mut verify_args = vec!["verify".to_owned(), "--key".to_owned(), key_id];
