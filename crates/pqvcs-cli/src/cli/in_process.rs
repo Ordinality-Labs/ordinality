@@ -84,31 +84,42 @@ fn execute_fast_path_in_process(
     startup_state: &mut StartupState,
 ) -> InProcessOutput {
     let is_json = fast.is_json();
-    let startup = if fast.command == FastPathCommand::Version {
-        StartupUiContext::default()
-    } else if is_json {
+    let prefs_mode = fast.startup_prefs_mode();
+    let startup = if is_json || prefs_mode == StartupPrefsMode::None {
         StartupUiContext {
             ui_prefs: UiPreferences::default(),
-            resolved_ctx: startup_state
-                .take_matching_context(&fast.change_dir, fast.repository.as_deref()),
+            resolved_ctx: (fast.command != FastPathCommand::Version)
+                .then(|| {
+                    startup_state
+                        .take_matching_context(&fast.change_dir, fast.repository.as_deref())
+                })
+                .flatten(),
         }
     } else {
-        startup_state.load_ui_preferences(
-            &fast.change_dir,
-            fast.repository.as_deref(),
-            StartupPrefsMode::Repository,
+        startup_state.load_ui_preferences(&fast.change_dir, fast.repository.as_deref(), prefs_mode)
+    };
+    let presentation = if is_json {
+        Presentation {
+            verbosity: fast.verbosity(),
+            ..Presentation::json()
+        }
+    } else if prefs_mode == StartupPrefsMode::None {
+        Presentation {
+            verbosity: fast.verbosity(),
+            ..Presentation::plain()
+        }
+    } else {
+        Presentation::resolve_with_tty_probes_and_prefs(
+            fast.color,
+            fast.no_pager,
+            None,
+            false,
+            fast.verbosity(),
+            &startup.ui_prefs,
+            || base_ctx.stdout_is_terminal(),
+            || base_ctx.stderr_is_terminal(),
         )
     };
-    let presentation = Presentation::resolve_with_tty_probes_and_prefs(
-        fast.color,
-        fast.no_pager,
-        None,
-        is_json,
-        fast.verbosity(),
-        &startup.ui_prefs,
-        || base_ctx.stdout_is_terminal(),
-        || base_ctx.stderr_is_terminal(),
-    );
     let _stderr_color_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
     let result = run_fast_path(
         fast,
@@ -290,8 +301,8 @@ where
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
     let prefs_mode = startup_prefs_mode(&cli.command);
-    let startup = if json_cmd.is_some() {
-        let resolved_ctx = (prefs_mode == StartupPrefsMode::Repository)
+    let startup = if json_cmd.is_some() || prefs_mode == StartupPrefsMode::None {
+        let resolved_ctx = (prefs_mode != StartupPrefsMode::GlobalOnly)
             .then(|| {
                 startup_state
                     .take_matching_context(&cli.global.change_dir, cli.global.repository.as_deref())
@@ -308,16 +319,28 @@ where
             prefs_mode,
         )
     };
-    let presentation = Presentation::resolve_with_tty_probes_and_prefs(
-        cli.global.color,
-        cli.global.no_pager,
-        cli.global.time,
-        json_cmd.is_some(),
-        verbosity,
-        &startup.ui_prefs,
-        || base_ctx.stdout_is_terminal(),
-        || base_ctx.stderr_is_terminal(),
-    );
+    let presentation = if json_cmd.is_some() {
+        Presentation {
+            verbosity,
+            ..Presentation::json()
+        }
+    } else if prefs_mode == StartupPrefsMode::None {
+        Presentation {
+            verbosity,
+            ..Presentation::plain()
+        }
+    } else {
+        Presentation::resolve_with_tty_probes_and_prefs(
+            cli.global.color,
+            cli.global.no_pager,
+            cli.global.time,
+            false,
+            verbosity,
+            &startup.ui_prefs,
+            || base_ctx.stdout_is_terminal(),
+            || base_ctx.stderr_is_terminal(),
+        )
+    };
     let _stderr_color_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
     let result = run_with_sinks(
         &cli,
