@@ -110,6 +110,9 @@ pub enum ConfirmAction {
         revision: String,
         destination: String,
     },
+    Abandon {
+        revision: String,
+    },
     Undo,
     Redo,
     ResolveMarkResolved {

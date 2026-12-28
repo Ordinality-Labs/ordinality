@@ -46,6 +46,26 @@ def _assert_no_horizontal_overflow(page, label: str) -> None:
     )
 
 
+def _assert_fits_desktop_viewport(page, label: str) -> None:
+    metrics = page.evaluate(
+        """() => {
+            const doc = document.documentElement;
+            return {
+                scrollWidth: doc.scrollWidth,
+                clientWidth: doc.clientWidth,
+                scrollHeight: doc.scrollHeight,
+                clientHeight: doc.clientHeight,
+            };
+        }"""
+    )
+    assert metrics["scrollWidth"] <= metrics["clientWidth"], (
+        f"Horizontal overflow at 1280x800 in {label}: {metrics}"
+    )
+    assert metrics["scrollHeight"] <= 800, (
+        f"Vertical overflow (>800px) at 1280x800 in {label}: {metrics}"
+    )
+
+
 def _count_passive_rows(page, panel_selector: str) -> dict[str, int]:
     return page.evaluate(
         """(selector) => {
@@ -315,7 +335,64 @@ def _verify_key_trust_blame_menu_flow(page, screenshots_dir: Path | None) -> Non
         f"Expected ord provenance HEAD~3..@ command in CLI drawer, got {cmds}"
     )
 
-    _assert_no_horizontal_overflow(page, "key-trust-blame interactions")
+    # 4. Inline & lower-bar key lifecycle: label, export, rotate, revoke, export-manifest, import (dry-run + apply)
+    _assert_fits_desktop_viewport(page, "key-trust-blame initial layout")
+
+    page.locator('#key-trust-list [data-select-key-btn="8f2a9c8f2a30"]').click()
+    page.locator("#key-label-input").fill("ci-signer-prod")
+    page.locator("#key-label-save-btn").click()
+    cmds = _get_cli_commands(page)
+    assert any("ord key label 8f2a9c8f2a30 ci-signer-prod" in c for c in cmds), (
+        f"Expected ord key label command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-export-btn").click()
+    cmds = _get_cli_commands(page)
+    assert any("ord key export 8f2a9c8f2a30" in c for c in cmds), (
+        f"Expected ord key export command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-label-input").fill("workstation-rotated")
+    page.locator('#key-trust-list [data-key-rotate]').first.click()
+    assert "archived" in page.locator("#key-trust-list").inner_text().lower(), (
+        "Expected archived key badge after key rotation"
+    )
+    cmds = _get_cli_commands(page)
+    assert any("ord key rotate --label workstation-rotated" in c for c in cmds), (
+        f"Expected ord key rotate command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-revoke-reason-input").fill("lost-laptop")
+    page.locator('#key-trust-list [data-key-revoke="9c3f11d05a62"]').click()
+    assert "revoked" in page.locator("#key-trust-list").inner_text().lower(), (
+        "Expected revoked badge after revoking teammate-laptop"
+    )
+    cmds = _get_cli_commands(page)
+    assert any("ord key revoke 9c3f11d05a62 --reason lost-laptop" in c for c in cmds), (
+        f"Expected ord key revoke command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-export-manifest-btn").click()
+    cmds = _get_cli_commands(page)
+    assert any("ord key export-manifest --all --output team-signers.manifest" in c for c in cmds), (
+        f"Expected ord key export-manifest command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-import-dryrun-btn").click()
+    assert "secops-auditor" in page.locator("#key-manifest-preview").inner_text()
+    cmds = _get_cli_commands(page)
+    assert any("ord key import team-signers.manifest --dry-run" in c for c in cmds), (
+        f"Expected ord key import --dry-run command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#key-import-apply-btn").click()
+    assert "secops-auditor" in page.locator("#key-trust-list").inner_text()
+    cmds = _get_cli_commands(page)
+    assert any("ord key import team-signers.manifest --yes" in c for c in cmds), (
+        f"Expected ord key import --yes command in CLI drawer, got {cmds}"
+    )
+
+    _assert_fits_desktop_viewport(page, "key-trust-blame interactions")
     if screenshots_dir is not None:
         page.screenshot(path=str(screenshots_dir / "more-views-key-trust-blame.png"), full_page=False)
 
@@ -360,15 +437,82 @@ def _verify_hosted_policy_gates_menu_flow(page, screenshots_dir: Path | None) ->
         f"Expected ord hosted policy-import --dry-run command in CLI drawer, got {cmds}"
     )
 
-    # 4. Open CLI drawer and confirm emitted commands are visible without overflow
+    # 4. Offline enrollment controls (enroll, trust-publisher, unenroll) and opt-in hosted-client TLS strip
+    _assert_fits_desktop_viewport(page, "hosted-policy-gates initial layout")
+
+    # TLS sync buttons must be disabled by default until hosted-client toggle is enabled
+    assert not page.locator("#hosted-client-mode-checkbox").is_checked(), (
+        "Expected --features hosted-client toggle to be unchecked by default"
+    )
+    for tls_btn_id in ("#hosted-login-btn", "#hosted-policy-pull-btn", "#hosted-proof-push-btn", "#hosted-sync-status-btn"):
+        assert page.locator(tls_btn_id).is_disabled(), (
+            f"Expected {tls_btn_id} to be disabled by default in offline mode"
+        )
+
+    page.locator("#hosted-use-preview-digest-btn").click()
+    page.locator("#hosted-enroll-btn").click()
+    cmds = _get_cli_commands(page)
+    assert any("ord hosted enroll --approve-digest" in c and "--from-preview" in c for c in cmds), (
+        f"Expected ord hosted enroll command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#hosted-trust-publisher-btn").click()
+    cmds = _get_cli_commands(page)
+    assert any("ord hosted trust-publisher" in c for c in cmds), (
+        f"Expected ord hosted trust-publisher command in CLI drawer, got {cmds}"
+    )
+
+    page.locator("#hosted-unenroll-btn").click()
+    assert "unenrolled" in page.locator("#hosted-sync-badge").inner_text().lower()
+    cmds = _get_cli_commands(page)
+    assert any("ord hosted unenroll --yes" in c for c in cmds), (
+        f"Expected ord hosted unenroll command in CLI drawer, got {cmds}"
+    )
+
+    # Re-enroll before exercising opt-in TLS sync commands
+    page.locator("#hosted-use-preview-digest-btn").click()
+    page.locator("#hosted-enroll-btn").click()
+
+    page.locator("#hosted-client-mode-checkbox").check()
+    for tls_btn_id in ("#hosted-login-btn", "#hosted-policy-pull-btn", "#hosted-proof-push-btn", "#hosted-sync-status-btn"):
+        assert not page.locator(tls_btn_id).is_disabled(), (
+            f"Expected {tls_btn_id} to be enabled after enabling hosted-client mode"
+        )
+
+    page.locator("#hosted-login-btn").click()
+    page.locator("#hosted-policy-pull-btn").click()
+    page.locator("#hosted-proof-push-btn").click()
+    page.locator("#hosted-sync-status-btn").click()
+    cmds = _get_cli_commands(page)
+    for expected_sub in ("ord hosted login", "ord hosted policy-pull", "ord hosted proof-push", "ord hosted sync-status"):
+        assert any(expected_sub in c for c in cmds), (
+            f"Expected {expected_sub} command in CLI drawer, got {cmds}"
+        )
+
+    # 5. Open CLI drawer and confirm emitted commands are visible without overflow
     page.locator("#toggle-cli-btn").click()
     assert "is-open" in (page.locator("#cli-drawer").get_attribute("class") or "")
-    assert len(_get_cli_commands(page)) >= 12
+    assert len(_get_cli_commands(page)) >= 18
     page.locator("#close-cli-btn").click()
 
-    _assert_no_horizontal_overflow(page, "hosted-policy-gates interactions")
+    _assert_fits_desktop_viewport(page, "hosted-policy-gates interactions")
     if screenshots_dir is not None:
         page.screenshot(path=str(screenshots_dir / "more-views-hosted-policy-gates.png"), full_page=False)
+
+    # 6. Verify switching repositories updates both trust & hosted views cleanly
+    page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+    assert not page.locator("#hosted-client-mode-checkbox").is_checked()
+    assert "refs/heads/feat/auth-v2" in page.locator("#hosted-pin-summary").inner_text()
+    _navigate_via_more_views_menu(page, "key-trust-blame")
+    assert "maya-workstation" in page.locator("#key-trust-list").inner_text()
+    _assert_fits_desktop_viewport(page, "key-trust-blame after repo switch to auth-v2")
+
+    page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+    assert "elena-workstation" in page.locator("#key-trust-list").inner_text()
+    _navigate_via_more_views_menu(page, "hosted-policy-gates")
+    assert "refs/heads/main" in page.locator("#hosted-pin-summary").inner_text()
+    _assert_fits_desktop_viewport(page, "hosted-policy-gates after repo switch to core-sdk")
+    page.locator("#repo-selector").select_option("my-team/app-repo@main")
 
 
 def _verify_inline_controls_and_json_inspector(page, port: int, screenshots_dir: Path | None) -> None:

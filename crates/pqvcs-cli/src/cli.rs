@@ -97,7 +97,7 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
-use crate::commands::{cherry_pick, CherryPickArgs};
+use crate::commands::{cherry_pick, revert, CherryPickArgs, RevertArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
@@ -254,6 +254,9 @@ enum Command {
     /// Replay revisions linearly onto the active branch or working copy.
     #[command(name = "cherry-pick", visible_alias = "pick")]
     CherryPick(CherryPickArgs),
+    /// Create inverse commits that undo the changes of one or more revisions.
+    #[command(visible_alias = "backout")]
+    Revert(RevertArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
     /// Take files back from another revision.
@@ -491,6 +494,7 @@ fn run_with_sinks(
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
+        Command::Revert(a) => revert::revert(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Clean(a) => clean::clean(a, &ctx),
