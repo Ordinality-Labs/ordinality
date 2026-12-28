@@ -151,6 +151,7 @@ rustix.workspace = true
 
 [dev-dependencies]
 pqvcs-cli-test-support.workspace = true
+pqvcs-kernel-test-support.workspace = true
 proptest.workspace = true
 aws-lc-rs.workspace = true
 
