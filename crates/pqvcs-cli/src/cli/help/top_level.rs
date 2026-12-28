@@ -352,7 +352,7 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = concat!(
@@ -402,6 +402,7 @@ History editing and conflict resolution:
 Agent control, proofs, and verification:
   agent        Run a command (a coding agent) under its own key
   proof        Create, warrant, verify, protect, or show proof bundles
+  bundle       Create, verify, or import signed offline history bundles
   verify       Check the whole repository offline
   provenance   Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)
   who          Show this computer's key, or who changed a path
@@ -510,7 +511,7 @@ Options:
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
@@ -560,6 +561,7 @@ History editing and conflict resolution:
 Agent control, proofs, and verification:
   agent        Run a command (a coding agent) under its own key
   proof        Create, warrant, verify, protect, or show proof bundles
+  bundle       Create, verify, or import signed offline history bundles
   verify       Check the whole repository offline
   provenance   Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)
   who          Show this computer's key, or who changed a path

@@ -33,6 +33,7 @@ except ModuleNotFoundError:
 CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "bookmark": "Alias family for local pointer management; reflected via Git Bridge ref mappings.",
     "branch": "Local branch CRUD commands; reflected via repository selector and Git Bridge refs.",
+    "bundle": "Offline signed history bundle create/verify/import commands; air-gapped CLI transfer utility.",
     "config": "Local TOML configuration get/set/unset commands; non-UI settings utility.",
     "file": "Low-level file listing, search, and object inspection commands; non-UI utility.",
     "tag": "Release tag CRUD commands; low-level pointer management without a dedicated panel.",
