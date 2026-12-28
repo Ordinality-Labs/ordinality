@@ -36,6 +36,8 @@ pub mod operators;
 pub mod daemon_backup;
 /// Shared local-production daemon configuration and mTLS wiring.
 pub mod daemon_config;
+/// Runtime offline license hot reload and enforcement for enterprise daemons.
+pub mod daemon_license;
 /// Local redacted telemetry and checkpointed audit daemon.
 pub mod daemon_telemetry;
 /// Independently configured witness-operator daemon.

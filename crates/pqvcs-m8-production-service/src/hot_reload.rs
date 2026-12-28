@@ -17,8 +17,10 @@ use pqvcs_hosted_net::tls::{cert_digest, PeerPin, TlsPeerReloadHandle};
 use pqvcs_hosted_net::{
     CancellationToken, HostedScope as WireScope, PeerCredential, PeerRole, TransportError,
 };
+use pqvcs_hosted_service::license::{pinned_vendor_issuer_keys, LicenseError, SharedLicenseGate};
 use pqvcs_hosted_service::{hosted_scope_digest, ControlPlaneService};
 use pqvcs_hosted_store::HostedStateStore;
+use pqvcs_kernel::crypto::PublicKey;
 use pqvcs_server_proofs::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope};
 use serde_json::Value;
@@ -390,7 +392,78 @@ pub(crate) fn validate_reload_candidate(
     })
 }
 
-/// Coordinates atomic hot reloads of TLS peers, revocations, and configured scopes.
+/// Configuration for zero-downtime `license.txt` hot reload in `ConfigReloader`.
+pub(crate) struct LicenseReloadConfig {
+    pub(crate) shared_gate: SharedLicenseGate,
+    pub(crate) license_path: PathBuf,
+    pub(crate) issuer_key_path: Option<PathBuf>,
+    pub(crate) self_hosted_appliance: bool,
+    pub(crate) expected_tenant_id: Option<[u8; 16]>,
+    pub(crate) pinned_roots: Vec<PublicKey>,
+    last_seen_digest: Option<[u8; 48]>,
+}
+
+impl LicenseReloadConfig {
+    pub(crate) fn new(
+        shared_gate: SharedLicenseGate,
+        license_path: PathBuf,
+        issuer_key_path: Option<PathBuf>,
+        self_hosted_appliance: bool,
+        expected_tenant_id: Option<[u8; 16]>,
+    ) -> Self {
+        let initial_digest = fs::read(&license_path).ok().map(|bytes| sha384(&bytes));
+        Self {
+            shared_gate,
+            license_path,
+            issuer_key_path,
+            self_hosted_appliance,
+            expected_tenant_id,
+            pinned_roots: pinned_vendor_issuer_keys(),
+            last_seen_digest: initial_digest,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_pinned_roots(mut self, roots: Vec<PublicKey>) -> Self {
+        self.pinned_roots = roots;
+        self
+    }
+
+    fn reload_if_changed(&mut self, force: bool) -> Result<bool, String> {
+        let bytes = fs::read(&self.license_path).map_err(|err| {
+            let lic_err = LicenseError::Io(format!(
+                "cannot read license file {}: {err}",
+                self.license_path.display()
+            ));
+            lic_err.to_string()
+        })?;
+        let digest = sha384(&bytes);
+        if !force && self.last_seen_digest == Some(digest) {
+            return Ok(false);
+        }
+        self.last_seen_digest = Some(digest);
+        let result = if self.self_hosted_appliance {
+            self.shared_gate.reload_from_files_with_roots(
+                &self.license_path,
+                self.issuer_key_path.as_deref(),
+                &self.pinned_roots,
+                self.expected_tenant_id,
+            )
+        } else if let Some(issuer_path) = &self.issuer_key_path {
+            self.shared_gate.reload_from_files(
+                &self.license_path,
+                issuer_path,
+                self.expected_tenant_id,
+            )
+        } else {
+            Err(LicenseError::Missing)
+        };
+        result.map(|_| true).map_err(|err| err.to_string())
+    }
+}
+
+/// Coordinates atomic hot reloads of TLS peers, revocations, configured scopes,
+/// and offline `license.txt` files.
 pub(crate) struct ConfigReloader<S> {
     config_path: PathBuf,
     required_service_leaf_digest: [u8; 48],
@@ -401,6 +474,7 @@ pub(crate) struct ConfigReloader<S> {
     control_plane: Arc<ControlPlaneService<S>>,
     enrolled_scopes: BTreeSet<WireScope>,
     last_loaded_digest: Option<[u8; 48]>,
+    license_reload: Option<LicenseReloadConfig>,
 }
 
 impl<S: HostedStateStore + Send + 'static> ConfigReloader<S> {
@@ -426,6 +500,26 @@ impl<S: HostedStateStore + Send + 'static> ConfigReloader<S> {
             control_plane,
             enrolled_scopes: initial_enrolled_scopes,
             last_loaded_digest: initial_digest,
+            license_reload: None,
+        }
+    }
+
+    /// Attaches zero-downtime `license.txt` hot-reload configuration.
+    pub(crate) fn with_license_reload(
+        mut self,
+        license_reload: Option<LicenseReloadConfig>,
+    ) -> Self {
+        self.license_reload = license_reload;
+        self
+    }
+
+    /// Validates and atomically applies a candidate `license.txt` without
+    /// replacing an active valid license on failure.
+    #[cfg(test)]
+    pub(crate) fn reload_license_now(&mut self) -> Result<bool, String> {
+        match &mut self.license_reload {
+            Some(lic) => lic.reload_if_changed(true),
+            None => Ok(false),
         }
     }
 
@@ -493,18 +587,25 @@ impl<S: HostedStateStore + Send + 'static> ConfigReloader<S> {
         Ok(true)
     }
 
-    /// Checks whether `service-config.json` has changed (or `force` is true)
-    /// and applies a validated reload if so.
+    /// Checks whether `service-config.json` or `license.txt` has changed (or
+    /// `force` is true) and applies validated reloads.
     pub(crate) fn poll_once(&mut self, force: bool) -> Result<bool, String> {
-        if !force {
+        let mut reloaded = false;
+        let config_changed = if force {
+            true
+        } else {
             let bytes = fs::read(&self.config_path)
                 .map_err(|_| "ERR_M8_SERVICE_CONFIG: cannot read config file".to_owned())?;
             let digest = sha384(&bytes);
-            if self.last_loaded_digest == Some(digest) {
-                return Ok(false);
-            }
+            self.last_loaded_digest != Some(digest)
+        };
+        if config_changed {
+            reloaded |= self.reload_now()?;
         }
-        self.reload_now()
+        if let Some(lic) = &mut self.license_reload {
+            reloaded |= lic.reload_if_changed(force)?;
+        }
+        Ok(reloaded)
     }
 }
 
