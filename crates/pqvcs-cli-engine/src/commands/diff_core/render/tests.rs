@@ -602,3 +602,296 @@ diff --ord a/src/lib.rs b/src/lib.rs
 
     assert!(colored.contains(&style.added("+more")), "{colored}");
 }
+
+#[test]
+fn side_by_side_pairs_runs_highlights_intraline_and_strips_to_plain() {
+    let patch = "\
+diff --ord a/lib.rs b/lib.rs
+--- a/lib.rs
++++ b/lib.rs
+@@ -1,3 +1,3 @@
+ fn demo() {
+-    let count = 10;
++    let count = 42;
+ }
+";
+    let diffs = [text_file_diff(b"lib.rs", patch)];
+    let mut plain = String::new();
+    let mut colored = String::new();
+    render_patches_with_layout(
+        &mut plain,
+        &diffs,
+        Style::plain(),
+        PatchLayout::SideBySide { width: 80 },
+        false,
+        PatchRenderMode::Raw,
+    );
+    render_patches_with_layout(
+        &mut colored,
+        &diffs,
+        Style::colored(),
+        PatchLayout::SideBySide { width: 80 },
+        true,
+        PatchRenderMode::Raw,
+    );
+
+    assert!(!plain.as_bytes().contains(&0x1b));
+    assert!(plain.contains("  1  fn demo() {"), "{plain}");
+    assert!(plain.contains("  2 -    let count = 10;"), "{plain}");
+    assert!(plain.contains("|   2 +    let count = 42;"), "{plain}");
+    assert!(colored.contains("\x1b[1;7;31m10\x1b[0m"), "{colored}");
+    assert!(colored.contains("\x1b[1;7;32m42\x1b[0m"), "{colored}");
+    assert_eq!(strip_ansi(&colored), plain);
+
+    // Every hunk body row aligns the center divider at the exact same column.
+    let divider_cols: Vec<usize> = plain
+        .lines()
+        .skip(4)
+        .filter_map(|line| {
+            let idx = line.find(" |")?;
+            Some(crate::display::display_width(&line[..idx]))
+        })
+        .collect();
+    assert_eq!(divider_cols.len(), 3, "{plain}");
+    assert!(
+        divider_cols.iter().all(|&c| c == divider_cols[0]),
+        "misaligned dividers: {divider_cols:?}\n{plain}"
+    );
+}
+
+#[test]
+fn side_by_side_handles_uneven_runs_and_no_newline_markers() {
+    let patch = "\
+diff --ord a/uneven.txt b/uneven.txt
+--- a/uneven.txt
++++ b/uneven.txt
+@@ -1,4 +1,3 @@
+ keep
+-del one
+-del two
+-del three
+\\ No newline at end of file
++add one
++add two
+\\ No newline at end of file
+";
+    let diffs = [text_file_diff(b"uneven.txt", patch)];
+    let mut plain = String::new();
+    let mut colored = String::new();
+    render_patches_with_layout(
+        &mut plain,
+        &diffs,
+        Style::plain(),
+        PatchLayout::SideBySide { width: 80 },
+        false,
+        PatchRenderMode::TerminalSanitized,
+    );
+    render_patches_with_layout(
+        &mut colored,
+        &diffs,
+        Style::colored(),
+        PatchLayout::SideBySide { width: 80 },
+        true,
+        PatchRenderMode::TerminalSanitized,
+    );
+
+    assert!(plain.contains("  2 -del one"), "{plain}");
+    assert!(plain.contains("|   2 +add one"), "{plain}");
+    assert!(plain.contains("  3 -del two"), "{plain}");
+    assert!(plain.contains("|   3 +add two"), "{plain}");
+    assert!(plain.contains("  4 -del three"), "{plain}");
+    assert!(plain.contains("\\ No newline at end of file"), "{plain}");
+    assert_eq!(strip_ansi(&colored), plain);
+
+    // Also test add-only run (more adds than deletes).
+    let add_heavy = "\
+diff --ord a/add.txt b/add.txt
+--- a/add.txt
++++ b/add.txt
+@@ -1,2 +1,4 @@
+ top
+-old
++new1
++new2
++new3
+";
+    let add_diffs = [text_file_diff(b"add.txt", add_heavy)];
+    let mut add_plain = String::new();
+    let mut add_colored = String::new();
+    render_patches_with_layout(
+        &mut add_plain,
+        &add_diffs,
+        Style::plain(),
+        PatchLayout::SideBySide { width: 80 },
+        false,
+        PatchRenderMode::TerminalSanitized,
+    );
+    render_patches_with_layout(
+        &mut add_colored,
+        &add_diffs,
+        Style::colored(),
+        PatchLayout::SideBySide { width: 80 },
+        true,
+        PatchRenderMode::TerminalSanitized,
+    );
+    assert!(add_plain.contains("|   3 +new2"), "{add_plain}");
+    assert!(add_plain.contains("|   4 +new3"), "{add_plain}");
+    assert_eq!(strip_ansi(&add_colored), add_plain);
+}
+
+#[test]
+fn side_by_side_aligns_cjk_emoji_combining_and_tabs_and_escapes_controls() {
+    let before = "\t日本語😀old\x1b[31m\r\n\te\u{0301}tail\n".as_bytes();
+    let after = "\t日本語😀new\u{202e}rtl\r\n\te\u{0301}tail\n".as_bytes();
+    let text_diff = crate::commands::file_diff::diff_text_lines(
+        before,
+        after,
+        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
+    );
+    let patch = format!(
+        "diff --ord a/uni.txt b/uni.txt\n--- a/uni.txt\n+++ b/uni.txt\n{}",
+        text_diff.hunks
+    );
+    let diffs = [text_file_diff(b"uni.txt", &patch)];
+    let mut plain = String::new();
+    let mut colored = String::new();
+    render_patches_with_layout(
+        &mut plain,
+        &diffs,
+        Style::plain(),
+        PatchLayout::SideBySide { width: 70 },
+        false,
+        PatchRenderMode::Raw,
+    );
+    render_patches_with_layout(
+        &mut colored,
+        &diffs,
+        Style::colored(),
+        PatchLayout::SideBySide { width: 70 },
+        true,
+        PatchRenderMode::Raw,
+    );
+
+    // Always sanitized even when PatchRenderMode::Raw is passed, and tabs are expanded.
+    assert!(!plain.as_bytes().contains(&0x1b), "{plain:?}");
+    assert!(!plain.contains('\t'), "{plain:?}");
+    assert!(!plain.contains('\r'), "{plain:?}");
+    assert!(!plain.contains('\u{202e}'), "{plain:?}");
+    assert!(plain.contains("    日本語😀old\\x1b[31m"), "{plain}");
+    assert!(plain.contains("    日本語😀new\\xe2\\x80\\xae"), "{plain}");
+    assert_eq!(strip_ansi(&colored), plain);
+
+    // Verify exact display-width alignment of the center divider across all body lines.
+    let divider_cols: Vec<usize> = plain
+        .lines()
+        .skip(4)
+        .filter_map(|line| {
+            let idx = line.find(" |")?;
+            Some(crate::display::display_width(&line[..idx]))
+        })
+        .collect();
+    assert_eq!(divider_cols.len(), 2, "{plain}");
+    assert_eq!(divider_cols[0], divider_cols[1], "{plain}");
+}
+
+#[test]
+fn side_by_side_falls_back_to_unified_below_min_width_and_handles_large_runs_and_headers() {
+    let patch = "\
+diff --ord a/narrow.rs b/narrow.rs
+--- a/narrow.rs
++++ b/narrow.rs
+@@ -1,2 +1,2 @@
+-old_value
++new_value
+ keep
+";
+    let diffs = [text_file_diff(b"narrow.rs", patch)];
+    let mut fallback = String::new();
+    let mut unified = String::new();
+    render_patches_with_layout(
+        &mut fallback,
+        &diffs,
+        Style::plain(),
+        PatchLayout::SideBySide {
+            width: MIN_SIDE_BY_SIDE_WIDTH - 1,
+        },
+        false,
+        PatchRenderMode::Raw,
+    );
+    render_patches_styled(
+        &mut unified,
+        &diffs,
+        Style::plain(),
+        PatchRenderMode::TerminalSanitized,
+    );
+    assert_eq!(fallback, unified);
+
+    // Binary / rename header without hunks renders cleanly without panicking.
+    let meta_patch = "\
+diff --ord a/old.bin b/new.bin
+similarity index 100%
+rename from old.bin
+rename to new.bin
+Binary files a/old.bin and b/new.bin differ
+";
+    let meta_diffs = [text_file_diff(b"new.bin", meta_patch)];
+    let mut meta_plain = String::new();
+    let mut meta_colored = String::new();
+    render_patches_with_layout(
+        &mut meta_plain,
+        &meta_diffs,
+        Style::plain(),
+        PatchLayout::SideBySide { width: 80 },
+        false,
+        PatchRenderMode::TerminalSanitized,
+    );
+    render_patches_with_layout(
+        &mut meta_colored,
+        &meta_diffs,
+        Style::colored(),
+        PatchLayout::SideBySide { width: 80 },
+        true,
+        PatchRenderMode::TerminalSanitized,
+    );
+    assert!(meta_plain.contains("rename from old.bin"), "{meta_plain}");
+    assert!(
+        meta_plain.contains("Binary files a/old.bin and b/new.bin differ"),
+        "{meta_plain}"
+    );
+    assert_eq!(strip_ansi(&meta_colored), meta_plain);
+
+    // Large run (> MAX_INTRALINE_RUN_LINES) and long lines (> MAX_INTRALINE_LINE_BYTES)
+    // still render side-by-side without intraline emphasis or panics.
+    let mut big_patch = String::from(
+        "diff --ord a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n@@ -1,65 +1,65 @@\n",
+    );
+    for i in 0..=MAX_INTRALINE_RUN_LINES {
+        let _ = writeln!(big_patch, "-old line {i}");
+    }
+    for i in 0..=MAX_INTRALINE_RUN_LINES {
+        let _ = writeln!(big_patch, "+new line {i}");
+    }
+    let big_diffs = [text_file_diff(b"big.txt", &big_patch)];
+    let mut big_plain = String::new();
+    let mut big_colored = String::new();
+    render_patches_with_layout(
+        &mut big_plain,
+        &big_diffs,
+        Style::plain(),
+        PatchLayout::SideBySide { width: 80 },
+        false,
+        PatchRenderMode::TerminalSanitized,
+    );
+    render_patches_with_layout(
+        &mut big_colored,
+        &big_diffs,
+        Style::colored(),
+        PatchLayout::SideBySide { width: 80 },
+        true,
+        PatchRenderMode::TerminalSanitized,
+    );
+    assert!(big_plain.contains(" | "), "{big_plain}");
+    assert!(!big_colored.contains("\x1b[1;7;31m"));
+    assert!(!big_colored.contains("\x1b[1;7;32m"));
+    assert_eq!(strip_ansi(&big_colored), big_plain);
+}

@@ -17,10 +17,10 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::diff::{
-    diff_planned_entry, plan_tree_diffs, render_patches_styled_with_options,
-    render_stat_entries_styled, render_stat_summary_styled, write_diff_files, write_diff_summary,
-    write_diff_summary_counts, DiffDetail, DiffOptions, PatchRenderMode, PatchRenderOptions,
-    SyntaxChoice,
+    diff_planned_entry, plan_tree_diffs, render_patches_with_layout, render_stat_entries_styled,
+    render_stat_summary_styled, write_diff_files, write_diff_summary, write_diff_summary_counts,
+    DiffDetail, DiffOptions, PatchLayout, PatchRenderMode, SyntaxChoice,
+    DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 use super::integrate::load_change;
 use super::log::{format_time, hex_prefix, prefix, warn_unreadable_key, Listing};
@@ -54,6 +54,16 @@ pub struct ShowArgs {
     /// Control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`).
     #[arg(long = "syntax", value_name = "MODE")]
     pub(crate) syntax: Option<SyntaxChoice>,
+    /// Show changes in a built-in two-column side-by-side layout (falls back to unified below 60 columns).
+    #[arg(
+        short = 'y',
+        long = "side-by-side",
+        conflicts_with_all = ["stat", "word_diff"]
+    )]
+    pub side_by_side: bool,
+    /// Target terminal width in columns for `--side-by-side` output (defaults to `COLUMNS`, terminal width, or 80).
+    #[arg(long = "width", value_name = "COLS", requires = "side_by_side")]
+    pub width: Option<usize>,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
     #[arg(
         short = 'M',
@@ -388,27 +398,36 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let render_mode = PatchRenderMode::from_context(ctx);
+    let patch_layout = if args.side_by_side {
+        let width = args
+            .width
+            .or_else(crate::term::terminal_columns)
+            .unwrap_or(DEFAULT_SIDE_BY_SIDE_WIDTH);
+        PatchLayout::SideBySide { width }
+    } else if args.word_diff {
+        PatchLayout::WordDiff
+    } else {
+        PatchLayout::Unified
+    };
     let mut buf = String::new();
     for item in &planned {
         if writer.is_closed() {
             break;
         }
         let entry = diff_planned_entry(&overlay, item, options)?;
-        if render_mode == PatchRenderMode::Raw && !args.word_diff {
+        if render_mode == PatchRenderMode::Raw && patch_layout == PatchLayout::Unified {
             if let Some(patch) = &entry.patch {
                 writer.write_str(patch)?;
             }
         } else {
             buf.clear();
-            render_patches_styled_with_options(
+            render_patches_with_layout(
                 &mut buf,
                 std::slice::from_ref(&entry),
                 style,
-                PatchRenderOptions {
-                    word_diff: args.word_diff,
-                    syntax: syntax_mode.is_enabled(style.is_enabled()),
-                    mode: render_mode,
-                },
+                patch_layout,
+                syntax_mode.is_enabled(style.is_enabled()),
+                render_mode,
             );
             writer.write_str(&buf)?;
         }

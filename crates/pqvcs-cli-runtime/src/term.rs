@@ -26,6 +26,8 @@ pub use style::Style;
 /// Minimum prefix length highlighted for unique IDs, matching `ord`'s prefix
 /// acceptance rules (Requirements 11.6, 12.3).
 pub const MIN_UNIQUE_PREFIX: usize = 4;
+
+pub use crate::console::terminal_columns;
 /// Hex digits of a Revision, Op_ID, Git commit, or Key_ID prefix.
 pub const HEX_PREFIX: usize = 12;
 /// Letters of a Change_ID prefix.
