@@ -11,9 +11,13 @@ Reads newline-delimited changed repo-relative paths from stdin and emits:
 
 With --worker-plan, also emits worker scoping entries:
   FAIL_CLOSED=<0|1>
-  CRATE=<crate>        (when FAIL_CLOSED=0)
-  EXISTING=<path>      (when FAIL_CLOSED=0)
-  WILDCARD=<path>      (when FAIL_CLOSED=0)
+  RUN_CLIPPY=<0|1>         (when FAIL_CLOSED=0)
+  CLIPPY_FAULT=<0|1>       (when FAIL_CLOSED=0)
+  CLIPPY_NO_DEFAULT=<0|1>  (when FAIL_CLOSED=0)
+  CLIPPY_CRATE=<crate>     (when FAIL_CLOSED=0)
+  CRATE=<crate>            (when FAIL_CLOSED=0)
+  EXISTING=<path>          (when FAIL_CLOSED=0)
+  WILDCARD=<path>          (when FAIL_CLOSED=0)
 
 Exits non-zero on any manifest or workspace graph error so scripts/ci-scope.sh
 fails closed (enabling all secondary lanes).
@@ -113,6 +117,32 @@ FAIL_CLOSED_PATTERNS = (
     "scripts/ci-scope-graph.py",
     "scripts/ci_scope_graph.py",
     ".github/workflows/check.yml",
+)
+
+# Non-crate paths explicitly excluded from CRATE_FIXTURE_PATTERNS (pure docs).
+CRATE_FIXTURE_EXCLUDE_PATTERNS: tuple[str, ...] = (
+    "docs/m7/wire-vectors/README.md",
+)
+
+# Subset of CRATE_FIXTURE_PATTERNS embedded at compile time via include_str!/include_bytes!.
+COMPILE_EMBEDDED_FIXTURE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json",
+        ("pqvcs-evidence-gate-adapter",),
+    ),
+    (
+        "artifacts/final-unresolved-items-register/final-unresolved-items-packet.schema.json",
+        ("pqvcs-evidence-gate-adapter",),
+    ),
+    (
+        "artifacts/public-release-gate/public-release-packet.schema.json",
+        ("pqvcs-evidence-gate-adapter",),
+    ),
+    (
+        "artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json",
+        ("pqvcs-evidence-gate-adapter",),
+    ),
+    ("docs/m4/operations-guide.md", ("pqvcs-server-hosted-lifecycle",)),
 )
 
 # Non-crate fixture paths consumed by one or more crates' tests/.
@@ -338,10 +368,25 @@ def _matches_any(path: str, patterns: tuple[str, ...]) -> bool:
 
 
 def _match_fixture_crates(path: str) -> tuple[str, ...]:
+    if _matches_any(path, CRATE_FIXTURE_EXCLUDE_PATTERNS):
+        return ()
     for pat, crate_names in CRATE_FIXTURE_PATTERNS:
         if fnmatch.fnmatchcase(path, pat):
             return crate_names
     return ()
+
+
+def _match_compile_embedded_fixture_crates(path: str) -> tuple[str, ...]:
+    if _matches_any(path, CRATE_FIXTURE_EXCLUDE_PATTERNS):
+        return ()
+    for pat, crate_names in COMPILE_EMBEDDED_FIXTURE_PATTERNS:
+        if fnmatch.fnmatchcase(path, pat):
+            return crate_names
+    return ()
+
+
+def _is_compile_embedded_fixture(path: str) -> bool:
+    return bool(_match_compile_embedded_fixture_crates(path))
 
 
 def _match_single_crate_fixture(path: str) -> str | None:
@@ -748,6 +793,9 @@ class WorkerPlan(NamedTuple):
     crates: tuple[str, ...]
     existing_files: tuple[str, ...]
     wildcard_files: tuple[str, ...]
+    run_clippy: bool = True
+    clippy_crates: tuple[str, ...] = ()
+    compile_paths: tuple[str, ...] = ()
 
 
 def _normalize_unique_paths(paths: Iterable[str]) -> list[str]:
@@ -772,10 +820,15 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
             crates=(),
             existing_files=(),
             wildcard_files=(),
+            run_clippy=True,
+            clippy_crates=(),
+            compile_paths=(),
         )
 
     fail_closed = False
     changed_crates: set[str] = set()
+    clippy_crates: set[str] = set()
+    compile_paths: list[str] = []
     existing_files: list[str] = []
     wildcard_files: list[str] = []
 
@@ -785,14 +838,19 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
             break
         fixture_crates = _match_fixture_crates(path)
         if fixture_crates:
+            is_embedded = _is_compile_embedded_fixture(path)
             for fixture_crate in fixture_crates:
                 if (resolved_root / "crates" / fixture_crate / "Cargo.toml").is_file():
                     changed_crates.add(fixture_crate)
+                    if is_embedded:
+                        clippy_crates.add(fixture_crate)
                 else:
                     fail_closed = True
                     break
             if fail_closed:
                 break
+            if is_embedded:
+                compile_paths.append(path)
         elif _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
             pass
         elif _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS) and not _matches_any(
@@ -807,6 +865,8 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
                 and (resolved_root / "crates" / parts[1] / "Cargo.toml").is_file()
             ):
                 changed_crates.add(parts[1])
+                clippy_crates.add(parts[1])
+                compile_paths.append(path)
             else:
                 fail_closed = True
                 break
@@ -824,6 +884,9 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
             crates=(),
             existing_files=(),
             wildcard_files=(),
+            run_clippy=True,
+            clippy_crates=(),
+            compile_paths=(),
         )
 
     return WorkerPlan(
@@ -831,6 +894,9 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
         crates=tuple(sorted(changed_crates)),
         existing_files=tuple(sorted(existing_files)),
         wildcard_files=tuple(sorted(wildcard_files)),
+        run_clippy=bool(clippy_crates),
+        clippy_crates=tuple(sorted(clippy_crates)),
+        compile_paths=tuple(compile_paths),
     )
 
 
@@ -855,7 +921,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--worker-plan",
         action="store_true",
-        help="Also emit worker scoping plan entries (FAIL_CLOSED, CLIPPY_NO_DEFAULT, CRATE, EXISTING, WILDCARD).",
+        help="Also emit worker scoping plan entries (FAIL_CLOSED, RUN_CLIPPY, CLIPPY_FAULT, CLIPPY_NO_DEFAULT, CLIPPY_CRATE, CRATE, EXISTING, WILDCARD).",
     )
     args = parser.parse_args(argv)
 
@@ -875,10 +941,20 @@ def main(argv: list[str] | None = None) -> int:
         plan = compute_worker_plan(repo_root, raw_paths)
         print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
         if not plan.fail_closed:
-            clippy_no_default = classify_no_default_clippy(
-                repo_root, raw_paths, graph=graph
-            )
+            if plan.run_clippy and plan.compile_paths:
+                clippy_lanes = _classify_lanes_for_graph(
+                    graph, list(plan.compile_paths), ("fault", "no_default_clippy")
+                )
+                clippy_fault = clippy_lanes["fault"]
+                clippy_no_default = clippy_lanes["no_default_clippy"]
+            else:
+                clippy_fault = False
+                clippy_no_default = False
+            print(f"RUN_CLIPPY={'1' if plan.run_clippy else '0'}")
+            print(f"CLIPPY_FAULT={'1' if clippy_fault else '0'}")
             print(f"CLIPPY_NO_DEFAULT={'1' if clippy_no_default else '0'}")
+            for crate in plan.clippy_crates:
+                print(f"CLIPPY_CRATE={crate}")
             for crate in plan.crates:
                 print(f"CRATE={crate}")
             for item in plan.existing_files:

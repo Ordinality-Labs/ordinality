@@ -407,6 +407,30 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
+        # 3. Runtime-only fixture skips all Clippy passes while still running targeted nextest.
+        for runtime_fixture in (
+            "docs/m9/schemas/log-v1.schema.json\n",
+            "docs/format-spec/01-encoding.md\n",
+        ):
+            with self.subTest(runtime_fixture=runtime_fixture.strip()):
+                proc, calls, _ = run_worker(runtime_fixture, needs_deps="0", stub_static=True)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("cargo clippy (skipped; no compile-affecting Rust changes)", proc.stdout)
+                self.assertIn("cargo clippy (fault-injection) (skipped; no compile-affecting Rust changes)", proc.stdout)
+                self.assertIn("cargo clippy (no default features) (skipped; no compile-affecting Rust changes)", proc.stdout)
+                self.assertIn("cargo clippy (pqvcs-sign https-transport) (skipped; no compile-affecting Rust changes)", proc.stdout)
+                self.assertFalse(any(c.startswith("clippy ") for c in calls), calls)
+                self.assertTrue(any(c.startswith("nextest run ") for c in calls), calls)
+
+        # 4. Compile-embedded fixture runs primary Clippy on the exact consuming crate.
+        proc, calls, _ = run_worker("docs/m4/operations-guide.md\n", needs_deps="0", stub_static=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            "clippy --locked -p pqvcs-server-hosted-lifecycle --lib --bins --tests --examples -- -D warnings",
+            calls,
+        )
+        self.assertTrue(any(c.startswith("nextest run ") for c in calls), calls)
+
     @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
     def test_check_sh_worker_handles_deleted_and_mixed_changed_files(self):
         run_worker = self._make_check_sh_worker_runner()
