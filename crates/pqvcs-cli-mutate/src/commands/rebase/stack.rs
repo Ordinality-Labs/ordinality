@@ -194,6 +194,7 @@ pub(crate) fn execute_stack_rebase(
     trunk_ff: Option<(&[u8], &ObjectId)>,
     advance_wc_to_dest: bool,
 ) -> Result<StackRebaseOutcome, CliError> {
+    super::super::rebase_state::refuse_rebase_in_progress(repo)?;
     let Some((plan, trunk_fast_forwarded)) = repo.with_store_batch(|batch| {
         compute_stack_rebase(
             repo,
