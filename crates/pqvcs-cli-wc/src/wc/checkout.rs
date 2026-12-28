@@ -64,7 +64,7 @@ use crate::wc::state::fingerprint_of_metadata;
 use crate::wc::state::WcFingerprint;
 #[cfg(test)]
 use crate::wc::state::WcRecords;
-use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState, WcStateDelta};
+use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, CachedTrees, EmptyDirs, TreeCache, TreePatch};
@@ -584,7 +584,7 @@ pub fn retry_pending_with_state(
 
     let bind = (ctx.old.base_tree.as_ref() == Some(&tree)).then_some(&tree);
     ctx.cache.persist_local_stats(repo);
-    let (report, mut next, delta, _) = ctx.into_report_and_state(bind, false);
+    let (report, mut next, delta, _, _) = ctx.into_report_and_state(bind, false);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
     }
@@ -1931,19 +1931,6 @@ impl<'a> Ctx<'a> {
         old_unchanged.chain(delta_present)
     }
 
-    /// Applies `next_delta` onto `old` in place and returns the checkout
-    /// report, resulting [`WcState`], and incremental [`WcStateDelta`] when
-    /// any records or base-tree metadata changed.
-    fn into_report_and_state(
-        mut self,
-        target_tree: Option<&ObjectId>,
-        saw_empty_dir: bool,
-    ) -> (CheckoutReport, WcState, Option<WcStateDelta>, CachedTrees) {
-        let delta =
-            plan::finalize_wc_state(&mut self.old, self.next_delta, target_tree, saw_empty_dir);
-        (self.report, self.old, delta, self.cache.into_cached_trees())
-    }
-
     /// Removes the records at, below and (leaf records) above `path`.
     fn drop_record(&mut self, path: &[u8]) {
         self.drop_record_keeping(path, |_| false);
@@ -3002,7 +2989,7 @@ fn run_with_coalesced(
     mut marker: Option<Marker>,
     preloaded_state: Option<WcState>,
     cached_trees: Option<CachedTrees>,
-    mut coalesced: Option<transaction::CoalescedRun>,
+    mut coalesced: Option<transaction::CoalescedRun<'_>>,
 ) -> Result<(CheckoutReport, WcState, CachedTrees), CliError> {
     let marker_nonce = marker.as_ref().and_then(|m| m.nonce.clone());
     let old = match preloaded_state {
@@ -3210,7 +3197,7 @@ fn run_with_coalesced(
     let synced = mode == Mode::Normal
         && plan::can_bind_base_tree(&ctx, from, from_empty, plan.to_saw_submodule);
     ctx.cache.persist_local_stats(repo);
-    let (report, mut next, delta, cached_trees) =
+    let (report, mut next, delta, cached_trees, _) =
         ctx.into_report_and_state(synced.then_some(to), plan.to_saw_empty_dir);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
@@ -3233,7 +3220,10 @@ use self::dir_cache::DirLookup;
 #[cfg(test)]
 use self::plan::name_problem_for_platform;
 use self::plan::{plan_and_diff_trees, rescue_parent, working_copy_tree, Plan};
-pub use self::transaction::{execute_transaction, CheckoutTx};
+pub use self::transaction::{
+    execute_transaction, execute_transaction_with_hooks, CheckoutTx, CheckoutTxHooks,
+    ExtraPendingOp,
+};
 #[cfg(test)]
 mod dir_cache_tests;
 #[cfg(test)]
