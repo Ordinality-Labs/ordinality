@@ -2911,14 +2911,9 @@ textarea.hunk-card-editor:focus-visible {
 }
 
 .udiff-line {
-  padding: 1px 10px;
-  white-space: pre;
+  padding: 1px 10px; white-space: pre;
 }
-
-.unified-diff-box .udiff-sign {
-  width: auto;
-  text-align: left;
-}
+.unified-diff-box .udiff-sign { width: auto; text-align: left; }
 
 .udiff-meta {
   background: var(--surface-low);

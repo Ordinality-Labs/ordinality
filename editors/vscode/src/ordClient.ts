@@ -4,6 +4,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import {
+  validateDescribeData,
+  validateRebaseData,
+  validateSquashData,
+  validateSwitchData,
+} from "./payloadValidation";
+import {
   AbandonData,
   AgentListData,
   BlameData,
@@ -61,6 +67,11 @@ export class OrdClientError extends Error {
       : `ord ${this.command} [${this.kind}]: ${this.message}`;
   }
 }
+
+const protocolValidationError = (
+  command: string,
+  message: string
+): OrdClientError => new OrdClientError(command, "protocol_error", message);
 
 export function parseEnvelope<T>(
   command: string,
@@ -296,7 +307,9 @@ export class OrdClient {
     if (options?.dryRun) {
       args.push("--dry-run");
     }
-    return this.callJson<DescribeData>(args);
+    return this.callJson<unknown>(args).then((data) =>
+      validateDescribeData(data, protocolValidationError)
+    );
   }
 
   public branchList(): Promise<BranchListData> {
@@ -346,7 +359,9 @@ export class OrdClient {
       args.push("--dry-run");
     }
     args.push("--", target);
-    return this.callJson<SwitchData>(args);
+    return this.callJson<unknown>(args).then((data) =>
+      validateSwitchData(data, protocolValidationError)
+    );
   }
 
   public squash(options?: {
@@ -372,7 +387,9 @@ export class OrdClient {
     if (options?.dryRun) {
       args.push("--dry-run");
     }
-    return this.callJson<SquashData>(args);
+    return this.callJson<unknown>(args).then((data) =>
+      validateSquashData(data, protocolValidationError)
+    );
   }
 
   public rebase(
@@ -396,7 +413,9 @@ export class OrdClient {
     if (options?.dryRun) {
       args.push("--dry-run");
     }
-    return this.callJson<RebaseData>(args);
+    return this.callJson<unknown>(args).then((data) =>
+      validateRebaseData(data, protocolValidationError)
+    );
   }
 
   public restore(
