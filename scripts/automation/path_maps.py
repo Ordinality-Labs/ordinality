@@ -60,7 +60,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/ISSUE_TEMPLATE.md": ("test_storefront_audit",),
-    ".github/workflows/pages.yml": ("test_storefront_sync", "test_workflow_permissions"),
+    ".github/workflows/pages.yml": ("test_check_book_links", "test_storefront_sync", "test_workflow_permissions"),
     ".github/workflows/storefront-drift.yml": (
         "test_storefront_audit",
         "test_storefront_drift_issue",
@@ -72,6 +72,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
+    "book.toml": ("test_check_book_links",),
+    "scripts/automation/check_book_links.py": ("test_check_book_links",),
     "scripts/automation/check_pages_enabled.py": ("test_storefront_sync",),
     "scripts/automation/storefront_drift_issue.py": ("test_storefront_drift_issue",),
     "scripts/automation/storefront_sync.py": ("test_storefront_sync",),

@@ -104,11 +104,23 @@ timeline (5):
 ```
 
 You can also pass `--stat` or `--patch` to `ord agent show`, inspect diffs with
-`ord agent diff <run-prefix>`, or roll back an entire run in one command:
+`ord agent diff <run-prefix>`, interactively review and keep selected hunks
+(optionally promoting them straight into a Device-signed saved revision), or
+roll back an entire run in one command:
 
 ```console
+$ ord agent review f7a21458 --save -m "feat: add helper"
+$ ord agent review f7a21458 --dry-run
 $ ord undo --run f7a21458 --yes
 ```
+
+`ord agent review <run-prefix>` accepts optional `<path>...` filters,
+`--exclude <path>` (repeatable), `--save`, `-m`/`--message <text>` (implies
+`--save`), and `-n`/`--dry-run` (also usable with `--json`). Rejected hunks are
+reverted via a Device-signed `UNDO_RUN` operation (using 3-way merge or
+first-class conflicts if later human edits touched the same paths) while
+keeping all original `Agent_Key` run operations intact for `ord verify` and
+`ord provenance`.
 
 ---
 

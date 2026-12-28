@@ -9,8 +9,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
-use ord_tui::app::{App, Tab, UndoPreviewModal};
+use ord_tui::app::{App, Tab};
 use ord_tui::client::OrdClient;
+use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::UndoPlanData;
 use ord_tui::ui;
 
@@ -94,19 +95,25 @@ fn ctrl_c_quits_from_main_screen_help_overlay_and_undo_modal() {
 
     // Undo confirmation modal
     let mut app = App::new(client, None);
-    app.undo_modal = Some(UndoPreviewModal {
-        run_id: "run-123".to_owned(),
-        plan: UndoPlanData {
-            schema: String::new(),
-            mode: String::new(),
-            dry_run: true,
-            noop: false,
-            op_id: None,
-            run_id: Some("run-123".to_owned()),
-            working_copy: None,
-            plans: vec![],
+    app.modal = Some(ActiveModal::Confirm(ConfirmModal {
+        title: " Confirm Selective Agent Run Undo ".to_owned(),
+        header: "Dry-Run Preview: ord undo --run run-123".to_owned(),
+        lines: vec![],
+        confirm_prompt: "Press [y] to execute, or [n]/[Esc] to cancel.".to_owned(),
+        action: ConfirmAction::AgentUndo {
+            run_id: "run-123".to_owned(),
+            plan: UndoPlanData {
+                schema: String::new(),
+                mode: String::new(),
+                dry_run: true,
+                noop: false,
+                op_id: None,
+                run_id: Some("run-123".to_owned()),
+                working_copy: None,
+                plans: vec![],
+            },
         },
-    });
+    }));
     app.handle_key(ctrl_c);
     assert!(
         app.should_quit,

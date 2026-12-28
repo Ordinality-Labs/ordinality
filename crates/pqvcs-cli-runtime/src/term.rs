@@ -349,7 +349,6 @@ impl Presentation {
 
     /// Resolves presentation settings with independent `stdout_is_tty` and
     /// `stderr_is_tty` flags for testing.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn resolve_with_ttys(
         color: ColorChoice,
         no_pager: bool,
@@ -555,7 +554,6 @@ impl Presentation {
     }
 
     /// Returns a [`Style`] handle matching this presentation's stderr color setting.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const fn stderr_style(self) -> Style {
         Style {
             enabled: self.stderr_color,
@@ -768,7 +766,6 @@ impl Style {
     /// Formats a standard error `ord: <message>` line using [`Style::conflict`]
     /// on the `ord:` prefix and [`Style::hint`] on any subsequent `hint: `
     /// label when enabled.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn format_error(self, message: &str) -> String {
         if !self.enabled {
             return format!("ord: {message}");
@@ -792,7 +789,6 @@ impl Style {
 
     /// Formats a standard error `ord: warning: <message>` line using
     /// [`Style::warning`] on the `ord: warning:` prefix when enabled.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn format_warning(self, message: &str) -> String {
         format!("{} {message}", self.warning("ord: warning:"))
     }
