@@ -52,13 +52,13 @@ pub(super) fn finish_exit_code(
             if let CliError::RehearseExit { exit_code } | CliError::DoctorExit { exit_code } = &e {
                 return *exit_code;
             }
-            if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                write_cli_error(ctx, &e);
-                return 74;
-            }
             if let Some(command) = json_cmd {
                 pqvcs_cli_runtime::json::eprint_error_stream(ctx, command, &e);
                 return 1;
+            }
+            if is_proof_verify && matches!(e, CliError::Io { .. }) {
+                write_cli_error(ctx, &e);
+                return 74;
             }
             write_cli_error(ctx, &e);
             1
