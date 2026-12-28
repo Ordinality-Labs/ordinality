@@ -3,13 +3,17 @@
 //! partial-clone promisor guardrails.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
-use pqvcs_cli_test_support::{ok_output as ok, stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::git::{
+    disable_git_maintenance_at, git_executable, ok_ord_in_process, ord_command,
+};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
 fn run_git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = Command::new(git_executable())
         .current_dir(dir)
         .args(args)
         .output()
@@ -23,59 +27,81 @@ fn run_git(dir: &Path, args: &[&str]) {
     );
 }
 
-fn create_bare_fixture_repo(root: &Path) -> std::path::PathBuf {
-    let bare = root.join("upstream.git");
-    let seed = root.join("seed");
-    fs::create_dir_all(&bare).unwrap();
-    fs::create_dir_all(&seed).unwrap();
+static BARE_FIXTURE_REPO: OnceLock<(TestDir, PathBuf)> = OnceLock::new();
 
-    run_git(&bare, &["init", "--bare", "-b", "main"]);
-    run_git(&bare, &["config", "uploadpack.allowFilter", "true"]);
-    run_git(&bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+fn cached_bare_fixture_repo() -> &'static Path {
+    &BARE_FIXTURE_REPO
+        .get_or_init(|| {
+            let root_dir = TestDir::new("sparse-partial-bare-fixture");
+            let root = root_dir.path();
+            let bare = root.join("upstream.git");
+            let seed = root.join("seed");
+            fs::create_dir_all(&bare).unwrap();
+            fs::create_dir_all(&seed).unwrap();
 
-    run_git(&seed, &["init", "-b", "main"]);
-    run_git(&seed, &["config", "user.name", "Test"]);
-    run_git(&seed, &["config", "user.email", "test@example.com"]);
+            run_git(
+                &bare,
+                &["init", "--bare", "--quiet", "--template=", "-b", "main"],
+            );
+            disable_git_maintenance_at(&bare);
+            run_git(&bare, &["config", "uploadpack.allowFilter", "true"]);
+            run_git(&bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
 
-    fs::write(seed.join("README.md"), b"root readme\n").unwrap();
-    fs::create_dir_all(seed.join("dir-a")).unwrap();
-    fs::write(seed.join("dir-a/a.txt"), b"alpha content\n").unwrap();
-    fs::create_dir_all(seed.join("dir-b")).unwrap();
-    fs::write(seed.join("dir-b/b.txt"), b"beta content\n").unwrap();
+            run_git(&seed, &["init", "--quiet", "--template=", "-b", "main"]);
+            disable_git_maintenance_at(&seed);
+            run_git(&seed, &["config", "user.name", "Test"]);
+            run_git(&seed, &["config", "user.email", "test@example.com"]);
 
-    run_git(&seed, &["add", "."]);
-    run_git(&seed, &["commit", "-m", "initial tree"]);
-    run_git(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
-    run_git(&seed, &["push", "-u", "origin", "main"]);
+            fs::write(seed.join("README.md"), b"root readme\n").unwrap();
+            fs::create_dir_all(seed.join("dir-a")).unwrap();
+            fs::write(seed.join("dir-a/a.txt"), b"alpha content\n").unwrap();
+            fs::create_dir_all(seed.join("dir-b")).unwrap();
+            fs::write(seed.join("dir-b/b.txt"), b"beta content\n").unwrap();
 
-    // Add a second branch on the remote to verify --single-branch.
-    run_git(&seed, &["checkout", "-b", "other-branch"]);
-    fs::write(seed.join("other.txt"), b"other\n").unwrap();
-    run_git(&seed, &["add", "other.txt"]);
-    run_git(&seed, &["commit", "-m", "other branch"]);
-    run_git(&seed, &["push", "origin", "other-branch"]);
+            run_git(&seed, &["add", "."]);
+            run_git(&seed, &["commit", "-q", "-m", "initial tree"]);
+            run_git(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            run_git(&seed, &["push", "-q", "-u", "origin", "main"]);
 
-    bare
+            // Add a second branch on the remote to verify --single-branch.
+            run_git(&seed, &["checkout", "-q", "-b", "other-branch"]);
+            fs::write(seed.join("other.txt"), b"other\n").unwrap();
+            run_git(&seed, &["add", "other.txt"]);
+            run_git(&seed, &["commit", "-q", "-m", "other branch"]);
+            run_git(&seed, &["push", "-q", "origin", "other-branch"]);
+
+            (root_dir, bare)
+        })
+        .1
 }
 
 #[test]
 fn clone_partial_sparse_single_branch_and_sparse_commands() {
-    let ord = OrdHarness::new("clone-partial-sparse");
+    let ord = OrdHarness::shared("clone-partial-sparse");
+    fs::write(
+        ord.dir().join(".gitconfig"),
+        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+    )
+    .unwrap();
     let scratch = ord.work().parent().unwrap().to_path_buf();
-    let bare = create_bare_fixture_repo(&scratch);
+    let bare = cached_bare_fixture_repo();
     let dest = scratch.join("cloned");
     let remote_url = format!("file://{}", bare.display());
 
     // Clone with --filter=blob:none --sparse --single-branch --json.
-    let clone_out = ok(ord.run([
-        "clone",
-        "--filter=blob:none",
-        "--sparse",
-        "--single-branch",
-        "--json",
-        &remote_url,
-        dest.to_str().unwrap(),
-    ]));
+    let clone_out = ok_ord_in_process(
+        &ord,
+        &[
+            "clone",
+            "--filter=blob:none",
+            "--sparse",
+            "--single-branch",
+            "--json",
+            &remote_url,
+            dest.to_str().unwrap(),
+        ],
+    );
+    disable_git_maintenance_at(&dest);
     let clone_json = stdout(&clone_out);
     assert!(
         clone_json.contains("\"filter\":\"blob:none\""),
@@ -102,7 +128,10 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
     assert!(!dest.join("dir-b/b.txt").exists());
 
     // `ord sparse set dir-a` materializes dir-a only.
-    let set_out = ok(ord.run(["-C", dest.to_str().unwrap(), "sparse", "set", "dir-a"]));
+    let set_out = ok_ord_in_process(
+        &ord,
+        &["-C", dest.to_str().unwrap(), "sparse", "set", "dir-a"],
+    );
     assert!(
         stdout(&set_out).contains("Updated sparse checkout"),
         "{}",
@@ -112,13 +141,10 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
     assert!(!dest.join("dir-b/b.txt").exists());
 
     // `ord sparse list --json` reports active sparse patterns.
-    let list_json = stdout(&ok(ord.run([
-        "-C",
-        dest.to_str().unwrap(),
-        "sparse",
-        "list",
-        "--json",
-    ])));
+    let list_json = stdout(&ok_ord_in_process(
+        &ord,
+        &["-C", dest.to_str().unwrap(), "sparse", "list", "--json"],
+    ));
     assert!(
         list_json.contains("\"sparse_checkout\":true"),
         "{list_json}"
@@ -126,19 +152,19 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
     assert!(list_json.contains("\"dir-a\""), "{list_json}");
 
     // `ord sparse add dir-b` adds dir-b alongside dir-a.
-    ok(ord.run(["-C", dest.to_str().unwrap(), "sparse", "add", "dir-b"]));
+    ok_ord_in_process(
+        &ord,
+        &["-C", dest.to_str().unwrap(), "sparse", "add", "dir-b"],
+    );
     assert!(dest.join("dir-a/a.txt").is_file());
     assert!(dest.join("dir-b/b.txt").is_file());
 
     // `ord sparse disable` disables sparse checkout and materializes everything.
-    ok(ord.run(["-C", dest.to_str().unwrap(), "sparse", "disable"]));
-    let list_after = stdout(&ok(ord.run([
-        "-C",
-        dest.to_str().unwrap(),
-        "sparse",
-        "list",
-        "--json",
-    ])));
+    ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "sparse", "disable"]);
+    let list_after = stdout(&ok_ord_in_process(
+        &ord,
+        &["-C", dest.to_str().unwrap(), "sparse", "list", "--json"],
+    ));
     assert!(
         list_after.contains("\"sparse_checkout\":false"),
         "{list_after}"
@@ -147,21 +173,26 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
     assert!(dest.join("dir-b/b.txt").is_file());
 
     // `ord verify` passes on the colocated repo.
-    ok(ord.run(["-C", dest.to_str().unwrap(), "verify"]));
+    ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "verify"]);
 }
 
 #[test]
 fn clone_rejects_invalid_filter_spec() {
-    let ord = OrdHarness::new("clone-bad-filter");
+    let ord = OrdHarness::shared("clone-bad-filter");
     let scratch = ord.work().parent().unwrap().to_path_buf();
-    let bare = create_bare_fixture_repo(&scratch);
+    let unused_remote = scratch.join("unused.git");
     let dest = scratch.join("bad-cloned");
-    let out = ord.run([
-        "clone",
-        "--filter=bogus:spec",
-        bare.to_str().unwrap(),
-        dest.to_str().unwrap(),
-    ]);
+    let out = ord_command(
+        &ord,
+        &[
+            "clone",
+            "--filter=bogus:spec",
+            unused_remote.to_str().unwrap(),
+            dest.to_str().unwrap(),
+        ],
+    )
+    .output()
+    .unwrap();
     assert!(!out.status.success(), "invalid filter spec must fail");
     let err = stderr(&out);
     assert!(
