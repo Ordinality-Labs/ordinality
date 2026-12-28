@@ -15,7 +15,7 @@ use pqvcs_kernel::KernelError;
 use super::diff::{
     compute_tree_diffs, render_patches_styled_with_options, render_stat_entries_styled,
     render_stat_summary_styled, write_diff_files, write_diff_summary, DiffDetail, DiffOptions,
-    PatchRenderMode,
+    PatchRenderMode, PatchRenderOptions,
 };
 use super::integrate::{after_snapshot, load_change};
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
@@ -703,8 +703,11 @@ pub(crate) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliErro
             &mut out,
             &diffs,
             style,
-            false,
-            PatchRenderMode::from_context(ctx),
+            PatchRenderOptions {
+                word_diff: false,
+                syntax: style.is_enabled(),
+                mode: PatchRenderMode::from_context(ctx),
+            },
         );
     }
     ctx.print_paged(&out)

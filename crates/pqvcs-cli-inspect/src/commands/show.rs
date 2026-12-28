@@ -19,7 +19,8 @@ use pqvcs_kernel::KernelError;
 use super::diff::{
     diff_planned_entry, plan_tree_diffs, render_patches_styled_with_options,
     render_stat_entries_styled, render_stat_summary_styled, write_diff_files, write_diff_summary,
-    write_diff_summary_counts, DiffDetail, DiffOptions, PatchRenderMode,
+    write_diff_summary_counts, DiffDetail, DiffOptions, PatchRenderMode, PatchRenderOptions,
+    SyntaxChoice,
 };
 use super::integrate::load_change;
 use super::log::{format_time, hex_prefix, prefix, warn_unreadable_key, Listing};
@@ -28,7 +29,7 @@ use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
-use crate::prefs::resolve_diff_context;
+use crate::prefs::{resolve_diff_context, resolve_diff_syntax};
 use crate::repo::LockMode;
 use crate::revset;
 use crate::term::{format_timestamp, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
@@ -50,6 +51,9 @@ pub struct ShowArgs {
     /// Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks.
     #[arg(long = "word-diff", conflicts_with = "stat")]
     pub word_diff: bool,
+    /// Control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`).
+    #[arg(long = "syntax", value_name = "MODE")]
+    pub syntax: Option<SyntaxChoice>,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
     #[arg(
         short = 'M',
@@ -81,6 +85,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let prefs = ctx.layered_preferences(Some(repo.dir()))?;
     let context = resolve_diff_context(args.context, &prefs)?;
+    let syntax_mode = resolve_diff_syntax(args.syntax.map(SyntaxChoice::into_mode), &prefs)?;
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let rev_expr = args.revision.as_deref().unwrap_or("@");
@@ -399,8 +404,11 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 &mut buf,
                 std::slice::from_ref(&entry),
                 style,
-                args.word_diff,
-                render_mode,
+                PatchRenderOptions {
+                    word_diff: args.word_diff,
+                    syntax: syntax_mode.is_enabled(style.is_enabled()),
+                    mode: render_mode,
+                },
             );
             writer.write_str(&buf)?;
         }
