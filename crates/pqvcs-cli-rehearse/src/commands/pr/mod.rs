@@ -10,6 +10,7 @@ mod comments;
 mod create;
 mod lifecycle;
 mod proof;
+mod render;
 mod stack;
 mod stack_merge;
 #[cfg(test)]
@@ -37,6 +38,12 @@ pub use self::stack::{
     git_rev_parse_head,
 };
 pub use self::sync::PrSyncArgs;
+use pqvcs_cli_engine::commands::diff_core::render::{render_unified_patch_styled, PatchRenderMode};
+
+use self::render::{
+    escape_command, sanitize_multiline, style_branch, style_pr_id, style_pr_id_padded,
+    style_refs_left, style_request_state, style_state_badge,
+};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -281,11 +288,19 @@ pub struct PrMergeArgs {
     #[arg(long, conflicts_with = "number")]
     pub stack: bool,
     /// Stop merging the stack after this branch name or PR/MR number (requires `--stack`).
-    #[arg(long, value_name = "BRANCH|NUMBER", requires = "stack")]
+    #[arg(
+        long,
+        alias = "up-to",
+        value_name = "BRANCH|NUMBER",
+        requires = "stack"
+    )]
     pub upto: Option<String>,
     /// Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`).
     #[arg(long, value_name = "BRANCH", requires = "stack")]
     pub base: Option<String>,
+    /// Skip CI check / pipeline preflight validation during `--stack` merge (requires `--stack`).
+    #[arg(long, requires = "stack")]
+    pub skip_checks: bool,
     /// Create a merge commit (default).
     #[arg(long, conflicts_with_all = ["squash", "rebase"])]
     pub merge: bool,
@@ -378,35 +393,38 @@ fn list(args: &PrListArgs, ctx: &RunContext) -> Result<(), CliError> {
         ]);
         ctx.print_stdout(&json::success("pr list", data))
     } else {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         if items.is_empty() {
             let _ = writeln!(
                 out,
-                "No {} {}s found in {}.",
-                args.state,
-                target.kind.short_label(),
-                target.repo_arg()
+                "{}",
+                style.dim(&format!(
+                    "No {} {}s found in {}.",
+                    escape(args.state.as_bytes()),
+                    target.kind.short_label(),
+                    escape(target.repo_arg().as_bytes())
+                ))
             );
         } else {
             for item in &items {
+                let id = style_pr_id_padded(style, target.kind.short_label(), item.number);
+                let badge = style_state_badge(style, &item.state, false);
                 let title = escape(item.title.as_bytes());
                 let refs = if !item.base_ref.is_empty() && !item.head_ref.is_empty() {
-                    format!(" ({} <- {})", item.base_ref, item.head_ref)
+                    format!(
+                        " ({})",
+                        style_refs_left(style, &item.base_ref, &item.head_ref)
+                    )
                 } else if !item.head_ref.is_empty() {
-                    format!(" ({})", item.head_ref)
+                    format!(" ({})", style_branch(style, &item.head_ref))
                 } else {
                     String::new()
                 };
-                let _ = writeln!(
-                    out,
-                    "{} #{:<5} [{}] {title}{refs}",
-                    target.kind.short_label(),
-                    item.number,
-                    item.state
-                );
+                let _ = writeln!(out, "{id} {badge} {title}{refs}");
             }
         }
-        ctx.print_human(&out)
+        ctx.print_paged(&out)
     }
 }
 
@@ -456,30 +474,64 @@ pub(super) fn view_with_command_name(
         }
         ctx.print_stdout(&json::success(command_name, Json::Object(fields)))
     } else {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "{} #{}: {}",
-            target.kind.short_label(),
-            item.number,
-            escape(item.title.as_bytes())
+            "{}",
+            style.header(&format!(
+                "{} #{}: {}",
+                target.kind.short_label(),
+                item.number,
+                escape(item.title.as_bytes())
+            ))
         );
-        let _ = writeln!(out, "Forge:  {}", target.kind.as_str());
-        let _ = writeln!(out, "Repo:   {}", target.repo_arg());
-        let _ = writeln!(out, "State:  {}", item.state);
+        let _ = writeln!(out, "{}  {}", style.dim("Forge:"), target.kind.as_str());
+        let _ = writeln!(
+            out,
+            "{}   {}",
+            style.dim("Repo:"),
+            escape(target.repo_arg().as_bytes())
+        );
+        let _ = writeln!(
+            out,
+            "{}  {}",
+            style.dim("State:"),
+            style_request_state(style, &item.state, item.is_draft)
+        );
         if !item.author.is_empty() {
-            let _ = writeln!(out, "Author: {}", escape(item.author.as_bytes()));
+            let _ = writeln!(
+                out,
+                "{} {}",
+                style.dim("Author:"),
+                escape(item.author.as_bytes())
+            );
         }
-        let _ = writeln!(out, "Refs:   {} <- {}", item.base_ref, item.head_ref);
+        let _ = writeln!(
+            out,
+            "{}   {}",
+            style.dim("Refs:"),
+            style_refs_left(style, &item.base_ref, &item.head_ref)
+        );
         if !item.head_oid.is_empty() {
-            let _ = writeln!(out, "Head:   {}", item.head_oid);
+            let _ = writeln!(
+                out,
+                "{}   {}",
+                style.dim("Head:"),
+                style.revision_id_unique(&escape(item.head_oid.as_bytes()))
+            );
         }
         if !item.url.is_empty() {
-            let _ = writeln!(out, "URL:    {}", escape(item.url.as_bytes()));
+            let _ = writeln!(
+                out,
+                "{}    {}",
+                style.dim("URL:"),
+                style.dim(&escape(item.url.as_bytes()))
+            );
         }
         if !item.body.trim().is_empty() {
             let _ = writeln!(out);
-            let _ = writeln!(out, "{}", item.body.trim_end());
+            let _ = writeln!(out, "{}", sanitize_multiline(item.body.trim_end()));
         }
         if let Some(ref feedback) = reviews {
             let _ = writeln!(out);
@@ -489,12 +541,13 @@ pub(super) fn view_with_command_name(
             && !patch.is_empty()
         {
             let _ = writeln!(out);
-            out.push_str(patch);
-            if !patch.ends_with('\n') {
+            let mode = PatchRenderMode::from_context(ctx);
+            render_unified_patch_styled(&mut out, patch, style, mode);
+            if !out.ends_with('\n') {
                 out.push('\n');
             }
         }
-        ctx.print_human(&out)
+        ctx.print_paged(&out)
     }
 }
 
@@ -567,32 +620,54 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         ctx.print_stdout(&json::success("pr review", Json::Object(fields)))
     } else if args.dry_run {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         let loc = match (&args.path, args.line) {
-            (Some(path), Some(line)) => format!(" at {path}:{line}"),
+            (Some(path), Some(line)) => format!(
+                " at {}:{}",
+                style.path(&escape(path.as_bytes())),
+                style.line_number(&line.to_string())
+            ),
             _ => String::new(),
+        };
+        let action_styled = match action {
+            ReviewAction::Approve => style.ok(action.as_str()),
+            ReviewAction::RequestChanges => style.warning(action.as_str()),
+            ReviewAction::Comment => style.dim(action.as_str()),
         };
         let _ = writeln!(
             out,
-            "Would review {} #{} ({}){loc} in {}.",
-            target.kind.short_label(),
-            args.number,
-            action.as_str(),
-            target.repo_arg()
+            "{} {} ({action_styled}){loc} in {}.",
+            style.warning("Would review"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         );
-        let _ = writeln!(out, "  command: {}", planned_cmd.join(" "));
+        let _ = writeln!(
+            out,
+            "{}",
+            style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
+        );
         ctx.print_human(&out)
     } else {
+        let style = ctx.presentation().style();
         let loc = match (&args.path, args.line) {
-            (Some(path), Some(line)) => format!(" at {path}:{line}"),
+            (Some(path), Some(line)) => format!(
+                " at {}:{}",
+                style.path(&escape(path.as_bytes())),
+                style.line_number(&line.to_string())
+            ),
             _ => String::new(),
         };
+        let action_styled = match action {
+            ReviewAction::Approve => style.ok(action.as_str()),
+            ReviewAction::RequestChanges => style.warning(action.as_str()),
+            ReviewAction::Comment => style.dim(action.as_str()),
+        };
         ctx.print_human(&format!(
-            "Reviewed {} #{} ({}){loc} in {}.\n",
-            target.kind.short_label(),
-            args.number,
-            action.as_str(),
-            target.repo_arg()
+            "{} {} ({action_styled}){loc} in {}.\n",
+            style.ok("Reviewed"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         ))
     }
 }
@@ -646,24 +721,30 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         ctx.print_stdout(&json::success("pr merge", Json::Object(fields)))
     } else if args.dry_run {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "Would merge {} #{} ({}) in {}.",
-            target.kind.short_label(),
-            number,
-            method.as_str(),
-            target.repo_arg()
+            "{} {} ({}) in {}.",
+            style.warning("Would merge"),
+            style_pr_id(style, target.kind.short_label(), number),
+            style.dim(method.as_str()),
+            escape(target.repo_arg().as_bytes())
         );
-        let _ = writeln!(out, "  command: {}", planned_cmd.join(" "));
+        let _ = writeln!(
+            out,
+            "{}",
+            style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
+        );
         ctx.print_human(&out)
     } else {
+        let style = ctx.presentation().style();
         ctx.print_human(&format!(
-            "Merged {} #{} ({}) in {}.\n",
-            target.kind.short_label(),
-            number,
-            method.as_str(),
-            target.repo_arg()
+            "{} {} ({}) in {}.\n",
+            style.ok("Merged"),
+            style_pr_id(style, target.kind.short_label(), number),
+            style.dim(method.as_str()),
+            escape(target.repo_arg().as_bytes())
         ))
     }
 }
