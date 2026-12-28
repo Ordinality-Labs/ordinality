@@ -36,7 +36,7 @@ export class OrdinalityScmProvider
     repoRoot: string,
     label: string,
     getClient: () => OrdClient | undefined,
-    onDidRefresh?: () => void
+    onDidRefresh?: (repoRoot: string) => void
   ) {
     this.vscodeApi = vscodeApi;
     this.repoRoot = repoRoot;
@@ -101,7 +101,11 @@ export class OrdinalityScmProvider
         }
         this.refreshTimer = setTimeout(() => {
           this.refreshTimer = undefined;
-          void this.refresh().then(() => onDidRefresh?.());
+          void this.refresh().then(() => {
+            if (!this.disposed) {
+              onDidRefresh?.(this.repoRoot);
+            }
+          });
         }, 400);
       };
       this.disposables.push(
