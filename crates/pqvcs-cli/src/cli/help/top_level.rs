@@ -381,7 +381,7 @@ Repository and everyday workflow:
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
   clean        Preview or remove ignored and oversized untracked artifacts from the working copy
-  doctor       Check local environment, repository health, stranded work, and stale locks (read-only)
+  doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary
   completions  Generate shell completion scripts for bash, zsh, fish, or powershell
@@ -539,7 +539,7 @@ Repository and everyday workflow:
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
   clean        Preview or remove ignored and oversized untracked artifacts from the working copy
-  doctor       Check local environment, repository health, stranded work, and stale locks (read-only)
+  doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary
   completions  Generate shell completion scripts for bash, zsh, fish, or powershell

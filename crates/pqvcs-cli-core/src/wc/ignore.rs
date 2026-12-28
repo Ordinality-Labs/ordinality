@@ -21,7 +21,7 @@ mod diagnostic;
 mod git_excludes;
 mod pattern;
 
-pub use diagnostic::{IgnoreMatchSource, IgnoreRuleMatch, IgnoreTracer};
+pub use diagnostic::{IgnoreRuleMatch, IgnoreTracer};
 
 #[cfg(test)]
 use crate::wc::MAX_GIT_CONFIG_BYTES;
