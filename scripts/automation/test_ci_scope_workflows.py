@@ -292,7 +292,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
     def test_check_mode_gha_emits_automation_and_m8_lab_outputs(self) -> None:
         repo, base = self.init_repo()
         pr_cases = (
-            ("docs-only-auto", "README.md", "docs update\n", "false", "false"),
+            ("docs-only-auto", "docs/architecture.md", "docs update\n", "false", "false"),
             ("auto-only", "scripts/automation/dummy.py", "# automation\n", "true", "false"),
             ("m8-lab-only", "scripts/m8_lab/m8_lab.py", "# m8 lab\n", "false", "true"),
         )
