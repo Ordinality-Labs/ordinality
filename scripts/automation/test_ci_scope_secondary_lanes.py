@@ -82,7 +82,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             self.assertIn(expected, linux_conformance_static)
 
         self.assertIn(
-            "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n",
+            "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n",
             workflow_text,
         )
 
