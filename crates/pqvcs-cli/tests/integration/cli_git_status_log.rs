@@ -590,4 +590,79 @@ mod tests {
             lines.join("\n")
         );
     }
+
+    #[test]
+    fn blame_ignore_rev_and_ignore_revs_file_resolve_git_commit_shas() {
+        let ord = colocated_repo("git-blame-ignore-git-sha");
+        save(&ord, "app.txt", b"line1\nline2\n", "initial");
+        let first_blame =
+            pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["blame", "--json", "app.txt"]);
+        let first_blame_text = stdout(&first_blame);
+        let line1_pos = first_blame_text
+            .find("\"line_number\":1,")
+            .expect("missing line 1 in blame json");
+        let marker = "\"revision\":\"";
+        let start = first_blame_text[line1_pos..]
+            .find(marker)
+            .expect("missing revision in blame json")
+            + line1_pos
+            + marker.len();
+        let end = first_blame_text[start..]
+            .find('"')
+            .expect("unterminated revision")
+            + start;
+        let first_rev_hex = first_blame_text[start..end].to_string();
+
+        save(&ord, "app.txt", b"line1\nline2_reformatted\n", "reformat");
+        let second_git_sha = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"])).unwrap();
+        let second_git_sha = second_git_sha.trim().to_string();
+
+        // Ignoring the second commit by its Git SHA should attribute line 2 back to the first rev.
+        let out = pqvcs_cli_test_support::git::ok_ord_in_process(
+            &ord,
+            &[
+                "blame",
+                "--json",
+                "--ignore-rev",
+                &second_git_sha,
+                "app.txt",
+            ],
+        );
+        let text = stdout(&out);
+        assert!(
+            text.contains(&format!("\"revision\":\"{first_rev_hex}\"")),
+            "expected line 2 to attribute to first rev {first_rev_hex}: {text}"
+        );
+        assert_eq!(
+            text.matches(&format!("\"revision\":\"{first_rev_hex}\""))
+                .count(),
+            2,
+            "both lines should attribute to first rev after ignoring Git SHA: {text}"
+        );
+
+        // Also works via --ignore-revs-file containing the Git SHA.
+        fs::write(
+            ord.work().join(".git-blame-ignore-revs"),
+            format!("# ignore reformat\n{second_git_sha}\n"),
+        )
+        .unwrap();
+        let via_file = pqvcs_cli_test_support::git::ok_ord_in_process(
+            &ord,
+            &[
+                "blame",
+                "--json",
+                "--ignore-revs-file",
+                ".git-blame-ignore-revs",
+                "app.txt",
+            ],
+        );
+        let file_text = stdout(&via_file);
+        assert_eq!(
+            file_text
+                .matches(&format!("\"revision\":\"{first_rev_hex}\""))
+                .count(),
+            2,
+            "both lines should attribute to first rev via ignore-revs-file: {file_text}"
+        );
+    }
 }

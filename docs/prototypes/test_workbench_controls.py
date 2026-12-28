@@ -42,6 +42,25 @@ def _run_palette(page, cmd: str) -> str:
     return page.locator("#command-output-pre").text_content() or ""
 
 
+def _assert_bisect_node_label_in_name(page, selector: str) -> str:
+    node = page.locator(selector).first
+    assert node.count() == 1, f"Expected bisect DAG node matching {selector!r}"
+    label_text = (node.locator(".dag-label").text_content() or "").strip()
+    badge_text = (node.locator(".dag-bisect-badge-text").text_content() or "").strip()
+    aria_label = node.get_attribute("aria-label") or ""
+    assert label_text and badge_text, (
+        f"Expected visible label and bisect badge for {selector!r}, got label={label_text!r}, badge={badge_text!r}"
+    )
+    visible = " ".join((node.text_content() or "").split())
+    assert visible == f"{label_text} {badge_text}", (
+        f"DAG node {selector!r} concatenated text {visible!r} did not separate label and badge"
+    )
+    assert visible.lower() in aria_label.lower(), (
+        f"DAG node {selector!r} aria-label {aria_label!r} does not contain visible label {visible!r}"
+    )
+    return aria_label
+
+
 def run_verification(screenshots_dir: Path | None) -> None:
     handler = partial(QuietHandler, directory=str(ROOT))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -76,6 +95,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert "Bisect Mode: ON" in (page.locator("#bisect-mode-toggle").text_content() or "")
             assert page.locator(".dag-node[data-id='#4089'][data-bisect-state='good']").count() == 1
             assert page.locator(".dag-node[data-id='#4092'][data-bisect-state='bad']").count() == 1
+            _assert_bisect_node_label_in_name(page, ".dag-node[data-id='#4089'][data-bisect-state='good']")
+            _assert_bisect_node_label_in_name(page, ".dag-node[data-id='#4092'][data-bisect-state='bad']")
             assert "Bisect midpoint" in (page.locator("#dag-tooltip-text").text_content() or "")
             _assert_no_overflow(page, "bisect-mode-on")
 
@@ -90,6 +111,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert '"active": true' in (page.locator("#command-output-pre").text_content() or "")
             page.locator("#bisect-skip-btn").click()
             assert "skip" in (page.locator("#command-output-pre").text_content() or "")
+            _assert_bisect_node_label_in_name(page, ".dag-node[data-bisect-state='skip']")
             page.locator("#bisect-good-btn").click()
             assert "good" in (page.locator("#command-output-pre").text_content() or "")
             page.locator("#bisect-bad-btn").click()
@@ -192,6 +214,18 @@ def run_verification(screenshots_dir: Path | None) -> None:
             )
             for item in sizes:
                 assert item["width"] >= 24 and item["height"] >= 24, f"Target too small: {item}"
+
+            # 8. Edge case: reverted DAG node combined with Bisect Mode state preserves Label in Name
+            page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+            page.locator(".dag-node[data-id='#4092']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']").click()
+            page.locator("#bisect-mode-toggle").click()
+            reverted_aria = _assert_bisect_node_label_in_name(
+                page, ".dag-node[data-id='#4092'].is-reverted[data-bisect-state='bad']"
+            )
+            assert reverted_aria == "#4092 Human Checkpoint (reverted) bad", (
+                f"Unexpected reverted+bisect aria-label: {reverted_aria!r}"
+            )
 
             _assert_no_overflow(page, "final")
             browser.close()
