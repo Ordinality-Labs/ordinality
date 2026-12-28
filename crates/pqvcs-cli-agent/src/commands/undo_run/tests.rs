@@ -13,26 +13,7 @@ fn prepare_skips_untouched_sibling_directories() {
 
     use crate::keys::Signer;
     use crate::ops::test_support::{fixture, init};
-
-    struct CountingStore<'a> {
-        inner: &'a dyn ObjectStore,
-        gets: std::cell::RefCell<Vec<ObjectId>>,
-    }
-
-    impl ObjectStore for CountingStore<'_> {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.inner.put(encoded)
-        }
-
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.gets.borrow_mut().push(id.clone());
-            self.inner.get(id)
-        }
-
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
     let mut f = fixture();
     std::fs::create_dir_all(f.repo.root().join("touched")).unwrap();
@@ -113,10 +94,7 @@ fn prepare_skips_untouched_sibling_directories() {
         exclude: Vec::new(),
         paths: Vec::new(),
     };
-    let counting = CountingStore {
-        inner: f.repo.store(),
-        gets: std::cell::RefCell::new(Vec::new()),
-    };
+    let counting = CountingStore::new(f.repo.store());
     let prepared = prepare(
         &counting,
         &f.idx,
@@ -131,7 +109,7 @@ fn prepare_skips_untouched_sibling_directories() {
     assert_eq!(prepared.plans[0].path, b"touched/item.txt");
     assert_eq!(prepared.plans[0].action, Action::Revert);
 
-    let reads = counting.gets.borrow();
+    let reads = counting.get_ids();
     assert!(
         !reads.contains(&untouched_a_id),
         "untouched_a directory tree must not be decoded during undo_run::prepare"
