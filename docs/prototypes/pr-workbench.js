@@ -32,6 +32,7 @@
   }
 
   function getShellRepoId() {
+    if (global.OrdAppBridge && typeof global.OrdAppBridge.getRepoId === 'function' && global.OrdAppBridge.getRepoId()) return global.OrdAppBridge.getRepoId();
     var sel = document.getElementById('repo-selector');
     return sel && sel.value ? sel.value : 'my-team/app-repo@main';
   }
@@ -193,6 +194,10 @@
       return state.forge === 'gitlab' ? ' --forge gitlab' : '';
     }
 
+    function getDefaultProof(forge) {
+      var hit = (forge && forge.items || []).find(function (it) { return Boolean(it.proofPath && it.proofFile); });
+      return { file: hit ? hit.proofFile : 'pcc_8f2a9c41.ocp', path: hit ? hit.proofPath : '.ord/proofs/pcc_8f2a9c41.ocp' };
+    }
     function buildCreateCommand() {
       var pr = getSelectedPr();
       var parts = ['ord', 'pr', 'create'];
@@ -200,7 +205,7 @@
       if (state.opts.attachProof) {
         parts.push('--attach-proof');
         parts.push('--proof');
-        parts.push(pr && pr.proofPath ? pr.proofPath : '.ord/proofs/pcc_8f2a9c41.ocp');
+        parts.push(pr && pr.proofPath ? pr.proofPath : getDefaultProof(getForge()).path);
       }
       if (state.opts.draft) parts.push('--draft');
       if (state.forge === 'gitlab') {
@@ -528,7 +533,7 @@
         }
       }
       if (attachProofText) {
-        attachProofText.textContent = '--attach-proof (' + (pr.proofFile || 'pcc_8f2a9c41.ocp') + ')';
+        attachProofText.textContent = '--attach-proof (' + (pr.proofFile || getDefaultProof(forge).file) + ')';
       }
       var approveBtnEl = document.getElementById('pr-approve-btn');
       if (approveBtnEl) {
@@ -662,7 +667,6 @@
         });
         announce('Posted review comment on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
       } else if (state.previewMode === 'merge') {
-        pr.state = 'merged';
         setOutput(cmd, {
           forge: forge.id,
           action: 'merge_dry_run',
@@ -680,7 +684,7 @@
           stack: state.opts.stack,
           draft: state.opts.draft,
           attach_proof: state.opts.attachProof,
-          proof_bundle: state.opts.attachProof ? pr.proofPath || '.ord/proofs/pcc_8f2a9c41.ocp' : null,
+          proof_bundle: state.opts.attachProof ? pr.proofPath || getDefaultProof(forge).path : null,
           planned_requests: state.opts.stack ? [pr.base, pr.branch] : [pr.branch]
         });
         announce('Previewed ' + cmd + ' for ' + forge.label + '.');
@@ -922,14 +926,13 @@
     renderAllPr();
     renderInitialOutput();
 
+    var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: announce }) : null;
     global.OrdPrWorkbench = {
+      setRepo: setRepository,
       setRepository: setRepository,
       getRepository: function () { return state.repoId; },
-      reset: function () {
-        state = createState(global.ORD_PR_FIXTURES.defaultRepo);
-        renderAllPr();
-        renderInitialOutput();
-      }
+      executeCommand: function (rawCmd) { if (cliRunner) cliRunner.executeCommand(rawCmd); },
+      reset: function () { state = createState(global.ORD_PR_FIXTURES.defaultRepo); renderAllPr(); renderInitialOutput(); }
     };
   }
 
