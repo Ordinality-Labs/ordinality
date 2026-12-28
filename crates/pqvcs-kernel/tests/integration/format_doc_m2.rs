@@ -260,10 +260,10 @@ fn every_packfile_version_and_comp_mode_is_documented() {
     let sec10 = section(&doc, "## 10. ", "## 11. ");
 
     // Parse every `PACK_MAGIC_V*` and `COMP_*` definition directly from
-    // `crates/pqvcs-kernel/src/store/pack.rs` so adding a new packfile version
+    // `crates/pqvcs-kernel-store/src/pack.rs` so adding a new packfile version
     // or compression mode fails CI until Section 10 is updated.
     let pack_src =
-        std::fs::read_to_string(repo_root().join("crates/pqvcs-kernel/src/store/pack.rs")).unwrap();
+        std::fs::read_to_string(repo_root().join("crates/pqvcs-kernel-store/src/pack.rs")).unwrap();
 
     let mut magic_count = 0usize;
     let mut comp_count = 0usize;

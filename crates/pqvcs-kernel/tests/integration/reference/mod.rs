@@ -15,5 +15,3 @@ pub mod history;
 pub mod identity;
 pub mod keys;
 pub mod merkle;
-#[cfg(feature = "storage")]
-pub mod pack;

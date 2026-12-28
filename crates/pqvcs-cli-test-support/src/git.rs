@@ -572,6 +572,45 @@ impl GitProbe {
         env.remove("TEST_GIT_RELEASE");
     }
 
+    /// Runs `ord` in-process through this probe's Git shim with optional extra environment overrides.
+    pub fn run_in_process_with_env<I, S>(
+        &self,
+        ord: &OrdHarness,
+        cwd: &Path,
+        args: I,
+        extra_env: &[(&str, Option<&OsStr>)],
+    ) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let path = env::var_os("PATH").unwrap();
+        let path = env::join_paths(
+            [self.exe.parent().unwrap().to_path_buf()]
+                .into_iter()
+                .chain(env::split_paths(&path)),
+        )
+        .unwrap();
+        let mut env_entries: Vec<(&str, Option<&OsStr>)> = vec![
+            ("PATH", Some(path.as_os_str())),
+            ("ORD_GIT", Some(self.exe.as_os_str())),
+            ("TEST_REAL_GIT", Some(self.real_git.as_os_str())),
+            ("TEST_GIT_STARTS", Some(self.trace.as_os_str())),
+            ("TEST_GIT_MODE", None),
+            ("TEST_GIT_READY", None),
+            ("TEST_GIT_RELEASE", None),
+        ];
+        env_entries.extend_from_slice(extra_env);
+        run_ord_in_process_with_env(ord, cwd, args, &env_entries)
+    }
+
+    /// Runs `ord` in-process in `ord.work()` through this probe's Git shim and asserts success.
+    pub fn ok_in_process(&self, ord: &OrdHarness, args: &[&str]) -> Output {
+        let out = self.run_in_process_with_env(ord, &ord.work(), args, &[]);
+        assert!(out.status.success(), "probed ord {args:?}: {out:?}");
+        out
+    }
+
     /// Runs `ord status` in-process through this probe's Git shim.
     pub fn status_in_process(&self, ord: &OrdHarness) {
         try_status_with_git_shim_in_process(
