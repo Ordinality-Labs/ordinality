@@ -941,7 +941,7 @@ name = "pqvcs-kernel"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context"]
+features = ["default", "mldsa-context", "storage"]
 
 [[package]]
 name = "pqvcs-keystore"
