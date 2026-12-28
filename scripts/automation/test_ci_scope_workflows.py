@@ -525,6 +525,17 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertNotIn("cargo build --locked --release -p pqvcs-cli --bin ord", linux_build_body)
         self.assertNotIn("scripts/agent-workflows-doc-smoke.sh", linux_build_body)
         self.assertNotIn("docs/prototypes/prototype_audit.py", linux_build_body)
+        upload_ord_match = re.search(
+            r"      - name: Upload Linux ord binary\n(.*?)(?=      - |\Z)",
+            linux_build_body,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(upload_ord_match, "missing Upload Linux ord binary step in linux_build")
+        assert upload_ord_match is not None
+        upload_ord_step = upload_ord_match.group(1)
+        self.assertIn("name: linux-ord-binary", upload_ord_step)
+        self.assertIn("path: target/debug/ord", upload_ord_step)
+        self.assertNotIn("if:", upload_ord_step)
 
         cli_smoke_body = self._extract_check_workflow_job_body(workflow_text, "linux_cli_smoke")
         cli_smoke_lines = {line.strip() for line in cli_smoke_body.splitlines()}
@@ -537,8 +548,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertNotIn("uses: ./actions/setup-rust-toolchain", cli_smoke_body)
         self.assertNotIn("cargo build", cli_smoke_body)
         self.assertNotIn("cargo-nextest", cli_smoke_body)
-        self.assertIn("name: linux-nextest-archive", cli_smoke_body)
-        self.assertIn("target/debug/ord", cli_smoke_body)
+        self.assertNotIn("linux-nextest-archive", cli_smoke_body)
+        self.assertIn("name: linux-ord-binary", cli_smoke_body)
+        self.assertIn("path: ${{ runner.temp }}/ord-bin", cli_smoke_body)
+        self.assertIn('chmod +x "$ord_bin"', cli_smoke_body)
+        self.assertIn('if [[ ! -x "$ord_bin" ]]; then', cli_smoke_body)
         self.assertIn('bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
         self.assertIn('python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"', cli_smoke_body)
 
@@ -603,8 +617,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             verify_lines,
         )
         self.assertNotIn("contents: write", verify_body)
-        self.assertIn("name: linux-nextest-archive", verify_lines)
-        self.assertIn('tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C "$extract_dir" target/debug/ord', verify_body)
+        self.assertNotIn("linux-nextest-archive", verify_body)
+        self.assertIn("name: linux-ord-binary", verify_lines)
+        self.assertIn("path: ${{ runner.temp }}/ord-bin", verify_lines)
+        self.assertIn('chmod +x "$ord_bin"', verify_body)
+        self.assertIn('if [[ ! -x "$ord_bin" ]]; then', verify_body)
         self.assertIn("ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}", verify_lines)
         self.assertIn("ORDINALITY_RELEASE_TAG: v0.1.0-preview.0", verify_lines)
         self.assertIn('verify-attestation: "false"', verify_lines)
