@@ -26,12 +26,13 @@ use pqvcs_kernel::encoding::DomainTag;
 use crate::base64::{decode_standard_whitespace, decode_url};
 use crate::error::ToolError;
 use crate::json::{parse_json, JsonValue};
-use crate::keys::{ProfileArg, SignerBackendArg};
+use crate::keys::{ProfileArg, SignerBackendArg, KEY_URI_HELP, SIGNER_BACKEND_HELP};
 use crate::oidc_jwks::read_bounded_utf8;
 pub(crate) use crate::oidc_jwks::{load_trusted_tsa_keys, JwksResolver};
 use crate::oidc_pool::{JwtJobHandle, OidcVerifyPool};
 use crate::output::OutputMode;
 use crate::rfc3161::{self, TrustedTsaKeys};
+use crate::verify::cache::{push_len_prefixed, push_opt_len_prefixed};
 use crate::verify::parse_key_id;
 
 mod attest;
@@ -103,11 +104,11 @@ pub struct AttestOidcArgs {
     /// Use the ephemeral key in this file instead of PQVCS_SIGNING_KEY.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).
-    #[arg(long, value_enum, value_name = "BACKEND")]
+    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
+    #[arg(long, value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`, `file://...`).
-    #[arg(long, value_name = "URI")]
+    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
+    #[arg(long, value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Optional PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`, or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
     #[arg(long, value_name = "PATH")]
@@ -203,6 +204,28 @@ impl JwtVerifyErr {
 }
 
 impl OfflineJwks {
+    /// Appends canonical, length-prefixed policy key bytes for all loaded JWKs.
+    pub(crate) fn append_policy_key_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(self.keys.len() as u64).to_be_bytes());
+        for key in &self.keys {
+            match key {
+                JwkKey::Rsa { kid, n, e } => {
+                    out.push(0);
+                    push_opt_len_prefixed(out, kid.as_deref().map(str::as_bytes));
+                    push_len_prefixed(out, n);
+                    push_len_prefixed(out, e);
+                }
+                JwkKey::Ec { kid, crv, x, y } => {
+                    out.push(1);
+                    push_opt_len_prefixed(out, kid.as_deref().map(str::as_bytes));
+                    push_len_prefixed(out, crv.as_bytes());
+                    push_len_prefixed(out, x);
+                    push_len_prefixed(out, y);
+                }
+            }
+        }
+    }
+
     /// Parses a JWKS JSON document (`{"keys": [...]}`).
     pub fn parse(text: &str) -> Result<Self, String> {
         let root = parse_json(text)?;
@@ -523,6 +546,29 @@ pub(crate) fn verify_oidc_attestation_with_tsa_keys(
     )
 }
 
+/// Verifies pre-read OIDC attestation UTF-8 `text` (loaded from `path`) using
+/// `resolver`, pre-parsed [`TrustedTsaKeys`], and an `allow_parallel` gate.
+pub(crate) fn verify_oidc_attestation_text_with_tsa_keys(
+    path: &Path,
+    text: &str,
+    resolver: &JwksResolver,
+    expected_issuer: &str,
+    expected_repo: Option<&str>,
+    tsa_keys: Option<&Arc<TrustedTsaKeys>>,
+    allow_parallel: bool,
+) -> Result<VerifiedOidcAttestation, ToolError> {
+    verify_oidc_attestation_text_with_tsa_keys_on_pool(
+        path,
+        text,
+        resolver,
+        expected_issuer,
+        expected_repo,
+        tsa_keys,
+        allow_parallel,
+        OidcVerifyPool::global(),
+    )
+}
+
 pub(crate) fn verify_oidc_attestation_with_tsa_keys_on_pool(
     path: &Path,
     resolver: &JwksResolver,
@@ -533,7 +579,30 @@ pub(crate) fn verify_oidc_attestation_with_tsa_keys_on_pool(
     pool: &OidcVerifyPool,
 ) -> Result<VerifiedOidcAttestation, ToolError> {
     let text = read_bounded_utf8(path, "OIDC attestation")?;
-    let root = parse_json(&text).map_err(|e| {
+    verify_oidc_attestation_text_with_tsa_keys_on_pool(
+        path,
+        &text,
+        resolver,
+        expected_issuer,
+        expected_repo,
+        tsa_keys,
+        allow_parallel,
+        pool,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_oidc_attestation_text_with_tsa_keys_on_pool(
+    path: &Path,
+    text: &str,
+    resolver: &JwksResolver,
+    expected_issuer: &str,
+    expected_repo: Option<&str>,
+    tsa_keys: Option<&Arc<TrustedTsaKeys>>,
+    allow_parallel: bool,
+    pool: &OidcVerifyPool,
+) -> Result<VerifiedOidcAttestation, ToolError> {
+    let root = parse_json(text).map_err(|e| {
         ToolError::OidcVerification(format!("invalid attestation {}: {e}", path.display()))
     })?;
     let obj = root.as_object().ok_or_else(|| {

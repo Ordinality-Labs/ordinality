@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: check-${{ (github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'full-ci'))) && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: check-${{ ((github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'full-ci'))) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   scope:
@@ -471,16 +471,6 @@ jobs:
         uses: ./actions/setup-ci-tools
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
       - name: Configure mold
@@ -510,6 +500,17 @@ jobs:
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
@@ -768,16 +769,6 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
         uses: ./actions/setup-ci-tools
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
       - name: Configure mold
@@ -815,6 +806,17 @@ jobs:
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
@@ -2013,16 +2015,6 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
         uses: ./actions/setup-ci-tools
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
       - name: Cache sidecar Cargo registry
         uses: ./actions/cargo-registry-cache
         with:
@@ -2051,6 +2043,17 @@ jobs:
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
       - name: Restore source mtimes from sidecar target cache
         if: steps.sidecar_target_cache.outputs.cache-matched-key != ''
         shell: bash
@@ -2141,10 +2144,36 @@ jobs:
         run: scripts/sccache-probe.sh
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
+      - name: Configure mold
+        if: runner.environment == 'github-hosted'
+        run: |
+          if mold_path="$(command -v mold 2>/dev/null)"; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "using linker: $mold_path"
+          else
+            echo "mold unavailable; using the default linker"
+          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
         uses: ./actions/restore-aws-lc-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Build ord CLI binary
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
         shell: bash
@@ -2227,6 +2256,9 @@ jobs:
       - name: Setup pinned Rust toolchain
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
         uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-ci-tools
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -2245,10 +2277,36 @@ jobs:
       - name: Cache Cargo registry and tools
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
         uses: ./actions/cargo-registry-cache
+      - name: Configure mold
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        run: |
+          if mold_path="$(command -v mold 2>/dev/null)"; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "using linker: $mold_path"
+          else
+            echo "mold unavailable; using the default linker"
+          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
         uses: ./actions/restore-aws-lc-prefix
+      - name: Restore target cache
+        id: target_cache
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Restore npm cache
         id: npm_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2954,17 +3012,6 @@ jobs:
         uses: ./actions/setup-ci-tools
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Restore packed Cargo registry cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3001,6 +3048,18 @@ jobs:
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        shell: pwsh
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: ./scripts/sccache-probe.ps1
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -3347,18 +3406,6 @@ jobs:
       - name: Setup CI tools
         if: needs.windows_build.result != 'success'
         uses: ./actions/setup-ci-tools
-      - name: Export GitHub Actions cache env
-        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        if: needs.windows_build.result != 'success'
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Restore packed Cargo registry cache
         if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3396,6 +3443,18 @@ jobs:
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: needs.windows_build.result != 'success' && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')
+        shell: pwsh
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: ./scripts/sccache-probe.ps1
       - name: Restore source mtimes from target cache
         if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -3472,17 +3531,6 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
         uses: ./actions/setup-ci-tools
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Restore packed Cargo registry cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3526,6 +3574,18 @@ jobs:
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        shell: pwsh
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: ./scripts/sccache-probe.ps1
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -3752,17 +3812,6 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
         uses: ./actions/setup-ci-tools
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Restore packed Cargo registry cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3806,6 +3855,18 @@ jobs:
             rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        shell: pwsh
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: ./scripts/sccache-probe.ps1
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -4107,17 +4168,6 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
         uses: ./actions/setup-ci-tools
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Cache sidecar Cargo registry
         uses: ./actions/cargo-registry-cache
         with:
@@ -4148,6 +4198,18 @@ jobs:
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''
+        shell: pwsh
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: ./scripts/sccache-probe.ps1
       - name: Restore source mtimes from sidecar target cache
         if: steps.sidecar_target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -4240,17 +4302,6 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
         uses: ./actions/setup-ci-tools
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Restore packed Cargo registry cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -4285,6 +4336,18 @@ jobs:
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        shell: pwsh
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: ./scripts/sccache-probe.ps1
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -4799,6 +4862,7 @@ jobs:
       MACOS_TESTED_PACKAGES: >-
         -p pqvcs-path-guard
         -p pqvcs-kernel
+        -p pqvcs-kernel-store
         -p pqvcs-keystore
         -p pqvcs-sign
         -p pqvcs-cli-core
@@ -4834,16 +4898,6 @@ jobs:
         uses: ./actions/setup-ci-tools
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'
@@ -4862,6 +4916,17 @@ jobs:
             rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
@@ -5191,6 +5256,7 @@ jobs:
       MACOS_TESTED_PACKAGES: >-
         -p pqvcs-path-guard
         -p pqvcs-kernel
+        -p pqvcs-kernel-store
         -p pqvcs-keystore
         -p pqvcs-sign
         -p pqvcs-cli-core
@@ -5302,16 +5368,6 @@ jobs:
         uses: ./actions/cargo-registry-cache
       - name: Setup CI tools
         uses: ./actions/setup-ci-tools
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'
@@ -5338,6 +5394,17 @@ jobs:
             rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
@@ -5656,7 +5723,7 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, macos_build, macos_clippy, macos_secondary]
+    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, linux_ord_tui, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, macos_build, macos_clippy, macos_secondary]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     concurrency:
       group: prune-target-caches-${{ github.ref }}

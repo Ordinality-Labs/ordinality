@@ -56,10 +56,18 @@ case "$_cargo_env_os" in
                 *[[:space:]=]/[dD][eE][bB][uU][gG]:*|*[[:space:]=]/[dD][eE][bB][uU][gG][[:space:]]*)
                     ;;
                 *)
+                    case " $_cargo_env_msvc_rustflags " in
+                        *[[:space:]=]/[oO][pP][tT]:*|*[[:space:]=]/[oO][pP][tT][[:space:]]*)
+                            _cargo_env_msvc_extra_flags="-C link-arg=/DEBUG:NONE"
+                            ;;
+                        *)
+                            _cargo_env_msvc_extra_flags="-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF"
+                            ;;
+                    esac
                     if [ -n "$_cargo_env_msvc_rustflags" ]; then
-                        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$_cargo_env_msvc_rustflags -C link-arg=/DEBUG:NONE"
+                        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$_cargo_env_msvc_rustflags $_cargo_env_msvc_extra_flags"
                     else
-                        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C link-arg=/DEBUG:NONE"
+                        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$_cargo_env_msvc_extra_flags"
                     fi
                     ;;
             esac
@@ -112,9 +120,9 @@ if [ -z "${CARGO_INCREMENTAL:-}" ]; then
     esac
 fi
 
-# Wrap aws-lc-sys C compilation with sccache whenever a live sccache server is
+# Wrap aws-lc-sys C compilation with sccache whenever a live non-GHA sccache server is
 # active and no explicit AWS_LC_SYS_CC override (including empty opt-out) is set.
-if [ -z "${AWS_LC_SYS_CC+x}" ]; then
+if [ -z "${AWS_LC_SYS_CC+x}" ] && [ "${SCCACHE_GHA_ENABLED:-}" != "true" ]; then
     _cargo_env_sccache_opt_out=0
     if [ -n "${RUSTC_WRAPPER+x}" ] && [ -z "${RUSTC_WRAPPER}" ]; then
         _cargo_env_sccache_opt_out=1
@@ -177,5 +185,5 @@ if [ -z "${AWS_LC_SYS_CC+x}" ]; then
 fi
 
 unset _cargo_env_os _cargo_env_arch _cargo_env_sysroot _cargo_env_cr _cargo_env_sysroot_bin \
-    _cargo_env_msvc_rustflags _cargo_env_sccache_opt_out _cargo_env_sccache _cargo_env_cc_first
+    _cargo_env_msvc_rustflags _cargo_env_msvc_extra_flags _cargo_env_sccache_opt_out _cargo_env_sccache _cargo_env_cc_first
 unset -f _cargo_env_mold_link_works _cargo_env_sccache_live
