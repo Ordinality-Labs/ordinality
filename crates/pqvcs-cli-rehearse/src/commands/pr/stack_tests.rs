@@ -1,76 +1,16 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 
 use pqvcs_cli_engine::revset::ancestors_of_with;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel_test_support::CountingStore;
 
 use super::stack::collect_ordered_stack_from_view;
 use super::sync::plan_branch_replay;
 
-struct CountingStore {
-    inner: MemoryStore,
-    reads: Mutex<HashMap<ObjectId, usize>>,
-}
-
-impl CountingStore {
-    fn new() -> Self {
-        Self {
-            inner: MemoryStore::new(HashAlgorithm::Sha384),
-            reads: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn reset_counts(&self) {
-        self.reads.lock().expect("lock").clear();
-    }
-
-    fn total_reads(&self) -> usize {
-        self.reads.lock().expect("lock").values().sum()
-    }
-
-    fn reads_for(&self, id: &ObjectId) -> usize {
-        self.reads
-            .lock()
-            .expect("lock")
-            .get(id)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    fn max_reads_per_object(&self) -> usize {
-        self.reads
-            .lock()
-            .expect("lock")
-            .values()
-            .copied()
-            .max()
-            .unwrap_or(0)
-    }
-}
-
-impl ObjectStore for CountingStore {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        let mut reads = self.reads.lock().expect("lock");
-        let entry = reads.entry(id.clone()).or_insert(0);
-        *entry = entry.saturating_add(1);
-        drop(reads);
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
-
-fn empty_tree(store: &CountingStore) -> ObjectId {
+fn empty_tree(store: &CountingStore<MemoryStore>) -> ObjectId {
     let tree = Tree::new(Vec::new()).expect("empty tree");
     store
         .put(&tree.encode().expect("encode tree"))
@@ -78,7 +18,7 @@ fn empty_tree(store: &CountingStore) -> ObjectId {
 }
 
 fn commit(
-    store: &CountingStore,
+    store: &CountingStore<MemoryStore>,
     tree: &ObjectId,
     parents: Vec<ObjectId>,
     desc: &str,
@@ -99,7 +39,7 @@ fn commit(
 
 #[test]
 fn collect_ordered_stack_from_view_handles_linear_diamond_and_unrelated_branches() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let tree = empty_tree(&store);
 
     let mut trunk = commit(&store, &tree, Vec::new(), "root", 1);
@@ -141,7 +81,7 @@ fn collect_ordered_stack_from_view_handles_linear_diamond_and_unrelated_branches
     branches.push((b"feat/merge".to_vec(), merge));
 
     let view = View::new(wc.clone(), branches).expect("view");
-    store.reset_counts();
+    store.reset();
 
     let entries =
         collect_ordered_stack_from_view(&store, &view, &wc, &[trunk], Some("main"), "main", None)
@@ -170,13 +110,13 @@ fn collect_ordered_stack_from_view_handles_linear_diamond_and_unrelated_branches
     );
     // 180 trunk + 36 unrelated + 4 stack + 1 wc = 221 reachable Changes.
     // Every Change must be read at most once (zero re-decodes during ordering or descriptions).
-    assert_eq!(store.total_reads(), 221);
-    assert_eq!(store.max_reads_per_object(), 1);
+    assert_eq!(store.get_count(), 221);
+    assert_eq!(store.max_gets_per_object(), 1);
 }
 
 #[test]
 fn plan_branch_replay_skips_unrelated_branches_and_matches_full_walk() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let tree = empty_tree(&store);
 
     // Build a 200-commit trunk history.
@@ -243,7 +183,7 @@ fn plan_branch_replay_skips_unrelated_branches_and_matches_full_walk() {
     let expected_up_to_date = reference_replay(&u1, &t1, &t1, false);
 
     // Now run the optimized `plan_branch_replay` with a fresh counting baseline.
-    store.reset_counts();
+    store.reset();
     let mut orig_base_ancestors = HashMap::new();
     let mut change_cache = HashMap::new();
 
@@ -288,18 +228,18 @@ fn plan_branch_replay_skips_unrelated_branches_and_matches_full_walk() {
     // None of the 125 unrelated-branch commits may ever be read.
     for id in &unrelated_commits {
         assert_eq!(
-            store.reads_for(id),
+            store.get_count_for(id),
             0,
             "unrelated branch commits outside plan must never be decoded"
         );
     }
     // Each commit in trunk + plan (200 t0 + t1 + a1 + a2 + b1 + b2 + m1 + c1 + u1 = 208)
     // must be read at most once across all plan branches.
-    assert_eq!(store.max_reads_per_object(), 1);
+    assert_eq!(store.max_gets_per_object(), 1);
     assert!(
-        store.total_reads() <= 208,
+        store.get_count() <= 208,
         "expected <= 208 total reads with shared cache, got {}",
-        store.total_reads()
+        store.get_count()
     );
 }
 
@@ -307,7 +247,7 @@ fn plan_branch_replay_skips_unrelated_branches_and_matches_full_walk() {
 fn benchmark_bounded_sync_and_stack_ordering_vs_unbounded_full_walks() {
     use std::time::Instant;
 
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let tree = empty_tree(&store);
 
     // Synthetic repo: 500 trunk commits, 25 unrelated branches (5 commits each), 8-branch stack.
@@ -343,16 +283,16 @@ fn benchmark_bounded_sync_and_stack_ordering_vs_unbounded_full_walks() {
     let view = View::new(wc.clone(), all_branches.clone()).expect("view");
 
     // Baseline (before): uncached full-history ancestor walk per branch for all branches.
-    store.reset_counts();
+    store.reset();
     let t_before = Instant::now();
     for (_, tip) in &all_branches {
         let _ = ancestors_of_with(&store, [tip.clone()]).expect("unbounded sync walk");
     }
     let before_sync_elapsed = t_before.elapsed();
-    let before_sync_reads = store.total_reads();
+    let before_sync_reads = store.get_count();
 
     // Optimized (after): bounded plan_branch_replay for the 8 stack branches with shared cache.
-    store.reset_counts();
+    store.reset();
     let t_after = Instant::now();
     let mut orig_base_ancestors = HashMap::new();
     let mut change_cache = HashMap::new();
@@ -374,10 +314,10 @@ fn benchmark_bounded_sync_and_stack_ordering_vs_unbounded_full_walks() {
         .expect("bounded sync replay");
     }
     let after_sync_elapsed = t_after.elapsed();
-    let after_sync_reads = store.total_reads();
+    let after_sync_reads = store.get_count();
 
     // Stack ordering with shared cache and bounded per-branch walks.
-    store.reset_counts();
+    store.reset();
     let t_stack = Instant::now();
     let entries = collect_ordered_stack_from_view(
         &store,
@@ -390,7 +330,7 @@ fn benchmark_bounded_sync_and_stack_ordering_vs_unbounded_full_walks() {
     )
     .expect("ordered stack");
     let stack_elapsed = t_stack.elapsed();
-    let stack_reads = store.total_reads();
+    let stack_reads = store.get_count();
 
     assert_eq!(entries.len(), 8);
     assert!(
@@ -398,7 +338,7 @@ fn benchmark_bounded_sync_and_stack_ordering_vs_unbounded_full_walks() {
         "expected >10x drop in sync store reads (before={before_sync_reads}, after={after_sync_reads})"
     );
     assert_eq!(
-        store.max_reads_per_object(),
+        store.max_gets_per_object(),
         1,
         "stack ordering must decode each reachable Change at most once"
     );
