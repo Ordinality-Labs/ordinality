@@ -836,3 +836,159 @@ fn backend_batch_verify_shared_rekor_checkpoint_verifies_once_ecdsa_p256_and_ed2
         ed_kp.sign(msg).to_vec()
     });
 }
+
+#[test]
+fn backend_batch_verify_checks_tlog_before_artifact_matching_single_file_order() {
+    use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::merkle::leaf_hash;
+
+    use crate::tlog::{render_tlog_proof_json, tlog_checkpoint_payload, tlog_leaf_payload};
+
+    let dir = std::env::temp_dir().join(format!("pqvcs-sign-tlog-ord-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let (signer, unpinned, log_key) = (
+        KeyPair::generate(Profile::Default).unwrap(),
+        KeyPair::generate(Profile::Default).unwrap(),
+        KeyPair::generate(Profile::Default).unwrap(),
+    );
+    let (file_count, integrated_ms, checkpoint_ms) =
+        (4usize, 1_750_000_000_000u64, 1_750_000_000_100u64);
+    let origin = "ordinality.example/tlog/v1";
+
+    let (mut files, mut statement_ids, mut leaves) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..file_count {
+        let name = format!("order-{i:02}.bin");
+        let path = dir.join(&name);
+        let data = vec![u8::try_from(i + 1).unwrap(); 1024 + i * 19];
+        fs::write(&path, &data).unwrap();
+        let (digest, len) =
+            ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+        let sf = SignatureFile::sign(
+            if i == 3 { &unpinned } else { &signer },
+            digest,
+            len,
+            Claims::new(integrated_ms).with_name(name.as_bytes()),
+        )
+        .unwrap();
+        statement_ids.push(sf.statement_id().unwrap().to_string());
+        leaves.push(leaf_hash(
+            HashAlgorithm::Sha384,
+            &tlog_leaf_payload(&sf.signed.payload, integrated_ms),
+        ));
+        fs::write(dir.join(format!("{name}.pqsig")), sf.encode().unwrap()).unwrap();
+        files.push(path);
+    }
+
+    let (root, proofs) = build_pow2_merkle_tree(HashAlgorithm::Sha384, &leaves);
+    let root_hex = hex::encode(&root);
+    let cp_payload = tlog_checkpoint_payload(
+        origin,
+        file_count as u64,
+        HashAlgorithm::Sha384,
+        &root,
+        checkpoint_ms,
+    );
+    let cp_sig = log_key.sign(&cp_payload).unwrap();
+
+    for (i, (stmt_id, proof)) in statement_ids.iter().zip(proofs.iter()).enumerate() {
+        let json = render_tlog_proof_json(
+            stmt_id,
+            i as u64,
+            integrated_ms,
+            proof,
+            origin,
+            file_count as u64,
+            HashAlgorithm::Sha384,
+            &root,
+            checkpoint_ms,
+            log_key.public(),
+            &cp_sig,
+        );
+        fs::write(dir.join(format!("order-{i:02}.bin.pqsig.tlog.json")), json).unwrap();
+    }
+
+    // File 1: tampered artifact + tampered inclusion proof.
+    let mut d1 = fs::read(&files[1]).unwrap();
+    d1[0] ^= 0xff;
+    fs::write(&files[1], d1).unwrap();
+    let p1 = dir.join("order-01.bin.pqsig.tlog.json");
+    let mut bad_sib = proofs[1][0].clone();
+    bad_sib[0] ^= 0xff;
+    fs::write(
+        &p1,
+        fs::read_to_string(&p1)
+            .unwrap()
+            .replace(&hex::encode(&proofs[1][0]), &hex::encode(bad_sib)),
+    )
+    .unwrap();
+
+    // File 2: tampered artifact + missing tlog proof.
+    let mut d2 = fs::read(&files[2]).unwrap();
+    d2[0] ^= 0xff;
+    fs::write(&files[2], d2).unwrap();
+    fs::remove_file(dir.join("order-02.bin.pqsig.tlog.json")).unwrap();
+
+    // File 3: unpinned signer key + tampered checkpoint signature.
+    let p3 = dir.join("order-03.bin.pqsig.tlog.json");
+    let mut bad_sig = cp_sig.bytes().to_vec();
+    bad_sig[0] ^= 0xff;
+    fs::write(
+        &p3,
+        fs::read_to_string(&p3)
+            .unwrap()
+            .replace(&hex::encode(cp_sig.bytes()), &hex::encode(bad_sig)),
+    )
+    .unwrap();
+
+    let mut args = test_verify_args(files.clone(), vec![signer.key_id()]);
+    args.tlog_key = Some(log_key.key_id());
+    args.tlog_root = Some(root_hex.clone());
+    let make_ctx = || VerifyContext {
+        pins: vec![signer.key_id()],
+        revocations: None,
+        oidc_jwks: None,
+        oidc_mode: false,
+        tsa_keys: None,
+        tlog_key: Some(log_key.key_id()),
+        tlog_root: Some(root_hex.clone()),
+        require_tlog: true,
+        batch_cache: BatchVerifyCache::default(),
+    };
+
+    for workers in [1usize, 2usize] {
+        let ctx = make_ctx();
+        let outcomes = verify_batch_with_workers(&files, &ctx, &args, workers);
+        assert!(
+            outcomes[0].is_ok(),
+            "workers={workers}: valid file 0 should pass"
+        );
+        for (idx, outcome) in outcomes.into_iter().enumerate().skip(1) {
+            let err = outcome.unwrap_err();
+            assert_eq!(
+                err.stable_kind(),
+                "tlog_verification_failed",
+                "workers={workers} file {idx}: {err}"
+            );
+        }
+        assert_eq!(ctx.batch_cache.tlog_checkpoint_verifications(), 2);
+    }
+
+    let single_ctx = make_ctx();
+    for parallelism in [1usize, 2usize] {
+        for (idx, file) in files.iter().enumerate().skip(1) {
+            let err =
+                verify_one_with_parallelism(file, &single_ctx, &args, parallelism).unwrap_err();
+            assert_eq!(
+                err.stable_kind(),
+                "tlog_verification_failed",
+                "single p={parallelism} file {idx}: {err}"
+            );
+        }
+    }
+
+    fs::remove_dir_all(&dir).unwrap();
+}
