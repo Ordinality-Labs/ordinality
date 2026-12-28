@@ -611,6 +611,24 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             r"(?m)^    if: needs\.build\.outputs\.pages_enabled == 'true'$",
         )
 
+    def test_pages_workflow_checks_availability_before_audit_and_mdbook_build(self) -> None:
+        text = PAGES_WORKFLOW.read_text(encoding="utf-8")
+        checkout_pos = text.find("- name: Checkout repository")
+        check_pos = text.find("- name: Check GitHub Pages availability")
+        audit_pos = text.find("- name: Run prototype audit and unit tests")
+        build_pos = text.find("- name: Build mdBook documentation and stage prototypes")
+        self.assertGreater(checkout_pos, 0, "missing Checkout repository step in pages.yml")
+        self.assertGreater(check_pos, checkout_pos, "Pages check must run after Checkout repository")
+        self.assertGreater(audit_pos, check_pos, "Pages check must run before prototype audit and unit tests")
+        self.assertGreater(build_pos, audit_pos, "prototype audit must run before mdBook build")
+
+        step_names = re.findall(r"^      - name: (.+)$", text, flags=re.MULTILINE)
+        self.assertGreaterEqual(len(step_names), 4)
+        self.assertEqual(step_names[0], "Checkout repository")
+        self.assertEqual(step_names[1], "Check GitHub Pages availability")
+        self.assertEqual(step_names[2], "Run prototype audit and unit tests")
+        self.assertEqual(step_names[3], "Build mdBook documentation and stage prototypes")
+
     def test_check_pages_enabled_is_strictly_read_only_and_handles_disabled_pages(self) -> None:
         source = (ROOT / "scripts" / "automation" / "check_pages_enabled.py").read_text(
             encoding="utf-8"
