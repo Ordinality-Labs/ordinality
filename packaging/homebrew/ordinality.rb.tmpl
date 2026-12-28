@@ -68,6 +68,10 @@ class Ordinality < Formula
 
     resource("pqvcs-sign").stage do
       bin.install "pqvcs-sign"
+      bash_completion.install "completions/pqvcs-sign.bash" => "pqvcs-sign" if File.exist?("completions/pqvcs-sign.bash")
+      zsh_completion.install "completions/_pqvcs-sign" if File.exist?("completions/_pqvcs-sign")
+      fish_completion.install "completions/pqvcs-sign.fish" if File.exist?("completions/pqvcs-sign.fish")
+      man1.install Dir["share/man/man1/*.1"] if Dir.exist?("share/man/man1")
     end
   end
 

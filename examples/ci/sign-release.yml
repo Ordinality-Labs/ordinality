@@ -2,11 +2,11 @@
 #
 # Early developer preview: Ordinality is local-first preview software with no
 # server, no daemon, no numbered stable release, and no GitHub Marketplace
-# listings. Preview prereleases (`v0.1.0-preview.N`) ship checksummed Linux and
-# Windows binaries, while file formats remain drafts and not frozen, neither
-# the default composite profile nor the strict ML-DSA-87 profile is represented
-# as CNSA 2.0 compliant, and no FIPS-validated build or hardware-backed key is
-# offered. Tested on Linux runners (`ubuntu-latest`) only.
+# listings. Preview prereleases (`v0.1.0-preview.N`) ship checksummed Linux,
+# macOS, and Windows binaries, while file formats remain drafts and not frozen,
+# neither the default composite profile nor the strict ML-DSA-87 profile is
+# represented as CNSA 2.0 compliant, and no FIPS-validated build or
+# hardware-backed key is offered. Tested on Linux runners (`ubuntu-latest`) only.
 #
 # Setup:
 # 1. Generate and store your CI signing key secret (`PQVCS_SIGNING_KEY`):
@@ -50,8 +50,8 @@ jobs:
           # Set `build-from-source: "true"` to force local Rust 1.100.1 compilation.
           build-from-source: "false"
           # Keep `cache: "false"` (default) for clean uncached source builds.
-          # Set `cache: "true"` only on trusted runners if you want to reuse
-          # cached Cargo registry and `pqvcs-sign` target outputs during fallback.
+          # Set `cache: "true"` only on trusted runners if you want to reuse a
+          # cached compiled `pqvcs-sign` release binary during source builds.
           cache: "false"
 
       - name: Show signed artifact digests
