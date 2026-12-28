@@ -575,10 +575,9 @@ class CiScopeWorkflowContractsTest(
             "scripts/test_doc_honesty.py",
         )
         rust_coupled_static_script_paths = (
-            "scripts/check_fmt.py",
-            "scripts/test_check_fmt.py",
-            "scripts/prune-target-cache.py",
-            "scripts/prune_target_cache_units.py",
+            "scripts/check_fmt.py", "scripts/test_check_fmt.py",
+            "scripts/check-feature-parity.py", "scripts/check_feature_parity.py", "scripts/test_check_feature_parity.py",
+            "scripts/prune-target-cache.py", "scripts/prune_target_cache_units.py",
         )
 
         # Empty diff must fail open to static_scripts=true, conformance_static=true, docs_static=true, and binary_replay=true as well.
@@ -675,11 +674,9 @@ class CiScopeWorkflowContractsTest(
             ".config/nextest.toml",
             ".config/nextest-archive-bins.txt",
             "actions/configure-windows-lld-link/action.yml",
-            "scripts/check_fmt.py",
-            "scripts/test_check_fmt.py",
-            "scripts/prune-target-cache.py",
-            "scripts/prune_target_cache.py",
-            "scripts/prune_target_cache_units.py",
+            "scripts/check_fmt.py", "scripts/test_check_fmt.py",
+            "scripts/check-feature-parity.py", "scripts/check_feature_parity.py", "scripts/test_check_feature_parity.py",
+            "scripts/prune-target-cache.py", "scripts/prune_target_cache.py", "scripts/prune_target_cache_units.py",
             "scripts/cargo-env.sh",
             "scripts/sccache-probe.sh",
             "scripts/sccache-probe.ps1",
@@ -694,6 +691,8 @@ class CiScopeWorkflowContractsTest(
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
             "actions/setup-ci-tools/*",
+            "scripts/agent-workflows-doc-smoke.sh",
+            "actions/setup-rust-toolchain/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
         for ci_cfg_path in expected_ci_config_paths:
@@ -788,7 +787,6 @@ class CiScopeWorkflowContractsTest(
         intentional_all_os_fallthrough = {
             ".cargo/config.toml",
             ".config/nextest.toml",
-            ".gitattributes",
             ".github/workflows/check.yml",
             "Cargo.lock",
             "Cargo.toml",

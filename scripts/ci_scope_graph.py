@@ -179,6 +179,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "LICENSE*",
     "NOTICE",
     ".gitignore",
+    ".gitattributes",
     ".ignore",
     ".spannercgignore",
     ".mergify.yml",
@@ -293,6 +294,9 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "actions/configure-windows-lld-link/action.yml",
     "scripts/check_fmt.py",
     "scripts/test_check_fmt.py",
+    "scripts/check-feature-parity.py",
+    "scripts/check_feature_parity.py",
+    "scripts/test_check_feature_parity.py",
     "scripts/prune-target-cache.py",
     "scripts/prune_target_cache.py",
     "scripts/prune_target_cache_units.py",
@@ -310,6 +314,8 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "actions/export-gha-cache-env/*",
     "actions/restore-aws-lc-prefix/*",
     "actions/setup-ci-tools/*",
+    "scripts/agent-workflows-doc-smoke.sh",
+    "actions/setup-rust-toolchain/*",
 )
 
 # Subset of NON_SECONDARY_CI_CONFIG_PATTERNS that change workspace-wide rustfmt

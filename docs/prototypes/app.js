@@ -1135,9 +1135,10 @@
           .map(function (line) {
             var rowCls = 'udiff-line udiff-line-ctx';
             var sign = ' ';
-            var statusLabel = window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
-              ? window.OrdAriaState.diffLineStatusLabel(line.type)
-              : line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '';
+            var statusLabel =
+              window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
+                ? window.OrdAriaState.diffLineStatusLabel(line.type)
+                : (line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '');
             var num = line.newNum !== null && line.newNum !== undefined ? line.newNum : line.oldNum;
             if (line.type === 'del') {
               rowCls = 'udiff-line udiff-line-del';
@@ -1148,8 +1149,7 @@
               sign = '+';
               num = line.newNum;
             }
-            var srLabelHtml = statusLabel
-              ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
+            var srLabelHtml = statusLabel ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
             return (
               '<div class="' + rowCls + '">' +
               '<span class="udiff-num">' +
