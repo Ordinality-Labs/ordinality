@@ -1,5 +1,14 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import {
+  formatDescribeAppliedMessage,
+  formatRebaseAppliedMessage,
+  formatRebaseDryRunMessage,
+  formatSquashAppliedMessage,
+  formatSquashDryRunMessage,
+  formatSwitchAppliedMessage,
+  formatSwitchDryRunMessage,
+} from "./dialogFormatting";
 import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
@@ -89,31 +98,8 @@ async function performGuardedSwitch(
     dryRun: true,
   });
 
-  const headLabel = preview.head.branch
-    ? `${preview.head.branch} (${preview.head.state})`
-    : preview.head.state;
-  const details: string[] = [
-    `Target: ${headLabel} (change ${preview.change_id.slice(0, 8)}, rev ${preview.revision.slice(0, 8)})`,
-  ];
-  if (preview.created_branch) {
-    details.push("Will create new branch.");
-  }
-  if (typeof preview.updated === "number" || typeof preview.removed === "number") {
-    details.push(
-      `Working copy files: ${preview.updated ?? 0} updated, ${preview.removed ?? 0} removed.`
-    );
-  }
-  if (preview.orphaned_change_id) {
-    details.push(
-      `Orphaned working copy change: ${preview.orphaned_change_id.slice(0, 8)}.`
-    );
-  }
-  if (preview.conflicts > 0) {
-    details.push(`Conflicts: ${preview.conflicts}.`);
-  }
-
   const choice = await vscode.window.showWarningMessage(
-    `Dry-run preview for 'ord switch ${options.create ? "-c " : ""}${target}':\n${details.join("\n")}`,
+    formatSwitchDryRunMessage(target, preview, { create: options.create }),
     { modal: true },
     "Switch",
     "Switch (Carry Edits)"
@@ -127,10 +113,7 @@ async function performGuardedSwitch(
     detach: options.detach,
     carry: choice === "Switch (Carry Edits)",
   });
-  const appliedHead = applied.head.branch ?? applied.head.state;
-  void vscode.window.showInformationMessage(
-    `Switched to ${appliedHead} (change ${applied.change_id.slice(0, 8)}).`
-  );
+  void vscode.window.showInformationMessage(formatSwitchAppliedMessage(applied));
   return true;
 }
 
@@ -425,7 +408,7 @@ export function activate(context: vscode.ExtensionContext): void {
           }
           refreshAll();
           void vscode.window.showInformationMessage(
-            `Updated description for ${described.change_prefix} (rev ${described.revision_prefix}).`
+            formatDescribeAppliedMessage(described)
           );
         } catch (err) {
           showError(err);
@@ -634,7 +617,7 @@ export function activate(context: vscode.ExtensionContext): void {
         try {
           const preview = await client.squash({ ...opts, dryRun: true });
           const confirm = await vscode.window.showWarningMessage(
-            `Dry-run preview for 'ord squash -r ${opts.revision}':\nSource change: ${preview.source_change_prefix}\nDestination change: ${preview.dest_change_prefix} (rev ${preview.dest_revision_prefix})\nConflicts: ${preview.conflicts}`,
+            formatSquashDryRunMessage(opts.revision, preview),
             { modal: true },
             "Execute Squash"
           );
@@ -644,7 +627,7 @@ export function activate(context: vscode.ExtensionContext): void {
           const applied = await client.squash(opts);
           refreshAll();
           void vscode.window.showInformationMessage(
-            `Squashed ${applied.source_change_prefix} into ${applied.dest_change_prefix} (rev ${applied.dest_revision_prefix}).`
+            formatSquashAppliedMessage(applied)
           );
         } catch (err) {
           showError(err);
@@ -692,7 +675,11 @@ export function activate(context: vscode.ExtensionContext): void {
             return;
           }
           const confirm = await vscode.window.showWarningMessage(
-            `Dry-run preview for 'ord rebase -s ${source.trim()} -d ${destination.trim()}':\nRevisions to rebase: ${preview.rebased_count}\nConflicts: ${preview.conflicts}`,
+            formatRebaseDryRunMessage(
+              source.trim(),
+              destination.trim(),
+              preview
+            ),
             { modal: true },
             "Execute Rebase"
           );
@@ -704,7 +691,7 @@ export function activate(context: vscode.ExtensionContext): void {
           });
           refreshAll();
           void vscode.window.showInformationMessage(
-            `Rebased ${applied.rebased_count} revision(s) onto ${destination.trim()} (${applied.conflicts} conflict(s)).`
+            formatRebaseAppliedMessage(destination.trim(), applied)
           );
         } catch (err) {
           showError(err);
@@ -845,6 +832,9 @@ export function activate(context: vscode.ExtensionContext): void {
       timer = undefined;
       statusProvider.refresh();
       conflictsProvider.refresh();
+      opLogProvider.refresh();
+      logProvider.refresh();
+      agentsProvider.refresh();
       contentProvider.refresh();
     }, 500);
   };
