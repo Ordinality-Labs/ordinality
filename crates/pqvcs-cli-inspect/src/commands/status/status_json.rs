@@ -115,6 +115,12 @@ pub(super) fn write_status_data<S: JsonSink>(w: &mut JsonWriter<S>, status: &Sta
             }
             None => obj.field_null("bisect"),
         }
+        match &status.rebase {
+            Some(rebase) => {
+                obj.field_object("rebase", |r| super::rebase::write_rebase_json(r, rebase));
+            }
+            None => obj.field_null("rebase"),
+        }
         obj.field_array("warnings", |arr| {
             for warning in &status.warnings {
                 arr.str(warning);
