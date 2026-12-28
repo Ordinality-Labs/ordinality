@@ -154,9 +154,13 @@ impl OpIndex {
                             .map(|digest| crate::ops_checkpoint::ChainDigestState {
                                 oplog_offset: self.log_file_len,
                                 digest,
+                                needs_settle: false,
                             })
                     } else if self.log_file_len == prev_end {
-                        Some(state)
+                        Some(crate::ops_checkpoint::ChainDigestState {
+                            needs_settle: false,
+                            ..state
+                        })
                     } else {
                         crate::ops_checkpoint::compute_chain_state(alg, &self.log)
                     }

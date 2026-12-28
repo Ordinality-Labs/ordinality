@@ -129,6 +129,7 @@ pub(crate) fn stat_matches_and_settled(
 pub(crate) struct ChainDigestState {
     pub(crate) oplog_offset: u64,
     pub(crate) digest: Vec<u8>,
+    pub(crate) needs_settle: bool,
 }
 
 /// Advances `chain` over contiguous `frames` by reading each frame's raw
@@ -181,6 +182,7 @@ pub(crate) fn compute_chain_state(alg: HashAlgorithm, log: &OpLogFile) -> Option
         return (oplog_offset == 0).then(|| ChainDigestState {
             oplog_offset: 0,
             digest: alg.zero(),
+            needs_settle: false,
         });
     }
     let file = log.file.as_ref()?;
@@ -188,6 +190,7 @@ pub(crate) fn compute_chain_state(alg: HashAlgorithm, log: &OpLogFile) -> Option
     Some(ChainDigestState {
         oplog_offset,
         digest,
+        needs_settle: false,
     })
 }
 
@@ -226,6 +229,7 @@ pub(crate) fn advance_chain_after_append(
     }
     if offset == new_end_offset {
         state.oplog_offset = new_end_offset;
+        state.needs_settle = false;
     } else {
         *chain_state = None;
     }

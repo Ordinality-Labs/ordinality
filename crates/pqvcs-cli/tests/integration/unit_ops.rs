@@ -759,4 +759,40 @@ mod git_tests {
         }
         assert_eq!(incremental_digest, expected_chain);
     }
+
+    #[test]
+    fn racy_checkpoint_settle_is_deferred_from_open_until_explicit_settle() {
+        let mut f = fixture();
+        init(&mut f);
+        let _ = snapshot(&mut f, ChangeId([55; 16]), b"snap-settle");
+
+        let ckpt_path = f.repo.dir().join("opindex.cache");
+        let before = std::fs::read(&ckpt_path).unwrap();
+        assert!(before.starts_with(b"ORDIDX\x00\x03"));
+
+        // Sleep past the sub-second Unix racy-stat margin (10 ms).
+        std::thread::sleep(std::time::Duration::from_millis(25));
+
+        // Opening the index in write mode must NOT rewrite `.ord/opindex.cache`
+        // on its own, so commands that refuse before mutating leave `.ord/` untouched.
+        let (mut idx, _) = OpIndex::open(&f.repo).unwrap();
+        assert_eq!(
+            std::fs::read(&ckpt_path).unwrap(),
+            before,
+            "OpIndex::open must not rewrite an up-to-date racy checkpoint before command completion"
+        );
+
+        // Explicitly settling after a command succeeds updates `written_ns` on
+        // Unix sub-second filesystems while preserving `oplog_offset` and `chain_digest`.
+        idx.settle_checkpoint_if_needed(&f.repo);
+        let after = std::fs::read(&ckpt_path).unwrap();
+        assert!(after.starts_with(b"ORDIDX\x00\x03"));
+        let alg = f.repo.config().hash;
+        let digest_end = 8 + 16 + 1 + 8 + alg.len();
+        assert_eq!(after[..digest_end], before[..digest_end]);
+
+        // A second settle call on the same handle must be a no-op.
+        idx.settle_checkpoint_if_needed(&f.repo);
+        assert_eq!(std::fs::read(&ckpt_path).unwrap(), after);
+    }
 }

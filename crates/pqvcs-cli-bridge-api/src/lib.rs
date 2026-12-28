@@ -614,13 +614,17 @@ pub fn finish_with_context(
     signer: &dyn SignerProvider,
     ctx: Option<&mut BridgeContext>,
 ) -> Result<(), CliError> {
-    if let Some(p) = provider() {
-        return p.finish_with_context(repo, idx, signer, ctx);
+    let result = if let Some(p) = provider() {
+        p.finish_with_context(repo, idx, signer, ctx)
+    } else if !fallback_is_colocated(repo) {
+        Ok(())
+    } else {
+        Err(unregistered_provider_error())
+    };
+    if result.is_ok() {
+        idx.settle_checkpoint_if_needed(repo);
     }
-    if !fallback_is_colocated(repo) {
-        return Ok(());
-    }
-    Err(unregistered_provider_error())
+    result
 }
 
 /// Runs an explicit Git export for `ord git sync`.

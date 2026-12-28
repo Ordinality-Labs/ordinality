@@ -86,6 +86,42 @@ impl OpIndex {
         );
         if checkpoint == CheckpointPolicy::Write {
             write_checkpoint(repo, &self.log, &self.index, self.chain_state.as_ref());
+            if let Some(state) = self.chain_state.as_mut() {
+                state.needs_settle = false;
+            }
+        }
+    }
+
+    /// Persists `.ord/opindex.cache` when [`OpIndex::open`] verified an
+    /// unsettled (racy-stat) checkpoint and `.ord/oplog` has now settled past
+    /// the racy-stat window.
+    ///
+    /// Deferred out of [`OpIndex::open`] so commands that refuse before
+    /// mutating never rewrite `.ord/opindex.cache` as a side effect of opening
+    /// the index.
+    pub fn settle_checkpoint_if_needed(&mut self, repo: &Repo) {
+        let Some(state) = self.chain_state.as_ref() else {
+            return;
+        };
+        if !state.needs_settle {
+            return;
+        }
+        let settled = self
+            .log
+            .file
+            .as_ref()
+            .and_then(|file| file.metadata().ok())
+            .is_some_and(|meta| {
+                is_settled(
+                    OplogStatFingerprint::from_metadata(&meta),
+                    current_time_ns(),
+                )
+            });
+        if settled {
+            write_checkpoint(repo, &self.log, &self.index, self.chain_state.as_ref());
+            if let Some(state) = self.chain_state.as_mut() {
+                state.needs_settle = false;
+            }
         }
     }
 }
@@ -613,8 +649,6 @@ impl OpIndex {
             let verify_frames = ckpt.frames.clone();
             let prefix_matches = std::cell::Cell::new(false);
             let verified_racy_or_stale = std::cell::Cell::new(false);
-            let observed_stat: std::cell::Cell<Option<OplogStatFingerprint>> =
-                std::cell::Cell::new(None);
             let mut streamed_tail = false;
             if let Some((mut log, mut report, replay_err)) =
                 OpLogFile::open_from_offset_and_stream_verified(
@@ -623,7 +657,6 @@ impl OpIndex {
                     ckpt.frames,
                     |file, metadata| {
                         repo.verify_opened_oplog_owner(&path, file, metadata)?;
-                        observed_stat.set(Some(OplogStatFingerprint::from_metadata(metadata)));
                         if metadata.len() < ckpt.oplog_offset {
                             prefix_matches.set(false);
                         } else if stat_matches_and_settled(ckpt_stat, ckpt_written_ns, metadata) {
@@ -665,6 +698,9 @@ impl OpIndex {
                     false
                 };
                 let log_file_len = log.end_offset();
+                let wrote_checkpoint =
+                    streamed_tail || recovered || report.discarded_tail_bytes > 0;
+                let needs_settle = verified_racy_or_stale.get() && !wrote_checkpoint;
                 let chain_state = if let Some(tail_frames) = log.frames().get(ckpt_op_count..)
                     && !tail_frames.is_empty()
                 {
@@ -676,20 +712,18 @@ impl OpIndex {
                         .map(|digest| ChainDigestState {
                             oplog_offset: log_file_len,
                             digest,
+                            needs_settle: false,
                         })
                 } else if log_file_len == ckpt.oplog_offset {
                     Some(ChainDigestState {
                         oplog_offset: log_file_len,
                         digest: expected_chain_digest,
+                        needs_settle,
                     })
                 } else {
                     compute_chain_state(alg, &log)
                 };
-                let should_settle = verified_racy_or_stale.get()
-                    && observed_stat
-                        .get()
-                        .is_some_and(|stat| is_settled(stat, current_time_ns()));
-                if streamed_tail || recovered || report.discarded_tail_bytes > 0 || should_settle {
+                if wrote_checkpoint {
                     write_checkpoint(repo, &log, &index, chain_state.as_ref());
                 }
                 return Ok((
