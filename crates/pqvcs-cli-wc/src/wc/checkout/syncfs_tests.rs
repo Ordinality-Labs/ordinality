@@ -526,7 +526,6 @@ fn coalesced_transaction_commits_change_view_head_and_wc_cleanly() {
                 before: head::read(&f.repo).unwrap(),
                 next: LocalHead::Attached(b"feature".to_vec()),
             }),
-            skip_checkout: false,
         },
     )
     .unwrap();
@@ -604,7 +603,6 @@ fn coalesced_transaction_falls_back_on_enosys_and_eperm() {
                     before: head::read(&f.repo).unwrap(),
                     next: LocalHead::Attached(b"fallback".to_vec()),
                 }),
-                skip_checkout: false,
             },
         )
         .unwrap();
@@ -620,13 +618,20 @@ fn coalesced_transaction_falls_back_on_enosys_and_eperm() {
 }
 
 #[test]
-fn coalesced_transaction_skip_checkout_commits_head_and_oplog() {
+fn coalesced_transaction_same_tree_skips_checkout_and_commits_head_and_oplog() {
     use pqvcs_cli_core::head::{self, HeadTransition, LocalHead};
     use pqvcs_cli_core::ops::PendingOp;
     use pqvcs_kernel::clock::{Clock, SystemClock};
     use pqvcs_kernel::encoding::Canonical;
     use pqvcs_kernel::history::{Change, ChangeId};
     use pqvcs_kernel::record::op_type;
+
+    struct ClearFault;
+    impl Drop for ClearFault {
+        fn drop(&mut self) {
+            fault::clear();
+        }
+    }
 
     let mut f = setup();
     let init_op = f.idx.ops()[0].op_id.clone();
@@ -649,7 +654,7 @@ fn coalesced_transaction_skip_checkout_commits_head_and_oplog() {
         parents: vec![prev_wc],
         predecessors: Vec::new(),
         tree: tree.clone(),
-        description: b"skip checkout".to_vec(),
+        description: b"same tree".to_vec(),
         time: SystemClock.now(),
     };
     let batch = f.repo.store().batch();
@@ -659,7 +664,11 @@ fn coalesced_transaction_skip_checkout_commits_head_and_oplog() {
         .unwrap();
     batch.put(&next_view.encode().unwrap()).unwrap();
 
-    execute_transaction(
+    // Fail if the full checkout path (marker write or checkout start) is entered.
+    fault::set(|p| matches!(p, Point::MarkerWritten | Point::Started));
+    let _clear = ClearFault;
+
+    let res = execute_transaction(
         &f.repo,
         &mut f.idx,
         &f.device,
@@ -679,11 +688,12 @@ fn coalesced_transaction_skip_checkout_commits_head_and_oplog() {
                 before: Some(LocalHead::Attached(b"main".to_vec())),
                 next: LocalHead::Detached,
             }),
-            skip_checkout: true,
         },
     )
     .unwrap();
 
+    assert_eq!(res.op_ids.len(), 1);
+    assert_eq!(res.report, CheckoutReport::default());
     assert_eq!(head::read(&f.repo).unwrap(), Some(LocalHead::Detached));
     assert!(read_marker(&f.repo).unwrap().is_none());
     assert_no_temp_files(&root(&f));
@@ -857,7 +867,6 @@ fn coalesced_transaction_mixed_non_prestageable_and_regular_writes_avoid_temp_co
             wc_state: None,
             cached_trees: None,
             head_transition: None,
-            skip_checkout: false,
         },
     )
     .unwrap();

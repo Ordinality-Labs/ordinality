@@ -458,7 +458,6 @@ fn push_with_terminal_and_input(
             wc_state: Some(scan.state),
             cached_trees: bridge.take_cached_trees(),
             head_transition: None,
-            skip_checkout: false,
         },
     )?;
     if let Some(wc_state) = tx_res.wc_state {
@@ -700,7 +699,6 @@ pub(crate) fn apply_or_pop(
     let next_view = repo.with_workspace_revision(&view, new_wc_rev.clone())?;
     let _ = batch.put(&next_view.encode()?)?;
 
-    let needs_checkout = plan.current_wc.tree != plan.merged_tree;
     let should_drop = drop_after && plan.conflicts.is_empty();
     let (op_kind, second_input) = match (&plan.resolved, should_drop) {
         (ResolvedStash::Signed { entry, .. }, true) => (op_type::STASH_POP, Some(&entry.op_id)),
@@ -734,7 +732,6 @@ pub(crate) fn apply_or_pop(
             wc_state: Some(scan.state),
             cached_trees: bridge.take_cached_trees(),
             head_transition: None,
-            skip_checkout: !needs_checkout,
         },
     )?;
     if let Some(wc_state) = tx_res.wc_state {

@@ -1181,7 +1181,6 @@ fn execute_rewrite_tx(
             wc_state: bridge.take_wc_state(),
             cached_trees: bridge.take_cached_trees(),
             head_transition: None,
-            skip_checkout: !needs_checkout,
         },
     )?;
     if let Some(wc_state) = tx_result.wc_state {

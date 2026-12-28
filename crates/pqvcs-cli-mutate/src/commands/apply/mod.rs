@@ -247,7 +247,6 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let old_tree = plan.current.tree.clone();
     let new_tree = plan.target_tree.clone();
-    let needs_checkout = old_tree != new_tree;
 
     let batch = repo.store().batch();
     let (op_kind, next_view, created, saved_change_id) = if args.save {
@@ -338,7 +337,6 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             wc_state: bridge.take_wc_state(),
             cached_trees: Some(planned_trees),
             head_transition: None,
-            skip_checkout: !needs_checkout,
         },
     )
     .map_err(|err| {

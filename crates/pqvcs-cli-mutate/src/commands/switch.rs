@@ -195,7 +195,6 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
                 before: before_head,
                 next: plan.next_head.clone(),
             }),
-            skip_checkout: false,
         },
     )?;
     if let Some(wc_state) = tx_res.wc_state {

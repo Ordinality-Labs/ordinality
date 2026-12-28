@@ -284,7 +284,6 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let original_wc_rev = repo.workspace_working_copy(&original_view)?.clone();
     let original_wc_tree = load_change(repo.store(), &original_wc_rev)?.tree;
 
-    let needs_checkout = current_wc_tree != original_wc_tree;
     let batch = repo.store().batch();
     batch.put(&original_view.encode()?)?;
     let tx_result = checkout::execute_transaction(
@@ -304,7 +303,6 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             wc_state: bridge.take_wc_state(),
             cached_trees: bridge.take_cached_trees(),
             head_transition: None,
-            skip_checkout: !needs_checkout,
         },
     )?;
     let op = tx_result.op;
@@ -679,7 +677,6 @@ fn pause_rebase(state: &RebaseState, force: bool, ctx: &RunContext) -> Result<()
     } else {
         (op_type::REBASE, state.created.clone())
     };
-    let needs_checkout = old_wc_tree != target_tree;
     let batch = repo.store().batch();
     batch.put(&next_view.encode()?)?;
     let tx_result = checkout::execute_transaction(
@@ -699,7 +696,6 @@ fn pause_rebase(state: &RebaseState, force: bool, ctx: &RunContext) -> Result<()
             wc_state: None,
             cached_trees: None,
             head_transition: None,
-            skip_checkout: !needs_checkout,
         },
     )?;
     let op = tx_result.op;
@@ -759,7 +755,6 @@ fn finish_interactive_rebase(
     batch.put(&next_view.encode()?)?;
 
     let new_wc_tree = head_change.tree;
-    let needs_checkout = old_wc_tree != new_wc_tree;
     let (final_op_kind, final_outputs): (u64, Vec<ObjectId>) = if state.created.is_empty() {
         (op_type::RESTORE, vec![final_wc_rev.clone()])
     } else {
@@ -782,7 +777,6 @@ fn finish_interactive_rebase(
             wc_state: None,
             cached_trees: None,
             head_transition: None,
-            skip_checkout: !needs_checkout,
         },
     )?;
     let op = tx_result.op;

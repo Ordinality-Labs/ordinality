@@ -68,10 +68,6 @@ pub struct CheckoutTx<'a, 'b> {
     pub cached_trees: Option<CachedTrees>,
     /// Optional `.ord/head` transition to coalesce into the final barrier.
     pub head_transition: Option<HeadTransition>,
-    /// When `true`, skips working-copy checkout (e.g. `from == to` with no
-    /// materialization needed) while still coalescing object staging, oplog
-    /// append, and any `.ord/head` transition.
-    pub skip_checkout: bool,
 }
 
 /// Result of executing a [`CheckoutTx`].
@@ -81,7 +77,7 @@ pub struct CheckoutTxResult {
     pub op_ids: Vec<ObjectId>,
     /// Primary (last) recorded operation ID.
     pub op: ObjectId,
-    /// Checkout report (`Default` when `skip_checkout` was `true`).
+    /// Checkout report (`Default` when `from == to`).
     pub report: CheckoutReport,
     /// Updated [`WcState`] to thread back into `BridgeContext`.
     pub wc_state: Option<WcState>,
@@ -518,7 +514,7 @@ pub fn execute_transaction(
     let resolved_signer = signer.resolve()?;
     let batch = tx.batch.unwrap_or_else(|| repo.store().batch());
 
-    if tx.skip_checkout {
+    if tx.from == tx.to {
         return execute_without_checkout(
             repo,
             idx,
@@ -697,7 +693,7 @@ pub fn execute_transaction(
     })
 }
 
-/// Fast path when `skip_checkout == true` (no working-copy mutation needed),
+/// Fast path when `from == to` (no working-copy mutation needed),
 /// still coalescing staged objects, oplog append, and `.ord/head` transition.
 #[allow(clippy::too_many_arguments)]
 fn execute_without_checkout(

@@ -504,7 +504,6 @@ fn commit_wizard_resolution(
             wc_state: bridge.take_wc_state(),
             cached_trees: bridge.take_cached_trees(),
             head_transition: None,
-            skip_checkout: false,
         },
     )
     .map_err(|err| {

@@ -253,7 +253,6 @@ pub fn apply_undo_operation(
             wc_state: bridge.take_wc_state(),
             cached_trees: bridge.take_cached_trees(),
             head_transition,
-            skip_checkout: false,
         },
     )
     .map_err(|error| match error {

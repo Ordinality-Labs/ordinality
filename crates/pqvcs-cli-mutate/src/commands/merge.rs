@@ -226,7 +226,6 @@ fn apply_merge_locked(
             wc_state: bridge.take_wc_state(),
             cached_trees: bridge.take_cached_trees(),
             head_transition: None,
-            skip_checkout: old_wc_tree == new_wc_tree,
         },
     )
     .map_err(|error| match error {

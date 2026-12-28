@@ -235,7 +235,6 @@ pub(crate) fn execute_stack_rebase(
             wc_state: bridge.take_wc_state(),
             cached_trees: bridge.take_cached_trees(),
             head_transition: None,
-            skip_checkout: plan.old_wc_tree == plan.new_wc_tree,
         },
     )?;
     if let Some(wc_state) = tx_res.wc_state {

@@ -292,7 +292,6 @@ fn restore_with_terminal_and_input(
             wc_state: Some(scan.state),
             cached_trees: bridge.take_cached_trees(),
             head_transition: None,
-            skip_checkout: false,
         },
     )?;
     if let Some(wc_state) = tx_res.wc_state {

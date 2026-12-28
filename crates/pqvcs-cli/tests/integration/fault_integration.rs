@@ -5,3 +5,4 @@
 mod backend_prop_git_crash;
 mod export_fault_env;
 mod prop_checkout_safety;
+mod same_tree_fast_checkout;
