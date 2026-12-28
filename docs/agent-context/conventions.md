@@ -61,7 +61,7 @@ gitleaks detect --source . --redact --verbose --exit-code 1 --log-opts "origin/m
 
 Tracked hooks (`.githooks/pre-commit` and `.githooks/pre-push`) run `scripts/privacy-guard.py` on all staged or non-delete pushed paths, including `docs/`-only changes. Changes under `scripts/ci-runner/*` classify as `automation=true` (and `rust=false`), running `scripts/automation` unit tests (including `scripts/automation/test_ci_runner.py`) in tracked hooks and CI without invoking Cargo or `scripts/check.sh`.
 
-Workspace defaults: bare `cargo check`, `cargo build`, and `cargo test` target `[workspace].default-members` (the production crate closure); pass `--workspace` for all workspace members (simulation, qualification, adapter, benchmark, and firewall crates).
+Workspace defaults: bare `cargo check`, `cargo build`, and `cargo test` target `[workspace].default-members` (the community CLI and signing crate closure, with native PKCS#11 opt-in via `--features native-pkcs11`); pass `--workspace` for all workspace members (hosted server/appliance, simulation, qualification, adapter, benchmark, and firewall crates).
 
 Doctests: pass doctest-enabled packages explicitly (`cargo test --locked --doc -p <pkg>...`); avoid bare `--workspace` (runs rustdoc on `doctest = false` crates). Full suites: `scripts/check.sh` / `pwsh scripts/check.ps1`. Worker loop: `bash scripts/check.sh --worker -p <pkg> -E '<nextest filter>'`.
 
