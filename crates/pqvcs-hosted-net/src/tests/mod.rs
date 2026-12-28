@@ -2,6 +2,7 @@ use super::*;
 
 mod keep_alive;
 mod protocol;
+mod reactor;
 
 fn scope() -> HostedScope {
     HostedScope::new([1; 16], [2; 16], [3; 16], [4; 16], "target").unwrap()
