@@ -97,7 +97,7 @@ except ModuleNotFoundError:
     )
 
 # One app, split across files: structural checks read these as a single source.
-APP_SCRIPT_FILES = ("app.js", "view-agent-ops.js", "view-trust-hosted.js", "cli-drawer.js", "resolver-receipt.js")
+APP_SCRIPT_FILES = ("app.js", "view-agent-ops.js", "view-trust-hosted-controls.js", "view-trust-hosted.js", "cli-drawer.js", "resolver-receipt.js")
 APP_STYLE_FILES = ("styles.css", "workbench-views.css")
 
 
@@ -116,7 +116,7 @@ ASSET_FILES = (
     "fixtures.js",
     "app.js",
     "view-agent-ops.js",
-    "view-trust-hosted.js",
+    "view-trust-hosted-controls.js", "view-trust-hosted.js",
     "cli-drawer.js", "resolver-receipt.js",
     "live-announcer.js",
     "README.md",

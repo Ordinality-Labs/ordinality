@@ -35,8 +35,9 @@ use pqvcs_kernel::store::ObjectStore;
 use super::proof::{
     check_proof_for_branch, has_proof_block, upsert_proof_summary, ProofCheckOutcome,
 };
+pub(super) use super::stack::select_best_pr;
 use super::stack::{
-    collect_ordered_stack, compute_sync_plan, git_rev_parse_head, upsert_stack_section, StackLink,
+    collect_ordered_stack, compute_sync_plan, git_rev_parse_head, sync_stack_section, StackLink,
     SyncBranchPlan,
 };
 use super::sync_render::{
@@ -149,7 +150,8 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
     }
 
     // Query forge PR/MR states for every branch in the local stack in bounded
-    // parallel (no lock held).
+    // parallel (no lock held). Retain full summaries (including `url` and `body`)
+    // so Phase 4 can combine base retargeting with stack navigation updates.
     let adapter = adapter_for(target.kind);
     let stack_total = u64::try_from(stack.len()).unwrap_or(u64::MAX);
     progress.phase_with_count("querying forge pull requests...", 0, Some(stack_total));
@@ -159,17 +161,25 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         |entry| adapter.find_by_head(&target, &entry.head_ref, "all"),
         |done, total| progress.set_count(done, Some(total)),
     )?;
-    let mut forge_state_by_head: BTreeMap<String, (u64, String, String)> = BTreeMap::new();
     let mut forge_summary_by_head: BTreeMap<String, ChangeRequestSummary> = BTreeMap::new();
     for (entry, matches) in stack.iter().zip(lookup_results) {
         if let Some(best) = select_best_pr(&matches) {
-            forge_state_by_head.insert(
-                entry.head_ref.clone(),
-                (best.number, best.state.clone(), best.base_ref.clone()),
-            );
             forge_summary_by_head.insert(entry.head_ref.clone(), best.clone());
         }
     }
+    let forge_state_by_head: BTreeMap<String, (u64, String, String)> = forge_summary_by_head
+        .iter()
+        .map(|(head, summary)| {
+            (
+                head.clone(),
+                (
+                    summary.number,
+                    summary.state.clone(),
+                    summary.base_ref.clone(),
+                ),
+            )
+        })
+        .collect();
 
     let plan = compute_sync_plan(&initial_pairs, &forge_state_by_head, &trunk);
 
@@ -256,7 +266,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
             let mut stack_changed = false;
             if surviving_links.len() > 1 || body_str.contains("<!-- ord-stack:begin -->") {
                 let before_stack = desired.clone();
-                upsert_stack_section(&mut desired, &surviving_links, &item.head_ref);
+                sync_stack_section(&mut desired, &surviving_links, &item.head_ref);
                 stack_changed = desired != before_stack;
             }
             let mut refreshed_digest = None;
@@ -339,21 +349,6 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         &auto_resolved,
         &warnings,
     )
-}
-
-pub(super) fn select_best_pr(items: &[ChangeRequestSummary]) -> Option<&ChangeRequestSummary> {
-    // Prefer an OPEN PR if one exists; otherwise prefer MERGED; otherwise highest number.
-    items
-        .iter()
-        .filter(|item| item.state.eq_ignore_ascii_case("OPEN"))
-        .max_by_key(|item| item.number)
-        .or_else(|| {
-            items
-                .iter()
-                .filter(|item| item.state.eq_ignore_ascii_case("MERGED"))
-                .max_by_key(|item| item.number)
-        })
-        .or_else(|| items.iter().max_by_key(|item| item.number))
 }
 
 fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) -> Option<String> {
