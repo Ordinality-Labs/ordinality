@@ -127,6 +127,27 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         None => resolve_remote_trunk(&git, &remote).unwrap_or_else(|| "main".to_owned()),
     };
 
+    if ctx.in_agent_run() && !args.dry_run {
+        let repo_dir = repo.dir().to_path_buf();
+        drop(idx);
+        drop(repo);
+        let mode = if args.stack { "stacked" } else { "single" };
+        let push_note = if args.push { " (with --push)" } else { "" };
+        let summary = format!(
+            "{mode} {} in {} (remote: {remote}, base: {trunk}){push_note}",
+            target.kind.short_label(),
+            target.repo_arg(),
+        );
+        pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
+            ctx,
+            Some(&repo_dir),
+            "ord pr create",
+            &summary,
+        )?;
+        repo = ctx.open_repo(LockMode::Read)?;
+        idx = open_index_read_only(&repo)?;
+    }
+
     let mut planned = Vec::new();
     let mut push_branches = Vec::new();
 

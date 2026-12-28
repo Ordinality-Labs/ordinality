@@ -7,7 +7,7 @@ use clap::{Args, ValueEnum};
 
 use pqvcs_cli_core::prefs::{AgentDuration, ScopeViolationAction};
 
-use super::AgentCommand;
+use super::{AgentCommand, RunStatus};
 
 /// CLI value for `--on-scope-violation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -16,6 +16,8 @@ pub enum OnScopeViolation {
     Revert,
     /// Preserve rejected out-of-scope paths on disk and print the `ord restore` hint.
     Keep,
+    /// Prompt on an interactive terminal to approve under the local device key, revert, or keep on disk; falls back to `revert` when non-interactive.
+    Prompt,
 }
 
 impl From<OnScopeViolation> for ScopeViolationAction {
@@ -23,6 +25,7 @@ impl From<OnScopeViolation> for ScopeViolationAction {
         match value {
             OnScopeViolation::Revert => Self::Revert,
             OnScopeViolation::Keep => Self::Keep,
+            OnScopeViolation::Prompt => Self::Prompt,
         }
     }
 }
@@ -39,7 +42,7 @@ fn parse_timeout_arg(raw: &str) -> Result<Duration, String> {
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct AgentArgs {
-    /// Optional subcommand (`list`, `show`, `diff`, `policy`, `close`, or `review`).
+    /// Optional subcommand (`list`, `show`, `diff`, `policy`, `close`, `watch`, or `review`).
     #[command(subcommand)]
     pub subcommand: Option<AgentCommand>,
     /// Named guardrail profile defined in user-global or repository-local preferences.
@@ -57,7 +60,7 @@ pub struct AgentArgs {
     /// Maximum wall-clock runtime for the child command, supporting `s`, `m`, and `h` units (for example `30s`, `15m`, `2h`).
     #[arg(long = "timeout", value_name = "DURATION", value_parser = parse_timeout_arg)]
     pub timeout: Option<Duration>,
-    /// Action when the run ends with out-of-scope edits (`revert` or `keep`; defaults to configured preference or `revert`).
+    /// Action when the run ends with out-of-scope edits (`revert`, `keep`, or `prompt`; defaults to configured preference or `revert`).
     #[arg(long = "on-scope-violation", value_enum, value_name = "MODE")]
     pub on_scope_violation: Option<OnScopeViolation>,
     /// Allowed repository-relative path glob(s) (repeatable; defaults to configured preference or `**`).
@@ -99,4 +102,32 @@ impl AgentArgs {
             command,
         }
     }
+}
+
+/// Arguments of `ord agent list`.
+#[derive(Debug, Args)]
+pub struct AgentListArgs {
+    /// Show at most this many agent runs.
+    #[arg(short = 'n', value_name = "N")]
+    pub count: Option<u64>,
+    /// Filter by run status.
+    #[arg(long, value_enum)]
+    pub status: Option<RunStatus>,
+    /// Show only runs that exited with a non-zero exit code.
+    #[arg(long)]
+    pub failed: bool,
+}
+
+/// Arguments of `ord agent show`.
+#[derive(Debug, Args)]
+pub struct AgentShowArgs {
+    /// The agent run to inspect (a Run_ID hex prefix).
+    #[arg(value_name = "PREFIX")]
+    pub run: String,
+    /// Include per-file change kinds and line counts.
+    #[arg(long)]
+    pub stat: bool,
+    /// Include unified patch diffs for changed files.
+    #[arg(long)]
+    pub patch: bool,
 }
