@@ -622,6 +622,7 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
                 }],
             },
         }),
+        write_modal: None,
         verify: Some(VerifyData {
             operations: 1,
             signers: vec![VerifiedSigner {
