@@ -7,7 +7,8 @@ use pqvcs_kernel::git::{GitId, ObjectFormat};
 
 use super::{
     exact_loose_ref_spelling_cached, has_case_colliding_loose_ref, has_folded_packed_df_conflict,
-    has_packed_df_conflict, DirListingCache,
+    has_packed_df_conflict, inspect_loose_ref_spelling, DirListingCache, LooseRefSpelling,
+    PackedRefsLoader, RefUpdate,
 };
 use crate::git::binary::test_support::TestDir;
 use pqvcs_cli_core::wc::portable::fold_key;
@@ -134,4 +135,148 @@ fn dir_listing_cache_reads_each_directory_at_most_once_per_phase() {
         !exact_loose_ref_spelling_cached(common_dir, b"refs/heads/gamma", &mut under_lock).unwrap()
     );
     assert_eq!(under_lock.read_dir_calls, 3);
+}
+
+#[test]
+fn inspect_loose_ref_spelling_checks_collisions_and_exact_spelling_in_single_pass() {
+    let dir = TestDir::new("inspect-loose-ref-spelling-test");
+    let common_dir = dir.path();
+    let heads = common_dir.join("refs/heads");
+    fs::create_dir_all(&heads).unwrap();
+    fs::write(heads.join("alpha"), "1111\n").unwrap();
+    fs::write(heads.join("Gamma"), "2222\n").unwrap();
+    fs::create_dir_all(heads.join("Sub")).unwrap();
+    fs::write(heads.join("Sub/leaf"), "3333\n").unwrap();
+
+    let mut cache = DirListingCache::new();
+    assert_eq!(
+        inspect_loose_ref_spelling(common_dir, b"refs/heads/alpha", &mut cache).unwrap(),
+        LooseRefSpelling::ExactMatch
+    );
+    assert_eq!(
+        inspect_loose_ref_spelling(common_dir, b"refs/heads/delta", &mut cache).unwrap(),
+        LooseRefSpelling::NoCollisionMissing
+    );
+    assert_eq!(
+        inspect_loose_ref_spelling(common_dir, b"refs/heads/gamma", &mut cache).unwrap(),
+        LooseRefSpelling::CaseCollision
+    );
+    assert_eq!(
+        inspect_loose_ref_spelling(common_dir, b"refs/heads/sub/leaf", &mut cache).unwrap(),
+        LooseRefSpelling::CaseCollision
+    );
+    // Unique directories traversed: common_dir, common_dir/refs, common_dir/refs/heads.
+    assert_eq!(cache.read_dir_calls, 3);
+
+    assert_eq!(
+        inspect_loose_ref_spelling(common_dir, b"refs/heads/Sub/leaf", &mut cache).unwrap(),
+        LooseRefSpelling::ExactMatch
+    );
+    // Adds only common_dir/refs/heads/Sub.
+    assert_eq!(cache.read_dir_calls, 4);
+}
+
+#[test]
+fn packed_refs_loader_defers_parsing_on_ignorecase_loose_updates() {
+    let dir = TestDir::new("packed-refs-loader-lazy-test");
+    let common_dir = dir.path();
+    let hex1 = "1111111111111111111111111111111111111111";
+    let hex2 = "2222222222222222222222222222222222222222";
+    let packed_content = format!(
+        "# pack-refs with: peeled fully-peeled sorted\n\
+         {hex1} refs/heads/Feature\n\
+         {hex1} refs/heads/Dir/Leaf\n\
+         {hex1} refs/tags/v1\n\
+         ^{hex2}\n"
+    );
+    fs::write(common_dir.join("packed-refs"), packed_content).unwrap();
+
+    let id1 = sample_id();
+    let id2 = GitId::new(ObjectFormat::Sha1, &[0x22; 20]).unwrap();
+
+    // Non-colliding update of a loose ref scans raw packed-refs once without parsing OIDs.
+    let update_main = RefUpdate {
+        name: b"refs/heads/main".to_vec(),
+        old: Some(id1.clone()),
+        new: Some(id2.clone()),
+    };
+    let mut loader = PackedRefsLoader::new(common_dir, ObjectFormat::Sha1);
+    assert!(!loader
+        .has_ignorecase_packed_conflict(&[&update_main])
+        .unwrap());
+    assert_eq!(loader.raw_reads, 1);
+    assert_eq!(loader.parse_calls, 0);
+
+    // Exact-case match of an existing packed ref for an update is not a case collision.
+    let update_exact = RefUpdate {
+        name: b"refs/heads/Feature".to_vec(),
+        old: Some(id1.clone()),
+        new: Some(id2.clone()),
+    };
+    assert!(!loader
+        .has_ignorecase_packed_conflict(&[&update_exact])
+        .unwrap());
+    assert_eq!(loader.raw_reads, 1);
+    assert_eq!(loader.parse_calls, 0);
+
+    // Case-colliding packed ref triggers fallback without parsing OIDs.
+    let update_case_collision = RefUpdate {
+        name: b"refs/heads/feature".to_vec(),
+        old: Some(id1.clone()),
+        new: Some(id2.clone()),
+    };
+    assert!(loader
+        .has_ignorecase_packed_conflict(&[&update_case_collision])
+        .unwrap());
+    assert_eq!(loader.parse_calls, 0);
+
+    // Folded D/F conflicts on creates (both ancestor and descendant) trigger fallback.
+    let create_parent = RefUpdate {
+        name: b"refs/heads/dir".to_vec(),
+        old: None,
+        new: Some(id2.clone()),
+    };
+    assert!(loader
+        .has_ignorecase_packed_conflict(&[&create_parent])
+        .unwrap());
+    let create_child = RefUpdate {
+        name: b"refs/heads/feature/sub".to_vec(),
+        old: None,
+        new: Some(id2.clone()),
+    };
+    assert!(loader
+        .has_ignorecase_packed_conflict(&[&create_child])
+        .unwrap());
+    assert_eq!(loader.parse_calls, 0);
+
+    // Deletions of exact or folded packed refs trigger fallback.
+    let delete_folded = RefUpdate {
+        name: b"refs/heads/feature".to_vec(),
+        old: Some(id1),
+        new: None,
+    };
+    assert!(loader
+        .has_ignorecase_packed_conflict(&[&delete_folded])
+        .unwrap());
+    assert_eq!(loader.parse_calls, 0);
+
+    // Calling packed() lazily parses the cached raw bytes without re-reading the file.
+    let packed = loader.packed().unwrap().expect("valid packed-refs");
+    assert!(packed.contains_key(b"refs/heads/Feature".as_slice()));
+    assert!(packed.contains_key(b"refs/tags/v1".as_slice()));
+    assert_eq!(loader.raw_reads, 1);
+    assert_eq!(loader.parse_calls, 1);
+
+    // Malformed packed-refs (refs/tags without peeled header) triggers fallback.
+    let bad_dir = TestDir::new("packed-refs-loader-malformed-test");
+    fs::write(
+        bad_dir.path().join("packed-refs"),
+        format!("{hex1} refs/tags/v1\n"),
+    )
+    .unwrap();
+    let mut bad_loader = PackedRefsLoader::new(bad_dir.path(), ObjectFormat::Sha1);
+    assert!(bad_loader
+        .has_ignorecase_packed_conflict(&[&update_main])
+        .unwrap());
+    assert_eq!(bad_loader.parse_calls, 0);
 }
