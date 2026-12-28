@@ -409,6 +409,12 @@
     return { isOpen: isOpen, open: open, close: close, syncViewport: syncViewport };
   }
 
+  function diffLineStatusLabel(type) {
+    if (type === 'add') return 'Added line ';
+    if (type === 'del') return 'Removed line ';
+    return '';
+  }
+
   global.OrdAriaState = {
     syncPressedGroup: syncPressedGroup,
     syncCurrentGroup: syncCurrentGroup,
@@ -416,5 +422,6 @@
     syncRangeValueText: syncRangeValueText,
     bindStickyMobileMenu: bindStickyMobileMenu,
     bindMobileNavDrawer: bindMobileNavDrawer,
+    diffLineStatusLabel: diffLineStatusLabel,
   };
 })(window);
