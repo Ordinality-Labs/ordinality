@@ -4,12 +4,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
-import { OrdClient, OrdClientError, parseEnvelope } from "../out/ordClient.js";
+import { OrdClient, OrdClientError, parseEnvelope } from "../src/ordClient";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
+const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const ORD_BIN = path.join(
   REPO_ROOT,
   "target",
@@ -24,7 +22,7 @@ test("parseEnvelope parses ordinality.cli.v1 success and error hints", () => {
     ok: true,
     data: { working_copy: "chg123", working_copy_prefix: "chg1", changes: [], conflicts: [], warnings: [] },
   });
-  const parsed = parseEnvelope("status", okJson, "", 0);
+  const parsed = parseEnvelope<{ working_copy: string }>("status", okJson, "", 0);
   assert.equal(parsed.working_copy, "chg123");
 
   const lockErrJson = JSON.stringify({
@@ -39,7 +37,7 @@ test("parseEnvelope parses ordinality.cli.v1 success and error hints", () => {
   });
   assert.throws(
     () => parseEnvelope("status", "", lockErrJson, 1),
-    (err) => {
+    (err: unknown) => {
       assert.ok(err instanceof OrdClientError);
       assert.equal(err.kind, "lock_busy");
       assert.equal(err.hint, "retry with --lock-timeout 10s");
@@ -61,7 +59,7 @@ test("OrdClient integrates with a live .ord repository over ordinality.cli.v1 JS
   }
 
   const env = { ...process.env, PQVCS_KEY_DIR: keyDir };
-  const runOrd = (args) =>
+  const runOrd = (args: string[]): string =>
     execFileSync(ORD_BIN, args, { cwd: repoDir, env, encoding: "utf8" });
 
   try {
@@ -161,7 +159,7 @@ test("OrdClient terminates options before leading-dash filenames", async () => {
   }
 
   const env = { ...process.env, PQVCS_KEY_DIR: keyDir };
-  const runOrd = (args) =>
+  const runOrd = (args: string[]): string =>
     execFileSync(ORD_BIN, args, { cwd: repoDir, env, encoding: "utf8" });
 
   try {
@@ -184,7 +182,7 @@ test("OrdClient terminates options before leading-dash filenames", async () => {
 
     await assert.rejects(
       () => client.proofShow("--help"),
-      (err) => {
+      (err: unknown) => {
         assert.ok(err instanceof OrdClientError);
         assert.equal(err.kind, "invalid_proof_bundle");
         return true;
@@ -208,7 +206,7 @@ test("OrdClient everyday write commands (save, describe, branch, switch, squash,
   }
 
   const env = { ...process.env, PQVCS_KEY_DIR: keyDir };
-  const runOrd = (args) =>
+  const runOrd = (args: string[]): string =>
     execFileSync(ORD_BIN, args, { cwd: repoDir, env, encoding: "utf8" });
 
   try {
@@ -327,7 +325,7 @@ test("OrdClient recovery, oplog, restore, and conflict resolution work over ordi
   }
 
   const env = { ...process.env, PQVCS_KEY_DIR: keyDir };
-  const runOrd = (args) =>
+  const runOrd = (args: string[]): string =>
     execFileSync(ORD_BIN, args, { cwd: repoDir, env, encoding: "utf8" });
 
   try {
@@ -457,7 +455,7 @@ test("OrdClient recovery, oplog, restore, and conflict resolution work over ordi
     // c2.txt still contains conflict markers -> markResolved without --allow-markers MUST reject
     await assert.rejects(
       () => client.resolveMarkResolved(["c2.txt"], { dryRun: true }),
-      (err) => {
+      (err: unknown) => {
         assert.ok(err instanceof OrdClientError);
         assert.match(err.message, /conflict markers/i);
         return true;
