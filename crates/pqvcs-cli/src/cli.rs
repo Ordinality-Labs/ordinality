@@ -44,6 +44,7 @@ use alias::expand_cli_aliases_with_state;
 #[cfg(test)]
 use alias::{expand_cli_aliases_from, scan_leading_for_alias};
 use command_name::command_name;
+use dispatch::parse_lock_timeout;
 use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
 use metadata::{command_label, supports_json};
 use startup::{StartupPrefsMode, StartupState, StartupUiContext};
@@ -190,8 +191,6 @@ struct GlobalArgs {
     verbose: bool,
 }
 
-use dispatch::parse_lock_timeout;
-
 #[derive(Debug, Parser)]
 #[command(
     name = "ord",
@@ -299,13 +298,14 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
+    #[cfg_attr(not(feature = "hosted-client"), command(hide = true))]
     #[command(subcommand, about = HOSTED_ABOUT, long_about = HOSTED_LONG_ABOUT)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
     /// Manage Git sparse-checkout patterns in a colocated repository.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Sparse(SparseCommand),
     /// Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab.
     #[command(subcommand)]
@@ -339,6 +339,12 @@ enum Command {
 /// Builds the full top-level `clap::Command` definition for `ord`.
 pub(crate) fn build_cli_command() -> ClapCommand {
     complete::attach_completers(help::with_categorized_help(Cli::command()))
+}
+
+/// Builds the full top-level `clap::Command` definition for `ord help --all`.
+#[cfg(test)]
+pub(crate) fn build_all_cli_command() -> ClapCommand {
+    complete::attach_completers(help::with_all_categorized_help(Cli::command()))
 }
 
 fn is_json_mode(cli: &Cli) -> bool {
