@@ -1,0 +1,21 @@
+[package]
+name = "pqvcs-sign-assets"
+description = "Release packaging generator for pqvcs-sign shell completions and recursive man1 pages"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pqvcs-sign-assets"
+path = "src/main.rs"
+bench = false
+
+[dependencies]
+pqvcs-sign = { path = "../pqvcs-sign" }
+clap.workspace = true
+clap_complete.workspace = true
+clap_mangen.workspace = true
+
+[lints]
+workspace = true

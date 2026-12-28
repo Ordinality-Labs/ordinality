@@ -202,7 +202,7 @@ fn restore_path_is_relative_to_the_command_directory() {
     save(&ord, "one");
     write(&ord, "dir/a", b"bad");
     let cwd = ord.work().join("dir");
-    ok(ord.command_in(&cwd, ["restore", "a"]).output().unwrap());
+    ok(ord.run_in_process_in(&cwd, ["restore", "a"]));
     assert_eq!(read(&ord, "dir/a"), b"one");
 }
 
@@ -723,7 +723,7 @@ fn restore_readonly_directory_fails_fast_without_marking_in_use() {
     fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
 
     let started = Instant::now();
-    let out = ord.run(["restore", "ro/a.txt", "ro/b.txt"]);
+    let out = ord.run_in_process(["restore", "ro/a.txt", "ro/b.txt"]);
     let elapsed = started.elapsed();
 
     drop(_guard);
@@ -752,15 +752,18 @@ fn restore_readonly_directory_fails_fast_without_marking_in_use() {
 
 #[test]
 fn restore_on_fresh_repo_falls_back_to_empty_tree_while_explicit_parent_still_fails() {
-    let ord = OrdHarness::new("restore-fresh-repo-empty-tree");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    let ord = OrdHarness::shared("restore-fresh-repo-empty-tree");
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
     write(&ord, "secret.txt", b"out-of-scope\n");
     write(&ord, "keep.txt", b"keep\n");
 
     let state_before = store_snapshot(&ord);
 
     // Dry-run previews removing the file from the empty tree without mutating the store.
-    let dry = ok(ord.run(["restore", "--dry-run", "secret.txt"]));
+    let dry = ok(ord.run_in_process(["restore", "--dry-run", "secret.txt"]));
     let dry_out = stdout(&dry);
     assert!(
         dry_out.contains("would restore 1 path from empty tree\n"),
@@ -771,7 +774,7 @@ fn restore_on_fresh_repo_falls_back_to_empty_tree_while_explicit_parent_still_fa
     assert!(ord.work().join("secret.txt").exists());
 
     // Explicit `--from @-` on a fresh repository must still return UnknownRevision.
-    let explicit_parent = ord.run(["restore", "--from", "@-", "secret.txt"]);
+    let explicit_parent = ord.run_in_process(["restore", "--from", "@-", "secret.txt"]);
     assert_eq!(explicit_parent.status.code(), Some(1));
     let explicit_err = String::from_utf8_lossy(&explicit_parent.stderr);
     assert!(
@@ -780,21 +783,21 @@ fn restore_on_fresh_repo_falls_back_to_empty_tree_while_explicit_parent_still_fa
     );
 
     // Default `ord restore <file>` removes the file on a fresh repository.
-    let one = ok(ord.run(["restore", "secret.txt"]));
+    let one = ok(ord.run_in_process(["restore", "secret.txt"]));
     assert_eq!(stdout(&one), "restored secret.txt\n");
     assert!(!ord.work().join("secret.txt").exists());
     assert_eq!(read(&ord, "keep.txt"), b"keep\n");
 
     // Default `ord restore` removes remaining working-copy files.
-    let all = ok(ord.run(["restore"]));
+    let all = ok(ord.run_in_process(["restore"]));
     assert_eq!(stdout(&all), "restored all paths\n");
     assert!(!ord.work().join("keep.txt").exists());
 }
 
 #[test]
 fn single_file_restore_appends_wc_state_journal_without_rewriting_base() {
-    let ord = OrdHarness::new("restore-delta-journal");
-    ok(ord.run(["init", "--no-git"]));
+    let ord = OrdHarness::shared("restore-delta-journal");
+    ok(ord.run_in_process(["init", "--no-git"]));
     for i in 0..60usize {
         write(
             &ord,
@@ -802,7 +805,7 @@ fn single_file_restore_appends_wc_state_journal_without_rewriting_base() {
             format!("v1-{i:03}\n").as_bytes(),
         );
     }
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     let base_path = ord.work().join(".ord/wc-state");
     let jpath = ord.work().join(".ord/wc-state.journal");
@@ -813,7 +816,7 @@ fn single_file_restore_appends_wc_state_journal_without_rewriting_base() {
     );
 
     write(&ord, "f000.txt", b"dirty-edit\n");
-    let out = ok(ord.run(["restore", "f000.txt"]));
+    let out = ok(ord.run_in_process(["restore", "f000.txt"]));
     assert_eq!(stdout(&out), "restored f000.txt\n");
     assert_eq!(read(&ord, "f000.txt"), b"v1-000\n");
 
@@ -826,6 +829,6 @@ fn single_file_restore_appends_wc_state_journal_without_rewriting_base() {
         jpath.exists(),
         "single-file ord restore must append to .ord/wc-state.journal"
     );
-    ok(ord.run(["status"]));
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["status"]));
+    ok(ord.run_in_process(["verify"]));
 }

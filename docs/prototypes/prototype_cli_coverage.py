@@ -21,16 +21,11 @@ from docs.prototypes.prototype_content_audit import (
 # Explicit, documented exclusion list for multi-subcommand CLI families that are
 # non-UI, terminal-first, or low-level utilities not modeled as dedicated panels.
 CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
-    "bisect": "Interactive binary search over revision history; terminal-first diagnostic command.",
     "bookmark": "Alias family for local pointer management; reflected via Git Bridge ref mappings.",
     "branch": "Local branch CRUD commands; reflected via repository selector and Git Bridge refs.",
     "config": "Local TOML configuration get/set/unset commands; non-UI settings utility.",
     "file": "Low-level file listing, search, and object inspection commands; non-UI utility.",
-    "shelve": "Temporary local patch shelf commands; deferred until shelving UX is prioritized.",
-    "sparse": "Sparse-checkout working-copy path filter commands; filesystem-level CLI utility.",
-    "stash": "Compatibility alias for temporary patch shelving; deferred alongside shelve.",
     "tag": "Release tag CRUD commands; low-level pointer management without a dedicated panel.",
-    "workspace": "Multi-worktree directory management commands; filesystem-level CLI utility.",
 }
 
 

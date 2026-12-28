@@ -54,7 +54,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         self.assertEqual((mixed_fixture["rust"], mixed_fixture["affected_crates"], mixed_fixture["rust_workspace"]), ("true", "pqvcs-cli,pqvcs-server-sim", "false"))
 
         roster_fixture = self.run_classify_stdin("docs/m7/roster-transition-vectors/accept-epoch-1-default-profile.bin\n", mode="check", include_metadata=True)
-        self.assertEqual((roster_fixture["rust"], roster_fixture["affected_crates"], roster_fixture["rust_workspace"]), ("true", "pqvcs-hosted-service,pqvcs-server-proofs,pqvcs-wire", "false"))
+        self.assertEqual((roster_fixture["rust"], roster_fixture["affected_crates"], roster_fixture["rust_workspace"]), ("true", "pqvcs-hosted-service,pqvcs-server-proofs-witness,pqvcs-wire", "false"))
 
         mixed_global = self.run_classify_stdin("crates/pqvcs-cli/src/main.rs\nscripts/check.sh\n", mode="check", include_metadata=True, use_subprocess=True)
         self.assertEqual((mixed_global["rust"], mixed_global["affected_crates"], mixed_global["rust_workspace"]), ("true", "pqvcs-cli", "true"))
@@ -251,7 +251,6 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         )
         for conformance_path in (
             "docs/wire_cursor_common.py",
-            "docs/harness_common.py",
             "docs/m4/README.md",
             "docs/m4/wire_table_data.py",
             "docs/m5/test_proof_fixtures.py",
@@ -301,6 +300,8 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "docs/m4/approved-wire-table.json",
             "docs/m4/operations-guide.md",
             "docs/m4/standalone-format/manifest.json",
+            "docs/m5/demo_contract.py",
+            "docs/harness_common.py",
             "docs/m6/local_baseline.py",
             "docs/m7/wire-tables.json",
             "docs/m7/wire-vectors/manifest.json",
@@ -936,6 +937,9 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ("crates/pqvcs-cli/tests/smoke.rs", "false", "false", "false"),
             ("crates/pqvcs-cli/benches/bench.rs", "false", "false", "false"),
             ("crates/pqvcs-cli/examples/demo.rs", "false", "false", "false"),
+            ("crates/pqvcs-cli-proof/src/commands/proof_verify.rs", "false", "false", "true"),
+            ("crates/pqvcs-cli-test-support/src/lib.rs", "false", "false", "false"),
+            ("crates/pqvcs-cli-proof/tests/unit.rs", "false", "false", "false"),
             ("actions/setup-rust-toolchain/action.yml", "true", "true", "true"),
             ("Cargo.toml", "false", "true", "true"),
             ("Cargo.lock", "false", "true", "true"),
