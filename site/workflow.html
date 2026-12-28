@@ -1,0 +1,76 @@
+<section class="wrap intro">
+  <div class="micro">How it works</div>
+  <h1>Follow <em>the edits.</em></h1>
+  <p>Here&rsquo;s how Ordinality keeps your work separate from your agent&rsquo;s while you both work on a sales dashboard.</p>
+</section>
+<ol class="wrap narrow journey" id="demo" role="list">
+  <li>
+    <div><h2>Save the dashboard.</h2>
+      <p>You start with a bar chart. Save your work so you have a record of what the dashboard looked like before the agent started.</p></div>
+    <div class="dashboard">
+    <div class="row"><b>Sales</b></div>
+    <svg role="img" aria-label="Monthly sales, January to June, bar chart" viewBox="0 0 278 142" fill="currentColor">
+      <path d="M0 8H278 M0 44H278 M0 80H278 M0 116H278" stroke="currentColor" opacity=".22"/>
+      <rect x="12" y="76" width="24" height="40" rx="3"/><rect x="58" y="52" width="24" height="64" rx="3"/><rect x="104" y="68" width="24" height="48" rx="3"/><rect x="150" y="29" width="24" height="87" rx="3"/><rect x="196" y="44" width="24" height="72" rx="3"/><rect x="242" y="12" width="24" height="104" rx="3"/>
+      <text x="24" y="137" text-anchor="middle">Jan</text><text x="70" y="137" text-anchor="middle">Feb</text><text x="116" y="137" text-anchor="middle">Mar</text><text x="162" y="137" text-anchor="middle">Apr</text><text x="208" y="137" text-anchor="middle">May</text><text x="254" y="137" text-anchor="middle">Jun</text>
+    </svg>
+  </div>
+  </li>
+  <li>
+    <div><h2>Your agent tries a line chart.</h2>
+      <p>Start your agent through Ordinality. It records the chart edit under that run, with a signing key for the task.</p>
+      <code>charts/Sales.tsx</code></div>
+    <div class="dashboard">
+    <div class="row"><b>Sales</b></div>
+    <svg role="img" aria-label="Monthly sales, January to June, line chart" viewBox="0 0 278 142" fill="currentColor">
+      <path d="M0 8H278 M0 44H278 M0 80H278 M0 116H278" stroke="currentColor" opacity=".22"/>
+      <polyline points="24,76 70,52 116,68 162,29 208,44 254,12" fill="none" stroke="currentColor" stroke-width="3"/>
+       <circle cx="24" cy="76" r="5"/><circle cx="70" cy="52" r="5"/><circle cx="116" cy="68" r="5"/><circle cx="162" cy="29" r="5"/><circle cx="208" cy="44" r="5"/><circle cx="254" cy="12" r="5"/>
+      <text x="24" y="137" text-anchor="middle">Jan</text><text x="70" y="137" text-anchor="middle">Feb</text><text x="116" y="137" text-anchor="middle">Mar</text><text x="162" y="137" text-anchor="middle">Apr</text><text x="208" y="137" text-anchor="middle">May</text><text x="254" y="137" text-anchor="middle">Jun</text>
+    </svg>
+  </div>
+  </li>
+  <li>
+    <div><h2>You add an export.</h2>
+      <p>You add a button to download monthly sales as a CSV file. Your save has its own entry in the history.</p>
+      <code>toolbar/Export.tsx</code></div>
+    <div class="dashboard">
+    <div class="row"><b>Sales</b><span>↓ Export CSV</span></div>
+    <svg role="img" aria-label="Monthly sales, January to June, line chart" viewBox="0 0 278 142" fill="currentColor">
+      <path d="M0 8H278 M0 44H278 M0 80H278 M0 116H278" stroke="currentColor" opacity=".22"/>
+      <polyline points="24,76 70,52 116,68 162,29 208,44 254,12" fill="none" stroke="currentColor" stroke-width="3"/>
+       <circle cx="24" cy="76" r="5"/><circle cx="70" cy="52" r="5"/><circle cx="116" cy="68" r="5"/><circle cx="162" cy="29" r="5"/><circle cx="208" cy="44" r="5"/><circle cx="254" cy="12" r="5"/>
+      <text x="24" y="137" text-anchor="middle">Jan</text><text x="70" y="137" text-anchor="middle">Feb</text><text x="116" y="137" text-anchor="middle">Mar</text><text x="162" y="137" text-anchor="middle">Apr</text><text x="208" y="137" text-anchor="middle">May</text><text x="254" y="137" text-anchor="middle">Jun</text>
+    </svg>
+  </div>
+  </li>
+  <li>
+    <div><h2>Keep just your feature.</h2>
+      <p>Preview an undo of the agent&rsquo;s run. Only the chart file will change. Apply it and the bars return, with your export button still in place.</p>
+      <p>The undo gets its own signed entry. You can still see the original run and your save in the history.</p></div>
+    <div class="dashboard">
+    <div class="row"><b>Sales</b><span>↓ Export CSV</span></div>
+    <svg role="img" aria-label="Monthly sales, January to June, bar chart" viewBox="0 0 278 142" fill="currentColor">
+      <path d="M0 8H278 M0 44H278 M0 80H278 M0 116H278" stroke="currentColor" opacity=".22"/>
+      <rect x="12" y="76" width="24" height="40" rx="3"/><rect x="58" y="52" width="24" height="64" rx="3"/><rect x="104" y="68" width="24" height="48" rx="3"/><rect x="150" y="29" width="24" height="87" rx="3"/><rect x="196" y="44" width="24" height="72" rx="3"/><rect x="242" y="12" width="24" height="104" rx="3"/>
+      <text x="24" y="137" text-anchor="middle">Jan</text><text x="70" y="137" text-anchor="middle">Feb</text><text x="116" y="137" text-anchor="middle">Mar</text><text x="162" y="137" text-anchor="middle">Apr</text><text x="208" y="137" text-anchor="middle">May</text><text x="254" y="137" text-anchor="middle">Jun</text>
+    </svg>
+  </div>
+  </li>
+</ol>
+<section class="wrap chapter split" id="trust">
+  <div>
+    <h2>Checking <em>permission.</em></h2>
+    <p>A reviewer might ask whether the agent had permission to change the chart. A proof pairs the signed record of that change with the permission granted for the run.</p>
+    <p>The reviewer opens the proof with Ordinality. It checks the signatures and compares the recorded edit with what was allowed. That works offline because the evidence travels in the file.</p>
+  </div>
+  <figure class="proof-file panel">
+    <figcaption class="row"><span>Example review</span><code>change.ocp</code></figcaption>
+    <dl>
+      <div><dt>Allowed file</dt><dd>charts/Sales.tsx</dd></div>
+      <div><dt>Changed file</dt><dd>charts/Sales.tsx</dd></div>
+      <div><dt>Signed record</dt><dd>✓ Intact</dd></div>
+    </dl>
+    <p><b>✓ Verified</b> The recorded edit was within the agent&rsquo;s permission.</p>
+  </figure>
+</section>
