@@ -378,6 +378,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
         | PrefKey::UiPager
         | PrefKey::UiTime
         | PrefKey::DiffContext
+        | PrefKey::DiffSyntax
         | PrefKey::DiffTool
         | PrefKey::DiffToolCmd
         | PrefKey::MergeTool
