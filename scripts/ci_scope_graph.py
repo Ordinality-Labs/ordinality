@@ -101,6 +101,8 @@ SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
 VERIFY_PROOF_ACTION_ROOTS = frozenset({"pqvcs-cli"})
 ACTION_LANES = frozenset({"sign_action", "verify_proof_action"})
 
+CHECK_WORKFLOW_PATH = ".github/workflows/check.yml"
+
 # Paths that always fail closed and enable all secondary lanes when Rust checks run.
 FAIL_CLOSED_PATTERNS = (
     "Cargo.toml",
@@ -114,7 +116,8 @@ FAIL_CLOSED_PATTERNS = (
     "scripts/ci-scope.sh",
     "scripts/ci-scope-graph.py",
     "scripts/ci_scope_graph.py",
-    ".github/workflows/check.yml",
+    "scripts/ci_scope_workflow_diff.py",
+    CHECK_WORKFLOW_PATH,
 )
 
 # Non-crate fixture paths consumed by one or more crates' tests/.
@@ -229,9 +232,6 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "Dockerfile",
     ".dockerignore",
     ".devcontainer/*",
-    "scripts/naming-guard.py",
-    "scripts/naming_guard.py",
-    "scripts/naming-guard-baseline.json",
     "scripts/check-no-path-attrs.py",
     "scripts/check_no_path_attrs.py",
     "scripts/check-wildcard-reexports.py",
@@ -672,6 +672,8 @@ def _classify_lanes_for_graph(
     graph: WorkspaceGraph,
     paths: list[str],
     lane_keys: tuple[str, ...],
+    *,
+    check_workflow_scoped: bool = False,
 ) -> dict[str, bool]:
     member_dir_to_pkg = graph.member_dir_to_pkg
     closures = graph.closures
@@ -690,6 +692,8 @@ def _classify_lanes_for_graph(
     lanes = {key: False for key in lane_keys}
 
     for path in cleaned:
+        if check_workflow_scoped and path == CHECK_WORKFLOW_PATH:
+            continue
         if _matches_any(path, FAIL_CLOSED_PATTERNS):
             return {key: True for key in lane_keys}
 
@@ -744,51 +748,42 @@ def _classify_lanes_for_graph(
 
 
 def classify_secondary_lanes_for_graph(
-    graph: WorkspaceGraph, paths: list[str]
+    graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False
 ) -> dict[str, bool]:
     return _classify_lanes_for_graph(
-        graph, paths, ("fault", "no_default", "e5", "doctest")
+        graph, paths, ("fault", "no_default", "e5", "doctest"), check_workflow_scoped=check_workflow_scoped
     )
 
 
 def classify_secondary_lanes(
-    repo_root: Path,
-    paths: list[str],
-    *,
-    graph: WorkspaceGraph | None = None,
+    repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
 ) -> dict[str, bool]:
     resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
-    return classify_secondary_lanes_for_graph(resolved_graph, paths)
+    return classify_secondary_lanes_for_graph(resolved_graph, paths, check_workflow_scoped=check_workflow_scoped)
 
 
 def classify_action_lanes_for_graph(
-    graph: WorkspaceGraph, paths: list[str]
+    graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False
 ) -> dict[str, bool]:
     return _classify_lanes_for_graph(
-        graph, paths, ("sign_action", "verify_proof_action")
+        graph, paths, ("sign_action", "verify_proof_action"), check_workflow_scoped=check_workflow_scoped
     )
 
 
 def classify_action_lanes(
-    repo_root: Path,
-    paths: list[str],
-    *,
-    graph: WorkspaceGraph | None = None,
+    repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
 ) -> dict[str, bool]:
     resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
-    return classify_action_lanes_for_graph(resolved_graph, paths)
+    return classify_action_lanes_for_graph(resolved_graph, paths, check_workflow_scoped=check_workflow_scoped)
 
 
 def classify_no_default_clippy(
-    repo_root: Path,
-    paths: list[str],
-    *,
-    graph: WorkspaceGraph | None = None,
+    repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
 ) -> bool:
     resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
-    return _classify_lanes_for_graph(resolved_graph, paths, ("no_default_clippy",))[
-        "no_default_clippy"
-    ]
+    return _classify_lanes_for_graph(
+        resolved_graph, paths, ("no_default_clippy",), check_workflow_scoped=check_workflow_scoped
+    )["no_default_clippy"]
 
 
 def resolve_lane_name(lane: str) -> str:
@@ -854,7 +849,9 @@ def _normalize_unique_paths(paths: Iterable[str]) -> list[str]:
     return cleaned
 
 
-def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
+def compute_worker_plan(
+    repo_root: Path, paths: Iterable[str], *, check_workflow_scoped: bool = False
+) -> WorkerPlan:
     resolved_root = repo_root.resolve()
     cleaned = _normalize_unique_paths(paths)
     if not cleaned:
@@ -871,6 +868,8 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
     wildcard_files: list[str] = []
 
     for path in cleaned:
+        if check_workflow_scoped and path == CHECK_WORKFLOW_PATH:
+            continue
         if _matches_any(path, FAIL_CLOSED_PATTERNS):
             fail_closed = True
             break
@@ -948,6 +947,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Also emit worker scoping plan entries (FAIL_CLOSED, CLIPPY_NO_DEFAULT, CRATE, EXISTING, WILDCARD).",
     )
+    parser.add_argument(
+        "--check-workflow-scoped",
+        action="store_true",
+        help="Treat .github/workflows/check.yml as already diff-scoped instead of failing closed.",
+    )
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo_root)
@@ -956,18 +960,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     raw_paths = sys.stdin.read().splitlines()
     graph = load_workspace_graph(repo_root)
-    lanes = classify_secondary_lanes_for_graph(graph, raw_paths)
-    action_lanes = classify_action_lanes_for_graph(graph, raw_paths)
+    scoped = args.check_workflow_scoped
+    lanes = classify_secondary_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
+    action_lanes = classify_action_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     for key in ("fault", "no_default", "e5", "doctest"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
     for key in ("sign_action", "verify_proof_action"):
         print(f"{key}={'true' if action_lanes[key] else 'false'}")
     if args.worker_plan:
-        plan = compute_worker_plan(repo_root, raw_paths)
+        plan = compute_worker_plan(repo_root, raw_paths, check_workflow_scoped=scoped)
         print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
         if not plan.fail_closed:
             clippy_no_default = classify_no_default_clippy(
-                repo_root, raw_paths, graph=graph
+                repo_root, raw_paths, graph=graph, check_workflow_scoped=scoped
             )
             print(f"CLIPPY_NO_DEFAULT={'1' if clippy_no_default else '0'}")
             for crate in plan.crates:

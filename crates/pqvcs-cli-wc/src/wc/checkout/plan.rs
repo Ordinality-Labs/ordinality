@@ -75,7 +75,11 @@ fn collect_from_tree_leaves(
     record_diff: bool,
     plan: &mut Plan,
 ) -> Result<(), CliError> {
-    plan.budget.check_depth(depth)?;
+    plan.budget.enter_raw(
+        depth,
+        prefix.len(),
+        tree.entries().iter().map(|entry| entry.name.len()),
+    )?;
     let to_prefetch: Vec<&ObjectId> = tree
         .entries()
         .iter()
@@ -173,6 +177,11 @@ pub(super) fn plan_and_diff_trees(
             (Some(&from_e), Some(&(i, to_e))) => match from_e.name.cmp(&to_e.name) {
                 Ordering::Less => {
                     from_iter.next();
+                    plan.budget.enter_raw(
+                        depth,
+                        prefix.len(),
+                        std::iter::once(from_e.name.len()),
+                    )?;
                     collect_from_entry_leaves(
                         cache,
                         from_e,
@@ -225,6 +234,8 @@ pub(super) fn plan_and_diff_trees(
             },
             (Some(&from_e), None) => {
                 from_iter.next();
+                plan.budget
+                    .enter_raw(depth, prefix.len(), std::iter::once(from_e.name.len()))?;
                 collect_from_entry_leaves(
                     cache,
                     from_e,

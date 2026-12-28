@@ -14,6 +14,7 @@ use pqvcs_kernel::crypto::jws::{
 };
 
 use crate::https::{https_request_with_headers, parse_pem_certificates};
+use crate::verify::cache::push_len_prefixed;
 
 // Well-known OID encodings (content bytes without tag 0x06 and length).
 /// `1.2.840.113549.1.7.2` (`id-signedData`)
@@ -486,6 +487,31 @@ enum TsaPublicKey {
 #[derive(Debug, Clone)]
 pub(crate) struct TrustedTsaKeys {
     keys: Vec<TsaPublicKey>,
+}
+
+impl TrustedTsaKeys {
+    /// Appends canonical, length-prefixed policy key bytes for all trusted TSA
+    /// public keys.
+    pub(crate) fn append_policy_key_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(self.keys.len() as u64).to_be_bytes());
+        for key in &self.keys {
+            match key {
+                TsaPublicKey::Rsa { n, e } => {
+                    out.push(0);
+                    push_len_prefixed(out, n);
+                    push_len_prefixed(out, e);
+                }
+                TsaPublicKey::EcP256(pt) => {
+                    out.push(1);
+                    push_len_prefixed(out, pt);
+                }
+                TsaPublicKey::EcP384(pt) => {
+                    out.push(2);
+                    push_len_prefixed(out, pt);
+                }
+            }
+        }
+    }
 }
 
 /// Decodes one or more trusted TSA X.509 certificates (PEM or DER) into
