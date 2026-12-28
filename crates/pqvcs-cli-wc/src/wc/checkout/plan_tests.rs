@@ -612,3 +612,18 @@ fn plan_and_diff_trees_reuses_warm_source_cached_trees_and_batches_cold_source_d
     assert_eq!(warm_plan.removal_candidates, cold_plan.removal_candidates);
     assert_eq!(warm_plan.diff, cold_plan.diff);
 }
+
+#[test]
+fn stat_of_maps_fs_entry_kinds_including_reparse_point_to_other() {
+    use pqvcs_cli_core::helpers::FsEntryKind;
+
+    let f = setup();
+    write(&f, "sample.txt", b"hello");
+    let meta = fs::symlink_metadata(root(&f).join("sample.txt")).unwrap();
+
+    assert_eq!(super::Stat::of(&meta, FsEntryKind::RealFile).kind, 1);
+    assert_eq!(super::Stat::of(&meta, FsEntryKind::Symlink).kind, 2);
+    assert_eq!(super::Stat::of(&meta, FsEntryKind::RealDir).kind, 3);
+    assert_eq!(super::Stat::of(&meta, FsEntryKind::ReparsePoint).kind, 4);
+    assert_eq!(super::Stat::of(&meta, FsEntryKind::Other).kind, 4);
+}
