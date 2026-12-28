@@ -23,7 +23,7 @@ class CheckShCiStaticScriptOnlyMixin:
 
         no_rust_bin = self.tmp_root / "no-rust-bin"
         no_rust_bin.mkdir()
-        for tool in ("bash", "sh", "env", "mktemp", "rm", "cat", "mkdir", "dirname", "find", "sort", "nproc", "getconf", "pgrep", "pkill", "uname", "sed", "tr", "chmod"):
+        for tool in ("bash", "sh", "env", "mktemp", "rm", "mv", "cat", "mkdir", "dirname", "find", "sort", "nproc", "getconf", "pgrep", "pkill", "uname", "sed", "tr", "chmod"):
             resolved = shutil.which(tool)
             if resolved:
                 link = no_rust_bin / tool
