@@ -354,6 +354,34 @@ where
         }
     }
 
+    fn verify_object_with_chunks(
+        &mut self,
+        path: &StoragePath,
+        chunk_bytes: usize,
+        expected: &[u8],
+    ) -> Result<bool, CasError> {
+        use pqvcs_server_foundation::storage::{
+            verify_bounded_object_equals, BoundedReadError, BoundedReadOptions,
+        };
+        let mut options =
+            BoundedReadOptions::new(chunk_bytes, Some(self.limits.max_object_bytes()));
+        options.clamp_to_adapter_max = true;
+        options.stop_on_short_read = true;
+        match verify_bounded_object_equals(&mut self.storage, path, options, expected) {
+            Ok(matches) => Ok(matches),
+            Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+                Err(CasError::Storage(StorageFailure::NotFound))
+            }
+            Err(
+                BoundedReadError::ZeroReadBound
+                | BoundedReadError::SizeLimitExceeded { .. }
+                | BoundedReadError::OffsetOverflow { .. },
+            ) => Err(CasError::BoundsExceeded),
+            Err(BoundedReadError::ProtocolCountViolation { .. }) => Err(protocol_violation()),
+            Err(BoundedReadError::Storage(error)) => Err(CasError::Storage(error)),
+        }
+    }
+
     fn verify_chunk_bytes(&self, expected_len: usize) -> usize {
         expected_len
             .saturating_add(1)
@@ -365,8 +393,7 @@ where
             Ok(()) => Ok(()),
             Err(StorageFailure::AlreadyExists) => {
                 let verify_chunk = self.verify_chunk_bytes(bytes.len());
-                let staged = self.read_object_with_chunks(path, verify_chunk, None)?;
-                if staged == bytes {
+                if self.verify_object_with_chunks(path, verify_chunk, bytes)? {
                     Ok(())
                 } else {
                     Err(CasError::StagingConflict)
@@ -411,8 +438,7 @@ where
         }
 
         let verify_chunk = self.verify_chunk_bytes(bytes.len());
-        let winner = self.read_object_with_chunks(&object_path, verify_chunk, None)?;
-        if winner != bytes {
+        if !self.verify_object_with_chunks(&object_path, verify_chunk, bytes)? {
             return Err(CasError::CorruptWinner);
         }
         self.storage.sync_dir(&parent).map_err(CasError::Storage)?;
