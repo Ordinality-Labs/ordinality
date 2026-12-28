@@ -286,9 +286,9 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let template = if ctx.is_json() {
         None
     } else if let Some(raw) = args.template.as_deref() {
-        Some(LogTemplate::parse_cli(raw)?)
+        Some(LogTemplate::resolve_cli(raw, &prefs.template_aliases())?)
     } else if let Some((raw, _)) = prefs.configured_get(&PrefKey::LogTemplate) {
-        Some(LogTemplate::parse(raw)?)
+        Some(LogTemplate::resolve_config(raw, &prefs.template_aliases())?)
     } else {
         None
     };
@@ -574,7 +574,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Loads the Git revision-to-commit mapping read-only, reusing
     /// `.ord/git/mapping-cache` in O(1) when current.
-    fn ensure_git_mapping(&mut self) -> Result<&Mapping, CliError> {
+    pub(super) fn ensure_git_mapping(&mut self) -> Result<&Mapping, CliError> {
         self.ensure_git_mapping_inner(None)
     }
 

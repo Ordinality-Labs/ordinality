@@ -113,10 +113,10 @@ if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -E
     [Console]::Error.WriteLine("Worker checks require cargo-nextest and explicit test arguments (e.g. -p pqvcs-cli -E 'test(prop_verify)').")
     exit 2
 }
-if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
-    throw "-ArchiveFile requires -CiBuild (optionally with -CiPrCore or -CiLane FaultTests or NoDefaultTests) or -CiShard <1-N> (optionally with -CiPrCore or -CiLane FaultTests or NoDefaultTests and -CiShardCount <N>)."
+if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0 -and $CiLane -ne "E5") {
+    throw "-ArchiveFile requires -CiBuild (optionally with -CiPrCore or -CiLane FaultTests or NoDefaultTests), -CiLane E5, or -CiShard <1-N> (optionally with -CiPrCore or -CiLane FaultTests or NoDefaultTests and -CiShardCount <N>)."
 }
-if ($ArchiveFile -ne "" -and $CiLane -ne "" -and -not $isArchiveCapableLane) {
+if ($ArchiveFile -ne "" -and $CiLane -ne "" -and -not $isArchiveCapableLane -and $CiLane -ne "E5") {
     throw "-ArchiveFile cannot be combined with -CiLane $CiLane."
 }
 if ($CiBuild -and $ArchiveFile -eq "") {
@@ -428,7 +428,7 @@ try {
     if (-not $WithDebugInfo -and -not $isPrebuiltArchiveRun -and ($env:CARGO_PROFILE_DEV_DEBUG -eq "0" -or $env:CARGO_PROFILE_TEST_DEBUG -eq "0")) {
         $existingRustflags = if ($null -ne $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS) { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS.Trim() } else { "" }
         if (-not ($existingRustflags -match '(?i)(?:^|\s|=)/DEBUG(?::|\s|$)')) {
-            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = if ($existingRustflags) { "$existingRustflags -C link-arg=/DEBUG:NONE" } else { "-C link-arg=/DEBUG:NONE" }
+            $extraRustflags = if ($existingRustflags -match '(?i)(?:^|\s|=)/OPT(?::|\s|$)') { "-C link-arg=/DEBUG:NONE" } else { "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF" }; $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = if ($existingRustflags) { "$existingRustflags $extraRustflags" } else { $extraRustflags }
         }
     }
 
@@ -2509,14 +2509,8 @@ try {
         "-p", "pqvcs-kernel", "-p", "pqvcs-keystore", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core",
         "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-test-git-shim"
     )
-    $e5ExcludeArgs = @(
-        "--exclude", "pqvcs-server-admission", "--exclude", "pqvcs-server-concealment",
-        "--exclude", "pqvcs-server-foundation", "--exclude", "pqvcs-server-governance",
-        "--exclude", "pqvcs-server-hosted", "--exclude", "pqvcs-server-hosted-lifecycle", "--exclude", "pqvcs-server-hosted-ops", "--exclude", "pqvcs-server-hosted-runtime", "--exclude", "pqvcs-server-identity",
-        "--exclude", "pqvcs-server-ops", "--exclude", "pqvcs-server-ops-core", "--exclude", "pqvcs-server-ops-workflows", "--exclude", "pqvcs-server-proofs", "--exclude", "pqvcs-server-proofs-aux", "--exclude", "pqvcs-server-proofs-change", "--exclude", "pqvcs-server-proofs-core", "--exclude", "pqvcs-server-proofs-custody", "--exclude", "pqvcs-server-proofs-witness",
-        "--exclude", "pqvcs-server-qualification", "--exclude", "pqvcs-e5-test-adapter",
-        "--exclude", "pqvcs-feature-qualification-adapter"
-    )
+    $ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")
+    $e5ExcludeArgs = @("--exclude", "pqvcs-server-admission", "--exclude", "pqvcs-server-concealment", "--exclude", "pqvcs-server-foundation", "--exclude", "pqvcs-server-governance", "--exclude", "pqvcs-server-hosted", "--exclude", "pqvcs-server-hosted-lifecycle", "--exclude", "pqvcs-server-hosted-ops", "--exclude", "pqvcs-server-hosted-runtime", "--exclude", "pqvcs-server-identity", "--exclude", "pqvcs-server-ops", "--exclude", "pqvcs-server-ops-core", "--exclude", "pqvcs-server-ops-workflows", "--exclude", "pqvcs-server-proofs", "--exclude", "pqvcs-server-proofs-aux", "--exclude", "pqvcs-server-proofs-change", "--exclude", "pqvcs-server-proofs-core", "--exclude", "pqvcs-server-proofs-custody", "--exclude", "pqvcs-server-proofs-witness", "--exclude", "pqvcs-server-qualification") + $ciArchiveExcludeArgs
     function Write-TextUtf8NoBom([string]$Path, [string]$Content) {
         $parent = Split-Path -Parent $Path
         if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
@@ -2624,7 +2618,7 @@ try {
                 if ($binName -ne "") { $archiveTargetArgs += @("--bin", $binName) }
             }
             if ($archiveTargetArgs.Count -le 2) { throw "Archive binary allowlist is empty: $archiveBinAllowlistPath" }
-            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs }
+            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @ciArchiveExcludeArgs @archiveTargetArgs @featureArgs }
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed windows shard list)" {
                     $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs --message-format json | Out-String)
@@ -2632,16 +2626,14 @@ try {
                 }
             }
             if ($FirewallGraphJson -ne "") {
-                $pythonCommand = Resolve-PythonCommand "precomputed firewall graph generation"
-                $genArgs = @("scripts/generate-firewall-graph.py", "--output", $FirewallGraphJson)
-                foreach ($wrapperArg in $cargoWrapperArgs) {
-                    $genArgs += "--cargo-arg=$wrapperArg"
-                }
+                $pythonCommand = Resolve-PythonCommand "precomputed firewall graph generation"; $genArgs = @("scripts/generate-firewall-graph.py", "--output", $FirewallGraphJson)
+                foreach ($wrapperArg in $cargoWrapperArgs) { $genArgs += "--cargo-arg=$wrapperArg" }
                 Step "generate precomputed firewall graph" { & $pythonCommand @genArgs }
             }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs }
-            }
+                Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace @ciArchiveExcludeArgs @archiveTargetArgs @featureArgs }
+                Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }
+            } else { Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter } }
         }
     } elseif ($CiStatic) {
         # Static checks have already run above; doctests run via -CiDoctests when scoped.
@@ -2653,19 +2645,10 @@ try {
             Step "cargo test --doc" { Invoke-DocTests }
         }
     } elseif ($CiPrCore) {
-        $prCorePartitionArgs = @()
-        $prCoreShardSuffix = ""
-        if ($CiShard -ne 0) {
-            $prCorePartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
-            $prCoreShardSuffix = " (shard ${CiShard}/${CiShardCount})"
-        }
+        $prCorePartitionArgs = @(); $prCoreShardSuffix = ""
+        if ($CiShard -ne 0) { $prCorePartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}"); $prCoreShardSuffix = " (shard ${CiShard}/${CiShardCount})" }
         if ($ArchiveFile -ne "" -and $CiShard -ne 0) {
-            Invoke-WeightedArchiveShard `
-                -WorkPrefix "nextest-pr-core-extract-" -ConfigName "nextest-pr-core-shard.toml" `
-                -LogLabel "PR core shard" `
-                -StepLabel "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" `
-                -ListFailLabel "cargo nextest list (archive, Windows PR core crates)$prCoreShardSuffix" `
-                -ListFilterArgs @("-E", "not test(/prop_/)")
+            Invoke-WeightedArchiveShard -WorkPrefix "nextest-pr-core-extract-" -ConfigName "nextest-pr-core-shard.toml" -LogLabel "PR core shard" -StepLabel "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" -ListFailLabel "cargo nextest list (archive, Windows PR core crates)$prCoreShardSuffix" -ListFilterArgs @("-E", "not test(/prop_/)")
         } elseif ($ArchiveFile -ne "") {
             if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
             $workspaceRoot = (Get-Location).Path
@@ -2676,17 +2659,36 @@ try {
         }
     } elseif ($CiLane -ne "") {
         if (Test-StepEnabled "E5") {
-            $e5AdapterArgs = @()
-            $e5AdapterArgs += $nextestProfileArgs
-            Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }
-                Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted-lifecycle -p pqvcs-server-hosted-ops -p pqvcs-server-hosted-runtime -p pqvcs-server-identity -p pqvcs-server-ops-core -p pqvcs-server-ops-workflows -p pqvcs-server-proofs-aux -p pqvcs-server-proofs-change -p pqvcs-server-proofs-core -p pqvcs-server-proofs-custody -p pqvcs-server-proofs-witness -p pqvcs-server-qualification @featureArgs }
+            function Invoke-E5TestAdapter([string[]]$AdapterArgs) {
+                if (-not [string]::IsNullOrEmpty($env:PQVCS_E5_TEST_ADAPTER_BIN)) {
+                    if (-not (Test-Path -LiteralPath $env:PQVCS_E5_TEST_ADAPTER_BIN -PathType Leaf)) { throw "PQVCS_E5_TEST_ADAPTER_BIN not found: $($env:PQVCS_E5_TEST_ADAPTER_BIN)" }
+                    & $env:PQVCS_E5_TEST_ADAPTER_BIN @AdapterArgs
+                } else { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @AdapterArgs }
             }
-        }
-        if (Test-StepEnabled "ConformanceBinary") {
-            Invoke-BinaryConformanceSuites
-        }
+            $e5AdapterArgs = @() + $nextestProfileArgs
+            if ($featureArgs.Count -eq 0) { $e5AdapterArgs += "--e5-only" }
+            if ($ArchiveFile -ne "") {
+                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
+                $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }; $e5ExtractDir = Join-Path $extractBase ("nextest-extract-" + [Guid]::NewGuid().ToString("N")); New-Item -ItemType Directory -Force -Path $e5ExtractDir | Out-Null
+                try {
+                    Step "E5 qualified-test execution comparison" { Invoke-E5TestAdapter ($e5AdapterArgs + @("--archive-file", $ArchiveFile, "--extract-to", $e5ExtractDir)) }
+                    if (Test-StepEnabled "ConformanceBinary") {
+                        $hadReplayBin = Test-Path Env:ORD_M8_REPLAY_BIN; $originalReplayBin = $env:ORD_M8_REPLAY_BIN
+                        try {
+                            if (-not $hadReplayBin -or [string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) { $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }; $extractedOrdBin = Join-Path (Join-Path (Join-Path $e5ExtractDir "target") "debug") $ordExeName; if (-not (Test-Path -LiteralPath $extractedOrdBin -PathType Leaf)) { throw "Extracted ord binary not found: $extractedOrdBin" }; $env:ORD_M8_REPLAY_BIN = $extractedOrdBin }
+                            Invoke-BinaryConformanceSuites
+                        } finally { if ($hadReplayBin) { $env:ORD_M8_REPLAY_BIN = $originalReplayBin } else { Remove-Item Env:ORD_M8_REPLAY_BIN -ErrorAction SilentlyContinue } }
+                    }
+                } finally { Remove-Item -LiteralPath $e5ExtractDir -Recurse -Force -ErrorAction SilentlyContinue }
+            } else {
+                Step "E5 qualified-test execution comparison" { Invoke-E5TestAdapter ($e5AdapterArgs + $cargoWrapperArgs + $featureArgs) }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                    if ([string]::IsNullOrEmpty($env:PQVCS_E5_TEST_ADAPTER_BIN)) { Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter } }
+                    Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted-lifecycle -p pqvcs-server-hosted-ops -p pqvcs-server-hosted-runtime -p pqvcs-server-identity -p pqvcs-server-ops-core -p pqvcs-server-ops-workflows -p pqvcs-server-proofs-aux -p pqvcs-server-proofs-change -p pqvcs-server-proofs-core -p pqvcs-server-proofs-custody -p pqvcs-server-proofs-witness -p pqvcs-server-qualification @featureArgs }
+                }
+                if (Test-StepEnabled "ConformanceBinary") { Invoke-BinaryConformanceSuites }
+            }
+        } elseif (Test-StepEnabled "ConformanceBinary") { Invoke-BinaryConformanceSuites }
         if (Test-StepEnabled "NoDefaultTests") {
             $noDefaultPartitionArgs = @()
             if ($CiShard -ne 0) {
@@ -2711,9 +2713,7 @@ try {
                 $faultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
             }
             if ($ArchiveFile -ne "") {
-                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
-                    throw "Nextest archive not found: $ArchiveFile"
-                }
+                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
                 $workspaceRoot = (Get-Location).Path
                 try {
                     $env:ORD_TEST_WORKERS = $faultTestWorkers
