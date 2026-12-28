@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 14178,
-      "sha384": "sha384:0b45cb5513258c918188e29aea82465fe626a7b500631ab73dd55cc11e12100c0976146f56dc69b648cac3632d0b597f",
+      "bytes": 14309,
+      "sha384": "sha384:ac45fba076f009ddb4e208189546277de70716eabc44cf0bf39cc510088f81682fced74ebcef34062ed350ce5c1459d2",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -399,8 +399,8 @@
       "path": "docs/format-spec/02-objects.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 14418,
-      "sha384": "sha384:73d64b1ef907e5514c8dbdcf6872d5df4b0ec045e111b1563417a3d86a90f7e37634e86c1d92bfc862ce39fe4674b29c",
+      "bytes": 17703,
+      "sha384": "sha384:98d90d2027ac4de059467122d15f62d65674abeadb044a8f16d9171bd345ec7cafe406a1b3434684fb144f6c9d187f76",
       "notes": "object formats and chunker contract"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 80446,
-      "sha384": "sha384:b073cf99c46daec1e53ae4d480f83c92c281317c995cbd6538d76fddc1a6fcbf8083a4713587e0398ea89ba546c321dd",
+      "bytes": 80667,
+      "sha384": "sha384:5bb52f23ccf2969f37db13905f1153c7d7c1ea04007f69138a71688cc513c4a27d538e15085da656dade381dfd894a68",
       "notes": "M2 local daily-driver formats"
     },
     {
