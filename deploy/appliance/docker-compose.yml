@@ -59,8 +59,8 @@ services:
             exit 1
           fi
           if [ "$$has_license_file" -eq 1 ]; then
-            if [ ! -f /etc/ordinality/license.txt ] || [ ! -r /etc/ordinality/license.txt ]; then
-              echo "APPLIANCE_LICENSE_FILE must point to a readable host license file mounted at /etc/ordinality/license.txt" >&2
+            if [ ! -f /etc/ordinality/license.txt ] || [ ! -r /etc/ordinality/license.txt ] || [ ! -s /etc/ordinality/license.txt ]; then
+              echo "APPLIANCE_LICENSE_FILE must point to a readable, non-empty host license file mounted at /etc/ordinality/license.txt" >&2
               exit 1
             fi
             set -- --license-file /etc/ordinality/license.txt

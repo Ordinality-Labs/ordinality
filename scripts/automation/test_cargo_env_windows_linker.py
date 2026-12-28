@@ -184,13 +184,14 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
 
     def test_appends_debug_none_on_windows_when_dev_or_test_debug_is_zero(self):
         bin_dir = self.make_stub_bin("bin_debug_none", with_lld_link=True)
+        default_flags = "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF"
         cases = (
-            ("dev_zero_unset_rustflags", {"CARGO_PROFILE_DEV_DEBUG": "0"}, "-C link-arg=/DEBUG:NONE"),
-            ("test_zero_unset_rustflags", {"CARGO_PROFILE_TEST_DEBUG": "0"}, "-C link-arg=/DEBUG:NONE"),
+            ("dev_zero_unset_rustflags", {"CARGO_PROFILE_DEV_DEBUG": "0"}, default_flags),
+            ("test_zero_unset_rustflags", {"CARGO_PROFILE_TEST_DEBUG": "0"}, default_flags),
             (
                 "test_zero_with_nonzero_dev",
                 {"CARGO_PROFILE_DEV_DEBUG": "2", "CARGO_PROFILE_TEST_DEBUG": "0"},
-                "-C link-arg=/DEBUG:NONE",
+                default_flags,
             ),
             (
                 "append_to_existing_flags",
@@ -198,7 +199,7 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
                     "CARGO_PROFILE_DEV_DEBUG": "0",
                     "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-C target-feature=+crt-static",
                 },
-                "-C target-feature=+crt-static -C link-arg=/DEBUG:NONE",
+                f"-C target-feature=+crt-static {default_flags}",
             ),
             (
                 "non_debug_prefix_still_appends",
@@ -206,7 +207,15 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
                     "CARGO_PROFILE_DEV_DEBUG": "0",
                     "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-C link-arg=/DEBUGTYPE:CV",
                 },
-                "-C link-arg=/DEBUGTYPE:CV -C link-arg=/DEBUG:NONE",
+                f"-C link-arg=/DEBUGTYPE:CV {default_flags}",
+            ),
+            (
+                "non_opt_prefix_still_appends",
+                {
+                    "CARGO_PROFILE_DEV_DEBUG": "0",
+                    "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-C link-arg=/OPTIC:1",
+                },
+                f"-C link-arg=/OPTIC:1 {default_flags}",
             ),
             (
                 "nonzero_debug_leaves_unset",
@@ -238,6 +247,26 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
                     },
                 )
                 self.assertEqual(rustflags, existing)
+
+    def test_preserves_existing_case_insensitive_opt_flag(self):
+        bin_dir = self.make_stub_bin("bin_opt_preserve", with_lld_link=True)
+        for existing in (
+            "-C link-arg=/OPT:REF",
+            "-C link-arg=/opt:icf",
+            "-C link-arg=/Opt:NoRef",
+            "-C link-arg=/Opt",
+            "/OPT",
+        ):
+            with self.subTest(existing=existing):
+                _, rustflags = self.source_cargo_env_vars(
+                    bin_dir,
+                    extra_env={
+                        "CARGO_PROFILE_DEV_DEBUG": "0",
+                        "CARGO_PROFILE_TEST_DEBUG": "0",
+                        "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": existing,
+                    },
+                )
+                self.assertEqual(rustflags, f"{existing} -C link-arg=/DEBUG:NONE")
 
     def test_non_windows_does_not_append_msvc_debug_none(self):
         bin_dir = self.make_stub_bin("bin_linux_debug_none", uname_s="Linux")
@@ -308,6 +337,10 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
         )
         self.assertEqual(
             self._source_aws_lc_cc(bin_dir, extra_env={"RUSTC_WRAPPER": ""}),
+            "<unset>",
+        )
+        self.assertEqual(
+            self._source_aws_lc_cc(bin_dir, extra_env={"SCCACHE_GHA_ENABLED": "true"}),
             "<unset>",
         )
 

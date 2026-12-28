@@ -27,6 +27,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 from docs.m7 import protected_journey_evidence
 from docs.m8 import independent_reader as independent
+from scripts import m8_replay
 from scripts.qualify_common import (
     SECRET_VALUE_PATTERNS,
     SENSITIVE_KEY_NAMES,
@@ -1636,10 +1637,11 @@ def _publication_receipt(proof: Path) -> bytes:
 def _build_replay_ord() -> tuple[Path, str]:
     configured = os.environ.get("CARGO_TARGET_DIR", "").strip()
     target_dir = (Path(configured) if Path(configured).is_absolute() else REPO / configured) if configured else REPLAY_TARGET_DIR
-    _run_replay_process(["cargo", "build", "--locked", "-p", "pqvcs-cli", "--bin", "ord", "--target-dir", target_dir], REPO, "replay ord build", timeout=900)
     binary = target_dir / "debug" / ("ord.exe" if os.name == "nt" else "ord")
-    if not binary.is_file() or (os.name != "nt" and not os.access(binary, os.X_OK)):
-        fail(ERR_PREREQUISITE, "replay ord build did not produce an executable binary", "$.commands.replay.ord")
+    if not m8_replay.replay_ord_is_fresh(binary, REPO):
+        _run_replay_process(["cargo", "build", "--locked", "-p", "pqvcs-cli", "--bin", "ord", "--target-dir", target_dir], REPO, "replay ord build", timeout=900)
+        if not m8_replay.is_executable_file(binary):
+            fail(ERR_PREREQUISITE, "replay ord build did not produce an executable binary", "$.commands.replay.ord")
     return binary, sha384_file(binary)
 
 
@@ -1648,7 +1650,7 @@ def _resolve_replay_ord(ord_bin: str | None = None) -> tuple[Path, str]:
     if not selected:
         return _build_replay_ord()
     binary = Path(selected)
-    if not binary.is_file() or (os.name != "nt" and not os.access(binary, os.X_OK)):
+    if not m8_replay.is_executable_file(binary):
         fail(
             ERR_PREREQUISITE,
             f"replay ord binary override is missing, not a file, or not executable: {selected}",
@@ -1787,31 +1789,12 @@ def _execute_registered_replay(ord_bin: str | None = None) -> dict[str, Any]:
             raise
         except Exception as exc:
             fail(ERR_PREREQUISITE, f"replay staging failed before runner execution ({type(exc).__name__})", "$.commands.replay")
-        command = [sys.executable, str(REPLAY_RUNNER_PATH), "--ord-binary", str(binary), "--ord-sha384", ord_sha384]
-        for export in exports:
-            command += ["--export", str(export)]
         try:
-            env = dict(os.environ)
-            existing_pp = env.get("PYTHONPATH")
-            env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pp}" if existing_pp else str(REPO)
-            completed = subprocess.run(command, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=240)
+            result = m8_replay.execute_verified(binary, ord_sha384, binary.stat().st_size, exports)
+        except m8_replay.ReplayError as exc:
+            fail(exc.code, exc.message, exc.path)
         except (OSError, subprocess.TimeoutExpired) as exc:
             fail(ERR_PREREQUISITE, f"replay runner could not execute ({type(exc).__name__})", "$.commands.replay")
-        if completed.returncode != 0:
-            try:
-                runner_error = json.loads(completed.stderr.decode("utf-8"))
-                code = str(runner_error["code"])
-                message = str(runner_error["message"])
-                path = str(runner_error.get("path", "$"))
-            except Exception:
-                code = ERR_PREREQUISITE
-                message = "replay runner failed without machine-readable error output"
-                path = "$.commands.replay"
-            fail(code, message, path)
-        try:
-            result = json.loads(completed.stdout.decode("utf-8"))
-        except json.JSONDecodeError:
-            fail(ERR_PREREQUISITE, "replay runner did not emit machine-readable result JSON", "$.commands.replay")
         return _validate_replay_runner_result(result, ord_sha384)
 
 

@@ -428,7 +428,7 @@ try {
     if (-not $WithDebugInfo -and -not $isPrebuiltArchiveRun -and ($env:CARGO_PROFILE_DEV_DEBUG -eq "0" -or $env:CARGO_PROFILE_TEST_DEBUG -eq "0")) {
         $existingRustflags = if ($null -ne $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS) { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS.Trim() } else { "" }
         if (-not ($existingRustflags -match '(?i)(?:^|\s|=)/DEBUG(?::|\s|$)')) {
-            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = if ($existingRustflags) { "$existingRustflags -C link-arg=/DEBUG:NONE" } else { "-C link-arg=/DEBUG:NONE" }
+            $extraRustflags = if ($existingRustflags -match '(?i)(?:^|\s|=)/OPT(?::|\s|$)') { "-C link-arg=/DEBUG:NONE" } else { "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF" }; $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = if ($existingRustflags) { "$existingRustflags $extraRustflags" } else { $extraRustflags }
         }
     }
 

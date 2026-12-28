@@ -661,7 +661,12 @@ class SelectModulesRatchetTest(unittest.TestCase):
         self.assertNotIn("test_file_size_ratchet", selected_docs)
         self.assertEqual(
             selected_docs,
-            ["test_agent_navigation_hygiene", "test_stitch_snapshot"],
+            [
+                "test_agent_navigation_hygiene",
+                "test_cli_docs_coverage",
+                "test_cli_docs_drift",
+                "test_stitch_snapshot",
+            ],
         )
 
         selected_workflow = run_tests.select_modules_for_paths(
@@ -671,7 +676,12 @@ class SelectModulesRatchetTest(unittest.TestCase):
         self.assertNotIn("test_file_size_ratchet", selected_workflow)
         self.assertEqual(
             selected_workflow,
-            ["test_required_checks", "test_workflow_concurrency"],
+            [
+                "test_cli_docs_coverage",
+                "test_cli_docs_drift",
+                "test_required_checks",
+                "test_workflow_concurrency",
+            ],
         )
 
     def test_does_not_fail_open_when_file_size_ratchet_not_in_discovered(self) -> None:
@@ -692,7 +702,7 @@ class SelectModulesRatchetTest(unittest.TestCase):
             ["scripts/automation/run_tests.py"],
             ["scripts/automation/unmapped_helper.py"],
             ["scripts/automation/test_deleted_module.py"],
-            ["README.md"],
+            ["docs/architecture.md"],
         ):
             with self.subTest(paths=paths):
                 self.assertEqual(

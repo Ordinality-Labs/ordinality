@@ -1,13 +1,22 @@
-"""Shared filesystem, git, stub-binary, and YAML helpers for automation tests."""
+"""Shared filesystem, git, stub-binary, HTTP, and YAML helpers for automation tests."""
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import http.server
 import os
 import re
 import shutil
+import socketserver
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
 from pathlib import Path
+from typing import TypeVar
+
+_ServerT = TypeVar("_ServerT", bound=socketserver.BaseServer)
 
 
 def write_text(path: Path, content: str) -> None:
@@ -129,3 +138,41 @@ def extract_workflow_job_body(
     if match is None:
         raise AssertionError(f"missing job {job_name} in {workflow_label}")
     return match.group(1)
+
+
+class _QuietHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+
+@contextlib.contextmanager
+def serve_http_server(
+    server: _ServerT,
+    *,
+    poll_interval: float = 0.01,
+) -> Iterator[_ServerT]:
+    thread = threading.Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": poll_interval},
+        daemon=True,
+    )
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@contextlib.contextmanager
+def serve_directory(
+    directory: Path,
+    *,
+    poll_interval: float = 0.01,
+) -> Iterator[str]:
+    handler = functools.partial(_QuietHTTPRequestHandler, directory=str(directory))
+    server = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    with serve_http_server(server, poll_interval=poll_interval) as running_server:
+        port = running_server.server_address[1]
+        yield f"http://127.0.0.1:{port}"

@@ -539,7 +539,7 @@ pub(super) fn decode_object_root_bytes(
         *total_bytes = total_bytes.saturating_add(raw_len);
         return Ok(Some(raw_bytes));
     }
-    let Ok(object_bytes) = pqvcs_kernel::store::decode_loose_sha384_bytes(expected_id, raw_bytes)
+    let Ok(object_bytes) = pqvcs_kernel_store::decode_loose_sha384_bytes(expected_id, raw_bytes)
     else {
         *total_bytes = total_bytes.saturating_add(raw_len);
         return Ok(None);

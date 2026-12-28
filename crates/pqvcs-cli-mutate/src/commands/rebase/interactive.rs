@@ -13,10 +13,8 @@
 //!    `pqvcs/rebase/v1` JSON or human output.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
 
+use pqvcs_cli_engine::commands::rebase_state::TodoStep;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -32,7 +30,7 @@ use super::super::integrate::{
 use super::super::save::print_snapshot_warnings;
 use super::super::undo::refuse_git_in_progress;
 use super::super::RunContext;
-use super::todo::{parse_todo_plan, render_todo_template, StackItem, TodoAction, TodoEntry};
+use super::todo::{edit_todo_file, parse_todo_plan, render_todo_template, StackItem};
 use super::{
     build_rebase_plan_with_fallbacks, emit_noop_rebase, record_and_emit_rebase_plan,
     replay_revision, RebaseArgs, RebasePlan,
@@ -41,6 +39,7 @@ use crate::error::CliError;
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
+use crate::revset;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
@@ -66,7 +65,7 @@ const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interact
 /// Snapshot of the interactive rebase scope collected under `LockMode::Read`
 /// before releasing all locks to run the external editor.
 struct PreparedInteractive {
-    editor_spec: EditorCommand,
+    editor_spec: Option<EditorCommand>,
     original_base: Option<ObjectId>,
     target_base: Option<ObjectId>,
     stack: Vec<StackItem>,
@@ -77,7 +76,8 @@ struct PreparedInteractive {
     simulated_wc: Option<(ObjectId, ObjectId)>,
 }
 
-/// Runs `ord rebase -i` / `--interactive` atomically.
+/// Runs `ord rebase -i` / `--interactive` and `--exec` through one unified
+/// discovery, todo parsing, and mode-selection pipeline.
 pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     rebase_interactive_with_terminal(args, ctx, ctx.stdin_is_interactive())
 }
@@ -97,32 +97,37 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
             "cannot combine --interactive with --insert-after or --insert-before".to_owned(),
         ));
     }
-    if args.revision.is_some() {
+    if args.interactive && args.revision.is_some() {
         return Err(CliError::Integrate(
             "cannot combine --interactive with -r/--revision; pass <base> or -s <rev>".to_owned(),
         ));
     }
-    if ctx.is_non_interactive_enforced() {
+    if args.interactive && ctx.is_non_interactive_enforced() {
         return Err(CliError::interactive_required(
             "ord rebase -i/--interactive cannot launch an interactive editor in non-interactive mode",
             REBASE_INTERACTIVE_HINT,
         ));
     }
 
-    // Phase 1: Inspect the repository under `LockMode::Read`, validate range
-    // and editor availability, then drop the lock before spawning any editor.
+    // Phase 1: Inspect the repository under `LockMode::Read`, validate guards,
+    // range, and editor availability, then drop the lock before spawning any editor.
     let prepared = {
         let repo = ctx.open_repo(LockMode::Read)?;
+        super::super::rebase_state::refuse_rebase_in_progress(&repo)?;
         super::super::bisect::refuse_bisect_in_progress(&repo)?;
         refuse_git_in_progress(&repo, args.force)?;
 
-        let editor_spec = editor::resolve_interactive_editor_for_repo(
-            &repo,
-            ctx,
-            is_terminal,
-            "ord rebase -i/--interactive",
-            REBASE_INTERACTIVE_HINT,
-        )?;
+        let editor_spec = if args.interactive {
+            Some(editor::resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord rebase -i/--interactive",
+                REBASE_INTERACTIVE_HINT,
+            )?)
+        } else {
+            None
+        };
 
         let idx = super::super::open_index_read_only(&repo)?;
         let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -158,20 +163,45 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
         return emit_noop_rebase(ctx, None);
     }
 
-    // Phase 2: Edit todo plan, validate before touching the repo, and prompt
-    // for any `reword` / `squash` commit messages while unlocked.
-    let template = render_todo_template(prepared.target_base.as_ref(), &prepared.stack);
-    let raw_plan = edit_todo_file(&prepared.editor_spec, &template)?;
+    // Phase 2: Edit or synthesize the todo plan while unlocked.
+    let steps = if let Some(spec) = &prepared.editor_spec {
+        let template =
+            render_todo_template(prepared.target_base.as_ref(), &prepared.stack, &args.exec);
+        let raw_plan = edit_todo_file(spec, &template)?;
+        let allowed_revs: Vec<ObjectId> = prepared.stack.iter().map(|s| s.rev_id.clone()).collect();
+        parse_todo_plan(&raw_plan, &allowed_revs)?
+    } else {
+        let mut generated = Vec::new();
+        for item in &prepared.stack {
+            generated.push(TodoStep::Pick(item.rev_id.clone()));
+            for cmd in &args.exec {
+                generated.push(TodoStep::Exec(cmd.clone()));
+            }
+        }
+        generated
+    };
 
-    let allowed_revs: Vec<ObjectId> = prepared.stack.iter().map(|s| s.rev_id.clone()).collect();
-    let entries = parse_todo_plan(&raw_plan, &allowed_revs)?;
+    // Select execution mode from the parsed todo steps rather than CLI flags.
+    let needs_stateful = steps
+        .iter()
+        .any(|step| matches!(step, TodoStep::Edit(_) | TodoStep::Exec(_)));
+    if needs_stateful {
+        return super::super::rebase_interactive::start_stateful_plan(
+            prepared.target_base,
+            prepared.trailing_wc,
+            prepared.simulated_wc,
+            steps,
+            args.force,
+            ctx,
+        );
+    }
 
     let is_noop = prepared.target_base == prepared.original_base
-        && entries.len() == prepared.stack.len()
-        && entries
+        && steps.len() == prepared.stack.len()
+        && steps
             .iter()
             .zip(&prepared.stack)
-            .all(|(entry, item)| entry.action == TodoAction::Pick && entry.rev_id == item.rev_id);
+            .all(|(step, item)| matches!(step, TodoStep::Pick(id) if *id == item.rev_id));
     if is_noop {
         return emit_noop_rebase(ctx, None);
     }
@@ -181,11 +211,12 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
         .iter()
         .map(|s| (s.rev_id.clone(), s.description.clone()))
         .collect();
-    let groups = build_execution_groups(&prepared.editor_spec, &entries, &desc_by_rev)?;
+    let groups = build_execution_groups(prepared.editor_spec.as_ref(), &steps, &desc_by_rev)?;
 
     // Phase 3: Acquire `LockMode::Write`, snapshot any WC edits, execute the
     // entire plan atomically inside one store batch, and record one REBASE op.
     let repo = ctx.open_repo(LockMode::Write)?;
+    super::super::rebase_state::refuse_rebase_in_progress(&repo)?;
     super::super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::super::open_index_write(&repo)?;
@@ -219,116 +250,6 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
     )
 }
 
-struct TempTodoDir(PathBuf);
-
-impl Drop for TempTodoDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn edit_todo_file(spec: &EditorCommand, initial_template: &str) -> Result<String, CliError> {
-    let base_tmp = std::env::temp_dir();
-    let mut dir_path = None;
-    for _ in 0..16u8 {
-        let nonce = ChangeId::random()?.render();
-        let candidate = base_tmp.join(format!("ord-rebase-{}-{nonce}", std::process::id()));
-        match create_private_dir(&candidate) {
-            Ok(()) => {
-                dir_path = Some(candidate);
-                break;
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(source) => {
-                return Err(CliError::Io {
-                    path: candidate,
-                    source,
-                });
-            }
-        }
-    }
-    let tmp = TempTodoDir(dir_path.ok_or_else(|| {
-        CliError::Editor("could not create a unique temporary directory for editor".to_owned())
-    })?);
-    let todo_path = tmp.0.join("ORD_REBASE_TODO");
-    write_private_file(&todo_path, initial_template.as_bytes())?;
-
-    let mut cmd =
-        pqvcs_cli_core::executable::command_for_script(&spec.program, None).map_err(|source| {
-            CliError::Editor(format!(
-                "failed to launch editor '{}': {source}",
-                crate::display::escape(spec.program.as_encoded_bytes())
-            ))
-        })?;
-    cmd.args(&spec.args).arg(&todo_path);
-
-    let status = cmd.status().map_err(|source| {
-        CliError::Editor(format!(
-            "failed to launch editor '{}': {source}",
-            crate::display::escape(spec.program.as_encoded_bytes())
-        ))
-    })?;
-    if !status.success() {
-        let detail = match status.code() {
-            Some(code) => format!("exit status {code}"),
-            None => "terminated by signal".to_owned(),
-        };
-        return Err(CliError::Editor(format!(
-            "editor '{}' failed ({detail}); aborting",
-            crate::display::escape(spec.program.as_encoded_bytes())
-        )));
-    }
-    fs::read_to_string(&todo_path).map_err(|source| CliError::Io {
-        path: todo_path,
-        source,
-    })
-}
-
-#[cfg(unix)]
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().mode(0o700).create(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    fs::create_dir(path)
-}
-
-#[cfg(unix)]
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    file.write_all(bytes).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-#[cfg(not(unix))]
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    file.write_all(bytes).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
 /// Discovers the linear range of revisions to edit in oldest-first order, plus
 /// `(original_base, target_base, stack, trailing_wc)`.
 fn discover_linear_stack(
@@ -352,9 +273,15 @@ fn discover_linear_stack(
         None => None,
     };
 
-    let (original_base, target_base, rev_ids, trailing_wc) = if let Some(src_expr) =
-        args.source.as_deref()
+    let (original_base, target_base, rev_ids, trailing_wc) = if let Some(rev_expr) =
+        args.revision.as_deref()
     {
+        let target = resolve_single(repo, store, idx, view, rev_expr)?;
+        let target_change = load_change(store, &target)?;
+        let orig_base = target_change.parents.first().cloned();
+        let tgt_base = explicit_dest.or_else(|| orig_base.clone());
+        (orig_base, tgt_base, vec![target], None)
+    } else if let Some(src_expr) = args.source.as_deref() {
         if args.base.is_some() {
             return Err(CliError::Integrate(
                 "cannot specify both -s/--source and a positional <BASE> with --interactive"
@@ -400,24 +327,9 @@ fn discover_linear_stack(
 
         let trailing = pop_trailing_empty_wc(store, &mut chain, &active_wc)?;
         (orig_base, tgt_base, chain, trailing)
-    } else {
-        let base_id = match (args.base.as_deref(), explicit_dest) {
-            (Some(_), Some(_)) => {
-                return Err(CliError::Integrate(
-                        "cannot specify both a positional <BASE> and -d/--destination with --interactive"
-                            .to_owned(),
-                    ));
-            }
-            (Some(expr), None) => resolve_single(repo, store, idx, view, expr)?,
-            (None, Some(dest)) => dest,
-            (None, None) => {
-                return Err(CliError::Integrate(
-                        "interactive rebase requires a base revision (e.g. `ord rebase -i <base>`) or `-s <rev>`"
-                            .to_owned(),
-                    ));
-            }
-        };
-
+    } else if let Some(base_expr) = args.base.as_deref() {
+        let base_id = resolve_single(repo, store, idx, view, base_expr)?;
+        let tgt_base = explicit_dest.unwrap_or_else(|| base_id.clone());
         let tip = match args.branch.as_deref() {
             Some(expr) => resolve_single(repo, store, idx, view, expr)?,
             None => active_wc.clone(),
@@ -459,7 +371,48 @@ fn discover_linear_stack(
             cur = parent.clone();
         }
         stack_rev.reverse();
-        (Some(base_id.clone()), Some(base_id), stack_rev, trailing)
+        (Some(base_id), Some(tgt_base), stack_rev, trailing)
+    } else if let Some(dest_id) = explicit_dest {
+        let tip = match args.branch.as_deref() {
+            Some(expr) => resolve_single(repo, store, idx, view, expr)?,
+            None => active_wc.clone(),
+        };
+        let (effective_tip, trailing) = if tip == active_wc
+            && !view.branches().iter().any(|(_, b)| b == &active_wc)
+            && is_empty_unnamed_wc(store, &active_wc)?
+        {
+            let wc_change = load_change(store, &active_wc)?;
+            match wc_change.parents.first() {
+                Some(parent) => (parent.clone(), Some(active_wc.clone())),
+                None => (tip, None),
+            }
+        } else {
+            (tip, None)
+        };
+        let dest_ancestors = revset::ancestors_of_with(store, vec![dest_id.clone()])?;
+        let tip_ancestors = revset::ancestors_of_with(store, [effective_tip])?;
+        let branch_only: HashSet<ObjectId> =
+            tip_ancestors.difference(&dest_ancestors).cloned().collect();
+        let order = topo_sort(store, &branch_only)?;
+        for rev_id in &order {
+            let change = load_change(store, rev_id)?;
+            if change.parents.len() > 1 {
+                return Err(CliError::Integrate(format!(
+                    "interactive rebase only supports linear commit ranges; revision {} is a merge commit",
+                    rev_prefix(rev_id),
+                )));
+            }
+        }
+        let orig_base = match order.first() {
+            Some(first) => load_change(store, first)?.parents.first().cloned(),
+            None => Some(dest_id.clone()),
+        };
+        (orig_base, Some(dest_id), order, trailing)
+    } else {
+        return Err(CliError::Integrate(
+            "interactive rebase requires a base revision (e.g. `ord rebase -i <base>`), `-s <rev>`, or `-d <dest>`"
+                .to_owned(),
+        ));
     };
 
     // Validate no existing conflicts on base, stack revisions, and trailing WC.
@@ -514,41 +467,52 @@ fn pop_trailing_empty_wc(
     Ok(None)
 }
 
-/// Groups validated todo entries into execution units and prompts the user's
-/// editor for any `reword` or `squash` descriptions (called while unlocked).
+/// Groups validated non-pausing todo steps into execution units and prompts the
+/// user's editor for any `reword` or `squash` descriptions (called while unlocked).
 fn build_execution_groups(
-    editor_spec: &EditorCommand,
-    entries: &[TodoEntry],
+    editor_spec: Option<&EditorCommand>,
+    steps: &[TodoStep],
     desc_by_rev: &HashMap<ObjectId, Vec<u8>>,
 ) -> Result<Vec<ExecutionGroup>, CliError> {
     struct RawGroup {
         head_id: ObjectId,
         head_reword: bool,
-        folds: Vec<(ObjectId, TodoAction)>,
+        folds: Vec<(ObjectId, bool)>,
     }
 
     let mut raw_groups: Vec<RawGroup> = Vec::new();
-    for entry in entries {
-        match entry.action {
-            TodoAction::Pick => raw_groups.push(RawGroup {
-                head_id: entry.rev_id.clone(),
+    for step in steps {
+        match step {
+            TodoStep::Pick(rev_id) => raw_groups.push(RawGroup {
+                head_id: rev_id.clone(),
                 head_reword: false,
                 folds: Vec::new(),
             }),
-            TodoAction::Reword => raw_groups.push(RawGroup {
-                head_id: entry.rev_id.clone(),
+            TodoStep::Reword(rev_id) => raw_groups.push(RawGroup {
+                head_id: rev_id.clone(),
                 head_reword: true,
                 folds: Vec::new(),
             }),
-            TodoAction::Squash | TodoAction::Fixup => {
+            TodoStep::Squash(rev_id) => {
                 let last = raw_groups.last_mut().ok_or_else(|| {
                     CliError::Integrate(
                         "internal error: squash/fixup without preceding group".to_owned(),
                     )
                 })?;
-                last.folds.push((entry.rev_id.clone(), entry.action));
+                last.folds.push((rev_id.clone(), true));
             }
-            TodoAction::Drop => {}
+            TodoStep::Fixup(rev_id) => {
+                let last = raw_groups.last_mut().ok_or_else(|| {
+                    CliError::Integrate(
+                        "internal error: squash/fixup without preceding group".to_owned(),
+                    )
+                })?;
+                last.folds.push((rev_id.clone(), false));
+            }
+            TodoStep::Drop(_) => {}
+            TodoStep::Edit(_) | TodoStep::Exec(_) => {
+                unreachable!("edit/exec plans route to stateful engine")
+            }
         }
     }
 
@@ -558,10 +522,13 @@ fn build_execution_groups(
         let squash_revs: Vec<&ObjectId> = group
             .folds
             .iter()
-            .filter_map(|(id, act)| (*act == TodoAction::Squash).then_some(id))
+            .filter_map(|(id, is_squash)| (*is_squash).then_some(id))
             .collect();
 
         let final_description = if !squash_revs.is_empty() {
+            let spec = editor_spec.ok_or_else(|| {
+                CliError::Editor("reword/squash requires a configured editor".to_owned())
+            })?;
             let mut parts: Vec<&[u8]> = Vec::new();
             if !head_desc.is_empty() {
                 parts.push(&head_desc);
@@ -576,10 +543,13 @@ fn build_execution_groups(
             let combined = join_descriptions(&parts);
             let total = squash_revs.len().saturating_add(1);
             let template = squash_message_template(&combined, total);
-            editor::prompt_message_with(editor_spec, &template)?.into_bytes()
+            editor::prompt_message_with(spec, &template)?.into_bytes()
         } else if group.head_reword {
+            let spec = editor_spec.ok_or_else(|| {
+                CliError::Editor("reword/squash requires a configured editor".to_owned())
+            })?;
             let template = reword_message_template(&head_desc, &group.head_id);
-            editor::prompt_message_with(editor_spec, &template)?.into_bytes()
+            editor::prompt_message_with(spec, &template)?.into_bytes()
         } else {
             head_desc
         };

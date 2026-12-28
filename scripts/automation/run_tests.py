@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import fnmatch
 import math
 import multiprocessing
 import os
@@ -43,6 +44,7 @@ try:
         CI_SCOPE_MODULES,
         EXACT_PATH_MODULES,
         GITHOOKS_MODULES,
+        GLOB_PATH_MODULES,
         PREFIX_PATH_MODULES,
     )
 except ModuleNotFoundError:
@@ -50,6 +52,7 @@ except ModuleNotFoundError:
         CI_SCOPE_MODULES,
         EXACT_PATH_MODULES,
         GITHOOKS_MODULES,
+        GLOB_PATH_MODULES,
         PREFIX_PATH_MODULES,
     )
 
@@ -119,6 +122,12 @@ def select_modules_for_paths(
         if mapped is None:
             for prefix, modules in PREFIX_PATH_MODULES:
                 if path.startswith(prefix):
+                    mapped = modules
+                    break
+
+        if mapped is None:
+            for pattern, modules in GLOB_PATH_MODULES:
+                if fnmatch.fnmatchcase(path, pattern):
                     mapped = modules
                     break
 

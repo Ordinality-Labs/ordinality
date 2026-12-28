@@ -87,7 +87,7 @@ pub(crate) fn archive_objects_for_proof(
         let raw = fs::read(&store_path).unwrap_or_else(|error| {
             panic!("read closure object {}: {error}", store_path.display())
         });
-        let bytes = pqvcs_kernel::store::decode_loose_sha384_bytes(object_id, raw)
+        let bytes = pqvcs_kernel_store::decode_loose_sha384_bytes(object_id, raw)
             .expect("decode loose closure object");
         assert_eq!(sha384(&bytes), *object_id, "store object digest mismatch");
         objects.push(evidence_object(

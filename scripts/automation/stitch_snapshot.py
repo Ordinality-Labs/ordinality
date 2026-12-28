@@ -48,6 +48,7 @@ PULUMI_ESC_DEV_REL_PATH = "infra/pulumi/esc/ordinality-dev.yaml"
 _RE_PATTERNS: dict[str, str] = {
     "spannercg_repo_id": r"^\s*SPANNERCG_REPO_ID\s*:\s*(.*?)\s*$",
     "arch_crate": r"^\s*-\s+`crates/([A-Za-z0-9_-]+)/`",
+    "arch_sidecar": r"^\s*-\s+`sidecars/([A-Za-z0-9_-]+)/`",
     "md_link": r"\[[^\]]*\]\(([^)]+)\)",
     "inline_code": r"(?<!`)`([^`\n]+)`(?!`)",
     "brace_group": r"\{([^{}]+,[^{}]+)\}",
@@ -168,9 +169,27 @@ def parse_workspace_crates(repo_root: str | os.PathLike[str]) -> list[str]:
     return crates
 
 
+def parse_workspace_sidecars(repo_root: str | os.PathLike[str]) -> list[str]:
+    """Discover standalone sidecar directory names declaring `sidecars/<name>/Cargo.toml`."""
+    sidecars_dir = os.path.join(os.fspath(repo_root), "sidecars")
+    if not os.path.isdir(sidecars_dir):
+        return []
+    sidecars: list[str] = []
+    with os.scandir(sidecars_dir) as entries:
+        for entry in entries:
+            if entry.is_dir() and os.path.isfile(os.path.join(entry.path, "Cargo.toml")):
+                sidecars.append(entry.name)
+    return sorted(sidecars)
+
+
 def parse_architecture_doc_crates(arch_doc: str | os.PathLike[str]) -> list[str]:
     """Extract crate names listed under `## Crates` in `docs/agent-context/architecture.md`."""
     return _import_support().parse_architecture_doc_crates(arch_doc, rx_fn=_rx)
+
+
+def parse_architecture_doc_sidecars(arch_doc: str | os.PathLike[str]) -> list[str]:
+    """Extract sidecar directory names listed under `## Sidecars` in `docs/agent-context/architecture.md`."""
+    return _import_support().parse_architecture_doc_sidecars(arch_doc, rx_fn=_rx)
 
 
 def collect_doc_hashes(repo_root: str | os.PathLike[str]) -> dict[str, dict[str, Any]]:
@@ -201,7 +220,8 @@ def check_context_doc_drift(
     """Verify `docs/agent-context/architecture.md` crate coverage, doc links/paths, and hashes."""
     return _import_support().check_context_doc_drift(
         repo_root, expected_hashes=expected_hashes, workspace_crates=workspace_crates, actual_hashes=actual_hashes,
-        parse_crates_fn=parse_workspace_crates, collect_doc_hashes_fn=collect_doc_hashes, rx_fn=_rx, repo_path_roots=REPO_PATH_ROOTS,
+        parse_crates_fn=parse_workspace_crates, parse_sidecars_fn=parse_workspace_sidecars,
+        collect_doc_hashes_fn=collect_doc_hashes, rx_fn=_rx, repo_path_roots=REPO_PATH_ROOTS,
     )
 
 
@@ -507,6 +527,31 @@ def validate_snapshot(
     )
 
 
+def _summarize_crates(crates: list[str]) -> dict[str, Any]:
+    import hashlib
+
+    digest = hashlib.sha256("\n".join(sorted(crates)).encode("utf-8")).hexdigest()
+    return {"count": len(crates), "sha256": digest}
+
+
+def _compact_ord_cli(ord_cli: Any) -> Any:
+    if not isinstance(ord_cli, dict) or ord_cli.get("available") is not True:
+        return ord_cli
+    status = ord_cli.get("status")
+    if not isinstance(status, dict) or status.get("ok") is not True:
+        return ord_cli
+    data = status.get("data")
+    if not isinstance(data, dict):
+        return ord_cli
+    required = frozenset(REQUIRED_STATUS_DATA_KEYS)
+    pruned_data = {
+        k: v for k, v in data.items() if k in required or (v is not None and v != [])
+    }
+    if len(pruned_data) == len(data):
+        return ord_cli
+    return {**ord_cli, "status": {**status, "data": pruned_data}}
+
+
 def build_snapshot(
     repo_root: str | os.PathLike[str], *, spannercg: dict[str, Any] | None = None, ord_bin: str | None = None,
     require_clean: bool = True, require_spannercg: bool = True, allow_no_repo_status: bool = True,
@@ -556,6 +601,8 @@ def build_snapshot(
                 ]
             if commits != git["recent_commits"]:
                 git = {**git, "recent_commits": commits}
+        if compact and isinstance(git, dict) and git.get("dirty_count") == 0 and "dirty_sample" in git:
+            git = {k: v for k, v in git.items() if k != "dirty_sample"}
         dir_indexes: dict[str, dict[str, Any]] | None = None
         if ls_proc is not None:
             try:
@@ -571,10 +618,10 @@ def build_snapshot(
 
     payload: dict[str, Any] = {
         "schema": SNAPSHOT_SCHEMA, "collectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "repo": DEFAULT_REPO_NAME, "git": git, "crates": crates, "topDocs": top_docs,
+        "repo": DEFAULT_REPO_NAME, "git": git, "crates": _summarize_crates(crates) if compact else crates, "topDocs": top_docs,
         "docsIndex": dir_indexes["docs"], "artifactsIndex": dir_indexes["artifacts"],
         "workflowsIndex": dir_indexes[".github/workflows"], "scriptsIndex": dir_indexes["scripts"],
-        "docHashes": doc_hashes, "ordCli": ord_cli, "spannercg": spannercg,
+        "docHashes": doc_hashes, "ordCli": _compact_ord_cli(ord_cli) if compact else ord_cli, "spannercg": spannercg,
     }
     errors = validate_snapshot(
         payload, repo_root=root, require_clean=require_clean, require_spannercg=require_spannercg,

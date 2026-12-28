@@ -10,10 +10,12 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.check_static_async_metadata_test import CheckShCiStaticAsyncMetadataMixin
     from scripts.automation.check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from scripts.automation.check_static_workers_contract_test import CheckStaticWorkersContractMixin
     from scripts.automation.harness_helpers import write_stub_binary as _write_python_stub_binary
 except ModuleNotFoundError:
+    from check_static_async_metadata_test import CheckShCiStaticAsyncMetadataMixin
     from check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
     from check_static_workers_contract_test import CheckStaticWorkersContractMixin
     from harness_helpers import write_stub_binary as _write_python_stub_binary
@@ -95,7 +97,11 @@ class CheckStaticWorkersContractTest(CheckStaticWorkersContractMixin, unittest.T
     pass
 
 
-class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestCase):
+class CheckShCiStaticBehaviorTest(
+    CheckShCiStaticAsyncMetadataMixin,
+    CheckShCiStaticScriptOnlyMixin,
+    unittest.TestCase,
+):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -641,6 +647,16 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         self.assertEqual(len(co_fw), 1, co_fw)
         self.assertIn("--metadata-path", co_fw[0])
         self.assertTrue(any(c[:1] == ["scripts/check-wildcard-reexports.py"] for c in co_py), co_py)
+        fault_compile_calls = [
+            c
+            for c in co_cargo
+            if c[:1] in (["nextest"], ["test"]) and "fault-injection" in c
+        ]
+        self.assertEqual(len(fault_compile_calls), 1, co_cargo)
+        self.assertNotIn("pqvcs-cli-core", fault_compile_calls[0])
+        self.assertNotIn("--lib", fault_compile_calls[0])
+        self.assertIn("pqvcs-cli", fault_compile_calls[0])
+        self.assertIn("fault_integration", fault_compile_calls[0])
 
         # 3. Failing background static step reports exact step name and exit code.
         fail_proc, _, _, _ = run_local([], fail_substr="check-no-path-attrs.py")
