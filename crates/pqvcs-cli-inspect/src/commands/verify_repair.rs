@@ -575,6 +575,11 @@ fn report_local_metadata_dry_run(
             "warning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' after repair to reconcile Git refs; .ord will be backed up before any changes\n",
         );
     }
+    if !issues.workspace_roots_corrupt.is_empty() {
+        out.push_str(
+            "warning: removing corrupt .ord/workspaces/<name>/root metadata leaves the workspace view entry and any on-disk working directory intact; .ord will be backed up before any changes\n",
+        );
+    }
     out.push_str(
         "dry-run: no changes made; run 'ord verify --repair --yes' to back up .ord and repair local working-copy metadata\n",
     );
@@ -606,6 +611,11 @@ fn confirm_local_metadata_repair(
     if issues.git_export_pending_corrupt().is_some() {
         warning.push_str(
             "\nWarning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' afterward to reconcile Git refs.",
+        );
+    }
+    if !issues.workspace_roots_corrupt.is_empty() {
+        warning.push_str(
+            "\nWarning: removing corrupt .ord/workspaces/<name>/root metadata leaves the workspace view entry and any on-disk working directory intact.",
         );
     }
     let prompt = format!(
@@ -728,6 +738,54 @@ fn apply_local_metadata_repair(
             flush_dir(parent)?;
         }
         repaired_items.push("removed corrupt .ord/git/export-pending".to_owned());
+    }
+
+    for entry in &issues.workspace_roots_corrupt {
+        let escaped_name = escape(entry.name.as_bytes());
+        if !ctx.is_json() {
+            ctx.write_warning(&format!(
+                "removed corrupt .ord/workspaces/{escaped_name}/root (backup saved at {backup_display}); the workspace view entry and any on-disk working directory were not deleted"
+            ));
+        }
+        let root_path = &entry.failure.path;
+        match fs::symlink_metadata(root_path) {
+            Ok(meta) if meta.is_dir() => {
+                fs::remove_dir_all(root_path).map_err(|source| CliError::Io {
+                    path: root_path.clone(),
+                    source,
+                })?
+            }
+            Ok(_) => fs::remove_file(root_path).map_err(|source| CliError::Io {
+                path: root_path.clone(),
+                source,
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(CliError::Io {
+                    path: root_path.clone(),
+                    source,
+                });
+            }
+        }
+        if let Some(parent) = root_path.parent() {
+            match fs::remove_dir(parent) {
+                Ok(()) => {
+                    let ws_parent = repo.dir().join("workspaces");
+                    if ws_parent.is_dir() {
+                        flush_dir(&ws_parent)?;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    if parent.is_dir() {
+                        flush_dir(parent)?;
+                    }
+                }
+            }
+        }
+        repaired_items.push(format!(
+            "removed corrupt .ord/workspaces/{escaped_name}/root"
+        ));
     }
 
     match &issues.wc_state_issue {
