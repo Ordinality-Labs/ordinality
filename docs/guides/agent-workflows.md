@@ -181,6 +181,25 @@ Then run an agent with that profile active:
 $ ord agent --profile backend -m "update API tests" -- ./run-backend-agent.sh
 ```
 
+### Checkpointing and rolling back inside a run
+
+Inside an active `ord agent` session, an agent can save named local checkpoints
+without creating permanent DAG revisions, and roll back cleanly if a step fails:
+
+```console
+$ ord agent checkpoint before-refactor -m "tests passing before refactor"
+$ ord agent checkpoint list
+$ ord agent rollback before-refactor --dry-run
+$ ord agent rollback before-refactor
+$ ord agent rollback --to-start
+```
+
+Supervisors can also inspect checkpoints via `ord agent show <run>` or
+`ord agent checkpoint list` (passing `--run` with a run prefix), and restore a
+checkpoint with `ord agent rollback <name> --run <run>`. Inside an active agent
+run, `ord undo` and `ord undo --op` stop at the run's `run start` boundary so
+pre-run human operations cannot be undone by an agent.
+
 To clear inherited deny rules for a single exceptional run while keeping an
 explicit CLI deny rule, combine `--profile`, `--no-default-deny`, and
 `--deny-path`:

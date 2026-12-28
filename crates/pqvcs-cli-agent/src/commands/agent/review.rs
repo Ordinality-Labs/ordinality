@@ -331,7 +331,14 @@ fn apply_review_selection(
         // Persist accepted blobs/trees in the object store so `build_target`
         // and any recorded `Conflict` sides reference durable objects.
         repo.with_store_batch(|batch| {
-            materialize_selected_tree(batch, repo.config().hash, &pre.before_tree, selection)
+            let mut tree_cache = TreeCache::new(batch);
+            materialize_selected_tree(
+                &mut tree_cache,
+                batch,
+                repo.config().hash,
+                &pre.before_tree,
+                selection,
+            )
         })
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
@@ -511,9 +518,14 @@ fn plan_rejected_paths(
     rejected_paths: &BTreeSet<Vec<u8>>,
 ) -> Result<Vec<Plan>, CliError> {
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let accepted_tree =
-        materialize_selected_tree(&overlay, repo.config().hash, before_tree, selection)?;
     let mut tree_cache = TreeCache::new(&overlay);
+    let accepted_tree = materialize_selected_tree(
+        &mut tree_cache,
+        &overlay,
+        repo.config().hash,
+        before_tree,
+        selection,
+    )?;
     plan_changed_paths(
         &overlay,
         &mut tree_cache,

@@ -123,6 +123,17 @@ gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinalit
 
 To build from local source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+### Interactive TUI (`ord-tui`)
+
+Build and run the standalone Ratatui TUI sidecar from source (requires an interactive terminal and `ord` on `PATH` or `--ord-bin`):
+
+```console
+cargo build --manifest-path sidecars/ord-tui/Cargo.toml
+cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- -C /path/to/repo --ord-bin /path/to/ord
+```
+
+See [`sidecars/ord-tui/README.md`](sidecars/ord-tui/README.md) for keybindings, architecture guardrails, and prebuilt release archives.
+
 ## Evaluate in a container
 
 Run the published Linux evaluation container from GHCR without installing Rust locally (includes `ord` with `hosted-client` and `pqvcs-sign` with `https-transport`; build with `--build-arg ORD_OFFLINE_ONLY=true` for an offline-only image):
