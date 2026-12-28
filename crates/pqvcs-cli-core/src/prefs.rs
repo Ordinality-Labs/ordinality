@@ -102,6 +102,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "pick",
     "resolve",
     "restore",
+    "clean",
     "shelve",
     "sparse",
     "apply",

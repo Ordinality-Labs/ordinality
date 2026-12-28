@@ -754,6 +754,14 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             CliError::Editor("editor exited 1".to_owned()),
             true,
         ),
+        (
+            "InteractiveRequired",
+            CliError::interactive_required(
+                "ord restore -p/--patch requires an interactive terminal",
+                "omit '-p'/'--patch' or pass explicit file paths to restore non-interactively",
+            ),
+            true,
+        ),
         ("Tag", CliError::Tag("invalid tag name".to_owned()), true),
         (
             "Branch",
