@@ -231,8 +231,32 @@
       uiState.workspaceOpen = Boolean(open);
       if (els.wsPopover) els.wsPopover.hidden = !uiState.workspaceOpen;
       if (els.wsBtn) els.wsBtn.setAttribute('aria-expanded', String(uiState.workspaceOpen));
+      if (global.OrdAriaState) {
+        if (uiState.workspaceOpen && typeof global.OrdAriaState.pushOverlay === 'function') {
+          global.OrdAriaState.pushOverlay({
+            id: 'workspace-popover',
+            panel: els.wsPopover,
+            returnFocusEl: els.wsBtn,
+            restoreFocus: 'always',
+            isOpen: function () {
+              return uiState.workspaceOpen;
+            },
+            close: function () {
+              setWorkspacePopoverOpen(false, false);
+            },
+          });
+        } else if (!uiState.workspaceOpen && typeof global.OrdAriaState.removeOverlay === 'function') {
+          global.OrdAriaState.removeOverlay('workspace-popover');
+        }
+      }
       if (!uiState.workspaceOpen && restoreFocus && els.wsBtn) {
-        els.wsBtn.focus();
+        if (
+          !global.OrdFocusManager ||
+          typeof global.OrdFocusManager.moveFocusSafely !== 'function' ||
+          !global.OrdFocusManager.moveFocusSafely([els.wsBtn])
+        ) {
+          els.wsBtn.focus();
+        }
       }
     }
 
@@ -247,70 +271,129 @@
         els.wsRootReadout.textContent = 'root: ' + activeEntry.root;
       }
       if (!els.wsList) return;
-      els.wsList.innerHTML = '';
-      (ws.workspaces || []).forEach(function (item) {
-        var li = document.createElement('li');
-        li.className = 'workspace-item' + (item.name === ws.activeWorkspaceName ? ' is-active' : '');
-        li.dataset.workspaceName = item.name;
+      var activeEl = document.activeElement;
+      var prevIndex =
+        activeEl && els.wsList.contains(activeEl)
+          ? parseInt(activeEl.getAttribute('data-workspace-index') || '-1', 10)
+          : -1;
+      var prevAction =
+        activeEl && els.wsList.contains(activeEl)
+          ? activeEl.getAttribute('data-workspace-action')
+          : null;
 
-        var switchBtn = document.createElement('button');
-        switchBtn.type = 'button';
-        switchBtn.className = 'workspace-switch-btn';
-        switchBtn.textContent = item.name + ' (' + item.rev + ')';
-        switchBtn.setAttribute('aria-pressed', item.name === ws.activeWorkspaceName ? 'true' : 'false');
-        switchBtn.addEventListener('click', function () {
-          ws.activeWorkspaceName = item.name;
-          renderWorkspaceSelector();
-          host.executeCommand('ord workspace root ' + item.name);
+      function renderWorkspaceList() {
+        els.wsList.innerHTML = '';
+        (ws.workspaces || []).forEach(function (item, idx) {
+          var li = document.createElement('li');
+          li.className = 'workspace-item' + (item.name === ws.activeWorkspaceName ? ' is-active' : '');
+          li.dataset.workspaceName = item.name;
+
+          var switchBtn = document.createElement('button');
+          switchBtn.type = 'button';
+          switchBtn.className = 'workspace-switch-btn';
+          switchBtn.textContent = item.name + ' (' + item.rev + ')';
+          switchBtn.setAttribute('aria-pressed', item.name === ws.activeWorkspaceName ? 'true' : 'false');
+          switchBtn.setAttribute('data-workspace-name', item.name);
+          switchBtn.setAttribute('data-workspace-action', 'switch');
+          switchBtn.setAttribute('data-workspace-index', String(idx));
+          switchBtn.addEventListener('click', function () {
+            ws.activeWorkspaceName = item.name;
+            renderWorkspaceSelector();
+            host.executeCommand('ord workspace root ' + item.name);
+          });
+          li.appendChild(switchBtn);
+
+          if (item.stale) {
+            var badge = document.createElement('span');
+            badge.className = 'workspace-stale-badge';
+            badge.textContent = 'STALE';
+            li.appendChild(badge);
+          }
+
+          if (!item.isDefault) {
+            var actions = document.createElement('div');
+            actions.className = 'workspace-item-actions';
+
+            var renameBtn = document.createElement('button');
+            renameBtn.type = 'button';
+            renameBtn.className = 'wb-link-btn';
+            renameBtn.textContent = 'Rename';
+            renameBtn.setAttribute('aria-label', 'Rename workspace ' + item.name);
+            renameBtn.setAttribute('data-workspace-name', item.name);
+            renameBtn.setAttribute('data-workspace-action', 'rename');
+            renameBtn.setAttribute('data-workspace-index', String(idx));
+            renameBtn.addEventListener('click', function () {
+              var nextName = item.name.indexOf('-renamed') === -1 ? item.name + '-renamed' : item.name + '-2';
+              host.executeCommand('ord workspace rename ' + item.name + ' ' + nextName);
+            });
+
+            var forgetBtn = document.createElement('button');
+            forgetBtn.type = 'button';
+            forgetBtn.className = 'wb-link-btn';
+            forgetBtn.textContent = 'Forget';
+            forgetBtn.setAttribute('aria-label', 'Forget workspace ' + item.name);
+            forgetBtn.setAttribute('data-workspace-name', item.name);
+            forgetBtn.setAttribute('data-workspace-action', 'forget');
+            forgetBtn.setAttribute('data-workspace-index', String(idx));
+            forgetBtn.addEventListener('click', function () {
+              host.executeCommand('ord workspace forget ' + item.name);
+            });
+
+            var removeBtn = document.createElement('button');
+            removeBtn.type = 'button';
+            removeBtn.className = 'wb-link-btn';
+            removeBtn.textContent = 'Remove';
+            removeBtn.setAttribute('aria-label', 'Remove workspace ' + item.name);
+            removeBtn.setAttribute('data-workspace-name', item.name);
+            removeBtn.setAttribute('data-workspace-action', 'remove');
+            removeBtn.setAttribute('data-workspace-index', String(idx));
+            removeBtn.addEventListener('click', function () {
+              host.executeCommand('ord workspace remove ' + item.name);
+            });
+
+            actions.appendChild(renameBtn);
+            actions.appendChild(forgetBtn);
+            actions.appendChild(removeBtn);
+            li.appendChild(actions);
+          }
+          els.wsList.appendChild(li);
         });
-        li.appendChild(switchBtn);
+      }
 
-        if (item.stale) {
-          var badge = document.createElement('span');
-          badge.className = 'workspace-stale-badge';
-          badge.textContent = 'STALE';
-          li.appendChild(badge);
-        }
-
-        if (!item.isDefault) {
-          var actions = document.createElement('div');
-          actions.className = 'workspace-item-actions';
-
-          var renameBtn = document.createElement('button');
-          renameBtn.type = 'button';
-          renameBtn.className = 'wb-link-btn';
-          renameBtn.textContent = 'Rename';
-          renameBtn.setAttribute('aria-label', 'Rename workspace ' + item.name);
-          renameBtn.addEventListener('click', function () {
-            var nextName = item.name.indexOf('-renamed') === -1 ? item.name + '-renamed' : item.name + '-2';
-            host.executeCommand('ord workspace rename ' + item.name + ' ' + nextName);
-          });
-
-          var forgetBtn = document.createElement('button');
-          forgetBtn.type = 'button';
-          forgetBtn.className = 'wb-link-btn';
-          forgetBtn.textContent = 'Forget';
-          forgetBtn.setAttribute('aria-label', 'Forget workspace ' + item.name);
-          forgetBtn.addEventListener('click', function () {
-            host.executeCommand('ord workspace forget ' + item.name);
-          });
-
-          var removeBtn = document.createElement('button');
-          removeBtn.type = 'button';
-          removeBtn.className = 'wb-link-btn';
-          removeBtn.textContent = 'Remove';
-          removeBtn.setAttribute('aria-label', 'Remove workspace ' + item.name);
-          removeBtn.addEventListener('click', function () {
-            host.executeCommand('ord workspace remove ' + item.name);
-          });
-
-          actions.appendChild(renameBtn);
-          actions.appendChild(forgetBtn);
-          actions.appendChild(removeBtn);
-          li.appendChild(actions);
-        }
-        els.wsList.appendChild(li);
-      });
+      if (global.OrdFocusManager && typeof global.OrdFocusManager.preserveFocus === 'function') {
+        global.OrdFocusManager.preserveFocus(els.wsList, renderWorkspaceList, {
+          getKey: function (el) {
+            if (!el || typeof el.getAttribute !== 'function') return null;
+            var name = el.getAttribute('data-workspace-name');
+            var action = el.getAttribute('data-workspace-action');
+            return name && action ? name + ':' + action : null;
+          },
+          resolveFallback: function (container) {
+            var candidates = [];
+            if (prevIndex >= 0 && prevAction) {
+              candidates.push(
+                container.querySelector(
+                  '[data-workspace-index="' + prevIndex + '"][data-workspace-action="' + prevAction + '"]'
+                )
+              );
+            }
+            if (prevIndex >= 0) {
+              var clampedIdx = Math.min(prevIndex, Math.max(0, (ws.workspaces || []).length - 1));
+              candidates.push(
+                container.querySelector(
+                  '[data-workspace-index="' + clampedIdx + '"][data-workspace-action="switch"]'
+                )
+              );
+            }
+            candidates.push(container.querySelector('.workspace-switch-btn'));
+            candidates.push(els.wsCloseBtn);
+            candidates.push(els.wsBtn);
+            return candidates;
+          },
+        });
+      } else {
+        renderWorkspaceList();
+      }
     }
 
     function renderSparseStrip() {
@@ -517,15 +600,16 @@
           host.executeCommand(btn.getAttribute('data-ws-cmd') || '');
         });
       });
-      document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' && uiState.workspaceOpen) {
-          setWorkspacePopoverOpen(false, true);
+      document.addEventListener('ord:overlay-close', function (e) {
+        if (e.detail && e.detail.id === 'mobile-nav-drawer' && uiState.workspaceOpen) {
+          setWorkspacePopoverOpen(false, false);
         }
       });
       document.addEventListener('click', function (e) {
         if (!uiState.workspaceOpen) return;
-        if (els.wsPopover && els.wsPopover.contains(e.target)) return;
-        if (els.wsBtn && els.wsBtn.contains(e.target)) return;
+        var path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+        if (els.wsPopover && (els.wsPopover.contains(e.target) || path.indexOf(els.wsPopover) !== -1)) return;
+        if (els.wsBtn && (els.wsBtn.contains(e.target) || path.indexOf(els.wsBtn) !== -1)) return;
         setWorkspacePopoverOpen(false, false);
       });
 
