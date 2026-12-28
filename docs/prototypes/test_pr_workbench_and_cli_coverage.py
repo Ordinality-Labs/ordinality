@@ -223,6 +223,42 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 page.locator("#pr-rehearse-btn").click()
                 self.assertIn("ord rehearse pr 1786", page.locator("#pr-cli-output-cmd").text_content() or "")
 
+                # Keyboard focus visibility on forge toggle buttons (WCAG 2.2 SC 2.4.7)
+                page.locator("#pr-forge-github-btn").focus()
+                page.keyboard.press("Tab")
+                for btn_id, nav_key in (
+                    ("#pr-forge-gitlab-btn", "Shift+Tab"),
+                    ("#pr-forge-github-btn", None),
+                ):
+                    focus_state = page.evaluate(
+                        """(selector) => {
+                            const toggle = document.querySelector('.pr-forge-toggle');
+                            const btn = document.querySelector(selector);
+                            const toggleStyle = getComputedStyle(toggle);
+                            const btnStyle = getComputedStyle(btn);
+                            return {
+                                isActive: document.activeElement === btn,
+                                matchesFocusVisible: btn.matches(':focus-visible'),
+                                toggleOverflow: toggleStyle.overflow,
+                                outlineStyle: btnStyle.outlineStyle,
+                                outlineWidth: btnStyle.outlineWidth,
+                                zIndex: btnStyle.zIndex,
+                            };
+                        }""",
+                        btn_id,
+                    )
+                    self.assertTrue(focus_state["isActive"], f"{btn_id} was not focused: {focus_state}")
+                    self.assertTrue(
+                        focus_state["matchesFocusVisible"],
+                        f"{btn_id} did not match :focus-visible: {focus_state}",
+                    )
+                    self.assertEqual(focus_state["toggleOverflow"], "visible", focus_state)
+                    self.assertEqual(focus_state["outlineStyle"], "solid", focus_state)
+                    self.assertEqual(focus_state["outlineWidth"], "2px", focus_state)
+                    self.assertEqual(focus_state["zIndex"], "1", focus_state)
+                    if nav_key is not None:
+                        page.keyboard.press(nav_key)
+
                 # Switch forge to GitLab (glab)
                 page.locator("#pr-forge-gitlab-btn").click()
                 self.assertEqual(
