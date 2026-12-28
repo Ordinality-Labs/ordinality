@@ -238,9 +238,13 @@ fn proof_verify_fails_closed_without_trust_anchors() {
         text.contains("\"code\":\"ERR_PCC_ACTION_SIGNATURE_INVALID\""),
         "{text}"
     );
-    assert!(text.contains("--trust-anchors <PATH>"), "{text}");
-    assert!(text.contains("--repo <PATH>"), "{text}");
-    assert!(!text.contains("resign-action"), "{text}");
+    assert!(text.contains("\"next_action\":\"resign-action\""), "{text}");
+    assert!(
+        text.contains(
+            "\"next_action_detail\":\"trust anchors are required: pass --trust-anchors <PATH> or --repo <PATH>\""
+        ),
+        "{text}"
+    );
 
     let human_out = run_verify(fresh_dir.path(), &[valid_proof.to_str().unwrap()]);
     assert_eq!(
@@ -280,6 +284,41 @@ fn proof_verify_fails_closed_without_trust_anchors() {
     );
     assert!(empty_text.contains("--repo <PATH>"), "{empty_text}");
     assert!(!empty_text.contains("resign-action"), "{empty_text}");
+
+    let legacy_empty_out = Command::new(binary())
+        .arg("proof")
+        .arg("verify")
+        .args([
+            valid_proof.to_str().unwrap(),
+            "--trust-anchors",
+            empty_anchors.to_str().unwrap(),
+            "--json",
+        ])
+        .env("ORD_LEGACY_PROOF_JSON", "1")
+        .current_dir(fresh_dir.path())
+        .output()
+        .expect("run legacy ord proof verify");
+    assert_eq!(
+        legacy_empty_out.status.code(),
+        Some(1),
+        "{legacy_empty_out:?}"
+    );
+    assert!(legacy_empty_out.stderr.is_empty(), "{legacy_empty_out:?}");
+    let legacy_text = String::from_utf8(legacy_empty_out.stdout).unwrap();
+    assert!(
+        legacy_text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+        "{legacy_text}"
+    );
+    assert!(
+        legacy_text.contains("\"next_action\":\"resign-action\""),
+        "{legacy_text}"
+    );
+    assert!(
+        legacy_text.contains(
+            "\"next_action_detail\":\"trust anchors are empty; supply at least one trusted signer public key via --trust-anchors <PATH> or --repo <PATH>\""
+        ),
+        "{legacy_text}"
+    );
 }
 
 #[test]

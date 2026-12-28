@@ -409,7 +409,7 @@ fn styled_proof_formatters_emit_ansi_in_color_mode_and_none_in_plain_or_json() {
 }
 
 #[test]
-fn verify_refusal_next_action_override_replaces_resign_hint_in_human_and_json_modes() {
+fn verify_refusal_next_action_detail_preserves_machine_token_in_json_and_overrides_human_mode() {
     let refusal = PccRefusal::new(
         RefusalCode::PccActionSignatureInvalid,
         "authorization.signerKeyId",
@@ -450,7 +450,49 @@ fn verify_refusal_next_action_override_replaces_resign_hint_in_human_and_json_mo
     assert!(json.contains("\"ok\":false"), "{json}");
     assert!(json.contains("\"kind\":\"proof_refused\""), "{json}");
     assert!(json.contains("\"accepted\":false"), "{json}");
-    assert!(json.contains("--trust-anchors <PATH>"), "{json}");
-    assert!(json.contains("--repo <PATH>"), "{json}");
-    assert!(!json.contains("resign-action"), "{json}");
+    assert!(json.contains("\"next_action\":\"resign-action\""), "{json}");
+    assert!(
+        json.contains(&format!("\"next_action_detail\":\"{hint}\"")),
+        "{json}"
+    );
+    assert!(json.contains(&format!("({hint})")), "{json}");
+
+    let warrant_refusal = PccRefusal::new(RefusalCode::AcwSignatureInvalid, "warrant.signature");
+    let warrant_json = format_verify_refusal_with_next_action_styled(
+        &warrant_refusal,
+        None,
+        None,
+        None,
+        ProofVersion::V1,
+        true,
+        Style::plain(),
+        Some(hint),
+    );
+    assert!(
+        warrant_json.contains("\"next_action\":\"reissue-warrant\""),
+        "{warrant_json}"
+    );
+    assert!(
+        warrant_json.contains(&format!("\"next_action_detail\":\"{hint}\"")),
+        "{warrant_json}"
+    );
+
+    let json_without_detail = format_verify_refusal_with_next_action_styled(
+        &refusal,
+        None,
+        None,
+        None,
+        ProofVersion::V1,
+        true,
+        Style::plain(),
+        None,
+    );
+    assert!(
+        json_without_detail.contains("\"next_action\":\"resign-action\""),
+        "{json_without_detail}"
+    );
+    assert!(
+        !json_without_detail.contains("\"next_action_detail\""),
+        "{json_without_detail}"
+    );
 }
