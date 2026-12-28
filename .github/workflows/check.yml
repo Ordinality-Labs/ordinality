@@ -674,8 +674,6 @@ jobs:
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
         uses: ./actions/restore-aws-lc-prefix
-        with:
-          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
         if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
@@ -5212,8 +5210,6 @@ jobs:
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'
         uses: ./actions/restore-aws-lc-prefix
-        with:
-          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
