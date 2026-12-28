@@ -17,6 +17,7 @@ use crate::error::CliError;
 use crate::repo::Repo;
 use crate::wc::portable::NameFolding;
 
+use super::framing::decode_wc_state_bytes;
 use super::journal::{decode_base_tree_stats, replay_journal_filtered};
 use super::{
     check_path, decode_opt_id, decode_state, invalid, journal_path_for, path as state_path, Entry,
@@ -94,11 +95,12 @@ impl WcState {
         }
         #[cfg(any(test, debug_assertions))]
         super::note_load();
-        let bytes = match fs::read(file) {
+        let disk_bytes = match fs::read(file) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(CliError::io(file, e)),
         };
+        let canonical = decode_wc_state_bytes(&disk_bytes).map_err(|e| e.into_cli_error(file))?;
         let scope_folded: Vec<Vec<u8>> = if folding.any() {
             path_scope
                 .iter()
@@ -107,15 +109,16 @@ impl WcState {
         } else {
             Vec::new()
         };
-        let mut state = decode_scoped(&bytes, path_scope, &scope_folded, folding).map_err(|e| {
-            CliError::corrupt_local_metadata(file, format!("corrupt wc-state: {e}"))
-        })?;
+        let mut state =
+            decode_scoped(&canonical, path_scope, &scope_folded, folding).map_err(|e| {
+                CliError::corrupt_local_metadata(file, format!("corrupt wc-state: {e}"))
+            })?;
         let jpath = journal_path_for(file);
         match fs::read(&jpath) {
             Ok(jbytes) => {
-                let base_len = bytes.len() as u64;
+                let base_len = disk_bytes.len() as u64;
                 let base_written_ms = state.written_ms;
-                let base_crc32c = pqvcs_kernel::crc32c(&bytes);
+                let base_crc32c = pqvcs_kernel::crc32c(&disk_bytes);
                 replay_journal_filtered(
                     &mut state,
                     base_len,

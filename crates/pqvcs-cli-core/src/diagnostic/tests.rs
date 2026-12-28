@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -605,6 +605,16 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         ("AgentNoVerify", CliError::AgentNoVerify, true),
+        (
+            "AgentRemoteActionBlocked",
+            CliError::AgentRemoteActionBlocked {
+                action: "ord git push".to_owned(),
+                policy: "prompt".to_owned(),
+                reason: "interactive confirmation is unavailable in non-interactive mode"
+                    .to_owned(),
+            },
+            true,
+        ),
         ("AgentGcForce", CliError::AgentGcForce, true),
         (
             "GcBlocked",
@@ -956,7 +966,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("DoctorExit", CliError::DoctorExit { exit_code: 1 }, false),
     ];
 
-    assert_eq!(cases.len(), 85);
+    assert_eq!(cases.len(), 86);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

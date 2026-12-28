@@ -69,6 +69,7 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "agent checkpoint": "Run-scoped agent checkpoint creation; deferred from Agent Guardrails preview.",
     "agent review": "Interactive agent hunk triage and save promotion; deferred from Agent Guardrails preview.",
     "agent rollback": "Run-scoped agent checkpoint rollback; deferred from Agent Guardrails preview.",
+    "agent watch": "Live read-only agent run streaming watcher; terminal-first supervision utility.",
     "git clone": "Initial repository clone setup; terminal-first bootstrap command.",
     "git fetch": "Remote Git fetch transport; non-UI transport sync command.",
     "git lfs": "Git LFS pointer management; filesystem-level CLI utility.",

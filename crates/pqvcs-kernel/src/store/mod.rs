@@ -61,6 +61,23 @@ pub(crate) fn check_object_len(len: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// Compresses bytes using the thread-local fast (level 1) Zstandard
+/// compressor with an embedded frame content checksum.
+#[cfg(feature = "storage")]
+#[doc(hidden)]
+pub fn compress_zstd_fast(data: &[u8]) -> io::Result<Vec<u8>> {
+    zstd_codec::compress_fast_checksummed(data)
+}
+
+/// Decompresses a Zstandard frame into an exact-size output buffer bounded by
+/// [`MAX_OBJECT_LEN`], rejecting truncated frames, trailing bytes, or
+/// length mismatches.
+#[cfg(feature = "storage")]
+#[doc(hidden)]
+pub fn decompress_zstd_exact(compressed: &[u8], expected_len: usize) -> io::Result<Vec<u8>> {
+    zstd_codec::decompress_exact_io(compressed, expected_len)
+}
+
 /// Upper bound on worker threads used by parallel batch operations.
 pub(crate) const MAX_PARALLEL_WORKERS: usize = 16;
 

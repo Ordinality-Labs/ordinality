@@ -3,25 +3,23 @@
 
 from __future__ import annotations
 
-import functools
 import hashlib
-import http.server
 import os
 import shutil
-import socketserver
 import stat
 import subprocess
 import tarfile
 import tempfile
-import threading
 import unittest
 import zipfile
 from pathlib import Path
 
 try:
     from scripts.automation import release_workflow_test_support as wf_support
+    from scripts.automation.harness_helpers import serve_directory
 except ModuleNotFoundError:
     import release_workflow_test_support as wf_support
+    from harness_helpers import serve_directory
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL_SH = ROOT / "scripts" / "install-ord.sh"
@@ -111,20 +109,6 @@ def create_zip(archive_path: Path, files: dict[str, Path]) -> str:
         for arcname, src in files.items():
             zf.write(src, arcname=arcname)
     return sha256_file(archive_path)
-
-
-class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
-def start_file_server(directory: Path) -> tuple[socketserver.TCPServer, str]:
-    handler = functools.partial(_QuietHandler, directory=str(directory))
-    server = socketserver.TCPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server, f"http://127.0.0.1:{port}"
 
 
 def parse_github_output(path: Path) -> dict[str, str]:
@@ -694,8 +678,7 @@ class ReleaseDistributionTests(unittest.TestCase):
             # 3. HTTP 404 (unreleased ref/tag) with --allow-fallback emits used-binary=false.
             empty_dir = tmp_path / "empty-http"
             empty_dir.mkdir()
-            server, base_url = start_file_server(empty_dir)
-            try:
+            with serve_directory(empty_dir) as base_url:
                 gh_404 = tmp_path / "gh-404.out"
                 gh_404.write_text("", encoding="utf-8")
                 proc_404 = subprocess.run(
@@ -818,9 +801,6 @@ exit 1
                 self.assertIn("INPUT_KEY=UNSET", token_log_text)
                 self.assertIn("PQVCS_SIGNING_KEY=UNSET", token_log_text)
                 self.assertIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN=UNSET", token_log_text)
-            finally:
-                server.shutdown()
-                server.server_close()
 
     def test_render_homebrew_formula_generates_valid_ruby_and_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

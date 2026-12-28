@@ -7,12 +7,7 @@
 //! material (Requirement 7.9), and escape terminal control bytes in both
 //! `summary` and `hint` (Requirement 18.3).
 
-use std::io::ErrorKind;
-use std::path::Path;
-
-use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, ProofError, SigError};
-use pqvcs_kernel::identity::KeyState;
 use pqvcs_keystore::KeyStoreError;
 
 use crate::diag::closest_match;
@@ -20,8 +15,11 @@ use crate::display::{escape, escape_controls, shell_quote};
 use crate::error::{CliError, InvalidPathReason};
 use crate::prefs::{PrefKey, STORAGE_KEY_NAMES};
 
-/// Maximum number of untrusted bytes shown in a diagnostic message.
-const SHOW_LIMIT: usize = 64;
+use helpers::{
+    containing_dir, escape_path, escape_truncated, format_agent_scope_hint,
+    format_agent_scope_summary, format_io_summary, format_not_conflicted, io_recovery_hint,
+    key_state_label, no_location_hint, profile_label, untrusted_signer_hint,
+};
 
 /// A structured, user-facing CLI diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +140,19 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::AgentNoVerify => CliDiagnostic::with_hint(
             "refusing --no-verify during an agent run: repository hooks are mandatory for agents",
             "retry the command without '--no-verify'",
+        ),
+        CliError::AgentRemoteActionBlocked {
+            action,
+            policy,
+            reason,
+        } => CliDiagnostic::with_hint(
+            format!(
+                "refusing '{}' during an agent run (agent.remote_actions = {}): {}",
+                escape(action.as_bytes()),
+                escape(policy.as_bytes()),
+                escape(reason.as_bytes()),
+            ),
+            "re-run interactively on a terminal to approve, use '--dry-run' to preview, or set 'ord config set agent.remote_actions allow' if unattended remote actions are intended",
         ),
         CliError::AgentGcForce => CliDiagnostic::with_hint(
             "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched",
@@ -853,135 +864,11 @@ fn format_proof_diagnostic(error: &ProofError) -> CliDiagnostic {
     }
 }
 
-fn profile_label(profile: Profile) -> &'static str {
-    match profile {
-        Profile::Default => "default",
-        Profile::Strict => "strict",
-    }
-}
-
-fn key_state_label(state: KeyState) -> &'static str {
-    match state {
-        KeyState::Valid => "valid",
-        KeyState::NotYetAdded => "not yet registered",
-        KeyState::Revoked => "revoked",
-        KeyState::Expired => "expired",
-    }
-}
-
-fn no_location_hint() -> &'static str {
-    #[cfg(windows)]
-    {
-        "set ORD_KEY_DIR to a private directory (for example: $env:ORD_KEY_DIR = 'C:\\path\\to\\keys') or ensure LOCALAPPDATA is set"
-    }
-    #[cfg(not(windows))]
-    {
-        "set ORD_KEY_DIR to a private directory (for example: export ORD_KEY_DIR=/path/to/keys) or ensure HOME or XDG_DATA_HOME is set"
-    }
-}
-
-fn escape_path(path: &Path) -> String {
-    escape(path.as_os_str().as_encoded_bytes())
-}
-
-fn escape_truncated(bytes: &[u8]) -> String {
-    let shown = bytes.get(..SHOW_LIMIT).unwrap_or(bytes);
-    let mut out = escape(shown);
-    if bytes.len() > SHOW_LIMIT {
-        out.push_str("...");
-    }
-    out
-}
-
-fn containing_dir(path: &Path) -> &Path {
-    path.parent().unwrap_or(path)
-}
-
-fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
-    if conflicted.is_empty() {
-        format!("{path} is not conflicted (there are no conflicted paths)")
-    } else {
-        format!(
-            "{path} is not conflicted; conflicted paths: {}",
-            conflicted.join(", ")
-        )
-    }
-}
-
-fn untrusted_signer_hint(key_ids: &[String]) -> String {
-    match key_ids.first() {
-        Some(first) if key_ids.len() == 1 => {
-            format!("verify the key ID out of band, then run 'ord key trust {first}'")
-        }
-        _ => {
-            "verify each key ID out of band, then trust it with 'ord key trust <key-id>'".to_owned()
-        }
-    }
-}
-
-fn format_agent_scope_summary(
-    paths: &[String],
-    allow_patterns: &[String],
-    deny_patterns: &[String],
-) -> String {
-    let rejected = if paths.is_empty() {
-        "(unknown path)".to_owned()
-    } else {
-        paths.join(", ")
-    };
-    let allow = if allow_patterns.is_empty() {
-        "(none)".to_owned()
-    } else {
-        allow_patterns.join(", ")
-    };
-    let mut details = format!("allowed: {allow}");
-    if !deny_patterns.is_empty() {
-        details.push_str("; denied: ");
-        details.push_str(&deny_patterns.join(", "));
-    }
-    format!("path(s) out of delegation scope: {rejected} ({details})")
-}
-
-fn format_agent_scope_hint(paths: &[String], reverted: bool) -> String {
-    if reverted {
-        return "rejected path(s) were automatically reverted on disk to their pre-run state; pass '--on-scope-violation keep' to preserve them for inspection".to_owned();
-    }
-    match paths.first() {
-        Some(first) if paths.len() == 1 => {
-            format!("rejected path(s) were kept on disk; run 'ord restore {first}'")
-        }
-        Some(first) => format!(
-            "rejected path(s) were kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
-        ),
-        None => "rejected path(s) were kept on disk; run 'ord restore <path>'".to_owned(),
-    }
-}
-
-fn format_io_summary(source: &std::io::Error) -> String {
-    escape_controls(&source.to_string())
-}
-
-fn io_recovery_hint(source: &std::io::Error) -> &'static str {
-    match source.kind() {
-        ErrorKind::NotFound => "check that the file or directory exists and retry",
-        ErrorKind::PermissionDenied => "check file and directory permissions and retry",
-        ErrorKind::AlreadyExists => "remove or rename the existing path and retry",
-        ErrorKind::IsADirectory => "pass a file path instead of a directory and retry",
-        ErrorKind::NotADirectory => "check the parent directory path and retry",
-        ErrorKind::ReadOnlyFilesystem => {
-            "run on a writable filesystem or adjust mount permissions and retry"
-        }
-        ErrorKind::InvalidInput | ErrorKind::InvalidData => {
-            "check the path or file contents and retry"
-        }
-        _ => "check filesystem permissions, available disk space, and path validity, then retry",
-    }
-}
-
 mod artifact;
 #[cfg(test)]
 mod extra_tests;
 mod forge;
+mod helpers;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
