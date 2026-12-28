@@ -5,7 +5,7 @@
 //! `ord merge --from-rehearsal <PATH> --wave <N>`. Strictly read-only: never
 //! acquires a write lock or mutates any repository state.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -116,14 +116,17 @@ pub(crate) fn read_rehearsal_file(path: &Path) -> Result<LoadedRehearsal, CliErr
 /// - the file is `pqvcs/rehearsal/v1` with `stage: "plan"`,
 /// - wave `wave_num` exists, is `verified: true`, and has a pinned `tree` digest,
 /// - the pinned base head and base tree digest match the local repository,
-/// - every local branch, secondary workspace, and Git ref in the rehearsal still
-///   resolves to its pinned head digest, and
-/// - every wave member resolves to a readable local Ord revision.
+/// - every member of `wave_num` still resolves to its pinned head digest and to
+///   a readable local Ord revision, and
+/// - when `strict_all_candidates` is `true`, every other local branch,
+///   secondary workspace, and Git ref in the rehearsal also still resolves to
+///   its pinned head digest.
 pub fn load_and_verify_rehearsal_wave(
     repo: &Repo,
     idx: &OpIndex,
     path: &Path,
     wave_num: usize,
+    strict_all_candidates: bool,
 ) -> Result<VerifiedRehearsalWave, CliError> {
     if wave_num == 0 {
         return Err(CliError::Rehearse(
@@ -191,26 +194,7 @@ pub fn load_and_verify_rehearsal_wave(
         "base",
     )?;
 
-    // 2. Verify every local named branch, workspace, and Git ref in the rehearsal.
-    for cand in &rehearsal.candidates {
-        if matches!(
-            cand.source,
-            Source::OrdBranch | Source::OrdWorkspace | Source::GitRef
-        ) && let Some(head) = cand.head.as_deref()
-        {
-            let _ = verify_and_digest_head(
-                repo,
-                idx,
-                &git,
-                hash_alg,
-                Some((cand.source, cand.name.as_str())),
-                head,
-                "candidate",
-            )?;
-        }
-    }
-
-    // 3. Verify every wave member and resolve base + members to local Ord revisions.
+    // 2. Resolve base and verify + resolve every wave member (once per member).
     let mut git_mapping: Option<mapping::Mapping> = None;
     let base_rev = resolve_head_to_ord_rev(
         repo,
@@ -221,6 +205,7 @@ pub fn load_and_verify_rehearsal_wave(
         "base",
     )?;
 
+    let mut verified_member_indices = BTreeSet::new();
     let mut member_revs = Vec::with_capacity(wave_row.members.len());
     for placement in &wave_row.members {
         let cand = rehearsal.candidates.get(placement.index).ok_or_else(|| {
@@ -242,15 +227,17 @@ pub fn load_and_verify_rehearsal_wave(
                 candidate_label(cand)
             ))
         })?;
-        let _ = verify_and_digest_head(
-            repo,
-            idx,
-            &git,
-            hash_alg,
-            Some((cand.source, cand.name.as_str())),
-            head,
-            "wave member",
-        )?;
+        if verified_member_indices.insert(placement.index) {
+            let _ = verify_and_digest_head(
+                repo,
+                idx,
+                &git,
+                hash_alg,
+                Some((cand.source, cand.name.as_str())),
+                head,
+                "wave member",
+            )?;
+        }
         let rev = resolve_head_to_ord_rev(
             repo,
             idx,
@@ -260,6 +247,31 @@ pub fn load_and_verify_rehearsal_wave(
             &candidate_label(cand),
         )?;
         member_revs.push(rev);
+    }
+
+    // 3. In strict mode, also verify every remaining local branch, workspace,
+    //    and Git ref in the rehearsal plan.
+    if strict_all_candidates {
+        for (cand_idx, cand) in rehearsal.candidates.iter().enumerate() {
+            if verified_member_indices.contains(&cand_idx) {
+                continue;
+            }
+            if matches!(
+                cand.source,
+                Source::OrdBranch | Source::OrdWorkspace | Source::GitRef
+            ) && let Some(head) = cand.head.as_deref()
+            {
+                let _ = verify_and_digest_head(
+                    repo,
+                    idx,
+                    &git,
+                    hash_alg,
+                    Some((cand.source, cand.name.as_str())),
+                    head,
+                    "candidate",
+                )?;
+            }
+        }
     }
 
     Ok(VerifiedRehearsalWave {

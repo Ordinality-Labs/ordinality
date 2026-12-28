@@ -1394,6 +1394,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
         revisions: vec![rev.to_owned()],
         from_rehearsal: None,
         wave: None,
+        strict_all_candidates: false,
         message: None,
         no_ff: false,
         force: false,
@@ -1401,12 +1402,10 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     };
 
     // 1. UpToDate must not launch the editor.
-    let up_to_date_args = rev_merge_args("main");
-    merge_with_terminal_for_test(&up_to_date_args, &ctx, &key_store, true).unwrap();
+    merge_with_terminal_for_test(&rev_merge_args("main"), &ctx, &key_store, true).unwrap();
 
     // 2. Fast-forward must not launch the editor.
-    let ff_args = rev_merge_args("ff");
-    merge_with_terminal_for_test(&ff_args, &ctx, &key_store, true).unwrap();
+    merge_with_terminal_for_test(&rev_merge_args("ff"), &ctx, &key_store, true).unwrap();
     assert_eq!(load_view(&ord).branch(b"main"), Some(&ff_id));
 
     // 3. Real conflicting merge launches $EDITOR outside LockMode::Write with
@@ -1494,6 +1493,7 @@ fn merge_tty_abort_and_missing_editor_leave_oplog_unchanged() {
         revisions: vec!["side".to_owned()],
         from_rehearsal: None,
         wave: None,
+        strict_all_candidates: false,
         message: None,
         no_ff: false,
         force: false,
