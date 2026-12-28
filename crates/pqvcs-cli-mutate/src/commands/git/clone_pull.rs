@@ -94,6 +94,9 @@ pub struct PullArgs {
     /// Show what pull would change without fetching or modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
+    #[arg(long = "no-reuse-resolutions")]
+    pub no_reuse_resolutions: bool,
     /// Remote name to fetch from (defaults to the current branch's configured remote or `origin`).
     pub remote: Option<String>,
     /// Remote branch name to integrate (defaults to the current branch's upstream branch or remote trunk).
@@ -221,7 +224,7 @@ pub(super) fn clone_repo(
     if ctx.is_json() {
         let _ = git.run_clone(ctx.external_dir(), &git_args)?;
     } else {
-        git.run_clone_interactive(ctx.external_dir(), &git_args)?;
+        git.run_clone_interactive(ctx.external_dir(), &git_args, ctx.stdin_is_interactive())?;
     }
 
     let init_ctx = if ctx.is_json() {
@@ -357,7 +360,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     if ctx.is_json() {
         let _ = git.run(&fetch_args, b"")?;
     } else {
-        git.run_interactive(&fetch_args)?;
+        git.run_interactive(&fetch_args, ctx.stdin_is_interactive())?;
     }
 
     let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
@@ -498,6 +501,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                     abort: false,
                     force: args.force,
                     dry_run: false,
+                    no_reuse_resolutions: args.no_reuse_resolutions,
                 },
                 &sub_ctx,
             )?;
@@ -705,6 +709,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                     abort: false,
                     force: args.force,
                     dry_run: false,
+                    no_reuse_resolutions: args.no_reuse_resolutions,
                 },
                 &sub_ctx,
             )?;
@@ -796,6 +801,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                     rev_str.as_deref(),
                     &stack_names,
                     0,
+                    &[],
                     &[],
                     &[],
                 );

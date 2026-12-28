@@ -265,38 +265,7 @@ fn expired_agent_run_saves_exit_metadata_and_fails_by_default_unless_opted_in() 
     assert_eq!(read_run_metadata(&f.repo, &run).exit_code, Some(0));
 }
 
-struct CountingStore<'a> {
-    inner: &'a dyn ObjectStore,
-    gets: std::cell::RefCell<Vec<ObjectId>>,
-}
-
-impl<'a> CountingStore<'a> {
-    fn new(inner: &'a dyn ObjectStore) -> Self {
-        Self {
-            inner,
-            gets: std::cell::RefCell::new(Vec::new()),
-        }
-    }
-
-    fn read_ids(&self) -> Vec<ObjectId> {
-        self.gets.borrow().clone()
-    }
-}
-
-impl ObjectStore for CountingStore<'_> {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        self.gets.borrow_mut().push(id.clone());
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
+use pqvcs_kernel_test_support::CountingStore;
 
 #[test]
 fn changed_by_run_skips_untouched_sibling_directories() {
@@ -312,8 +281,8 @@ fn changed_by_run_skips_untouched_sibling_directories() {
 
     let root_view =
         View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-    let root_change =
-        Change::decode(&f.repo.store().get(&root_view.working_copy).unwrap()).unwrap();
+    let wc = root_view.default_working_copy();
+    let root_change = Change::decode(&f.repo.store().get(wc).unwrap()).unwrap();
     let root_tree =
         pqvcs_kernel::history::Tree::decode(&f.repo.store().get(&root_change.tree).unwrap())
             .unwrap();
@@ -351,7 +320,7 @@ fn changed_by_run_skips_untouched_sibling_directories() {
     let changed = changed_by_run_with_cache(&counting, &f.idx, start, end, &mut cache).unwrap();
 
     assert_eq!(changed, BTreeSet::from([b"touched/target.txt".to_vec()]));
-    let reads = counting.read_ids();
+    let reads = counting.get_ids();
     assert!(
         !reads.contains(&untouched_a_id),
         "untouched_a directory tree must not be read"

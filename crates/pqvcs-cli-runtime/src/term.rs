@@ -24,6 +24,8 @@ use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager}
 /// Minimum prefix length highlighted for unique IDs, matching `ord`'s prefix
 /// acceptance rules (Requirements 11.6, 12.3).
 pub const MIN_UNIQUE_PREFIX: usize = 4;
+
+pub use crate::console::terminal_columns;
 /// Hex digits of a Revision, Op_ID, Git commit, or Key_ID prefix.
 pub const HEX_PREFIX: usize = 12;
 /// Letters of a Change_ID prefix.
@@ -349,7 +351,6 @@ impl Presentation {
 
     /// Resolves presentation settings with independent `stdout_is_tty` and
     /// `stderr_is_tty` flags for testing.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn resolve_with_ttys(
         color: ColorChoice,
         no_pager: bool,
@@ -555,7 +556,6 @@ impl Presentation {
     }
 
     /// Returns a [`Style`] handle matching this presentation's stderr color setting.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const fn stderr_style(self) -> Style {
         Style {
             enabled: self.stderr_color,
@@ -768,7 +768,6 @@ impl Style {
     /// Formats a standard error `ord: <message>` line using [`Style::conflict`]
     /// on the `ord:` prefix and [`Style::hint`] on any subsequent `hint: `
     /// label when enabled.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn format_error(self, message: &str) -> String {
         if !self.enabled {
             return format!("ord: {message}");
@@ -792,7 +791,6 @@ impl Style {
 
     /// Formats a standard error `ord: warning: <message>` line using
     /// [`Style::warning`] on the `ord: warning:` prefix when enabled.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn format_warning(self, message: &str) -> String {
         format!("{} {message}", self.warning("ord: warning:"))
     }

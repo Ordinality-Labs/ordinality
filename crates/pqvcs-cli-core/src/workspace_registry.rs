@@ -29,6 +29,26 @@ fn entry_dir(primary_dir: &Path, name: &str) -> PathBuf {
     primary_dir.join(WORKSPACES_DIR).join(name)
 }
 
+/// Normalizes a workspace root path to its canonical form (with any Windows
+/// verbatim prefix stripped) when the path exists on disk, falling back to
+/// [`std::path::absolute`] when the path does not exist (for example, stale
+/// entries queried by `prune` or `remove`).
+pub fn normalize_workspace_root(path: &Path) -> Result<PathBuf, CliError> {
+    match fs::canonicalize(path) {
+        Ok(canonical) => Ok(crate::helpers::strip_windows_verbatim_prefix(&canonical).into_owned()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            std::path::absolute(path).map_err(|source| CliError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+        Err(source) => Err(CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
 /// Atomically writes `ws_root` to `<primary_dir>/workspaces/<name>/root`.
 pub fn write_workspace_root(
     primary_dir: &Path,
@@ -36,10 +56,7 @@ pub fn write_workspace_root(
     ws_root: &Path,
 ) -> Result<(), CliError> {
     Repo::validate_workspace_name(name)?;
-    let abs_root = std::path::absolute(ws_root).map_err(|source| CliError::Io {
-        path: ws_root.to_path_buf(),
-        source,
-    })?;
+    let abs_root = normalize_workspace_root(ws_root)?;
     let root_text = abs_root.to_str().ok_or_else(|| {
         CliError::Workspace(format!(
             "workspace root path '{}' is not valid UTF-8",

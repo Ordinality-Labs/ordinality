@@ -61,6 +61,14 @@ pub(crate) struct OplogLockGuard {
     _file: Option<File>,
 }
 
+impl Drop for OplogLockGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self._file.take() {
+            let _ = file.unlock();
+        }
+    }
+}
+
 #[cfg(test)]
 impl OplogLockGuard {
     pub(crate) const fn is_holding_lock(&self) -> bool {
@@ -424,7 +432,7 @@ impl Repo {
         let config = read_config_from_file(&files.config_path, files.config_file)?;
         let wait = resolve_lock_wait(
             lock_timeout,
-            std::env::var(LOCK_WAIT_ENV).ok().as_deref(),
+            crate::env::var(LOCK_WAIT_ENV).ok().as_deref(),
             config.lock_timeout_ms,
         );
         let lock_info_path = workspace_dir.join(LOCK_INFO_FILE);
@@ -800,7 +808,7 @@ impl Repo {
                         .map_err(|oe| io_err(&fallback, oe))?;
                     let wait = resolve_lock_wait(
                         None,
-                        std::env::var(LOCK_WAIT_ENV).ok().as_deref(),
+                        crate::env::var(LOCK_WAIT_ENV).ok().as_deref(),
                         self.config.lock_timeout_ms,
                     );
                     let lock_info_path = self.dir.join(LOCK_INFO_FILE);
@@ -815,7 +823,7 @@ impl Repo {
         };
         let wait = resolve_lock_wait(
             None,
-            std::env::var(LOCK_WAIT_ENV).ok().as_deref(),
+            crate::env::var(LOCK_WAIT_ENV).ok().as_deref(),
             self.config.lock_timeout_ms,
         );
         let oplog_lock_info_path = self.dir.join("oplog.lock.info");

@@ -90,10 +90,7 @@ pub(crate) enum OplogCheck {
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        // Truncate and close sidecar metadata while `_lock` is still held.
-        if let Some(lock_info) = self.lock_info.take() {
-            let _ = lock_info.set_len(0);
-        }
+        lock::release_repo_locks(self.lock_info.take(), self._lock.take());
     }
 }
 

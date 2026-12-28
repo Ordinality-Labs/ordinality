@@ -99,6 +99,7 @@ pub(super) fn root(args: &WorkspaceRootArgs, ctx: &RunContext) -> Result<(), Cli
             (name.to_owned(), path)
         }
     };
+    let target_path = workspace_registry::normalize_workspace_root(&target_path)?;
 
     if ctx.is_json() {
         let out = json::success(

@@ -227,7 +227,9 @@ fn cached_categorized_help_matches_top_command_registry_and_full_cli() {
     use super::cached_categorized_help_sections;
     use crate::cli::dispatch::{build_shallow_top_level_command, TopCommand};
 
-    let (compact, full) = cached_categorized_help_sections();
+    let (compact_styled, full_styled) = cached_categorized_help_sections();
+    let compact = compact_styled.to_string();
+    let full = full_styled.to_string();
     for top in TopCommand::ALL {
         let name = top.cli_name();
         if top.is_hidden() {
@@ -255,17 +257,38 @@ fn cached_categorized_help_matches_top_command_registry_and_full_cli() {
         );
     }
 
-    let mut full_cmd = build_cli_command();
-    let mut shallow_cmd = build_shallow_top_level_command();
+    let mut full_cmd =
+        crate::cli::color::apply_clap_color(build_cli_command(), clap::ColorChoice::Never);
+    let mut shallow_cmd = crate::cli::color::apply_clap_color(
+        build_shallow_top_level_command(),
+        clap::ColorChoice::Never,
+    );
     assert_eq!(
         shallow_cmd.render_help().to_string(),
         full_cmd.render_help().to_string(),
-        "cached shallow short help drifted from build_cli_command()"
+        "cached shallow short plain help drifted from build_cli_command()"
     );
     assert_eq!(
         shallow_cmd.render_long_help().to_string(),
         full_cmd.render_long_help().to_string(),
-        "cached shallow long help drifted from build_cli_command()"
+        "cached shallow long plain help drifted from build_cli_command()"
+    );
+
+    let mut full_ansi =
+        crate::cli::color::apply_clap_color(build_cli_command(), clap::ColorChoice::Always);
+    let mut shallow_ansi = crate::cli::color::apply_clap_color(
+        build_shallow_top_level_command(),
+        clap::ColorChoice::Always,
+    );
+    assert_eq!(
+        shallow_ansi.render_help().ansi().to_string(),
+        full_ansi.render_help().ansi().to_string(),
+        "cached shallow short ANSI help drifted from build_cli_command()"
+    );
+    assert_eq!(
+        shallow_ansi.render_long_help().ansi().to_string(),
+        full_ansi.render_long_help().ansi().to_string(),
+        "cached shallow long ANSI help drifted from build_cli_command()"
     );
 }
 
@@ -542,4 +565,15 @@ pub(in crate::cli) fn assert_prerendered_top_level_help_parity() {
         TOP_LEVEL_LONG_HELP_ANSI,
         ansi.render_long_help().ansi().to_string()
     );
+    for text in [
+        TOP_LEVEL_SHORT_HELP_PLAIN,
+        TOP_LEVEL_LONG_HELP_PLAIN,
+        TOP_LEVEL_SHORT_HELP_ANSI,
+        TOP_LEVEL_LONG_HELP_ANSI,
+    ] {
+        assert!(
+            text.contains("ord-tui"),
+            "expected top-level help to mention `ord-tui`"
+        );
+    }
 }

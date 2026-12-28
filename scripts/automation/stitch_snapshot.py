@@ -507,6 +507,31 @@ def validate_snapshot(
     )
 
 
+def _summarize_crates(crates: list[str]) -> dict[str, Any]:
+    import hashlib
+
+    digest = hashlib.sha256("\n".join(sorted(crates)).encode("utf-8")).hexdigest()
+    return {"count": len(crates), "sha256": digest}
+
+
+def _compact_ord_cli(ord_cli: Any) -> Any:
+    if not isinstance(ord_cli, dict) or ord_cli.get("available") is not True:
+        return ord_cli
+    status = ord_cli.get("status")
+    if not isinstance(status, dict) or status.get("ok") is not True:
+        return ord_cli
+    data = status.get("data")
+    if not isinstance(data, dict):
+        return ord_cli
+    required = frozenset(REQUIRED_STATUS_DATA_KEYS)
+    pruned_data = {
+        k: v for k, v in data.items() if k in required or (v is not None and v != [])
+    }
+    if len(pruned_data) == len(data):
+        return ord_cli
+    return {**ord_cli, "status": {**status, "data": pruned_data}}
+
+
 def build_snapshot(
     repo_root: str | os.PathLike[str], *, spannercg: dict[str, Any] | None = None, ord_bin: str | None = None,
     require_clean: bool = True, require_spannercg: bool = True, allow_no_repo_status: bool = True,
@@ -556,6 +581,8 @@ def build_snapshot(
                 ]
             if commits != git["recent_commits"]:
                 git = {**git, "recent_commits": commits}
+        if compact and isinstance(git, dict) and git.get("dirty_count") == 0 and "dirty_sample" in git:
+            git = {k: v for k, v in git.items() if k != "dirty_sample"}
         dir_indexes: dict[str, dict[str, Any]] | None = None
         if ls_proc is not None:
             try:
@@ -571,10 +598,10 @@ def build_snapshot(
 
     payload: dict[str, Any] = {
         "schema": SNAPSHOT_SCHEMA, "collectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "repo": DEFAULT_REPO_NAME, "git": git, "crates": crates, "topDocs": top_docs,
+        "repo": DEFAULT_REPO_NAME, "git": git, "crates": _summarize_crates(crates) if compact else crates, "topDocs": top_docs,
         "docsIndex": dir_indexes["docs"], "artifactsIndex": dir_indexes["artifacts"],
         "workflowsIndex": dir_indexes[".github/workflows"], "scriptsIndex": dir_indexes["scripts"],
-        "docHashes": doc_hashes, "ordCli": ord_cli, "spannercg": spannercg,
+        "docHashes": doc_hashes, "ordCli": _compact_ord_cli(ord_cli) if compact else ord_cli, "spannercg": spannercg,
     }
     errors = validate_snapshot(
         payload, repo_root=root, require_clean=require_clean, require_spannercg=require_spannercg,
