@@ -35,8 +35,16 @@ history or Git moves.
   repository-local preferences (`agent.profile.<name>.*`).
 - `--name <name>`: workload ID `local:<name>` (1 to 64 printable ASCII bytes;
   defaults to configured preference or `agent`).
-- `--hours <h>`: delegation lifetime from `1` to `168` hours (defaults to
-  configured preference or `8`).
+- `--hours <h>`: delegation lifetime from `1` to `168` hours (backward-compatible
+  alias for `--ttl`; conflicts with `--ttl`; defaults to configured preference
+  or `8`).
+- `--ttl <duration>`: delegation lifetime supporting `s`, `m`, and `h` units
+  from `1s` to `168h` (conflicts with `--hours`; defaults to configured
+  preference or `8h`).
+- `--timeout <duration>`: maximum wall-clock runtime for the child command,
+  supporting `s`, `m`, and `h` units (for example `30s`, `15m`, `2h`).
+- `--on-scope-violation <mode>`: action when the run ends with out-of-scope
+  edits (`revert` or `keep`; defaults to configured preference or `revert`).
 - `--scope <glob>`: allowed repository-relative path glob (repeatable; defaults
   to configured preference or `**`).
 - `--deny-path <glob>`: denied repository-relative path glob that overrides
