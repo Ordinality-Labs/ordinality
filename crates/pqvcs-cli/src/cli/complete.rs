@@ -13,7 +13,7 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::prefs::PrefKey;
 use pqvcs_cli_core::repo::{LockProbeStatus, Repo};
 use pqvcs_cli_inspect::commands::config::storage_key_catalog;
-use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX};
+use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -31,6 +31,12 @@ use crate::commands::version;
 /// Maximum number of recent revisions traversed during revision completion so
 /// large repositories stay bounded and responsive.
 pub(crate) const MAX_RECENT_REVISIONS: usize = 32;
+
+/// Maximum number of recent agent runs returned during run-ID completion.
+pub(crate) const MAX_RECENT_RUNS: usize = 32;
+
+/// Maximum number of trailing operation log entries scanned for run-ID completion.
+const MAX_RECENT_RUN_OPS: usize = 4096;
 
 /// Maximum character length of a revision description shown in completion help.
 const MAX_HELP_DESC_CHARS: usize = 48;
@@ -418,6 +424,20 @@ fn with_arg_completer(cmd: ClapCommand, arg_id: &str, completer: ArgValueComplet
     })
 }
 
+fn with_args_completer(
+    cmd: ClapCommand,
+    arg_ids: &[&str],
+    completer: ArgValueCompleter,
+) -> ClapCommand {
+    cmd.mut_args(|arg| {
+        if arg_ids.iter().any(|&id| arg.get_id() == id) {
+            arg.add(completer.clone())
+        } else {
+            arg
+        }
+    })
+}
+
 /// Attaches dynamic [`ArgValueCompleter`] hooks to `ord`'s subcommand arguments
 /// in place without reordering subcommands or positional arguments.
 pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
@@ -459,8 +479,50 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             }
             _ => nested,
         }),
-        "show" => with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions)),
-        "log" => with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions)),
+        "show" | "log" | "evolog" | "describe" | "split" => {
+            with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
+        }
+        "diff" => with_args_completer(
+            sub,
+            &["revision", "from", "to"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "rebase" => with_args_completer(
+            sub,
+            &[
+                "revision",
+                "source",
+                "branch",
+                "destination",
+                "insert_after",
+                "insert_before",
+                "base",
+            ],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "squash" => with_args_completer(
+            sub,
+            &["revision", "from", "into"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "merge" | "abandon" | "cherry-pick" => {
+            with_arg_completer(sub, "revisions", ArgValueCompleter::new(complete_revisions))
+        }
+        "duplicate" => with_args_completer(
+            sub,
+            &["revisions", "destination"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "undo" => {
+            let sub = with_arg_completer(sub, "run", ArgValueCompleter::new(complete_runs));
+            with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
+        }
+        "agent" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "show" | "diff" => {
+                with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs))
+            }
+            _ => nested,
+        }),
         "workspace" => sub.mut_subcommands(|nested| match nested.get_name() {
             "add" => with_arg_completer(
                 nested,
@@ -842,6 +904,63 @@ fn complete_stashes(current: &OsStr) -> Vec<CompletionCandidate> {
                 out.push(CompletionCandidate::new(stem).help(Some("Legacy shelf".into())));
             }
         }
+    }
+    out
+}
+
+/// Completes recorded agent run IDs from the operation index without blocking
+/// on `.ord/lock`, bounded by [`MAX_RECENT_RUN_OPS`] and [`MAX_RECENT_RUNS`].
+fn complete_runs(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Ok(cwd) = std::env::current_dir() else {
+        return Vec::new();
+    };
+    complete_runs_in_dir(&cwd, current)
+}
+
+pub(crate) fn complete_runs_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = current.to_str() else {
+        return Vec::new();
+    };
+    let Ok((repo, lock_status)) = Repo::open_read_only_nonblocking(cwd) else {
+        return Vec::new();
+    };
+    if lock_status != LockProbeStatus::Available {
+        return Vec::new();
+    }
+    let Ok((idx, _report)) = OpIndex::open_read_only(&repo) else {
+        return Vec::new();
+    };
+
+    let mut seen: HashSet<&[u8]> = HashSet::new();
+    let mut out = Vec::new();
+    for op in idx.ops().iter().rev().take(MAX_RECENT_RUN_OPS) {
+        if out.len() >= MAX_RECENT_RUNS {
+            break;
+        }
+        if op.op_type != op_type::RUN_START {
+            continue;
+        }
+        let Some(run) = op.run.as_deref() else {
+            continue;
+        };
+        if !seen.insert(run) {
+            continue;
+        }
+        let full_hex = hex::encode(run);
+        let value = if prefix.len() > RUN_PREFIX {
+            full_hex.as_str()
+        } else {
+            full_hex.get(..RUN_PREFIX).unwrap_or(&full_hex)
+        };
+        if !value.starts_with(prefix) {
+            continue;
+        }
+        let help = if op.undone {
+            "agent run (undone)"
+        } else {
+            "agent run"
+        };
+        out.push(CompletionCandidate::new(value).help(Some(help.into())));
     }
     out
 }
