@@ -208,6 +208,55 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     page.locator("#pr-cli-preview").text_content() or "",
                 )
 
+                # Verify shared diffLineStatusLabel helper and PR diff .sr-only labels + aria-hidden signs
+                helper_results = page.evaluate(
+                    """() => ({
+                        add: window.OrdAriaState.diffLineStatusLabel('add'),
+                        del: window.OrdAriaState.diffLineStatusLabel('del'),
+                        ctx: window.OrdAriaState.diffLineStatusLabel('ctx'),
+                        meta: window.OrdAriaState.diffLineStatusLabel('meta'),
+                        hunk: window.OrdAriaState.diffLineStatusLabel('hunk'),
+                    })"""
+                )
+                self.assertEqual(
+                    helper_results,
+                    {"add": "Added line ", "del": "Removed line ", "ctx": "", "meta": "", "hunk": ""},
+                )
+
+                pr_add_rows = page.locator("#pr-diff-lines .pr-diff-line.is-add")
+                pr_del_rows = page.locator("#pr-diff-lines .pr-diff-line.is-del")
+                pr_ctx_rows = page.locator("#pr-diff-lines .pr-diff-line:not(.is-add):not(.is-del)")
+                self.assertGreater(pr_add_rows.count(), 0, "Expected at least one added PR diff row")
+                self.assertGreater(pr_del_rows.count(), 0, "Expected at least one removed PR diff row")
+                self.assertGreater(pr_ctx_rows.count(), 0, "Expected at least one context PR diff row")
+
+                pr_add_sr = page.locator("#pr-diff-lines .pr-diff-line.is-add .sr-only").all_text_contents()
+                self.assertEqual(len(pr_add_sr), pr_add_rows.count())
+                self.assertTrue(all(label == "Added line " for label in pr_add_sr), pr_add_sr)
+
+                pr_del_sr = page.locator("#pr-diff-lines .pr-diff-line.is-del .sr-only").all_text_contents()
+                self.assertEqual(len(pr_del_sr), pr_del_rows.count())
+                self.assertTrue(all(label == "Removed line " for label in pr_del_sr), pr_del_sr)
+
+                self.assertEqual(
+                    page.locator("#pr-diff-lines .pr-diff-line:not(.is-add):not(.is-del) .sr-only").count(),
+                    0,
+                    "Context PR diff rows must omit .sr-only labels",
+                )
+
+                pr_signs_missing_aria_hidden = page.evaluate(
+                    """() => {
+                        const signs = Array.from(document.querySelectorAll('#pr-diff-lines .pr-diff-sign'));
+                        return signs.filter(el => el.getAttribute('aria-hidden') !== 'true').length;
+                    }"""
+                )
+                self.assertGreater(page.locator("#pr-diff-lines .pr-diff-sign").count(), 0)
+                self.assertEqual(
+                    pr_signs_missing_aria_hidden,
+                    0,
+                    f"Expected all .pr-diff-sign elements to have aria-hidden='true', missing on {pr_signs_missing_aria_hidden}",
+                )
+
                 # Toggle --draft updates CLI preview
                 page.locator("#pr-opt-draft").check()
                 self.assertIn("--draft", page.locator("#pr-cli-preview").text_content() or "")
