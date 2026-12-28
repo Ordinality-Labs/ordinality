@@ -1,6 +1,7 @@
 //! Integration tests for zero-dependency ANSI styling, unique prefix
 //! highlighting, relative timestamps, and pager/BrokenPipe safety.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::process::Stdio;
 
@@ -8,7 +9,7 @@ use pqvcs_cli::term::strip_ansi;
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn setup_repo(name: &str) -> OrdHarness {
-    let ord = OrdHarness::new(name);
+    let ord = OrdHarness::shared(name);
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -40,7 +41,7 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
     // Record an agent run so `agent list` and `agent show` have output (cross-platform).
     let bin = pqvcs_cli_test_support::binary();
     let bin_str = bin.to_str().unwrap();
-    let agent = ord.run(["agent", "--", bin_str, "version"]);
+    let agent = ord.run_in_process(["agent", "--", bin_str, "version"]);
     assert_eq!(agent.status.code(), Some(0), "{}", stderr(&agent));
 
     let list_plain = ord.run_in_process(["--color=never", "agent", "list"]);
@@ -111,12 +112,15 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
         );
 
         // NO_COLOR=1 with auto color must emit zero 0x1b bytes even with CLICOLOR_FORCE=1.
-        let mut no_color_cmd = ord.command(&cmd_args);
-        no_color_cmd
-            .env("NO_COLOR", "1")
-            .env("CLICOLOR_FORCE", "1")
-            .env("TERM", "xterm-256color");
-        let no_color = no_color_cmd.output().unwrap();
+        let no_color = ord.run_in_process_with_env(
+            &ord.work(),
+            &cmd_args,
+            &[
+                ("NO_COLOR", Some(OsStr::new("1"))),
+                ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+                ("TERM", Some(OsStr::new("xterm-256color"))),
+            ],
+        );
         assert_eq!(no_color.status.code(), Some(0));
         assert!(
             !no_color.stdout.contains(&0x1b),
@@ -196,14 +200,20 @@ fn json_output_is_byte_identical_under_color_always_clicolor_force_and_pager() {
 
         let mut forced_args = vec!["--color=always", "--time=relative"];
         forced_args.extend(&cmd_args);
-        let mut forced_cmd = ord.command(&forced_args);
-        forced_cmd
-            .env("CLICOLOR_FORCE", "1")
-            .env("TERM", "xterm-256color")
-            .env("PAGER", "cat")
-            .env("ORD_PAGER", "/nonexistent-pager-should-never-run")
-            .env_remove("NO_COLOR");
-        let forced = forced_cmd.output().unwrap();
+        let forced = ord.run_in_process_with_env(
+            &ord.work(),
+            &forced_args,
+            &[
+                ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+                ("TERM", Some(OsStr::new("xterm-256color"))),
+                ("PAGER", Some(OsStr::new("cat"))),
+                (
+                    "ORD_PAGER",
+                    Some(OsStr::new("/nonexistent-pager-should-never-run")),
+                ),
+                ("NO_COLOR", None),
+            ],
+        );
         assert_eq!(forced.status.code(), Some(0));
         assert_eq!(
             forced.stdout, plain.stdout,
@@ -246,11 +256,14 @@ fn broken_pipe_and_unavailable_pager_exit_cleanly() {
     let ord = setup_repo("presentation-pipe");
 
     // Unavailable PAGER with --no-pager or piped stdout still succeeds cleanly.
-    let mut unavailable_pager = ord.command(["log"]);
-    unavailable_pager
-        .env("ORD_PAGER", "/nonexistent-ord-pager")
-        .env("PAGER", "/nonexistent-pager");
-    let out = unavailable_pager.output().unwrap();
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["log"],
+        &[
+            ("ORD_PAGER", Some(OsStr::new("/nonexistent-ord-pager"))),
+            ("PAGER", Some(OsStr::new("/nonexistent-pager"))),
+        ],
+    );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(!out.stdout.is_empty());
 
@@ -278,10 +291,10 @@ fn broken_pipe_and_unavailable_pager_exit_cleanly() {
 
 #[test]
 fn clap_typo_suggestions_exit_2_and_respect_color_suppression() {
-    let ord = OrdHarness::new("presentation-clap-suggestions");
+    let ord = OrdHarness::shared("presentation-clap-suggestions");
 
     // Plain piped stderr: exits 2, suggests `status`, zero ANSI escapes.
-    let typo = ord.run(["stauts"]);
+    let typo = ord.run_in_process(["stauts"]);
     assert_eq!(typo.status.code(), Some(2));
     let typo_err = stderr(&typo);
     assert!(
@@ -294,7 +307,7 @@ fn clap_typo_suggestions_exit_2_and_respect_color_suppression() {
     );
 
     // Explicit --color=always emits ANSI styling on clap parse errors.
-    let colored = ord.run(["--color=always", "stauts"]);
+    let colored = ord.run_in_process(["--color=always", "stauts"]);
     assert_eq!(colored.status.code(), Some(2));
     assert!(
         stderr(&colored).contains("status"),
@@ -308,36 +321,40 @@ fn clap_typo_suggestions_exit_2_and_respect_color_suppression() {
     );
 
     // --color never, NO_COLOR=1, and TERM=dumb disable ANSI escapes even with CLICOLOR_FORCE.
-    let never = ord
-        .command(["--color", "never", "stauts"])
-        .env("CLICOLOR_FORCE", "1")
-        .output()
-        .unwrap();
+    let never = ord.run_in_process_with_env(
+        &ord.work(),
+        ["--color", "never", "stauts"],
+        &[("CLICOLOR_FORCE", Some(OsStr::new("1")))],
+    );
     assert_eq!(never.status.code(), Some(2));
     assert!(!never.stderr.contains(&0x1b));
 
-    let no_color = ord
-        .command(["stauts"])
-        .env("NO_COLOR", "1")
-        .env("CLICOLOR_FORCE", "1")
-        .output()
-        .unwrap();
+    let no_color = ord.run_in_process_with_env(
+        &ord.work(),
+        ["stauts"],
+        &[
+            ("NO_COLOR", Some(OsStr::new("1"))),
+            ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+        ],
+    );
     assert_eq!(no_color.status.code(), Some(2));
     assert!(!no_color.stderr.contains(&0x1b));
 
-    let dumb = ord
-        .command(["stauts"])
-        .env("TERM", "dumb")
-        .env("CLICOLOR_FORCE", "1")
-        .output()
-        .unwrap();
+    let dumb = ord.run_in_process_with_env(
+        &ord.work(),
+        ["stauts"],
+        &[
+            ("TERM", Some(OsStr::new("dumb"))),
+            ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+        ],
+    );
     assert_eq!(dumb.status.code(), Some(2));
     assert!(!dumb.stderr.contains(&0x1b));
 }
 
 #[test]
 fn completions_command_generates_scripts_for_all_four_shells() {
-    let ord = OrdHarness::new("presentation-completions");
+    let ord = OrdHarness::shared("presentation-completions");
 
     for (shell, expected_dynamic) in [
         ("bash", "COMPLETE=\"bash\""),
@@ -416,7 +433,7 @@ fn completions_command_generates_scripts_for_all_four_shells() {
 fn alias_expansion_works_after_all_five_global_flags() {
     let ord = setup_repo("presentation-alias-globals");
 
-    let set = ord.run(["config", "set", "--local", "alias.st", "status"]);
+    let set = ord.run_in_process(["config", "set", "--local", "alias.st", "status"]);
     assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
 
     for args in [
@@ -436,7 +453,7 @@ fn alias_expansion_works_after_all_five_global_flags() {
         ],
         &["-R", ".", "--no-pager", "--color", "always", "st"],
     ] {
-        let out = ord.run(args);
+        let out = ord.run_in_process(args);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -450,12 +467,12 @@ fn alias_expansion_works_after_all_five_global_flags() {
         );
     }
 
-    let always = ord.run(["--color=always", "st"]);
+    let always = ord.run_in_process(["--color=always", "st"]);
     assert!(
         always.stdout.contains(&0x1b),
         "expected --color=always forwarded through alias"
     );
-    let never = ord.run(["--color", "never", "st"]);
+    let never = ord.run_in_process(["--color", "never", "st"]);
     assert!(
         !never.stdout.contains(&0x1b),
         "expected --color never forwarded through alias"
@@ -466,9 +483,9 @@ fn alias_expansion_works_after_all_five_global_flags() {
 fn styled_stderr_errors_and_warnings_respect_color_and_json_rules() {
     // 1. Runtime error outside a repository: styled under --color=always / CLICOLOR_FORCE,
     // plain under non-TTY default, --color=never, NO_COLOR, TERM=dumb, and --json.
-    let outside = OrdHarness::new("presentation-stderr-errors");
+    let outside = OrdHarness::shared("presentation-stderr-errors");
 
-    let colored_err = outside.run(["--color=always", "status"]);
+    let colored_err = outside.run_in_process(["--color=always", "status"]);
     assert_eq!(colored_err.status.code(), Some(1));
     assert!(
         stderr(&colored_err).starts_with("\x1b[1;31mord:\x1b[0m "),
@@ -476,11 +493,11 @@ fn styled_stderr_errors_and_warnings_respect_color_and_json_rules() {
         stderr(&colored_err)
     );
 
-    let forced_err = outside
-        .command(["status"])
-        .env("CLICOLOR_FORCE", "1")
-        .output()
-        .unwrap();
+    let forced_err = outside.run_in_process_with_env(
+        &outside.work(),
+        ["status"],
+        &[("CLICOLOR_FORCE", Some(OsStr::new("1")))],
+    );
     assert_eq!(forced_err.status.code(), Some(1));
     assert!(
         stderr(&forced_err).starts_with("\x1b[1;31mord:\x1b[0m "),
@@ -497,11 +514,11 @@ fn styled_stderr_errors_and_warnings_respect_color_and_json_rules() {
         (&["status"], Some(("NO_COLOR", "1"))),
         (&["status"], Some(("TERM", "dumb"))),
     ] {
-        let mut cmd = outside.command(args);
-        if let Some((k, v)) = env_pair {
-            cmd.env(k, v);
-        }
-        let out = cmd.output().unwrap();
+        let env_entries: Vec<(&str, Option<&OsStr>)> = env_pair
+            .into_iter()
+            .map(|(k, v)| (k, Some(OsStr::new(v))))
+            .collect();
+        let out = outside.run_in_process_with_env(&outside.work(), args, &env_entries);
         assert_eq!(out.status.code(), Some(1));
         assert!(
             stderr(&out).starts_with("ord: "),
@@ -516,11 +533,11 @@ fn styled_stderr_errors_and_warnings_respect_color_and_json_rules() {
     }
 
     // --json error must emit valid JSON with zero ANSI bytes even under --color=always & CLICOLOR_FORCE.
-    let json_err = outside
-        .command(["--color=always", "status", "--json"])
-        .env("CLICOLOR_FORCE", "1")
-        .output()
-        .unwrap();
+    let json_err = outside.run_in_process_with_env(
+        &outside.work(),
+        ["--color=always", "status", "--json"],
+        &[("CLICOLOR_FORCE", Some(OsStr::new("1")))],
+    );
     assert_eq!(json_err.status.code(), Some(1));
     assert!(
         !json_err.stderr.contains(&0x1b),
@@ -539,7 +556,7 @@ fn styled_stderr_errors_and_warnings_respect_color_and_json_rules() {
     // plain with zero ANSI bytes under non-TTY default and --color=never.
     let repo = setup_repo("presentation-stderr-warnings");
 
-    let colored_warn = repo.run([
+    let colored_warn = repo.run_in_process([
         "--color=always",
         "save",
         "-m",
@@ -560,7 +577,7 @@ fn styled_stderr_errors_and_warnings_respect_color_and_json_rules() {
         stderr(&colored_warn)
     );
 
-    let plain_warn = repo.run([
+    let plain_warn = repo.run_in_process([
         "--color=never",
         "save",
         "-m",
@@ -690,7 +707,7 @@ fn global_quiet_suppresses_human_stdout_preserves_stderr_errors_and_conflicts_wi
         &["-q", "hosted", "status"],
         &["status", "--quiet"],
     ] {
-        let out = ord.run(args);
+        let out = ord.run_in_process(args);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -707,7 +724,7 @@ fn global_quiet_suppresses_human_stdout_preserves_stderr_errors_and_conflicts_wi
     }
 
     // Errors still write to stderr when -q is active.
-    let err_out = ord.run(["-q", "log", "-r", "nonexistent_rev_xyz"]);
+    let err_out = ord.run_in_process(["-q", "log", "-r", "nonexistent_rev_xyz"]);
     assert_ne!(err_out.status.code(), Some(0));
     assert!(
         !err_out.stderr.is_empty(),
@@ -715,7 +732,7 @@ fn global_quiet_suppresses_human_stdout_preserves_stderr_errors_and_conflicts_wi
     );
 
     // -q conflicts with --json (exit code 2).
-    let conflict = ord.run(["-q", "verify", "--json"]);
+    let conflict = ord.run_in_process(["-q", "verify", "--json"]);
     assert_eq!(
         conflict.status.code(),
         Some(2),
@@ -735,7 +752,7 @@ fn verify_and_provenance_json_embed_tail_warnings_with_empty_stderr() {
     fs::write(&oplog, bytes).unwrap();
 
     // ord verify --json
-    let verify_out = ord.run(["verify", "--json"]);
+    let verify_out = ord.run_in_process(["verify", "--json"]);
     assert_eq!(
         verify_out.status.code(),
         Some(0),
@@ -756,7 +773,7 @@ fn verify_and_provenance_json_embed_tail_warnings_with_empty_stderr() {
     );
 
     // ord provenance @ --json
-    let prov_out = ord.run(["provenance", "@", "--json"]);
+    let prov_out = ord.run_in_process(["provenance", "@", "--json"]);
     assert_eq!(
         prov_out.status.code(),
         Some(0),
@@ -777,7 +794,7 @@ fn verify_and_provenance_json_embed_tail_warnings_with_empty_stderr() {
     );
 
     // Legacy --format json behaves identically
-    let prov_legacy = ord.run(["provenance", "@", "--format", "json"]);
+    let prov_legacy = ord.run_in_process(["provenance", "@", "--format", "json"]);
     assert_eq!(prov_legacy.status.code(), Some(0));
     assert!(prov_legacy.stderr.is_empty());
     assert_eq!(stdout(&prov_legacy), prov_text);

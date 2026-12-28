@@ -627,3 +627,5 @@ fn stat_of_maps_fs_entry_kinds_including_reparse_point_to_other() {
     assert_eq!(super::Stat::of(&meta, FsEntryKind::ReparsePoint).kind, 4);
     assert_eq!(super::Stat::of(&meta, FsEntryKind::Other).kind, 4);
 }
+
+mod left_base_tree_tests;
