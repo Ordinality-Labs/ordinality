@@ -140,12 +140,13 @@ class CiScopeConformanceMixin:
                 "README.md",
                 {
                     "docs_static": "true",
+                    "automation": "true",
                     "conformance_static": "false",
                     "rust": "false",
                     "linux_rust": "false",
                     "windows_rust": "false",
                     "macos_rust": "false",
-                    "tier": "docs",
+                    "tier": "automation",
                 },
             ),
             (
