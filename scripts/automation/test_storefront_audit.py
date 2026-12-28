@@ -451,6 +451,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                 "check_walkthrough_url",
                 return_value=(True, "HTTP 200"),
             ),
+            mock.patch.object(
+                storefront_audit,
+                "check_domain_mx_records",
+                return_value=(True, "3 MX record(s)"),
+            ),
             redirect_stdout(stdout_buf),
             redirect_stderr(stderr_buf),
         ):
@@ -495,6 +500,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                     "check_walkthrough_url",
                     return_value=(True, "HTTP 200"),
                 ),
+                mock.patch.object(
+                    storefront_audit,
+                    "check_domain_mx_records",
+                    return_value=(True, "3 MX record(s)"),
+                ),
                 redirect_stdout(stdout_buf),
                 redirect_stderr(stderr_buf),
             ):
@@ -521,6 +531,95 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             self.assertEqual(parsed["branch_count"], 3)
             self.assertTrue(any("3 remote branches" in item for item in parsed["drift"]))
 
+    def test_contact_email_mx_extraction_and_drift_detection(self) -> None:
+        extracted = storefront_audit.extract_contact_email_domains()
+        self.assertEqual(list(extracted.keys()), ["ordinality.dev"])
+        self.assertEqual(
+            extracted["ordinality.dev"],
+            ("SUPPORT.md", "deploy/appliance/README.md", "LICENSE-COMMERCIAL"),
+        )
+
+        self.assertEqual(
+            storefront_audit.find_contact_email_mx_drift(
+                mx_checker=lambda domain: (True, "3 MX record(s)")
+            ),
+            [],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad_support = root / "SUPPORT.md"
+            bad_support.write_text(
+                "Contact `enterprise@ordinality-labs.org`.\n"
+                "```sh\n--subject alice@example.com\n```\n",
+                encoding="utf-8",
+            )
+            bad_license = root / "LICENSE-COMMERCIAL"
+            bad_license.write_text(
+                "Issued by Ordinality Labs (`enterprise@ordinality.dev`).\n",
+                encoding="utf-8",
+            )
+            probed: list[str] = []
+
+            def fake_mx(domain: str) -> tuple[bool, str]:
+                probed.append(domain)
+                if domain == "ordinality.dev":
+                    return True, "3 MX record(s)"
+                return False, "DNS NXDOMAIN (no MX records)"
+
+            drift = storefront_audit.find_contact_email_mx_drift(
+                doc_paths=(bad_support, bad_license),
+                mx_checker=fake_mx,
+            )
+            self.assertEqual(probed, ["ordinality-labs.org", "ordinality.dev"])
+            self.assertEqual(len(drift), 1, drift)
+            self.assertIn("contact_email_mx(ordinality-labs.org)", drift[0])
+            self.assertIn("NXDOMAIN", drift[0])
+            self.assertIn("SUPPORT.md", drift[0])
+
+    def test_check_domain_mx_records_parses_doh_responses(self) -> None:
+        class DummyResponse:
+            def __init__(self, payload: dict) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        active_payload = {
+            "Status": 0,
+            "Answer": [
+                {"name": "ordinality.dev.", "type": 15, "data": "82 route1.mx.cloudflare.net."},
+                {"name": "ordinality.dev.", "type": 15, "data": "44 route3.mx.cloudflare.net."},
+            ],
+        }
+        with mock.patch("urllib.request.urlopen", return_value=DummyResponse(active_payload)):
+            ok, detail = storefront_audit.check_domain_mx_records("ordinality.dev")
+        self.assertTrue(ok)
+        self.assertIn("2 MX record(s)", detail)
+
+        nxdomain_payload = {"Status": 3}
+        with mock.patch("urllib.request.urlopen", return_value=DummyResponse(nxdomain_payload)):
+            ok_nx, detail_nx = storefront_audit.check_domain_mx_records("ordinality-labs.org")
+        self.assertFalse(ok_nx)
+        self.assertIn("NXDOMAIN", detail_nx)
+
+        null_mx_payload = {"Status": 0, "Answer": [{"name": "example.com.", "type": 15, "data": "0 ."}]}
+        with mock.patch("urllib.request.urlopen", return_value=DummyResponse(null_mx_payload)):
+            ok_null, detail_null = storefront_audit.check_domain_mx_records("example.com")
+        self.assertFalse(ok_null)
+        self.assertIn("no active MX records", detail_null)
+
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("dns timeout")):
+            ok_err, detail_err = storefront_audit.check_domain_mx_records("ordinality.dev")
+        self.assertFalse(ok_err)
+        self.assertIn("network error", detail_err)
+
 
 class StorefrontRepositoryContractTests(unittest.TestCase):
     def test_storefront_audit_script_is_strictly_read_only(self) -> None:
@@ -535,6 +634,12 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         self.assertIn("schedule", triggers)
         self.assertIn("workflow_dispatch", triggers)
         self.assertIn("contents: read", text)
+        for contact_doc in ("SUPPORT.md", "deploy/appliance/README.md", "LICENSE-COMMERCIAL"):
+            self.assertIn(
+                f"'{contact_doc}'",
+                text,
+                f"storefront-drift.yml push.paths must include {contact_doc}",
+            )
         self.assertIn("--max-open-bot-prs", text)
         self.assertIn("--json-report", text)
         self.assertIn("storefront_drift_issue.py", text)
