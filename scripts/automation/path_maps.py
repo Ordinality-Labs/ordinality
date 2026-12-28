@@ -91,6 +91,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
+    ".github/workflows/full-ci.yml": (
+        "test_check_action_pins",
+        "test_required_checks",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/repro.yml": (
         "test_aws_lc_prefix",
         "test_repro_paths",
