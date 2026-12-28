@@ -167,10 +167,12 @@ fn save_with_terminal_and_input(
             "ord save -p/--patch cannot be combined with --json".to_owned(),
         ));
     }
-    if args.patch && !ctx.is_interactive(is_terminal) {
-        return Err(CliError::Editor(
-            "ord save -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive_patch(
+            "ord save",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to save non-interactively",
+        )?;
     }
     if ctx.is_json() && args.message.is_none() && !args.amend {
         return Err(CliError::Editor(
