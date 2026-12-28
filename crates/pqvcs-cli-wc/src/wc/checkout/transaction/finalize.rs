@@ -46,8 +46,8 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
     (to_saw_submodule, to_saw_empty_dir): (bool, bool),
     coalesced: CoalescedRun,
 ) -> Result<(CheckoutReport, WcState, CachedTrees), CliError> {
-    let synced = !to_saw_submodule
-        && (ctx.old.base_tree.as_ref() == Some(from) || (from_empty && ctx.old.records.is_empty()));
+    let synced =
+        crate::wc::checkout::plan::can_bind_base_tree(&ctx, from, from_empty, to_saw_submodule);
 
     // Collect surviving dirty working-copy directories before consuming `ctx`.
     let surviving = collect_surviving_dirty_dirs(&ctx)?;
