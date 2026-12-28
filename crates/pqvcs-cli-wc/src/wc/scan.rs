@@ -19,7 +19,9 @@ use crate::wc::ignore::{ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings_for_added, NameFolding};
 #[cfg(all(test, unix))]
 use crate::wc::state::mtime_ns;
-use crate::wc::state::{reason, Entry, FlatEntries, PathState, WcRecord, WcState};
+#[cfg(test)]
+use crate::wc::state::{reason, PathState};
+use crate::wc::state::{Entry, FlatEntries, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::error::CliError;
 #[cfg(test)]
@@ -31,22 +33,24 @@ use pqvcs_cli_core::wc::GitWcRules;
 #[cfg(test)]
 use pqvcs_kernel::record::op_type;
 
+mod api;
+mod commit;
 mod helpers;
 mod meta;
 mod old_tree;
 mod verify;
+pub use api::{
+    record_scan, record_scan_returning_state, scan_revision, scan_revision_with_rules,
+    scan_revision_with_store, scan_revision_with_store_against_tree,
+    scan_revision_with_store_and_rules, scan_revision_with_store_and_rules_options,
+    scan_revision_with_store_at, scan_revision_with_store_for_status,
+    scan_revision_with_store_from_view, scan_revision_with_store_scoped, snapshot,
+    snapshot_preserving_conflicts, snapshot_with, snapshot_with_rules,
+    snapshot_with_rules_and_options,
+};
 use helpers::{build_watch_seen, build_watch_seen_from_state, list_dir};
 #[cfg(any(test, debug_assertions))]
 pub use helpers::{file_open_count, reset_file_open_count};
-pub use helpers::{record_scan, record_scan_returning_state, scan_revision};
-pub use helpers::{scan_revision_with_rules, scan_revision_with_store};
-pub use helpers::{
-    scan_revision_with_store_against_tree, scan_revision_with_store_and_rules,
-    scan_revision_with_store_and_rules_options, scan_revision_with_store_at,
-    scan_revision_with_store_for_status, scan_revision_with_store_scoped,
-};
-pub use helpers::{snapshot, snapshot_preserving_conflicts, snapshot_with};
-pub use helpers::{snapshot_with_rules, snapshot_with_rules_and_options};
 #[cfg(test)]
 use helpers::{ReusableBufReader, SYMLINK_METADATA_LOG};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
@@ -71,6 +75,7 @@ fn scan_revision_with_store_and_rules_inner(
     scan_revision_with_store_and_rules_configured(
         repo,
         idx,
+        None,
         include,
         path_scope,
         preserve_conflicts,
@@ -90,6 +95,7 @@ fn scan_revision_with_store_and_rules_inner(
 fn scan_revision_with_store_and_rules_configured(
     repo: &Repo,
     idx: &OpIndex,
+    explicit_view: Option<(&ObjectId, &View)>,
     include: &[Vec<u8>],
     path_scope: &[Vec<u8>],
     preserve_conflicts: &[Vec<u8>],
@@ -104,14 +110,23 @@ fn scan_revision_with_store_and_rules_configured(
     parallel_min_entries: usize,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "snapshot needs the init operation first",
-        ))?;
-    let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
-    let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
+    let (view_id, view, ws_rev) = match explicit_view {
+        Some((view_id, view)) => {
+            let ws_rev = repo.workspace_working_copy(view)?.clone();
+            (view_id.clone(), view.clone(), ws_rev)
+        }
+        None => {
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "snapshot needs the init operation first",
+                ))?;
+            let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
+            let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
+            (view_id, view, ws_rev)
+        }
+    };
     let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
     let base_tree_id = base_tree.unwrap_or(&old_rev.tree);
     let old_state_on_disk = match cached_wc_state {
@@ -868,129 +883,6 @@ impl<'a> Scan<'a> {
                     error,
                 });
                 false
-            }
-        }
-    }
-
-    /// Whether scanning or another keep rule already put a structurally
-    /// overlapping entry in the logical new Tree.
-    fn overlaps_new_entry(&self, path: &[u8]) -> bool {
-        self.logical_has_under(path)
-            || ancestors(path).any(|ancestor| self.logical_contains(ancestor))
-    }
-
-    /// Step 4, and the paths kept in step 3.
-    pub(super) fn add_back(&mut self, opaque: &[Vec<u8>]) {
-        let old = self.input.old;
-        let old_state = self.input.old_state;
-        for prefix in std::mem::take(&mut self.kept) {
-            if let OldTree::Flattened(flat) = old {
-                for (k, e) in flat.iter_under(&prefix) {
-                    self.put_entry(k.to_vec(), e.clone());
-                }
-            }
-            for k in old_state.records.keys_under(&prefix) {
-                if let Some(r) = old_state.records.get(&k) {
-                    // Not looked at now, so never trusted without reading.
-                    let rec = WcRecord {
-                        mtime_ns: 0,
-                        fingerprint: None,
-                        ..r.clone()
-                    };
-                    self.record_state_only(&k, rec);
-                }
-            }
-        }
-        for path in opaque {
-            if self.has_path_scope() && !self.in_path_scope(path) {
-                continue;
-            }
-            let Some((e_kind, e_target)) = old.get_ref(path) else {
-                continue;
-            };
-            let e = Entry {
-                kind: e_kind,
-                target: e_target.clone(),
-            };
-            if e.kind != EntryKind::Submodule {
-                if e.kind == EntryKind::Directory && self.overlaps_new_entry(path) {
-                    continue;
-                }
-                self.put_entry(path.clone(), e);
-                continue;
-            }
-            // Checkout never writes a submodule, so it is an
-            // Unmaterialized_Path even without Checkout's record, never a
-            // deletion. A record already there is kept, but its entry follows
-            // the current Tree: the record may have been written for an older
-            // submodule commit before a restore that Checkout did not touch.
-            let reason = old_state
-                .records
-                .get(path)
-                .and_then(|r| match &r.state {
-                    PathState::Unmaterialized { reason: why, .. } => Some(why.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| reason::UNSUPPORTED_KIND.to_vec());
-            let kept = self.logical_get_ref(path) == Some((e.kind, &e.target));
-            let displaced = self.put_entry(path.clone(), e.clone());
-            if !kept && (displaced || self.seen.contains(path.as_slice())) {
-                self.warn(Warning::UnmaterializedKept { path: path.clone() });
-            }
-            self.record_state_only(
-                path,
-                WcRecord {
-                    state: PathState::Unmaterialized { entry: e, reason },
-                    size: 0,
-                    mtime_ns: 0,
-                    fingerprint: None,
-                },
-            );
-        }
-        for (idx, (path, rec)) in old_state.records.iter().enumerate() {
-            if self.visited_records.get(idx).copied().unwrap_or(false) {
-                continue;
-            }
-            let keep = match &rec.state {
-                // Requirement 8.9.
-                PathState::Unmaterialized { entry, .. } => {
-                    let displaced = self.put_entry(path.to_vec(), entry.clone());
-                    if displaced || self.seen.contains(path) {
-                        self.warn(Warning::UnmaterializedKept {
-                            path: path.to_vec(),
-                        });
-                    }
-                    true
-                }
-                // Not on disk at all: a Pending_Path's file gone missing is
-                // not a deletion to record (Requirement 8.12), and a conflict
-                // that Checkout wrote no file for is untouched (Requirement 8.10).
-                PathState::Pending {
-                    wanted: Some(w), ..
-                } if !self.seen.contains(path) => {
-                    self.put_entry(path.to_vec(), w.clone());
-                    true
-                }
-                PathState::ConflictWritten {
-                    conflict,
-                    written: None,
-                } if !self.seen.contains(path) => {
-                    let entry = Entry {
-                        kind: EntryKind::Conflict,
-                        target: conflict.clone(),
-                    };
-                    self.put_entry(path.to_vec(), entry);
-                    true
-                }
-                _ => false,
-            };
-            if keep {
-                let rec = WcRecord {
-                    mtime_ns: 0,
-                    fingerprint: None,
-                    ..rec.clone()
-                };
-                self.record_state_only(path, rec);
             }
         }
     }
