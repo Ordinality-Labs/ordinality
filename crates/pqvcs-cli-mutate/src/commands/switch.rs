@@ -38,6 +38,7 @@ use crate::revset;
 use crate::wc::checkout;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store_and_context;
+#[cfg(target_os = "linux")]
 use crate::wc::state::WcState;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
