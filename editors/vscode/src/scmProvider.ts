@@ -5,6 +5,7 @@ import { REV_SCHEME } from "./providers";
 import { StatusChange, StatusConflict } from "./types";
 import {
   getWatcherExcludeConfig,
+  isTargetedOrdStatePath,
   shouldIgnoreWatcherPath,
 } from "./watcherFilter";
 
@@ -29,6 +30,7 @@ export class OrdinalityScmProvider
   private readonly getClient: () => OrdClient | undefined;
   private readonly disposables: vscode.Disposable[] = [];
   private refreshTimer?: NodeJS.Timeout;
+  private pendingRepoStateChange = false;
   private disposed = false;
 
   constructor(
@@ -36,7 +38,7 @@ export class OrdinalityScmProvider
     repoRoot: string,
     label: string,
     getClient: () => OrdClient | undefined,
-    onDidRefresh?: () => void
+    onDidRefresh?: (repoRoot: string, repoStateChanged: boolean) => void
   ) {
     this.vscodeApi = vscodeApi;
     this.repoRoot = repoRoot;
@@ -95,13 +97,22 @@ export class OrdinalityScmProvider
           ) {
             return;
           }
+          if (isTargetedOrdStatePath(toPosixRelPath(this.repoRoot, uri.fsPath))) {
+            this.pendingRepoStateChange = true;
+          }
         }
         if (this.refreshTimer) {
           clearTimeout(this.refreshTimer);
         }
         this.refreshTimer = setTimeout(() => {
           this.refreshTimer = undefined;
-          void this.refresh().then(() => onDidRefresh?.());
+          const repoStateChanged = this.pendingRepoStateChange;
+          this.pendingRepoStateChange = false;
+          void this.refresh().then(() => {
+            if (!this.disposed) {
+              onDidRefresh?.(this.repoRoot, repoStateChanged);
+            }
+          });
         }, 400);
       };
       this.disposables.push(
@@ -221,6 +232,7 @@ export class OrdinalityScmProvider
 
   public dispose(): void {
     this.disposed = true;
+    this.pendingRepoStateChange = false;
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = undefined;

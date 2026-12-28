@@ -28,7 +28,7 @@ use pqvcs_cli_test_support::git::{
     init_default_in_process, save_message_in_process, try_git_sync_in_process,
     try_save_with_git_shim_in_process, write_loose_commit,
 };
-use pqvcs_cli_test_support::git::{init_git, isolate_git, test_git_shim};
+use pqvcs_cli_test_support::git::{init_git, isolate_git, rebase_config_cache, test_git_shim};
 use pqvcs_cli_test_support::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
 };
@@ -222,6 +222,7 @@ fn build_template() -> Template {
 fn copy_template(template: &Template, seed: u64) -> OrdHarness {
     let ord = OrdHarness::sharing_keys(&format!("git-drift-case-{seed:016x}"), &template.ord);
     copy_dir_linking_objects(&template.ord.work(), &ord.work());
+    rebase_config_cache(&template.ord, &ord);
     ord
 }
 
