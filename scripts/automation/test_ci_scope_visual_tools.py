@@ -91,6 +91,24 @@ class VisualToolsCiScopeTests(unittest.TestCase):
         self.assertEqual(flags["ord_tui"], "true")
         self.assertEqual(flags["vscode_extension"], "true")
 
+    def test_pqvcs_cli_subcrates_trigger_vscode_extension_scope(self) -> None:
+        for path in (
+            "crates/pqvcs-cli-mutate/src/commands/switch.rs",
+            "crates/pqvcs-cli-mutate/src/commands/rebase.rs",
+            "crates/pqvcs-cli-inspect/src/commands/status.rs",
+        ):
+            with self.subTest(path=path):
+                flags = classify_paths([path])
+                self.assertEqual(flags["vscode_extension"], "true")
+
+        for path in (
+            "crates/pqvcs-cli-mutate/tests/switch_test.rs",
+            "crates/pqvcs-cli-test-support/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                flags = classify_paths([path])
+                self.assertEqual(flags["vscode_extension"], "false")
+
     def test_docs_only_skips_both_visual_tools(self) -> None:
         flags = classify_paths(["README.md", "docs/README.md"])
         self.assertEqual(flags["ord_tui"], "false")
