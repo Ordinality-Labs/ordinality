@@ -22,9 +22,9 @@ use super::{loose_ref_path, valid_update_name, HeadUpdate, RefUpdate};
 use pqvcs_cli_core::repo::dir_flush_log;
 use pqvcs_cli_core::repo::flush_dir_raw;
 use pqvcs_cli_core::CliError;
-use pqvcs_kernel::store::fs::run_sync_batch;
+use pqvcs_kernel_store::fs::run_sync_batch;
 #[cfg(target_os = "linux")]
-use pqvcs_kernel::store::fs::SYNC_INLINE_THRESHOLD;
+use pqvcs_kernel_store::fs::SYNC_INLINE_THRESHOLD;
 
 #[cfg(debug_assertions)]
 #[doc(hidden)]

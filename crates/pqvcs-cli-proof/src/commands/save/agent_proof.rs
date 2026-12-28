@@ -10,8 +10,8 @@ use pqvcs_kernel::record::{
     sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType, AgentChangeWarrant,
     SignedRecord,
 };
-use pqvcs_kernel::store::FsStoreBatch;
 use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::FsStoreBatch;
 
 use crate::error::CliError;
 use crate::proof;

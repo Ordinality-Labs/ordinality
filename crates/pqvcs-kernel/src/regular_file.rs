@@ -174,7 +174,8 @@ fn is_not_regular_error(path: &Path, err: &io::Error, follow_symlinks: bool) -> 
     false
 }
 
-pub(crate) fn open(path: &Path, writable: bool) -> io::Result<File> {
+#[doc(hidden)]
+pub fn open(path: &Path, writable: bool) -> io::Result<File> {
     open_with_metadata(path, writable).map(|(file, _)| file)
 }
 
