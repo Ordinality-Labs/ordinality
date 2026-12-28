@@ -33,11 +33,13 @@ from scripts.artifact_schema_fixtures import (
     build_contract_vector_packet,
     build_final_unresolved_items_packet,
     build_independent_acceptance_packet,
-    build_onramp_negative_cases,
-    build_onramp_positive_cases,
     build_platform_artifact,
     build_public_release_packet,
     sha64,
+)
+from scripts.onramp_schema_fixtures import (
+    build_onramp_negative_cases,
+    build_onramp_positive_cases,
 )
 from scripts.validate_artifact_schemas import (
     SchemaError,
@@ -60,6 +62,7 @@ EXPECTED_SCHEMAS = (
 
 EXPECTED_ONRAMP_SCHEMAS = (
     "docs/onramp/schemas/oidc-attestation-v1.schema.json",
+    "docs/onramp/schemas/rekor-proof-v1.schema.json",
     "docs/onramp/schemas/revocation-v1.schema.json",
     "docs/onramp/schemas/tlog-proof-v1.schema.json",
 )
@@ -734,7 +737,7 @@ class ArtifactSchemaValidationTests(unittest.TestCase):
         bad["data"]["advisory"] = False
         self.assertTrue(validate_instance(bad, pkg_schema))
 
-    def test_discovers_exact_three_onramp_schemas(self) -> None:
+    def test_discovers_exact_four_onramp_schemas(self) -> None:
         discovered = tuple(
             p.relative_to(REPO_ROOT).as_posix()
             for p in sorted(ONRAMP_SCHEMAS_DIR.glob("*.schema.json"))
