@@ -338,6 +338,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/stitch_workspace_map.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_workspace_map_test.py": ("test_stitch_snapshot",),
     "scripts/automation/ci_scope_conformance_test.py": ("test_ci_scope",),
+    "scripts/automation/ci_scope_gha_events_cancelled_test.py": ("test_ci_scope_gha_events",),
     "scripts/automation/ci_scope_pulumi_test.py": ("test_ci_scope",),
     "scripts/automation/ci_runner_container_contract_test.py": ("test_ci_runner",),
     "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),

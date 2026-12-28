@@ -2,17 +2,14 @@ import json
 import os
 import unittest
 
+from ci_scope_gha_events_cancelled_test import CiScopeGhaEventsCancelledMixin
 from ci_scope_gha_main_push_test import CiScopeGhaMainPushMixin
 from ci_scope_test_support import (
-    CiScopeTestBase,
-    ZERO_OID,
-    expected_check_outputs,
-    git,
-    write_executable,
+    CiScopeTestBase, ZERO_OID, expected_check_outputs, git, write_executable,
 )
 
 
-class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeTestBase):
+class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMixin, CiScopeTestBase):
     def test_schedule_and_workflow_dispatch_fail_open(self) -> None:
         repo, head = self.init_repo()
         for mode in ("check", "codeql"):
