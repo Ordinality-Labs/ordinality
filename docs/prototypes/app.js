@@ -4711,7 +4711,7 @@
         ? window.OrdAriaState.bindMobileNavDrawer({
             trigger: '#toggle-mobile-nav-btn',
             panel: '#mobile-nav-drawer',
-            initialFocusEl: '#repo-selector',
+            initialFocusEl: '#repo-selector', toolsContainer: '.mobile-nav-drawer-tools', desktopAnchor: '.header-row-1-right',
             setOverlayOpen: setOverlayOpen
           })
         : null;
