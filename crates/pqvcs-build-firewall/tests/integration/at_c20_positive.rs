@@ -258,6 +258,10 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
             "pqvcs-cli-no-build",
             &["-p", "pqvcs-cli", "-e", "no-build"][..],
         ),
+        (
+            "pqvcs-cli-inspect-no-build",
+            &["-p", "pqvcs-cli-inspect", "-e", "no-build"][..],
+        ),
     ] {
         let scope_libc = resolved_features(
             &root,
@@ -279,10 +283,6 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         (
             "pqvcs-keystore-no-build",
             &["-p", "pqvcs-keystore", "-e", "no-build"][..],
-        ),
-        (
-            "pqvcs-cli-inspect-no-build",
-            &["-p", "pqvcs-cli-inspect", "-e", "no-build"][..],
         ),
     ] {
         let scope_libc = resolved_features(

@@ -22,6 +22,8 @@ mod zstd_codec;
 
 #[doc(hidden)]
 pub use batch_pool::StoreBatchPool;
+#[cfg(all(feature = "storage", target_os = "linux"))]
+pub use fs::PublishedLooseBatch;
 #[cfg(feature = "storage")]
 pub use fs::{
     decode_loose_object_bytes, decode_loose_sha384_bytes, decode_loose_sha384_hex,
@@ -180,6 +182,42 @@ pub trait ObjectStore {
             out.push(self.get(id)?);
         }
         Ok(out)
+    }
+}
+
+impl<S: ObjectStore + ?Sized> ObjectStore for &S {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        (**self).put(encoded)
+    }
+
+    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        (**self).get(id)
+    }
+
+    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        (**self).contains(id)
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        (**self).put_batch(encoded)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        (**self).put_prepared_batch(objects)
+    }
+
+    fn put_prepared_batch_reclaim(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
+        (**self).put_prepared_batch_reclaim(objects)
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        (**self).get_batch(ids)
     }
 }
 
