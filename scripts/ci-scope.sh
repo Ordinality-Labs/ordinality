@@ -193,7 +193,7 @@ classify_paths() {
                     macos_specific=true
                     path_rust=true
                     ;;
-                docs/onramp/format.md|docs/format-spec/*|docs/m2/format.md|docs/m3/format.md|docs/m4/approved-wire-table.json|docs/m4/operations-guide.md|docs/m4/standalone-format/*.json|docs/m6/local_baseline.py|docs/m7/wire-tables.json|docs/m7/wire-vectors/*|docs/m7/roster-transition-vectors/*|docs/m9/schemas/*|scripts/check.sh|scripts/cargo-env.sh|.config/linux-shard-weights.json|scripts/check_fmt.py|scripts/test_check_fmt.py|rustfmt.toml|clippy.toml|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/agent-workflows-doc-smoke.sh)
+                docs/onramp/format.md|docs/format-spec/*|docs/m2/format.md|docs/m3/format.md|docs/m4/approved-wire-table.json|docs/m4/operations-guide.md|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py|docs/m7/wire-tables.json|docs/m7/wire-vectors/*|docs/m7/roster-transition-vectors/*|docs/m9/schemas/*|scripts/check.sh|scripts/cargo-env.sh|.config/linux-shard-weights.json|scripts/check_fmt.py|scripts/test_check_fmt.py|rustfmt.toml|clippy.toml|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/agent-workflows-doc-smoke.sh)
                     linux_rust=true
                     path_rust=true
                     ;;
@@ -237,8 +237,9 @@ classify_paths() {
             actions/sign/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) sign_action=true ;;
         esac
         case "$path" in
-            actions/verify-proof/*.md|crates/pqvcs-cli/tests/*|crates/pqvcs-cli/benches/*|crates/pqvcs-cli/examples/*) ;;
-            actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|crates/pqvcs-cli/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;
+            actions/verify-proof/*.md|crates/pqvcs-cli-test-support/*) ;;
+            actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;
+            crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then verify_proof_action=true; fi ;;
         esac
         case "$path" in
             actions/*|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml) action_cold=true ;;
@@ -259,11 +260,11 @@ classify_paths() {
                 docs/onramp/format.md) crate_names="pqvcs-sign" ;;
                 artifacts/*/*.schema.json) crate_names="pqvcs-evidence-gate-adapter" ;;
                 docs/format-spec/*|docs/m2/format.md|docs/m3/format.md) crate_names="pqvcs-kernel" ;;
-                docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m6/local_baseline.py) crate_names="pqvcs-server-sim" ;;
-                docs/m4/operations-guide.md) crate_names="pqvcs-server-hosted" ;;
+                docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py) crate_names="pqvcs-server-sim" ;;
+                docs/m4/operations-guide.md) crate_names="pqvcs-server-hosted-lifecycle" ;;
                 docs/m7/wire-tables.json) crate_names="pqvcs-server-proofs" ;;
-                docs/m7/wire-vectors/*) crate_names="pqvcs-wire-proofs pqvcs-server-proofs" ;;
-                docs/m7/roster-transition-vectors/*) crate_names="pqvcs-wire pqvcs-server-proofs pqvcs-hosted-service" ;;
+                docs/m7/wire-vectors/*) crate_names="pqvcs-wire-proofs pqvcs-server-proofs-witness" ;;
+                docs/m7/roster-transition-vectors/*) crate_names="pqvcs-wire pqvcs-server-proofs-witness pqvcs-hosted-service" ;;
                 docs/m9/schemas/*) crate_names="pqvcs-cli" ;;
             esac
         fi
@@ -285,7 +286,7 @@ classify_paths() {
             promote_tier "high-risk-core"
         elif [[ "$path" =~ ^crates/[^/]+/(tests|benches|examples)/ ]]; then
             promote_tier "tests-only"
-        elif [[ "$path" =~ ^crates/(pqvcs-crypto|pqvcs-kernel|pqvcs-keystore|pqvcs-wire|pqvcs-wire-proofs|pqvcs-server-(admission|concealment|core|foundation|governance|hosted|identity|ops|proofs)|pqvcs-sync)/ ]]; then
+        elif [[ "$path" =~ ^crates/(pqvcs-crypto|pqvcs-kernel|pqvcs-keystore|pqvcs-wire|pqvcs-wire-proofs|pqvcs-server-(admission|concealment|core|foundation|governance|hosted(-[^/]+)?|identity|ops(-[^/]+)?|proofs(-[^/]+)?)|pqvcs-sync)/ ]]; then
             promote_tier "high-risk-core"
         elif [[ "$path" =~ ^crates/[^/]+/ ]]; then
             promote_tier "crate-local"

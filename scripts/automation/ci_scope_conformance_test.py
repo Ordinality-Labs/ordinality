@@ -278,12 +278,24 @@ class CiScopeConformanceMixin:
                 },
             ),
             (
+                "docs/m5/demo_contract.py",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                    "tier": "milestone-python",
+                },
+            ),
+            (
                 "docs/harness_common.py",
                 {
                     "conformance_static": "true",
                     "docs_static": "true",
-                    "rust": "false",
-                    "linux_rust": "false",
+                    "rust": "true",
+                    "linux_rust": "true",
                     "windows_rust": "false",
                     "macos_rust": "false",
                     "tier": "milestone-python",
