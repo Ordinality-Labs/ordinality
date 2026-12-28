@@ -36,11 +36,26 @@ fn search_highlights_match_spans_and_escapes_control_bytes_with_ansi_parity() {
     let tree = b.tree(&[(b"notes.txt", EntryKind::File, &blob)]);
     let r1 = b.change_with_parents(ChangeId([60; 16]), &[], &tree, b"init", 1_700_000_000_000);
     b.record_wc(By::You, op_type::INIT, &r1);
+    let r1_prefix = hex::encode(r1.digest())[..12].to_owned();
     let ord = b.finish();
 
     // Regex highlight with multiple non-overlapping matches on one line.
-    let colored_re = ord.run_in_process(["--color=always", "file", "search", r"(foo|bar)\d+"]);
-    let plain_re = ord.run_in_process(["--color=never", "file", "search", r"(foo|bar)\d+"]);
+    let colored_re = ord.run_in_process([
+        "--color=always",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        r"(foo|bar)\d+",
+    ]);
+    let plain_re = ord.run_in_process([
+        "--color=never",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        r"(foo|bar)\d+",
+    ]);
     assert_eq!(colored_re.status.code(), Some(0), "{}", stderr(&colored_re));
     assert_eq!(plain_re.status.code(), Some(0), "{}", stderr(&plain_re));
     let colored_re_str = stdout(&colored_re);
@@ -56,8 +71,26 @@ fn search_highlights_match_spans_and_escapes_control_bytes_with_ansi_parity() {
     assert_eq!(strip_ansi(&colored_re_str), plain_re_str);
 
     // Fixed-string case-insensitive highlight with multi-byte UTF-8.
-    let colored_utf8 = ord.run_in_process(["--color=always", "file", "search", "-F", "-i", "café"]);
-    let plain_utf8 = ord.run_in_process(["--color=never", "file", "search", "-F", "-i", "café"]);
+    let colored_utf8 = ord.run_in_process([
+        "--color=always",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        "-F",
+        "-i",
+        "café",
+    ]);
+    let plain_utf8 = ord.run_in_process([
+        "--color=never",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        "-F",
+        "-i",
+        "café",
+    ]);
     assert_eq!(
         colored_utf8.status.code(),
         Some(0),
@@ -76,8 +109,24 @@ fn search_highlights_match_spans_and_escapes_control_bytes_with_ansi_parity() {
     assert_eq!(strip_ansi(&colored_utf8_str), stdout(&plain_utf8));
 
     // Control characters are escaped before ANSI wrapping.
-    let colored_ctrl = ord.run_in_process(["--color=always", "file", "search", "-F", "MATCH"]);
-    let plain_ctrl = ord.run_in_process(["--color=never", "file", "search", "-F", "MATCH"]);
+    let colored_ctrl = ord.run_in_process([
+        "--color=always",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        "-F",
+        "MATCH",
+    ]);
+    let plain_ctrl = ord.run_in_process([
+        "--color=never",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        "-F",
+        "MATCH",
+    ]);
     assert_eq!(
         colored_ctrl.status.code(),
         Some(0),
@@ -92,8 +141,9 @@ fn search_highlights_match_spans_and_escapes_control_bytes_with_ansi_parity() {
     assert_eq!(strip_ansi(&colored_ctrl_str), stdout(&plain_ctrl));
 
     // Zero-length regex (`^` and `a*`) terminates without empty ANSI wrappers.
-    let zero_anchor = ord.run_in_process(["--color=always", "file", "search", "^"]);
-    let zero_plain = ord.run_in_process(["--color=never", "file", "search", "^"]);
+    let zero_anchor =
+        ord.run_in_process(["--color=always", "file", "search", "-r", &r1_prefix, "^"]);
+    let zero_plain = ord.run_in_process(["--color=never", "file", "search", "-r", &r1_prefix, "^"]);
     assert_eq!(
         zero_anchor.status.code(),
         Some(0),
@@ -103,8 +153,9 @@ fn search_highlights_match_spans_and_escapes_control_bytes_with_ansi_parity() {
     assert!(!stdout(&zero_anchor).contains("\x1b[1;31m\x1b[0m"));
     assert_eq!(strip_ansi(&stdout(&zero_anchor)), stdout(&zero_plain));
 
-    let star = ord.run_in_process(["--color=always", "file", "search", "a*"]);
-    let star_plain = ord.run_in_process(["--color=never", "file", "search", "a*"]);
+    let star = ord.run_in_process(["--color=always", "file", "search", "-r", &r1_prefix, "a*"]);
+    let star_plain =
+        ord.run_in_process(["--color=never", "file", "search", "-r", &r1_prefix, "a*"]);
     assert_eq!(star.status.code(), Some(0), "{}", stderr(&star));
     assert!(!stdout(&star).contains("\x1b[1;31m\x1b[0m"));
     assert_eq!(strip_ansi(&stdout(&star)), stdout(&star_plain));
@@ -124,11 +175,21 @@ fn search_context_flags_summary_modes_and_conflicts() {
     ]);
     let r1 = b.change_with_parents(ChangeId([61; 16]), &[], &root, b"init", 1_700_000_000_000);
     b.record_wc(By::You, op_type::INIT, &r1);
+    let r1_prefix = hex::encode(r1.digest())[..12].to_owned();
     let ord = b.finish();
     fs::create_dir_all(ord.work().join("sub")).unwrap();
 
     // `-C 1` emits `-` context separators and `--` between non-contiguous groups and across files.
-    let ctx_plain = ord.run_in_process(["--color=never", "file", "search", "-C", "1", "hit"]);
+    let ctx_plain = ord.run_in_process([
+        "--color=never",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        "-C",
+        "1",
+        "hit",
+    ]);
     assert_eq!(ctx_plain.status.code(), Some(0), "{}", stderr(&ctx_plain));
     assert_eq!(
         stdout(&ctx_plain),
@@ -148,7 +209,16 @@ fn search_context_flags_summary_modes_and_conflicts() {
             "sub/b.txt-5-other 5\n",
         )
     );
-    let ctx_colored = ord.run_in_process(["--color=always", "file", "search", "-C", "1", "hit"]);
+    let ctx_colored = ord.run_in_process([
+        "--color=always",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        "-C",
+        "1",
+        "hit",
+    ]);
     assert_eq!(
         ctx_colored.status.code(),
         Some(0),
@@ -162,6 +232,8 @@ fn search_context_flags_summary_modes_and_conflicts() {
         "--color=never",
         "file",
         "search",
+        "-r",
+        &r1_prefix,
         "-C",
         "2",
         "-A",
@@ -196,6 +268,8 @@ fn search_context_flags_summary_modes_and_conflicts() {
         "--color=never",
         "file",
         "search",
+        "-r",
+        &r1_prefix,
         "-C",
         "1",
         "gamma",
@@ -208,8 +282,24 @@ fn search_context_flags_summary_modes_and_conflicts() {
     );
 
     // `-l` lists each matching file once.
-    let files_plain = ord.run_in_process(["--color=never", "file", "search", "-l", "hit"]);
-    let files_colored = ord.run_in_process(["--color=always", "file", "search", "-l", "hit"]);
+    let files_plain = ord.run_in_process([
+        "--color=never",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        "-l",
+        "hit",
+    ]);
+    let files_colored = ord.run_in_process([
+        "--color=always",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        "-l",
+        "hit",
+    ]);
     assert_eq!(
         files_plain.status.code(),
         Some(0),
@@ -220,8 +310,24 @@ fn search_context_flags_summary_modes_and_conflicts() {
     assert_eq!(strip_ansi(&stdout(&files_colored)), stdout(&files_plain));
 
     // `-c` prints matching line counts per matching file.
-    let count_plain = ord.run_in_process(["--color=never", "file", "search", "-c", "hit"]);
-    let count_colored = ord.run_in_process(["--color=always", "file", "search", "-c", "hit"]);
+    let count_plain = ord.run_in_process([
+        "--color=never",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        "-c",
+        "hit",
+    ]);
+    let count_colored = ord.run_in_process([
+        "--color=always",
+        "file",
+        "search",
+        "-r",
+        &r1_prefix,
+        "-c",
+        "hit",
+    ]);
     assert_eq!(
         count_plain.status.code(),
         Some(0),
@@ -272,10 +378,11 @@ fn file_list_styles_regular_executable_symlink_and_conflicted_entries_with_ansi_
     ]);
     let r1 = b.change_with_parents(ChangeId([62; 16]), &[], &root, b"init", 1_700_000_000_000);
     b.record_wc(By::You, op_type::INIT, &r1);
+    let r1_prefix = hex::encode(r1.digest())[..12].to_owned();
     let ord = b.finish();
 
-    let plain = ord.run_in_process(["--color=never", "file", "list"]);
-    let colored = ord.run_in_process(["--color=always", "file", "list"]);
+    let plain = ord.run_in_process(["--color=never", "file", "list", "-r", &r1_prefix]);
+    let colored = ord.run_in_process(["--color=always", "file", "list", "-r", &r1_prefix]);
     assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
     assert_eq!(colored.status.code(), Some(0), "{}", stderr(&colored));
 
@@ -304,7 +411,8 @@ fn file_list_styles_regular_executable_symlink_and_conflicted_entries_with_ansi_
     assert_eq!(strip_ansi(&colored_str), plain_str);
 
     // `--json` output remains uncolored and schema-compatible.
-    let json_out = ord.run_in_process(["--color=always", "file", "list", "--json"]);
+    let json_out =
+        ord.run_in_process(["--color=always", "file", "list", "-r", &r1_prefix, "--json"]);
     assert_eq!(json_out.status.code(), Some(0), "{}", stderr(&json_out));
     let json_str = stdout(&json_out);
     assert!(!json_str.as_bytes().contains(&0x1b), "{json_str:?}");

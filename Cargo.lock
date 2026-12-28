@@ -1164,6 +1164,7 @@ dependencies = [
  "hex",
  "pqvcs-hosted-net",
  "pqvcs-hosted-store",
+ "pqvcs-hosted-store-test-support",
  "pqvcs-kernel",
  "pqvcs-proof-verifier",
  "pqvcs-server-error",
@@ -1199,6 +1200,15 @@ dependencies = [
  "pqvcs-server-foundation",
  "pqvcs-wire",
  "serde_json",
+]
+
+[[package]]
+name = "pqvcs-hosted-store-test-support"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-hosted-store",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
 ]
 
 [[package]]
@@ -1261,6 +1271,7 @@ dependencies = [
  "pqvcs-hosted-net",
  "pqvcs-hosted-service",
  "pqvcs-hosted-store",
+ "pqvcs-hosted-store-test-support",
  "pqvcs-kernel",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
