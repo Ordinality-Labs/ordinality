@@ -240,3 +240,94 @@ fn fs_store_get_recovers_when_external_process_consolidates_and_unlinks_pack() {
         Err(KernelError::NotFound(ref missing)) if *missing == id2
     ));
 }
+
+#[test]
+fn warm_fs_store_contains_and_snapshot_avoid_pack_dir_stats_for_loose_and_recover_external_repack()
+{
+    let dir = TestDir::new("fs-contains-zero-dir-stats-and-repack");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    // Unpacked repository: loose contains performs zero pack dir stats.
+    let loose_bytes = encoded_blob(b"contains-unpacked-loose");
+    let loose_id = store.put(&loose_bytes).unwrap();
+    let cache = store.pack_cache();
+    let dir_before = cache.dir_stat_count();
+    let total_before = cache.metadata_stat_count();
+    let loose_before = store.loose_probe_count();
+    assert!(store.contains(&loose_id).unwrap());
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 0);
+    assert_eq!(cache.metadata_stat_count().saturating_sub(total_before), 0);
+    assert_eq!(store.loose_probe_count().saturating_sub(loose_before), 1);
+
+    // Pack two objects and remove their loose copies, keeping `loose_id` loose.
+    let p1 = encoded_blob(b"contains-packed-1");
+    let p2 = encoded_blob(b"contains-packed-2");
+    let id1 = store.put(&p1).unwrap();
+    let id2 = store.put(&p2).unwrap();
+    store.pack_objects(&[id1.clone(), id2.clone()]).unwrap();
+    store
+        .remove_loose_objects(&[id1.clone(), id2.clone()])
+        .unwrap();
+
+    // Warm the pack cache once via snapshot.
+    let snapshot = store.pack_index_snapshot().unwrap();
+
+    // Warm FsStore::contains: 0 dir stats and 0 loose probes for packed objects;
+    // 0 dir stats and 1 loose probe for loose objects.
+    let dir_before = cache.dir_stat_count();
+    let total_before = cache.metadata_stat_count();
+    let rescans_before = cache.dir_rescan_count();
+    let loose_before = store.loose_probe_count();
+    assert!(store.contains(&id1).unwrap());
+    assert!(store.contains(&id2).unwrap());
+    assert!(store.contains(&loose_id).unwrap());
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 0);
+    assert_eq!(cache.metadata_stat_count().saturating_sub(total_before), 0);
+    assert_eq!(cache.dir_rescan_count().saturating_sub(rescans_before), 0);
+    assert_eq!(store.loose_probe_count().saturating_sub(loose_before), 1);
+
+    // FsStore::contains_with_snapshot: 0 dir stats for both packed hits and loose objects.
+    let dir_before = cache.dir_stat_count();
+    let total_before = cache.metadata_stat_count();
+    let rescans_before = cache.dir_rescan_count();
+    let loose_before = store.loose_probe_count();
+    assert!(store.contains_with_snapshot(&id1, &snapshot).unwrap());
+    assert!(store.contains_with_snapshot(&loose_id, &snapshot).unwrap());
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 0);
+    assert_eq!(cache.metadata_stat_count().saturating_sub(total_before), 0);
+    assert_eq!(cache.dir_rescan_count().saturating_sub(rescans_before), 0);
+    assert_eq!(store.loose_probe_count().saturating_sub(loose_before), 1);
+
+    // Concurrent external repack + loose unlink: both `contains_with_snapshot`
+    // (with the stale snapshot) and `contains` recover via `pack_contains` fallback.
+    let external = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let ext1_id = external
+        .put(&encoded_blob(b"externally-repacked-for-snapshot"))
+        .unwrap();
+    external
+        .pack_objects(std::slice::from_ref(&ext1_id))
+        .unwrap();
+    external
+        .remove_loose_objects(std::slice::from_ref(&ext1_id))
+        .unwrap();
+    assert!(!snapshot.contains(&ext1_id).unwrap());
+    assert!(store.contains_with_snapshot(&ext1_id, &snapshot).unwrap());
+
+    let ext2_id = external
+        .put(&encoded_blob(b"externally-repacked-for-contains"))
+        .unwrap();
+    external
+        .pack_objects(std::slice::from_ref(&ext2_id))
+        .unwrap();
+    external
+        .remove_loose_objects(std::slice::from_ref(&ext2_id))
+        .unwrap();
+    assert!(store.contains(&ext2_id).unwrap());
+
+    // Missing object returns false for both methods.
+    let missing_id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"definitely-absent-object");
+    assert!(!store.contains(&missing_id).unwrap());
+    assert!(!store
+        .contains_with_snapshot(&missing_id, &snapshot)
+        .unwrap());
+}

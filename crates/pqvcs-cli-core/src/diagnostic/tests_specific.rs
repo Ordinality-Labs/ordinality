@@ -144,3 +144,27 @@ fn config_unknown_key_suggests_closest_pref_and_storage_keys() {
         assert!(!diag.render_terminal().as_bytes().contains(&0x1b));
     }
 }
+
+#[test]
+fn corrupt_local_metadata_workspace_root_emits_tailored_hint() {
+    let ws_root_path = std::path::PathBuf::from("/tmp/repo/.ord/workspaces/ws2/root");
+    let diag = CliError::corrupt_local_metadata(
+        ws_root_path,
+        "workspace root metadata is not valid UTF-8",
+    )
+    .diagnostic();
+    let hint = diag.hint.as_deref().expect("workspace root hint");
+    assert!(hint.contains("ord doctor"), "{hint}");
+    assert!(hint.contains("ord verify --repair"), "{hint}");
+    assert!(hint.contains("ord workspace forget ws2"), "{hint}");
+    assert!(hint.contains("ord workspace remove --force ws2"), "{hint}");
+
+    let generic_diag =
+        CliError::corrupt_local_metadata(std::path::PathBuf::from("/tmp/repo/.ord/head"), "bad")
+            .diagnostic();
+    let generic_hint = generic_diag.hint.as_deref().expect("generic hint");
+    assert!(
+        !generic_hint.contains("ord workspace forget"),
+        "{generic_hint}"
+    );
+}

@@ -544,11 +544,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
                 escape_path(path),
                 escape_controls(reason)
             ),
-            if path.file_name().and_then(|name| name.to_str()) == Some("bisect-state.json") {
-                "run 'ord doctor' to inspect repository health, 'ord verify --repair' to back up .ord and remove the damaged file, or 'ord bisect reset --force' to clear it directly"
-            } else {
-                "run 'ord doctor' to inspect repository health, or 'ord verify --repair --dry-run' and 'ord verify --repair' to rebuild damaged local metadata"
-            },
+            metadata_hint::corrupt_local_metadata_hint(path),
         ),
         CliError::Io { path, source } => CliDiagnostic::with_hint(
             format!("{}: {}", escape_path(path), format_io_summary(source)),
@@ -994,6 +990,7 @@ mod artifact;
 #[cfg(test)]
 mod extra_tests;
 mod forge;
+mod metadata_hint;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
