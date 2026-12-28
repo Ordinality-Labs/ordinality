@@ -9,10 +9,24 @@
   display: grid;
   grid-template-columns: minmax(0, 240fr) minmax(0, 460fr) minmax(0, 578fr);
   flex: 1;
-  min-height: calc(100vh - 120px);
+  min-height: 0;
   background: var(--panel);
   border-left: 1px solid var(--hairline);
   border-right: 1px solid var(--hairline);
+}
+
+@media (min-width: 961px) {
+  .al-workbench-grid {
+    height: var(--desktop-view-h);
+    max-height: var(--desktop-view-h);
+    overflow: hidden;
+  }
+
+  .al-workbench-grid > * {
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+  }
 }
 
 #view-action-log .is-hidden {

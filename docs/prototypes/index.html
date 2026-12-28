@@ -308,7 +308,7 @@
           </section>
           <!-- 3. Right Offline Proof & Receipt Pane (compact 260px, collapsible) -->
           <aside class="resolver-right wb-rail" id="resolver-proof-rail" aria-label="Offline Proof and Receipt">
-            <div>
+            <div class="resolver-proof-body">
               <div class="rail-header">
                 <h2 class="section-label">OFFLINE PROOF &amp; RECEIPT</h2>
                 <button type="button" class="btn btn-sm" id="collapse-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" title="Hide Proof Rail">Collapse</button>
@@ -321,22 +321,21 @@
                 </div>
                 <div class="proof-rail-status" id="resolver-proof-verify-status" aria-live="polite">Verified offline: PASS</div>
               </div>
-              <div class="kv-table">
-                <div class="kv-row">
-                  <span class="kv-label">PCC Bundle ID</span>
-                  <span class="kv-val" id="resolver-proof-id">pcc_8f2a9c41</span>
+              <div class="receipt-list">
+                <div class="receipt-row receipt-row-split">
+                  <div class="receipt-row-stack"><span class="receipt-row-label">PCC Bundle ID</span><span class="receipt-row-val" id="resolver-proof-id">pcc_8f2a9c41</span></div>
+                  <button type="button" class="btn btn-sm receipt-copy-btn" id="resolver-copy-bundle-btn">Copy</button>
                 </div>
-                <div class="kv-row">
-                  <span class="kv-label">ML-DSA-87 + ECDSA P-384 signature check</span>
-                  <span class="badge badge-accent badge-mono" id="resolver-proof-sig">PASS</span>
+                <div class="receipt-row">
+                  <button type="button" class="receipt-row-btn" id="resolver-proof-sig-btn" aria-expanded="false" aria-controls="resolver-proof-sig-detail"><span class="receipt-row-title">ML-DSA-87 + ECDSA P-384 signature check</span><span class="receipt-row-meta"><span class="badge badge-accent badge-mono" id="resolver-proof-sig">PASS</span><span class="receipt-row-chevron" id="resolver-proof-sig-chevron" aria-hidden="true">&#9662;</span></span></button>
+                  <div class="receipt-row-detail" id="resolver-proof-sig-detail" hidden>Key: agent-runner-04 &middot; Verified offline</div>
                 </div>
-                <div class="kv-row">
-                  <span class="kv-label">SHA-384 tree hash match</span>
-                  <span class="badge badge-accent badge-mono" id="resolver-proof-hash">PASS</span>
+                <div class="receipt-row">
+                  <button type="button" class="receipt-row-btn" id="resolver-proof-hash-btn" aria-expanded="false" aria-controls="resolver-proof-hash-detail"><span class="receipt-row-title">SHA-384 tree hash match</span><span class="receipt-row-meta"><span class="badge badge-accent badge-mono" id="resolver-proof-hash">PASS</span><span class="receipt-row-action" id="resolver-proof-hash-action">Inspect</span></span></button>
+                  <div class="receipt-row-detail" id="resolver-proof-hash-detail" hidden>matches working-copy snapshot</div>
                 </div>
-                <div class="kv-row">
-                  <span class="kv-label">Local warrant scope</span>
-                  <span class="kv-val" id="resolver-proof-scope">src/auth/*</span>
+                <div class="receipt-row">
+                  <button type="button" class="receipt-row-btn" id="resolver-proof-scope-btn"><span class="receipt-row-stack"><span class="receipt-row-label">Local warrant scope</span><span class="receipt-row-val" id="resolver-proof-scope">src/auth/*</span></span><span class="receipt-row-link">Open Scope &rarr;</span></button>
                 </div>
               </div>
               <div class="attestation-box">
@@ -1317,7 +1316,7 @@
   <script src="./fixtures.js"></script>
   <script src="./repo-fixtures.js"></script><script src="./repo-fixtures-auth-v2.js"></script><script src="./repo-fixtures-core-sdk.js"></script><script src="./shell-bus.js"></script>
   <script src="./view-agent-ops.js"></script><script src="./view-trust-hosted-controls.js"></script><script src="./view-trust-hosted.js"></script>
-  <script src="./cli-drawer.js"></script><script src="./app.js"></script>
+  <script src="./cli-drawer.js"></script><script src="./resolver-receipt.js"></script><script src="./app.js"></script>
   <script src="./pr-workbench.js"></script>
 </body>
 </html>

@@ -3,7 +3,6 @@
 //! recording so `ord undo` and `ord verify` work cleanly.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -54,10 +53,20 @@ pub(crate) fn run_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Res
     if args.continue_rebase {
         return continue_rebase(args, ctx);
     }
-    start_interactive_rebase(args, ctx)
+    start_interactive_rebase_with_terminal(args, ctx, ctx.stdin_is_interactive())
 }
 
-fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn start_interactive_rebase_with_terminal(
+    args: &RebaseArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+) -> Result<(), CliError> {
+    if args.interactive && ctx.is_non_interactive_enforced() {
+        return Err(CliError::interactive_required(
+            "ord rebase -i/--interactive cannot launch an interactive editor in non-interactive mode",
+            REBASE_INTERACTIVE_HINT,
+        ));
+    }
     // Phase 1: prepare snapshot, collect commits to rebase, and resolve editor
     // while holding the repo lock, then release the lock before `$EDITOR`.
     let (editor_spec, original_view_id, dest_id, commits_with_summaries, trailing_empty_wc) = {
@@ -74,7 +83,7 @@ fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), C
             Some(resolve_interactive_editor_for_repo(
                 &repo,
                 ctx,
-                io::stdin().is_terminal(),
+                is_terminal,
                 "ord rebase -i/--interactive",
                 REBASE_INTERACTIVE_HINT,
             )?)
@@ -489,7 +498,7 @@ fn execute_todo_state(
                         Some(resolve_interactive_editor_for_repo(
                             &repo,
                             ctx,
-                            io::stdin().is_terminal(),
+                            ctx.stdin_is_interactive(),
                             "ord rebase -i/--interactive (reword)",
                             REBASE_INTERACTIVE_HINT,
                         )?)
@@ -583,7 +592,7 @@ fn execute_todo_state(
                     let spec = resolve_interactive_editor_for_repo(
                         &repo,
                         ctx,
-                        io::stdin().is_terminal(),
+                        ctx.stdin_is_interactive(),
                         "ord rebase -i/--interactive (squash)",
                         REBASE_INTERACTIVE_HINT,
                     )?;
@@ -901,3 +910,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod non_interactive_tests;
