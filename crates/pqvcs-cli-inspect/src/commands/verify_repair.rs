@@ -325,11 +325,9 @@ pub(super) fn run_repair_confirmation(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> Result<bool, CliError> {
+    ctx.require_interactive_confirmation(yes, is_terminal)?;
     if yes {
         return Ok(true);
-    }
-    if ctx.is_json() || !ctx.is_interactive(is_terminal) {
-        return Err(CliError::NeedsYes);
     }
     output
         .write_all(prompt.as_bytes())
