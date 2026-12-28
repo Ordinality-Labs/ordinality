@@ -1,6 +1,16 @@
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::*;
+use crate::commands::RunContext;
+use crate::CliError;
+
+#[cfg(unix)]
+use super::ensure_ssh_keypair;
+use super::{
+    default_ssh_key_path, detect_pqvcs_sign_program, setup_signing, SetupSigningArgs,
+    SetupSigningFormat,
+};
 
 #[test]
 fn setup_signing_dry_run_and_apply_configures_local_git_repo() {

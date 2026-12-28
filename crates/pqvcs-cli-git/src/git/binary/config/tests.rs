@@ -3,9 +3,10 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::test_env::EnvGuard;
 
-use super::*;
+use super::Git;
 
 struct TempDir(PathBuf);
 
