@@ -50,7 +50,7 @@ enum PlannedRepair {
     StaleGitLock {
         lock_name: &'static str,
         lock_path: PathBuf,
-        dot_git: PathBuf,
+        parent_dir: PathBuf,
     },
     MissingLinkedWorkspace {
         ws_id: String,
@@ -502,10 +502,9 @@ fn build_repair_plan(
     //    are auto-repairable when `.ord/lock` is idle; foreign Git locks use
     //    `O_CREAT | O_EXCL` without advisory locks and are never auto-removed.
     if colocate::is_colocated(repo)
-        && let Ok(dot_git) = colocate::validate_dot_git(repo.root())
+        && let Ok(git_dirs) = colocate::resolve_git_dirs(repo.root())
     {
-        for lock_name in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
-            let lock_path = dot_git.join(lock_name);
+        for (lock_name, lock_path, parent_dir) in git_dirs.lock_paths() {
             let Ok(meta) = fs::symlink_metadata(&lock_path) else {
                 continue;
             };
@@ -534,7 +533,7 @@ fn build_repair_plan(
                             plan.repairable.push(PlannedRepair::StaleGitLock {
                                 lock_name,
                                 lock_path,
-                                dot_git: dot_git.clone(),
+                                parent_dir: parent_dir.to_path_buf(),
                             });
                         }
                     }
@@ -821,7 +820,7 @@ fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOutcome, CliEr
         PlannedRepair::StaleGitLock {
             lock_name,
             lock_path,
-            dot_git,
+            parent_dir,
         } => {
             // Re-verify that no active ord writer acquired `.ord/lock` in the meantime.
             match Repo::open_read_only_nonblocking(repo.root()) {
@@ -891,7 +890,7 @@ fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOutcome, CliEr
                 }
                 Err(source) => return Err(CliError::io(lock_path, source)),
             }
-            let _ = flush_dir(dot_git);
+            let _ = flush_dir(parent_dir);
             Ok(ApplyOutcome::Repaired)
         }
         PlannedRepair::MissingLinkedWorkspace {
