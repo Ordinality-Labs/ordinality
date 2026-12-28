@@ -33,6 +33,8 @@ unicode-width.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+# Unify `libc` target features (`default,std`) with `--workspace` so single-crate CLI builds reuse cached artifacts.
+libc.workspace = true
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
