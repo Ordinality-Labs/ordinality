@@ -10,6 +10,7 @@ on:
       - ".github/workflows/pages.yml"
       - "scripts/automation/check_book_links.py"
       - "scripts/automation/check_pages_enabled.py"
+      - "scripts/automation/mdbook_link_rewriter.py"
   workflow_dispatch:
 
 permissions:
