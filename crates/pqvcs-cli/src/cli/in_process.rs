@@ -7,7 +7,7 @@ use clap::error::ErrorKind;
 
 use super::fast_path::FastPathCommand;
 use super::{
-    color, dispatch, expand_cli_aliases_with_state, help_topic_text, json_command, match_fast_path,
+    color, dispatch, expand_cli_aliases_with_state, help, json_command, match_fast_path,
     run_fast_path, run_with_sinks, startup_prefs_mode, Command, FastPath, StartupPrefsMode,
     StartupState, StartupUiContext,
 };
@@ -158,8 +158,21 @@ where
 
     let mut startup_state = StartupState::new(Some(caller_cwd));
     if let Some(rest) = raw_args.get(1..) {
-        if let Some(topic_text) = help_topic_text(rest) {
-            let _ = base_ctx.write_stdout(topic_text);
+        if let Some(topic_req) = help::parse_help_topic(rest) {
+            let presentation = Presentation::resolve_with_tty_probes_and_prefs(
+                topic_req.color,
+                topic_req.no_pager,
+                None,
+                topic_req.json,
+                topic_req.verbosity(),
+                &UiPreferences::default(),
+                || base_ctx.stdout_is_terminal(),
+                || base_ctx.stderr_is_terminal(),
+            );
+            if !presentation.is_quiet() {
+                let rendered = help::format_help_topic(topic_req.topic, presentation.style());
+                let _ = base_ctx.write_stdout(&rendered);
+            }
             return InProcessOutput {
                 exit_code: 0,
                 stdout: stdout_buf.take_bytes(),
