@@ -1,12 +1,15 @@
 //! Native dynamic shell completion engine backed by `clap_complete` and
 //! strictly read-only, non-blocking repository queries.
 
+use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 use clap::{Args, Command as ClapCommand};
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
+use clap_complete::env::Shells;
 use clap_complete::CompleteEnv;
 use pqvcs_cli_core::helpers::{load_change_from_store, load_view};
 use pqvcs_cli_core::ops::OpIndex;
@@ -386,6 +389,34 @@ pub(super) fn build_completion_command(scope: CompletionScope) -> ClapCommand {
     }
 }
 
+thread_local! {
+    static COMPLETION_CWD: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+struct CompletionCwdGuard(Option<PathBuf>);
+
+impl CompletionCwdGuard {
+    fn enter(cwd: &Path) -> Self {
+        let prev = COMPLETION_CWD.with(|slot| slot.replace(Some(cwd.to_path_buf())));
+        Self(prev)
+    }
+}
+
+impl Drop for CompletionCwdGuard {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        COMPLETION_CWD.with(|slot| {
+            slot.replace(prev);
+        });
+    }
+}
+
+fn completion_cwd() -> Option<PathBuf> {
+    COMPLETION_CWD
+        .with(|slot| slot.borrow().clone())
+        .or_else(|| std::env::current_dir().ok())
+}
+
 /// Handles a dynamic shell completion invocation when `COMPLETE` is set in the
 /// environment, before alias expansion or normal command dispatch.
 ///
@@ -405,6 +436,121 @@ pub(super) fn try_handle_env_completion() -> bool {
     let _ = CompleteEnv::with_factory(|| build_completion_command(scope))
         .bin("ord")
         .try_complete(raw_args, current_dir.as_deref());
+    true
+}
+
+/// In-process counterpart to [`try_handle_env_completion`] that reads
+/// `COMPLETE`, `_CLAP_COMPLETE_INDEX`, and `_CLAP_IFS` from thread-local test
+/// env overrides and resolves repositories against `cwd` without mutating
+/// process-global environment variables or working directory.
+pub(super) fn try_handle_env_completion_in_process(
+    raw_args: &[OsString],
+    cwd: &Path,
+    stdout: &mut Vec<u8>,
+) -> bool {
+    let Some(val) = pqvcs_cli_core::env::var_os("COMPLETE") else {
+        return false;
+    };
+    if val.is_empty() || val == OsStr::new("0") {
+        return false;
+    }
+    let complete_index = pqvcs_cli_core::env::var_os("_CLAP_COMPLETE_INDEX");
+    let scope = classify_completion_scope(raw_args, &val, complete_index.as_deref());
+    let _cwd_guard = CompletionCwdGuard::enter(cwd);
+    let mut cmd = build_completion_command(scope);
+    cmd.build();
+
+    let mut args: Vec<OsString> = raw_args.to_vec();
+    let completer = if args.is_empty() {
+        OsString::from("ord")
+    } else {
+        args.remove(0)
+    };
+    let escape_index = args
+        .iter()
+        .position(|a| *a == "--")
+        .map(|i| i.saturating_add(1))
+        .unwrap_or(args.len());
+    args.drain(0..escape_index);
+
+    let shells = Shells::builtins();
+    let shell_key = Path::new(&val)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .or_else(|| val.to_str())
+        .unwrap_or_default();
+    let Some(shell) = shells.completer(shell_key) else {
+        return true;
+    };
+    if args.is_empty() {
+        let completer_str = completer.to_string_lossy();
+        let _ = shell.write_registration("COMPLETE", "ord", "ord", &completer_str, stdout);
+        return true;
+    }
+
+    let ifs = pqvcs_cli_core::env::var("_CLAP_IFS").ok();
+    let shell_name = shell.name();
+    let index: usize = if matches!(shell_name, "fish" | "powershell") {
+        args.len().saturating_sub(1)
+    } else {
+        complete_index
+            .as_deref()
+            .and_then(|v| v.to_str())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default()
+    };
+    if shell_name == "zsh" && args.len() == index {
+        args.push(OsString::new());
+    }
+    let Ok(completions) = clap_complete::engine::complete(&mut cmd, args, index, Some(cwd)) else {
+        return true;
+    };
+    match shell_name {
+        "bash" | "elvish" => {
+            for (i, candidate) in completions.iter().enumerate() {
+                if i != 0 {
+                    let _ = write!(stdout, "{}", ifs.as_deref().unwrap_or("\n"));
+                }
+                let _ = write!(stdout, "{}", candidate.get_value().to_string_lossy());
+            }
+        }
+        "fish" | "powershell" => {
+            for candidate in &completions {
+                let _ = write!(stdout, "{}", candidate.get_value().to_string_lossy());
+                if let Some(help) = candidate.get_help() {
+                    let _ = write!(
+                        stdout,
+                        "\t{}",
+                        help.to_string().lines().next().unwrap_or_default()
+                    );
+                }
+                let _ = writeln!(stdout);
+            }
+        }
+        "zsh" => {
+            for (i, candidate) in completions.iter().enumerate() {
+                if i != 0 {
+                    let _ = write!(stdout, "{}", ifs.as_deref().unwrap_or("\n"));
+                }
+                let val = candidate
+                    .get_value()
+                    .to_string_lossy()
+                    .replace('\\', "\\\\")
+                    .replace(':', "\\:");
+                let _ = write!(stdout, "{val}");
+                if let Some(help) = candidate.get_help() {
+                    let help_line = help
+                        .to_string()
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .replace('\\', "\\\\");
+                    let _ = write!(stdout, ":{help_line}");
+                }
+            }
+        }
+        _ => {}
+    }
     true
 }
 
@@ -552,7 +698,7 @@ fn describe_target(repo: &Repo, rev_id: &ObjectId, kind: &str) -> String {
 
 /// Completes local branch names from the current repository view.
 fn complete_branches(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_branches_in_dir(&cwd, current)
@@ -581,7 +727,7 @@ pub(crate) fn complete_branches_in_dir(cwd: &Path, current: &OsStr) -> Vec<Compl
 
 /// Completes lightweight tag names from the current repository view.
 fn complete_tags(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_tags_in_dir(&cwd, current)
@@ -611,7 +757,7 @@ pub(crate) fn complete_tags_in_dir(cwd: &Path, current: &OsStr) -> Vec<Completio
 /// Completes revision targets: `@`, `@-`, local branches, `tag:<name>` entries,
 /// and a bounded set of recent change and revision prefixes.
 fn complete_revisions(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_revisions_in_dir(&cwd, current)
@@ -735,7 +881,7 @@ pub(crate) fn complete_config_keys(current: &OsStr) -> Vec<CompletionCandidate> 
 
 /// Completes tracked secondary workspace names from the current repository view.
 fn complete_workspaces(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_workspaces_in_dir(&cwd, current)
@@ -765,7 +911,7 @@ pub(crate) fn complete_workspaces_in_dir(cwd: &Path, current: &OsStr) -> Vec<Com
 /// Completes active signed stashes (both `stash@{N}` and named stashes) plus
 /// legacy `.ord/shelves/*.json` entries without blocking on `.ord/lock`.
 fn complete_stashes(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     let Some(prefix) = current.to_str() else {

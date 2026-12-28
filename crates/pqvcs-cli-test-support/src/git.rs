@@ -439,17 +439,28 @@ where
     ord.run_in_process_with_env(cwd, args, &env_entries)
 }
 
+/// Runs `ord` in-process in `cwd` with the same Git isolation environment as
+/// [`ord_command`].
+pub fn run_ord_in_process_in(ord: &OrdHarness, cwd: &Path, args: &[&str]) -> Output {
+    run_ord_in_process_with_env(ord, cwd, args, &[])
+}
+
+/// Runs `ord` in-process in `cwd` with Git isolation and asserts success.
+pub fn ok_ord_in_process_in(ord: &OrdHarness, cwd: &Path, args: &[&str]) -> Output {
+    let out = run_ord_in_process_in(ord, cwd, args);
+    assert!(out.status.success(), "ord {args:?}: {out:?}");
+    out
+}
+
 /// Runs `ord` in-process in `ord.work()` with the same Git isolation
 /// environment as [`ord_command`].
 pub fn run_ord_in_process(ord: &OrdHarness, args: &[&str]) -> Output {
-    run_ord_in_process_with_env(ord, &ord.work(), args, &[])
+    run_ord_in_process_in(ord, &ord.work(), args)
 }
 
 /// Runs `ord` in-process with Git isolation and asserts success.
 pub fn ok_ord_in_process(ord: &OrdHarness, args: &[&str]) -> Output {
-    let out = run_ord_in_process(ord, args);
-    assert!(out.status.success(), "ord {args:?}: {out:?}");
-    out
+    ok_ord_in_process_in(ord, &ord.work(), args)
 }
 
 pub fn ok(mut command: Command) -> Output {
