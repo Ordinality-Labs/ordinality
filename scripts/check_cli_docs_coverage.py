@@ -21,20 +21,26 @@ from pathlib import Path
 from typing import NamedTuple
 
 try:
+    from scripts.cli_docs_drift import (
+        check_docs_readme_command_count, check_readme_command_count_and_visibility,
+    )
     from scripts.cli_docs_parity import (
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
         build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
-        check_extra_cli_docs, check_guide_subcommands_and_flags, check_pqvcs_sign_docs,
-        extract_action_readme_io, extract_action_yaml_io,
+        check_extra_cli_docs, check_guide_detail_parity, check_guide_subcommands_and_flags,
+        check_pqvcs_sign_docs, extract_action_readme_io, extract_action_yaml_io,
         extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
         load_clap_cli_schema, load_clap_cli_schema_details,
     )
 except ModuleNotFoundError:
+    from cli_docs_drift import (  # type: ignore[import-not-found,no-redef]
+        check_docs_readme_command_count, check_readme_command_count_and_visibility,
+    )
     from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
         build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
-        check_extra_cli_docs, check_guide_subcommands_and_flags, check_pqvcs_sign_docs,
-        extract_action_readme_io, extract_action_yaml_io,
+        check_extra_cli_docs, check_guide_detail_parity, check_guide_subcommands_and_flags,
+        check_pqvcs_sign_docs, extract_action_readme_io, extract_action_yaml_io,
         extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
         load_clap_cli_schema, load_clap_cli_schema_details,
     )
@@ -742,6 +748,7 @@ def check_coverage_details(
     extra_cli_docs: tuple[Path, ...] | None = None,
     include_onramp_and_actions: bool | None = None,
     command_reference: Path | None = None,
+    docs_readme: Path | None = None,
 ) -> CoverageResult:
     """Return (cli_commands, documented_map, visible_surface, hidden_commands, errors)."""
     errors: list[str] = []
@@ -901,6 +908,7 @@ def check_coverage_details(
                         if sub not in visible_subs:
                             errors.append(f"{cmd_ref_label} `ord {cmd}` row lists removed or unknown subcommand `ord {cmd} {sub}`.")
 
+        errors.extend(check_readme_command_count_and_visibility(readme_text, set(visible_surface), hidden_commands))
         resolved_action_readmes = discover_action_readmes(root) if action_readmes is None else action_readmes
         for action_readme in resolved_action_readmes:
             if not action_readme.is_file():
@@ -913,6 +921,10 @@ def check_coverage_details(
     else:
         errors.append(f"README not found: {readme.as_posix()}")
 
+    resolved_docs_readme = docs_readme if docs_readme is not None else (root / "docs" / "README.md")
+    if docs_readme is not None or root.resolve() == ROOT.resolve() or resolved_docs_readme.is_file():
+        errors.extend(check_docs_readme_command_count(resolved_docs_readme, len(visible_surface)))
+
     run_onramp_checks = (
         root.resolve() == ROOT.resolve()
         if include_onramp_and_actions is None
@@ -920,6 +932,7 @@ def check_coverage_details(
     )
     if run_onramp_checks:
         errors.extend(check_onramp_and_actions_parity(root=root, sign_surface=parsed_sign_surface))
+        errors.extend(check_guide_detail_parity(root=root, commands=ord_commands))
 
     return CoverageResult(
         cli_commands=cli_commands,

@@ -15,7 +15,8 @@ use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
 use crate::commands::file::{
-    FileAnnotateArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
+    FileAnnotateArgs, FileCheckIgnoreArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
+    FileTrackArgs, FileUntrackArgs,
 };
 use crate::commands::git::{
     CloneArgs, ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PullArgs, PushArgs,
@@ -39,12 +40,12 @@ use crate::commands::shelve::{
 };
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::workspace::{
-    WorkspaceAddArgs, WorkspaceCommand, WorkspaceForgetArgs, WorkspaceListArgs,
-    WorkspaceUpdateStaleArgs,
+    WorkspaceAddArgs, WorkspaceCommand, WorkspaceForgetArgs, WorkspaceListArgs, WorkspacePruneArgs,
+    WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs, WorkspaceUpdateStaleArgs,
 };
 use pqvcs_cli_agent::commands::agent::{
-    AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
-    AgentShowArgs,
+    AgentArgs, AgentCheckpointArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs,
+    AgentPolicyArgs, AgentReviewArgs, AgentRollbackArgs, AgentShowArgs,
 };
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -127,6 +128,9 @@ pub(in crate::cli) enum NestedChild {
     FileShow,
     FileList,
     FileSearch,
+    FileUntrack,
+    FileTrack,
+    FileCheckIgnore,
     TagList,
     TagSet,
     TagDelete,
@@ -146,7 +150,11 @@ pub(in crate::cli) enum NestedChild {
     RehearsePr,
     WorkspaceAdd,
     WorkspaceList,
+    WorkspaceRoot,
+    WorkspaceRename,
+    WorkspaceRemove,
     WorkspaceForget,
+    WorkspacePrune,
     WorkspaceUpdateStale,
     ShelvePush,
     ShelveList,
@@ -166,6 +174,9 @@ pub(in crate::cli) enum NestedChild {
     AgentDiff,
     AgentPolicy,
     AgentClose,
+    AgentReview,
+    AgentCheckpoint,
+    AgentRollback,
     BranchList,
     BranchCreate,
     BranchSet,
@@ -246,6 +257,9 @@ impl NestedChild {
             (TopCommand::File, "show") => Some(Self::FileShow),
             (TopCommand::File, "list") => Some(Self::FileList),
             (TopCommand::File, "search") => Some(Self::FileSearch),
+            (TopCommand::File, "untrack") => Some(Self::FileUntrack),
+            (TopCommand::File, "track") => Some(Self::FileTrack),
+            (TopCommand::File, "check-ignore") => Some(Self::FileCheckIgnore),
             (TopCommand::Tag, "list") => Some(Self::TagList),
             (TopCommand::Tag, "set") => Some(Self::TagSet),
             (TopCommand::Tag, "delete") => Some(Self::TagDelete),
@@ -265,7 +279,11 @@ impl NestedChild {
             (TopCommand::Rehearse, "pr") => Some(Self::RehearsePr),
             (TopCommand::Workspace, "add") => Some(Self::WorkspaceAdd),
             (TopCommand::Workspace, "list") => Some(Self::WorkspaceList),
+            (TopCommand::Workspace, "root") => Some(Self::WorkspaceRoot),
+            (TopCommand::Workspace, "rename") => Some(Self::WorkspaceRename),
+            (TopCommand::Workspace, "remove") => Some(Self::WorkspaceRemove),
             (TopCommand::Workspace, "forget") => Some(Self::WorkspaceForget),
+            (TopCommand::Workspace, "prune") => Some(Self::WorkspacePrune),
             (TopCommand::Workspace, "update-stale") => Some(Self::WorkspaceUpdateStale),
             (TopCommand::Shelve, "push") => Some(Self::ShelvePush),
             (TopCommand::Shelve, "list") => Some(Self::ShelveList),
@@ -285,6 +303,9 @@ impl NestedChild {
             (TopCommand::Agent, "diff") => Some(Self::AgentDiff),
             (TopCommand::Agent, "policy") => Some(Self::AgentPolicy),
             (TopCommand::Agent, "close") => Some(Self::AgentClose),
+            (TopCommand::Agent, "review") => Some(Self::AgentReview),
+            (TopCommand::Agent, "checkpoint") => Some(Self::AgentCheckpoint),
+            (TopCommand::Agent, "rollback") => Some(Self::AgentRollback),
             (TopCommand::Branch, "list") => Some(Self::BranchList),
             (TopCommand::Branch, "create") => Some(Self::BranchCreate),
             (TopCommand::Branch, "set") => Some(Self::BranchSet),
@@ -372,6 +393,11 @@ impl NestedChild {
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
             Self::FileList => FileListArgs::augment_args(ClapCommand::new("list")),
             Self::FileSearch => FileSearchArgs::augment_args(ClapCommand::new("search")),
+            Self::FileUntrack => FileUntrackArgs::augment_args(ClapCommand::new("untrack")),
+            Self::FileTrack => FileTrackArgs::augment_args(ClapCommand::new("track")),
+            Self::FileCheckIgnore => {
+                FileCheckIgnoreArgs::augment_args(ClapCommand::new("check-ignore"))
+            }
             Self::TagList => TagListArgs::augment_args(ClapCommand::new("list")),
             Self::TagSet => TagSetArgs::augment_args(ClapCommand::new("set")),
             Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
@@ -393,7 +419,11 @@ impl NestedChild {
             Self::RehearsePr => PrArgs::augment_args(ClapCommand::new("pr")),
             Self::WorkspaceAdd => WorkspaceAddArgs::augment_args(ClapCommand::new("add")),
             Self::WorkspaceList => WorkspaceListArgs::augment_args(ClapCommand::new("list")),
+            Self::WorkspaceRoot => WorkspaceRootArgs::augment_args(ClapCommand::new("root")),
+            Self::WorkspaceRename => WorkspaceRenameArgs::augment_args(ClapCommand::new("rename")),
+            Self::WorkspaceRemove => WorkspaceRemoveArgs::augment_args(ClapCommand::new("remove")),
             Self::WorkspaceForget => WorkspaceForgetArgs::augment_args(ClapCommand::new("forget")),
+            Self::WorkspacePrune => WorkspacePruneArgs::augment_args(ClapCommand::new("prune")),
             Self::WorkspaceUpdateStale => {
                 WorkspaceUpdateStaleArgs::augment_args(ClapCommand::new("update-stale"))
             }
@@ -415,6 +445,11 @@ impl NestedChild {
             Self::AgentDiff => AgentDiffArgs::augment_args(ClapCommand::new("diff")),
             Self::AgentPolicy => AgentPolicyArgs::augment_args(ClapCommand::new("policy")),
             Self::AgentClose => AgentCloseArgs::augment_args(ClapCommand::new("close")),
+            Self::AgentReview => AgentReviewArgs::augment_args(ClapCommand::new("review")),
+            Self::AgentCheckpoint => {
+                AgentCheckpointArgs::augment_args(ClapCommand::new("checkpoint"))
+            }
+            Self::AgentRollback => AgentRollbackArgs::augment_args(ClapCommand::new("rollback")),
             Self::BranchList => BranchListArgs::augment_args(ClapCommand::new("list")),
             Self::BranchCreate => BranchCreateArgs::augment_args(ClapCommand::new("create")),
             Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
@@ -500,6 +535,11 @@ impl NestedChild {
             Self::FileShow => "Print the raw contents of a file at a revision without modifying the working copy",
             Self::FileList => "List tracked files in a revision tree in sorted order",
             Self::FileSearch => "Search tracked text files in a revision tree for a pattern",
+            Self::FileUntrack => "Stop tracking ignored files in `@` while keeping them on disk",
+            Self::FileTrack => "Snapshot untracked or oversized files into `@` without running `ord save`",
+            Self::FileCheckIgnore => {
+                "Check which ignore rule matches a path and whether it is tracked (read-only)"
+            }
             Self::TagList => "List lightweight tags in the current view",
             Self::TagSet => "Create or move a lightweight tag pointing to a saved revision",
             Self::TagDelete => "Delete a lightweight tag from the current view",
@@ -519,7 +559,11 @@ impl NestedChild {
             Self::RehearsePr => "Inspect one pull request or merge request's metadata and diff via `gh`/`glab` (read-only)",
             Self::WorkspaceAdd => "Add a new secondary workspace (and linked Git worktree when colocated)",
             Self::WorkspaceList => "List workspaces tracked in the repository View",
+            Self::WorkspaceRoot => "Print the root directory path of the current or named workspace",
+            Self::WorkspaceRename => "Rename a secondary workspace in the View, local registry, and workspace pointer",
+            Self::WorkspaceRemove => "Remove a secondary workspace directory, registry entry, and View entry",
             Self::WorkspaceForget => "Stop tracking a secondary workspace in the repository View",
+            Self::WorkspacePrune => "Prune stale secondary workspaces whose directories no longer exist on disk",
             Self::WorkspaceUpdateStale => "Update a stale workspace working copy to match its current revision in the View",
             Self::ShelvePush => "Snapshot uncommitted edits into a named signed stash and restore the working copy to `@-`",
             Self::ShelveList => "List active signed stashes and any legacy local shelves",
@@ -539,6 +583,11 @@ impl NestedChild {
             Self::AgentDiff => "Show unified diffs or file stats for one agent run",
             Self::AgentPolicy => "Show the resolved effective agent guardrails and their source layers",
             Self::AgentClose => "Explicitly close one or all dead agent runs",
+            Self::AgentReview => {
+                "Interactively review hunks from a finished agent run and optionally save"
+            }
+            Self::AgentCheckpoint => "Create or list named checkpoints for an agent run",
+            Self::AgentRollback => "Roll back an agent run to a named checkpoint or run start",
             Self::BranchList => "List local branches in the current view",
             Self::BranchCreate => "Create a new local branch pointing to a saved revision",
             Self::BranchSet => "Create or move a local branch pointing to a saved revision",
@@ -695,6 +744,15 @@ impl NestedChild {
             Self::FileSearch => Command::File(FileCommand::Search(
                 FileSearchArgs::from_arg_matches(matches)?,
             )),
+            Self::FileUntrack => Command::File(FileCommand::Untrack(
+                FileUntrackArgs::from_arg_matches(matches)?,
+            )),
+            Self::FileTrack => Command::File(FileCommand::Track(FileTrackArgs::from_arg_matches(
+                matches,
+            )?)),
+            Self::FileCheckIgnore => Command::File(FileCommand::CheckIgnore(
+                FileCheckIgnoreArgs::from_arg_matches(matches)?,
+            )),
             Self::TagList => {
                 Command::Tag(TagCommand::List(TagListArgs::from_arg_matches(matches)?))
             }
@@ -750,8 +808,20 @@ impl NestedChild {
             Self::WorkspaceList => Command::Workspace(WorkspaceCommand::List(
                 WorkspaceListArgs::from_arg_matches(matches)?,
             )),
+            Self::WorkspaceRoot => Command::Workspace(WorkspaceCommand::Root(
+                WorkspaceRootArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspaceRename => Command::Workspace(WorkspaceCommand::Rename(
+                WorkspaceRenameArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspaceRemove => Command::Workspace(WorkspaceCommand::Remove(
+                WorkspaceRemoveArgs::from_arg_matches(matches)?,
+            )),
             Self::WorkspaceForget => Command::Workspace(WorkspaceCommand::Forget(
                 WorkspaceForgetArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspacePrune => Command::Workspace(WorkspaceCommand::Prune(
+                WorkspacePruneArgs::from_arg_matches(matches)?,
             )),
             Self::WorkspaceUpdateStale => Command::Workspace(WorkspaceCommand::UpdateStale(
                 WorkspaceUpdateStaleArgs::from_arg_matches(matches)?,
@@ -809,6 +879,15 @@ impl NestedChild {
             )),
             Self::AgentClose => agent_subcommand(AgentCommand::Close(
                 AgentCloseArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentReview => agent_subcommand(AgentCommand::Review(
+                AgentReviewArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentCheckpoint => agent_subcommand(AgentCommand::Checkpoint(
+                AgentCheckpointArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentRollback => agent_subcommand(AgentCommand::Rollback(
+                AgentRollbackArgs::from_arg_matches(matches)?,
             )),
             Self::BranchList => Command::Branch(BranchArgs {
                 subcommand: Some(BranchCommand::List(BranchListArgs::from_arg_matches(

@@ -61,6 +61,8 @@ struct DiscoveredStack {
     trailing_wc: Option<ObjectId>,
 }
 
+const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interactive', or re-run in an interactive terminal without '--non-interactive'";
+
 /// Snapshot of the interactive rebase scope collected under `LockMode::Read`
 /// before releasing all locks to run the external editor.
 struct PreparedInteractive {
@@ -102,7 +104,13 @@ pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<
         super::super::bisect::refuse_bisect_in_progress(&repo)?;
         refuse_git_in_progress(&repo, args.force)?;
 
-        let editor_spec = resolve_interactive_editor(&repo, is_terminal)?;
+        let editor_spec = editor::resolve_interactive_editor_for_repo(
+            &repo,
+            ctx,
+            is_terminal,
+            "ord rebase -i/--interactive",
+            REBASE_INTERACTIVE_HINT,
+        )?;
 
         let idx = super::super::open_index_read_only(&repo)?;
         let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -199,46 +207,6 @@ pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<
     )
 }
 
-fn resolve_interactive_editor(repo: &Repo, is_terminal: bool) -> Result<EditorCommand, CliError> {
-    if !is_terminal && !has_explicit_editor(repo)? {
-        return Err(CliError::Editor(
-            "ord rebase -i/--interactive requires an interactive terminal or an explicitly configured editor ($VISUAL, $EDITOR, or core.editor)"
-                .to_owned(),
-        ));
-    }
-    editor::resolve_editor_for_repo(repo)
-}
-
-fn has_explicit_editor(repo: &Repo) -> Result<bool, CliError> {
-    let has_env = |var: &str| {
-        crate::env::var(var)
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty())
-    };
-    if has_env("VISUAL") || has_env("EDITOR") {
-        return Ok(true);
-    }
-    let prefs = crate::prefs::LayeredPreferences::load(Some(repo.dir()))?;
-    if prefs
-        .local()
-        .get(&crate::prefs::PrefKey::CoreEditor)
-        .or_else(|| prefs.global().get(&crate::prefs::PrefKey::CoreEditor))
-        .is_some_and(|v| !v.trim().is_empty())
-    {
-        return Ok(true);
-    }
-    if pqvcs_cli_git::git::colocate::is_colocated(repo)
-        && let Ok(pqvcs_cli_git::git::config::FoundGitConfig::Ready(_, git_config)) =
-            pqvcs_cli_git::git::config::find_and_read_read_only(repo)
-        && let Some(bytes) = git_config.editor
-        && let Ok(s) = String::from_utf8(bytes)
-        && !s.trim().is_empty()
-    {
-        return Ok(true);
-    }
-    Ok(false)
-}
-
 struct TempTodoDir(PathBuf);
 
 impl Drop for TempTodoDir {
@@ -273,7 +241,13 @@ fn edit_todo_file(spec: &EditorCommand, initial_template: &str) -> Result<String
     let todo_path = tmp.0.join("ORD_REBASE_TODO");
     write_private_file(&todo_path, initial_template.as_bytes())?;
 
-    let mut cmd = pqvcs_cli_core::executable::command_for(&spec.program, None);
+    let mut cmd =
+        pqvcs_cli_core::executable::command_for_script(&spec.program, None).map_err(|source| {
+            CliError::Editor(format!(
+                "failed to launch editor '{}': {source}",
+                crate::display::escape(spec.program.as_encoded_bytes())
+            ))
+        })?;
     cmd.args(&spec.args).arg(&todo_path);
 
     let status = cmd.status().map_err(|source| {
@@ -835,6 +809,7 @@ fn execute_interactive_plan(
         wc_override,
         created,
         conflicted_revs,
+        Vec::new(),
     )
 }
 

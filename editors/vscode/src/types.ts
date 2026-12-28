@@ -118,6 +118,7 @@ export interface ResolveConflict {
   kind: string;
   origin?: string | null;
   modified?: boolean;
+  modified_on_disk?: boolean;
   current?: string | null;
   base?: string | null;
   other?: string | null;
@@ -188,4 +189,263 @@ export interface ProofShowData {
     proof_digest?: string | null;
     change_id?: string | null;
   };
+}
+
+export interface SaveSummary {
+  added: number;
+  modified: number;
+  deleted: number;
+}
+
+export interface SaveData {
+  schema: string;
+  dry_run: boolean;
+  op_id?: string | null;
+  change_id: string;
+  revision?: string | null;
+  working_copy: string;
+  description: string;
+  summary: SaveSummary;
+  added: string[];
+  modified: string[];
+  deleted: string[];
+  proof_path?: string | null;
+}
+
+export interface DescribeData {
+  schema: string;
+  dry_run: boolean;
+  op_id?: string | null;
+  change_prefix: string;
+  revision_prefix: string;
+  description: string;
+  replayed_descendants: number;
+  conflicts: number;
+}
+
+export interface BranchHead {
+  state: string;
+  branch?: string | null;
+}
+
+export interface BranchInfo {
+  name: string;
+  revision: string;
+  change_id: string;
+  active: boolean;
+}
+
+export interface BranchListData {
+  head: BranchHead;
+  branches: BranchInfo[];
+}
+
+export interface BranchCreateData {
+  name: string;
+  revision: string;
+  change_id: string;
+  created: boolean;
+  previous_revision?: string | null;
+  op_id?: string | null;
+}
+
+export interface BranchDeleteData {
+  name: string;
+  previous_revision: string;
+  detached_head: boolean;
+  op_id?: string | null;
+}
+
+export interface SwitchData {
+  dry_run: boolean;
+  head: BranchHead;
+  created_branch: boolean;
+  revision: string;
+  change_id: string;
+  op_id?: string | null;
+  updated?: number;
+  removed?: number;
+  carried_edits: boolean;
+  orphaned_change_id?: string | null;
+  orphaned_revision?: string | null;
+  conflicts: number;
+}
+
+export interface SquashData {
+  schema: string;
+  dry_run: boolean;
+  op_id?: string | null;
+  source_change_prefix: string;
+  dest_change_prefix: string;
+  dest_revision_prefix: string;
+  conflicts: number;
+}
+
+export interface RebaseData {
+  schema: string;
+  dry_run: boolean;
+  noop: boolean;
+  op_id?: string | null;
+  rebased_count: number;
+  working_copy?: string | null;
+  created_revisions?: string[];
+  conflicts: number;
+}
+
+export interface DryRunWcChange {
+  action: string;
+  path: string;
+}
+
+export interface DryRunWcSummary {
+  total: number;
+  revert: number;
+  remove: number;
+  restore: number;
+}
+
+export interface CheckoutSummary {
+  written: number;
+  removed: number;
+  rescued: number;
+  unmaterialized: number;
+  pending: number;
+}
+
+export interface UndoOpData {
+  schema: string;
+  mode: string;
+  dry_run: boolean;
+  op_id?: string | null;
+  target_op_id?: string | null;
+  target_op_type: string;
+  working_copy?: string | null;
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
+  checkout?: CheckoutSummary;
+}
+
+export interface RedoData {
+  schema: string;
+  dry_run: boolean;
+  op_id?: string | null;
+  target_op_id: string;
+  target_op_type: string;
+  working_copy?: string | null;
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
+  checkout?: CheckoutSummary;
+}
+
+export interface RestoreData {
+  schema: string;
+  dry_run: boolean;
+  op_id?: string | null;
+  from: string;
+  working_copy?: string | null;
+  paths: string[];
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
+  checkout?: CheckoutSummary;
+}
+
+export interface ResolveActionDetail {
+  path: string;
+  action: string;
+}
+
+export interface ResolveReplayConflict {
+  revision: string;
+  paths: string[];
+}
+
+export interface ResolveApplyData {
+  schema: string;
+  mode: string;
+  dry_run: boolean;
+  revision: string;
+  is_working_copy: boolean;
+  op_id?: string | null;
+  resolved_revision: string;
+  created_revisions: string[];
+  replayed_descendants?: number;
+  replay_conflicts?: ResolveReplayConflict[];
+  resolved: ResolveActionDetail[];
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
+  checkout?: CheckoutSummary | null;
+}
+
+export interface OpGitSync {
+  commits: number;
+  refs_since_previous_sync: string[];
+}
+
+export interface OpEntry {
+  op_id: string;
+  position: number;
+  time: number;
+  timestamp: string;
+  op_type: string;
+  signer: string;
+  signer_key_id: string;
+  agent_run?: string | null;
+  workload?: string | null;
+  input_view?: string | null;
+  output_view: string;
+  second_input?: string | null;
+  created: string[];
+  undone: boolean;
+  git_sync?: OpGitSync | null;
+}
+
+export interface OpLogData {
+  operations: OpEntry[];
+}
+
+export interface OpCreatedRevision {
+  change_id: string;
+  revision: string;
+  description: string;
+}
+
+export interface OpWorkingCopyDelta {
+  before?: string | null;
+  after: string;
+  changed: boolean;
+}
+
+export interface BranchDelta {
+  name: string;
+  status: string;
+  before?: string | null;
+  after?: string | null;
+}
+
+export interface OpFileDiff {
+  status: string;
+  path: string;
+  insertions?: number | null;
+  deletions?: number | null;
+  binary: boolean;
+  patch?: string | null;
+}
+
+export interface OpShowData extends OpEntry {
+  created_revisions: OpCreatedRevision[];
+  working_copy: OpWorkingCopyDelta;
+  branches: BranchDelta[];
+  stat?: OpFileDiff[];
+}
+
+export interface OpRestoreData {
+  dry_run: boolean;
+  op_id?: string | null;
+  target_op_id: string;
+  target_op_type: string;
+  working_copy: string;
+  working_copy_changes: DryRunWcChange[];
+  working_copy_summary: DryRunWcSummary;
+  checkout?: CheckoutSummary;
+  branches: BranchDelta[];
 }

@@ -20,6 +20,7 @@ use crate::commands::apply_core::hunk::apply_hunks_exact;
 use crate::commands::apply_core::parser::{Hunk, HunkLineKind};
 use crate::commands::diff_core::plan_tree_diffs;
 use crate::commands::diff_core::render::render_hunk_styled;
+use crate::commands::editor::EditorCommand;
 use crate::commands::file_diff::{diff_text_hunks, DEFAULT_CONTEXT_LINES};
 use crate::display::escape;
 use crate::error::CliError;
@@ -102,6 +103,8 @@ pub enum SelectedFile {
 pub struct HunkSelection {
     /// Per-file selection results.
     pub files: Vec<SelectedFile>,
+    /// Whether the user aborted the session with `q` or stdin reached EOF.
+    pub aborted: bool,
 }
 
 impl HunkSelection {
@@ -481,6 +484,7 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
     reader: &mut R,
     writer: &mut W,
     style: Style,
+    editor: &Result<EditorCommand, CliError>,
 ) -> Result<HunkSelection, CliError> {
     let mut selected_files = Vec::with_capacity(candidates.len());
     let mut quit = false;
@@ -599,7 +603,12 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
                                 }
                                 write_text(writer, "Sorry, cannot split this hunk.\n")?;
                             }
-                            "e" => match edit_hunk_in_editor(&candidate.path, &hunk, base_bytes) {
+                            "e" => match edit_hunk_in_editor(
+                                &candidate.path,
+                                &hunk,
+                                base_bytes,
+                                editor,
+                            ) {
                                 Ok(edited) => {
                                     let prev_decision = decisions.get(idx).cloned().flatten();
                                     history.push(UndoAction::Decision {
@@ -845,12 +854,14 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
 
     Ok(HunkSelection {
         files: selected_files,
+        aborted: quit,
     })
 }
 
 /// Applies the accepted hunks and file selections onto `base_tree` using
 /// [`apply_hunks_exact`] and returns the resulting tree ID.
 pub fn materialize_selected_tree(
+    cache: &mut TreeCache<'_>,
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
     base_tree: &ObjectId,
@@ -907,7 +918,6 @@ pub fn materialize_selected_tree(
     if changes.is_empty() {
         return Ok(base_tree.clone());
     }
-    let mut cache = TreeCache::new(store);
     cache.patch_tree(store, base_tree, &changes)
 }
 
@@ -916,6 +926,7 @@ pub fn materialize_selected_tree(
 /// applied onto `base_bytes` (or reverting accepted whole-file changes to
 /// `before`).
 pub fn materialize_remaining_tree(
+    cache: &mut TreeCache<'_>,
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
     target_tree: &ObjectId,
@@ -972,7 +983,6 @@ pub fn materialize_remaining_tree(
     if changes.is_empty() {
         return Ok(target_tree.clone());
     }
-    let mut cache = TreeCache::new(store);
     cache.patch_tree(store, target_tree, &changes)
 }
 

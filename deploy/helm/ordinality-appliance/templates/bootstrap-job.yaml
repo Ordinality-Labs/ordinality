@@ -1,3 +1,6 @@
+{{- include "ordinality-appliance.validateLicense" . -}}
+{{- $licenseSecretName := include "ordinality-appliance.licenseSecretName" . -}}
+{{- $localEvaluationPilot := (.Values.license).localEvaluationPilot | default false -}}
 {{- if .Values.bootstrap.enabled }}
 apiVersion: batch/v1
 kind: Job
@@ -43,11 +46,21 @@ spec:
                   --witness2-bind "0.0.0.0:{{ .Values.witnessOperator.ports.witness2 }}" \
                   --backup-bind "0.0.0.0:{{ .Values.backupCustody.port }}" \
                   --telemetry-bind "0.0.0.0:{{ .Values.telemetryServer.port }}" \
+                  {{- if $licenseSecretName }}
+                  --license-file {{ include "ordinality-appliance.licenseFilePath" . | quote }} \
+                  {{- else if $localEvaluationPilot }}
+                  --local-evaluation-pilot \
+                  {{- end }}
                   --target "$APPLIANCE_TARGET_REF"
               fi
               {{- if .Values.oidc.enabled }}
-              if [ -s /etc/ordinality/oidc/jwks.json ]; then
+              if [ -n "${OIDC_JWKS_URI:-}" ] || [ -s /etc/ordinality/oidc/jwks.json ]; then
                 count=$#
+                if [ -n "${OIDC_JWKS_URI:-}" ]; then
+                  set -- ${1+"$@"} --jwks-uri "$OIDC_JWKS_URI" --jwks-refresh-secs "${OIDC_JWKS_REFRESH_SECS:-300}"
+                else
+                  set -- ${1+"$@"} --jwks-file /etc/ordinality/oidc/jwks.json
+                fi
                 while [ "$count" -gt 0 ]; do
                   binding=$1
                   shift
@@ -60,7 +73,6 @@ spec:
                   --audience "$OIDC_AUDIENCE" \
                   --groups-claim "$OIDC_GROUPS_CLAIM" \
                   --cert-ttl-secs "$OIDC_CERT_TTL_SECS" \
-                  --jwks-file /etc/ordinality/oidc/jwks.json \
                   ${1+"$@"} \
                   || true
               fi
@@ -90,6 +102,11 @@ spec:
               mountPath: {{ .Values.tls.mountPath }}
               readOnly: true
             {{- end }}
+            {{- if $licenseSecretName }}
+            - name: appliance-license
+              mountPath: {{ (.Values.license).mountPath | default "/etc/ordinality/license" }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: appliance-state
           {{- if .Values.persistence.enabled }}
@@ -107,5 +124,10 @@ spec:
         - name: external-tls
           secret:
             secretName: {{ .Values.tls.existingSecret }}
+        {{- end }}
+        {{- if $licenseSecretName }}
+        - name: appliance-license
+          secret:
+            secretName: {{ $licenseSecretName }}
         {{- end }}
 {{- end }}

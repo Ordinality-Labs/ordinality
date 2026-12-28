@@ -147,7 +147,8 @@ impl Drop for OwnedIndexLock {
 /// Whether `path` is a lock written by this implementation. Only the stable
 /// prefix is tested: even a torn fallback write that preserves the prefix is
 /// Bridge-owned, while a Git index temp file starts with `DIRC`.
-pub(super) fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
+#[doc(hidden)]
+pub fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Ok(false),
@@ -216,7 +217,7 @@ pub fn is_index_temp_name(name: &str) -> bool {
 /// holding the repository write lock; no other Ordinality command can be in
 /// the middle of an index update for this repository. Returns whether anything
 /// was removed.
-pub(super) fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, CliError> {
+pub(crate) fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, CliError> {
     let mut recovered = false;
     let lock = lock_path(git_dir);
     if is_owned_index_lock(&lock)? {

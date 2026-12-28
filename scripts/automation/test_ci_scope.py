@@ -38,33 +38,26 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         self.assertEqual(invalid_mode.returncode, 2)
         self.assertIn("Usage:", invalid_mode.stderr)
 
-        high_risk_crate = self.run_classify_stdin(
-            "crates/pqvcs-kernel/src/lib.rs\n", mode="check", include_metadata=True
-        )
-        self.assertEqual(high_risk_crate["tier"], "high-risk-core")
-        self.assertEqual(high_risk_crate["affected_crates"], "pqvcs-kernel")
+        high_risk_crate = self.run_classify_stdin("crates/pqvcs-kernel/src/lib.rs\n", mode="check", include_metadata=True)
+        self.assertEqual((high_risk_crate["tier"], high_risk_crate["affected_crates"], high_risk_crate["rust_workspace"]), ("high-risk-core", "pqvcs-kernel", "false"))
 
-        docs = self.run_classify_stdin(
-            "README.md\n", mode="check", include_metadata=True
-        )
-        self.assertEqual(docs["tier"], "docs")
-        self.assertEqual(docs["affected_crates"], "")
+        docs = self.run_classify_stdin("README.md\n", mode="check", include_metadata=True)
+        self.assertEqual((docs["tier"], docs["affected_crates"], docs["rust_workspace"]), ("docs", "", "false"))
 
-        onramp_fixture = self.run_classify_stdin(
-            "docs/onramp/format.md\n", mode="check", include_metadata=True
-        )
-        self.assertEqual(onramp_fixture["rust"], "true")
-        self.assertEqual(onramp_fixture["affected_crates"], "pqvcs-sign")
+        onramp_fixture = self.run_classify_stdin("docs/onramp/format.md\n", mode="check", include_metadata=True)
+        self.assertEqual((onramp_fixture["rust"], onramp_fixture["affected_crates"], onramp_fixture["rust_workspace"]), ("true", "pqvcs-sign", "false"))
 
-        artifact_fixture = self.run_classify_stdin(
-            "artifacts/m5-handoff/m5-handoff-packet.schema.json\n",
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(artifact_fixture["rust"], "true")
-        self.assertEqual(
-            artifact_fixture["affected_crates"], "pqvcs-evidence-gate-adapter"
-        )
+        artifact_fixture = self.run_classify_stdin("artifacts/m5-handoff/m5-handoff-packet.schema.json\n", mode="check", include_metadata=True)
+        self.assertEqual((artifact_fixture["rust"], artifact_fixture["affected_crates"], artifact_fixture["rust_workspace"]), ("true", "pqvcs-evidence-gate-adapter", "false"))
+
+        mixed_fixture = self.run_classify_stdin("crates/pqvcs-cli/src/main.rs\ndocs/m4/approved-wire-table.json\n", mode="check", include_metadata=True, use_subprocess=True)
+        self.assertEqual((mixed_fixture["rust"], mixed_fixture["affected_crates"], mixed_fixture["rust_workspace"]), ("true", "pqvcs-cli,pqvcs-server-sim", "false"))
+
+        roster_fixture = self.run_classify_stdin("docs/m7/roster-transition-vectors/accept-epoch-1-default-profile.bin\n", mode="check", include_metadata=True)
+        self.assertEqual((roster_fixture["rust"], roster_fixture["affected_crates"], roster_fixture["rust_workspace"]), ("true", "pqvcs-hosted-service,pqvcs-server-proofs-witness,pqvcs-wire", "false"))
+
+        mixed_global = self.run_classify_stdin("crates/pqvcs-cli/src/main.rs\nscripts/check.sh\n", mode="check", include_metadata=True, use_subprocess=True)
+        self.assertEqual((mixed_global["rust"], mixed_global["affected_crates"], mixed_global["rust_workspace"]), ("true", "pqvcs-cli", "true"))
 
     def test_classify_stdin_empty_diff_fails_open(self) -> None:
         expected = {
@@ -220,7 +213,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 "deps": "false",
                 "actions": "true",
                 "action_pins": "true",
-                "automation": "false",
+                "automation": "true",
                 "m8_lab": "false",
                 "cache_pruning": "false",
                 "sign_action": "true",
@@ -258,7 +251,6 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         )
         for conformance_path in (
             "docs/wire_cursor_common.py",
-            "docs/harness_common.py",
             "docs/m4/README.md",
             "docs/m4/wire_table_data.py",
             "docs/m5/test_proof_fixtures.py",
@@ -308,6 +300,8 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "docs/m4/approved-wire-table.json",
             "docs/m4/operations-guide.md",
             "docs/m4/standalone-format/manifest.json",
+            "docs/m5/demo_contract.py",
+            "docs/harness_common.py",
             "docs/m6/local_baseline.py",
             "docs/m7/wire-tables.json",
             "docs/m7/wire-vectors/manifest.json",
@@ -460,8 +454,8 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (".github/workflows/privacy-guard.yml", "true"),
             (".github/actions/demo/action.yml", "false"),
             ("actions/compare-repro-records/action.yml", "false"),
-            ("actions/sign/action.yml", "false"),
-            ("actions/verify-proof/action.yml", "false"),
+            ("actions/sign/action.yml", "true"),
+            ("actions/verify-proof/action.yml", "true"),
             ("actions/custom/action.yaml", "false"),
             ("scripts/check-action-pins.py", "true"),
         ):
@@ -772,13 +766,14 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
 
     def test_classify_stdin_check_mode_tightened_exclusions_and_policy_scope(self) -> None:
         excluded_automation_paths = (
-            ".githooks/pre-commit",
-            ".githooks/pre-push",
-            "scripts/ci-scope.sh",
-            "scripts/guard_git.py",
-            "scripts/privacy-guard.py",
-            "scripts/check-action-pins.py",
+            ".githooks/pre-commit", ".githooks/pre-push", "scripts/ci-scope.sh",
+            "scripts/guard_git.py", "scripts/privacy-guard.py", "scripts/check-action-pins.py",
             ".github/codeql/codeql-config.yml",
+            "scripts/automation/test_preview_release.py", "scripts/automation/test_release_distribution.py",
+            "scripts/automation/release_workflow_test_support.py",
+            "scripts/render-homebrew-formula.py", "scripts/render_homebrew_formula.py",
+            "packaging/homebrew/ordinality.rb.tmpl",
+            "scripts/fetch-release-binary.sh", "actions/fetch-preview-binary.sh",
         )
         for path in excluded_automation_paths:
             with self.subTest(excluded_automation_path=path):
@@ -809,10 +804,10 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "deploy/appliance/README.md", "deploy/appliance/docker-compose.yml",
             "packaging/homebrew/ordinality.rb.tmpl",
             "pyproject.toml",
-            "scripts/__init__.py", "scripts/release_workflow_test_support.py",
+            "scripts/__init__.py", "scripts/automation/release_workflow_test_support.py",
             "scripts/render-homebrew-formula.py",
-            "scripts/fetch-release-binary.sh", "scripts/test_preview_release.py",
-            "scripts/test_release_distribution.py",
+            "scripts/fetch-release-binary.sh", "scripts/automation/test_preview_release.py",
+            "scripts/automation/test_release_distribution.py",
         )
         for path in excluded_non_rust_paths:
             with self.subTest(excluded_non_rust_path=path):
@@ -942,6 +937,9 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ("crates/pqvcs-cli/tests/smoke.rs", "false", "false", "false"),
             ("crates/pqvcs-cli/benches/bench.rs", "false", "false", "false"),
             ("crates/pqvcs-cli/examples/demo.rs", "false", "false", "false"),
+            ("crates/pqvcs-cli-proof/src/commands/proof_verify.rs", "false", "false", "true"),
+            ("crates/pqvcs-cli-test-support/src/lib.rs", "false", "false", "false"),
+            ("crates/pqvcs-cli-proof/tests/unit.rs", "false", "false", "false"),
             ("actions/setup-rust-toolchain/action.yml", "true", "true", "true"),
             ("Cargo.toml", "false", "true", "true"),
             ("Cargo.lock", "false", "true", "true"),

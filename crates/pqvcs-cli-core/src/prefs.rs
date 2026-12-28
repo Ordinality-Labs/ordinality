@@ -34,9 +34,12 @@ use agent::{merge_additive_deny, DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_A
 pub use agent::{
     normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
     validate_agent_pref_value, validate_agent_profile_name, AgentDuration, ScopeViolationAction,
-    DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+    AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
-pub use template::ALL_LOG_PLACEHOLDER_NAMES;
+pub use template::{
+    LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
+    ALL_LOG_PLACEHOLDER_NAMES,
+};
 
 /// Largest preference file read (64 KiB). Files larger than this are refused
 /// unread to keep parsing bounded.
@@ -67,6 +70,9 @@ const DEFAULT_DIFF_CONTEXT: usize = 3;
 /// Built-in default unified diff context line count as a string.
 const DEFAULT_DIFF_CONTEXT_STR: &str = "3";
 
+/// Built-in default for `merge.reuse_resolutions`.
+const DEFAULT_MERGE_REUSE_RESOLUTIONS_STR: &str = "true";
+
 /// Environment variable overriding the user-global configuration directory.
 pub const CONFIG_HOME_ENV: &str = "ORD_CONFIG_HOME";
 
@@ -95,6 +101,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "pick",
     "resolve",
     "restore",
+    "clean",
     "shelve",
     "sparse",
     "apply",
@@ -244,10 +251,16 @@ pub enum PrefKey {
     MergeTool,
     /// Custom merge tool command template (`merge.tool_cmd`).
     MergeToolCmd,
+    /// Whether automatic replay of cached conflict resolutions is enabled (`merge.reuse_resolutions`).
+    MergeReuseResolutions,
     /// Default revset expression for `ord log` (`log.default_revset`).
     LogDefaultRevset,
     /// Default row template for `ord log` (`log.template`).
     LogTemplate,
+    /// Custom revset expression for `trunk()` (`revset.trunk`).
+    RevsetTrunk,
+    /// Custom revset expression for `immutable()` heads (`revset.immutable_heads`).
+    RevsetImmutableHeads,
     /// Default agent workload name (`agent.default_name`).
     AgentDefaultName,
     /// Default agent delegation duration in hours (`agent.default_hours`).
@@ -275,14 +288,53 @@ pub enum PrefKey {
     RevsetAlias(String),
 }
 
+/// Repository storage configuration key names accepted by `ord config`.
+pub const STORAGE_KEY_NAMES: &[&str] = &[
+    "format",
+    "repository",
+    "hash",
+    "profile",
+    "case_insensitive",
+    "normalization",
+    "max_new_file_size",
+    "git_provenance_trailers",
+    "mergetool",
+    "pre_save_hook",
+    "commit_msg_hook",
+    "post_save_hook",
+    "pre_push_hook",
+    "allow_tracked_pre_save_hook",
+    "allow_tracked_hooks",
+    "git_pre_commit_hook",
+    "git_hooks",
+    "git_pre_push_hook",
+    "hook_timeout_seconds",
+    "lock_timeout_ms",
+    "auto_pack_loose_objects",
+    "auto_pack_loose_bytes",
+];
+
 impl PrefKey {
     /// Static preference keys and short descriptions for shell completion.
     pub const KNOWN_KEYS: &'static [(&'static str, &'static str)] = &[
         ("core.editor", "preference: interactive commit/merge editor"),
         ("user.name", "preference: author display name"),
         ("user.email", "preference: author email address"),
+        ("ui.color", "preference: default terminal color mode"),
+        ("ui.pager", "preference: default pager mode or command"),
+        ("ui.time", "preference: default timestamp display mode"),
+        (
+            "diff.context",
+            "preference: default unified diff context lines",
+        ),
+        ("diff.tool", "preference: default diff tool preset"),
+        ("diff.tool_cmd", "preference: custom diff tool command"),
         ("merge.tool", "preference: default merge tool preset"),
         ("merge.tool_cmd", "preference: custom merge tool command"),
+        (
+            "merge.reuse_resolutions",
+            "preference: automatically reuse cached conflict resolutions",
+        ),
         (
             "log.default_revset",
             "preference: default revset for ord log",
@@ -291,6 +343,11 @@ impl PrefKey {
             "log.template",
             "preference: default row template for ord log",
         ),
+        ("revset.trunk", "preference: revset expression for trunk()"),
+        (
+            "revset.immutable_heads",
+            "preference: revset expression for immutable() heads",
+        ),
         (
             "agent.default_name",
             "preference: default agent workload name",
@@ -298,6 +355,18 @@ impl PrefKey {
         (
             "agent.default_hours",
             "preference: default agent delegation hours",
+        ),
+        (
+            "agent.default_ttl",
+            "preference: default agent delegation TTL",
+        ),
+        (
+            "agent.default_timeout",
+            "preference: default agent wall-clock timeout",
+        ),
+        (
+            "agent.on_scope_violation",
+            "preference: default action on out-of-scope edits",
         ),
         (
             "agent.default_scope",
@@ -323,8 +392,11 @@ impl PrefKey {
             "diff.tool_cmd" => Ok(Self::DiffToolCmd),
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
+            "merge.reuse_resolutions" => Ok(Self::MergeReuseResolutions),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
             "log.template" => Ok(Self::LogTemplate),
+            "revset.trunk" => Ok(Self::RevsetTrunk),
+            "revset.immutable_heads" => Ok(Self::RevsetImmutableHeads),
             "agent.default_name" => Ok(Self::AgentDefaultName),
             "agent.default_hours" => Ok(Self::AgentDefaultHours),
             "agent.default_ttl" => Ok(Self::AgentDefaultTtl),
@@ -372,8 +444,11 @@ impl PrefKey {
             Self::DiffToolCmd => "diff.tool_cmd".to_owned(),
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
+            Self::MergeReuseResolutions => "merge.reuse_resolutions".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
             Self::LogTemplate => "log.template".to_owned(),
+            Self::RevsetTrunk => "revset.trunk".to_owned(),
+            Self::RevsetImmutableHeads => "revset.immutable_heads".to_owned(),
             Self::AgentDefaultName => "agent.default_name".to_owned(),
             Self::AgentDefaultHours => "agent.default_hours".to_owned(),
             Self::AgentDefaultTtl => "agent.default_ttl".to_owned(),
@@ -396,6 +471,7 @@ impl PrefKey {
             Self::UiPager => Some(DEFAULT_UI_PAGER),
             Self::UiTime => Some(DEFAULT_UI_TIME),
             Self::DiffContext => Some(DEFAULT_DIFF_CONTEXT_STR),
+            Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
@@ -756,6 +832,26 @@ impl LayeredPreferences {
         }
         out
     }
+
+    /// Configured `revset.trunk` override (Local > Global), if any.
+    pub fn revset_trunk(&self) -> Option<&str> {
+        self.configured_get(&PrefKey::RevsetTrunk).map(|(v, _)| v)
+    }
+
+    /// Configured `revset.immutable_heads` override (Local > Global), if any.
+    pub fn revset_immutable_heads(&self) -> Option<&str> {
+        self.configured_get(&PrefKey::RevsetImmutableHeads)
+            .map(|(v, _)| v)
+    }
+
+    /// Whether automatic conflict resolution replay from `.ord/resolution-cache/`
+    /// is enabled (Local > Global > built-in default `true`).
+    pub fn merge_reuse_resolutions(&self) -> bool {
+        match self.configured_get(&PrefKey::MergeReuseResolutions) {
+            Some((raw, _)) => crate::repo::parse_bool_setting(raw).unwrap_or(true),
+            None => true,
+        }
+    }
 }
 
 /// Resolves the user-global preferences file path using `crate::env::var_os`.
@@ -880,109 +976,6 @@ pub fn expand_command_alias(
     aliases: &BTreeMap<String, String>,
 ) -> Result<Option<Vec<String>>, CliError> {
     alias::expand_command_alias_impl(name, aliases)
-}
-
-/// Supported placeholders in an `ord log` formatting template.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogPlaceholder {
-    /// Full Change_ID (`{change_id}`).
-    ChangeId,
-    /// Short 8-character Change_ID prefix (`{change_id_short}`, `{change}`).
-    ChangeIdShort,
-    /// Full Revision hex digest (`{revision}`, `{commit_id}`).
-    Revision,
-    /// Short 12-character Revision hex prefix (`{revision_short}`, `{rev}`).
-    RevisionShort,
-    /// UTC timestamp (`{time}`).
-    Time,
-    /// Signer label (`{signer}`).
-    Signer,
-    /// Escaped revision description (`{description}`, `{desc}`).
-    Description,
-    /// Comma-separated escaped branch names (`{branches}`).
-    Branches,
-    /// Comma-separated escaped tag names (`{tags}`).
-    Tags,
-    /// Mapped short Git commit hex, if colocated (`{git}`).
-    Git,
-    /// Escaped observed Git author, if any (`{git_author}`).
-    GitAuthor,
-    /// Escaped observed Git committer, if any (`{git_committer}`).
-    GitCommitter,
-    /// Operation tag (`rescue` / `run closed`), if any (`{op_tag}`).
-    OpTag,
-    /// `@` for the working-copy revision, empty otherwise (`{working_copy}`).
-    WorkingCopy,
-}
-
-impl LogPlaceholder {
-    fn parse(name: &str) -> Option<Self> {
-        match name {
-            "change_id" => Some(Self::ChangeId),
-            "change_id_short" | "change" => Some(Self::ChangeIdShort),
-            "revision" | "commit_id" => Some(Self::Revision),
-            "revision_short" | "rev" => Some(Self::RevisionShort),
-            "time" => Some(Self::Time),
-            "signer" => Some(Self::Signer),
-            "description" | "desc" => Some(Self::Description),
-            "branches" => Some(Self::Branches),
-            "tags" => Some(Self::Tags),
-            "git" => Some(Self::Git),
-            "git_author" => Some(Self::GitAuthor),
-            "git_committer" => Some(Self::GitCommitter),
-            "op_tag" => Some(Self::OpTag),
-            "working_copy" => Some(Self::WorkingCopy),
-            _ => None,
-        }
-    }
-}
-
-/// One segment of a parsed [`LogTemplate`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TemplateSegment {
-    /// Literal text.
-    Literal(String),
-    /// A revision field placeholder.
-    Placeholder(LogPlaceholder),
-}
-
-/// Parsed, validated `ord log` formatting template.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogTemplate {
-    segments: Vec<TemplateSegment>,
-}
-
-impl LogTemplate {
-    /// Parses and validates a `log.template` preference value without panicking.
-    ///
-    /// Returns [`CliError::Config`] with key `"log.template"` (preserving
-    /// `stable_kind() == "invalid_config"`), safe escaping via
-    /// [`crate::display::escape`], caret underlines, typo hints, and the full
-    /// untruncated placeholder list.
-    pub fn parse(input: &str) -> Result<Self, CliError> {
-        template::parse_template_segments(input)
-            .map(|segments| Self { segments })
-            .map_err(|diag| CliError::Config {
-                key: "log.template".to_owned(),
-                value: diag,
-            })
-    }
-
-    /// Parses and validates a CLI `-T` / `--template` argument without panicking.
-    ///
-    /// Decoupled from `log.template` config errors so CLI diagnostics report
-    /// CLI template context with caret underlines, typo hints, and the full
-    /// untruncated placeholder list.
-    pub fn parse_cli(input: &str) -> Result<Self, CliError> {
-        template::parse_template_segments(input)
-            .map(|segments| Self { segments })
-            .map_err(CliError::InvalidTemplate)
-    }
-
-    /// Returns the parsed template segments.
-    pub fn segments(&self) -> &[TemplateSegment] {
-        &self.segments
-    }
 }
 
 #[cfg(test)]

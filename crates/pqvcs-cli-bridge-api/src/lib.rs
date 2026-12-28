@@ -30,7 +30,7 @@ use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::state::WcState;
-use pqvcs_cli_core::wc::tree::SnapshotTreeState;
+use pqvcs_cli_core::wc::tree::{CachedTrees, SnapshotTreeState};
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, HeadState};
@@ -160,6 +160,87 @@ pub trait GitBridgeCache: Any + Debug + Send + Sync {
     fn invalidate_after_export(&mut self);
 }
 
+/// Opaque post-commit finalizer for a staged colocated Git import, owned by
+/// `pqvcs-cli-git` and executed after the coalesced oplog commit (Barrier 2).
+pub trait StagedImportCommit: Debug + Send {
+    /// Runs post-import side effects (`head::reconcile_local_head_after_import`,
+    /// parked-ref warnings, `ref_state_cache::refresh_after_write`, and
+    /// [`BridgeContext`] updates) using the recorded `GIT_IMPORT` operation ID.
+    fn finish_after_commit(
+        self: Box<Self>,
+        repo: &Repo,
+        idx: &OpIndex,
+        import_op_id: &ObjectId,
+        ctx: &mut BridgeContext,
+    ) -> Result<(), CliError>;
+}
+
+/// Handle returned by [`stage_import_before_snapshot`] when colocated Git
+/// changes were staged into a caller-owned object store (typically
+/// `&FsStoreBatch`) and are waiting for Barrier 1 (`batch.finish()`) and
+/// Barrier 2 (`record_batch_coalesced_with_op_ids`).
+#[derive(Debug)]
+pub struct StagedImport {
+    /// Imported [`View`] staged into the caller's batch (not yet recorded in `OpIndex`).
+    pub view: View,
+    /// Content-addressed ID of [`Self::view`].
+    pub view_id: ObjectId,
+    /// Content-addressed ID of the staged [`GitSyncRecord`] for `GIT_IMPORT`.
+    pub sync_id: ObjectId,
+    /// Optional updated [`WcState`] produced during import (when special
+    /// path-state records were filtered), to feed into the working-copy scan
+    /// and persist after Barrier 2.
+    pub wc_state: Option<WcState>,
+    /// Summary of imported commits and parked refs.
+    pub summary: ImportSummary,
+    commit: Box<dyn StagedImportCommit>,
+}
+
+impl StagedImport {
+    /// Constructs a new [`StagedImport`] handle.
+    pub fn new(
+        view: View,
+        view_id: ObjectId,
+        sync_id: ObjectId,
+        wc_state: Option<WcState>,
+        summary: ImportSummary,
+        commit: Box<dyn StagedImportCommit>,
+    ) -> Self {
+        Self {
+            view,
+            view_id,
+            sync_id,
+            wc_state,
+            summary,
+            commit,
+        }
+    }
+
+    /// Executes post-import side effects after Barrier 2 using the recorded
+    /// `GIT_IMPORT` operation ID.
+    pub fn finish_after_commit(
+        self,
+        repo: &Repo,
+        idx: &OpIndex,
+        import_op_id: &ObjectId,
+        ctx: &mut BridgeContext,
+    ) -> Result<(), CliError> {
+        self.commit
+            .finish_after_commit(repo, idx, import_op_id, ctx)
+    }
+}
+
+/// Outcome of staging a colocated Git import into a caller-owned object store.
+#[derive(Debug)]
+pub enum StagedImportOutcome {
+    /// No `GIT_IMPORT` operation is needed (not colocated, already synced,
+    /// unborn/empty repository, or Git unavailable with `WarnAndContinue`).
+    NoOp(ImportSummary),
+    /// A `GIT_IMPORT` operation and its referenced objects were staged into the
+    /// caller's store and await Barrier 1 + Barrier 2.
+    Staged(Box<StagedImport>),
+}
+
 /// Cached per-invocation Git bridge and working-copy state shared across
 /// command preparation, rendering, and completion so routine colocated
 /// commands avoid repeating Git discovery, config reads, ref scans, mapping
@@ -232,6 +313,24 @@ impl BridgeContext {
     /// Clears the cached [`SnapshotTreeState`].
     pub fn invalidate_snapshot_tree(&mut self) {
         self.snapshot_tree = None;
+    }
+
+    /// Takes the cached [`CachedTrees`] from [`Self::snapshot_tree`], if any,
+    /// leaving an empty placeholder until restored via
+    /// [`Self::set_cached_trees`].
+    pub fn take_cached_trees(&mut self) -> Option<CachedTrees> {
+        self.snapshot_tree
+            .as_mut()
+            .map(|snapshot| std::mem::replace(&mut snapshot.cached_trees, CachedTrees::empty()))
+    }
+
+    /// Restores updated [`CachedTrees`] into [`Self::snapshot_tree`] when
+    /// present so downstream phases (such as colocated Git export) reuse trees
+    /// loaded during checkout.
+    pub fn set_cached_trees(&mut self, cached_trees: CachedTrees) {
+        if let Some(snapshot) = self.snapshot_tree.as_mut() {
+            snapshot.cached_trees = cached_trees;
+        }
     }
 
     /// Stores the decoded [`View`] and working-copy [`Change`] for `view_id`
@@ -331,6 +430,17 @@ pub trait BridgeProvider: Debug + Send + Sync {
         ctx: &mut BridgeContext,
         unavailable_policy: GitUnavailablePolicy,
     ) -> Result<ImportSummary, CliError>;
+
+    /// Stages colocated Git ref changes into `object_store` (typically a shared
+    /// `&FsStoreBatch`) without flushing objects or appending to `.ord/oplog`.
+    fn stage_import_before_snapshot(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        object_store: &dyn ObjectStore,
+        ctx: &mut BridgeContext,
+        unavailable_policy: GitUnavailablePolicy,
+    ) -> Result<StagedImportOutcome, CliError>;
 
     /// Completes a writing command by exporting to colocated Git when needed.
     fn finish_with_context(
@@ -472,6 +582,25 @@ pub fn import_before_snapshot(
     }
     if !fallback_is_colocated(repo) {
         return Ok(ImportSummary::default());
+    }
+    Err(unregistered_provider_error())
+}
+
+/// Stages colocated Git ref changes into `object_store` (typically a shared
+/// `&FsStoreBatch`) through the registered bridge provider without flushing
+/// objects or recording an oplog operation.
+pub fn stage_import_before_snapshot(
+    repo: &Repo,
+    idx: &OpIndex,
+    object_store: &dyn ObjectStore,
+    ctx: &mut BridgeContext,
+    unavailable_policy: GitUnavailablePolicy,
+) -> Result<StagedImportOutcome, CliError> {
+    if let Some(p) = provider() {
+        return p.stage_import_before_snapshot(repo, idx, object_store, ctx, unavailable_policy);
+    }
+    if !fallback_is_colocated(repo) {
+        return Ok(StagedImportOutcome::NoOp(ImportSummary::default()));
     }
     Err(unregistered_provider_error())
 }

@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use pqvcs_cli_test_support::git::{ok, ord_command};
+use pqvcs_cli_test_support::git::ok_ord_in_process;
 use pqvcs_cli_test_support::{inspect, stdout, OrdHarness};
 
 fn strip_ansi(s: &str) -> String {
@@ -30,42 +30,48 @@ fn strip_ansi(s: &str) -> String {
 #[test]
 fn stash_show_patch_stat_json_and_styling_parity() {
     let ord = OrdHarness::shared("stash-show-style");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
     fs::write(ord.work().join("a.txt"), b"line 1\nline 2\nline 3\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "base"]));
+    ok_ord_in_process(&ord, &["save", "-m", "base"]);
 
     // Empty stash list emits dim hint when colored and plain text when uncolored.
-    let empty_plain = stdout(&ok(ord_command(&ord, &["--color=never", "stash", "list"])));
-    let empty_color = stdout(&ok(ord_command(&ord, &["--color=always", "stash", "list"])));
+    let empty_plain = stdout(&ok_ord_in_process(
+        &ord,
+        &["--color=never", "stash", "list"],
+    ));
+    let empty_color = stdout(&ok_ord_in_process(
+        &ord,
+        &["--color=always", "stash", "list"],
+    ));
     assert_eq!(empty_plain, "no stashes\n");
     assert!(empty_color.contains('\x1b'));
     assert_eq!(strip_ansi(&empty_color), empty_plain);
 
     // Push two stashes.
     fs::write(ord.work().join("a.txt"), b"line 1\nline 2 old\nline 3\n").unwrap();
-    let push_plain = stdout(&ok(ord_command(
+    let push_plain = stdout(&ok_ord_in_process(
         &ord,
         &["--color=never", "stash", "push", "-m", "first stash"],
-    )));
+    ));
     assert!(push_plain.contains("stashed "), "{push_plain}");
 
     fs::write(ord.work().join("a.txt"), b"line 1\nline 2 new\nline 3\n").unwrap();
     fs::write(ord.work().join("extra.txt"), b"extra\n").unwrap();
-    let push_quiet = stdout(&ok(ord_command(
+    let push_quiet = stdout(&ok_ord_in_process(
         &ord,
         &["--quiet", "stash", "push", "-m", "second stash"],
-    )));
+    ));
     assert!(push_quiet.is_empty(), "quiet push stdout={push_quiet}");
 
     // Stash list renders timestamps, file counts, and colored == plain after stripping ANSI.
-    let list_plain = stdout(&ok(ord_command(
+    let list_plain = stdout(&ok_ord_in_process(
         &ord,
         &["--color=never", "--time=utc", "stash", "list"],
-    )));
-    let list_color = stdout(&ok(ord_command(
+    ));
+    let list_color = stdout(&ok_ord_in_process(
         &ord,
         &["--color=always", "--time=utc", "stash", "list"],
-    )));
+    ));
     assert!(list_color.contains('\x1b'));
     assert!(!list_plain.contains('\x1b'));
     assert_eq!(strip_ansi(&list_color), list_plain);
@@ -74,14 +80,14 @@ fn stash_show_patch_stat_json_and_styling_parity() {
 
     // `ord stash show` (default stash@{0}) patch, --stat, -U 1, and --json under LockMode::Read.
     let ops_before = inspect(&ord, |_, idx| idx.ops().len());
-    let show_plain = stdout(&ok(ord_command(
+    let show_plain = stdout(&ok_ord_in_process(
         &ord,
         &["--color=never", "--time=utc", "stash", "show"],
-    )));
-    let show_color = stdout(&ok(ord_command(
+    ));
+    let show_color = stdout(&ok_ord_in_process(
         &ord,
         &["--color=always", "--time=utc", "stash", "show"],
-    )));
+    ));
     assert!(show_color.contains('\x1b'));
     assert!(!show_plain.contains('\x1b'));
     assert_eq!(strip_ansi(&show_color), show_plain);
@@ -94,7 +100,7 @@ fn stash_show_patch_stat_json_and_styling_parity() {
     assert!(show_plain.contains("extra.txt"), "{show_plain}");
 
     // Older stash by index `1` with --stat and -U 1.
-    let stat_plain = stdout(&ok(ord_command(
+    let stat_plain = stdout(&ok_ord_in_process(
         &ord,
         &[
             "--color=never",
@@ -104,8 +110,8 @@ fn stash_show_patch_stat_json_and_styling_parity() {
             "1",
             "--stat",
         ],
-    )));
-    let stat_color = stdout(&ok(ord_command(
+    ));
+    let stat_color = stdout(&ok_ord_in_process(
         &ord,
         &[
             "--color=always",
@@ -115,17 +121,17 @@ fn stash_show_patch_stat_json_and_styling_parity() {
             "1",
             "--stat",
         ],
-    )));
+    ));
     assert!(stat_color.contains('\x1b'));
     assert_eq!(strip_ansi(&stat_color), stat_plain);
     assert!(stat_plain.contains("Stash:    stash@{1}"), "{stat_plain}");
     assert!(stat_plain.contains("Message:  first stash"), "{stat_plain}");
     assert!(stat_plain.contains("a.txt"), "{stat_plain}");
 
-    let json_show = stdout(&ok(ord_command(
+    let json_show = stdout(&ok_ord_in_process(
         &ord,
         &["stash", "show", "stash@{0}", "-U", "1", "--json"],
-    )));
+    ));
     assert!(
         json_show.contains("\"schema\":\"ordinality.cli.v1\""),
         "{json_show}"

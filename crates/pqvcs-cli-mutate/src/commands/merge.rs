@@ -2,6 +2,7 @@
 //! merge creation (or fast-forward when applicable).
 
 use std::io::{self, IsTerminal};
+use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -28,7 +29,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
 use crate::keys::LazySigner;
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
@@ -45,8 +46,29 @@ pub(crate) const MERGE_JSON_SCHEMA: &str = "pqvcs/merge/v1";
 pub struct MergeArgs {
     /// Revision(s) to merge. Pass one revision to merge into the current line
     /// of work, or two or more revisions to create an explicit multi-parent merge.
-    #[arg(value_name = "REV", required = true, num_args = 1..)]
+    #[arg(
+        value_name = "REV",
+        required_unless_present = "from_rehearsal",
+        conflicts_with_all = ["from_rehearsal", "wave"],
+        num_args = 1..
+    )]
     pub revisions: Vec<String>,
+    /// Land a verified wave from a saved `ord rehearse plan --json` file.
+    #[arg(
+        long = "from-rehearsal",
+        value_name = "PATH",
+        requires = "wave",
+        conflicts_with = "revisions"
+    )]
+    pub from_rehearsal: Option<PathBuf>,
+    /// 1-indexed wave number to land from `--from-rehearsal`.
+    #[arg(
+        long = "wave",
+        value_name = "N",
+        requires = "from_rehearsal",
+        conflicts_with = "revisions"
+    )]
+    pub wave: Option<usize>,
     /// Description for the merge revision.
     #[arg(short = 'm', long = "message", value_name = "TEXT")]
     pub message: Option<String>,
@@ -61,7 +83,9 @@ pub struct MergeArgs {
     pub dry_run: bool,
 }
 
-enum MergeOutcomePlan {
+pub use super::merge_wave::{merge_rehearsal_wave, RehearsalWaveMerge};
+
+pub(super) enum MergeOutcomePlan {
     UpToDate,
     Apply {
         old_wc_tree: ObjectId,
@@ -76,6 +100,11 @@ enum MergeOutcomePlan {
 /// Merges two or more divergent revisions into a multi-parent `Change`,
 /// preserving any conflicts as first-class tree entries.
 pub fn merge(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.from_rehearsal.is_some() {
+        return Err(CliError::Rehearse(
+            "merge --from-rehearsal must be invoked through the CLI rehearsal bridge".to_owned(),
+        ));
+    }
     if args.dry_run {
         return merge_dry_run(args, ctx);
     }
@@ -178,6 +207,20 @@ fn apply_merge_locked(
     })()
     .map_err(|e| after_snapshot(snapshot_op, e))?;
 
+    apply_merge_plan_locked(repo, idx, signer, plan, snapshot_op, ctx, bridge, as_json)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_merge_plan_locked(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &LazySigner<'_>,
+    plan: MergeOutcomePlan,
+    snapshot_op: Option<&ObjectId>,
+    ctx: &RunContext,
+    bridge: &mut super::BridgeContext,
+    as_json: bool,
+) -> Result<(), CliError> {
     let MergeOutcomePlan::Apply {
         old_wc_tree,
         new_wc_tree,
@@ -204,41 +247,42 @@ fn apply_merge_locked(
             .map_err(|e| after_snapshot(snapshot_op, e));
     };
 
-    let needs_checkout = old_wc_tree != new_wc_tree;
-    if needs_checkout {
-        checkout::begin(repo, &old_wc_tree, &new_wc_tree)
-            .map_err(|e| after_snapshot(snapshot_op, e))?;
-    }
-
-    let resolved_signer = signer
-        .resolve()
-        .map_err(|e| after_snapshot(snapshot_op, e))?;
-    let op = record(
+    let batch = repo.store().batch();
+    let _ = batch
+        .put(&next_view.encode()?)
+        .map_err(|e| after_snapshot(snapshot_op, e.into()))?;
+    let pending_op = PendingOp {
+        op_type: op_type::MERGE,
+        view: &next_view,
+        created: &created,
+        second_input: None,
+    };
+    let tx_res = checkout::execute_transaction(
         repo,
         idx,
-        resolved_signer,
-        op_type::MERGE,
-        &next_view,
-        &created,
-        None,
+        signer,
+        checkout::CheckoutTx {
+            from: &old_wc_tree,
+            to: &new_wc_tree,
+            ops: std::slice::from_ref(&pending_op),
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: None,
+            skip_checkout: old_wc_tree == new_wc_tree,
+        },
     )
-    .map_err(|e| after_snapshot(snapshot_op, e))?;
-
-    if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
-            repo,
-            idx,
-            signer,
-            &old_wc_tree,
-            &new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    .map_err(|error| match error {
+        CliError::RecordedThenFailed { .. } => error,
+        other => after_snapshot(snapshot_op, other),
+    })?;
+    if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
     }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
+    }
+    let op = tx_res.op;
 
     let next_wc =
         repo.workspace_working_copy(&next_view)
@@ -316,65 +360,68 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
             args.message.as_deref(),
             true,
         )?;
-        let MergeOutcomePlan::Apply {
-            old_wc_tree,
-            new_wc_tree,
-            summary,
-            conflicted_revs,
-            ..
-        } = plan
-        else {
-            if ctx.is_json() {
-                let out = json::success_stream("merge", 192, |w| {
-                    w.object(|obj| {
-                        obj.field_str("schema", MERGE_JSON_SCHEMA);
-                        obj.field_bool("dry_run", true);
-                        obj.field_bool("up_to_date", true);
-                        obj.field_array("conflicts", |_| {});
-                    });
-                });
-                return write_stdout(ctx, &out);
-            }
-            return write_stdout(ctx, "already up to date\n");
-        };
+        render_merge_dry_run(ctx, state.overlay, plan)
+    })
+}
 
+pub(super) fn render_merge_dry_run(
+    ctx: &RunContext,
+    overlay: &dyn ObjectStore,
+    plan: MergeOutcomePlan,
+) -> Result<(), CliError> {
+    let MergeOutcomePlan::Apply {
+        old_wc_tree,
+        new_wc_tree,
+        summary,
+        conflicted_revs,
+        ..
+    } = plan
+    else {
         if ctx.is_json() {
-            let wc_diff = compute_wc_diff(state.overlay, &old_wc_tree, &new_wc_tree)?;
-            let out = json::success_stream("merge", 384, |w| {
+            let out = json::success_stream("merge", 192, |w| {
                 w.object(|obj| {
                     obj.field_str("schema", MERGE_JSON_SCHEMA);
                     obj.field_bool("dry_run", true);
-                    obj.field_bool("up_to_date", false);
-                    obj.field_str("summary", summary.trim_end());
-                    obj.field_array("conflicts", |arr| {
-                        for (rev, paths) in &conflicted_revs {
-                            arr.object(|c| {
-                                c.field_str("revision", &rev.render());
-                                c.field_array("paths", |p_arr| {
-                                    for p in paths {
-                                        p_arr.str(&String::from_utf8_lossy(p));
-                                    }
-                                });
-                            });
-                        }
-                    });
-                    write_wc_diff_fields(obj, &wc_diff);
+                    obj.field_bool("up_to_date", true);
+                    obj.field_array("conflicts", |_| {});
                 });
             });
             return write_stdout(ctx, &out);
         }
+        return write_stdout(ctx, "already up to date\n");
+    };
 
-        let mut out = summary;
-        let style = ctx.presentation().style();
-        out.push_str(&format_dry_run_conflicts(&conflicted_revs, style));
-        out.push_str(&render_wc_diff(
-            state.overlay,
-            &old_wc_tree,
-            &new_wc_tree,
-            style,
-        )?);
-        write_stdout(ctx, &out)
-    })
+    if ctx.is_json() {
+        let wc_diff = compute_wc_diff(overlay, &old_wc_tree, &new_wc_tree)?;
+        let out = json::success_stream("merge", 384, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", MERGE_JSON_SCHEMA);
+                obj.field_bool("dry_run", true);
+                obj.field_bool("up_to_date", false);
+                obj.field_str("summary", summary.trim_end());
+                obj.field_array("conflicts", |arr| {
+                    for (rev, paths) in &conflicted_revs {
+                        arr.object(|c| {
+                            c.field_str("revision", &rev.render());
+                            c.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&String::from_utf8_lossy(p));
+                                }
+                            });
+                        });
+                    }
+                });
+                write_wc_diff_fields(obj, &wc_diff);
+            });
+        });
+        return write_stdout(ctx, &out);
+    }
+
+    let mut out = summary;
+    let style = ctx.presentation().style();
+    out.push_str(&format_dry_run_conflicts(&conflicted_revs, style));
+    out.push_str(&render_wc_diff(overlay, &old_wc_tree, &new_wc_tree, style)?);
+    write_stdout(ctx, &out)
 }
 
 /// Checks whether a merge will create a real multi-parent merge commit and, if
@@ -456,6 +503,32 @@ fn prepare_merge_prompt(
     Ok(Some(out))
 }
 
+pub(super) fn resolve_active_base(
+    store: &dyn ObjectStore,
+    active_wc: &ObjectId,
+    wc_change: &Change,
+) -> Result<ObjectId, CliError> {
+    let parent_tree = match wc_change.parents.first() {
+        Some(p) => Some(load_change(store, p)?.tree),
+        None => None,
+    };
+    let wc_clean = wc_change.description.is_empty()
+        && wc_change.parents.len() == 1
+        && match &parent_tree {
+            Some(tree) => wc_change.tree == *tree,
+            None => wc_change.tree == empty_tree_id(store)?,
+        };
+    if wc_clean {
+        Ok(wc_change
+            .parents
+            .first()
+            .cloned()
+            .unwrap_or_else(|| active_wc.clone()))
+    } else {
+        Ok(active_wc.clone())
+    }
+}
+
 fn resolve_merge_parents(
     store: &dyn ObjectStore,
     active_wc: &ObjectId,
@@ -468,25 +541,7 @@ fn resolve_merge_parents(
                 "merge requires at least one revision".to_owned(),
             ));
         };
-        let parent_tree = match wc_change.parents.first() {
-            Some(p) => Some(load_change(store, p)?.tree),
-            None => None,
-        };
-        let wc_clean = wc_change.description.is_empty()
-            && wc_change.parents.len() == 1
-            && match &parent_tree {
-                Some(tree) => wc_change.tree == *tree,
-                None => wc_change.tree == empty_tree_id(store)?,
-            };
-        let ours = if wc_clean {
-            wc_change
-                .parents
-                .first()
-                .cloned()
-                .unwrap_or_else(|| active_wc.clone())
-        } else {
-            active_wc.clone()
-        };
+        let ours = resolve_active_base(store, active_wc, wc_change)?;
         Ok((vec![ours, theirs], true))
     } else {
         Ok((resolved, false))

@@ -371,6 +371,11 @@ pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
     let mut added: Vec<BufferedDiffLine<'static>> = Vec::new();
 
     for line in &hunk.lines {
+        let display_bytes = if line.has_newline {
+            line.content.strip_suffix(b"\r").unwrap_or(&line.content)
+        } else {
+            &line.content
+        };
         match line.kind {
             HunkLineKind::Delete => {
                 if !added.is_empty() {
@@ -381,7 +386,7 @@ pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
                     trailing_markers.push("\\ No newline at end of file");
                 }
                 deleted.push(BufferedDiffLine {
-                    body: escape(&line.content),
+                    body: escape(display_bytes),
                     trailing_markers,
                 });
             }
@@ -391,13 +396,13 @@ pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
                     trailing_markers.push("\\ No newline at end of file");
                 }
                 added.push(BufferedDiffLine {
-                    body: escape(&line.content),
+                    body: escape(display_bytes),
                     trailing_markers,
                 });
             }
             HunkLineKind::Context => {
                 flush_diff_run(out, &mut deleted, &mut added, style);
-                let _ = writeln!(out, " {}", escape(&line.content));
+                let _ = writeln!(out, " {}", escape(display_bytes));
                 if !line.has_newline {
                     let _ = writeln!(out, "{}", style.dim("\\ No newline at end of file"));
                 }
@@ -586,7 +591,18 @@ pub fn write_diff_summary<S: JsonSink>(obj: &mut JsonObject<'_, S>, diffs: &[Fil
         .iter()
         .filter_map(|d| d.deletions)
         .fold(0usize, usize::saturating_add);
-    obj.field_u64("files", u64::try_from(diffs.len()).unwrap_or(u64::MAX));
+    write_diff_summary_counts(obj, diffs.len(), total_ins, total_del);
+}
+
+/// Streams pre-accumulated aggregate file/insertion/deletion counts into the
+/// `summary` JSON object.
+pub fn write_diff_summary_counts<S: JsonSink>(
+    obj: &mut JsonObject<'_, S>,
+    files: usize,
+    total_ins: usize,
+    total_del: usize,
+) {
+    obj.field_u64("files", u64::try_from(files).unwrap_or(u64::MAX));
     obj.field_u64("insertions", u64::try_from(total_ins).unwrap_or(u64::MAX));
     obj.field_u64("deletions", u64::try_from(total_del).unwrap_or(u64::MAX));
 }

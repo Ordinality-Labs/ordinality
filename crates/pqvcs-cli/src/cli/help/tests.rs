@@ -227,7 +227,9 @@ fn cached_categorized_help_matches_top_command_registry_and_full_cli() {
     use super::cached_categorized_help_sections;
     use crate::cli::dispatch::{build_shallow_top_level_command, TopCommand};
 
-    let (compact, full) = cached_categorized_help_sections();
+    let (compact_styled, full_styled) = cached_categorized_help_sections();
+    let compact = compact_styled.to_string();
+    let full = full_styled.to_string();
     for top in TopCommand::ALL {
         let name = top.cli_name();
         if top.is_hidden() {
@@ -255,17 +257,38 @@ fn cached_categorized_help_matches_top_command_registry_and_full_cli() {
         );
     }
 
-    let mut full_cmd = build_cli_command();
-    let mut shallow_cmd = build_shallow_top_level_command();
+    let mut full_cmd =
+        crate::cli::color::apply_clap_color(build_cli_command(), clap::ColorChoice::Never);
+    let mut shallow_cmd = crate::cli::color::apply_clap_color(
+        build_shallow_top_level_command(),
+        clap::ColorChoice::Never,
+    );
     assert_eq!(
         shallow_cmd.render_help().to_string(),
         full_cmd.render_help().to_string(),
-        "cached shallow short help drifted from build_cli_command()"
+        "cached shallow short plain help drifted from build_cli_command()"
     );
     assert_eq!(
         shallow_cmd.render_long_help().to_string(),
         full_cmd.render_long_help().to_string(),
-        "cached shallow long help drifted from build_cli_command()"
+        "cached shallow long plain help drifted from build_cli_command()"
+    );
+
+    let mut full_ansi =
+        crate::cli::color::apply_clap_color(build_cli_command(), clap::ColorChoice::Always);
+    let mut shallow_ansi = crate::cli::color::apply_clap_color(
+        build_shallow_top_level_command(),
+        clap::ColorChoice::Always,
+    );
+    assert_eq!(
+        shallow_ansi.render_help().ansi().to_string(),
+        full_ansi.render_help().ansi().to_string(),
+        "cached shallow short ANSI help drifted from build_cli_command()"
+    );
+    assert_eq!(
+        shallow_ansi.render_long_help().ansi().to_string(),
+        full_ansi.render_long_help().ansi().to_string(),
+        "cached shallow long ANSI help drifted from build_cli_command()"
     );
 }
 
@@ -277,14 +300,54 @@ fn top_level_help_fast_path_matches_valid_invocations_and_rejects_invalid_or_con
 
     let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
 
-    assert_eq!(
-        match_top_level_help_kind(&os(&["ord"])),
-        Some(TopLevelHelpKind::ShortStderr)
-    );
-    assert_eq!(
-        match_top_level_help_kind(&os(&["/usr/local/bin/ord"])),
-        Some(TopLevelHelpKind::ShortStderr)
-    );
+    for bin in [
+        "ord",
+        "/usr/local/bin/ord",
+        "ord.exe",
+        "ORD.EXE",
+        "/usr/local/bin/ord.exe",
+    ] {
+        assert_eq!(
+            match_top_level_help_kind(&os(&[bin])),
+            Some(TopLevelHelpKind::ShortStderr),
+            "bin={bin}"
+        );
+        assert_eq!(
+            match_top_level_help_kind(&os(&[bin, "-h"])),
+            Some(TopLevelHelpKind::ShortStdout),
+            "bin={bin} -h"
+        );
+        for long_args in [
+            &[bin, "--help"][..],
+            &[bin, "help"],
+            &[bin, "help", "--all"],
+        ] {
+            assert_eq!(
+                match_top_level_help_kind(&os(long_args)),
+                Some(TopLevelHelpKind::LongStdout),
+                "args={long_args:?}"
+            );
+        }
+    }
+    #[cfg(windows)]
+    for bin in ["ORD", r"C:\Program Files\Ordinality\ord.exe"] {
+        assert_eq!(
+            match_top_level_help_kind(&os(&[bin, "--help"])),
+            Some(TopLevelHelpKind::LongStdout),
+            "bin={bin}"
+        );
+    }
+    #[cfg(not(windows))]
+    assert_eq!(match_top_level_help_kind(&os(&["ORD", "--help"])), None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        assert_eq!(
+            match_top_level_help_kind(&[OsString::from_vec(vec![0xff]), OsString::from("--help")]),
+            None
+        );
+    }
+    assert_eq!(match_top_level_help_kind(&[]), None);
     for short_stdout in [
         &["ord", "-h"][..],
         &["ord", "--color=never", "-h"],
@@ -320,6 +383,8 @@ fn top_level_help_fast_path_matches_valid_invocations_and_rejects_invalid_or_con
     }
     for fallthrough in [
         &["ord-fault", "--help"][..],
+        &["ord-fault.exe", "--help"],
+        &["ord.exe.bak", "--help"],
         &["ord", "-C", ".", "-R", ".", "--help"],
         &["ord", "-R", ".", "-C", ".", "-h"],
         &["ord", "-R", "a", "-R", "b", "--help"],

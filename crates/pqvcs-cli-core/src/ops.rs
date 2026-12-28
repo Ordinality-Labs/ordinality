@@ -31,9 +31,13 @@ use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
+pub use crate::ops_checkpoint::CheckpointPolicy;
+pub use crate::ops_rebase::{record_batch_coalesced, PreSyncHook};
 use crate::repo::{LockMode, Repo};
 use crate::wc::tree::TreeCache;
 
+mod boundary;
+use boundary::is_undoable_op;
 mod scope;
 pub use scope::{
     collect_operation_changed_paths, delegation_scope_patterns, enforce_agent_scope,
@@ -404,31 +408,6 @@ impl OpIndex {
     }
 }
 
-/// Whether `op` is a view-changing non-undo Operation that `ord undo` can
-/// target and that supersedes earlier undos for `ord redo`.
-fn is_undoable_op(op: &IndexedOp) -> bool {
-    match op.op_type {
-        op_type::SNAPSHOT
-        | op_type::SAVE
-        | op_type::RESTORE
-        | op_type::UNDO_RUN
-        | op_type::REBASE
-        | op_type::MERGE
-        | op_type::DUPLICATE
-        | op_type::TAG
-        | op_type::OP_RESTORE
-        | op_type::UNDO_SELECTIVE
-        | op_type::WORKSPACE
-        | op_type::BRANCH
-        | op_type::SWITCH
-        | op_type::STASH_PUSH
-        | op_type::STASH_POP
-        | op_type::STASH_DROP => true,
-        op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
-        _ => false,
-    }
-}
-
 /// Validates the input/output counts and `GIT_EXPORT` same-view rule for a
 /// Git sync Operation without reading its `GitSyncRecord` from `.ord/objects`.
 pub(crate) fn validate_git_sync_shape(
@@ -573,37 +552,28 @@ pub fn record(
         .ok_or_else(|| KernelError::InvalidParams("record_batch returned no op id").into())
 }
 
-/// Records one or more chained Operations in a single durable operation-log
-/// append (`OpLogFile::append_batch`).
-///
-/// All operations in `ops` are validated before the signer file is written or
-/// any frame is appended. Each operation's `inputs[0]` chains to the previous
-/// operation's output `View` and its `previous` head hash chains to the
-/// previous operation's `Op_ID` digest. For an Agent signer, delegation expiry
-/// is verified against `SystemClock.now()` at signing time for every operation
-/// in the batch.
-/// Appends `ops` in a single atomic oplog batch.
+/// Records chained Operations in a single durable `OpLogFile::append_batch`.
 pub fn record_batch(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     ops: &[PendingOp<'_>],
 ) -> Result<Vec<ObjectId>, CliError> {
-    record_batch_coalesced(repo, idx, signer, ops, None, false)
+    record_batch_coalesced(repo, idx, signer, ops, None, false, CheckpointPolicy::Write)
 }
 
-/// Like [`record_batch`], optionally staging sibling metadata before a
-/// coalesced Linux `syncfs(2)` barrier.
-pub fn record_batch_coalesced(
+/// Like [`record_batch_coalesced`], passing op IDs to `pre_sync` and returning `(op_ids, syncfs_used)`.
+pub fn record_batch_coalesced_with_op_ids(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     ops: &[PendingOp<'_>],
-    pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
+    pre_sync: Option<PreSyncHook<'_>>,
     force_syncfs: bool,
-) -> Result<Vec<ObjectId>, CliError> {
+    checkpoint: CheckpointPolicy,
+) -> Result<(Vec<ObjectId>, bool), CliError> {
     if ops.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
     let stale_base_view_id = idx.current_view().cloned();
@@ -690,6 +660,11 @@ pub fn record_batch_coalesced(
                 return Err(bad(
                     "run closed must name the start of a run that is still open",
                 ));
+            }
+            if let Some(run) = agent_run.as_deref()
+                && matches!(spec.op_type, op_type::UNDO | op_type::OP_RESTORE)
+            {
+                idx.check_agent_op_boundary(run, spec.op_type, second)?;
             }
         }
 
@@ -817,24 +792,26 @@ pub fn record_batch_coalesced(
         prepared.push((id, op, item.git_sync));
     }
 
-    crate::ops_rebase::append_and_sync_oplog_batch(
+    let op_ids: Vec<ObjectId> = prepared.iter().map(|(id, _, _)| id.clone()).collect();
+    let syncfs_used = crate::ops_rebase::append_and_sync_oplog_batch(
         repo,
         &mut idx.log,
         store,
         &stored_records,
+        &op_ids,
         previous_view.as_ref(),
         any_view_change,
         pre_sync,
         force_syncfs,
     )?;
     idx.log_file_len = idx.log.end_offset();
-    let mut ids = Vec::with_capacity(prepared.len());
     for (id, op, git_sync) in prepared {
-        idx.apply(id.clone(), op, git_sync);
-        ids.push(id);
+        idx.apply(id, op, git_sync);
     }
-    crate::ops_checkpoint::write_checkpoint(repo, &idx.log, &idx.index);
-    Ok(ids)
+    if checkpoint == CheckpointPolicy::Write {
+        crate::ops_checkpoint::write_checkpoint(repo, &idx.log, &idx.index);
+    }
+    Ok((op_ids, syncfs_used))
 }
 
 /// Replays the operation log without modifying it, for commands holding

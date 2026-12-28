@@ -27,6 +27,10 @@ fn dummy_entry() -> Entry {
     }
 }
 
+fn no_editor() -> Result<EditorCommand, CliError> {
+    Err(CliError::Editor("no editor configured".to_owned()))
+}
+
 fn text_candidate(path: &[u8], before: &[u8], after: &[u8]) -> FileDiffCandidate {
     let hunks = diff_text_hunks(before, after, DEFAULT_CONTEXT_LINES);
     FileDiffCandidate {
@@ -81,8 +85,15 @@ fn prompt_select_hunks_handles_split_accept_skip_all_drop_quit_help() {
 
     let mut input = Cursor::new(b"?\ns\ny\nn\n");
     let mut out = Vec::new();
-    let selection =
-        prompt_select_hunks(&candidates, "Save", &mut input, &mut out, Style::plain()).unwrap();
+    let selection = prompt_select_hunks(
+        &candidates,
+        "Save",
+        &mut input,
+        &mut out,
+        Style::plain(),
+        &no_editor(),
+    )
+    .unwrap();
     assert!(selection.has_accepted());
     let SelectedFile::TextHunks {
         accepted, rejected, ..
@@ -142,6 +153,7 @@ fn styled_output_matches_plain_after_strip_ansi_and_emits_intraline_emphasis() {
         },
     ];
 
+    let editor = no_editor();
     let script = b"y\ny\nn\n";
     let mut plain_in = Cursor::new(script);
     let mut plain_out = Vec::new();
@@ -151,6 +163,7 @@ fn styled_output_matches_plain_after_strip_ansi_and_emits_intraline_emphasis() {
         &mut plain_in,
         &mut plain_out,
         Style::plain(),
+        &editor,
     )
     .unwrap();
 
@@ -162,6 +175,7 @@ fn styled_output_matches_plain_after_strip_ansi_and_emits_intraline_emphasis() {
         &mut color_in,
         &mut color_out,
         Style::colored(),
+        &editor,
     )
     .unwrap();
 
@@ -210,6 +224,7 @@ fn untrusted_ansi_bytes_are_escaped_before_styling() {
     let after = b"safe \x1b[32mgreen\n";
     let candidates = vec![text_candidate(b"evil\x1b[2J.txt", before, after)];
 
+    let editor = no_editor();
     let mut plain_in = Cursor::new(b"y\n");
     let mut plain_out = Vec::new();
     prompt_select_hunks(
@@ -218,6 +233,7 @@ fn untrusted_ansi_bytes_are_escaped_before_styling() {
         &mut plain_in,
         &mut plain_out,
         Style::plain(),
+        &editor,
     )
     .unwrap();
 
@@ -229,6 +245,7 @@ fn untrusted_ansi_bytes_are_escaped_before_styling() {
         &mut color_in,
         &mut color_out,
         Style::colored(),
+        &editor,
     )
     .unwrap();
 
@@ -255,8 +272,15 @@ fn back_and_undo_navigation_updates_progress_and_undoes_splits() {
     let script = b"k\nu\ns\ny\nk\nn\nu\nu\nu\ny\n";
     let mut input = Cursor::new(script);
     let mut out = Vec::new();
-    let selection =
-        prompt_select_hunks(&candidates, "Include", &mut input, &mut out, Style::plain()).unwrap();
+    let selection = prompt_select_hunks(
+        &candidates,
+        "Include",
+        &mut input,
+        &mut out,
+        Style::plain(),
+        &no_editor(),
+    )
+    .unwrap();
 
     let SelectedFile::TextHunks {
         accepted, rejected, ..
@@ -299,8 +323,16 @@ fn progress_updates_across_multi_hunk_all_drop_and_invalid_hint() {
     // skip hunk 1 (`n`), accept remaining (`a`).
     let mut input = Cursor::new(b"x\ny\nk\nn\na\n");
     let mut out = Vec::new();
-    let selection =
-        prompt_select_hunks(&candidates, "Squash", &mut input, &mut out, Style::plain()).unwrap();
+    let editor = no_editor();
+    let selection = prompt_select_hunks(
+        &candidates,
+        "Squash",
+        &mut input,
+        &mut out,
+        Style::plain(),
+        &editor,
+    )
+    .unwrap();
 
     let SelectedFile::TextHunks {
         accepted, rejected, ..
@@ -326,6 +358,7 @@ fn progress_updates_across_multi_hunk_all_drop_and_invalid_hint() {
         &mut input_d,
         &mut out_d,
         Style::plain(),
+        &editor,
     )
     .unwrap();
     let SelectedFile::TextHunks {
@@ -355,11 +388,19 @@ fn quit_and_eof_emit_styled_selection_summary() {
         after.as_bytes(),
     )];
 
+    let editor = no_editor();
     // Explicit `q` after accepting hunk 1
     let mut q_in = Cursor::new(b"y\nq\n");
     let mut q_out = Vec::new();
-    let q_sel =
-        prompt_select_hunks(&candidates, "Save", &mut q_in, &mut q_out, Style::colored()).unwrap();
+    let q_sel = prompt_select_hunks(
+        &candidates,
+        "Save",
+        &mut q_in,
+        &mut q_out,
+        Style::colored(),
+        &editor,
+    )
+    .unwrap();
     assert!(q_sel.has_accepted());
     let q_text = String::from_utf8(q_out).unwrap();
     assert!(q_text.contains("\x1b[1;33mquit:\x1b[0m 1 hunk selected, 1 skipped\n"));
@@ -373,9 +414,168 @@ fn quit_and_eof_emit_styled_selection_summary() {
         &mut eof_in,
         &mut eof_out,
         Style::plain(),
+        &editor,
     )
     .unwrap();
     assert!(!eof_sel.has_accepted());
     let eof_text = String::from_utf8(eof_out).unwrap();
     assert!(eof_text.contains("\nquit: 0 hunks selected, 2 skipped\n"));
+}
+
+#[test]
+fn materialize_selected_and_remaining_share_warm_tree_cache_with_ancestor_only_reads() {
+    use pqvcs_cli_core::wc::tree::{build_tree, validate_ord_tree_budget_cached, TreeStatsIndex};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::Tree;
+    use pqvcs_kernel::store::MemoryStore;
+    use pqvcs_kernel::KernelError;
+    use std::cell::RefCell;
+
+    struct TreeReadCounter<'a> {
+        inner: &'a dyn ObjectStore,
+        tree_reads: RefCell<Vec<ObjectId>>,
+    }
+
+    impl ObjectStore for TreeReadCounter<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            let bytes = self.inner.get(id)?;
+            if Tree::decode(&bytes).is_ok() {
+                self.tree_reads.borrow_mut().push(id.clone());
+            }
+            Ok(bytes)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let alg = HashAlgorithm::Sha384;
+    let store = MemoryStore::new(alg);
+    let mut base_flat = BTreeMap::new();
+    for d1 in 0..6u8 {
+        for d2 in 0..4u8 {
+            for f in 0..2u8 {
+                let path = format!("d{d1}/s{d2}/f{f}.txt").into_bytes();
+                let content = format!("line 1 ({d1},{d2},{f})\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n");
+                let blob_id =
+                    store_file(&store, alg, content.as_bytes(), &ChunkerParams::default()).unwrap();
+                base_flat.insert(
+                    path,
+                    Entry {
+                        kind: EntryKind::File,
+                        target: blob_id,
+                    },
+                );
+            }
+        }
+    }
+    let base_tree = build_tree(&store, &base_flat).unwrap();
+
+    let target_path = b"d2/s1/f0.txt".to_vec();
+    let base_bytes = b"line 1 (2,1,0)\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n";
+    let target_bytes = b"LINE 1 (2,1,0)\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nLINE 10\n";
+    let target_blob = store_file(&store, alg, target_bytes, &ChunkerParams::default()).unwrap();
+    let mut target_flat = base_flat.clone();
+    let base_entry = base_flat.get(&target_path).unwrap().clone();
+    target_flat.insert(
+        target_path.clone(),
+        Entry {
+            kind: EntryKind::File,
+            target: target_blob,
+        },
+    );
+    let target_tree = build_tree(&store, &target_flat).unwrap();
+
+    // Pre-populate persistent TreeStatsIndex with both base_tree and target_tree root stats
+    // (simulating warm `.ord/tree-stats.cache` from prior scans/saves).
+    let mut index = TreeStatsIndex::default();
+    let mut warmup = TreeCache::new(&store);
+    validate_ord_tree_budget_cached(&mut warmup, &base_tree, b"").unwrap();
+    validate_ord_tree_budget_cached(&mut warmup, &target_tree, b"").unwrap();
+    index.insert(
+        base_tree.clone(),
+        warmup.cached_root_stats(&base_tree).unwrap(),
+    );
+    index.insert(
+        target_tree.clone(),
+        warmup.cached_root_stats(&target_tree).unwrap(),
+    );
+
+    let hunks = diff_text_hunks(base_bytes, target_bytes, 1);
+    assert_eq!(hunks.len(), 2);
+    let selection = HunkSelection {
+        files: vec![SelectedFile::TextHunks {
+            path: target_path.clone(),
+            base_bytes: base_bytes.to_vec(),
+            base_entry,
+            target_kind: EntryKind::File,
+            accepted: vec![hunks[0].clone()],
+            rejected: vec![hunks[1].clone()],
+        }],
+        aborted: false,
+    };
+
+    let counter = TreeReadCounter {
+        inner: &store,
+        tree_reads: RefCell::new(Vec::new()),
+    };
+    let mut shared_cache = TreeCache::new(&counter);
+    shared_cache.seed_stats_from_index(&index);
+
+    let selected_tree =
+        materialize_selected_tree(&mut shared_cache, &counter, alg, &base_tree, &selection)
+            .unwrap();
+    let remaining_tree =
+        materialize_remaining_tree(&mut shared_cache, &counter, alg, &target_tree, &selection)
+            .unwrap();
+
+    assert_ne!(selected_tree, base_tree);
+    assert_ne!(remaining_tree, target_tree);
+    assert_ne!(selected_tree, remaining_tree);
+    // Out of 31 total directories in each tree (62 across both), warm delta
+    // patching must read only the 3 ancestor trees per call (<= 6 total).
+    let reads = counter.tree_reads.borrow().len();
+    assert!(
+        reads <= 6,
+        "warm shared TreeCache hunk materialization should read only O(depth) ancestors, got {reads}"
+    );
+}
+
+#[test]
+fn missing_editor_error_is_deferred_until_e_and_crlf_display_has_no_x0d() {
+    let before = b"alpha\r\nbeta\r\nmid\rinner\r\n";
+    let after = b"alpha\r\nBETA\r\nmid\rinner\r\n";
+    let candidates = vec![text_candidate(b"win.txt", before, after)];
+    let editor = no_editor();
+
+    // Pressing `e` reports the deferred editor error without aborting, then `y` succeeds.
+    let mut input = Cursor::new(b"e\ny\n");
+    let mut out = Vec::new();
+    let selection = prompt_select_hunks(
+        &candidates,
+        "Restore",
+        &mut input,
+        &mut out,
+        Style::plain(),
+        &editor,
+    )
+    .unwrap();
+    assert!(selection.has_accepted());
+
+    let output = String::from_utf8(out).unwrap();
+    assert!(
+        output.contains("Edit rejected: no editor configured\n"),
+        "{output}"
+    );
+    assert!(output.contains(" alpha\n"), "{output}");
+    assert!(output.contains("-beta\n"), "{output}");
+    assert!(output.contains("+BETA\n"), "{output}");
+    assert!(output.contains(" mid\\x0dinner\n"), "{output}");
+    assert!(!output.contains("alpha\\x0d"), "{output}");
+    assert!(!output.contains("BETA\\x0d"), "{output}");
 }

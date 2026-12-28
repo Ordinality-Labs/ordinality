@@ -16,7 +16,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::integrate::{discover_stack_branches, format_conflict_summary, load_change};
+use super::super::integrate::{format_conflict_summary, load_change};
 use super::super::log::{hex_prefix, HEX_PREFIX};
 use super::super::rebase;
 use super::super::save::id_prefix;
@@ -35,6 +35,7 @@ use crate::repo::Repo;
 use crate::revset;
 use crate::wc::checkout;
 use crate::CliError;
+use pqvcs_cli_engine::commands::integrate::discover_stack_branches;
 
 pub(super) fn resolve_trunk_branch(
     git: &Git,
@@ -275,6 +276,7 @@ pub(super) fn pull_stack(
         upstream_rev,
         trunk_ff,
         advance_wc_to_dest,
+        args.no_reuse_resolutions,
     )?;
 
     let (pruned_branches, skipped_prune_branches) = if args.prune {
@@ -348,6 +350,7 @@ pub(super) fn pull_stack(
             Some(&rev_str),
             &stack_names,
             outcome.rebased_count,
+            &outcome.auto_resolved_paths,
             &pruned_branches,
             &skipped_prune_branches,
         );
@@ -380,6 +383,9 @@ pub(super) fn pull_stack(
                 "revisions"
             },
         ));
+        for path in &outcome.auto_resolved_paths {
+            out.push_str(&format!("Auto-resolved {} from cache.\n", escape(path)));
+        }
         if !outcome.conflicted_revs.is_empty() {
             out.push_str(&format_conflict_summary(
                 &outcome.conflicted_revs,

@@ -10,6 +10,8 @@ for `Ordinality-Labs/ordinality`:
 3. Auditing and pruning stale remote branches after an explicit dry-run review.
 4. Verifying `repro.yml` badge health on `main` and running the read-only
    storefront drift audit.
+5. Synchronizing live GitHub ruleset `29454572` on `main` via the
+   maintainer-gated remediation workflow or local CLI runbook.
 
 > **Permission boundary and safety guardrail:** Updating repository metadata,
 > enabling Discussions, and deleting remote branches require repository admin
@@ -49,8 +51,12 @@ python3 scripts/automation/storefront_sync.py --apply \
 ```
 
 To run the same reconciliation from GitHub Actions with an explicit approval
-gate, trigger **Actions -> Storefront Sync & Hygiene Remediation**
-(`.github/workflows/storefront-sync.yml`, `workflow_dispatch`-only):
+gate, first provision the `storefront-remediation` GitHub Environment once
+(**Settings -> Environments -> New environment -> `storefront-remediation`**)
+with required maintainer reviewers and an environment-scoped
+`STOREFRONT_SYNC_TOKEN` secret (admin/repository-settings + Pages + Discussions
++ branch deletion scope). Then trigger **Actions -> Storefront Sync & Hygiene
+Remediation** (`.github/workflows/storefront-sync.yml`, `workflow_dispatch`-only):
 
 1. The `plan` job always runs read-only (`--dry-run`) first and writes the
    preview to the job summary and dry-run artifact.
@@ -82,7 +88,12 @@ zero-install browser walkthrough deployed from `docs/prototypes/` by
 > **Workflow least-privilege guardrail:** Once GitHub Pages is enabled with
 > GitHub Actions as the build source in repository settings, do **not** add
 > `pages: write` to the `build` job in `.github/workflows/pages.yml`; keep
-> `pages: write` scoped strictly to the `deploy` job.
+> `pages: write` scoped strictly to the `deploy` job. Before calling
+> `actions/configure-pages`, the read-only `build` job runs
+> `scripts/automation/check_pages_enabled.py` (`GET /repos/{owner}/{repo}`) so
+> `push` and `workflow_dispatch` runs fail loudly with a step-summary
+> remediation notice if GitHub Pages is disabled instead of silently skipping
+> deployment with a green check.
 
 ```bash
 # Enable GitHub Pages with GitHub Actions as the build source.
@@ -185,7 +196,7 @@ Expected output confirms:
 - `"has_discussions": true` with `/discussions` returning HTTP 200
 - `"delete_branch_on_merge": true`
 - all curated preview-honest topics above
-- `"health_percentage": 100` with `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE.md` (for GitHub `/community/profile` parity), and the structured YAML/Markdown templates under `.github/ISSUE_TEMPLATE/` detected on `main`
+- `"health_percentage": 100` with `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE.md` (for GitHub `/community/profile` parity), the structured YAML/Markdown templates under `.github/ISSUE_TEMPLATE/` detected on `main`, and reported-content moderation enabled (`content_reports_enabled: true` under **Settings -> Moderation -> Reported content** if GitHub reports `87` with all community files present)
 
 ---
 
@@ -365,12 +376,16 @@ gh run list --repo Ordinality-Labs/ordinality --workflow repro.yml --branch main
 
 ---
 
-## 4. Automated read-only storefront drift audit
+## 4. Automated storefront drift audit and deduplicated issue alerts
 
-To prevent future storefront regressions without granting CI any write scopes,
-`scripts/automation/storefront_audit.py` and
-`.github/workflows/storefront-drift.yml` run a strictly read-only daily check
-(`contents: read`, `GET`/`HEAD` requests only) covering:
+To prevent future storefront regressions without running automatic repository
+mutations from scheduled CI, `scripts/automation/storefront_audit.py` runs as a
+strictly read-only daily check (`contents: read`, `GET`/`HEAD` requests only) in
+`.github/workflows/storefront-drift.yml`, followed by a least-privilege
+`drift-alert` job (`issues: write` only) running
+`scripts/automation/storefront_drift_issue.py` that creates or updates one
+deduplicated tracking issue when live findings are detected and automatically
+closes it when drift returns to zero. The audit covers:
 
 - Curated preview-honest topics and agent-first repository description
 - Homepage URL reachability (empty or HTTP 2xx; flags 404/broken links)
@@ -392,4 +407,77 @@ python3 scripts/automation/storefront_audit.py \
   --max-branches 50 \
   --max-open-bot-prs 25 \
   --branch-report-dir /tmp/storefront-branch-report
+```
+
+---
+
+## 5. Ruleset `29454572` required-check sync and remediation
+
+GitHub repository ruleset `29454572` on `main` enforces the five unconditional
+GitHub Actions required status checks defined in
+`scripts/automation/ruleset_sync.py` (`EXPECTED_REQUIRED_CHECKS`), all bound to
+GitHub Actions (`integration_id: 15368`) with
+`strict_required_status_checks_policy: false` while preserving `deletion`,
+`non_fast_forward`, `enforcement: active`, `~DEFAULT_BRANCH` targeting, and
+`bypass_actors`:
+
+- `check (linux)`
+- `check (windows)`
+- `check (macos apple silicon)`
+- `Gitleaks secret scan`
+- `Privacy & hygiene guard`
+
+`.github/workflows/ruleset-drift.yml` remains strictly read-only
+(`contents: read`, `RULESET_AUDIT_TOKEN`, `--verify` only) and never mutates
+live GitHub settings.
+
+### Maintainer-gated remediation workflow (`.github/workflows/ruleset-sync.yml`)
+
+To preview and apply ruleset `29454572` updates through an approved, auditable
+GitHub Actions run, trigger **Actions -> Ruleset Sync Remediation**
+(`.github/workflows/ruleset-sync.yml`, `workflow_dispatch`-only):
+
+1. The read-only `plan` job always runs first with `RULESET_AUDIT_TOKEN`,
+   executes `python3 scripts/automation/ruleset_sync.py --apply --dry-run`, and
+   writes the planned `PUT` payload to the job summary and the
+   `ruleset-sync-dry-run-plan` artifact.
+2. When `apply: true` is selected, the `apply` job pauses at the protected
+   `ruleset-remediation` GitHub Environment gate until a maintainer approves
+   execution.
+3. After approval, the `apply` job uses the environment-scoped
+   `RULESET_SYNC_TOKEN` secret to run
+   `python3 scripts/automation/ruleset_sync.py --apply` and immediately runs
+   `python3 scripts/automation/ruleset_sync.py --verify` so the workflow fails
+   if any drift remains.
+
+#### One-time `ruleset-remediation` environment setup
+
+1. In GitHub **Settings -> Environments**, create the `ruleset-remediation`
+   environment and require maintainer approval (**Required reviewers**).
+2. Add an environment-scoped secret named `RULESET_SYNC_TOKEN` containing a
+   fine-grained token scoped to `Ordinality-Labs/ordinality` with
+   **Administration: Read and write** (`administration: write`).
+3. Keep the repository-level `RULESET_AUDIT_TOKEN` secret scoped to read-only
+   **Administration: Read-only** (`administration: read`) for
+   `.github/workflows/ruleset-drift.yml` and the `plan` job of
+   `.github/workflows/ruleset-sync.yml`.
+
+### Local CLI runbook
+
+Maintainers with a local admin token (`gh auth login` or `GH_TOKEN` with
+`administration: write`) can preview, apply, and verify ruleset `29454572`
+locally:
+
+```bash
+# 1. Read-only drift check (exits non-zero if live ruleset differs from contract).
+python3 scripts/automation/ruleset_sync.py --verify
+
+# 2. Dry-run preview of the exact PUT payload (performs zero mutations).
+python3 scripts/automation/ruleset_sync.py --apply --dry-run
+
+# 3. Apply the canonical five-check contract to ruleset 29454572.
+python3 scripts/automation/ruleset_sync.py --apply
+
+# 4. Confirm zero remaining drift.
+python3 scripts/automation/ruleset_sync.py --verify
 ```

@@ -871,6 +871,7 @@ fn sequential_import_parses_each_changed_tree_once_and_loads_disk_attributes_onc
         reader: &mut reader,
         budget_cache: &mut budget_cache,
         tree_cache: &mut tree_cache,
+        attrs_loader: None,
         inherited: &[],
         scratch: &mut scratch,
         foreign: Vec::new(),

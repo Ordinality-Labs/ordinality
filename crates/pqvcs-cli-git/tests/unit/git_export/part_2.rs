@@ -50,6 +50,7 @@ fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
                 writer: scratch.writer(),
                 reader: None,
                 checker: None,
+                verified_types: HashMap::new(),
             },
             attrs_loader: AttributesLoader::new(&scratch.fixture.repo, &cfg),
             scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
@@ -65,6 +66,7 @@ fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
             written: HashMap::new(),
             commits: Vec::new(),
             warnings: Vec::new(),
+            verified_stats_by_commit: HashMap::new(),
         };
         exporter.resolve(&rev3, &wc).unwrap();
         assert_eq!(exporter.commits.len(), 3);
@@ -293,10 +295,12 @@ fn sequential_export_skips_parent_tree_reads_and_reloads_disk_attributes_once() 
         disk_attr_reads <= 2,
         "disk attributes must be read once per export session (got {disk_attr_reads})"
     );
-    // Base parent tree (1 + 32 = 33) + 5 commits * (root + 1 changed dir = 2) = 43 decodes.
+    // Base parent tree (1 + 32 = 33) was persisted to `.ord/git/tree-summary-cache`
+    // by the initial export, so only the 5 new commits * (root + 1 changed dir = 2)
+    // = 10 Ordinality tree objects are decoded.
     assert_eq!(
         ord_tree_decodes,
-        (1 + dir_count) + commit_count * 2,
+        commit_count * 2,
         "unchanged Ordinality subtrees must not be re-decoded across commits (got {ord_tree_decodes})"
     );
 
@@ -391,10 +395,11 @@ fn rehydrate_commits_reuses_unchanged_parent_subtrees_and_matches_tree_ids() {
         disk_attr_reads <= 2,
         "rehydrate_commits must load disk attributes once (got {disk_attr_reads})"
     );
+    // All exported trees were persisted to `.ord/git/tree-summary-cache` during
+    // the preceding export, so rehydration hits the cache with 0 tree decodes.
     assert_eq!(
-        ord_tree_decodes,
-        (1 + dir_count) + commit_count * 2,
-        "rehydrate_commits must cache Ordinality subtree scans (got {ord_tree_decodes})"
+        ord_tree_decodes, 0,
+        "rehydrate_commits must reuse persisted Ordinality subtree summaries (got {ord_tree_decodes})"
     );
 
     // Verify bit-identical commit and tree IDs and full Git integrity.

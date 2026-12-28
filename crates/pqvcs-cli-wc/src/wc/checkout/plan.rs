@@ -76,6 +76,15 @@ fn collect_from_tree_leaves(
     plan: &mut Plan,
 ) -> Result<(), CliError> {
     plan.budget.check_depth(depth)?;
+    let to_prefetch: Vec<&ObjectId> = tree
+        .entries()
+        .iter()
+        .filter(|e| e.kind == EntryKind::Directory && !cache.is_inspected(&e.target))
+        .map(|e| &e.target)
+        .collect();
+    if !to_prefetch.is_empty() {
+        cache.prefetch_objects(&to_prefetch);
+    }
     for entry in tree.entries() {
         collect_from_entry_leaves(cache, entry, prefix, depth, in_submodule, record_diff, plan)?;
     }
@@ -280,6 +289,9 @@ fn prefetch_target_objects(
             (Some(&fe), Some(&(i, te))) => match fe.name.cmp(&te.name) {
                 Ordering::Less => {
                     from_iter.next();
+                    if fe.kind == EntryKind::Directory && !cache.is_inspected(&fe.target) {
+                        to_prefetch.push(&fe.target);
+                    }
                     continue;
                 }
                 Ordering::Greater => {
@@ -292,7 +304,13 @@ fn prefetch_target_objects(
                     (Some(fe), i, te)
                 }
             },
-            (Some(_), None) => break,
+            (Some(&fe), None) => {
+                from_iter.next();
+                if fe.kind == EntryKind::Directory && !cache.is_inspected(&fe.target) {
+                    to_prefetch.push(&fe.target);
+                }
+                continue;
+            }
             (None, Some(&(i, te))) => {
                 to_iter.next();
                 (None, i, te)
@@ -300,6 +318,12 @@ fn prefetch_target_objects(
             (None, None) => break,
         };
         if unmat_name_reason(&to_e.name, to_idx, losers).is_some() {
+            if let Some(fe) = from_e
+                && fe.kind == EntryKind::Directory
+                && !cache.is_inspected(&fe.target)
+            {
+                to_prefetch.push(&fe.target);
+            }
             continue;
         }
         let same_entry = from_e.is_some_and(|h| h.kind == to_e.kind && h.target == to_e.target);
@@ -311,6 +335,13 @@ fn prefetch_target_objects(
         }
         if !cache.is_inspected(&to_e.target) {
             to_prefetch.push(&to_e.target);
+        }
+        if let Some(fe) = from_e
+            && fe.kind == EntryKind::Directory
+            && fe.target != to_e.target
+            && !cache.is_inspected(&fe.target)
+        {
+            to_prefetch.push(&fe.target);
         }
     }
     if !to_prefetch.is_empty() {
@@ -502,6 +533,24 @@ fn plan_to_entry(
     }
 }
 
+/// Returns whether a completed normal checkout left `WcState.records`
+/// synchronized with `to` so `WcState.base_tree` may be bound to `Some(to)`.
+///
+/// Any path in `ctx.report.left` retains its stale `from`-tree record or omits
+/// an added `to`-tree record (and is skipped by Step 5 pruning), so binding
+/// `base_tree` to `Some(to)` would cause downstream `scan` and `status` fast
+/// paths to trust diverged records.
+pub(super) fn can_bind_base_tree(
+    ctx: &super::Ctx<'_>,
+    from: &ObjectId,
+    from_empty: bool,
+    to_saw_submodule: bool,
+) -> bool {
+    !to_saw_submodule
+        && ctx.report.left.is_empty()
+        && (ctx.old.base_tree.as_ref() == Some(from) || (from_empty && ctx.old.records.is_empty()))
+}
+
 /// Applies `next_delta` onto `old` in place, updates `base_tree` and
 /// `summary_flags`, and returns an incremental [`WcStateDelta`] when any
 /// records or base-tree metadata changed.
@@ -522,8 +571,23 @@ pub(super) fn finalize_wc_state(
     let prev_base = old.base_tree.clone();
     let prev_flags = old.summary_flags;
     let has_empty = old.has_empty_dirs() || saw_empty_dir;
-    old.records.apply_delta(&upserts, &deletes);
-    let flags = old.summary_flags_from_records(has_empty);
+    let records_changed = !upserts.is_empty() || !deletes.is_empty();
+    if records_changed {
+        old.records.apply_delta(&upserts, &deletes);
+    }
+    let flags = if target_tree.is_some() {
+        if !records_changed
+            && old.base_tree.as_ref() == target_tree
+            && old.has_empty_dirs() == has_empty
+            && old.has_extended_summary()
+        {
+            old.summary_flags
+        } else {
+            old.summary_flags_from_records(has_empty)
+        }
+    } else {
+        0
+    };
     old.set_base_tree(target_tree.cloned(), flags);
     let meta_changed = old.base_tree != prev_base || old.summary_flags != prev_flags;
     if upserts.is_empty() && deletes.is_empty() && !meta_changed {
@@ -535,6 +599,47 @@ pub(super) fn finalize_wc_state(
             deletes,
             base_tree: old.base_tree.clone(),
             summary_flags: old.summary_flags,
+            base_tree_stats: old.base_tree_stats,
         })
     }
+}
+
+/// The Tree of the active workspace's Working_Copy_Change in the View `view`.
+pub(super) fn working_copy_tree(
+    repo: &pqvcs_cli_core::repo::Repo,
+    view: &ObjectId,
+) -> Result<ObjectId, CliError> {
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, View};
+    use pqvcs_kernel::store::ObjectStore;
+    use pqvcs_kernel::KernelError;
+
+    let view = View::decode(&repo.store().get(view)?).map_err(KernelError::from)?;
+    let change = Change::decode(&repo.store().get(repo.workspace_working_copy(&view)?)?)
+        .map_err(KernelError::from)?;
+    Ok(change.tree)
+}
+
+/// Parent for rescue revisions: active workspace's WC revision before the op.
+pub(super) fn rescue_parent(
+    repo: &pqvcs_cli_core::repo::Repo,
+    idx: &pqvcs_cli_core::ops::OpIndex,
+) -> Result<ObjectId, CliError> {
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::View;
+    use pqvcs_kernel::record::op_type;
+    use pqvcs_kernel::store::ObjectStore;
+    use pqvcs_kernel::KernelError;
+
+    let err = KernelError::InvalidParams("checkout needs the init operation first");
+    let op = idx
+        .ops()
+        .iter()
+        .rev()
+        .find(|op| op.op_type != op_type::RESCUE)
+        .ok_or(err)?;
+    let view_id = op.input_view.as_ref().unwrap_or(&op.output_view);
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let wc = repo.workspace_working_copy(&view).cloned();
+    Ok(wc.unwrap_or(view.working_copy))
 }

@@ -17,11 +17,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::LazyLock;
 
 use crate::validation;
 
 /// Schema/version identifier for the canonical release qualification plan.
-pub const QUALIFICATION_SCHEMA_VERSION: &str = "m4-feature-qualification/v1";
+pub(crate) const QUALIFICATION_SCHEMA_VERSION: &str = "m4-feature-qualification/v1";
 /// Schema/version identifier for runner-supplied release execution evidence.
 pub const QUALIFICATION_EXECUTION_SCHEMA_VERSION: &str = "m4-feature-qualification-execution/v1";
 
@@ -594,7 +595,7 @@ fn prefixed(run: &str, test_id: &str) -> String {
 /// once with their exact package, feature and selector configurations. Pinned
 /// production tests are valid canonical IDs, unique, confined to the
 /// production run, and cover both feature and startup refusal classes.
-pub fn compile_qualification(
+pub(crate) fn compile_qualification(
     schema_version: &str,
     plans: &[RunPlan],
 ) -> Result<FeatureQualification, PlanError> {
@@ -662,9 +663,20 @@ pub fn compile_qualification(
     }
 }
 
+static M4_FEATURE_QUALIFICATION: LazyLock<Result<FeatureQualification, PlanError>> =
+    LazyLock::new(|| {
+        compile_qualification(QUALIFICATION_SCHEMA_VERSION, &feature_qualification_plan())
+    });
+
+/// Borrow the canonical release feature-qualification matrix from the
+/// process-wide cache without cloning its internal tables.
+pub fn m4_feature_qualification_ref() -> Result<&'static FeatureQualification, &'static PlanError> {
+    M4_FEATURE_QUALIFICATION.as_ref()
+}
+
 /// Compile the canonical release feature-qualification matrix.
 pub fn m4_feature_qualification() -> Result<FeatureQualification, PlanError> {
-    compile_qualification(QUALIFICATION_SCHEMA_VERSION, &feature_qualification_plan())
+    M4_FEATURE_QUALIFICATION.clone()
 }
 
 /// Final execution state of one exact test ID.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -102,3 +103,29 @@ def extract_indented_block(
             break
         block.append(line)
     return block
+
+
+def parse_kv(text: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if "=" in line:
+            key, value = line.split("=", 1)
+            parsed[key] = value
+    return parsed
+
+
+def extract_workflow_job_body(
+    workflow_text: str,
+    job_name: str,
+    *,
+    workflow_label: str = "check.yml",
+) -> str:
+    match = re.search(
+        rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+        workflow_text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    if match is None:
+        raise AssertionError(f"missing job {job_name} in {workflow_label}")
+    return match.group(1)

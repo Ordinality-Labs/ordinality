@@ -469,3 +469,401 @@ fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
         assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
     }
 }
+
+#[test]
+fn coalesced_transaction_commits_change_view_head_and_wc_cleanly() {
+    use pqvcs_cli_core::head::{self, HeadTransition, LocalHead};
+    use pqvcs_cli_core::ops::PendingOp;
+    use pqvcs_kernel::clock::{Clock, SystemClock};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, ChangeId};
+    use pqvcs_kernel::record::op_type;
+
+    let mut f = setup();
+    write(&f, "a.txt", b"v1");
+    assert!(snap(&mut f));
+    let from = current_tree(&f);
+
+    let mut map = current_flat(&f);
+    map = with(map, "a.txt", Some(file(&f, b"v2")));
+    let to = tree_of(&f, &map);
+
+    let view_id = f.idx.current_view().unwrap().clone();
+    let view = pqvcs_cli_core::helpers::load_view(f.repo.store(), &view_id).unwrap();
+    let prev_wc = f.repo.workspace_working_copy(&view).unwrap().clone();
+    let new_change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![prev_wc],
+        predecessors: Vec::new(),
+        tree: to.clone(),
+        description: b"tx test".to_vec(),
+        time: SystemClock.now(),
+    };
+    let batch = f.repo.store().batch();
+    let rev_id = batch.put(&new_change.encode().unwrap()).unwrap();
+    let next_view = view
+        .with_workspace_revision(f.repo.workspace_name().as_bytes(), rev_id.clone())
+        .unwrap();
+    batch.put(&next_view.encode().unwrap()).unwrap();
+
+    let res = execute_transaction(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        CheckoutTx {
+            from: &from,
+            to: &to,
+            ops: &[PendingOp {
+                op_type: op_type::RESTORE,
+                view: &next_view,
+                created: std::slice::from_ref(&rev_id),
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: None,
+            cached_trees: None,
+            head_transition: Some(HeadTransition {
+                before: head::read(&f.repo).unwrap(),
+                next: LocalHead::Attached(b"feature".to_vec()),
+            }),
+            skip_checkout: false,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(res.op_ids.len(), 1);
+    assert_eq!(read(&f, "a.txt").unwrap(), b"v2");
+    assert_eq!(
+        head::read(&f.repo).unwrap(),
+        Some(LocalHead::Attached(b"feature".to_vec()))
+    );
+    assert!(read_marker(&f.repo).unwrap().is_none());
+    assert!(res.wc_state.is_some());
+    assert_no_temp_files(&root(&f));
+}
+
+#[test]
+fn coalesced_transaction_falls_back_on_enosys_and_eperm() {
+    use pqvcs_cli_core::head::{self, HeadTransition, LocalHead};
+    use pqvcs_cli_core::ops::PendingOp;
+    use pqvcs_kernel::clock::{Clock, SystemClock};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, ChangeId};
+    use pqvcs_kernel::record::op_type;
+
+    for errno in [
+        rustix::io::Errno::NOSYS.raw_os_error(),
+        rustix::io::Errno::PERM.raw_os_error(),
+    ] {
+        let mut f = setup();
+        write(&f, "a.txt", b"v1");
+        assert!(snap(&mut f));
+        let from = current_tree(&f);
+
+        let mut map = current_flat(&f);
+        map = with(map, "a.txt", Some(file(&f, b"v2-fallback")));
+        let to = tree_of(&f, &map);
+
+        let view_id = f.idx.current_view().unwrap().clone();
+        let view = pqvcs_cli_core::helpers::load_view(f.repo.store(), &view_id).unwrap();
+        let prev_wc = f.repo.workspace_working_copy(&view).unwrap().clone();
+        let new_change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![prev_wc],
+            predecessors: Vec::new(),
+            tree: to.clone(),
+            description: b"fallback test".to_vec(),
+            time: SystemClock.now(),
+        };
+        let batch = f.repo.store().batch();
+        let rev_id = batch.put(&new_change.encode().unwrap()).unwrap();
+        let next_view = view
+            .with_workspace_revision(f.repo.workspace_name().as_bytes(), rev_id.clone())
+            .unwrap();
+        batch.put(&next_view.encode().unwrap()).unwrap();
+
+        super::sync::syncfs_hook::reset();
+        super::sync::syncfs_hook::fail_on_call_errno(0, errno);
+        execute_transaction(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            CheckoutTx {
+                from: &from,
+                to: &to,
+                ops: &[PendingOp {
+                    op_type: op_type::RESTORE,
+                    view: &next_view,
+                    created: std::slice::from_ref(&rev_id),
+                    second_input: None,
+                }],
+                batch: Some(batch),
+                wc_state: None,
+                cached_trees: None,
+                head_transition: Some(HeadTransition {
+                    before: head::read(&f.repo).unwrap(),
+                    next: LocalHead::Attached(b"fallback".to_vec()),
+                }),
+                skip_checkout: false,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(read(&f, "a.txt").unwrap(), b"v2-fallback");
+        assert_eq!(
+            head::read(&f.repo).unwrap(),
+            Some(LocalHead::Attached(b"fallback".to_vec()))
+        );
+        assert!(read_marker(&f.repo).unwrap().is_none());
+        assert_no_temp_files(&root(&f));
+    }
+}
+
+#[test]
+fn coalesced_transaction_skip_checkout_commits_head_and_oplog() {
+    use pqvcs_cli_core::head::{self, HeadTransition, LocalHead};
+    use pqvcs_cli_core::ops::PendingOp;
+    use pqvcs_kernel::clock::{Clock, SystemClock};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, ChangeId};
+    use pqvcs_kernel::record::op_type;
+
+    let mut f = setup();
+    let init_op = f.idx.ops()[0].op_id.clone();
+    head::write_transition(
+        &f.repo,
+        &init_op,
+        None,
+        &LocalHead::Attached(b"main".to_vec()),
+    )
+    .unwrap();
+    write(&f, "a.txt", b"v1");
+    assert!(snap(&mut f));
+    let tree = current_tree(&f);
+
+    let view_id = f.idx.current_view().unwrap().clone();
+    let view = pqvcs_cli_core::helpers::load_view(f.repo.store(), &view_id).unwrap();
+    let prev_wc = f.repo.workspace_working_copy(&view).unwrap().clone();
+    let new_change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![prev_wc],
+        predecessors: Vec::new(),
+        tree: tree.clone(),
+        description: b"skip checkout".to_vec(),
+        time: SystemClock.now(),
+    };
+    let batch = f.repo.store().batch();
+    let rev_id = batch.put(&new_change.encode().unwrap()).unwrap();
+    let next_view = view
+        .with_workspace_revision(f.repo.workspace_name().as_bytes(), rev_id.clone())
+        .unwrap();
+    batch.put(&next_view.encode().unwrap()).unwrap();
+
+    execute_transaction(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        CheckoutTx {
+            from: &tree,
+            to: &tree,
+            ops: &[PendingOp {
+                op_type: op_type::RESTORE,
+                view: &next_view,
+                created: std::slice::from_ref(&rev_id),
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: None,
+            cached_trees: None,
+            head_transition: Some(HeadTransition {
+                before: Some(LocalHead::Attached(b"main".to_vec())),
+                next: LocalHead::Detached,
+            }),
+            skip_checkout: true,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(head::read(&f.repo).unwrap(), Some(LocalHead::Detached));
+    assert!(read_marker(&f.repo).unwrap().is_none());
+    assert_no_temp_files(&root(&f));
+}
+
+#[test]
+fn linux_syncfs_splits_waves_to_avoid_dir_fd_cache_evictions() {
+    struct CapReset;
+    impl Drop for CapReset {
+        fn drop(&mut self) {
+            super::dir_cache::checkout_probe::set_dir_fd_cache_cap(None);
+        }
+    }
+    let _reset = CapReset;
+
+    // 1. Direct write_entries with DirFdCache cap=8 (max 6 distinct parent dirs
+    //    per wave) over 12 depth-1 directories x 3 files (36 files >= threshold).
+    //    Wave 1 stages & commits 6 dirs (0 evictions); Wave 2 stages & commits
+    //    the remaining 6 dirs (only 12 - 8 = 4 unavoidable inter-wave evictions,
+    //    zero intra-wave evictions during staging or commit).
+    {
+        let mut f = setup();
+        let wc_root = root(&f);
+        let dir_count = 12usize;
+        let files_per_dir = 3usize;
+        let mut writes = Vec::with_capacity(dir_count * files_per_dir);
+        for d in 0..dir_count {
+            for i in 0..files_per_dir {
+                let p = format!("w{d:02}/f{i}.txt");
+                writes.push((
+                    p.clone().into_bytes(),
+                    file(&f, format!("v1-{p}").as_bytes()),
+                ));
+            }
+        }
+        let from = current_tree(&f);
+        let parent = f.idx.ops()[0].output_view.clone();
+        let cache = TreeCache::new(f.repo.store());
+
+        super::dir_cache::checkout_probe::set_dir_fd_cache_cap(Some(8));
+        let mut ctx = Ctx::new(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            WcState::default(),
+            parent,
+            &from,
+            &from,
+            BTreeSet::new(),
+            cache,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ctx.dir_cache.cap(), 8);
+
+        let actions: HashMap<Vec<u8>, Action> = writes
+            .iter()
+            .map(|(p, _)| (p.clone(), Action::Proceed))
+            .collect();
+
+        super::sync::syncfs_hook::reset();
+        super::dir_cache::checkout_probe::reset();
+        ctx.write_entries(&writes, &actions).unwrap();
+        let calls = super::sync::syncfs_hook::take_count();
+        let counts = super::dir_cache::checkout_probe::counts();
+        drop(ctx);
+
+        assert_eq!(
+            calls, 2,
+            "expected 12 parent dirs with cap=8 (max 6/wave) to split into 2 syncfs waves, got {calls}"
+        );
+        assert_eq!(
+            counts.dir_fd_evictions, 4,
+            "expected only 4 inter-wave evictions (12 dirs - cap 8) and zero intra-wave evictions, got {}",
+            counts.dir_fd_evictions
+        );
+        assert_no_temp_files(&wc_root);
+        for (p, _) in &writes {
+            let rel = std::str::from_utf8(p).unwrap();
+            assert_eq!(read(&f, rel).unwrap(), format!("v1-{rel}").as_bytes());
+        }
+    }
+
+    // 2. End-to-end checkout with DirFdCache cap=8 over 12 depth-1 directories x
+    //    3 files splits into 2 pre-rename waves + 1 dirty-dir barrier = 3 syncfs calls.
+    {
+        let mut f = setup();
+        let mut map = current_flat(&f);
+        let mut paths = Vec::new();
+        for d in 0..12 {
+            for i in 0..3 {
+                let p = format!("e{d:02}/f{i}.txt");
+                map = with(map, &p, Some(file(&f, format!("e2e-{p}").as_bytes())));
+                paths.push(p);
+            }
+        }
+        let to = tree_of(&f, &map);
+        let from = record_restore(&mut f, &to);
+
+        super::dir_cache::checkout_probe::set_dir_fd_cache_cap(Some(8));
+        super::sync::syncfs_hook::reset();
+        checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+        let calls = super::sync::syncfs_hook::take_count();
+        assert_eq!(
+            calls, 3,
+            "expected 2 pre-rename waves + 1 dirty-dir barrier = 3 syncfs calls, got {calls}"
+        );
+        assert_no_temp_files(&root(&f));
+        for p in &paths {
+            assert_eq!(read(&f, p).unwrap(), format!("e2e-{p}").as_bytes());
+        }
+    }
+}
+
+#[test]
+fn coalesced_transaction_mixed_non_prestageable_and_regular_writes_avoid_temp_collision() {
+    use pqvcs_cli_core::ops::PendingOp;
+    use pqvcs_kernel::clock::{Clock, SystemClock};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, ChangeId};
+    use pqvcs_kernel::record::op_type;
+
+    let mut f = setup();
+    write(&f, "z_existing.txt", b"v1");
+    assert!(snap(&mut f));
+    let from = current_tree(&f);
+
+    // `a_newdir/first.txt` sorts before `z_existing.txt` and its parent does
+    // not exist on disk yet, so pre-staging cannot stage it. `z_existing.txt`
+    // is a regular file in an existing directory. Previously, pre-staging
+    // `z_existing.txt` after skipping `a_newdir/first.txt` left an unconsumed
+    // `.ord-tmp-<nonce>-1` that collided with `ctx.write_entries` (`EEXIST`).
+    let mut map = current_flat(&f);
+    map = with(map, "a_newdir/first.txt", Some(file(&f, b"nested")));
+    map = with(map, "z_existing.txt", Some(file(&f, b"v2")));
+    let to = tree_of(&f, &map);
+
+    let view_id = f.idx.current_view().unwrap().clone();
+    let view = pqvcs_cli_core::helpers::load_view(f.repo.store(), &view_id).unwrap();
+    let prev_wc = f.repo.workspace_working_copy(&view).unwrap().clone();
+    let new_change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![prev_wc],
+        predecessors: Vec::new(),
+        tree: to.clone(),
+        description: b"mixed writes".to_vec(),
+        time: SystemClock.now(),
+    };
+    let batch = f.repo.store().batch();
+    let rev_id = batch.put(&new_change.encode().unwrap()).unwrap();
+    let next_view = view
+        .with_workspace_revision(f.repo.workspace_name().as_bytes(), rev_id.clone())
+        .unwrap();
+    batch.put(&next_view.encode().unwrap()).unwrap();
+
+    execute_transaction(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        CheckoutTx {
+            from: &from,
+            to: &to,
+            ops: &[PendingOp {
+                op_type: op_type::RESTORE,
+                view: &next_view,
+                created: std::slice::from_ref(&rev_id),
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: None,
+            cached_trees: None,
+            head_transition: None,
+            skip_checkout: false,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(read(&f, "a_newdir/first.txt").unwrap(), b"nested");
+    assert_eq!(read(&f, "z_existing.txt").unwrap(), b"v2");
+    assert!(read_marker(&f.repo).unwrap().is_none());
+    assert_no_temp_files(&root(&f));
+}

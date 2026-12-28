@@ -5,31 +5,59 @@
 //! operation (Requirement 3.6).
 
 mod batch_pool;
+#[cfg(feature = "storage")]
 #[doc(hidden)]
 pub mod fs;
 #[doc(hidden)]
 pub mod memory;
+#[cfg(feature = "storage")]
 #[doc(hidden)]
 pub mod pack;
+#[cfg(feature = "storage")]
 #[doc(hidden)]
 pub mod pack_cache;
 mod pool;
+#[cfg(feature = "storage")]
+mod zstd_codec;
 
 #[doc(hidden)]
 pub use batch_pool::StoreBatchPool;
-pub use fs::{CleanupStats, FsStore, FsStoreBatch, PackConsolidationSummary};
+#[cfg(feature = "storage")]
+pub use fs::{
+    decode_loose_object_bytes, decode_loose_sha384_bytes, decode_loose_sha384_hex,
+    materialize_decoded_sha384_dir, CleanupStats, FsStore, FsStoreBatch, LooseObjectStats,
+    PackConsolidationSummary,
+};
 pub use memory::MemoryStore;
-pub use pack::{PackFileInfo, PackSummary};
+#[cfg(feature = "storage")]
+pub use pack::{PackFileInfo, PackIndexIssue, PackIndexIssueKind, PackSummary};
+#[cfg(feature = "storage")]
 pub use pack_cache::PackIndexSnapshot;
 #[doc(hidden)]
 pub use pool::BatchWorkerPool;
 
 use std::ffi::OsStr;
+use std::io;
 use std::num::NonZeroUsize;
 
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::check_object;
+
+/// Store chunks are at most 16 MiB; metadata can describe much larger trees.
+#[doc(hidden)]
+pub const MAX_OBJECT_LEN: u64 = 256 << 20;
+
+pub(crate) fn object_too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
+}
+
+pub(crate) fn check_object_len(len: u64) -> io::Result<()> {
+    if len > MAX_OBJECT_LEN {
+        return Err(object_too_large());
+    }
+    Ok(())
+}
 
 /// Upper bound on worker threads used by parallel batch operations.
 pub(crate) const MAX_PARALLEL_WORKERS: usize = 16;
@@ -48,8 +76,8 @@ impl PreparedObject {
     /// Validates canonical object bytes (length bound and framing) and computes
     /// their [`ObjectId`] under `alg`.
     pub fn prepare(alg: HashAlgorithm, bytes: Vec<u8>) -> Result<Self, KernelError> {
-        let len = u64::try_from(bytes.len()).map_err(|_| fs::object_too_large())?;
-        fs::check_object_len(len)?;
+        let len = u64::try_from(bytes.len()).map_err(|_| object_too_large())?;
+        check_object_len(len)?;
         check_object(&bytes)?;
         let id = ObjectId::of_encoded(alg, &bytes);
         Ok(Self { id, bytes })
@@ -125,6 +153,20 @@ pub trait ObjectStore {
             ids.push(self.put(obj.as_bytes())?);
         }
         Ok(ids)
+    }
+
+    /// Stores a batch of pre-validated, pre-hashed objects and optionally
+    /// returns cleared payload buffers for reuse by streaming callers.
+    ///
+    /// The default implementation forwards to [`Self::put_prepared_batch`] and
+    /// returns no reclaimed buffers so wrapper stores and in-memory backends
+    /// keep observing `put_prepared_batch` unchanged.
+    #[doc(hidden)]
+    fn put_prepared_batch_reclaim(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
+        Ok((self.put_prepared_batch(objects)?, Vec::new()))
     }
 
     /// Fetches and verifies a slice of objects, returning their bytes in input order.

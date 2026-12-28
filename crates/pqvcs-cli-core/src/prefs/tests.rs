@@ -490,6 +490,60 @@ fn agent_duration_and_scope_violation_action_parsing_and_prefs() {
         );
     }
 
+    // Test-only sub-second floor override helper (`resolve_min_duration`).
+    assert_eq!(agent::resolve_min_duration(None), AgentDuration::MIN);
+    assert_eq!(agent::resolve_min_duration(Some("")), AgentDuration::MIN);
+    assert_eq!(agent::resolve_min_duration(Some("0")), AgentDuration::MIN);
+    assert_eq!(agent::resolve_min_duration(Some("-10")), AgentDuration::MIN);
+    assert_eq!(
+        agent::resolve_min_duration(Some("invalid")),
+        AgentDuration::MIN
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("1001")),
+        AgentDuration::MIN
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("5000")),
+        AgentDuration::MIN
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("1")),
+        std::time::Duration::from_millis(1)
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("100")),
+        std::time::Duration::from_millis(100)
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("1000")),
+        AgentDuration::MIN
+    );
+
+    // EnvGuard-scoped override lowers parse_ttl_arg / parse_timeout_arg floor on this thread only.
+    {
+        let mut guard = EnvGuard::new();
+        guard.set(AGENT_MIN_DURATION_ENV, "100");
+        assert_eq!(
+            AgentDuration::effective_min(),
+            std::time::Duration::from_millis(100)
+        );
+        assert_eq!(
+            AgentDuration::parse_ttl_arg("200ms").unwrap().as_millis(),
+            200
+        );
+        assert_eq!(
+            AgentDuration::parse_timeout_arg("200ms")
+                .unwrap()
+                .as_millis(),
+            200
+        );
+        assert!(AgentDuration::parse_ttl_arg("50ms").is_err());
+        assert!(AgentDuration::parse_timeout_arg("50ms").is_err());
+    }
+    assert_eq!(AgentDuration::effective_min(), AgentDuration::MIN);
+    assert!(AgentDuration::parse_ttl_arg("500ms").is_err());
+
     assert_eq!(
         ScopeViolationAction::parse("revert").unwrap(),
         ScopeViolationAction::Revert
@@ -637,4 +691,180 @@ fn ui_and_diff_keys_round_trip_with_defaults_and_diff_context_resolution() {
             "expected error for {bad_val:?}"
         );
     }
+}
+
+#[test]
+fn revset_trunk_and_immutable_heads_keys_parse_and_layer() {
+    for raw in ["revset.trunk", "revset.immutable_heads"] {
+        let key = PrefKey::parse(raw).expect(raw);
+        assert_eq!(key.as_key_string(), raw);
+        assert_eq!(key.builtin_default(), None);
+    }
+
+    let mut global = Preferences::new();
+    global
+        .set(PrefKey::RevsetTrunk, "origin/main".to_owned())
+        .unwrap();
+    global
+        .set(PrefKey::RevsetImmutableHeads, "trunk()".to_owned())
+        .unwrap();
+
+    let mut local = Preferences::new();
+    local.set(PrefKey::RevsetTrunk, "main".to_owned()).unwrap();
+
+    let rendered = global.render();
+    assert_eq!(Preferences::parse(rendered.as_bytes()).unwrap(), global);
+
+    let layered = LayeredPreferences::from_layers(global, local);
+    assert_eq!(layered.revset_trunk(), Some("main"));
+    assert_eq!(layered.revset_immutable_heads(), Some("trunk()"));
+}
+
+#[test]
+fn log_template_parses_new_placeholders_and_hybrid_combinators() {
+    let tpl = LogTemplate::parse(
+        "{conflict} {empty} {immutable} {parents} {workspaces} {description_first_line}",
+    )
+    .unwrap();
+    assert_eq!(
+        tpl.segments(),
+        &[
+            TemplateSegment::Placeholder(LogPlaceholder::Conflict),
+            TemplateSegment::Literal(" ".to_owned()),
+            TemplateSegment::Placeholder(LogPlaceholder::Empty),
+            TemplateSegment::Literal(" ".to_owned()),
+            TemplateSegment::Placeholder(LogPlaceholder::Immutable),
+            TemplateSegment::Literal(" ".to_owned()),
+            TemplateSegment::Placeholder(LogPlaceholder::Parents),
+            TemplateSegment::Literal(" ".to_owned()),
+            TemplateSegment::Placeholder(LogPlaceholder::Workspaces),
+            TemplateSegment::Literal(" ".to_owned()),
+            TemplateSegment::Placeholder(LogPlaceholder::DescriptionFirstLine),
+        ]
+    );
+    assert!(tpl.uses_placeholder(LogPlaceholder::Immutable));
+    assert!(tpl.uses_placeholder(LogPlaceholder::Workspaces));
+
+    // Top-level combinator expressions.
+    let if_tpl = LogTemplate::parse_cli(r#"if(empty, "(empty)", description_first_line)"#).unwrap();
+    assert!(if_tpl.uses_placeholder(LogPlaceholder::Empty));
+    assert!(if_tpl.uses_placeholder(LogPlaceholder::DescriptionFirstLine));
+    assert_eq!(
+        if_tpl.segments(),
+        &[TemplateSegment::Expr(TemplateExpr::If {
+            cond: Box::new(TemplateExpr::Placeholder(LogPlaceholder::Empty)),
+            then_branch: Box::new(TemplateExpr::Literal("(empty)".to_owned())),
+            else_branch: Some(Box::new(TemplateExpr::Placeholder(
+                LogPlaceholder::DescriptionFirstLine
+            ))),
+        })]
+    );
+
+    let sep_tpl = LogTemplate::parse_cli(
+        r#"separate(" ", change_id_short, label("warning", conflict), truncate_end(40, description_first_line))"#,
+    )
+    .unwrap();
+    assert!(sep_tpl.uses_placeholder(LogPlaceholder::Conflict));
+    assert_eq!(
+        sep_tpl.segments(),
+        &[TemplateSegment::Expr(TemplateExpr::Separate {
+            sep: Box::new(TemplateExpr::Literal(" ".to_owned())),
+            items: vec![
+                TemplateExpr::Placeholder(LogPlaceholder::ChangeIdShort),
+                TemplateExpr::Label {
+                    style: TemplateStyle::Warning,
+                    expr: Box::new(TemplateExpr::Placeholder(LogPlaceholder::Conflict)),
+                },
+                TemplateExpr::TruncateEnd {
+                    width: 40,
+                    expr: Box::new(TemplateExpr::Placeholder(
+                        LogPlaceholder::DescriptionFirstLine
+                    )),
+                },
+            ],
+        })]
+    );
+
+    // Hybrid template mixing `{placeholder}` and `{combinator(...)}`.
+    let hybrid = LogTemplate::parse_cli(
+        r#"{change_id_short} {if(!empty, description_first_line, "(empty)")}"#,
+    )
+    .unwrap();
+    assert_eq!(hybrid.segments().len(), 3);
+    assert!(matches!(
+        hybrid.segments().get(2),
+        Some(TemplateSegment::Expr(TemplateExpr::If { .. }))
+    ));
+
+    // Structured caret diagnostics for invalid combinators, styles, widths, and arity.
+    let bad_comb = LogTemplate::parse_cli(r#"{seprate(" ", desc)}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(bad_comb.contains("did you mean 'separate'?"), "{bad_comb}");
+    assert!(bad_comb.contains('^'), "{bad_comb}");
+
+    let bad_style = LogTemplate::parse_cli(r#"label("warnng", conflict)"#)
+        .unwrap_err()
+        .to_string();
+    assert!(bad_style.contains("did you mean 'warning'?"), "{bad_style}");
+    assert!(bad_style.contains('^'), "{bad_style}");
+
+    let bad_width = LogTemplate::parse_cli(r#"truncate_end(abc, desc)"#)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bad_width.contains("non-negative integer width"),
+        "{bad_width}"
+    );
+    assert!(bad_width.contains('^'), "{bad_width}");
+
+    let bad_if = LogTemplate::parse_cli(r#"if(empty)"#)
+        .unwrap_err()
+        .to_string();
+    assert!(bad_if.contains("expects 2 or 3 arguments"), "{bad_if}");
+
+    let bad_sep = LogTemplate::parse_cli(r#"separate(" ")"#)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bad_sep.contains("requires a separator and at least one item"),
+        "{bad_sep}"
+    );
+}
+
+#[test]
+fn merge_reuse_resolutions_pref_defaults_true_and_layers_local_over_global() {
+    let dir = TestDir::new("merge-reuse");
+    let config_home = dir.0.join("cfg");
+    let repo_dir = dir.0.join("repo");
+    fs::create_dir_all(&config_home).unwrap();
+    fs::create_dir_all(&repo_dir).unwrap();
+    let mut env = EnvGuard::new();
+    env.set(CONFIG_HOME_ENV, &config_home);
+    let global = config_home.join("preferences");
+    let local = local_preferences_path(&repo_dir);
+
+    // Default is true when unset.
+    let layered_default = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(layered_default.merge_reuse_resolutions());
+    assert_eq!(
+        PrefKey::MergeReuseResolutions.builtin_default(),
+        Some("true")
+    );
+
+    // Global false disables replay.
+    let mut g = Preferences::new();
+    g.set(PrefKey::MergeReuseResolutions, "false".to_owned())
+        .unwrap();
+    write_preferences(&global, &g).unwrap();
+    let layered_global = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(!layered_global.merge_reuse_resolutions());
+
+    // Local true overrides global false.
+    let mut l = Preferences::new();
+    l.set(PrefKey::MergeReuseResolutions, "true".to_owned())
+        .unwrap();
+    write_preferences(&local, &l).unwrap();
+    let layered_local = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(layered_local.merge_reuse_resolutions());
 }

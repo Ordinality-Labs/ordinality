@@ -1,4 +1,6 @@
 import ast
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -7,17 +9,9 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.ci_scope_test_support import (
-        CiScopeTestBase,
-        ROOT,
-        SCRIPT,
-    )
+    from scripts.automation.ci_scope_test_support import CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
 except ModuleNotFoundError:
-    from ci_scope_test_support import (
-        CiScopeTestBase,
-        ROOT,
-        SCRIPT,
-    )
+    from ci_scope_test_support import CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
 
 
 class CiScopeAutomationRunnerTest(CiScopeTestBase):
@@ -530,11 +524,13 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_action_cold",
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes",
+                    "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflows",
                     "test_configure_windows_lld_link",
                     "test_docs_static_scope",
                     "test_gha_sccache_and_scoped_caches",
+                    "test_preview_release",
                     "test_required_checks",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
@@ -564,11 +560,45 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_workflow_concurrency",
                 ],
             ),
-            ([".github/workflows/nightly.yml"], ["test_ci_scope_action_cold", "test_workflow_cache_keys"]),
+            (
+                [".github/workflows/nightly.yml"],
+                [
+                    "test_aws_lc_prefix",
+                    "test_ci_scope_action_cold",
+                    "test_ci_scope_workflows",
+                    "test_workflow_cache_keys",
+                ],
+            ),
             (
                 [".github/workflows/preview-release.yml"],
-                ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
+                [
+                    "test_ci_scope_workflow_contracts",
+                    "test_preview_release",
+                    "test_release_distribution",
+                    "test_workflow_cache_keys",
+                ],
             ),
+            (
+                [".github/workflows/release.yml"],
+                [
+                    "test_ci_scope_visual_tools",
+                    "test_ci_scope_workflow_contracts",
+                    "test_preview_release",
+                    "test_release_distribution",
+                    "test_workflow_cache_keys",
+                ],
+            ),
+            (
+                ["scripts/automation/release_workflow_test_support.py"],
+                ["test_file_size_ratchet", "test_preview_release", "test_release_distribution"],
+            ),
+            (["packaging/homebrew/ordinality.rb.tmpl"], ["test_release_distribution"]),
+            (["scripts/render-homebrew-formula.py"], ["test_file_size_ratchet", "test_release_distribution"]),
+            (["scripts/render_homebrew_formula.py"], ["test_file_size_ratchet", "test_release_distribution"]),
+            (["scripts/fetch-release-binary.sh"], ["test_file_size_ratchet", "test_release_distribution"]),
+            (["actions/fetch-preview-binary.sh"], ["test_file_size_ratchet", "test_preview_release"]),
+            (["scripts/install-ord.sh"], ["test_file_size_ratchet", "test_install_ord", "test_release_distribution"]),
+            (["scripts/install-ord.ps1"], ["test_file_size_ratchet", "test_install_ord", "test_release_distribution"]),
             (
                 [".github/workflows/sample.yml"],
                 ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
@@ -584,6 +614,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes",
                     "test_ci_scope_treeless_fallback",
+                    "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflows",
                     "test_docs_static_scope",
@@ -671,6 +702,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/prune-gha-target-caches.py"], ["test_file_size_ratchet", "test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary", "test_file_size_ratchet"]),
             (["scripts/automation/pr_brief.py"], ["test_file_size_ratchet", "test_preflight"]),
+            (["scripts/automation/path_maps.py"], ["test_ci_scope_automation_runner", "test_file_size_ratchet", "test_run_tests"]),
             (["scripts/automation/review_check.py"], ["test_file_size_ratchet", "test_preflight"]),
             (["scripts/automation/repair_worker.py"], ["test_file_size_ratchet", "test_repair_worker"]),
             (["scripts/automation/installed_tool.py"], ["test_file_size_ratchet", "test_repair_worker"]),
@@ -686,15 +718,22 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ["actions/cargo-registry-cache/action.yml"],
                 ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
             ),
+            (
+                ["actions/restore-aws-lc-prefix/action.yml"],
+                ["test_aws_lc_prefix", "test_workflow_cache_keys"],
+            ),
             (["actions/configure-windows-lld-link/action.yml"], ["test_configure_windows_lld_link"]),
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
-            ([".cargo/config.toml"], ["test_githooks_launcher_env"]),
+            ([".cargo/config.toml"], ["test_githooks_launcher_env", "test_preview_release"]),
             (
                 ["Cargo.toml"],
                 [
                     "test_ci_scope_workflow_contracts",
+                    "test_enterprise_license_manifests",
+                    "test_preview_release",
+                    "test_release_distribution",
                     "test_repro_paths",
                     "test_stitch_snapshot",
                     "test_windows_secondary_sharding",
@@ -848,6 +887,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         temp_suite = self.tmp_root / "runner_suite"
         temp_suite.mkdir()
         shutil.copy2(ROOT / "scripts" / "automation" / "run_tests.py", temp_suite / "run_tests.py")
+        shutil.copy2(ROOT / "scripts" / "automation" / "path_maps.py", temp_suite / "path_maps.py")
         (temp_suite / "test_alpha.py").write_text(
             "import unittest\n\n\nclass AlphaTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
             encoding="utf-8",
@@ -905,6 +945,48 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         self.assertNotEqual(import_err_proc.returncode, 0)
         self.assertIn("ERROR:", import_err_proc.stderr)
         self.assertIn("nonexistent_module_for_runner_test", import_err_proc.stderr)
+
+    def test_check_mode_main_push_automation_modules_and_fail_closed(self) -> None:
+        repo, green_sha = self.init_repo()
+        (repo / "scripts").mkdir(parents=True, exist_ok=True)
+        (repo / "scripts" / "file-size-ratchet-baseline.json").write_text("{}\n", encoding="utf-8")
+        git(repo, "add", "scripts/file-size-ratchet-baseline.json")
+        git(repo, "commit", "-m", "update baseline")
+        head_sha = git(repo, "rev-parse", "HEAD")
+
+        bin_dir, config_path, _ = self.install_gh_json_stub()
+        runs_key = "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs"
+        jobs_key = "repos/danielrwhitaker/ordinality/actions/runs/951/jobs"
+        base_env = {
+            "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+            "GH_API_CONFIG": str(config_path), "EVENT_NAME": "push", "EVENT_FORCED": "false",
+            "BASE_SHA": green_sha, "HEAD_SHA": head_sha, "GH_REPO": "danielrwhitaker/ordinality",
+            "WORKFLOW_FILE": "check.yml", "REF_NAME": "main", "CURRENT_RUN_ID": "952",
+        }
+        config_path.write_text(json.dumps({runs_key: {"json": {"workflow_runs": [
+            {"id": 950, "event": "push", "conclusion": "success", "head_sha": green_sha},
+        ]}}}), encoding="utf-8")
+        scoped = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
+        self.assertEqual(scoped["automation"], "true")
+        self.assertEqual(scoped["automation_modules"], "test_file_size_ratchet")
+
+        for label, extra_env in (("force_push", {"EVENT_FORCED": "true"}), ("zero_oid_base", {"BASE_SHA": ZERO_OID})):
+            with self.subTest(fail_closed=label):
+                out = self.run_gha_mode(repo, {**base_env, **extra_env}, mode="check", include_metadata=True)
+                self.assertEqual(out["automation_modules"], "all")
+
+        config_path.write_text(json.dumps({
+            runs_key: {"json": {"workflow_runs": [
+                {"id": 951, "event": "push", "conclusion": "failure", "head_sha": green_sha},
+            ]}},
+            jobs_key: {"json": {"total_count": 2, "jobs": [
+                {"name": "check (linux automation)", "status": "completed", "conclusion": "failure"},
+                {"name": "check (linux)", "status": "completed", "conclusion": "failure"},
+            ]}},
+        }), encoding="utf-8")
+        forced = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
+        self.assertEqual(forced["automation"], "true")
+        self.assertEqual(forced["automation_modules"], "all")
 
 
 if __name__ == "__main__":

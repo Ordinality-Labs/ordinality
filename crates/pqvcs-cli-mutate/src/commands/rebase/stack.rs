@@ -13,20 +13,21 @@ use super::super::integrate::{
     descendants_of, ensure_no_existing_conflicts, load_change, reachable_children, rev_prefix,
     topo_sort,
 };
-use super::super::save::id_prefix;
 use super::{replay_set, RebasePlan};
 use crate::error::CliError;
 use crate::keys::LazySigner;
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::repo::Repo;
 use crate::revset;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
+use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Outcome of a conflict-preserving stack rebase executed via [`execute_stack_rebase`].
 pub(crate) struct StackRebaseOutcome {
     pub(crate) rebased_count: usize,
     pub(crate) conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
+    pub(crate) auto_resolved_paths: Vec<Vec<u8>>,
     pub(crate) active_working_copy: ObjectId,
     pub(crate) op_id: Option<ObjectId>,
     pub(crate) trunk_fast_forwarded: bool,
@@ -45,6 +46,7 @@ fn compute_stack_rebase(
     destination: &ObjectId,
     trunk_ff: Option<(&[u8], &ObjectId)>,
     advance_wc_to_dest: bool,
+    no_reuse_resolutions: bool,
 ) -> Result<Option<(RebasePlan, bool)>, CliError> {
     let hash_alg = repo.config().hash;
     let active_wc = repo.workspace_working_copy(view)?;
@@ -63,9 +65,11 @@ fn compute_stack_rebase(
 
     let children = reachable_children(store, view)?;
     let now = SystemClock.now();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), no_reuse_resolutions);
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
+    let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
 
     if !stack_tips.is_empty() {
         let dest_ancestors = revset::ancestors_of_with(store, destinations.clone())?;
@@ -108,12 +112,16 @@ fn compute_stack_rebase(
                 &roots,
                 &destinations,
                 now,
+                res_cache.as_ref(),
                 &mut rewritten,
                 &mut created,
                 &mut conflicted_revs,
+                &mut auto_resolved_paths,
             )?;
         }
     }
+    auto_resolved_paths.sort();
+    auto_resolved_paths.dedup();
 
     let mut trunk_fast_forwarded = false;
     let mut next_branches: Vec<(Vec<u8>, ObjectId)> = view
@@ -176,6 +184,7 @@ fn compute_stack_rebase(
             created,
             rebased_count,
             conflicted_revs,
+            auto_resolved_paths,
         },
         trunk_fast_forwarded,
     )))
@@ -194,6 +203,7 @@ pub(crate) fn execute_stack_rebase(
     destination: &ObjectId,
     trunk_ff: Option<(&[u8], &ObjectId)>,
     advance_wc_to_dest: bool,
+    no_reuse_resolutions: bool,
 ) -> Result<StackRebaseOutcome, CliError> {
     let Some((plan, trunk_fast_forwarded)) = repo.with_store_batch(|batch| {
         compute_stack_rebase(
@@ -204,52 +214,55 @@ pub(crate) fn execute_stack_rebase(
             destination,
             trunk_ff,
             advance_wc_to_dest,
+            no_reuse_resolutions,
         )
     })?
     else {
         return Ok(StackRebaseOutcome {
             rebased_count: 0,
             conflicted_revs: Vec::new(),
+            auto_resolved_paths: Vec::new(),
             active_working_copy: repo.workspace_working_copy(view)?.clone(),
             op_id: None,
             trunk_fast_forwarded: false,
         });
     };
 
-    let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
-    if needs_checkout {
-        checkout::begin(repo, &plan.old_wc_tree, &plan.new_wc_tree)?;
-    }
-
-    let op = record(
+    let batch = repo.store().batch();
+    let _ = batch.put(&plan.next_view.encode()?)?;
+    let pending_op = PendingOp {
+        op_type: op_type::REBASE,
+        view: &plan.next_view,
+        created: &plan.created,
+        second_input: None,
+    };
+    let tx_res = checkout::execute_transaction(
         repo,
         idx,
-        signer.resolve()?,
-        op_type::REBASE,
-        &plan.next_view,
-        &plan.created,
-        None,
+        signer,
+        checkout::CheckoutTx {
+            from: &plan.old_wc_tree,
+            to: &plan.new_wc_tree,
+            ops: std::slice::from_ref(&pending_op),
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: None,
+            skip_checkout: plan.old_wc_tree == plan.new_wc_tree,
+        },
     )?;
-
-    if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
-            repo,
-            idx,
-            signer,
-            &plan.old_wc_tree,
-            &plan.new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
     }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
+    }
+    let op = tx_res.op;
 
     Ok(StackRebaseOutcome {
         rebased_count: plan.rebased_count,
         conflicted_revs: plan.conflicted_revs,
+        auto_resolved_paths: plan.auto_resolved_paths,
         active_working_copy: repo.workspace_working_copy(&plan.next_view)?.clone(),
         op_id: Some(op),
         trunk_fast_forwarded,

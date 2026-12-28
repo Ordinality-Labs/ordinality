@@ -644,6 +644,26 @@ impl Git {
         execute(command, "worktree", b"").map(|_| ())
     }
 
+    /// Prunes stale linked Git worktree administrative files, using this
+    /// repository's configured Git binary with [`REMOVED_ENVIRONMENT`]
+    /// scrubbed and [`HOOKS_OVERRIDE`] active.
+    pub fn worktree_prune(&self) -> Result<(), CliError> {
+        let work_tree = strip_windows_verbatim_prefix(&self.work_tree);
+        let mut command = Command::new(&self.exe);
+        command
+            .arg("-C")
+            .arg(work_tree.as_ref())
+            .args(["-c", HOOKS_OVERRIDE])
+            .args(["worktree", "prune"])
+            .current_dir(work_tree.as_ref())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        pqvcs_cli_core::env::apply_to_command(&mut command);
+        scrub_environment(&mut command);
+        execute(command, "worktree", b"").map(|_| ())
+    }
+
     /// Builds a command with the repository boundary and hook override before
     /// every plumbing command.
     fn command(&self, args: &[&OsStr]) -> Command {

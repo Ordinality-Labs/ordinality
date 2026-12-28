@@ -4,6 +4,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
+    from scripts.automation.harness_helpers import (
+        extract_indented_block,
+        extract_workflow_job_body,
+        strip_yaml_scalar,
+    )
     from scripts.automation.workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
@@ -13,7 +18,12 @@ try:
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
     )
-except ImportError:
+except ModuleNotFoundError:
+    from harness_helpers import (
+        extract_indented_block,
+        extract_workflow_job_body,
+        strip_yaml_scalar,
+    )
     from workflow_cache_keys_support import (
         EXPECTED_ACTIONS_CACHE_SHA,
         EXPECTED_ACTIONS_CACHE_VERSION,
@@ -69,29 +79,6 @@ def iter_workflow_and_action_files(dirs: tuple[Path, ...] = SCAN_DIRS) -> list[P
         for pattern in ("*.yml", "*.yaml"):
             files.extend(p for p in base.rglob(pattern) if p.is_file())
     return sorted(set(files))
-
-
-def strip_yaml_scalar(raw: str) -> str:
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        return value[1:-1]
-    if " #" in value:
-        value = value.split(" #", 1)[0].rstrip()
-    return value
-
-
-def extract_indented_block(lines: list[str], start_idx: int, base_indent: int) -> list[str]:
-    block: list[str] = []
-    for line in lines[start_idx + 1 :]:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            block.append(line)
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent <= base_indent:
-            break
-        block.append(line)
-    return block
 
 
 def extract_steps(text: str) -> list[StepInfo]:
@@ -331,7 +318,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 13,
+            ".github/workflows/check.yml": 14,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
             ".github/workflows/release.yml": 1,
@@ -350,8 +337,9 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_secondary",
         "linux_sign_action",
         "linux_verify_proof_action",
+        "linux_ord_tui",
+        "linux_vscode_extension",
         "macos_clippy",
-        "macos_extra_checks",
         "macos_secondary",
     }
     for job_name in sorted(save_producers | readonly_consumers):
@@ -540,37 +528,27 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         check_path = ROOT / ".github" / "workflows" / "check.yml"
         workflow_text = check_path.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
         assert_secondary_jobs_restore_cargo_nextest_cache(self)
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only(self)
 
-        windows_static = job_body("windows_static")
+        windows_static = extract_workflow_job_body(workflow_text, "windows_static")
         self.assertNotIn("cargo-nextest", windows_static)
 
-        windows_build = job_body("windows_build")
+        windows_build = extract_workflow_job_body(workflow_text, "windows_build")
         self.assertIn(
             '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
             windows_build,
         )
         self.assertIn("${{ runner.temp }}/windows-nextest-list.json", windows_build)
         for guarded_job in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
-            body = job_body(guarded_job)
+            body = extract_workflow_job_body(workflow_text, guarded_job)
             self.assertIn("id: prune_target_cache", body)
             self.assertIn(
                 "steps.prune_target_cache.outputs.should_save == 'true'",
                 body,
             )
 
-        windows_shard = job_body("windows_shard")
+        windows_shard = extract_workflow_job_body(workflow_text, "windows_shard")
         self.assertIn(
             '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
             windows_shard,
@@ -850,7 +828,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 "uses: ./actions/setup-ci-tools",
                 "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
                 "uses: ./actions/export-gha-cache-env", "run: scripts/sccache-probe.sh", "run: sccache --show-stats",
-                "scripts/aws-lc-prefix.py cache-key", "scripts/aws-lc-prefix.py verify", 'build-from-source: "true"',
+                "uses: ./actions/restore-aws-lc-prefix", 'build-from-source: "true"',
             ):
                 self.assertIn(token, body)
             for forbidden in (
@@ -863,8 +841,25 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertIn('cache: "true"', body)
                 next_step = "- name: Run actions/sign"
             else:
+                self.assertEqual(body.count('cache: "false"'), 3)
+                self.assertIn("needs.scope.outputs.cache_bucket", body)
+                self.assertNotIn("${{ github.sha }}", body)
+                for hook in ('--restore-mtimes --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo .', '--prepare --target "${RUNNER_TEMP}/ord-verify-proof-target" --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"', '--target "${RUNNER_TEMP}/ord-verify-proof-target" --repo . --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"'):
+                    self.assertIn(f"python3 scripts/prune-target-cache.py {hook}", body)
+                save_if = (
+                    "if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+                    " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
+                )
+                self.assertEqual(body.count(save_if), 3)
+                for step_name in ("Setup pinned Rust toolchain", "Setup CI tools", "Cache Cargo registry and tools", "Configure mold", "Export GitHub Actions cache env", "Configure sccache", "Restore AWS-LC static prefix", "Restore verify-proof target cache"):
+                    m = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", body, flags=re.MULTILINE | re.DOTALL)
+                    self.assertTrue(m is not None and "needs.scope.outputs.linux_rust != 'true'" in m.group(1), f"{step_name} must be gated on linux_rust != 'true'")
                 next_step = "- name: Prepare bootstrap placeholder for source-build"
-            self.assertLess(body.index("- name: Activate AWS-LC static prefix"), body.index(next_step))
+                self.assertLess(body.index("- name: Restore verify-proof target cache"), body.index("- name: Restore source mtimes from verify-proof target cache"))
+                self.assertLess(body.index("- name: Restore source mtimes from verify-proof target cache"), body.index("- name: Prepare verify-proof target cache pruning"))
+                self.assertLess(body.index("- name: Prepare verify-proof target cache pruning"), body.index(next_step))
+                self.assertLess(body.index("- name: Prune stale verify-proof target artifacts"), body.index("- name: Save verify-proof target cache"))
+            self.assertLess(body.index("- name: Restore AWS-LC static prefix"), body.index(next_step))
             self.assertLess(body.index("- name: Configure sccache"), body.index(next_step))
 
         sign_action_text = by_rel["actions/sign/action.yml"].read_text(encoding="utf-8")
@@ -874,7 +869,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn('default: "false"', cache_block.group(0))
         for token in (
             "crates/pqvcs-sign", "crates/pqvcs-kernel", "crates/pqvcs-keystore", "crates/pqvcs-path-guard",
-            "path: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign",
+            "path: ${{ runner.temp }}/pqvcs-sign-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}",
             "(github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))",
         ):
             self.assertIn(token, sign_action_text)
@@ -912,10 +907,16 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertEqual(reg_steps[0].with_inputs.get("save"), main_save)
                 self.assertNotIn("~/.cargo/registry/src", body)
 
-                self.assertIn("--cargo-lock sidecars/sentry-telemetry/Cargo.lock --cargo-toml sidecars/sentry-telemetry/Cargo.toml --cargo-config .cargo/config.toml", body)
-                self.assertIn("path: ~/.cache/aws-lc-prefix-sidecar", body)
-                self.assertIn("--prefix ~/.cache/aws-lc-prefix-sidecar --cargo-lock sidecars/sentry-telemetry/Cargo.lock", body)
-                self.assertIn("--allow-missing", body)
+                prefix_steps = [
+                    s for s in steps if s.uses_raw and strip_yaml_scalar(s.uses_raw) == "./actions/restore-aws-lc-prefix"
+                ]
+                self.assertEqual(len(prefix_steps), 1)
+                self.assertEqual(prefix_steps[0].with_inputs.get("prefix-path"), "~/.cache/aws-lc-prefix-sidecar")
+                self.assertEqual(prefix_steps[0].with_inputs.get("cargo-lock"), "sidecars/sentry-telemetry/Cargo.lock")
+                self.assertEqual(prefix_steps[0].with_inputs.get("cargo-toml"), "sidecars/sentry-telemetry/Cargo.toml")
+                self.assertEqual(prefix_steps[0].with_inputs.get("cargo-config"), ".cargo/config.toml")
+                self.assertNotIn("retry-on-miss", prefix_steps[0].with_inputs)
+                self.assertIn("key: ${{ steps.aws_lc_prefix.outputs.key }}", body)
                 self.assertIn("--repo-root sidecars/sentry-telemetry", body)
                 self.assertIn("uses: ./actions/export-gha-cache-env", body)
                 self.assertIn("run: sccache --show-stats", body)
@@ -929,11 +930,23 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 tgt_key = tgt_restore[0].with_inputs.get("key", "")
                 for token in (awslc_seg, "hashFiles('.cargo/config.toml')", "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')", "hashFiles('sidecars/sentry-telemetry/Cargo.toml')", "needs.scope.outputs.cache_bucket"):
                     self.assertIn(token, tgt_key)
-                for rk in tgt_restore[0].with_inputs.get("restore-keys", "").splitlines():
+                restore_key_lines = tgt_restore[0].with_inputs.get("restore-keys", "").splitlines()
+                self.assertEqual(len(restore_key_lines), 6)
+                state_rks = restore_key_lines[:3]
+                fallback_rks = restore_key_lines[3:]
+                for rk in state_rks:
                     self.assertIn(awslc_seg, rk)
                     self.assertIn("hashFiles('.cargo/config.toml')", rk)
+                self.assertEqual(
+                    fallback_rks,
+                    [rk.replace(awslc_seg, "awslc1") for rk in state_rks],
+                )
                 self.assertNotIn("src/**/*.rs", tgt_key)
                 self.assertEqual(tgt_save[0].with_inputs.get("key"), "${{ steps.sidecar_target_cache.outputs.cache-primary-key }}")
+                self.assertIn(
+                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.sidecar_target_cache.outputs.cache-hit != 'true'",
+                    body,
+                )
 
                 self.assertIn("if: steps.sidecar_target_cache.outputs.cache-matched-key != ''", body)
                 self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'", body)

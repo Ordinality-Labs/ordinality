@@ -926,7 +926,7 @@ features = []
 name = "pqvcs-hosted-service"
 version = "0.1.0"
 kind = "workspace"
-license = "Apache-2.0"
+license = "LicenseRef-Ordinality-Commercial"
 features = ["default", "mldsa-context", "postgres"]
 
 [[package]]
@@ -941,7 +941,7 @@ name = "pqvcs-kernel"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context"]
+features = ["default", "mldsa-context", "storage"]
 
 [[package]]
 name = "pqvcs-keystore"
@@ -961,7 +961,7 @@ features = ["default", "mldsa-context", "postgres"]
 name = "pqvcs-m8-production-service"
 version = "0.1.0"
 kind = "workspace"
-license = "Apache-2.0"
+license = "LicenseRef-Ordinality-Commercial"
 features = ["default", "mldsa-context", "postgres"]
 
 [[package]]
@@ -1154,6 +1154,13 @@ license = "Apache-2.0"
 features = []
 
 [[package]]
+name = "pqvcs-server-sim-helper"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-server-sim-test-support"
 version = "0.1.0"
 kind = "workspace"
@@ -1166,6 +1173,13 @@ version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
 features = ["default", "https-transport", "mldsa-context", "pkcs11"]
+
+[[package]]
+name = "pqvcs-sign-assets"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
 
 [[package]]
 name = "pqvcs-sign-test-support"
@@ -1296,7 +1310,7 @@ version = "1.1.6"
 kind = "registry"
 checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
-features = ["alloc", "default", "fs", "process", "std"]
+features = ["alloc", "default", "event", "fs", "pipe", "process", "std"]
 
 [[package]]
 name = "rustversion"
@@ -1688,7 +1702,7 @@ version = "0.61.2"
 kind = "registry"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 license = "MIT OR Apache-2.0"
-features = ["Wdk", "Wdk_Foundation", "Wdk_Storage", "Wdk_Storage_FileSystem", "Wdk_System", "Wdk_System_IO", "Win32", "Win32_Foundation", "Win32_Networking", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "default"]
+features = ["Wdk", "Wdk_Foundation", "Wdk_Storage", "Wdk_Storage_FileSystem", "Wdk_System", "Wdk_System_IO", "Win32", "Win32_Foundation", "Win32_Networking", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "default"]
 
 [[package]]
 name = "wit-bindgen"
@@ -1920,3 +1934,27 @@ kind = "registry"
 checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 license = "MIT OR Apache-2.0"
 features = ["default", "std", "time"]
+
+[[package]]
+name = "zstd"
+version = "0.14.6"
+kind = "registry"
+checksum = "d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f"
+license = "BSD-3-Clause"
+features = []
+
+[[package]]
+name = "zstd-safe"
+version = "8.5.0"
+kind = "registry"
+checksum = "0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc"
+license = "BSD-3-Clause"
+features = ["alloc", "std"]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.1+zstd.1.6.0"
+kind = "registry"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
+license = "BSD-3-Clause AND BSD-2-Clause"
+features = ["std"]

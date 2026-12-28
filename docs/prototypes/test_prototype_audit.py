@@ -894,6 +894,95 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertEqual(report["errors"][0]["line"], 2)
             self.assertEqual(report["errors"][0]["anchor"], "building-from-source")
 
+    def test_cli_only_mode_runs_cli_audits_supports_json_and_exits_1_on_failure(self) -> None:
+        import io
+        import json
+        from contextlib import redirect_stderr, redirect_stdout
+
+        with patch("docs.prototypes.prototype_audit.audit", side_effect=AssertionError("full audit must not run")):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = main(["--cli-only", "--json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(out.getvalue())
+            self.assertTrue(payload["passed"])
+            self.assertGreater(payload["cli_commands"]["checked_command_count"], 0)
+            self.assertEqual(payload["cli_error_count"], 0)
+            self.assertEqual(payload["cli_family_uncategorized_count"], 0)
+
+            failing_cli = {
+                "passed": False,
+                "checked_command_count": 1,
+                "error_count": 1,
+                "errors": [{"file": "TryIt.html", "line": 10, "command": "ord nope", "error": "unknown subcommand"}],
+            }
+            passing_family = {
+                "passed": True,
+                "total_families": 1,
+                "covered_count": 1,
+                "excluded_count": 0,
+                "uncategorized_count": 0,
+                "coverage_percent": 100.0,
+                "categorized_percent": 100.0,
+                "covered": ["status"],
+                "covered_sources": {"status": ["index.html"]},
+                "excluded": {},
+                "uncategorized": [],
+                "stale_exclusions": [],
+            }
+            with (
+                patch("docs.prototypes.prototype_cli_coverage.audit_cli_commands", return_value=failing_cli),
+                patch("docs.prototypes.prototype_cli_coverage.audit_cli_family_prototype_coverage", return_value=passing_family),
+            ):
+                err_buf = io.StringIO()
+                out_buf = io.StringIO()
+                with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                    fail_rc = main(["--cli-only"])
+                self.assertEqual(fail_rc, 1)
+                self.assertIn("AUDIT FAILED", err_buf.getvalue())
+
+                json_buf = io.StringIO()
+                with redirect_stdout(json_buf):
+                    fail_json_rc = main(["--cli-only", "--json"])
+                self.assertEqual(fail_json_rc, 1)
+                self.assertFalse(json.loads(json_buf.getvalue())["passed"])
+
+    def test_desktop_height_budget_tokens_and_interactive_receipt_controls(self) -> None:
+        layout_css = (PROTOTYPES_DIR / "workbench-layout.css").read_text(encoding="utf-8")
+        self.assertIn("@media (min-width: 961px)", layout_css)
+        for token in ("--shell-header-h: 85px;", "--shell-footer-h: 59px;", "--desktop-view-h:"):
+            self.assertIn(token, layout_css)
+        index_html = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
+        for control_id in (
+            'id="resolver-proof-id"', 'id="resolver-copy-bundle-btn"',
+            'id="resolver-proof-sig-btn"', 'id="resolver-proof-sig"', 'id="resolver-proof-sig-detail"',
+            'id="resolver-proof-hash-btn"', 'id="resolver-proof-hash"', 'id="resolver-proof-hash-detail"',
+            'id="resolver-proof-scope-btn"', 'id="resolver-proof-scope"',
+        ):
+            self.assertIn(control_id, index_html)
+
+
+    def test_walkthrough_interactive_controls_and_source_copy_button(self) -> None:
+        how_html = (PROTOTYPES_DIR / "HowItWorks.html").read_text(encoding="utf-8")
+        tree_block = how_html.split('<div class="ord-delegation-tree">', 1)[1].split("</aside>", 1)[0]
+        for filt in ("all", "human", "agent"):
+            self.assertIn(f'data-filter="{filt}"', tree_block)
+            self.assertIn("<button ", tree_block)
+        self.assertEqual(tree_block.count("<button "), 3)
+        self.assertNotIn('<span class="ord-badge-chip ord-text-cobalt">ord undo', how_html)
+        self.assertIn('<a class="ord-btn ord-btn-sm ord-text-cobalt" href="index.html#action-log">', how_html)
+
+        try_html = (PROTOTYPES_DIR / "TryIt.html").read_text(encoding="utf-8")
+        chrome_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
+        self.assertNotIn("ord-btn-static", try_html)
+        self.assertNotIn(".ord-btn-static", chrome_css)
+        self.assertIn('<a class="ord-btn ord-btn-block" href="index.html#offline-proofs">Inspect Offline Proofs</a>', try_html)
+
+        parser = StructuralA11yParser()
+        parser.feed(try_html)
+        self.assertIn("source-copy-btn", parser.buttons_by_id)
+        self.assertNotIn("aria-label", parser.buttons_by_id["source-copy-btn"])
+
 
 try:
     from docs.prototypes.test_prototype_audit_parity import PrototypeAuditParityTest

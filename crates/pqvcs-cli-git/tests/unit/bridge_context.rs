@@ -393,3 +393,243 @@ fn linked_worktree_git_wc_rules_uses_common_dir_exclude_and_per_worktree_sparse_
         "per-worktree git_dir/info/sparse-checkout must be detected"
     );
 }
+
+#[test]
+fn finish_with_context_skips_mapping_cache_after_pure_git_import() {
+    use pqvcs_cli_bridge_api::{finish_with_context, import_before_snapshot, GitUnavailablePolicy};
+    use pqvcs_cli_core::wc::state::WcState;
+    use pqvcs_cli_git::git::mapping;
+    use pqvcs_cli_git::register_bridge_provider;
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, ChangeId, View};
+    use pqvcs_kernel::record::op_type;
+    use pqvcs_kernel::store::ObjectStore;
+
+    register_bridge_provider();
+    let (mut f, _env, _home) = init_colocated();
+
+    // Create a Git commit and import it so the latest sync op is GIT_IMPORT.
+    fs::write(f.repo.root().join("a.txt"), b"hello\n").unwrap();
+    assert!(real_git(f.repo.root(), &["add", "a.txt"]).status.success());
+    assert!(real_git(f.repo.root(), &["commit", "-q", "-m", "initial"])
+        .status
+        .success());
+
+    let mut import_ctx = BridgeContext::default();
+    let summary = import_before_snapshot(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &mut import_ctx,
+        GitUnavailablePolicy::Fail,
+    )
+    .unwrap();
+    assert!(summary.commits >= 1);
+    assert_eq!(f.idx.ops().last().unwrap().op_type, op_type::GIT_IMPORT);
+
+    // Ensure mapping-cache is written so any fallback reload would register a read.
+    let _ = mapping::load(&f.repo, &f.idx).unwrap();
+    assert!(f.repo.dir().join("git").join("mapping-cache").exists());
+
+    // Simulate clean status: import_before_snapshot sees no new Git commits
+    // (populating sync_point on ctx without loading mapping-cache), then
+    // finish_with_context runs with no cached mapping in BridgeContext.
+    let mut ctx = BridgeContext::default();
+    ctx.set_wc_state(WcState::load(&f.repo).unwrap());
+    ctx.set_bridge_marked(std::collections::BTreeSet::new());
+    let noop = import_before_snapshot(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &mut ctx,
+        GitUnavailablePolicy::Fail,
+    )
+    .unwrap();
+    assert!(noop.is_empty());
+    assert!(ctx.mapping(&f.idx).is_none());
+    assert!(ctx.sync_point(&f.idx).is_some());
+    mapping::reset_cache_read_counts();
+    finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut ctx)).unwrap();
+    assert_eq!(
+        mapping::full_cache_read_count(),
+        0,
+        "pure GIT_IMPORT view must skip full mapping-cache reload"
+    );
+    assert_eq!(
+        mapping::header_cache_read_count(),
+        0,
+        "pure GIT_IMPORT view must skip header mapping-cache reload"
+    );
+
+    // Also verify INIT -> GIT_IMPORT -> SNAPSHOT -> GIT_IMPORT skips mapping-cache reload.
+    let cur_view_id = f.idx.current_view().unwrap().clone();
+    let cur_view = View::decode(&f.repo.store().get(&cur_view_id).unwrap()).unwrap();
+    let cur_wc = Change::decode(&f.repo.store().get(&cur_view.working_copy).unwrap()).unwrap();
+    let snap_wc = Change {
+        id: ChangeId::random().unwrap(),
+        parents: cur_wc.parents.clone(),
+        predecessors: vec![cur_view.working_copy.clone()],
+        tree: cur_wc.tree.clone(),
+        description: Vec::new(),
+        time: 10,
+    };
+    let snap_wc_id = f.repo.store().put(&snap_wc.encode().unwrap()).unwrap();
+    let snap_view = View::new(snap_wc_id.clone(), cur_view.branches().to_vec()).unwrap();
+    pqvcs_cli_core::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &snap_view,
+        &[snap_wc_id],
+        None,
+    )
+    .unwrap();
+
+    fs::write(f.repo.root().join("b.txt"), b"second\n").unwrap();
+    assert!(real_git(f.repo.root(), &["add", "b.txt"]).status.success());
+    assert!(real_git(f.repo.root(), &["commit", "-q", "-m", "second"])
+        .status
+        .success());
+    let mut import_ctx2 = BridgeContext::default();
+    import_before_snapshot(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &mut import_ctx2,
+        GitUnavailablePolicy::Fail,
+    )
+    .unwrap();
+    assert_eq!(f.idx.ops().last().unwrap().op_type, op_type::GIT_IMPORT);
+    let _ = mapping::load(&f.repo, &f.idx).unwrap();
+
+    let mut ctx2 = BridgeContext::default();
+    ctx2.set_wc_state(WcState::load(&f.repo).unwrap());
+    ctx2.set_bridge_marked(std::collections::BTreeSet::new());
+    let noop2 = import_before_snapshot(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &mut ctx2,
+        GitUnavailablePolicy::Fail,
+    )
+    .unwrap();
+    assert!(noop2.is_empty());
+    assert!(ctx2.mapping(&f.idx).is_none());
+    assert!(ctx2.sync_point(&f.idx).is_some());
+    mapping::reset_cache_read_counts();
+    finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut ctx2)).unwrap();
+    assert_eq!(
+        mapping::full_cache_read_count(),
+        0,
+        "GIT_IMPORT preceded only by SNAPSHOT/GIT_IMPORT/INIT must skip mapping-cache reload"
+    );
+    assert_eq!(mapping::header_cache_read_count(), 0);
+}
+
+#[test]
+fn finish_with_context_exports_when_unexported_save_precedes_git_import() {
+    use pqvcs_cli_bridge_api::{finish_with_context, import_before_snapshot, GitUnavailablePolicy};
+    use pqvcs_cli_core::wc::state::WcState;
+    use pqvcs_cli_git::register_bridge_provider;
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, ChangeId, View};
+    use pqvcs_kernel::record::op_type;
+    use pqvcs_kernel::store::ObjectStore;
+
+    register_bridge_provider();
+    let (mut f, _env, _home) = init_colocated();
+
+    // Initial Git commit + import.
+    fs::write(f.repo.root().join("a.txt"), b"hello\n").unwrap();
+    assert!(real_git(f.repo.root(), &["add", "a.txt"]).status.success());
+    assert!(real_git(f.repo.root(), &["commit", "-q", "-m", "initial"])
+        .status
+        .success());
+    let mut import_ctx = BridgeContext::default();
+    import_before_snapshot(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &mut import_ctx,
+        GitUnavailablePolicy::Fail,
+    )
+    .unwrap();
+
+    // Record an unexported Ordinality SAVE + branch pointing at it (no GIT_EXPORT).
+    let cur_view_id = f.idx.current_view().unwrap().clone();
+    let cur_view = View::decode(&f.repo.store().get(&cur_view_id).unwrap()).unwrap();
+    let cur_wc = Change::decode(&f.repo.store().get(&cur_view.working_copy).unwrap()).unwrap();
+    let saved_rev = Change {
+        id: ChangeId::random().unwrap(),
+        parents: cur_wc.parents.clone(),
+        predecessors: Vec::new(),
+        tree: cur_wc.tree.clone(),
+        description: b"unexported save".to_vec(),
+        time: 20,
+    };
+    let saved_rev_id = f.repo.store().put(&saved_rev.encode().unwrap()).unwrap();
+    let next_wc = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![saved_rev_id.clone()],
+        predecessors: Vec::new(),
+        tree: cur_wc.tree.clone(),
+        description: Vec::new(),
+        time: 21,
+    };
+    let next_wc_id = f.repo.store().put(&next_wc.encode().unwrap()).unwrap();
+    let mut branches = cur_view.branches().to_vec();
+    branches.push((b"unexported-topic".to_vec(), saved_rev_id.clone()));
+    let saved_view = View::new(next_wc_id.clone(), branches).unwrap();
+    pqvcs_cli_core::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SAVE,
+        &saved_view,
+        &[saved_rev_id.clone(), next_wc_id],
+        None,
+    )
+    .unwrap();
+
+    // Now make a Git commit on main and run GIT_IMPORT so the latest op is GIT_IMPORT
+    // while `unexported-topic` still points to the unexported SAVE revision.
+    fs::write(f.repo.root().join("b.txt"), b"from git\n").unwrap();
+    assert!(real_git(f.repo.root(), &["add", "b.txt"]).status.success());
+    assert!(
+        real_git(f.repo.root(), &["commit", "-q", "-m", "git commit"])
+            .status
+            .success()
+    );
+    let mut import_ctx2 = BridgeContext::default();
+    import_before_snapshot(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &mut import_ctx2,
+        GitUnavailablePolicy::Fail,
+    )
+    .unwrap();
+    assert_eq!(f.idx.ops().last().unwrap().op_type, op_type::GIT_IMPORT);
+
+    // finish_with_context must NOT skip export: it must fall back to mapping verification
+    // and export the unmapped `unexported-topic` revision.
+    let mut finish_ctx = BridgeContext::default();
+    finish_ctx.set_wc_state(WcState::load(&f.repo).unwrap());
+    finish_ctx.set_bridge_marked(std::collections::BTreeSet::new());
+    finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut finish_ctx)).unwrap();
+
+    assert_eq!(
+        f.idx.ops().last().unwrap().op_type,
+        op_type::GIT_EXPORT,
+        "unexported SAVE preceding GIT_IMPORT must trigger fallback export"
+    );
+    let rev_parse = real_git(
+        f.repo.root(),
+        &["rev-parse", "--verify", "refs/heads/unexported-topic"],
+    );
+    assert!(
+        rev_parse.status.success(),
+        "unexported-topic branch must be exported to Git"
+    );
+}

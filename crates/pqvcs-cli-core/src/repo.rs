@@ -90,10 +90,7 @@ pub(crate) enum OplogCheck {
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        // Truncate and close sidecar metadata while `_lock` is still held.
-        if let Some(lock_info) = self.lock_info.take() {
-            let _ = lock_info.set_len(0);
-        }
+        lock::release_repo_locks(self.lock_info.take(), self._lock.take());
     }
 }
 
@@ -201,9 +198,7 @@ impl Repo {
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let checker = WindowsOwnerChecker::current_process();
-        #[cfg(windows)]
-        let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
+        let check_owner = discovered::lazy_windows_owner_checker();
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
         Self::open_checked_with(

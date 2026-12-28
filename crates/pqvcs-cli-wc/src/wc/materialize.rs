@@ -7,6 +7,7 @@
 //! or [`crate::wc::state::WcState`].
 
 mod plan;
+mod remove;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 #[cfg(unix)]
@@ -15,8 +16,6 @@ use std::fs;
 #[cfg(unix)]
 use std::fs::File;
 use std::io::{self, Write};
-#[cfg(unix)]
-use std::os::fd::{AsFd, BorrowedFd};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
@@ -46,6 +45,12 @@ use rustix::io::Errno;
 use self::plan::{
     fold_path_components, plan_tree_diff, plan_tree_full, reject_case_colliding_symlink_ancestors,
 };
+#[cfg(not(unix))]
+use self::remove::remove_dir_tree_non_unix;
+#[cfg(unix)]
+use self::remove::remove_dir_tree_unix;
+#[cfg(all(unix, not(target_os = "linux")))]
+use self::remove::remove_path_verified_fallback;
 #[cfg(not(target_os = "linux"))]
 use crate::wc::checkout::abs_path;
 #[cfg(not(unix))]
@@ -266,9 +271,14 @@ impl<'a> Materializer<'a> {
             }
             #[cfg(not(unix))]
             {
+                if self.dir_cache.is_verified(&a) {
+                    continue;
+                }
                 let abs = abs_path(self.root, &a).ok_or_else(|| unnameable_error(&a))?;
                 match fs::symlink_metadata(&abs) {
-                    Ok(m) if is_real_dir_metadata(&m) => {}
+                    Ok(m) if is_real_dir_metadata(&m) => {
+                        self.dir_cache.mark_verified(&a);
+                    }
                     Ok(_) => return Err(ancestor_blocked_error(&a)),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
                     Err(e) => return Err(CliError::io(abs.as_path(), e)),
@@ -276,6 +286,35 @@ impl<'a> Materializer<'a> {
             }
         }
         Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn verify_non_unix_dir(&mut self, dir: &[u8]) -> Result<bool, CliError> {
+        if self.dir_cache.is_verified(dir) {
+            return Ok(true);
+        }
+        for a in ancestors(dir).chain(std::iter::once(dir)) {
+            if self.dir_cache.is_verified(a) {
+                continue;
+            }
+            let abs = abs_path(self.root, a).ok_or_else(|| unnameable_error(a))?;
+            match fs::symlink_metadata(&abs) {
+                Ok(m) if is_real_dir_metadata(&m) => {
+                    self.dir_cache.mark_verified(a);
+                }
+                Ok(_) => return Err(ancestor_blocked_error(a)),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    return Ok(false);
+                }
+                Err(e) => return Err(CliError::io(abs.as_path(), e)),
+            }
+        }
+        Ok(true)
     }
 
     fn ensure_listing(&mut self, parent: &[u8]) -> Result<Option<&BTreeSet<Vec<u8>>>, CliError> {
@@ -316,66 +355,28 @@ impl<'a> Materializer<'a> {
                 DirLookup::SearchOnly => None,
             };
             #[cfg(not(unix))]
-            let listed = {
-                let mut parent_absent = false;
-                for a in ancestors(parent) {
-                    let abs = abs_path(self.root, a).ok_or_else(|| unnameable_error(a))?;
-                    match fs::symlink_metadata(&abs) {
-                        Ok(m) if is_real_dir_metadata(&m) => {}
-                        Ok(_) => return Err(ancestor_blocked_error(a)),
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                            ) =>
-                        {
-                            parent_absent = true;
-                            break;
-                        }
-                        Err(e) => return Err(CliError::io(abs.as_path(), e)),
-                    }
-                }
-                if parent_absent {
-                    Some(BTreeSet::new())
+            let listed = if !self.verify_non_unix_dir(parent)? {
+                Some(BTreeSet::new())
+            } else {
+                let abs = if parent.is_empty() {
+                    self.root.to_path_buf()
                 } else {
-                    let parent_abs = if parent.is_empty() {
-                        Some(self.root.to_path_buf())
-                    } else {
-                        let abs =
-                            abs_path(self.root, parent).ok_or_else(|| unnameable_error(parent))?;
-                        match fs::symlink_metadata(&abs) {
-                            Ok(m) if is_real_dir_metadata(&m) => Some(abs),
-                            Ok(_) => return Err(ancestor_blocked_error(parent)),
-                            Err(e)
-                                if matches!(
-                                    e.kind(),
-                                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                                ) =>
-                            {
-                                None
+                    abs_path(self.root, parent).ok_or_else(|| unnameable_error(parent))?
+                };
+                match fs::read_dir(&abs) {
+                    Ok(rd) => {
+                        let mut names = BTreeSet::new();
+                        for entry_res in rd {
+                            let entry = entry_res.map_err(|e| CliError::io(abs.as_path(), e))?;
+                            if let Some(s) = entry.file_name().to_str() {
+                                names.insert(s.as_bytes().to_vec());
                             }
-                            Err(e) => return Err(CliError::io(abs.as_path(), e)),
                         }
-                    };
-                    match parent_abs {
-                        None => Some(BTreeSet::new()),
-                        Some(abs) => match fs::read_dir(&abs) {
-                            Ok(rd) => {
-                                let mut names = BTreeSet::new();
-                                for entry_res in rd {
-                                    let entry =
-                                        entry_res.map_err(|e| CliError::io(abs.as_path(), e))?;
-                                    if let Some(s) = entry.file_name().to_str() {
-                                        names.insert(s.as_bytes().to_vec());
-                                    }
-                                }
-                                Some(names)
-                            }
-                            Err(e) if e.kind() == io::ErrorKind::NotFound => Some(BTreeSet::new()),
-                            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => None,
-                            Err(e) => return Err(CliError::io(abs.as_path(), e)),
-                        },
+                        Some(names)
                     }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Some(BTreeSet::new()),
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => None,
+                    Err(e) => return Err(CliError::io(abs.as_path(), e)),
                 }
             };
             self.listings.insert(parent.to_vec(), listed);
@@ -400,6 +401,34 @@ impl<'a> Materializer<'a> {
             parent.extend_from_slice(comp);
         }
         Ok(true)
+    }
+
+    /// Returns whether `rel`'s parent directory on disk already contains a
+    /// folded-name sibling matching `rel`'s leaf under `self.folding`.
+    ///
+    /// Called only when `self.folding.any()` is true and
+    /// `exact_spelling_exists(rel)` is false so a differently-spelled sibling
+    /// directory or file is never overwritten or silently collided with.
+    fn folded_sibling_exists(&mut self, rel: &[u8]) -> Result<bool, CliError> {
+        let folding = self.folding;
+        let (parent, leaf) = split_last(rel);
+        let Some(names) = self.ensure_listing(parent)? else {
+            return Ok(false);
+        };
+        let target_key = folding.key(leaf);
+        Ok(names
+            .iter()
+            .any(|existing| folding.key(existing) == target_key))
+    }
+
+    fn note_created_listing(&mut self, rel: &[u8]) {
+        if self.listings.is_empty() {
+            return;
+        }
+        let (parent, leaf) = split_last(rel);
+        if let Some(Some(names)) = self.listings.get_mut(parent) {
+            names.insert(leaf.to_vec());
+        }
     }
 
     fn note_removed_listing(&mut self, rel: &[u8], is_dir: bool) {
@@ -479,6 +508,7 @@ impl<'a> Materializer<'a> {
                 match mk_res {
                     Ok(()) => {
                         let _ = self.dir_cache.resolve(self.root, &a)?;
+                        self.note_created_listing(&a);
                     }
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                         match self.dir_cache.resolve(self.root, &a)? {
@@ -500,6 +530,9 @@ impl<'a> Materializer<'a> {
         }
         #[cfg(not(unix))]
         {
+            if self.dir_cache.is_verified(parent) {
+                return Ok(());
+            }
             let ancs: Vec<Vec<u8>> = ancestors(rel).map(<[u8]>::to_vec).collect();
             for a in ancs {
                 if self.dir_cache.is_verified(&a) {
@@ -518,6 +551,7 @@ impl<'a> Materializer<'a> {
                 match fs::create_dir(&abs) {
                     Ok(()) => {
                         self.dir_cache.mark_verified(&a);
+                        self.note_created_listing(&a);
                     }
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                         match fs::symlink_metadata(&abs) {
@@ -605,21 +639,9 @@ impl<'a> Materializer<'a> {
         #[cfg(not(unix))]
         {
             // Verify every ancestor is a real directory before touching the leaf.
-            for a in ancestors(rel) {
-                let abs = abs_path(self.root, a).ok_or_else(|| unnameable_error(a))?;
-                match fs::symlink_metadata(&abs) {
-                    Ok(m) if is_real_dir_metadata(&m) => {}
-                    Ok(_) => return Err(ancestor_blocked_error(a)),
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                        ) =>
-                    {
-                        return Ok(());
-                    }
-                    Err(e) => return Err(CliError::io(abs.as_path(), e)),
-                }
+            let (parent, _) = split_last(rel);
+            if !self.verify_non_unix_dir(parent)? {
+                return Ok(());
             }
 
             let abs = abs_path(self.root, rel).ok_or_else(|| unnameable_error(rel))?;
@@ -694,27 +716,40 @@ impl<'a> Materializer<'a> {
             {
                 // Verify every proper ancestor of `dir` is a real directory, and
                 // that `dir` itself is a real directory (never a junction/symlink).
-                for a in ancestors(&dir) {
-                    let anc_abs = abs_path(self.root, a).ok_or_else(|| unnameable_error(a))?;
-                    match fs::symlink_metadata(&anc_abs) {
-                        Ok(m) if is_real_dir_metadata(&m) => {}
-                        Ok(_) => return Err(ancestor_blocked_error(a)),
-                        Err(_) => return Ok(()),
+                let verified = self.dir_cache.is_verified(&dir);
+                if !verified {
+                    let (gp, _) = split_last(&dir);
+                    if !self.dir_cache.is_verified(gp) {
+                        for a in ancestors(&dir) {
+                            if self.dir_cache.is_verified(a) {
+                                continue;
+                            }
+                            let anc_abs =
+                                abs_path(self.root, a).ok_or_else(|| unnameable_error(a))?;
+                            match fs::symlink_metadata(&anc_abs) {
+                                Ok(m) if is_real_dir_metadata(&m) => {
+                                    self.dir_cache.mark_verified(a);
+                                }
+                                Ok(_) => return Err(ancestor_blocked_error(a)),
+                                Err(_) => return Ok(()),
+                            }
+                        }
                     }
                 }
                 let Some(dir_abs) = abs_path(self.root, &dir) else {
                     break;
                 };
-                match fs::symlink_metadata(&dir_abs) {
-                    Ok(m) if is_real_dir_metadata(&m) => {
-                        self.dir_cache.invalidate(&dir, self.folding);
-                        if fs::remove_dir(&dir_abs).is_err() {
-                            break;
-                        }
-                        self.note_removed_listing(&dir, true);
+                if !verified {
+                    match fs::symlink_metadata(&dir_abs) {
+                        Ok(m) if is_real_dir_metadata(&m) => {}
+                        _ => break,
                     }
-                    _ => break,
                 }
+                self.dir_cache.invalidate(&dir, self.folding);
+                if fs::remove_dir(&dir_abs).is_err() {
+                    break;
+                }
+                self.note_removed_listing(&dir, true);
             }
         }
         Ok(())
@@ -769,6 +804,25 @@ impl<'a> Materializer<'a> {
         read_file(store, id)
     }
 
+    /// Prepares `rel` for overwriting in [`Self::write_entry`].
+    ///
+    /// When `self.folding.any()` is true, verifies exact on-disk spelling via
+    /// [`Self::exact_spelling_exists`] before removing `rel` so a
+    /// differently-spelled sibling directory (such as a submodule checkout) is
+    /// never recursively deleted.
+    fn prepare_write_target(&mut self, rel: &[u8]) -> Result<(), CliError> {
+        if self.folding.any() && !self.exact_spelling_exists(rel)? {
+            if self.folded_sibling_exists(rel)? {
+                return Err(CliError::Bisect(format!(
+                    "refusing to overwrite folded sibling path '{}'",
+                    escape(rel)
+                )));
+            }
+            return Ok(());
+        }
+        self.remove_path_if_exists(rel)
+    }
+
     fn write_entry(
         &mut self,
         store: &dyn ObjectStore,
@@ -780,13 +834,15 @@ impl<'a> Materializer<'a> {
         match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let bytes = Self::read_materialized_bytes(store, &entry.target, prefetched)?;
-                self.remove_path_if_exists(rel)?;
+                self.prepare_write_target(rel)?;
                 self.create_regular_file(rel, &bytes, entry.kind == EntryKind::Executable)?;
+                self.note_created_listing(rel);
             }
             EntryKind::Symlink => {
                 let bytes = Self::read_materialized_bytes(store, &entry.target, prefetched)?;
-                self.remove_path_if_exists(rel)?;
+                self.prepare_write_target(rel)?;
                 self.create_symlink(rel, &bytes)?;
+                self.note_created_listing(rel);
             }
             EntryKind::Conflict | EntryKind::Submodule | EntryKind::Directory => {
                 // Historical conflict/submodule/directory entries are not
@@ -890,101 +946,7 @@ impl<'a> Materializer<'a> {
     }
 }
 
-/// Recursively removes a directory tree anchored at `parent_fd` using only
-/// `openat(O_DIRECTORY | O_NOFOLLOW)` and `unlinkat`, never following symlinks.
-#[cfg(unix)]
-fn remove_dir_tree_unix(
-    parent_fd: BorrowedFd<'_>,
-    name: &OsStr,
-    display: &Path,
-) -> Result<(), CliError> {
-    let child_fd = match openat(
-        parent_fd,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        FsMode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(()),
-        Err(e) => return Err(CliError::io(display, io::Error::from(e))),
-    };
-
-    {
-        let dir =
-            Dir::read_from(&child_fd).map_err(|e| CliError::io(display, io::Error::from(e)))?;
-        for entry_res in dir {
-            let entry = entry_res.map_err(|e| CliError::io(display, io::Error::from(e)))?;
-            let entry_name = entry.file_name();
-            let raw = entry_name.to_bytes();
-            if raw == b"." || raw == b".." {
-                continue;
-            }
-            let child_display = display.join(OsStr::from_bytes(raw));
-            match statat(&child_fd, entry_name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(st) => {
-                    #[allow(clippy::unnecessary_cast)]
-                    let ft = FileType::from_raw_mode(st.st_mode as _);
-                    if ft == FileType::Directory {
-                        remove_dir_tree_unix(
-                            child_fd.as_fd(),
-                            OsStr::from_bytes(raw),
-                            &child_display,
-                        )?;
-                    } else {
-                        match unlinkat(&child_fd, entry_name, AtFlags::empty()) {
-                            Ok(()) | Err(Errno::NOENT) => {}
-                            Err(e) => {
-                                return Err(CliError::io(
-                                    child_display.as_path(),
-                                    io::Error::from(e),
-                                ));
-                            }
-                        }
-                    }
-                }
-                Err(Errno::NOENT) => {}
-                Err(e) => {
-                    return Err(CliError::io(child_display.as_path(), io::Error::from(e)));
-                }
-            }
-        }
-    }
-    drop(child_fd);
-
-    match unlinkat(parent_fd, name, AtFlags::REMOVEDIR) {
-        Ok(()) | Err(Errno::NOENT) => Ok(()),
-        Err(e) => Err(CliError::io(display, io::Error::from(e))),
-    }
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn remove_path_verified_fallback(abs: &Path) -> Result<(), CliError> {
-    match fs::symlink_metadata(abs) {
-        Ok(m) if is_real_dir_metadata(&m) => {
-            for entry_res in fs::read_dir(abs).map_err(|e| CliError::io(abs, e))? {
-                let entry = entry_res.map_err(|e| CliError::io(abs, e))?;
-                remove_path_verified_fallback(&entry.path())?;
-            }
-            match fs::remove_dir(abs) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(CliError::io(abs, e)),
-            }
-        }
-        Ok(_) => match fs::remove_file(abs) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(CliError::io(abs, e)),
-        },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(CliError::io(abs, e)),
-    }
-}
-
-#[cfg(not(unix))]
-fn remove_dir_tree_non_unix(dir: &Path) -> Result<(), CliError> {
-    pqvcs_cli_core::helpers::remove_dir_tree_no_follow(dir).map(|_| ())
-}
-
+#[cfg(test)]
+mod plan_tests;
 #[cfg(test)]
 mod tests;

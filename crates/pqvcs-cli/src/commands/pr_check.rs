@@ -35,7 +35,7 @@ use crate::git::binary::Git;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
-use crate::term::{Style, HEX_PREFIX};
+use crate::term::{ProgressReporter, Style, HEX_PREFIX};
 
 /// Overall or per-branch readiness verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,17 +168,18 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
     let _git_guard = ctx.scope_git_executable();
     let explicit_proof_path = args.proof.as_deref().map(|p| ctx.resolve_external(p));
     let cap_bytes = args.overlay_cap_mib.saturating_mul(1 << 20);
-
+    let mut progress = ProgressReporter::new(ctx);
     // Strictly read-only lock; dropped explicitly before returning.
+    progress.phase("opening repository...");
     let repo = ctx.open_repo(LockMode::Read)?;
     let repo_root = repo.root().to_path_buf();
-
     let mut overall_status = ReadinessStatus::Ready;
     let mut overall_reasons = Vec::new();
     let mut warnings = Vec::new();
-
     // 1. Offline repository verification.
-    let verification = match verify::verify_repo(&repo) {
+    let verification = match verify::verify_repo_with_progress(&repo, false, &mut |step, count| {
+        progress.set_phase(step, count.map(|n| (n, None)));
+    }) {
         Ok(summary) => {
             if let Some(warning) = verify::tail_warning(&summary.report) {
                 warnings.push(warning);
@@ -202,6 +203,7 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
     };
 
     // 2. Unresolved working-copy conflicts.
+    progress.phase("scanning working-copy conflicts...");
     let mut working_copy_conflicts = Vec::new();
     if let Some(ref view) = stored_view {
         let wc_id = repo.workspace_working_copy(view)?;
@@ -234,6 +236,7 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
     );
 
     // 4. Resolve target branch(es): single branch or topological stack.
+    progress.phase("discovering stack branches...");
     let mut targets: Vec<(String, String, Option<ObjectId>, Option<String>)> = Vec::new();
     if args.stack {
         let stack = match git.as_ref() {
@@ -286,7 +289,10 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
 
     // 5. Evaluate each target branch.
     let mut branches = Vec::with_capacity(targets.len());
-
+    let branch_total = u64::try_from(targets.len()).unwrap_or(u64::MAX);
+    if branch_total > 0 {
+        progress.phase_with_count("checking branches...", 0, Some(branch_total));
+    }
     for (head_ref, base_ref, head_rev_opt, git_head_opt) in targets {
         let mut branch_status = ReadinessStatus::Ready;
         let mut branch_reasons = Vec::new();
@@ -458,12 +464,15 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
             proof,
             require_proof: args.require_proof,
         });
+        progress.set_count(
+            u64::try_from(branches.len()).unwrap_or(u64::MAX),
+            Some(branch_total),
+        );
     }
-
     // Explicitly release the read lock before returning.
     drop(idx);
     drop(repo);
-
+    progress.finish();
     Ok(CheckReport {
         status: overall_status,
         stack: args.stack,

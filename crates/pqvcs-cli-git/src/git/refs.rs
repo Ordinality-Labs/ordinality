@@ -30,10 +30,12 @@ pub use barriers::flush_barriers;
 use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
 pub(crate) use txn::can_unify_transaction;
 use txn::{
-    head_link_matches, is_mixed_case_head, plan_unified_head, run_update_ref_stdin,
+    is_mixed_case_head, plan_unified_head, reftable_expected_absence_holds, run_update_ref_stdin,
     transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
 };
 
+/// Git 2.45 added `--include-root-refs` to `for-each-ref`.
+const INCLUDE_ROOT_REFS_VERSION: (u32, u32, u32) = (2, 45, 0);
 /// Git 2.46 added `symref-update` and `symref-verify` to `update-ref --stdin`.
 #[doc(hidden)]
 pub const SYMREF_TXN_VERSION: (u32, u32, u32) = (2, 46, 0);
@@ -988,39 +990,14 @@ pub fn read_head_and_commit(
                 }
             }
         },
-        RefStorage::Reftable => {
-            let args = [
-                OsStr::new("rev-parse"),
-                OsStr::new("HEAD^{commit}"),
-                OsStr::new("--symbolic-full-name"),
-                OsStr::new("HEAD"),
-                OsStr::new("--"),
-            ];
-            match git.run(&args, &[]) {
-                Ok(out) => {
-                    let lines = byte_lines(&out);
-                    let [oid_line, sym, ..] = lines.as_slice() else {
-                        return Err(CliError::GitData("malformed Git HEAD rev-parse output"));
-                    };
-                    let oid = parse_git_id(cfg.object_format, oid_line)
-                        .ok_or(CliError::GitData("invalid Git HEAD object id"))?;
-                    if *sym == b"HEAD" {
-                        Ok((HeadState::Detached(oid.clone()), Some(oid)))
-                    } else if valid_head_ref_name(sym) {
-                        Ok((HeadState::Attached(sym.to_vec()), Some(oid)))
-                    } else {
-                        Err(CliError::GitData("invalid Git HEAD ref name"))
-                    }
-                }
-                Err(error) if cli_git_status(&error) == Some(128) => {
-                    match read_head_link(git_dir, cfg, git)? {
-                        HeadLink::Symbolic(target) => Ok((HeadState::Unborn(target), None)),
-                        HeadLink::Detached(id) => Ok((HeadState::Detached(id.clone()), Some(id))),
-                    }
-                }
-                Err(error) => Err(error),
-            }
-        }
+        RefStorage::Reftable => match head::read_reftable_head_and_oid(git, cfg.object_format)? {
+            Some((HeadLink::Detached(_), oid)) => Ok((HeadState::Detached(oid.clone()), Some(oid))),
+            Some((HeadLink::Symbolic(sym), oid)) => Ok((HeadState::Attached(sym), Some(oid))),
+            None => match read_head_link(git_dir, cfg, git)? {
+                HeadLink::Symbolic(target) => Ok((HeadState::Unborn(target), None)),
+                HeadLink::Detached(id) => Ok((HeadState::Detached(id.clone()), Some(id))),
+            },
+        },
     }
 }
 
@@ -1028,7 +1005,10 @@ pub fn read_head_and_commit(
 pub mod head;
 #[doc(hidden)]
 pub use head::{parse_head_file, parse_symbolic_ref, read_files_head_link, read_head_link};
-use head::{read_head_fallback, rev_parse_head};
+use head::{
+    read_head_fallback, read_state_fallback_with_root_refs, verify_head_for_detach,
+    verify_head_for_split, verify_head_link,
+};
 
 #[doc(hidden)]
 pub fn read_state_fallback(
@@ -1036,23 +1016,20 @@ pub fn read_state_fallback(
     cfg: &GitConfig,
     git: &Git,
 ) -> Result<GitState, CliError> {
-    let command = OsStr::new("for-each-ref");
-    let format =
-        OsStr::new("--format=%(refname) %(objectname) %(objecttype) %(*objectname) %(*objecttype)");
-    let end_of_options = OsStr::new("--");
-    let heads = OsStr::new("refs/heads");
-    let parked = OsStr::new("refs/ord/parked");
-    let remotes = OsStr::new("refs/remotes");
-    let tags = OsStr::new("refs/tags");
+    if git.version() >= INCLUDE_ROOT_REFS_VERSION {
+        return read_state_fallback_with_root_refs(git_dir, cfg, git);
+    }
     let out = git.run(
         &[
-            command,
-            format,
-            end_of_options,
-            heads,
-            parked,
-            remotes,
-            tags,
+            OsStr::new("for-each-ref"),
+            OsStr::new(
+                "--format=%(refname) %(objectname) %(objecttype) %(*objectname) %(*objecttype)",
+            ),
+            OsStr::new("--"),
+            OsStr::new("refs/heads"),
+            OsStr::new("refs/ord/parked"),
+            OsStr::new("refs/remotes"),
+            OsStr::new("refs/tags"),
         ],
         &[],
     )?;
@@ -1255,9 +1232,20 @@ pub fn expected_absence_holds(
     Ok(true)
 }
 
-fn skip_absence_precheck(cfg: &GitConfig, git: &Git) -> bool {
-    matches!(cfg.ref_storage, RefStorage::Reftable)
-        && git.version() >= DANGLING_SYMREF_CHECK_VERSION
+fn check_expected_absence(
+    cfg: &GitConfig,
+    git: &Git,
+    updates: &[RefUpdate],
+) -> Result<bool, CliError> {
+    if matches!(cfg.ref_storage, RefStorage::Reftable) {
+        if git.version() >= DANGLING_SYMREF_CHECK_VERSION {
+            return Ok(true);
+        }
+        if git.version() >= SYMREF_TXN_VERSION {
+            return reftable_expected_absence_holds(git, updates);
+        }
+    }
+    expected_absence_holds(updates, |name| raw_ref_present(cfg, git, name))
 }
 
 /// Applies ref updates atomically, then applies a requested HEAD update.
@@ -1306,7 +1294,7 @@ pub(crate) fn transaction_reporting_atomic_with_barrier(
     }
 
     if !is_mixed_case_head(cfg, git, head)? && can_unify_transaction(git, updates, head) {
-        let head_op = head.and_then(|h| plan_unified_head(updates, h));
+        let mut head_op = head.and_then(|h| plan_unified_head(updates, h));
         if let Some(update) = head {
             if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new
                 && !valid_head_ref_name(name)
@@ -1315,26 +1303,24 @@ pub(crate) fn transaction_reporting_atomic_with_barrier(
                     "invalid Git HEAD ref name",
                 )));
             }
-            if matches!(
-                head_op,
+            match &mut head_op {
+                Some(HeadTxnOp::DetachFromSymbolic { old_oid, .. }) => {
+                    let verified = verify_head_for_detach(cfg, git, &update.old)?;
+                    *old_oid = verified.old_commit;
+                }
                 Some(
                     HeadTxnOp::SymrefUpdateFromOid { .. }
-                        | HeadTxnOp::AlreadySymbolicVerifyPre
-                        | HeadTxnOp::DetachedUpdate { .. }
-                        | HeadTxnOp::DetachedVerify { .. }
-                )
-            ) {
-                let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-                if !head_link_matches(&link, &update.old, files_ignorecase(cfg)) {
-                    return Err(RefError::Moved);
+                    | HeadTxnOp::AlreadySymbolicVerifyPre
+                    | HeadTxnOp::DetachedUpdate { .. }
+                    | HeadTxnOp::DetachedVerify { .. },
+                ) => {
+                    verify_head_link(cfg, git, &update.old)?;
                 }
+                _ => {}
             }
         }
-        if !skip_absence_precheck(cfg, git) {
-            let absent = expected_absence_holds(updates, |name| raw_ref_present(cfg, git, name));
-            if !absent.map_err(RefError::Cli)? {
-                return Err(RefError::Moved);
-            }
+        if !check_expected_absence(cfg, git, updates).map_err(RefError::Cli)? {
+            return Err(RefError::Moved);
         }
         let emits_head_cmd =
             head_op.is_some() && !matches!(head_op, Some(HeadTxnOp::AlreadySymbolicVerifyPre));
@@ -1346,17 +1332,13 @@ pub(crate) fn transaction_reporting_atomic_with_barrier(
         return Ok(true);
     }
 
-    if let Some(update) = head {
-        let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-        if !head_link_matches(&link, &update.old, files_ignorecase(cfg)) {
-            return Err(RefError::Moved);
-        }
-    }
-    if !skip_absence_precheck(cfg, git) {
-        let absent = expected_absence_holds(updates, |name| raw_ref_present(cfg, git, name));
-        if !absent.map_err(RefError::Cli)? {
-            return Err(RefError::Moved);
-        }
+    let verified_head = if let Some(update) = head {
+        Some(verify_head_for_split(cfg, git, updates, update)?)
+    } else {
+        None
+    };
+    if !check_expected_absence(cfg, git, updates).map_err(RefError::Cli)? {
+        return Err(RefError::Moved);
     }
     if !updates.is_empty() {
         let input = transaction_input(updates);
@@ -1364,8 +1346,8 @@ pub(crate) fn transaction_reporting_atomic_with_barrier(
         super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
             .map_err(RefError::Cli)?;
     }
-    if let Some(update) = head {
-        update_head(cfg, git, update, &reason)?;
+    if let Some((update, verified)) = head.zip(verified_head) {
+        update_head(cfg, git, update, verified, &reason)?;
         super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
             .map_err(RefError::Cli)?;
     }

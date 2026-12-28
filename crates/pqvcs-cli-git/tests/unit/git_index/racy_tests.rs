@@ -229,14 +229,31 @@ fn lock_cas_skips_read_for_older_unchanged_index_and_detects_concurrent_and_racy
     let second = head_id(&scratch);
     let index_path = scratch.git_dir().join("index");
 
-    // 1. On Unix, an unchanged index whose mtime and ctime are strictly older than
-    //    capture_time skips the full disk read under `.git/index.lock`.
-    #[cfg(unix)]
+    // 1. On Unix and Windows, an unchanged index whose timestamps are strictly older
+    //    than capture_time (past the platform racy-timestamp margin) skips the full
+    //    disk read under `.git/index.lock`.
+    #[cfg(any(unix, windows))]
     {
-        use std::os::unix::fs::MetadataExt;
-        let meta = fs::metadata(&index_path).unwrap();
-        let wait_until = UNIX_EPOCH
-            + Duration::from_secs(u64::try_from(meta.ctime().max(meta.mtime())).unwrap() + 1);
+        #[cfg(unix)]
+        let wait_until = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = fs::metadata(&index_path).unwrap();
+            UNIX_EPOCH
+                + Duration::from_secs(u64::try_from(meta.ctime().max(meta.mtime())).unwrap() + 1)
+        };
+        #[cfg(windows)]
+        let wait_until = {
+            let mtime = fs::metadata(&index_path).unwrap().modified().unwrap();
+            let subsec = mtime
+                .duration_since(UNIX_EPOCH)
+                .is_ok_and(|dur| dur.subsec_nanos() != 0);
+            let margin = if subsec {
+                Duration::from_millis(60)
+            } else {
+                Duration::from_secs(2) + Duration::from_millis(50)
+            };
+            mtime + margin
+        };
         while SystemTime::now() < wait_until {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -298,6 +315,12 @@ fn lock_cas_skips_read_for_older_unchanged_index_and_detects_concurrent_and_racy
             &["read-tree", "--reset", &hex::encode(first.bytes())],
         );
         let original = fs::read(&index_path).unwrap();
+        #[cfg(windows)]
+        let before = {
+            let now = SystemTime::now();
+            set_mtime(&index_path, now);
+            now
+        };
         let before_sec = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -308,6 +331,14 @@ fn lock_cas_skips_read_for_older_unchanged_index_and_detects_concurrent_and_racy
             .unwrap()
             .as_secs();
         if before_sec != after_sec {
+            continue;
+        }
+        #[cfg(windows)]
+        if SystemTime::now()
+            .duration_since(before)
+            .unwrap_or(Duration::MAX)
+            >= Duration::from_millis(40)
+        {
             continue;
         }
         // Mutate a byte in-place (preserving inode and file length) in the same second.
