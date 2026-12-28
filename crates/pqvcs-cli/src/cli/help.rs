@@ -11,7 +11,7 @@ use clap::Command as ClapCommand;
 use super::dispatch::{skip_global_flags, TopCommand};
 
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 
 pub(super) struct HelpCategory {
@@ -52,6 +52,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
         heading: "Setup, maintenance, and diagnostics",
         commands: &[
             "gc",
+            "clean",
             "doctor",
             "config",
             "version",

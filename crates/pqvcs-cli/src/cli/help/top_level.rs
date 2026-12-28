@@ -352,7 +352,7 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary.
 ";
 
@@ -381,6 +381,7 @@ Repository and everyday workflow:
 
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
+  clean        Preview or remove ignored and oversized untracked artifacts from the working copy
   doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary
@@ -513,7 +514,7 @@ Options:
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary.
 ";
 
@@ -542,6 +543,7 @@ Repository and everyday workflow:
 
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
+  clean        Preview or remove ignored and oversized untracked artifacts from the working copy
   doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary
