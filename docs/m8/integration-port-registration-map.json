@@ -573,8 +573,8 @@
         "path": "crates/pqvcs-server-sim/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1558,
-        "sha384": "sha384:cab93a466d037ce449c6bd2281ad82395be5e399ff2089c2f3ffa16e77fd3830d9679237f628ac921022de4208173638",
+        "bytes": 1506,
+        "sha384": "sha384:10d8f1685a72f35bff250b79a887a0fd1e59f19de5c3ed73519931a78725f138f7966217bc3beef3dbdb5110cfdf0d1c",
         "notes": "integrator-owned manifest for pqvcs-server-sim"
       },
       {

@@ -574,7 +574,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Loads the Git revision-to-commit mapping read-only, reusing
     /// `.ord/git/mapping-cache` in O(1) when current.
-    fn ensure_git_mapping(&mut self) -> Result<&Mapping, CliError> {
+    pub(super) fn ensure_git_mapping(&mut self) -> Result<&Mapping, CliError> {
         self.ensure_git_mapping_inner(None)
     }
 

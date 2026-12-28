@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts import check_no_path_attrs as _check_no_path_attrs
 
@@ -145,6 +146,56 @@ class CheckNoPathAttrsTests(unittest.TestCase):
         stripped = self.mod.strip_comments_and_strings(source)
         self.assertEqual(stripped.count("\n"), source.count("\n"))
         self.assertIn("let keep = 42;", stripped)
+
+    def test_tracked_crate_rs_files_includes_crates_and_sidecars(self) -> None:
+        files = self.mod.tracked_crate_rs_files()
+        rel_paths = {p.relative_to(REPO_ROOT).as_posix() for p in files}
+        self.assertTrue(
+            any(path.startswith("crates/") for path in rel_paths),
+            "expected tracked_crate_rs_files to include Rust files under crates/",
+        )
+        self.assertTrue(
+            any(path.startswith("sidecars/") for path in rel_paths),
+            "expected tracked_crate_rs_files to include Rust files under sidecars/",
+        )
+        self.assertIn("sidecars/ord-tui/src/sanitize.rs", rel_paths)
+
+    def test_tracked_crate_rs_files_fallback_scans_existing_default_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            crate_rs = tmp_root / "crates" / "demo" / "src" / "lib.rs"
+            crate_rs.parent.mkdir(parents=True)
+            crate_rs.write_text("pub fn crate_ok() {}\n", encoding="utf-8")
+
+            sidecar_rs = tmp_root / "sidecars" / "demo-tui" / "src" / "lib.rs"
+            sidecar_rs.parent.mkdir(parents=True)
+            sidecar_rs.write_text("pub fn sidecar_ok() {}\n", encoding="utf-8")
+
+            with (
+                mock.patch.object(self.mod, "ROOT", tmp_root),
+                mock.patch.object(
+                    self.mod.subprocess, "run", side_effect=OSError("git unavailable")
+                ),
+            ):
+                self.assertEqual(
+                    self.mod.tracked_crate_rs_files(),
+                    sorted([crate_rs, sidecar_rs]),
+                )
+
+    def test_tracked_crate_rs_files_fallback_skips_missing_sidecars_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            crate_rs = tmp_root / "crates" / "demo" / "src" / "lib.rs"
+            crate_rs.parent.mkdir(parents=True)
+            crate_rs.write_text("pub fn crate_ok() {}\n", encoding="utf-8")
+
+            with (
+                mock.patch.object(self.mod, "ROOT", tmp_root),
+                mock.patch.object(
+                    self.mod.subprocess, "run", side_effect=OSError("git unavailable")
+                ),
+            ):
+                self.assertEqual(self.mod.tracked_crate_rs_files(), [crate_rs])
 
 
 if __name__ == "__main__":
