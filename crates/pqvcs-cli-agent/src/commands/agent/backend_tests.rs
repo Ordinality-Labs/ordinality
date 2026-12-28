@@ -192,8 +192,8 @@ fn agent_mode_dead_run_recovery_errors_for_a_non_delegating_device_key() {
 #[test]
 fn spawning_a_missing_program_is_an_io_error() {
     let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
-    let program = OsString::from("ord-test-no-such-program-7f3a");
-    let err = spawn_child(&program, &[], &[7; 16], secret, None).unwrap_err();
+    let program = std::ffi::OsString::from("ord-test-no-such-program-7f3a");
+    let err = spawn_child(&program, &[], &[7; 16], secret, None, REVERT).unwrap_err();
     assert!(
         matches!(&err, CliError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound),
         "{err}"
@@ -1315,7 +1315,7 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
 fn check_args_validates_message_length_bounds() {
     let base = |message: Option<String>| AgentArgs {
         message,
-        ..AgentArgs::for_command(vec![OsString::from("true")])
+        ..AgentArgs::for_command(vec![std::ffi::OsString::from("true")])
     };
     assert!(check_args(&base(None)).is_ok());
     assert!(check_args(&base(Some("Fix tests".to_owned()))).is_ok());

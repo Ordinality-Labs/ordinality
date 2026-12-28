@@ -292,7 +292,7 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
     );
     assert_eq!(
         workspace_platform_signers,
-        vec!["default,mldsa-context,pkcs11"],
+        vec!["default,mldsa-context"],
         "unexpected workspace pqvcs-platform-signers feature set: {workspace_platform_signers:?}"
     );
     let sign_platform_signers = resolved_features(

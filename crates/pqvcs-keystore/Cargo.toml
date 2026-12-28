@@ -15,8 +15,9 @@ doctest = false
 default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-platform-signers?/default"]
 mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-platform-signers?/mldsa-context"]
 # Opt-in native PKCS#11 HSM / smart-card module loading via cryptoki.
-# Off by default so standalone `ord` CLI builds skip compiling cryptoki.
+# Off by default so standalone `ord` and `pqvcs-sign` builds skip compiling cryptoki.
 pkcs11 = ["dep:pqvcs-platform-signers", "pqvcs-platform-signers/pkcs11"]
+native-pkcs11 = ["pkcs11", "pqvcs-platform-signers/native-pkcs11"]
 
 [dependencies]
 # A path dependency, not the workspace entry: that one keeps the kernel's

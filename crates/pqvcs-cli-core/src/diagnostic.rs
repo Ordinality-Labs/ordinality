@@ -917,6 +917,12 @@ fn format_agent_scope_hint(paths: &[String], reverted: bool) -> String {
     if reverted {
         return "rejected path(s) were automatically reverted on disk to their pre-run state; pass '--on-scope-violation keep' to preserve them for inspection".to_owned();
     }
+    if crate::env::var_os(crate::keys::AGENT_ON_SCOPE_VIOLATION_VAR)
+        .as_deref()
+        .is_some_and(|v| v == "revert")
+    {
+        return "enclosing 'ord agent' run will automatically revert rejected path(s) on exit; pass '--on-scope-violation keep' to preserve them for inspection".to_owned();
+    }
     match paths.first() {
         Some(first) if paths.len() == 1 => {
             format!("rejected path(s) were kept on disk; run 'ord restore {first}'")

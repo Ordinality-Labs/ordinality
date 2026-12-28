@@ -114,6 +114,7 @@ hosted-client = ["pqvcs-cli-hosted/hosted-client"]
 # Opt-in native PKCS#11 HSM / smart-card module loading via cryptoki. Off by
 # default so standalone `ord` builds skip compiling cryptoki / libloading.
 pkcs11 = ["pqvcs-keystore/pkcs11"]
+native-pkcs11 = ["pkcs11", "pqvcs-keystore/native-pkcs11"]
 
 [dependencies]
 # Lower-level domain crates with features forwarded as above so leaf command
