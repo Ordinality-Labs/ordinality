@@ -531,9 +531,12 @@ fn proof_verify_missing_or_unreadable_inputs_exit_74_with_empty_stdout_in_json_m
                 "{label} must leave stdout empty on exit 74: {}",
                 String::from_utf8_lossy(&out.stdout)
             );
+            let err_text = String::from_utf8(out.stderr).unwrap();
             assert!(
-                !out.stderr.is_empty(),
-                "{label} must write an I/O diagnostic to stderr on exit 74"
+                err_text.starts_with(
+                    "{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof verify\",\"ok\":false,\"error\":{\"kind\":\"io\",\"message\":"
+                ) && err_text.ends_with("}}\n"),
+                "{label} must write an ordinality.cli.v1 io error envelope to stderr on exit 74: {err_text}"
             );
         }
     };

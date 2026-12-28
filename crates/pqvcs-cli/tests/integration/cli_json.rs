@@ -288,10 +288,8 @@ fn proof_verify_missing_file_in_json_mode_exits_74_without_verdict_json() {
     assert_eq!(out.status.code(), Some(74));
     assert!(out.stdout.is_empty(), "{}", stdout(&out));
     let err_text = stderr(&out);
-    assert!(
-        !err_text.trim().is_empty(),
-        "expected stderr I/O diagnostic"
-    );
+    assert_valid_envelope(&err_text, "proof verify", false);
+    assert!(err_text.contains("\"kind\":\"io\""), "{err_text}");
     assert!(
         !err_text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
         "unexpected verdict JSON on I/O error: {err_text}"
@@ -937,5 +935,66 @@ fn git_bridge_commands_emit_json_envelopes() {
         ),
         "{}",
         stdout(&fetch)
+    );
+}
+
+#[test]
+fn early_json_errors_match_between_binary_and_in_process() {
+    let ord = OrdHarness::shared("json-early-errors-parity");
+    let cases: &[(&[&str], i32, &str, &str)] = &[
+        (&["--json"], 2, "ord", "invalid_usage"),
+        (&["--json", "--no-such-flag"], 2, "ord", "invalid_usage"),
+        (&["--json", "no-such-cmd"], 2, "ord", "invalid_usage"),
+        (&["--json", "status", "--bad"], 2, "status", "invalid_usage"),
+        (
+            &["proof", "verify", "--json", "--bad"],
+            64,
+            "proof verify",
+            "invalid_usage",
+        ),
+        (
+            &["--json", "--quiet", "status"],
+            2,
+            "status",
+            "invalid_usage",
+        ),
+        (
+            &["proof", "verify", "--json", "missing.ocp"],
+            74,
+            "proof verify",
+            "io",
+        ),
+    ];
+    for &(args, expected_code, expected_cmd, expected_kind) in cases {
+        let bin = ord.run(args.iter().copied());
+        let in_proc = ord.run_in_process(args.iter().copied());
+        assert_eq!(bin.status.code(), Some(expected_code), "bin {args:?}");
+        assert_eq!(in_proc.status.code(), Some(expected_code), "in {args:?}");
+        assert!(bin.stdout.is_empty(), "bin stdout {args:?}");
+        assert!(in_proc.stdout.is_empty(), "in stdout {args:?}");
+        assert_eq!(bin.stderr, in_proc.stderr, "stderr parity {args:?}");
+        let err_text = stderr(&bin);
+        assert_valid_envelope(&err_text, expected_cmd, false);
+        assert!(
+            err_text.contains(&format!("\"kind\":\"{expected_kind}\"")),
+            "{args:?}: {err_text}"
+        );
+    }
+
+    // Invalid global preferences file during alias expansion with --json -> exit 1, invalid_config.
+    let cfg_dir = ord.work().join("bad-cfg-home");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(cfg_dir.join("preferences"), "not.a.valid.key = 1\n").unwrap();
+    let mut cmd = ord.command(["--json", "my-custom-alias"]);
+    cmd.env("ORD_CONFIG_HOME", &cfg_dir);
+    let alias_err = cmd.output().unwrap();
+    assert_eq!(alias_err.status.code(), Some(1), "{}", stderr(&alias_err));
+    assert!(alias_err.stdout.is_empty());
+    let err_text = stderr(&alias_err);
+    assert_valid_envelope(&err_text, "ord", false);
+    assert!(
+        err_text.contains("\"kind\":\"invalid_config\"")
+            || err_text.contains("\"kind\":\"unknown_config_key\""),
+        "{err_text}"
     );
 }

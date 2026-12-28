@@ -189,13 +189,13 @@ Each successful `ordinality.cli.v1` command writes exactly one minified JSON obj
 
 The `schema` value is `ordinality.cli.v1`. Existing fields and their meanings are stable in this schema. Later releases may add fields; consumers must ignore fields they do not know. A breaking change uses a new schema value.
 
-When one of these commands invoked with `--json` starts and then fails, standard output is empty and standard error ends with one error envelope:
+When one of these commands invoked with `--json` fails—whether during startup (alias expansion, preference loading, argument parsing, or `--json` combined with `--quiet`) or while running—standard output is empty and standard error ends with one error envelope:
 
 ```json
 {"schema":"ordinality.cli.v1","command":"verify","ok":false,"error":{"kind":"no_repository","message":"..."}}
 ```
 
-`error.kind` is stable machine-readable data. `message` is a human diagnostic, not a stable field to parse. When `--json` is active, warnings are included inside `data.warnings` rather than printed to standard error, and commands that do not support JSON output (such as raw-byte `ord file show` or pass-through `ord agent -- <cmd>`) fail with `error.kind = "json_unsupported"` on standard error (exit `1`).
+`error.kind` is stable machine-readable data (for example, `invalid_usage` for argument-parsing or `--json`/`--quiet` conflicts, `invalid_config` for malformed preferences or aliases, and `io` for I/O failures). `message` is a human diagnostic, not a stable field to parse. For pre-parse or parse failures where no known subcommand can be inferred, `command` falls back to `"ord"`. `--help` and `--version` remain non-errors even when combined with `--json`, writing normal text to standard output with exit `0`. When `--json` is active, warnings are included inside `data.warnings` rather than printed to standard error, and commands that do not support JSON output (such as raw-byte `ord file show` or pass-through `ord agent -- <cmd>`) fail with `error.kind = "json_unsupported"` on standard error (exit `1`).
 
 ### Proof commands and `ORD_LEGACY_PROOF_JSON`
 
@@ -208,10 +208,10 @@ See the [Proof bundles and offline hosted controls guide](../guides/proofs-and-h
 Exit statuses across the CLI are:
 
 - `0`: success (including accepted proofs in `ord proof create` and `ord proof verify`);
-- `1`: the command ran and failed, including verification failure, repository errors, structured refusals from `ord proof create` or `ord proof verify`, `json_unsupported` errors, and I/O errors in `--json` mode;
-- `2`: command-line usage error (reported by the argument parser before the command runs);
+- `1`: the command failed, including verification failure, repository errors, alias/preference load errors, structured refusals from `ord proof create` or `ord proof verify`, and `json_unsupported` errors;
+- `2` / `64`: command-line usage error (`64` (`EX_USAGE`) for `ord proof verify` argument-parser errors; `2` for general CLI usage errors and `--json` with `--quiet` conflicts; emits an `ordinality.cli.v1` `invalid_usage` envelope on stderr when `--json` is active);
 - `3`: `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
-- `74` (`EX_IOERR`): I/O error while reading inputs in `ord proof verify` in human (non-`--json`) mode.
+- `74` (`EX_IOERR`): I/O error while reading inputs in `ord proof verify` (emits an `ordinality.cli.v1` `io` envelope on stderr with empty stdout in `--json` mode, or a plain diagnostic on stderr in human mode).
 
 `ord agent -- <command>...` is an exception after a child command has successfully launched: it exits with the child command's status (or `1` if the child died from a signal) so callers can distinguish child failures. Before the child launches, and for `ord agent <list|show|diff|policy|close>`, `ord agent` uses the standard `0`/`1`/`2` rules.
 
@@ -1218,9 +1218,9 @@ Exit statuses are:
 
 - `0`: success;
 - `1`: a failed operation (including verification failure, repository errors, and structured refusals from `ord proof create` or `ord proof verify`);
-- `2`: a usage error from argument parsing;
+- `2` / `64`: a usage error from argument parsing (`64` (`EX_USAGE`) for `ord proof verify` usage errors; `2` for general CLI usage errors and `--json` with `--quiet` conflicts);
 - `3`: an `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
-- `74`: an I/O error (`EX_IOERR`) while reading inputs in `ord proof verify` in human (non-`--json`) mode.
+- `74`: an I/O error (`EX_IOERR`) while reading inputs in `ord proof verify` (emits an `ordinality.cli.v1` `io` envelope on stderr with empty stdout in `--json` mode, or a plain diagnostic on stderr in human mode).
 
 Errors are printed as:
 
