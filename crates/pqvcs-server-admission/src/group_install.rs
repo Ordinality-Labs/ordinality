@@ -44,7 +44,6 @@ pub const MAX_FRONTIER_PEAKS: usize = 64;
 pub const MAX_FRONTIER_BYTES: usize = 4 + 8 + 4 + (MAX_FRONTIER_PEAKS * 64) + 4;
 const FRONTIER_MAGIC: &[u8; 4] = b"MFR1";
 const HWM_PROBE_BYTES: usize = 129;
-const TAIL_READ_CHUNK_BYTES: usize = 8192;
 const NO_INSTALL_BINDING: &[u8] = b"pqvcs/group-install/no-binding/v1\0";
 
 fn wire_error(kind: WireErrorKind, offset: usize, field: &'static str) -> WireError {
@@ -1038,27 +1037,28 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
     }
 
     pub(crate) fn read_valid_hwm(&mut self) -> Result<Hwm, GroupInstallError> {
-        use pqvcs_server_foundation::storage::{
-            read_bounded_object, BoundedReadError, BoundedReadOptions,
-        };
-        let mut options = BoundedReadOptions::new(HWM_PROBE_BYTES, Some(HWM_PROBE_BYTES));
-        options.clamp_to_adapter_max = true;
-        options.stop_at_limit = true;
-        let bytes = match read_bounded_object(&mut self.storage, self.paths.hwm(), options) {
-            Ok(output) => output.bytes,
-            Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
-                return Err(GroupInstallError::MissingHwm);
-            }
-            Err(
-                BoundedReadError::ZeroReadBound
-                | BoundedReadError::SizeLimitExceeded { .. }
-                | BoundedReadError::OffsetOverflow { .. },
-            ) => return Err(GroupInstallError::Storage(StorageFailure::BoundsExceeded)),
-            Err(BoundedReadError::ProtocolCountViolation { .. }) => {
-                return Err(GroupInstallError::Storage(StorageFailure::Corrupted));
-            }
-            Err(BoundedReadError::Storage(error)) => return Err(GroupInstallError::Storage(error)),
-        };
+        use pqvcs_server_foundation::storage::BoundedReadError;
+        let bytes =
+            match self
+                .storage
+                .read_object_bounded(self.paths.hwm(), 0, HWM_PROBE_BYTES, true)
+            {
+                Ok(bytes) => bytes,
+                Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
+                    return Err(GroupInstallError::MissingHwm);
+                }
+                Err(
+                    BoundedReadError::ZeroReadBound
+                    | BoundedReadError::SizeLimitExceeded { .. }
+                    | BoundedReadError::OffsetOverflow { .. },
+                ) => return Err(GroupInstallError::Storage(StorageFailure::BoundsExceeded)),
+                Err(BoundedReadError::ProtocolCountViolation { .. }) => {
+                    return Err(GroupInstallError::Storage(StorageFailure::Corrupted));
+                }
+                Err(BoundedReadError::Storage(error)) => {
+                    return Err(GroupInstallError::Storage(error))
+                }
+            };
         let hwm_path = self.paths.hwm().clone();
         if self.probe_byte(&hwm_path, usize_to_u64(bytes.len()))? {
             return Err(GroupInstallError::TornHwm(wire_error(
@@ -2142,20 +2142,13 @@ fn read_exact_range(
     start_offset: u64,
     len: usize,
 ) -> Result<Option<Vec<u8>>, StorageFailure> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
+    use pqvcs_server_foundation::storage::BoundedReadError;
     if len > storage.max_object_bytes() || storage.max_read_bytes() == 0 {
         return Err(StorageFailure::BoundsExceeded);
     }
-    let chunk_bytes = len.min(storage.max_read_bytes()).max(1);
-    let mut options = BoundedReadOptions::new(chunk_bytes, Some(len));
-    options.start_offset = start_offset;
-    options.clamp_to_adapter_max = true;
-    options.stop_at_limit = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) if output.bytes.len() < len => Ok(None),
-        Ok(output) => Ok(Some(output.bytes)),
+    match storage.read_object_bounded(path, start_offset, len, true) {
+        Ok(bytes) if bytes.len() < len => Ok(None),
+        Ok(bytes) => Ok(Some(bytes)),
         Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
             Err(StorageFailure::NotFound)
         }
@@ -2174,13 +2167,9 @@ fn read_frontier_bounded(
     path: &StoragePath,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, GroupInstallError> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
-    let mut options = BoundedReadOptions::new(256, Some(limit));
-    options.clamp_to_adapter_max = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(Some(output.bytes)),
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    match storage.read_object_bounded(path, 0, limit, false) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(BoundedReadError::NotFoundAtStart) => Ok(None),
         Err(BoundedReadError::NotFoundMidRead) => {
             Err(GroupInstallError::Storage(StorageFailure::NotFound))
@@ -2212,19 +2201,13 @@ fn read_exact_len(
     path: &StoragePath,
     len: usize,
 ) -> Result<Option<Vec<u8>>, StorageFailure> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
+    use pqvcs_server_foundation::storage::BoundedReadError;
     if len > storage.max_object_bytes() || storage.max_read_bytes() == 0 {
         return Err(StorageFailure::BoundsExceeded);
     }
-    let chunk_bytes = len.min(storage.max_read_bytes()).max(1);
-    let mut options = BoundedReadOptions::new(chunk_bytes, Some(len));
-    options.clamp_to_adapter_max = true;
-    options.stop_at_limit = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) if output.bytes.len() < len => Ok(None),
-        Ok(output) => Ok(Some(output.bytes)),
+    match storage.read_object_bounded(path, 0, len, true) {
+        Ok(bytes) if bytes.len() < len => Ok(None),
+        Ok(bytes) => Ok(Some(bytes)),
         Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
             Err(StorageFailure::NotFound)
         }
@@ -2243,13 +2226,9 @@ fn read_object_bounded(
     path: &StoragePath,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, GroupInstallError> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
-    let mut options = BoundedReadOptions::new(128, Some(limit));
-    options.clamp_to_adapter_max = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(Some(output.bytes)),
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    match storage.read_object_bounded(path, 0, limit, false) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(BoundedReadError::NotFoundAtStart) => Ok(None),
         Err(BoundedReadError::NotFoundMidRead) => {
             Err(GroupInstallError::Storage(StorageFailure::NotFound))
@@ -2274,14 +2253,9 @@ fn read_tail_bounded(
     path: &StoragePath,
     start: u64,
 ) -> Result<Vec<u8>, GroupInstallError> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
-    let mut options = BoundedReadOptions::new(TAIL_READ_CHUNK_BYTES, Some(MAX_GROUP_FRAME_BYTES));
-    options.start_offset = start;
-    options.clamp_to_adapter_max = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(output.bytes),
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    match storage.read_object_bounded(path, start, MAX_GROUP_FRAME_BYTES, false) {
+        Ok(bytes) => Ok(bytes),
         Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
             Err(GroupInstallError::Storage(StorageFailure::NotFound))
         }

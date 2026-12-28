@@ -387,30 +387,21 @@ fn read_object<S: StorageFs>(
     path: &StoragePath,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, ProofServingError> {
-    let mut out = Vec::new();
-    loop {
-        let width = 8192usize.min(storage.max_read_bytes());
-        if width == 0 {
-            return Err(ProofServingError::Storage(StorageFailure::BoundsExceeded));
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    match storage.read_object_bounded(path, 0, limit, false) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(BoundedReadError::NotFoundAtStart) => Ok(None),
+        Err(BoundedReadError::NotFoundMidRead) => {
+            Err(ProofServingError::Storage(StorageFailure::NotFound))
         }
-        let mut chunk = vec![0u8; width];
-        let offset = u64::try_from(out.len())
-            .map_err(|_| ProofServingError::Storage(StorageFailure::BoundsExceeded))?;
-        let read = match storage.read_at(path, offset, &mut chunk) {
-            Ok(read) => read,
-            Err(StorageFailure::NotFound) if out.is_empty() => return Ok(None),
-            Err(error) => return Err(ProofServingError::Storage(error)),
-        };
-        if read == 0 {
-            return Ok(Some(out));
+        Err(BoundedReadError::ZeroReadBound | BoundedReadError::OffsetOverflow { .. }) => {
+            Err(ProofServingError::Storage(StorageFailure::BoundsExceeded))
         }
-        if read > chunk.len() || out.len().checked_add(read).is_none_or(|len| len > limit) {
-            return Err(ProofServingError::Storage(StorageFailure::Corrupted));
-        }
-        let Some(part) = chunk.get(..read) else {
-            return Err(ProofServingError::Storage(StorageFailure::Corrupted));
-        };
-        out.extend_from_slice(part);
+        Err(
+            BoundedReadError::SizeLimitExceeded { .. }
+            | BoundedReadError::ProtocolCountViolation { .. },
+        ) => Err(ProofServingError::Storage(StorageFailure::Corrupted)),
+        Err(BoundedReadError::Storage(error)) => Err(ProofServingError::Storage(error)),
     }
 }
 
