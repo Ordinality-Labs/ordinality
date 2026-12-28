@@ -1,5 +1,6 @@
 use pqvcs_kernel::artifact::{read_signature_file, VerifyOptions};
 use pqvcs_kernel::crypto::KeyPair;
+use pqvcs_kernel::error::ArtifactError;
 
 use super::*;
 
