@@ -1226,7 +1226,7 @@ pub fn prepare_import(
 
     ImportCaches::save_slot_best_effort(&mut caches, repo);
     let view = View::new_with_workspaces(
-        old_view.working_copy.clone(),
+        old_view.default_working_copy().clone(),
         branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
         tags.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
         old_view.workspaces().to_vec(),

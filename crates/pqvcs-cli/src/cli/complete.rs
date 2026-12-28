@@ -659,7 +659,9 @@ pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<Comp
 
     // Bounded BFS over recent changes reachable from `@` and local branch tips.
     let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    queue.push_back(view.working_copy.clone());
+    for (_, rev_id) in view.all_working_copies() {
+        queue.push_back(rev_id.clone());
+    }
     for (_, rev_id) in view.branches() {
         queue.push_back(rev_id.clone());
     }
