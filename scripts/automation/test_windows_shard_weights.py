@@ -55,8 +55,12 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
             "pqvcs-server-sim::sim_kernel::m6_journey",
             "pqvcs-server-sim::sim_kernel::m6_pilot",
         ):
-            self.assertIn(key, module_weights)
-            self.assertLess(module_weights[key], 25.0, f"{key} must not retain hardcoded 25.0s phantom weight")
+            if key in module_weights:
+                self.assertLess(module_weights[key], 25.0, f"{key} must not retain hardcoded 25.0s phantom weight")
+            self.assertTrue(
+                any(test_key.startswith(f"{key}::") for test_key in test_weights),
+                f"{key} must retain calibrated per-test weights",
+            )
 
         for phantom_module in ("at15_floor_custody", "at09_group_hwm"):
             self.assertNotIn(f"pqvcs-server-sim::{phantom_module}", module_weights)
@@ -304,19 +308,123 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertEqual(drift2["max_abs_delta_secs"], 0.0)
         self.assertFalse(drift2["drift_exceeded"])
 
+    def test_skips_failed_and_errored_testcases_by_default_and_allows_opt_in(self) -> None:
+        junit_dir = self.tmp_root / "flaky_junits"
+        self._write_junit(
+            "flaky_junits/run1/shard-1.xml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <testsuites name="nextest-run" tests="3" failures="1" errors="1" time="400.0">
+              <testsuite name="pqvcs-cli::backend_integration" tests="3">
+                <testcase name="backend_agent_timeout_revert::flaky_case" classname="pqvcs-cli::backend_integration" time="1.2">
+                  <failure message="assertion failed">timed out</failure>
+                </testcase>
+                <testcase name="backend_agent_timeout_revert::errored_case" classname="pqvcs-cli::backend_integration" time="300.0">
+                  <error message="runner aborted">aborted</error>
+                </testcase>
+                <testcase name="backend_agent_timeout_revert::passing_case" classname="pqvcs-cli::backend_integration" time="4.5" />
+              </testsuite>
+            </testsuites>
+            """,
+        )
+        self._write_junit(
+            "flaky_junits/run2/shard-1.xml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <testsuites name="nextest-run" tests="2" failures="0" errors="0" time="12.0">
+              <testsuite name="pqvcs-cli::backend_integration" tests="2">
+                <testcase name="backend_agent_timeout_revert::flaky_case" classname="pqvcs-cli::backend_integration" time="8.0" />
+                <testcase name="backend_agent_timeout_revert::passing_case" classname="pqvcs-cli::backend_integration" time="4.5" />
+              </testsuite>
+            </testsuites>
+            """,
+        )
+
+        mod = _load_update_module()
+        run1_path = junit_dir / "run1" / "shard-1.xml"
+        self.assertEqual(
+            mod.parse_junit_xml(run1_path),
+            [("pqvcs-cli::backend_integration", "backend_agent_timeout_revert::passing_case", 4.5)],
+        )
+        self.assertEqual(
+            len(mod.parse_junit_xml(run1_path, skip_failed=False)),
+            3,
+        )
+
+        out_skip = self.tmp_root / "out-skip.json"
+        proc_skip = subprocess.run(
+            [
+                sys.executable,
+                str(UPDATE_SCRIPT),
+                str(junit_dir),
+                "--output",
+                str(out_skip),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_skip.returncode, 0, proc_skip.stdout + proc_skip.stderr)
+        manifest_skip = json.loads(out_skip.read_text(encoding="utf-8"))
+        # Failed 1.2s run is skipped, leaving only the passing 8.0s run.
+        self.assertEqual(
+            manifest_skip["test_weights_secs"][
+                "pqvcs-cli::backend_integration::backend_agent_timeout_revert::flaky_case"
+            ],
+            8.0,
+        )
+        # Errored 300.0s testcase is omitted completely.
+        self.assertNotIn(
+            "pqvcs-cli::backend_integration::backend_agent_timeout_revert::errored_case",
+            manifest_skip["test_weights_secs"],
+        )
+
+        out_include = self.tmp_root / "out-include.json"
+        proc_include = subprocess.run(
+            [
+                sys.executable,
+                str(UPDATE_SCRIPT),
+                str(junit_dir),
+                "--output",
+                str(out_include),
+                "--no-skip-failed",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_include.returncode, 0, proc_include.stdout + proc_include.stderr)
+        manifest_include = json.loads(out_include.read_text(encoding="utf-8"))
+        # Median of [1.2, 8.0] is 4.6 when failed runs are explicitly included.
+        self.assertEqual(
+            manifest_include["test_weights_secs"][
+                "pqvcs-cli::backend_integration::backend_agent_timeout_revert::flaky_case"
+            ],
+            4.6,
+        )
+        self.assertEqual(
+            manifest_include["test_weights_secs"][
+                "pqvcs-cli::backend_integration::backend_agent_timeout_revert::errored_case"
+            ],
+            300.0,
+        )
+
     def test_scheduled_refresh_workflow_contract(self) -> None:
         self.assertTrue(REFRESH_WORKFLOW.is_file(), f"Missing {REFRESH_WORKFLOW}")
         text = REFRESH_WORKFLOW.read_text(encoding="utf-8")
         for needle in (
             "schedule:",
+            "cron: '37 6 * * *'",
             "workflow_dispatch:",
+            'select(.conclusion == "success" or .conclusion == "failure")',
+            "^windows-shard-junit-[1-8]$",
             "windows-shard-junit-*",
             "scripts/update-windows-shard-weights.py",
+            "--skip-failed",
             "--drift-threshold-secs",
             "steps.refresh.outputs.drift_exceeded == 'true'",
             "gh pr create",
         ):
             self.assertIn(needle, text)
+        self.assertNotIn("cron: '37 6 * * 1'", text)
 
 
 if __name__ == "__main__":
