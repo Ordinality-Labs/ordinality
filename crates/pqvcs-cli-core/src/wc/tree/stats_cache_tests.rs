@@ -50,7 +50,7 @@ fn flatten_then_patch_tree_reuses_cached_stats_without_extra_reads() {
             EmptyDirs::Keep,
         )
         .unwrap();
-    let reads_after_flatten = counting.read_ids().len();
+    let reads_after_flatten = counting.get_ids().len();
     assert!(reads_after_flatten > 0);
 
     let mut delta = BTreeMap::new();
@@ -58,7 +58,7 @@ fn flatten_then_patch_tree_reuses_cached_stats_without_extra_reads() {
     let patched_root = cache.patch_tree(&counting, &old_root, &delta).unwrap();
     assert_eq!(patched_root, expected_root);
     assert_eq!(
-        counting.read_ids().len(),
+        counting.get_ids().len(),
         reads_after_flatten,
         "patch_tree after flatten should perform zero extra ObjectStore::get calls"
     );
@@ -122,14 +122,14 @@ fn patch_tree_twice_reuses_cached_stats_and_written_trees() {
     // First patch_tree against current.tree populates self.stats and caches newly written trees.
     let tree1 = cache.patch_tree(&counting, &current_root, &delta1).unwrap();
     assert_eq!(tree1, expected1);
-    let reads_after_first = counting.read_ids().len();
+    let reads_after_first = counting.get_ids().len();
     assert!(reads_after_first > 0);
 
     // Second patch_tree against current.tree (three-way apply) reuses cached stats with zero reads.
     let tree2 = cache.patch_tree(&counting, &current_root, &delta2).unwrap();
     assert_eq!(tree2, expected2);
     assert_eq!(
-        counting.read_ids().len(),
+        counting.get_ids().len(),
         reads_after_first,
         "second patch_tree on current.tree should perform zero extra ObjectStore::get calls"
     );
@@ -138,7 +138,7 @@ fn patch_tree_twice_reuses_cached_stats_and_written_trees() {
     let tree12 = cache.patch_tree(&counting, &tree1, &delta2).unwrap();
     assert_eq!(tree12, expected12);
     assert_eq!(
-        counting.read_ids().len(),
+        counting.get_ids().len(),
         reads_after_first,
         "newly written trees and their stats should be cached in TreeCache"
     );
@@ -389,7 +389,7 @@ fn cached_stats_preserve_opaque_and_empty_directory_semantics() {
         cache
             .flatten(&root, &mut flat, Some(&mut opaque), mode)
             .unwrap();
-        let reads_after_flatten = counting.read_ids().len();
+        let reads_after_flatten = counting.get_ids().len();
 
         assert!(
             matches!(cache.stats.get(&empty_dir), Some(Some(_))),
@@ -403,7 +403,7 @@ fn cached_stats_preserve_opaque_and_empty_directory_semantics() {
         let cached_root = cache.patch_tree(&counting, &root, &delta).unwrap();
         assert_eq!(cached_root, uncached_root);
         assert_eq!(
-            counting.read_ids().len(),
+            counting.get_ids().len(),
             reads_after_flatten,
             "patch_tree should reuse cached stats for empty and opaque dirs"
         );
@@ -490,7 +490,7 @@ fn flatten_then_patch_tree_with_over_4096_dirs_skips_unchanged_dirs() {
     cache
         .flatten_entries(&old_root, &mut flat, None, EmptyDirs::Keep)
         .unwrap();
-    let reads_before_patch = counting.read_ids().len();
+    let reads_before_patch = counting.get_ids().len();
     assert!(
         cache.stats.len() > DEFAULT_TREE_CACHE_CAPACITY,
         "stats cache should retain all {} directory stats beyond 4,096",
@@ -508,7 +508,7 @@ fn flatten_then_patch_tree_with_over_4096_dirs_skips_unchanged_dirs() {
     let patched_root = cache.patch_tree(&counting, &old_root, &delta).unwrap();
     assert_ne!(patched_root, old_root);
 
-    let reads_after_patch = counting.read_ids();
+    let reads_after_patch = counting.get_ids();
     let extra_reads = &reads_after_patch[reads_before_patch..];
     for id in extra_reads {
         assert!(
@@ -550,7 +550,7 @@ fn validate_ord_tree_budget_cached_populates_stats_and_preserves_strict_decode()
     let counting = CountingStore::new(&store);
     let mut cache = TreeCache::new(&counting);
     validate_ord_tree_budget_cached(&mut cache, &root, b"").unwrap();
-    let reads_after_validate = counting.read_ids().len();
+    let reads_after_validate = counting.get_ids().len();
     assert!(reads_after_validate > 0);
 
     // Subsequent patch_tree on the same TreeCache hits cached stats with zero extra reads.
@@ -565,7 +565,7 @@ fn validate_ord_tree_budget_cached_populates_stats_and_preserves_strict_decode()
     let patched = cache.patch_tree(&counting, &root, &delta).unwrap();
     assert_ne!(patched, root);
     assert_eq!(
-        counting.read_ids().len(),
+        counting.get_ids().len(),
         reads_after_validate,
         "patch_tree after validate_ord_tree_budget_cached should perform zero extra reads"
     );
@@ -673,7 +673,7 @@ fn leaf_count_populates_stats_for_subsequent_patch_tree() {
     let mut cache = TreeCache::new(&counting);
     // EmptyDirs::Keep: a/a.txt, b/b.txt, and empty => 3 leaves.
     assert_eq!(cache.leaf_count(&root).unwrap(), 3);
-    let reads_after_leaf_count = counting.read_ids().len();
+    let reads_after_leaf_count = counting.get_ids().len();
 
     let mut delta = BTreeMap::new();
     delta.insert(
@@ -686,7 +686,7 @@ fn leaf_count_populates_stats_for_subsequent_patch_tree() {
     let patched = cache.patch_tree(&counting, &root, &delta).unwrap();
     assert_ne!(patched, root);
     assert_eq!(
-        counting.read_ids().len(),
+        counting.get_ids().len(),
         reads_after_leaf_count,
         "patch_tree after leaf_count should perform zero extra reads on unchanged subtrees"
     );
@@ -744,7 +744,7 @@ fn cached_trees_handoff_preserves_stats_and_conflict_summaries() {
     let patched = restored.patch_tree(&counting, &root, &delta).unwrap();
     assert_ne!(patched, root);
     assert_eq!(
-        counting.read_ids().len(),
+        counting.get_ids().len(),
         0,
         "restored TreeCache should reuse preserved trees, stats, and conflict_summaries with zero reads"
     );
@@ -796,7 +796,7 @@ fn with_cached_trees_and_blob_budget_reuses_trees_and_enforces_blob_budget() {
     let sub_id = loaded_root.entries()[0].target.clone();
     let _ = seeded.try_load(&sub_id).unwrap().unwrap();
     assert_eq!(
-        counting.read_ids().len(),
+        counting.get_ids().len(),
         0,
         "seeded TreeCache must hit warm trees without reading the store"
     );
@@ -869,7 +869,7 @@ fn flatten_entries_scoped_decodes_only_ancestor_and_target_subtrees() {
     assert_eq!(entries.len(), 1);
     assert!(entries.contains_key(b"pkg_00/sub_1/mod_002.rs".as_slice()));
     assert_eq!(
-        counting.read_ids().len(),
+        counting.get_ids().len(),
         3,
         "single-file flatten_entries_scoped should open only root + ancestor trees"
     );
@@ -911,5 +911,5 @@ fn flatten_entries_scoped_decodes_only_ancestor_and_target_subtrees() {
     assert_eq!(ci_entries.len(), 1);
     assert!(ci_entries.contains_key(b"Src/Sub/App.rs".as_slice()));
     // Only ci_root, Src, and Src/Sub opened — Other is never opened.
-    assert_eq!(ci_counting.read_ids().len(), 3);
+    assert_eq!(ci_counting.get_ids().len(), 3);
 }

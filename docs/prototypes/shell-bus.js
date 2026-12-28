@@ -195,9 +195,19 @@
       selectedBlameRev: '',
       blameSignerFilter: '',
       selectedProvenanceRevset: provKeys[0] || 'main..@',
+      selectedKeyShortId:
+        data.keyTrustBlame && data.keyTrustBlame.keys && data.keyTrustBlame.keys[0]
+          ? data.keyTrustBlame.keys[0].short_id
+          : '',
+      keyLabelDraft: '',
+      keyRevokeReasonDraft: '',
+      keyManifestDryRun: false,
+      keyRotateCounter: 1,
       selectedHostedPreset: 'strict-evidence',
       selectedHostedRelease: nextRelease ? nextRelease.id : '',
       hostedDisabledItems: { grants: {}, transfers: {}, evidence: {} },
+      hostedClientMode: false,
+      hostedApproveDigestInput: '',
       activeWorkspaceName: 'default',
       sparsePatterns: ['src/auth/**'],
       bisectActive: false
