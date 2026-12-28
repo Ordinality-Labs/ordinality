@@ -369,11 +369,20 @@ fn confirm_key_import(
     change_count: usize,
     scope_name: &str,
 ) -> Result<bool, CliError> {
+    let is_terminal = io::stdin().is_terminal() && ctx.stdout_is_terminal();
+    confirm_key_import_with_terminal(ctx, yes, is_terminal, change_count, scope_name)
+}
+
+fn confirm_key_import_with_terminal(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    change_count: usize,
+    scope_name: &str,
+) -> Result<bool, CliError> {
+    ctx.require_interactive_confirmation(yes, is_terminal)?;
     if yes {
         return Ok(true);
-    }
-    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
-        return Err(CliError::NeedsYes);
     }
     let stdin = io::stdin();
     let mut input = stdin.lock();
@@ -397,3 +406,7 @@ fn confirm_key_import(
     let trimmed = answer.trim().to_ascii_lowercase();
     Ok(matches!(trimmed.as_str(), "y" | "yes"))
 }
+
+#[cfg(test)]
+#[path = "manifest_confirm_tests.rs"]
+mod confirm_tests;

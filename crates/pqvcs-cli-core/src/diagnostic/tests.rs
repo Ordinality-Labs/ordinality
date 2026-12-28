@@ -744,6 +744,14 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             CliError::Editor("editor exited 1".to_owned()),
             true,
         ),
+        (
+            "InteractiveRequired",
+            CliError::interactive_required(
+                "ord restore -p/--patch requires an interactive terminal",
+                "omit '-p'/'--patch' or pass explicit file paths to restore non-interactively",
+            ),
+            true,
+        ),
         ("Tag", CliError::Tag("invalid tag name".to_owned()), true),
         (
             "Branch",
@@ -928,7 +936,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("DoctorExit", CliError::DoctorExit { exit_code: 1 }, false),
     ];
 
-    assert_eq!(cases.len(), 83);
+    assert_eq!(cases.len(), 84);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

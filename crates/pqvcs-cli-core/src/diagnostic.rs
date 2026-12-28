@@ -318,6 +318,9 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "set VISUAL or EDITOR, or pass '-m <message>' directly",
         ),
+        CliError::InteractiveRequired { message, hint } => {
+            CliDiagnostic::with_hint(message.clone(), hint.clone())
+        }
         CliError::Tag(msg) => {
             CliDiagnostic::with_hint(msg.clone(), "run 'ord tag list' to inspect existing tags")
         }
