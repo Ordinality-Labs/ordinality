@@ -130,7 +130,7 @@ impl StagedSaveExport {
     pub fn flush_with_batch(
         &mut self,
         repo: &Repo,
-        batch: pqvcs_kernel::store::FsStoreBatch,
+        batch: pqvcs_kernel_store::FsStoreBatch,
     ) -> Result<(), CliError> {
         if let Some(writer) = self.writer.take() {
             super::super::export::flush_export_batch_and_writer(repo, &self.git, batch, writer)
@@ -153,7 +153,7 @@ impl StagedSaveExport {
     pub fn flush_with_batch_and_marker(
         &mut self,
         repo: &Repo,
-        batch: pqvcs_kernel::store::FsStoreBatch,
+        batch: pqvcs_kernel_store::FsStoreBatch,
         operation_cursor: usize,
     ) -> Result<(), CliError> {
         self.marker.operation_cursor = Some(operation_cursor);
@@ -678,7 +678,7 @@ pub fn try_stage_save_export(
     repo: &Repo,
     idx: &OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    batch: &pqvcs_kernel::store::FsStoreBatch,
+    batch: &pqvcs_kernel_store::FsStoreBatch,
     next_view: &View,
     wc_state: &WcState,
     bridge: &mut BridgeContext,

@@ -110,7 +110,7 @@ fn coalesced_transaction_hooks_coalesce_barriers_and_preserve_primary_op_id() {
             ..RecordingHooks::default()
         };
 
-        pqvcs_kernel::store::fs::syncfs_hook::reset();
+        pqvcs_kernel_store::fs::syncfs_hook::reset();
         pqvcs_cli_core::oplog_syncfs_hook::reset();
         wc_syncfs_hook::reset();
 
@@ -140,7 +140,7 @@ fn coalesced_transaction_hooks_coalesce_barriers_and_preserve_primary_op_id() {
         )
         .unwrap();
 
-        let kernel_syncfs = pqvcs_kernel::store::fs::syncfs_hook::take_count();
+        let kernel_syncfs = pqvcs_kernel_store::fs::syncfs_hook::take_count();
         let oplog_syncfs = pqvcs_cli_core::oplog_syncfs_hook::take_count();
         let wc_syncfs = wc_syncfs_hook::take_count();
         assert_eq!(kernel_syncfs, 1, "expected 1 Barrier 1 syncfs");
@@ -192,7 +192,7 @@ fn coalesced_transaction_hooks_coalesce_barriers_and_preserve_primary_op_id() {
 
         let mut hooks = RecordingHooks::default();
 
-        pqvcs_kernel::store::fs::syncfs_hook::reset();
+        pqvcs_kernel_store::fs::syncfs_hook::reset();
         pqvcs_cli_core::oplog_syncfs_hook::reset();
         wc_syncfs_hook::reset();
 
@@ -222,7 +222,7 @@ fn coalesced_transaction_hooks_coalesce_barriers_and_preserve_primary_op_id() {
         )
         .unwrap();
 
-        let kernel_syncfs = pqvcs_kernel::store::fs::syncfs_hook::take_count();
+        let kernel_syncfs = pqvcs_kernel_store::fs::syncfs_hook::take_count();
         let oplog_syncfs = pqvcs_cli_core::oplog_syncfs_hook::take_count();
         let wc_syncfs = wc_syncfs_hook::take_count();
         assert_eq!(kernel_syncfs, 1, "expected 1 Barrier 1 syncfs");
