@@ -2910,14 +2910,9 @@ textarea.hunk-card-editor:focus-visible {
   background: var(--panel);
 }
 
-.udiff-line {
-  padding: 1px 10px;
-  white-space: pre;
-}
-
+.udiff-line { padding: 1px 10px; white-space: pre; }
 .unified-diff-box .udiff-sign {
-  width: auto;
-  text-align: left;
+  width: auto; text-align: left;
 }
 
 .udiff-meta {
