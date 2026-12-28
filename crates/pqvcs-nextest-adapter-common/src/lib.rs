@@ -6,6 +6,10 @@
 
 #![forbid(unsafe_code)]
 
+// Keep `serde` referenced so `pqvcs-nextest-adapter-common` unifies `serde_core`
+// features (`result,std`) with `--workspace` without triggering `cargo::unused_dependencies`.
+use serde as _;
+
 use std::ffi::OsString;
 use std::io;
 use std::process::{Command, Output, Stdio};
