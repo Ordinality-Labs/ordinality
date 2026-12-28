@@ -10,8 +10,8 @@ use crate::forge::{
     parse_forge_json, validate_branch_name, validate_label_name, validate_line_number,
     validate_list_state, validate_pr_number, validate_review_path, ChangeRequestSummary,
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
-    ForgeAdapter, ForgeKind, ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions,
-    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewRequest,
+    ForgeAdapter, ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp,
+    ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewRequest,
 };
 
 /// Environment variable overriding the `glab` executable (used in tests and custom installs).
@@ -51,10 +51,6 @@ impl GitLabAdapter {
 }
 
 impl ForgeAdapter for GitLabAdapter {
-    fn kind(&self) -> ForgeKind {
-        ForgeKind::GitLab
-    }
-
     fn list(
         &self,
         target: &ForgeTarget,
@@ -410,9 +406,6 @@ impl ForgeAdapter for GitLabAdapter {
         let mut argv = vec!["glab".to_owned()];
         match op {
             PlannedForgeOp::Create(req) => argv.extend(build_create_args(target, req)),
-            PlannedForgeOp::UpdateBase { number, base_ref } => {
-                argv.extend(build_update_base_args(target, number, base_ref));
-            }
             PlannedForgeOp::Edit(req) => argv.extend(build_edit_args(target, req)),
             PlannedForgeOp::Checkout { number } => argv.extend(build_checkout_args(target, number)),
             PlannedForgeOp::Close(req) => argv.extend(build_close_args(target, req)),
@@ -445,17 +438,6 @@ fn build_create_args(target: &ForgeTarget, request: &CreateChangeRequest) -> Vec
         args.push("--draft".to_owned());
     }
     args
-}
-
-fn build_update_base_args(target: &ForgeTarget, number: u64, base_ref: &str) -> Vec<String> {
-    build_edit_args(
-        target,
-        &EditChangeRequest {
-            number,
-            base_ref: Some(base_ref.to_owned()),
-            ..EditChangeRequest::default()
-        },
-    )
 }
 
 fn build_edit_args(target: &ForgeTarget, request: &EditChangeRequest) -> Vec<String> {
@@ -898,7 +880,7 @@ mod tests {
     #[test]
     fn plans_gitlab_commands_for_dry_run() {
         let target = ForgeTarget {
-            kind: ForgeKind::GitLab,
+            kind: crate::forge::ForgeKind::GitLab,
             host: Some("gitlab.corp.example".to_owned()),
             repo: "team/app".to_owned(),
         };

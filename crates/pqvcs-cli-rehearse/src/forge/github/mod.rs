@@ -11,8 +11,8 @@ use crate::error::CliError;
 use crate::forge::{
     validate_branch_name, validate_label_name, validate_line_number, validate_list_state,
     validate_pr_number, validate_review_path, ChangeRequestSummary, ChangeRequestView, CheckStatus,
-    CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeKind,
-    ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
+    CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeStatus,
+    ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
     ReopenChangeRequest, ReviewAction, ReviewRequest,
 };
 
@@ -52,10 +52,6 @@ impl GitHubAdapter {
 }
 
 impl ForgeAdapter for GitHubAdapter {
-    fn kind(&self) -> ForgeKind {
-        ForgeKind::GitHub
-    }
-
     fn list(
         &self,
         target: &ForgeTarget,
@@ -351,9 +347,6 @@ impl ForgeAdapter for GitHubAdapter {
         let mut argv = vec!["gh".to_owned()];
         match op {
             PlannedForgeOp::Create(req) => argv.extend(build_create_args(target, req)),
-            PlannedForgeOp::UpdateBase { number, base_ref } => {
-                argv.extend(build_update_base_args(target, number, base_ref));
-            }
             PlannedForgeOp::Edit(req) => argv.extend(build_edit_args(target, req)),
             PlannedForgeOp::Checkout { number } => argv.extend(build_checkout_args(target, number)),
             PlannedForgeOp::Close(req) => argv.extend(build_close_args(target, req)),
@@ -385,17 +378,6 @@ fn build_create_args(target: &ForgeTarget, request: &CreateChangeRequest) -> Vec
         args.push("--draft".to_owned());
     }
     args
-}
-
-fn build_update_base_args(target: &ForgeTarget, number: u64, base_ref: &str) -> Vec<String> {
-    build_edit_args(
-        target,
-        &EditChangeRequest {
-            number,
-            base_ref: Some(base_ref.to_owned()),
-            ..EditChangeRequest::default()
-        },
-    )
 }
 
 fn build_edit_args(target: &ForgeTarget, request: &EditChangeRequest) -> Vec<String> {
@@ -571,7 +553,7 @@ mod tests {
     #[test]
     fn plans_github_commands_for_dry_run() {
         let target = ForgeTarget {
-            kind: ForgeKind::GitHub,
+            kind: crate::forge::ForgeKind::GitHub,
             host: None,
             repo: "acme/widgets".to_owned(),
         };
@@ -668,7 +650,7 @@ mod tests {
         assert_eq!(status.current_branch.as_ref().map(|c| c.number), Some(5));
 
         let target = ForgeTarget {
-            kind: ForgeKind::GitHub,
+            kind: crate::forge::ForgeKind::GitHub,
             host: Some("ghe.corp.example".to_owned()),
             repo: "acme/widgets".to_owned(),
         };
