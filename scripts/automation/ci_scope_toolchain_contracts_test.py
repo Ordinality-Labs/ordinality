@@ -183,15 +183,12 @@ class CiScopeToolchainContractsMixin:
                 selected = run_tests.select_modules_for_paths([path])
                 self.assertEqual(selected, ["test_agent_navigation_hygiene"])
 
-                graph_proc = subprocess.run(
-                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
-                    input=f"{path}\n",
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
+                graph_lanes = {
+                    **self.classify_graph_in_process([path]),
+                    **self.classify_action_graph_in_process([path]),
+                }
                 self.assertEqual(
-                    parse_kv(graph_proc.stdout),
+                    graph_lanes,
                     {
                         "fault": "false",
                         "no_default": "false",
