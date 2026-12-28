@@ -171,8 +171,15 @@ pub(super) fn scan_revision_read_only_scoped(
     } else {
         let root = tree_cache.patch_tree(scan_store, base_tree_id, &entry_delta)?;
         if root != *base_tree_id {
-            let (_, new_view, rev, _) =
-                store_changed_view(repo, scan_store, &view, &ws_rev, &old_rev, root, None)?;
+            let (_, new_view, rev, _) = store_changed_view(
+                repo,
+                scan_store,
+                &view,
+                &ws_rev,
+                &old_rev,
+                root,
+                Some(old_rev.time),
+            )?;
             Some((new_view, rev))
         } else {
             None
