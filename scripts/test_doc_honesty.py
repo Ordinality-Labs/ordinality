@@ -271,14 +271,26 @@ class DocHonestySyntheticTests(unittest.TestCase):
     def test_allows_qualified_signer_backends_under_important_limitations(self) -> None:
         sample = (
             "## Important limitations\n\n"
-            "- `pqvcs-sign` ships no native PKCS#11 HSM driver, no native cloud KMS SDK,\n"
-            "  and no native Windows OS keychain integration: PKCS#11 delegates to an\n"
-            "  external `PQVCS_PKCS11_HELPER` executable, cloud KMS delegates to\n"
-            "  `PQVCS_KMS_HELPER` or a custom `PQVCS_KMS_ENDPOINT` HTTPS proxy, and\n"
-            "  native OS keychain lookup works on macOS and Linux only.\n"
+            "- `pqvcs-sign` supports native OS keychain storage (macOS Keychain,\n"
+            "  Linux Secret Service, and Windows Credential Manager), native PKCS#11\n"
+            "  module loading via `cryptoki` (or optional `PQVCS_PKCS11_HELPER`), and\n"
+            "  native HTTPS cloud KMS signers (AWS KMS, GCP KMS, Azure Key Vault;\n"
+            "  requires `--features https-transport`) or optional `PQVCS_KMS_ENDPOINT`\n"
+            "  / `PQVCS_KMS_HELPER` bridges.\n"
         )
         violations = scan_markdown_text("README.md", sample)
         self.assertEqual(violations, [])
+
+    def test_rejects_stale_helper_only_and_unix_only_signer_backends_in_markdown(self) -> None:
+        sample = (
+            "- `--signer-backend`: `os-keychain` is Unix-only (macOS/Linux only; no native Windows keychain).\n"
+            "- `--signer-backend`: `pkcs11` delegates to `PQVCS_PKCS11_HELPER` and does not ship native in-process HSM drivers.\n"
+            "- `--signer-backend`: `cloud-kms` uses `PQVCS_KMS_HELPER` with no native cloud SDKs.\n"
+        )
+        violations = scan_markdown_text("docs/onramp/README.md", sample)
+        self.assertTrue(any(v.startswith("docs/onramp/README.md:1:") and "Unix-only" in v for v in violations), violations)
+        self.assertTrue(any(v.startswith("docs/onramp/README.md:2:") and "PKCS#11" in v for v in violations), violations)
+        self.assertTrue(any(v.startswith("docs/onramp/README.md:3:") and "cloud KMS" in v for v in violations), violations)
 
     def test_rejects_unqualified_signer_backends_in_rust_cli_doc_comments(self) -> None:
         bad_rust = (
@@ -308,14 +320,33 @@ class DocHonestySyntheticTests(unittest.TestCase):
 
     def test_allows_qualified_signer_backends_in_rust_cli_doc_comments(self) -> None:
         good_rust = (
-            "/// Early developer preview: supports local software keys, Unix-only OS keychain\n"
-            "/// lookup (macOS/Linux; no native Windows keychain), external PKCS#11 helper\n"
-            "/// bridges (`PQVCS_PKCS11_HELPER`; no native HSM driver), and external cloud\n"
-            "/// KMS helper or custom HTTPS proxy bridges (`PQVCS_KMS_HELPER` /\n"
-            "/// `PQVCS_KMS_ENDPOINT`; no native cloud SDKs).\n"
+            "/// Early developer preview: supports local software keys, native OS keychain\n"
+            "/// storage (macOS Keychain, Linux Secret Service, Windows Credential Manager),\n"
+            "/// native PKCS#11 module loading (`cryptoki`) and optional `PQVCS_PKCS11_HELPER`,\n"
+            "/// and native HTTPS cloud KMS signers (`--features https-transport`) or optional\n"
+            "/// `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER` bridges.\n"
             "pub struct Cli {}\n"
         )
         self.assertEqual(scan_rust_cli_doc_comments("crates/pqvcs-sign/src/cli/mod.rs", good_rust), [])
+
+    def test_rejects_stale_helper_only_and_unix_only_signer_backends_in_rust_cli_doc_comments(self) -> None:
+        stale_rust = (
+            "/// Operating-system keychain lookup (native on macOS/Linux only, external helper on Windows).\n"
+            "pub struct Keychain {}\n\n"
+            "/// External PKCS#11 helper bridge (`PQVCS_PKCS11_HELPER`, no native HSM driver).\n"
+            "pub struct Pkcs11 {}\n\n"
+            "/// External cloud KMS helper (`PQVCS_KMS_HELPER`, no native cloud SDKs).\n"
+            "pub struct CloudKms {}\n\n"
+            "/// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).\n"
+            "pub struct Args {}\n"
+        )
+        violations = scan_rust_cli_doc_comments("crates/pqvcs-sign/src/keys.rs", stale_rust)
+        self.assertTrue(any(v.startswith("crates/pqvcs-sign/src/keys.rs:1:") and "Unix-only" in v for v in violations), violations)
+        self.assertTrue(any(v.startswith("crates/pqvcs-sign/src/keys.rs:4:") and "PKCS#11" in v for v in violations), violations)
+        self.assertTrue(any(v.startswith("crates/pqvcs-sign/src/keys.rs:7:") and "cloud KMS" in v for v in violations), violations)
+        self.assertTrue(any(v.startswith("crates/pqvcs-sign/src/keys.rs:10:") and "Unix-only" in v for v in violations), violations)
+        self.assertTrue(any(v.startswith("crates/pqvcs-sign/src/keys.rs:10:") and "PKCS#11" in v for v in violations), violations)
+        self.assertTrue(any(v.startswith("crates/pqvcs-sign/src/keys.rs:10:") and "cloud KMS" in v for v in violations), violations)
 
     def test_allows_explicit_platform_and_capability_disclaimers(self) -> None:
         sample = (
