@@ -33,7 +33,7 @@ except ModuleNotFoundError:
 class PrePushZeroDiffTest(GitHooksTestBase):
 
     def test_pre_push_fast_paths_zero_diff_empty_commit_multi_ref_and_fail_open(self):
-        self.init_hook_repo(real_m8_lab=True)
+        self.init_hook_repo()
         write_executable(self.repo / "scripts" / "check.sh", "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" > \"$HOOK_TEST_CHECK_LOG\"\n")
         write_text(self.repo / "crates" / "pqvcs-server-ops" / "Cargo.toml", '[package]\nname = "pqvcs-server-ops"\nversion = "0.1.0"\nedition = "2024"\n')
         write_text(self.repo / "crates" / "pqvcs-server-ops" / "src" / "lib.rs", "pub fn base() -> u32 { 1 }\n")
