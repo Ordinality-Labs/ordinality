@@ -14,7 +14,4 @@ pub mod hash;
 pub mod history;
 pub mod identity;
 pub mod keys;
-#[cfg(feature = "storage")]
-pub mod loose;
 pub mod merkle;
-pub mod pack;

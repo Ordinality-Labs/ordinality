@@ -42,19 +42,13 @@ mod format_doc_git;
 mod format_doc_m2;
 mod golden_chunking;
 mod golden_git;
-#[cfg(feature = "storage")]
-mod golden_loose;
 mod golden_objects;
-#[cfg(feature = "storage")]
-mod golden_pack;
 mod prop_chunking;
 mod prop_git_malformed;
 mod prop_git_reference;
 mod prop_git_roundtrip;
-#[cfg(feature = "storage")]
 mod prop_history_targets;
 mod prop_merkle;
 mod prop_onramp_digest;
-#[cfg(feature = "storage")]
 mod prop_store;
 mod spec_coverage;

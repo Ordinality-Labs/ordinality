@@ -552,8 +552,9 @@ fn op_type_spec_coverage_rejects_missing_code() {
     );
 }
 
-/// Parsed loose-object framing constants from `src/store/fs/loose.rs` and
-/// `src/store/mod.rs`.
+/// Parsed loose-object framing constants from
+/// `crates/pqvcs-kernel-store/src/fs/loose.rs` and
+/// `crates/pqvcs-kernel/src/store/mod.rs`.
 #[derive(Debug, Clone)]
 struct LooseFramingConsts {
     magic_literal: String,
@@ -742,7 +743,7 @@ fn verify_loose_framing_spec_coverage(
 fn loose_framing_constants_are_documented_in_format_specs() {
     let root = repo_root();
     let loose_rs =
-        fs::read_to_string(root.join("crates/pqvcs-kernel/src/store/fs/loose.rs")).unwrap();
+        fs::read_to_string(root.join("crates/pqvcs-kernel-store/src/fs/loose.rs")).unwrap();
     let store_mod_rs =
         fs::read_to_string(root.join("crates/pqvcs-kernel/src/store/mod.rs")).unwrap();
     let objects_md = fs::read_to_string(root.join("docs/format-spec/02-objects.md")).unwrap();
@@ -761,7 +762,7 @@ fn loose_framing_constants_are_documented_in_format_specs() {
 fn loose_framing_spec_coverage_rejects_drift() {
     let root = repo_root();
     let loose_rs =
-        fs::read_to_string(root.join("crates/pqvcs-kernel/src/store/fs/loose.rs")).unwrap();
+        fs::read_to_string(root.join("crates/pqvcs-kernel-store/src/fs/loose.rs")).unwrap();
     let store_mod_rs =
         fs::read_to_string(root.join("crates/pqvcs-kernel/src/store/mod.rs")).unwrap();
     let objects_md = fs::read_to_string(root.join("docs/format-spec/02-objects.md")).unwrap();
