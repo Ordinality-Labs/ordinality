@@ -542,4 +542,15 @@ pub(in crate::cli) fn assert_prerendered_top_level_help_parity() {
         TOP_LEVEL_LONG_HELP_ANSI,
         ansi.render_long_help().ansi().to_string()
     );
+    for text in [
+        TOP_LEVEL_SHORT_HELP_PLAIN,
+        TOP_LEVEL_LONG_HELP_PLAIN,
+        TOP_LEVEL_SHORT_HELP_ANSI,
+        TOP_LEVEL_LONG_HELP_ANSI,
+    ] {
+        assert!(
+            text.contains("ord-tui"),
+            "expected top-level help to mention `ord-tui`"
+        );
+    }
 }

@@ -10,8 +10,9 @@ use clap::Command as ClapCommand;
 
 use super::dispatch::{skip_global_flags, TopCommand};
 
-pub(super) const CLI_SHORT_AFTER_HELP: &str =
-    "Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.";
+pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
+Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
@@ -305,7 +306,10 @@ pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local enrollment pins, signed
 pub(super) const CLI_AFTER_HELP: &str = "\
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 24 functions
-  ord help templates   Complete log template placeholders, combinators, and styling rules";
+  ord help templates   Complete log template placeholders, combinators, and styling rules
+
+Interactive terminal UI:
+  ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)";
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide

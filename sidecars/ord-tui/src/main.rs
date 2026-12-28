@@ -58,16 +58,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ord_bin
         .or_else(|| std::env::var_os("ORD_BIN").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("ord"));
-    let client = OrdClient::new(ord_bin, args.repo, args.lock_timeout);
-    let mut app = App::new(client, args.proof);
-
     let _guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
+    let client = OrdClient::new(ord_bin, args.repo, args.lock_timeout);
+    let mut app = App::new(client, args.proof);
+
     while !app.should_quit {
+        app.poll_worker();
         terminal.draw(|frame| ui::draw(frame, &app))?;
-        if event::poll(Duration::from_millis(200))?
+        if event::poll(Duration::from_millis(50))?
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {
