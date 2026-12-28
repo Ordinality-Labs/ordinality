@@ -8,7 +8,7 @@ use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
 #[test]
 fn config_path_and_local_get_behave_consistently_inside_and_outside_repos() {
-    let ord = OrdHarness::new("prefs-path-local-get");
+    let ord = OrdHarness::shared("prefs-path-local-get");
     let outside = TestDir::new("prefs-outside-repo");
 
     // Outside a repository, `config path`, `config path --local`, and
@@ -18,7 +18,7 @@ fn config_path_and_local_get_behave_consistently_inside_and_outside_repos() {
         &["config", "path", "--local"],
         &["config", "get", "--local", "merge.tool"],
     ] {
-        let out = ord.command_in(outside.path(), args).output().unwrap();
+        let out = ord.run_in_process_in(outside.path(), args);
         assert_eq!(out.status.code(), Some(1), "args={args:?}");
         assert!(
             stderr(&out).contains("not in an ord repository (no .ord directory here or above)"),
@@ -31,7 +31,7 @@ fn config_path_and_local_get_behave_consistently_inside_and_outside_repos() {
         &["config", "path", "--local", "--json"][..],
         &["config", "get", "--local", "merge.tool", "--json"],
     ] {
-        let out = ord.command_in(outside.path(), args).output().unwrap();
+        let out = ord.run_in_process_in(outside.path(), args);
         assert_eq!(out.status.code(), Some(1), "args={args:?}");
         let err = stderr(&out);
         assert!(err.contains("\"ok\":false"), "args={args:?}, stderr={err}");
@@ -44,27 +44,27 @@ fn config_path_and_local_get_behave_consistently_inside_and_outside_repos() {
     // Inside a repository (including from a nested subdirectory), `config path`
     // and `config get --local` resolve the discovered `.ord` directory without
     // falling back to global preferences.
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
     let nested = ord.work().join("nested").join("dir");
     fs::create_dir_all(&nested).unwrap();
 
     assert_eq!(
-        ord.run(["config", "set", "--global", "merge.tool", "meld"])
+        ord.run_in_process(["config", "set", "--global", "merge.tool", "meld"])
             .status
             .code(),
         Some(0)
     );
     // Global value must not satisfy `config get --local`.
-    let missing_local = ord
-        .command_in(&nested, ["config", "get", "--local", "merge.tool"])
-        .output()
-        .unwrap();
+    let missing_local = ord.run_in_process_in(&nested, ["config", "get", "--local", "merge.tool"]);
     assert_eq!(missing_local.status.code(), Some(1));
 
     // Setting global `merge.tool_cmd` allows `config set --local merge.tool custom`
     // through the layered validation view without double-reading local preferences.
     assert_eq!(
-        ord.run([
+        ord.run_in_process([
             "config",
             "set",
             "--global",
@@ -75,23 +75,17 @@ fn config_path_and_local_get_behave_consistently_inside_and_outside_repos() {
         .code(),
         Some(0)
     );
-    let set_custom = ord.run(["config", "set", "--local", "merge.tool", "custom"]);
+    let set_custom = ord.run_in_process(["config", "set", "--local", "merge.tool", "custom"]);
     assert_eq!(set_custom.status.code(), Some(0), "{}", stderr(&set_custom));
 
-    let local_get = ord
-        .command_in(&nested, ["config", "get", "--local", "merge.tool"])
-        .output()
-        .unwrap();
+    let local_get = ord.run_in_process_in(&nested, ["config", "get", "--local", "merge.tool"]);
     assert_eq!(local_get.status.code(), Some(0), "{}", stderr(&local_get));
     assert_eq!(stdout(&local_get), "custom\n");
 
-    let local_get_json = ord
-        .command_in(
-            &nested,
-            ["config", "get", "--local", "merge.tool", "--json"],
-        )
-        .output()
-        .unwrap();
+    let local_get_json = ord.run_in_process_in(
+        &nested,
+        ["config", "get", "--local", "merge.tool", "--json"],
+    );
     assert_eq!(
         local_get_json.status.code(),
         Some(0),
@@ -108,30 +102,21 @@ fn config_path_and_local_get_behave_consistently_inside_and_outside_repos() {
 
     let expected_repo_dir = fs::canonicalize(ord.work().join(".ord")).unwrap();
 
-    let path_auto = ord
-        .command_in(&nested, ["config", "path"])
-        .output()
-        .unwrap();
+    let path_auto = ord.run_in_process_in(&nested, ["config", "path"]);
     assert_eq!(path_auto.status.code(), Some(0), "{}", stderr(&path_auto));
     assert_eq!(
         fs::canonicalize(Path::new(stdout(&path_auto).trim())).unwrap(),
         expected_repo_dir.join("config")
     );
 
-    let path_local = ord
-        .command_in(&nested, ["config", "path", "--local"])
-        .output()
-        .unwrap();
+    let path_local = ord.run_in_process_in(&nested, ["config", "path", "--local"]);
     assert_eq!(path_local.status.code(), Some(0), "{}", stderr(&path_local));
     assert_eq!(
         fs::canonicalize(Path::new(stdout(&path_local).trim())).unwrap(),
         expected_repo_dir.join("preferences")
     );
 
-    let path_local_json = ord
-        .command_in(&nested, ["config", "path", "--local", "--json"])
-        .output()
-        .unwrap();
+    let path_local_json = ord.run_in_process_in(&nested, ["config", "path", "--local", "--json"]);
     assert_eq!(
         path_local_json.status.code(),
         Some(0),
@@ -146,7 +131,7 @@ fn config_path_and_local_get_behave_consistently_inside_and_outside_repos() {
 
     // Built-in commands `key`, `gc`, `provenance`, and `redo` cannot be shadowed by aliases.
     for builtin in ["key", "gc", "provenance", "redo"] {
-        let shadow = ord.run([
+        let shadow = ord.run_in_process([
             "config",
             "set",
             "--global",
@@ -167,7 +152,7 @@ fn read_only_config_commands_skip_oplog_while_log_rejects_symlinked_oplog() {
     use std::os::unix::fs::symlink;
 
     let ord = OrdHarness::shared("config-skips-oplog");
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     let oplog = ord.work().join(".ord/oplog");
@@ -175,15 +160,15 @@ fn read_only_config_commands_skip_oplog_while_log_rejects_symlinked_oplog() {
     pqvcs_kernel::atomic_rename::rename_with_retry(&oplog, &target).unwrap();
     symlink(&target, &oplog).unwrap();
 
-    let get = ord.run(["config", "get", "format", "--json"]);
+    let get = ord.run_in_process(["config", "get", "format", "--json"]);
     assert_eq!(get.status.code(), Some(0), "{}", stderr(&get));
     assert!(stdout(&get).contains("\"value\":1"), "{}", stdout(&get));
 
-    let list = ord.run(["config", "list", "--json"]);
+    let list = ord.run_in_process(["config", "list", "--json"]);
     assert_eq!(list.status.code(), Some(0), "{}", stderr(&list));
     assert!(stdout(&list).contains("\"format\":1"), "{}", stdout(&list));
 
-    let log = ord.run(["log"]);
+    let log = ord.run_in_process(["log"]);
     assert_ne!(
         log.status.code(),
         Some(0),

@@ -48,7 +48,7 @@ fn annotate_and_blame_align_non_ascii_and_wide_signers_by_display_width() {
 
     let r4_prefix = hex::encode(r4.digest())[..12].to_owned();
     let ord = b.finish();
-    let annotate = ord.run([
+    let annotate = ord.run_in_process([
         "--color=never",
         "file",
         "annotate",
@@ -57,7 +57,7 @@ fn annotate_and_blame_align_non_ascii_and_wide_signers_by_display_width() {
         "align.txt",
     ]);
     assert_eq!(annotate.status.code(), Some(0), "{}", stderr(&annotate));
-    let blame = ord.run(["--color=never", "blame", "-r", &r4_prefix, "align.txt"]);
+    let blame = ord.run_in_process(["--color=never", "blame", "-r", &r4_prefix, "align.txt"]);
     assert_eq!(blame.status.code(), Some(0), "{}", stderr(&blame));
     assert_eq!(annotate.stdout, blame.stdout);
 

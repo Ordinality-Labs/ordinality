@@ -397,25 +397,26 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     // `-R` from outside the repository resolves repo-relative paths cleanly.
     let outside_dir = ord.dir().join("outside-caller");
     fs::create_dir_all(&outside_dir).unwrap();
-    let mut cmd_r = ord.command([
-        "-R",
-        ord.work().to_str().unwrap(),
-        "file",
-        "search",
-        "-r",
-        "@-",
-        "target",
-        "src",
-    ]);
-    cmd_r.current_dir(&outside_dir);
-    let out_r = cmd_r.output().unwrap();
+    let out_r = ord.run_in_process_in(
+        &outside_dir,
+        [
+            "-R",
+            ord.work().to_str().unwrap(),
+            "file",
+            "search",
+            "-r",
+            "@-",
+            "target",
+            "src",
+        ],
+    );
     assert_eq!(out_r.status.code(), Some(0), "{}", stderr(&out_r));
     assert_eq!(stdout(&out_r), "src/note.txt:1:alpha target\n");
 }
 
 #[test]
 fn streaming_save_restore_show_and_search_preserve_chunked_files_and_json() {
-    let ord = OrdHarness::new("streaming-chunked");
+    let ord = OrdHarness::shared("streaming-chunked");
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -807,7 +808,7 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
         stderr(&search_out)
     );
 
-    let search_json = ord.run(["file", "search", "-r", &r1, "--json", "target"]);
+    let search_json = ord.run_in_process(["file", "search", "-r", &r1, "--json", "target"]);
     assert_eq!(
         search_json.status.code(),
         Some(0),
@@ -863,12 +864,12 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     let rev = b.change_with_parents(change_id, &[], &root, b"parity", ts_ms);
     b.record_wc(By::You, op_type::INIT, &rev);
     let rev_hex = hex::encode(rev.digest());
-    let rev_short = rev_prefix(&rev);
+    let r = rev_prefix(&rev);
 
     let ord = b.finish();
 
     // 1. `ord file list --json` matches exact DOM output for UTF-8 and non-UTF-8 paths.
-    let list_out = ord.run_in_process(["file", "list", "-r", &rev_short, "--json"]);
+    let list_out = ord.run_in_process(["file", "list", "-r", &r, "--json"]);
     assert_eq!(list_out.status.code(), Some(0), "{}", stderr(&list_out));
     let expected_list = json::success(
         "file list",
@@ -888,7 +889,7 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     assert_eq!(stdout(&list_out), expected_list);
 
     // 2. `ord file annotate --json` on UTF-8 file with quotes, escapes, control chars, and multi-byte UTF-8.
-    let ann_utf8 = ord.run_in_process(["file", "annotate", "-r", &rev_short, "--json", "utf8.txt"]);
+    let ann_utf8 = ord.run_in_process(["file", "annotate", "-r", &r, "--json", "utf8.txt"]);
     assert_eq!(ann_utf8.status.code(), Some(0), "{}", stderr(&ann_utf8));
     let expected_ann_utf8 = json::success(
         "file annotate",
@@ -926,14 +927,7 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     assert_eq!(stdout(&ann_utf8), expected_ann_utf8);
 
     // 3. `ord file annotate --json` on non-UTF-8 content.
-    let ann_non_utf8 = ord.run_in_process([
-        "file",
-        "annotate",
-        "-r",
-        &rev_short,
-        "--json",
-        "non_utf8.txt",
-    ]);
+    let ann_non_utf8 = ord.run_in_process(["file", "annotate", "-r", &r, "--json", "non_utf8.txt"]);
     assert_eq!(
         ann_non_utf8.status.code(),
         Some(0),
@@ -962,8 +956,7 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     assert_eq!(stdout(&ann_non_utf8), expected_ann_non_utf8);
 
     // 4. `ord file search --json` on both UTF-8 and non-UTF-8 paths and lines.
-    let search_out =
-        ord.run_in_process(["file", "search", "-r", &rev_short, "-F", "--json", "match"]);
+    let search_out = ord.run_in_process(["file", "search", "-r", &r, "-F", "--json", "match"]);
     assert_eq!(search_out.status.code(), Some(0), "{}", stderr(&search_out));
     let expected_search = json::success(
         "file search",

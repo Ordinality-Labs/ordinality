@@ -1,26 +1,31 @@
 //! CLI integration tests for `ui.*` and `diff.*` user preferences and styled
 //! `ord config list` output.
 
+use std::ffi::OsStr;
 use std::fs;
 
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
 #[test]
 fn ui_and_diff_preferences_validation_precedence_and_styled_config_list() {
-    let ord = OrdHarness::new("prefs-ui-diff-styled-list");
+    let ord = OrdHarness::shared("prefs-ui-diff-styled-list");
     let config_home = TestDir::new("prefs-ui-diff-home");
     let config_home_str = config_home.path().to_str().unwrap();
 
     let run_cfg = |args: &[&str]| {
-        let mut cmd = ord.command(args);
-        cmd.env("ORD_CONFIG_HOME", config_home_str)
-            .env_remove("NO_COLOR")
-            .env_remove("TERM")
-            .env_remove("CLICOLOR_FORCE")
-            .env_remove("ORD_PAGER")
-            .env_remove("PAGER")
-            .env_remove("ORD_DIFFTOOL");
-        cmd.output().unwrap()
+        ord.run_in_process_with_env(
+            &ord.work(),
+            args,
+            &[
+                ("ORD_CONFIG_HOME", Some(OsStr::new(config_home_str))),
+                ("NO_COLOR", None),
+                ("TERM", None),
+                ("CLICOLOR_FORCE", None),
+                ("ORD_PAGER", None),
+                ("PAGER", None),
+                ("ORD_DIFFTOOL", None),
+            ],
+        )
     };
 
     assert_eq!(run_cfg(&["init", "--no-git"]).status.code(), Some(0));
@@ -100,13 +105,16 @@ fn ui_and_diff_preferences_validation_precedence_and_styled_config_list() {
     assert!(plain_out.contains("ui.color = always\n"), "{plain_out}");
     assert!(!plain_out.contains("[global]"), "{plain_out}");
 
-    let mut no_color_cmd = ord.command(["config", "list"]);
-    no_color_cmd
-        .env("ORD_CONFIG_HOME", config_home_str)
-        .env("NO_COLOR", "1")
-        .env_remove("TERM")
-        .env_remove("CLICOLOR_FORCE");
-    let no_color_out = no_color_cmd.output().unwrap();
+    let no_color_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["config", "list"],
+        &[
+            ("ORD_CONFIG_HOME", Some(OsStr::new(config_home_str))),
+            ("NO_COLOR", Some(OsStr::new("1"))),
+            ("TERM", None),
+            ("CLICOLOR_FORCE", None),
+        ],
+    );
     assert_eq!(no_color_out.status.code(), Some(0));
     assert!(
         !stdout(&no_color_out).as_bytes().contains(&0x1b),
@@ -139,13 +147,16 @@ fn ui_and_diff_preferences_validation_precedence_and_styled_config_list() {
     );
 
     // `CLICOLOR_FORCE=1` overrides local `ui.color = never`.
-    let mut forced_cmd = ord.command(["config", "list"]);
-    forced_cmd
-        .env("ORD_CONFIG_HOME", config_home_str)
-        .env("CLICOLOR_FORCE", "1")
-        .env_remove("NO_COLOR")
-        .env_remove("TERM");
-    let forced_out = forced_cmd.output().unwrap();
+    let forced_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["config", "list"],
+        &[
+            ("ORD_CONFIG_HOME", Some(OsStr::new(config_home_str))),
+            ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+            ("NO_COLOR", None),
+            ("TERM", None),
+        ],
+    );
     assert_eq!(forced_out.status.code(), Some(0));
     assert!(
         stdout(&forced_out).as_bytes().contains(&0x1b),
@@ -281,7 +292,7 @@ fn ui_and_diff_preferences_validation_precedence_and_styled_config_list() {
 fn diff_tool_and_tool_cmd_preferences_launch_tool_and_respect_bypass_flags() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("prefs-diff-tool");
+    let ord = OrdHarness::shared_executable("prefs-diff-tool");
     let config_home = TestDir::new("prefs-diff-tool-home");
     let config_home_str = config_home.path().to_str().unwrap();
 
@@ -298,10 +309,14 @@ fn diff_tool_and_tool_cmd_preferences_launch_tool_and_respect_bypass_flags() {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
     let run_cfg = |args: &[&str]| {
-        let mut cmd = ord.command(args);
-        cmd.env("ORD_CONFIG_HOME", config_home_str)
-            .env_remove("ORD_DIFFTOOL");
-        cmd.output().unwrap()
+        ord.run_in_process_with_env(
+            &ord.work(),
+            args,
+            &[
+                ("ORD_CONFIG_HOME", Some(OsStr::new(config_home_str))),
+                ("ORD_DIFFTOOL", None),
+            ],
+        )
     };
 
     assert_eq!(run_cfg(&["init", "--no-git"]).status.code(), Some(0));
