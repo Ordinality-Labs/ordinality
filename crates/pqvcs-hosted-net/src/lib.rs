@@ -1162,7 +1162,7 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
             Err(error) => return send_error(stream, error, cancel),
         };
         let config = active_config.config();
-        let Some(peer) = config.peers.iter().find(|p| p.identity == identity) else {
+        let Some(peer) = active_config.peer(&identity) else {
             return send_error(stream, TransportError::AuthenticationFailed, cancel);
         };
         if let Some((expected_identity, expected_role)) = expected_peer

@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::{classify_metadata, load_view, FsEntryKind};
+use pqvcs_cli_core::helpers::{
+    classify_metadata, classify_metadata_at, load_view, remove_dir_tree_no_follow,
+    remove_non_dir_no_follow, FsEntryKind,
+};
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
 use pqvcs_cli_core::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
@@ -184,17 +187,9 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !dry_run {
         for cand in &walker.candidates {
             if cand.is_dir {
-                match fs::remove_dir_all(&cand.disk_path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(CliError::io(&cand.disk_path, e)),
-                }
+                remove_dir_tree_no_follow(&cand.disk_path)?;
             } else {
-                match fs::remove_file(&cand.disk_path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(CliError::io(&cand.disk_path, e)),
-                }
+                remove_non_dir_no_follow(&cand.disk_path)?;
             }
         }
     }
@@ -248,14 +243,19 @@ impl CleanWalker {
         let mut pushed_scope = false;
         if !ignored && has_gitignore {
             let gi_path = abs.join(".gitignore");
-            if let Ok(meta) = fs::symlink_metadata(&gi_path)
-                && classify_metadata(&meta) == FsEntryKind::RealFile
-                && let Ok(contents) = fs::read(&gi_path)
-            {
-                if rel.is_empty() {
-                    self.rules.add_file(b"", &contents);
-                } else {
-                    pushed_scope = self.rules.push_scope(rel, &contents);
+            match read_bounded(&gi_path, MAX_EXCLUDE_FILE_BYTES) {
+                Ok(BoundedFile::Bytes(contents)) => {
+                    if rel.is_empty() {
+                        self.rules.add_file(b"", &contents);
+                    } else {
+                        pushed_scope = self.rules.push_scope(rel, &contents);
+                    }
+                }
+                Ok(BoundedFile::NotFound | BoundedFile::NotRegular) => {}
+                Ok(BoundedFile::TooLarge) | Err(_) => {
+                    // Fail closed: skip this directory to avoid memory
+                    // exhaustion or silently dropping negation rules.
+                    return Ok(());
                 }
             }
         }
@@ -285,7 +285,7 @@ impl CleanWalker {
                     break;
                 }
             };
-            let kind = classify_metadata(&meta);
+            let kind = classify_metadata_at(&child_abs, &meta);
             match kind {
                 FsEntryKind::RealDir => {
                     let is_ignored_dir = ignored
