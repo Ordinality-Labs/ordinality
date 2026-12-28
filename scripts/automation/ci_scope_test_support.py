@@ -544,7 +544,7 @@ done
 if [ -n "${{GH_API_LOG:-}}" ]; then
     printf '%s\\n' "$endpoint" >> "$GH_API_LOG"
 fi
-entry_json="$("{jq_bin}" -c --arg ep "$endpoint" '(to_entries | map(select(.key as $k | $ep | startswith($k))) | .[0].value) // null' "$GH_API_CONFIG")"
+entry_json="$("{jq_bin}" -c --arg ep "$endpoint" '(to_entries | map(select(.key as $k | $ep | startswith($k))) | sort_by(.key | length) | reverse | .[0].value) // null' "$GH_API_CONFIG")"
 if [ "$entry_json" = "null" ] || [ -z "$entry_json" ]; then
     exit 1
 fi
@@ -585,7 +585,7 @@ with open(os.environ["GH_API_CONFIG"], "r", encoding="utf-8") as handle:
     config = json.load(handle)
 
 entry = None
-for key, value in config.items():
+for key, value in sorted(config.items(), key=lambda kv: len(kv[0]), reverse=True):
     if endpoint.startswith(key):
         entry = value
         break
@@ -616,12 +616,10 @@ if "workflow_runs" in payload:
 elif "jobs" in payload:
     jobs = payload.get("jobs") or []
     total_count = payload.get("total_count", len(jobs))
-    if not jobs or len(jobs) < total_count:
-        sys.stdout.write("__TRUNCATED_OR_EMPTY__\\n")
-    else:
-        for job in jobs:
-            if (job.get("status") or "") != "completed" or job.get("conclusion") not in ("success", "skipped", "neutral"):
-                sys.stdout.write(f"{job.get('name') or ''}\\n")
+    sys.stdout.write(f"__META__|{len(jobs)}|{total_count}\\n")
+    for job in jobs:
+        if (job.get("status") or "") != "completed" or job.get("conclusion") not in ("success", "skipped", "neutral"):
+            sys.stdout.write(f"{job.get('name') or ''}\\n")
 elif "files" in payload:
     if endpoint.startswith("repos/") and "/compare/" in endpoint:
         if os.environ.get("EVENT_NAME") == "push" and payload.get("status") != "ahead":
