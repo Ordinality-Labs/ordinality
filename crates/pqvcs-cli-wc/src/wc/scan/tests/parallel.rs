@@ -18,6 +18,7 @@ fn scan_with_config(
     let scan = scan_revision_with_store_and_rules_configured(
         &f.repo,
         &f.idx,
+        None,
         &[],
         path_scope,
         &[],
@@ -384,6 +385,7 @@ fn small_repos_narrow_scope_and_small_empty_repo_skip_default_worker_budget_prob
             let scan = scan_revision_with_store_and_rules_configured(
                 &f.repo,
                 &f.idx,
+                None,
                 &[],
                 path_scope,
                 &[],
