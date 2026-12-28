@@ -57,8 +57,8 @@ fn run_ord(ord: &Path, cwd: &Path, key_dir: &Path, args: &[&str]) {
     );
 }
 
-fn render_to_string(app: &App) -> String {
-    let backend = TestBackend::new(120, 32);
+fn render_to_string_at(app: &App, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     terminal
         .draw(|frame| ui::draw(frame, app))
@@ -72,6 +72,10 @@ fn render_to_string(app: &App) -> String {
         out.push('\n');
     }
     out
+}
+
+fn render_to_string(app: &App) -> String {
+    render_to_string_at(app, 120, 32)
 }
 
 #[test]
@@ -154,7 +158,7 @@ fn tui_renders_live_repo_and_handles_dry_run_first_agent_undo() {
     assert!(status_screen.contains("Ordinality TUI"));
     assert!(status_screen.contains("hello.txt"));
 
-    // 2. Log tab renders revision graph and initial commit
+    // 2. Log tab renders revision graph and initial commit (loaded lazily on first visit)
     app.select_tab(Tab::Log);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     let log_screen = render_to_string(&app);
@@ -225,6 +229,13 @@ fn tui_renders_live_repo_and_handles_dry_run_first_agent_undo() {
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     let proof_screen = render_to_string(&app);
     assert!(proof_screen.contains("Offline Repository Verification: PASS"));
+
+    // Also verify 80x24 rendering shows all 8 tabs including tabs 7 and 8
+    let narrow_screen = render_to_string_at(&app, 80, 24);
+    assert!(
+        narrow_screen.contains("7:Agents") && narrow_screen.contains("8:Proof"),
+        "expected tabs 7 and 8 to remain visible at 80x24:\n{narrow_screen}"
+    );
 
     let _ = fs::remove_dir_all(&base);
 }

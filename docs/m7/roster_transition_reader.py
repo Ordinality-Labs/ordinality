@@ -13,7 +13,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from docs.wire_cursor_common import ByteCursor, OffsetError, sha384_digest as sha384
 
@@ -97,7 +97,7 @@ class Reader(ByteCursor):
     def u64(self, field: str) -> int:
         return int.from_bytes(self.take(8, field), "big")
 
-    def b(self, field: str, maximum: Optional[int] = None) -> Span:
+    def b(self, field: str, maximum: int | None = None) -> Span:
         prefix = self.at()
         size = self.n(field)
         end = self.pos + size

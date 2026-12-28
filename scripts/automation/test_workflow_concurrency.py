@@ -40,7 +40,6 @@ MAIN_PUSH_COALESCING_ALLOWLIST: frozenset[str] = frozenset(
 # without aborting in-progress runs.
 MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
     {
-        "check.yml",
         "repro.yml",
         "bencher.yml",
         "gitleaks.yml",
@@ -539,7 +538,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                 self.assertEqual(eval_group(config.group, draft_target_labeled), f"{prefix}-4004")
                 self.assertNotEqual(eval_group(config.group, draft_target_labeled), sync_group)
 
-    def test_check_workflow_serializes_prune_target_caches(self) -> None:
+    def test_check_workflow_isolates_main_pushes_and_serializes_prune_target_caches(self) -> None:
         text = (WORKFLOWS_DIR / "check.yml").read_text(encoding="utf-8")
         configs = extract_concurrency_configs(text)
         push_a = {
@@ -551,6 +550,23 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             "github.event.label.name": None,
         }
         push_b = {**push_a, "github.run_id": "5002"}
+        other_branch_push = {**push_a, "github.ref": "refs/heads/release", "github.run_id": "5003"}
+        dispatch_a = {**push_a, "github.event_name": "workflow_dispatch", "github.run_id": "5004"}
+        dispatch_b = {**push_a, "github.event_name": "workflow_dispatch", "github.run_id": "5005"}
+
+        workflow_configs = [c for c in configs if c.scope == "workflow"]
+        self.assertEqual(len(workflow_configs), 1)
+        wf_cfg = workflow_configs[0]
+        self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, push_a))
+        self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, push_b))
+        self.assertEqual(eval_group(wf_cfg.group, push_a), "check-5001")
+        self.assertEqual(eval_group(wf_cfg.group, push_b), "check-5002")
+        self.assertNotEqual(eval_group(wf_cfg.group, push_a), eval_group(wf_cfg.group, push_b))
+        self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, other_branch_push))
+        self.assertEqual(eval_group(wf_cfg.group, other_branch_push), "check-5003")
+        self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, dispatch_a))
+        self.assertEqual(eval_group(wf_cfg.group, dispatch_a), "check-5004")
+        self.assertEqual(eval_group(wf_cfg.group, dispatch_b), "check-5005")
 
         prune_configs = [c for c in configs if c.scope == "job:prune_target_caches"]
         self.assertEqual(len(prune_configs), 1)
@@ -558,6 +574,34 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
         self.assertFalse(eval_cancel_in_progress(prune_cfg.cancel_in_progress, push_a))
         self.assertEqual(eval_group(prune_cfg.group, push_a), "prune-target-caches-refs/heads/main")
         self.assertEqual(eval_group(prune_cfg.group, push_b), "prune-target-caches-refs/heads/main")
+
+    def test_check_workflow_cache_saves_are_contention_safe(self) -> None:
+        lines = (WORKFLOWS_DIR / "check.yml").read_text(encoding="utf-8").splitlines()
+        save_count = 0
+        missing: list[str] = []
+        for idx, line in enumerate(lines):
+            if "actions/cache/save@" not in line:
+                continue
+            save_count += 1
+            start = idx
+            while start > 0 and not re.match(r"^\s*- ", lines[start]):
+                start -= 1
+            step_indent = len(lines[start]) - len(lines[start].lstrip())
+            end = idx + 1
+            while end < len(lines):
+                if lines[end].strip() and (len(lines[end]) - len(lines[end].lstrip())) <= step_indent:
+                    break
+                end += 1
+            step_lines = lines[start:end]
+            if not any(re.match(r"^\s+continue-on-error:\s*true\s*(?:#.*)?$", s) for s in step_lines):
+                missing.append(f"L{idx + 1}: {lines[start].strip()}")
+        self.assertGreater(save_count, 0, "expected actions/cache/save steps in check.yml")
+        self.assertEqual(
+            missing,
+            [],
+            "all actions/cache/save steps in check.yml must set continue-on-error: true:\n"
+            + "\n".join(missing),
+        )
 
     def test_codeql_serializes_non_pr_events_by_ref_without_cancellation(self) -> None:
         codeql_path = WORKFLOWS_DIR / "codeql.yml"
@@ -586,7 +630,6 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
 
     def test_serialized_main_workflows_share_groups_without_cancellation(self) -> None:
         cases = (
-            ("check.yml", ("push",), "check-refs/heads/main"),
             ("repro.yml", ("push",), "repro-refs/heads/main"),
             ("bencher.yml", ("push",), "bencher-refs/heads/main"),
             ("gitleaks.yml", ("push",), "gitleaks-refs/heads/main"),
@@ -628,9 +671,8 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                     self.assertEqual(eval_group(config.group, ctx_a), expected_group)
                     self.assertEqual(eval_group(config.group, ctx_b), expected_group)
 
-    def test_check_serializes_main_pushes_without_cancellation_and_isolates_dispatch(self) -> None:
+    def test_serialized_main_workflows_isolate_other_branches_and_dispatch(self) -> None:
         cases = (
-            ("check.yml", "check", ("workflow_dispatch",)),
             ("repro.yml", "repro", ("workflow_dispatch", "schedule")),
             ("bencher.yml", "bencher", ("workflow_dispatch", "schedule")),
             ("gitleaks.yml", "gitleaks", ("workflow_dispatch",)),

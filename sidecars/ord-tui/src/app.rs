@@ -56,6 +56,20 @@ impl Tab {
         }
     }
 
+    /// Compact tab title used on narrow terminals (e.g., 80 columns).
+    pub const fn compact_title(self) -> &'static str {
+        match self {
+            Self::Status => "1:Status",
+            Self::Log => "2:Log",
+            Self::Diff => "3:Diff",
+            Self::Blame => "4:Blame",
+            Self::Evolog => "5:Evo",
+            Self::Conflicts => "6:Conf",
+            Self::Agents => "7:Agents",
+            Self::ProofAndWaves => "8:Proof",
+        }
+    }
+
     pub const fn index(self) -> usize {
         match self {
             Self::Status => 0,
@@ -145,6 +159,9 @@ pub struct App {
     pub should_quit: bool,
     pub show_help: bool,
     pub banner: Option<Banner>,
+    pub fatal_error_locked: bool,
+    pub loaded_tabs: [bool; 8],
+    pub pane_error_counts: [usize; 8],
 
     pub tab_states: [TabLoadState; 8],
     pub tab_filters: [String; 8],
@@ -231,6 +248,9 @@ impl App {
             should_quit: false,
             show_help: false,
             banner: None,
+            fatal_error_locked: false,
+            loaded_tabs: [false; 8],
+            pane_error_counts: [0; 8],
             tab_states: [TabLoadState::Unloaded; 8],
             tab_filters: std::array::from_fn(|_| String::new()),
             filter_editing: false,
@@ -300,12 +320,40 @@ impl App {
         self.filter_for(self.active_tab)
     }
 
-    pub(crate) fn set_error(&mut self, err: &ClientError) {
+    fn is_fatal_error(err: &ClientError) -> bool {
+        matches!(
+            err.kind(),
+            "no_repository"
+                | "not_a_repository"
+                | "spawn_failed"
+                | "repo_corrupt"
+                | "unsupported_format"
+        )
+    }
+
+    /// Returns the recorded error count for a specific pane.
+    pub fn pane_error_count(&self, tab: Tab) -> usize {
+        self.pane_error_counts[tab.index()]
+    }
+
+    /// Returns the total error count recorded across all panes.
+    pub fn total_error_count(&self) -> usize {
+        self.pane_error_counts.iter().sum()
+    }
+
+    pub(crate) fn set_error(&mut self, tab: Tab, err: &ClientError) {
+        self.pane_error_counts[tab.index()] = self.pane_error_counts[tab.index()].saturating_add(1);
+        if self.fatal_error_locked {
+            return;
+        }
         self.banner = Some(Banner {
             is_error: true,
             message: err.to_string(),
             hint: err.hint().map(str::to_owned),
         });
+        if Self::is_fatal_error(err) {
+            self.fatal_error_locked = true;
+        }
     }
 
     pub(crate) fn set_info(&mut self, message: impl Into<String>) {
@@ -353,6 +401,7 @@ impl App {
         for tab in Tab::ALL {
             if tab != except {
                 self.tab_states[tab.index()] = TabLoadState::Dirty;
+                self.loaded_tabs[tab.index()] = false;
             }
         }
     }
@@ -360,11 +409,13 @@ impl App {
     /// Marks all tabs as `Dirty`.
     pub fn mark_all_tabs_dirty(&mut self) {
         self.tab_states.fill(TabLoadState::Dirty);
+        self.loaded_tabs = [false; 8];
     }
 
     /// Forces a background refresh of `tab`.
     pub fn refresh_tab(&mut self, tab: Tab) {
         self.tab_states[tab.index()] = TabLoadState::Loading;
+        self.loaded_tabs[tab.index()] = true;
         match tab {
             Tab::Status => {
                 let id = self.dispatch(RequestKind::Status);
@@ -415,6 +466,7 @@ impl App {
         self.diff_path = path.clone();
         self.diff_target_label = label.clone();
         self.tab_states[Tab::Diff.index()] = TabLoadState::Loading;
+        self.loaded_tabs[Tab::Diff.index()] = true;
         let id = self.dispatch(RequestKind::Diff { rev, path, label });
         self.latest_tab_req[Tab::Diff.index()] = Some(id);
     }
@@ -431,6 +483,7 @@ impl App {
     pub fn request_evolog(&mut self, target: &str) {
         self.evolog_target = target.to_owned();
         self.tab_states[Tab::Evolog.index()] = TabLoadState::Loading;
+        self.loaded_tabs[Tab::Evolog.index()] = true;
         let id = self.dispatch(RequestKind::Evolog {
             target: target.to_owned(),
         });
@@ -495,10 +548,11 @@ impl App {
                 self.tab_states[Tab::Status.index()] = TabLoadState::Loaded;
                 match result {
                     Ok(data) => {
+                        self.pane_error_counts[Tab::Status.index()] = 0;
                         self.status = data;
                         self.clamp_selection(Tab::Status);
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_error(Tab::Status, &err),
                 }
             }
             WorkerPayload::Log(result) => {
@@ -508,11 +562,12 @@ impl App {
                 self.tab_states[Tab::Log.index()] = TabLoadState::Loaded;
                 match result {
                     Ok(data) => {
+                        self.pane_error_counts[Tab::Log.index()] = 0;
                         self.log_graph_prefixes = render_graph_prefixes(&data.revisions);
                         self.log = data;
                         self.clamp_selection(Tab::Log);
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_error(Tab::Log, &err),
                 }
             }
             WorkerPayload::Diff { label, result } => {
@@ -522,12 +577,13 @@ impl App {
                 self.tab_states[Tab::Diff.index()] = TabLoadState::Loaded;
                 match result {
                     Ok(data) => {
+                        self.pane_error_counts[Tab::Diff.index()] = 0;
                         self.diff = data;
                         self.diff_selected = 0;
                         self.diff_scroll = 0;
                         self.diff_target_label = label;
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_error(Tab::Diff, &err),
                 }
             }
             WorkerPayload::Files(result) => {
@@ -537,6 +593,7 @@ impl App {
                 self.tab_states[Tab::Blame.index()] = TabLoadState::Loaded;
                 match result {
                     Ok(data) => {
+                        self.pane_error_counts[Tab::Blame.index()] = 0;
                         self.files = data;
                         if let Some(target_path) = self.blame_override_path.take() {
                             let filtered = self.filtered_blame_file_indices();
@@ -555,7 +612,7 @@ impl App {
                             }
                         }
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_error(Tab::Blame, &err),
                 }
             }
             WorkerPayload::Blame(result) => {
@@ -567,7 +624,7 @@ impl App {
                         self.blame = data;
                         self.blame_scroll = 0;
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_error(Tab::Blame, &err),
                 }
             }
             WorkerPayload::Evolog { target, result } => {
@@ -577,11 +634,12 @@ impl App {
                 self.tab_states[Tab::Evolog.index()] = TabLoadState::Loaded;
                 match result {
                     Ok(data) => {
+                        self.pane_error_counts[Tab::Evolog.index()] = 0;
                         self.evolog_target = target;
                         self.evolog = data;
                         self.evolog_selected = 0;
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_error(Tab::Evolog, &err),
                 }
             }
             WorkerPayload::Conflicts(result) => {
@@ -591,10 +649,11 @@ impl App {
                 self.tab_states[Tab::Conflicts.index()] = TabLoadState::Loaded;
                 match result {
                     Ok(data) => {
+                        self.pane_error_counts[Tab::Conflicts.index()] = 0;
                         self.conflicts = data;
                         self.clamp_selection(Tab::Conflicts);
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_error(Tab::Conflicts, &err),
                 }
             }
             WorkerPayload::Agents(result) => {
@@ -604,11 +663,12 @@ impl App {
                 self.tab_states[Tab::Agents.index()] = TabLoadState::Loaded;
                 match result {
                     Ok(data) => {
+                        self.pane_error_counts[Tab::Agents.index()] = 0;
                         self.agents = data;
                         self.clamp_selection(Tab::Agents);
                         self.request_selected_agent_detail();
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_error(Tab::Agents, &err),
                 }
             }
             WorkerPayload::AgentShow(result) => {
@@ -620,7 +680,7 @@ impl App {
                         self.agent_detail = Some(detail);
                         self.agent_scroll = 0;
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_error(Tab::Agents, &err),
                 }
             }
             WorkerPayload::ProofAndWaves(payload) => {
@@ -638,7 +698,7 @@ impl App {
                     Ok(plan) => {
                         self.undo_modal = Some(UndoPreviewModal { run_id, plan });
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_error(Tab::Agents, &err),
                 }
             }
             WorkerPayload::UndoConfirm { run_id, result } => {
@@ -648,6 +708,9 @@ impl App {
                 match result {
                     Ok(undo_result) => {
                         let op = undo_result.op_id.as_deref().unwrap_or("-");
+                        self.banner = None;
+                        self.fatal_error_locked = false;
+                        self.pane_error_counts = [0; 8];
                         self.mark_all_tabs_dirty();
                         self.refresh_tab(self.active_tab);
                         self.set_info(format!(
@@ -656,21 +719,22 @@ impl App {
                             crate::model::short_id(op, 12)
                         ));
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_error(Tab::Agents, &err),
                 }
             }
         }
     }
 
     fn apply_proof_and_waves(&mut self, payload: ProofAndWavesPayload) {
+        self.pane_error_counts[Tab::ProofAndWaves.index()] = 0;
         match payload.verify {
             Ok(data) => self.verify = Some(data),
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_error(Tab::ProofAndWaves, &err),
         }
         if let Some(proof_res) = payload.proof_show {
             match proof_res {
                 Ok(data) => self.proof_show = Some(data),
-                Err(err) => self.set_error(&err),
+                Err(err) => self.set_error(Tab::ProofAndWaves, &err),
             }
         }
         match payload.rehearse {
@@ -775,6 +839,8 @@ impl App {
             }
             KeyCode::Char('r') => {
                 self.banner = None;
+                self.fatal_error_locked = false;
+                self.pane_error_counts[self.active_tab.index()] = 0;
                 self.mark_other_tabs_dirty(self.active_tab);
                 self.refresh_tab(self.active_tab);
                 self.set_info("refreshing active tab from ord --json");
