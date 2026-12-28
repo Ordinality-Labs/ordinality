@@ -933,9 +933,9 @@ pub mod test_support {
         pub fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = crate::test_tmp::temp_root().join(format!(
-                "ord-ops-test-{}-{n}-{}",
+                "ot-{}-{n}-{}",
                 std::process::id(),
-                hex::encode(ChangeId::random().unwrap().0)
+                hex::encode(&ChangeId::random().unwrap().0[..4])
             ));
             fs::create_dir_all(&path).unwrap();
             Self(path)
