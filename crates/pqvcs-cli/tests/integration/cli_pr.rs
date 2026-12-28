@@ -3,26 +3,27 @@
 
 #[cfg(unix)]
 mod unix_pr_tests {
+    use std::ffi::OsStr;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
-    use pqvcs_cli_test_support::git::{git_ok, ord_command};
-    use pqvcs_cli_test_support::git::{git_text, init_git, ok_ord_in_process};
-    use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
-
-    fn make_colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
-        let ord = OrdHarness::sharing_keys(name, shared_keys());
-        init_git(&ord, "false");
-        ok_ord_in_process(&ord, &["init"]);
-        fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "initial"]);
-        git_ok(&ord, &["remote", "add", "origin", remote_url]);
-        ord
-    }
+    use pqvcs_cli_test_support::git::{
+        colocated_with_remote, git_text, ord_command, run_ord_in_process,
+        run_ord_in_process_with_env,
+    };
+    use pqvcs_cli_test_support::{stdout, OrdHarness, TestDir};
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
-        ord_command(ord, args).output().unwrap()
+        run_ord_in_process(ord, args)
+    }
+
+    fn run_ord_with_env(
+        ord: &OrdHarness,
+        args: &[&str],
+        extra_env: &[(&str, Option<&OsStr>)],
+    ) -> std::process::Output {
+        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
     }
 
     fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
@@ -38,7 +39,7 @@ mod unix_pr_tests {
 
     #[test]
     fn cli_pr_list_and_view_auto_detect_github_remote() {
-        let ord = make_colocated_with_remote("pr-gh-list-view", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-gh-list-view", "git@github.com:acme/widgets.git");
         let tools = TestDir::new_executable("pr-gh-list-view-tools");
         let log_file = tools.path().join("gh.log");
         let gh = write_executable(
@@ -72,20 +73,19 @@ exit 1
         );
 
         // `ord pr list` auto-detects github.com:acme/widgets with no --repo/--forge flags.
-        let list_human = ord_command(&ord, &["pr", "list"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let list_human =
+            run_ord_with_env(&ord, &["pr", "list"], &[("ORD_GH", Some(gh.as_os_str()))]);
         assert!(list_human.status.success(), "{list_human:?}");
         let text = stdout(&list_human);
         assert!(text.contains("#42"), "{text}");
         assert!(text.contains("Add multi-forge"), "{text}");
         assert!(text.contains("main <- feat/forge"), "{text}");
 
-        let list_json = ord_command(&ord, &["pr", "list", "--json"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let list_json = run_ord_with_env(
+            &ord,
+            &["pr", "list", "--json"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(list_json.status.success(), "{list_json:?}");
         let json_text = stdout(&list_json);
         assert!(
@@ -101,20 +101,22 @@ exit 1
         assert!(json_text.contains("\"number\":42"), "{json_text}");
 
         // `ord pr view 42` auto-detects repo and includes diff unless `--no-diff`.
-        let view_human = ord_command(&ord, &["pr", "view", "42"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let view_human = run_ord_with_env(
+            &ord,
+            &["pr", "view", "42"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(view_human.status.success(), "{view_human:?}");
         let view_text = stdout(&view_human);
         assert!(view_text.contains("PR #42: Add multi-forge"), "{view_text}");
         assert!(view_text.contains("Line 1\nLine 2"), "{view_text}");
         assert!(view_text.contains("diff --git a/README.md"), "{view_text}");
 
-        let view_json = ord_command(&ord, &["pr", "view", "42", "--no-diff", "--json"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let view_json = run_ord_with_env(
+            &ord,
+            &["pr", "view", "42", "--no-diff", "--json"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(view_json.status.success(), "{view_json:?}");
         let view_json_text = stdout(&view_json);
         assert!(
@@ -129,7 +131,7 @@ exit 1
 
     #[test]
     fn cli_pr_list_and_view_auto_detect_gitlab_nested_group_remote() {
-        let ord = make_colocated_with_remote(
+        let ord = colocated_with_remote(
             "pr-gl-list-view",
             "https://gitlab.com/org/platform/widgets.git",
         );
@@ -165,10 +167,11 @@ exit 1
             ),
         );
 
-        let list_json = ord_command(&ord, &["pr", "list", "--json"])
-            .env("ORD_GLAB", &glab)
-            .output()
-            .unwrap();
+        let list_json = run_ord_with_env(
+            &ord,
+            &["pr", "list", "--json"],
+            &[("ORD_GLAB", Some(glab.as_os_str()))],
+        );
         assert!(list_json.status.success(), "{list_json:?}");
         let text = stdout(&list_json);
         assert!(text.contains("\"forge\":\"gitlab\""), "{text}");
@@ -176,10 +179,11 @@ exit 1
         assert!(text.contains("\"number\":7"), "{text}");
         assert!(text.contains("\"state\":\"OPEN\""), "{text}");
 
-        let view_human = ord_command(&ord, &["pr", "view", "7"])
-            .env("ORD_GLAB", &glab)
-            .output()
-            .unwrap();
+        let view_human = run_ord_with_env(
+            &ord,
+            &["pr", "view", "7"],
+            &[("ORD_GLAB", Some(glab.as_os_str()))],
+        );
         assert!(view_human.status.success(), "{view_human:?}");
         let view_text = stdout(&view_human);
         assert!(
@@ -195,7 +199,7 @@ exit 1
 
     #[test]
     fn cli_pr_create_stack_orders_bottom_to_top_and_respects_dry_run() {
-        let ord = make_colocated_with_remote("pr-stack-gh", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-stack-gh", "git@github.com:acme/widgets.git");
 
         // Build a two-branch stack: main -> feat/base -> feat/top.
         assert!(run_ord(&ord, &["switch", "-c", "feat/base"])
@@ -264,10 +268,11 @@ exit 1
         );
 
         // 1. `--stack --dry-run` must NOT invoke the stub at all.
-        let dry = ord_command(&ord, &["pr", "create", "--stack", "--dry-run", "--json"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let dry = run_ord_with_env(
+            &ord,
+            &["pr", "create", "--stack", "--dry-run", "--json"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(dry.status.success(), "{dry:?}");
         assert!(
             !log_file.exists(),
@@ -290,10 +295,11 @@ exit 1
 
         // 2. Live `--stack` creates both PRs (base against main, top against feat/base)
         //    and reports outcomes in deterministic bottom-to-top stack order.
-        let live = ord_command(&ord, &["pr", "create", "--stack", "--json"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let live = run_ord_with_env(
+            &ord,
+            &["pr", "create", "--stack", "--json"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(live.status.success(), "{live:?}");
         let live_json = stdout(&live);
         assert!(live_json.contains("\"action\":\"created\""), "{live_json}");
@@ -321,11 +327,14 @@ exit 1
 
         // 3. Re-running `--stack` when PRs already exist retargets drifted base via `gh pr edit`.
         fs::remove_file(&log_file).unwrap();
-        let retarget = ord_command(&ord, &["pr", "create", "--stack", "--json"])
-            .env("ORD_GH", &gh)
-            .env("EXISTING_DRIFT", "1")
-            .output()
-            .unwrap();
+        let retarget = run_ord_with_env(
+            &ord,
+            &["pr", "create", "--stack", "--json"],
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("EXISTING_DRIFT", Some(OsStr::new("1"))),
+            ],
+        );
         assert!(retarget.status.success(), "{retarget:?}");
         let retarget_json = stdout(&retarget);
         assert!(
@@ -345,7 +354,7 @@ exit 1
 
     #[test]
     fn cli_pr_create_attach_proof_verifies_and_embeds_ocp_digest() {
-        let ord = make_colocated_with_remote("pr-proof-gh", "https://github.com/acme/widgets.git");
+        let ord = colocated_with_remote("pr-proof-gh", "https://github.com/acme/widgets.git");
 
         assert!(run_ord(&ord, &["switch", "-c", "feat/proved"])
             .status
@@ -388,10 +397,11 @@ exit 1
             ),
         );
 
-        let create_out = ord_command(&ord, &["pr", "create", "--attach-proof", "--json"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let create_out = run_ord_with_env(
+            &ord,
+            &["pr", "create", "--attach-proof", "--json"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(create_out.status.success(), "{create_out:?}");
         let json_text = stdout(&create_out);
         assert!(
@@ -411,7 +421,7 @@ exit 1
         let tampered = tools.path().join("tampered.ocp");
         fs::write(&tampered, b"not a valid ocp bundle").unwrap();
         fs::remove_file(&captured_body).unwrap();
-        let bad = ord_command(
+        let bad = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -420,10 +430,8 @@ exit 1
                 tampered.to_str().unwrap(),
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(!bad.status.success(), "{bad:?}");
         assert!(!captured_body.exists(), "tampered proof must not call gh");
         let bad_json = String::from_utf8_lossy(&bad.stderr);
@@ -432,7 +440,7 @@ exit 1
 
     #[test]
     fn cli_pr_review_and_merge_github_and_gitlab_including_dry_run() {
-        let gh_ord = make_colocated_with_remote("pr-rm-gh", "git@github.com:acme/widgets.git");
+        let gh_ord = colocated_with_remote("pr-rm-gh", "git@github.com:acme/widgets.git");
         let tools = TestDir::new_executable("pr-rm-tools");
         let gh_log = tools.path().join("gh.log");
         let gh = write_executable(
@@ -449,7 +457,7 @@ exit 0
         );
 
         // Dry-run review & merge do not invoke `gh`.
-        let rev_dry = ord_command(
+        let rev_dry = run_ord_with_env(
             &gh_ord,
             &[
                 "pr",
@@ -461,15 +469,13 @@ exit 0
                 "--dry-run",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(rev_dry.status.success(), "{rev_dry:?}");
         assert!(!gh_log.exists());
         assert!(stdout(&rev_dry).contains("\"dry_run\":true"));
 
-        let merge_dry = ord_command(
+        let merge_dry = run_ord_with_env(
             &gh_ord,
             &[
                 "pr",
@@ -481,31 +487,25 @@ exit 0
                 "--dry-run",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(merge_dry.status.success(), "{merge_dry:?}");
         assert!(!gh_log.exists());
         assert!(stdout(&merge_dry).contains("\"method\":\"squash\""));
 
         // Live review & merge on GitHub.
-        let rev_live = ord_command(
+        let rev_live = run_ord_with_env(
             &gh_ord,
             &["pr", "review", "42", "--approve", "--body", "Ship it"],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(rev_live.status.success(), "{rev_live:?}");
 
-        let merge_live = ord_command(
+        let merge_live = run_ord_with_env(
             &gh_ord,
             &["pr", "merge", "42", "--squash", "--delete-branch", "--auto"],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(merge_live.status.success(), "{merge_live:?}");
 
         let log = read_log(&gh_log);
@@ -519,8 +519,7 @@ exit 0
         );
 
         // Live review & merge on GitLab using explicit self-hosted enterprise override.
-        let gl_ord =
-            make_colocated_with_remote("pr-rm-gl", "git@git.corp.example:team/sub/service.git");
+        let gl_ord = colocated_with_remote("pr-rm-gl", "git@git.corp.example:team/sub/service.git");
         let glab_log = tools.path().join("glab.log");
         let glab = write_executable(
             &tools,
@@ -536,13 +535,14 @@ exit 0
         );
 
         // Self-hosted host requires explicit `--forge gitlab` (cannot be guessed from domain).
-        let unguessed = ord_command(&gl_ord, &["pr", "review", "9", "--approve"])
-            .env("ORD_GLAB", &glab)
-            .output()
-            .unwrap();
+        let unguessed = run_ord_with_env(
+            &gl_ord,
+            &["pr", "review", "9", "--approve"],
+            &[("ORD_GLAB", Some(glab.as_os_str()))],
+        );
         assert!(!unguessed.status.success());
 
-        let gl_rev = ord_command(
+        let gl_rev = run_ord_with_env(
             &gl_ord,
             &[
                 "pr",
@@ -554,13 +554,11 @@ exit 0
                 "--remote",
                 "origin",
             ],
-        )
-        .env("ORD_GLAB", &glab)
-        .output()
-        .unwrap();
+            &[("ORD_GLAB", Some(glab.as_os_str()))],
+        );
         assert!(gl_rev.status.success(), "{gl_rev:?}");
 
-        let gl_merge = ord_command(
+        let gl_merge = run_ord_with_env(
             &gl_ord,
             &[
                 "pr",
@@ -573,10 +571,8 @@ exit 0
                 "--repo",
                 "team/sub/service",
             ],
-        )
-        .env("ORD_GLAB", &glab)
-        .output()
-        .unwrap();
+            &[("ORD_GLAB", Some(glab.as_os_str()))],
+        );
         assert!(gl_merge.status.success(), "{gl_merge:?}");
 
         let glog = read_log(&glab_log);
@@ -594,14 +590,12 @@ exit 0
 
     #[test]
     fn cli_pr_rejects_flag_injection_and_invalid_inputs() {
-        let ord = make_colocated_with_remote("pr-validate", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-validate", "git@github.com:acme/widgets.git");
 
-        let bad_repo = ord_command(
+        let bad_repo = run_ord(
             &ord,
             &["pr", "list", "--forge", "github", "--repo=--evil", "--json"],
-        )
-        .output()
-        .unwrap();
+        );
         assert!(!bad_repo.status.success());
         let bad_repo_err = String::from_utf8_lossy(&bad_repo.stderr);
         assert!(
@@ -609,9 +603,7 @@ exit 0
             "stderr={bad_repo_err}"
         );
 
-        let bad_num = ord_command(&ord, &["pr", "view", "0", "--json"])
-            .output()
-            .unwrap();
+        let bad_num = run_ord(&ord, &["pr", "view", "0", "--json"]);
         assert!(!bad_num.status.success());
         let bad_num_err = String::from_utf8_lossy(&bad_num.stderr);
         assert!(
@@ -619,9 +611,7 @@ exit 0
             "stderr={bad_num_err}"
         );
 
-        let bad_head = ord_command(&ord, &["pr", "create", "--head=--evil", "--json"])
-            .output()
-            .unwrap();
+        let bad_head = run_ord(&ord, &["pr", "create", "--head=--evil", "--json"]);
         assert!(!bad_head.status.success());
         let bad_head_err = String::from_utf8_lossy(&bad_head.stderr);
         assert!(
@@ -636,16 +626,17 @@ exit 0
 
     #[test]
     fn cli_pr_check_clean_branch_text_json_help_and_proof() {
-        let ord = make_colocated_with_remote("pr-check-clean", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-check-clean", "git@github.com:acme/widgets.git");
 
+        // Keep external binary smoke checks via `ord_command` to preserve subprocess CLI wiring coverage.
         // `ord --help` lists `rehearse` visibly; `ord pr --help` lists `check`.
-        let top_help = run_ord(&ord, &["--help"]);
+        let top_help = ord_command(&ord, &["--help"]).output().unwrap();
         assert!(top_help.status.success(), "{top_help:?}");
         let top_text = stdout(&top_help);
         assert!(top_text.contains("rehearse"), "{top_text}");
         assert!(!top_text.contains("ord rehearse --help"), "{top_text}");
 
-        let pr_help = run_ord(&ord, &["pr", "--help"]);
+        let pr_help = ord_command(&ord, &["pr", "--help"]).output().unwrap();
         assert!(pr_help.status.success(), "{pr_help:?}");
         let pr_help_text = stdout(&pr_help);
         assert!(pr_help_text.contains("check"), "{pr_help_text}");
@@ -731,8 +722,7 @@ exit 0
 
     #[test]
     fn cli_pr_check_detects_conflicts_and_guards_pr_create() {
-        let ord =
-            make_colocated_with_remote("pr-check-conflict", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-check-conflict", "git@github.com:acme/widgets.git");
 
         // Branch `feat/conflict` edits README.md.
         assert!(run_ord(&ord, &["switch", "-c", "feat/conflict"])
@@ -807,10 +797,11 @@ exit 0
                 log = gh_log.display()
             ),
         );
-        let guarded = ord_command(&ord, &["pr", "create", "--check", "--push"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let guarded = run_ord_with_env(
+            &ord,
+            &["pr", "create", "--check", "--push"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(!guarded.status.success(), "{guarded:?}");
         assert!(
             !gh_log.exists(),
@@ -823,7 +814,7 @@ exit 0
         );
 
         // `ord pr create --check --dry-run` succeeds on a clean branch without calling `gh`.
-        let dry_ok = ord_command(
+        let dry_ok = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -834,10 +825,8 @@ exit 0
                 "--dry-run",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(dry_ok.status.success(), "{dry_ok:?}");
         assert!(!gh_log.exists(), "dry-run must not invoke gh");
         assert!(stdout(&dry_ok).contains("\"dry_run\":true"));
@@ -887,7 +876,7 @@ exit 0
 
     #[test]
     fn cli_pr_check_stack_and_range_diff_modes() {
-        let ord = make_colocated_with_remote("pr-check-stack", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-check-stack", "git@github.com:acme/widgets.git");
 
         // Build a 2-branch stack: main -> feat/s1 -> feat/s2.
         assert!(run_ord(&ord, &["switch", "-c", "feat/s1"]).status.success());

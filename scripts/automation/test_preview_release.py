@@ -20,6 +20,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
+from scripts.automation.harness_helpers import extract_workflow_job_body
 from scripts.automation.release_workflow_test_support import (
     assert_preview_workflow_publish_isolation,
     assert_release_contract_guards_catch_regressions,
@@ -645,30 +646,26 @@ class PreviewReleaseContractTests(unittest.TestCase):
     def test_preview_release_enables_hosted_client_and_smoke_tests_on_all_targets(self) -> None:
         text = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in preview-release.yml")
-            assert match is not None
-            return match.group(1)
-
         hosted_subcommands = ("login", "policy-pull", "proof-push", "sync-status")
 
         for unix_job in ("build_linux", "build_macos"):
-            body = job_body(unix_job)
+            body = extract_workflow_job_body(
+                text, unix_job, workflow_label="preview-release.yml"
+            )
             self.assertIn("--features pqvcs-cli/hosted-client", body, unix_job)
             self.assertIn("hosted --help", body, unix_job)
 
-        win_arm64_body = job_body("build_windows_arm64")
+        win_arm64_body = extract_workflow_job_body(
+            text, "build_windows_arm64", workflow_label="preview-release.yml"
+        )
         self.assertIn("--features pqvcs-cli/hosted-client", win_arm64_body)
         self.assertIn("ord.exe hosted --help", win_arm64_body)
         for sub in hosted_subcommands:
             self.assertIn(sub, win_arm64_body)
 
-        win_x64_body = job_body("build_windows")
+        win_x64_body = extract_workflow_job_body(
+            text, "build_windows", workflow_label="preview-release.yml"
+        )
         self.assertIn("-Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport'", win_x64_body)
         self.assertIn("ord.exe hosted --help", win_x64_body)
         for sub in hosted_subcommands:
@@ -746,22 +743,12 @@ class PreviewReleaseContractTests(unittest.TestCase):
     def test_cold_runner_jobs_omit_setup_rust_toolchain(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
-        sign_cold_body = job_body("linux_sign_action_cold")
+        sign_cold_body = extract_workflow_job_body(text, "linux_sign_action_cold")
         self.assertNotIn("./actions/setup-rust-toolchain", sign_cold_body)
         self.assertIn('build-from-source: "true"', sign_cold_body)
         self.assertIn("fetch-preview-binary.sh", sign_cold_body)
 
-        verify_cold_body = job_body("linux_verify_proof_action_cold")
+        verify_cold_body = extract_workflow_job_body(text, "linux_verify_proof_action_cold")
         self.assertIn("needs: [scope]", verify_cold_body)
         self.assertNotIn("./actions/setup-rust-toolchain", verify_cold_body)
         self.assertNotIn("sccache", verify_cold_body)
@@ -771,7 +758,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn('build-from-source: "true"', verify_cold_body)
         self.assertIn("fetch-preview-binary.sh", verify_cold_body)
 
-        sign_cold_body = job_body("linux_sign_action_cold")
+        sign_cold_body = extract_workflow_job_body(text, "linux_sign_action_cold")
         self.assertIn("needs: [scope]", sign_cold_body)
         self.assertNotIn("sign-action-cold-fixtures", sign_cold_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_cold_body)
@@ -781,7 +768,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
             sign_cold_body.index("id: sign_binary"),
         )
 
-        linux_body = job_body("linux")
+        linux_body = extract_workflow_job_body(text, "linux")
         self.assertIn("linux_sign_action_cold", linux_body)
         self.assertIn("linux_verify_proof_action_cold", linux_body)
 

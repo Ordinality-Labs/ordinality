@@ -11,8 +11,8 @@ from authority or evidence replay.
 from __future__ import annotations
 
 import sys
-from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any
 
 from docs.wire_cursor_common import ByteCursor, OffsetError, sha384_digest as sha384
 
@@ -144,7 +144,7 @@ class Cursor(ByteCursor):
         raw, start = self.take(8, field)
         return int.from_bytes(raw, "big"), start
 
-    def bytes_field(self, field: str, maximum: Optional[int] = None) -> tuple[bytes, int, int]:
+    def bytes_field(self, field: str, maximum: int | None = None) -> tuple[bytes, int, int]:
         length, length_at = self.uint32(field)
         if maximum is not None and length > maximum:
             raise PrimitiveError("Malformed", field, length_at)
@@ -385,7 +385,7 @@ def charge_pcc_work(work: list[int], amount: int, offset: int, limit: int = PCC_
 
 
 def decode_list_payload(payload: bytes, base: int, spec: Mapping[str, Any],
-                        work: Optional[list[int]] = None, work_limit: int = PCC_MAX_PROOF_WORK) -> list[bytes]:
+                        work: list[int] | None = None, work_limit: int = PCC_MAX_PROOF_WORK) -> list[bytes]:
     cursor = Cursor(payload, base)
     try:
         count, count_at = cursor.uint32(spec["name"])
@@ -394,7 +394,7 @@ def decode_list_payload(payload: bytes, base: int, spec: Mapping[str, Any],
         if work is not None:
             charge_pcc_work(work, count, count_at, work_limit)
         items = []
-        previous: Optional[bytes] = None
+        previous: bytes | None = None
         for _ in range(count):
             item, _, item_at = cursor.bytes_field(spec["name"])
             if previous is not None and previous >= item:
@@ -410,7 +410,7 @@ def decode_list_payload(payload: bytes, base: int, spec: Mapping[str, Any],
 
 
 def parse_pcc_record(body: bytes, base: int, version: int,
-                     work: Optional[list[int]] = None, work_limit: int = PCC_MAX_PROOF_WORK) -> dict[str, Any]:
+                     work: list[int] | None = None, work_limit: int = PCC_MAX_PROOF_WORK) -> dict[str, Any]:
     cursor = Cursor(body, base)
     try:
         kind, kind_at = cursor.uint64("record.kind")
@@ -531,7 +531,7 @@ def encode_pcc_envelope(records: Sequence[Mapping[str, Any]], version: int) -> b
     return bytes(prefix) + frame_bytes(checksum)
 
 
-def parse_pcc(data: bytes, verify_bindings: bool = True, expected_version: Optional[int] = None,
+def parse_pcc(data: bytes, verify_bindings: bool = True, expected_version: int | None = None,
               work_limit: int = PCC_MAX_PROOF_WORK) -> dict[str, Any]:
     if work_limit <= 0 or work_limit > PCC_MAX_PROOF_WORK:
         raise WireError("ERR_PCC_RESOURCE_LIMIT", "envelope.proofWork", 0)
@@ -604,7 +604,7 @@ def pcc_digest_preimage(record: Mapping[str, Any], digest_field: int) -> bytes:
 
 
 def compute_pcc_evidence_digest(records: Sequence[Mapping[str, Any]], kind: int, version: int,
-                                policy_bytes_override: Optional[bytes] = None) -> bytes:
+                                policy_bytes_override: bytes | None = None) -> bytes:
     record = record_by_kind(records, kind)
     if kind == 3:
         return domain_digest(DOMAIN_PROPOSAL_V1, pcc_digest_preimage(record, 9))
@@ -634,7 +634,7 @@ def compute_pcc_evidence_digest(records: Sequence[Mapping[str, Any]], kind: int,
     raise ValueError(f"unsupported PCC digest kind {kind}")
 
 
-def verify_pcc_bindings(parsed: Mapping[str, Any], policy_bytes_override: Optional[bytes] = None) -> dict[str, bytes]:
+def verify_pcc_bindings(parsed: Mapping[str, Any], policy_bytes_override: bytes | None = None) -> dict[str, bytes]:
     records = parsed["records"]
     version = int(parsed["version"])
     digest_fields = {3: 9, 4: 7, 5: 25, 6: 16, 7: 10, 8: 16, 9: 14, 10: 5}
@@ -723,7 +723,7 @@ def parse_evidence_descriptor(data: bytes) -> dict[str, Any]:
             raise WireError("ERR_WITNESS_EVIDENCE_BOUND", "entries", count_at)
         entries = []
         seen = set()
-        previous_key: Optional[tuple[int, int]] = None
+        previous_key: tuple[int, int] | None = None
         for _ in range(count):
             kind, kind_at = cursor.uint64("entry.kind")
             index, index_at = cursor.uint64("entry.index")
@@ -810,7 +810,7 @@ def validate_descriptor_requirements(parsed: Mapping[str, Any]) -> None:
             raise WireError("ERR_WITNESS_EVIDENCE_COVERAGE", f"evidence.kind.{EVIDENCE_KIND_NAMES[kind]}", int(parsed["offsets"]["entriesCount"]))
 
 
-def validate_descriptor_closure(parsed: Mapping[str, Any], resolver: Callable[[bytes], Optional[bytes]]) -> None:
+def validate_descriptor_closure(parsed: Mapping[str, Any], resolver: Callable[[bytes], bytes | None]) -> None:
     for entry in parsed["entries"]:
         inline = bytes(entry["inline"])
         content = bytes(entry["contentID"])
@@ -831,8 +831,8 @@ def evaluate_pcc_v2_protection(
     *,
     require_descriptor: bool = True,
     require_reconciliation: bool = True,
-    expected_strict: Optional[bool] = None,
-    resolver: Optional[Callable[[bytes], Optional[bytes]]] = None,
+    expected_strict: bool | None = None,
+    resolver: Callable[[bytes], bytes | None] | None = None,
 ) -> dict[str, Any]:
     if int(parsed["version"]) != 2:
         raise WireError("ERR_PCC_SCHEMA_VERSION", "tag", 0)

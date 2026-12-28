@@ -7,7 +7,7 @@ from pathlib import Path
 import json
 import re
 import sys
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from docs.prototypes.prototype_content_audit import (
     CLI_COMMAND_DIRS,

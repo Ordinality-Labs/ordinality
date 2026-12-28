@@ -7,20 +7,12 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from scripts.automation.harness_helpers import parse_kv
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 BASH = shutil.which("bash") or "bash"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
-
-
-def parse_kv(text: str) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if "=" in line:
-            key, value = line.split("=", 1)
-            parsed[key] = value
-    return parsed
 
 
 def extract_job_block(workflow_text: str, job_name: str) -> str:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guardrail: enforce canonical repo-root Python imports in scripts/ and docs/.
+"""Guardrail: enforce canonical repo-root Python imports, package markers, and modern typing in scripts/ and docs/.
 
 All first-party Python modules under ``scripts/`` and ``docs/`` are proper packages
 rooted at the repository root (configured via ``pyproject.toml``). This guardrail:
@@ -11,6 +11,8 @@ rooted at the repository root (configured via ``pyproject.toml``). This guardrai
    packages.
 3. Verifies that every directory under ``scripts/`` and ``docs/`` containing
    scanned Python files includes an ``__init__.py`` package marker.
+4. Rejects deprecated ``typing`` alias imports in favor of PEP 585 built-in /
+   ``collections.abc`` generics and PEP 604 union syntax (Python 3.11+).
 
 Usage:
   python3 scripts/check-python-imports.py                # scan scripts/ and docs/
@@ -53,10 +55,55 @@ _DYNAMIC_LOADER_TOKENS = (
     "__import__",
 )
 
+DEPRECATED_TYPING_ALIASES: dict[str, str] = {
+    "AbstractSet": "collections.abc.Set",
+    "AsyncGenerator": "collections.abc.AsyncGenerator",
+    "AsyncIterable": "collections.abc.AsyncIterable",
+    "AsyncIterator": "collections.abc.AsyncIterator",
+    "Awaitable": "collections.abc.Awaitable",
+    "Callable": "collections.abc.Callable",
+    "ChainMap": "collections.ChainMap",
+    "Collection": "collections.abc.Collection",
+    "Container": "collections.abc.Container",
+    "Coroutine": "collections.abc.Coroutine",
+    "Counter": "collections.Counter",
+    "DefaultDict": "collections.defaultdict",
+    "Deque": "collections.deque",
+    "Dict": "dict",
+    "FrozenSet": "frozenset",
+    "Generator": "collections.abc.Generator",
+    "Hashable": "collections.abc.Hashable",
+    "ItemsView": "collections.abc.ItemsView",
+    "Iterable": "collections.abc.Iterable",
+    "Iterator": "collections.abc.Iterator",
+    "KeysView": "collections.abc.KeysView",
+    "List": "list",
+    "Mapping": "collections.abc.Mapping",
+    "MappingView": "collections.abc.MappingView",
+    "Match": "re.Match",
+    "MutableMapping": "collections.abc.MutableMapping",
+    "MutableSequence": "collections.abc.MutableSequence",
+    "MutableSet": "collections.abc.MutableSet",
+    "Optional": "T | None",
+    "OrderedDict": "collections.OrderedDict",
+    "Pattern": "re.Pattern",
+    "Reversible": "collections.abc.Reversible",
+    "Sequence": "collections.abc.Sequence",
+    "Set": "set",
+    "Sized": "collections.abc.Sized",
+    "Tuple": "tuple",
+    "Type": "type",
+    "Union": "A | B",
+    "ValuesView": "collections.abc.ValuesView",
+}
+
 _PY_GAP = r"(?:\s|#[^\n]*|\\\r?\n)*"
 SYS_PATH_CANDIDATE_RE = re.compile(
     rf"\bpath\b(?:{_PY_GAP}\))*{_PY_GAP}\.{_PY_GAP}(?:insert|append)\b"
     rf"|\bfrom\b{_PY_GAP}\bsys\b{_PY_GAP}\bimport\b"
+)
+TYPING_IMPORT_CANDIDATE_RE = re.compile(
+    rf"\bfrom\b{_PY_GAP}\btyping\b{_PY_GAP}\bimport\b"
 )
 
 
@@ -72,6 +119,15 @@ def has_sys_path_mutation_candidate(source: str) -> bool:
 def has_dynamic_loader_candidate(source: str) -> bool:
     """Conservative prefilter: return True if source could invoke a banned dynamic loader."""
     return any(token in source for token in _DYNAMIC_LOADER_TOKENS)
+
+
+def has_deprecated_typing_candidate(source: str) -> bool:
+    """Conservative prefilter: return True if source could import deprecated ``typing`` aliases."""
+    if "typing" not in source:
+        return False
+    if TYPING_IMPORT_CANDIDATE_RE.search(source) is None:
+        return False
+    return any(alias in source for alias in DEPRECATED_TYPING_ALIASES)
 
 
 def _write_receipt(receipt_path: Path, payload: dict[str, object]) -> None:
@@ -220,7 +276,7 @@ def find_violations_in_source(
     file_dir: Path | None = None,
     local_modules: frozenset[str] | None = None,
 ) -> list[tuple[int, str]]:
-    """Return ``(line_no, message)`` violations for ``sys.path`` mutations, dynamic loaders, and bare local imports."""
+    """Return ``(line_no, message)`` violations for Python import guardrails."""
     try:
         tree = ast.parse(source, filename=display_path)
     except SyntaxError as exc:
@@ -276,6 +332,16 @@ def find_violations_in_source(
                         "(use canonical repo-root imports anchored at `scripts` or `docs`)",
                     )
                 )
+            if node.level == 0 and node.module == "typing":
+                for alias in node.names:
+                    replacement = DEPRECATED_TYPING_ALIASES.get(alias.name)
+                    if replacement is not None:
+                        violations.append(
+                            (
+                                node.lineno,
+                                f"deprecated `typing.{alias.name}` import; use `{replacement}` instead",
+                            )
+                        )
             if node.module == "sys":
                 for alias in node.names:
                     if alias.name == "path":
@@ -369,8 +435,9 @@ def check_file(
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Enforce canonical repo-root Python imports, package __init__.py markers, "
-            "and forbid runtime sys.path mutations and dynamic module loaders in scripts/ and docs/."
+            "Enforce canonical repo-root Python imports and package __init__.py markers, "
+            "and forbid runtime sys.path mutations, dynamic module loaders, and deprecated "
+            "typing alias imports in scripts/ and docs/."
         )
     )
     parser.add_argument(
@@ -417,14 +484,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if all_violations:
         print(
-            f"ERROR: Found {len(all_violations)} Python import hygiene violation(s):",
+            f"ERROR: Found {len(all_violations)} Python import guardrail violation(s):",
             file=sys.stderr,
         )
         for rel, line_no, message in all_violations:
             print(f"  {rel}:{line_no}: {message}", file=sys.stderr)
         print(
-            "Use static package-qualified imports (e.g. `from docs.m7 import ...` or `from scripts import ...`) "
-            "and ensure every Python directory under scripts/ and docs/ contains `__init__.py`.",
+            "Use static package-qualified imports (e.g. `from docs.m7 import ...` or `from scripts import ...`), "
+            "ensure every Python directory under scripts/ and docs/ contains `__init__.py`, and use "
+            "built-in generics / `T | None` and `collections.abc` instead of mutating sys.path, loading modules "
+            "dynamically at runtime, or importing deprecated `typing` aliases.",
             file=sys.stderr,
         )
         return 1
@@ -441,7 +510,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     print(
-        f"OK: 0 Python import hygiene violations across {len(files)} Python file(s)."
+        f"OK: 0 Python import guardrail violations across {len(files)} Python file(s)."
     )
     return 0
 

@@ -31,8 +31,8 @@ import os
 import posixpath
 import re
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Mapping
 
 from scripts.guard_git import (
     git_run,

@@ -3,6 +3,8 @@ import os
 import shutil
 import subprocess
 
+from scripts.automation.harness_helpers import git as _git
+
 
 def _write_executable(path, content):
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
@@ -24,16 +26,6 @@ def _write_text(path, content):
 
 def _shell_path(path):
     return str(path).replace("\\", "/")
-
-
-def _git(repo, *args):
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip()
 
 
 class PreCommitBinaryReplayHooksMixin:

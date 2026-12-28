@@ -3,8 +3,7 @@
 
 Checks contract semantics from M5-0.2 diagnostic JSON projections (not canonical
 proof bytes and not the production ``ord proof verify`` binary). Stdlib-only,
-deterministic, zero-write, and guarded against accidental network use.
-"""
+deterministic, zero-write, and guarded against accidental network use."""
 
 from __future__ import annotations
 
@@ -15,8 +14,9 @@ import re
 import socket
 import struct
 import sys
+from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any
 
 sys.dont_write_bytecode = True  # must precede the local fixture-reader import
 
