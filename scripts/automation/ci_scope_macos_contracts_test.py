@@ -136,22 +136,36 @@ class CiScopeMacosContractsMixin:
             "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-wire", "pqvcs-wire-proofs",
             "pqvcs-proof-verifier", "pqvcs-hosted-client", "pqvcs-test-git-shim",
         )
-        for job_body, subcmd, suffix in (
-            (macos_build_body, "cargo build", ""),
-            (macos_clippy_body, "cargo clippy", " -- -D warnings"),
-        ):
+        for job_body in (macos_build_body, macos_clippy_body):
             self.assertNotIn("--workspace --all-targets", job_body)
             self.assertIn("MACOS_TESTED_PACKAGES:", job_body)
-            self.assertIn(
-                f'{subcmd} --locked "${{macos_pkgs[@]}}" --lib --bins --tests --examples --message-format=json-render-diagnostics{suffix} >> "$CARGO_ACTIVE_UNITS_FILE"',
-                job_body,
-            )
-            self.assertIn(
-                f'{subcmd} --locked "${{macos_pkgs[@]}}" --lib --bins --tests --examples{suffix}',
-                job_body,
-            )
             for crate in macos_tested_crates:
                 self.assertIn(f"-p {crate}", job_body)
+        self.assertIn(
+            'cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"',
+            macos_clippy_body,
+        )
+        self.assertIn(
+            'cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples -- -D warnings',
+            macos_clippy_body,
+        )
+        self.assertNotIn("--examples", macos_build_body)
+        self.assertIn(
+            'macos_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"',
+            macos_build_body,
+        )
+        self.assertIn(
+            'cargo build --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"',
+            macos_build_body,
+        )
+        self.assertIn(
+            'cargo build --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            macos_build_body,
+        )
+        self.assertIn(
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            macos_build_body,
+        )
         for token in (
             "cargo nextest archive", "cargo nextest list", "macos-nextest-list.json",
             "compression-level: 0", "rust-target-macosbuild-",
