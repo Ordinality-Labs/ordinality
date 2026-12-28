@@ -1,0 +1,20 @@
+[package]
+name = "pqvcs-hosted-store-test-support"
+description = "Dev-only in-memory HostedStateStore test double for hosted service and M8 tests"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+test = true
+bench = false
+doctest = false
+
+[dependencies]
+pqvcs-hosted-store.workspace = true
+pqvcs-server-error.workspace = true
+pqvcs-server-foundation.workspace = true
+
+[lints]
+workspace = true
