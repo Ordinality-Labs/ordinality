@@ -294,8 +294,7 @@ pub fn format_dry_run_conflicts(
 /// no reachable strict descendants, allowing single-target rewrites to skip
 /// full-history traversal in O(1).
 fn all_view_roots_equal(view: &View, target: &ObjectId) -> bool {
-    &view.working_copy == target
-        && view.workspaces().iter().all(|(_, rev)| rev == target)
+    view.all_working_copies().all(|(_, rev)| rev == target)
         && view.branches().iter().all(|(_, rev)| rev == target)
         && view.tags().iter().all(|(_, rev)| rev == target)
 }
