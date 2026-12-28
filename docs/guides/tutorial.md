@@ -22,7 +22,7 @@ disposable directory in about five minutes:
 ## Prerequisites
 
 - An installed `ord` (or `ordinality`) binary—see the
-  [repository overview](../../README.md#install-prebuilt-binaries) for prebuilt
+  [repository overview](https://github.com/Ordinality-Labs/ordinality/blob/main/README.md#install-prebuilt-binaries) for prebuilt
   archives, Homebrew, installer scripts, or the GHCR evaluation container.
 - Git 2.34 or newer on `PATH` for Git colocation (optional—pass `--no-git` to
   `ord init` to run standalone).
