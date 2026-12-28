@@ -236,8 +236,9 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         "libc@0.2.191",
     );
     #[cfg(unix)]
-    assert!(
-        workspace_libc.is_empty(),
+    assert_eq!(
+        workspace_libc,
+        vec!["default,std"],
         "unexpected workspace target libc@0.2.191 feature set on Unix: {workspace_libc:?}"
     );
     let interim_clippy_args = [
@@ -257,6 +258,20 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
             "pqvcs-cli-no-build",
             &["-p", "pqvcs-cli", "-e", "no-build"][..],
         ),
+    ] {
+        let scope_libc = resolved_features(
+            &root,
+            precomputed.as_ref(),
+            scope_name,
+            scope_args,
+            "libc@0.2.191",
+        );
+        assert_eq!(
+            workspace_libc, scope_libc,
+            "target libc@0.2.191 feature drift in {scope_name}: workspace={workspace_libc:?}, {scope_name}={scope_libc:?}"
+        );
+    }
+    for (scope_name, scope_args) in [
         (
             "pqvcs-sign-no-build",
             &["-p", "pqvcs-sign", "-e", "no-build"][..],
@@ -277,9 +292,9 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
             scope_args,
             "libc@0.2.191",
         );
-        assert_eq!(
-            workspace_libc, scope_libc,
-            "target libc@0.2.191 feature drift in {scope_name}: workspace={workspace_libc:?}, {scope_name}={scope_libc:?}"
+        assert!(
+            scope_libc.is_empty(),
+            "unexpected getrandom-only target libc@0.2.191 feature set in {scope_name}: {scope_libc:?}"
         );
     }
 
