@@ -677,7 +677,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     assert_eq!(hosted_help.status.code(), Some(0));
     let hosted_help_text = String::from_utf8_lossy(&hosted_help.stdout);
     assert!(
-        hosted_help_text.contains("Usage: ord hosted"),
+        hosted_help_text.contains("Usage: ord hosted")
+            || hosted_help_text.contains("Usage: ord.exe hosted"),
         "expected `ord hosted --help` to work:\n{hosted_help_text}"
     );
 
