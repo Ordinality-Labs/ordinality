@@ -39,7 +39,7 @@ aws-lc-rs = { workspace = true, optional = true }
 pqvcs-hosted-net = { workspace = true, optional = true }
 pqvcs-hosted-service = { path = "../pqvcs-hosted-service", default-features = false, optional = true }
 pqvcs-hosted-store = { workspace = true, optional = true }
-pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false, optional = true }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false, features = ["storage"], optional = true }
 pqvcs-server-error = { workspace = true, optional = true }
 pqvcs-server-foundation = { workspace = true, optional = true }
 pqvcs-server-hosted = { workspace = true, optional = true }

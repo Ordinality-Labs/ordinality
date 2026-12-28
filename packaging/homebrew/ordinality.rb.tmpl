@@ -13,6 +13,11 @@ class Ordinality < Formula
         url "https://github.com/__REPO__/releases/download/__TAG__/pqvcs-sign-__TAG__-x86_64-apple-darwin.tar.gz"
         sha256 "__SIGN_MACOS_X64_SHA256__"
       end
+
+      resource "ord-tui" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/ord-tui-__TAG__-x86_64-apple-darwin.tar.gz"
+        sha256 "__TUI_MACOS_X64_SHA256__"
+      end
     end
 
     on_arm do
@@ -22,6 +27,11 @@ class Ordinality < Formula
       resource "pqvcs-sign" do
         url "https://github.com/__REPO__/releases/download/__TAG__/pqvcs-sign-__TAG__-aarch64-apple-darwin.tar.gz"
         sha256 "__SIGN_MACOS_ARM64_SHA256__"
+      end
+
+      resource "ord-tui" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/ord-tui-__TAG__-aarch64-apple-darwin.tar.gz"
+        sha256 "__TUI_MACOS_ARM64_SHA256__"
       end
     end
   end
@@ -35,6 +45,11 @@ class Ordinality < Formula
         url "https://github.com/__REPO__/releases/download/__TAG__/pqvcs-sign-__TAG__-x86_64-unknown-linux-gnu.tar.gz"
         sha256 "__SIGN_LINUX_X64_SHA256__"
       end
+
+      resource "ord-tui" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/ord-tui-__TAG__-x86_64-unknown-linux-gnu.tar.gz"
+        sha256 "__TUI_LINUX_X64_SHA256__"
+      end
     end
 
     on_arm do
@@ -44,6 +59,11 @@ class Ordinality < Formula
       resource "pqvcs-sign" do
         url "https://github.com/__REPO__/releases/download/__TAG__/pqvcs-sign-__TAG__-aarch64-unknown-linux-gnu.tar.gz"
         sha256 "__SIGN_LINUX_ARM64_SHA256__"
+      end
+
+      resource "ord-tui" do
+        url "https://github.com/__REPO__/releases/download/__TAG__/ord-tui-__TAG__-aarch64-unknown-linux-gnu.tar.gz"
+        sha256 "__TUI_LINUX_ARM64_SHA256__"
       end
     end
   end
@@ -73,6 +93,10 @@ class Ordinality < Formula
       fish_completion.install "completions/pqvcs-sign.fish" if File.exist?("completions/pqvcs-sign.fish")
       man1.install Dir["share/man/man1/*.1"] if Dir.exist?("share/man/man1")
     end
+
+    resource("ord-tui").stage do
+      bin.install "ord-tui"
+    end
   end
 
   test do
@@ -80,5 +104,8 @@ class Ordinality < Formula
     assert_match '"product":"Ordinality"', output
     assert_match '"ok":true', output
     assert_match version.to_s, shell_output("#{bin}/pqvcs-sign --version")
+    tui_output = shell_output("#{bin}/ord-tui --version --json")
+    assert_match '"product":"ord-tui"', tui_output
+    assert_match '"ok":true', tui_output
   end
 end

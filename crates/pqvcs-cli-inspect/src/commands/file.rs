@@ -1,7 +1,9 @@
 //! `ord file {annotate, show, list, search}` and top-level alias `ord blame`.
 //!
-//! Every subcommand opens the repository with [`LockMode::Read`], takes no
-//! working-copy Snapshot, and never records an Operation.
+//! Every subcommand opens the repository with [`LockMode::Read`], never
+//! persists a working-copy Snapshot, and never records an Operation. When the
+//! target revset resolves to `@`, unsaved working-copy edits are scanned into
+//! an ephemeral [`ScanOverlayStore`](crate::wc::overlay::ScanOverlayStore).
 //!
 //! - `ord file annotate` / `ord blame`: walks the revision DAG read-only to
 //!   attribute each line of a file to the revision and cryptographic signer or
@@ -61,11 +63,13 @@ use super::log::{
     format_time, hex_prefix, prefix, print, print_paged, warn_unreadable_key, Listing,
     CHANGE_PREFIX, HEX_PREFIX,
 };
+use super::wc_overlay::resolve_read_only_revision;
 use super::RunContext;
 use crate::display::{display_width, escape, pad_right_display_width};
 use crate::error::CliError;
 use crate::json;
 use crate::repo::{LockMode, Repo};
+#[cfg(test)]
 use crate::revset;
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::wc::state::Entry;
@@ -216,8 +220,12 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     )?;
     let idx = super::open_index_read_only(&repo)?;
     super::warn_if_git_stale(ctx, &repo, &idx);
-    let mut listing = Listing::open_with_presentation(
+    let path_scope = [join_names(&names)];
+    let resolved =
+        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &path_scope)?;
+    let mut listing = Listing::open_with_store_and_presentation(
         &repo,
+        &resolved.overlay,
         &idx,
         |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
@@ -234,7 +242,8 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         &idx,
         &mut listing,
         &names,
-        args.revision.as_deref(),
+        resolved.rev_id,
+        resolved.persisted_wc_rev_id.as_ref(),
         range,
         blame_options,
     )?;
@@ -296,18 +305,20 @@ struct PreparedAnnotate {
     rev_meta: Vec<RevisionMeta>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_annotate<S: ObjectStore>(
     repo: &Repo,
     idx: &crate::ops::OpIndex,
     listing: &mut Listing<'_, S>,
     names: &[Vec<u8>],
-    revision: Option<&str>,
+    rev_id: ObjectId,
+    persisted_wc_rev_id: Option<&ObjectId>,
     range: Option<(usize, usize)>,
     blame_options: BlameOptions,
 ) -> Result<PreparedAnnotate, CliError> {
-    let rev_id = resolve_revision(repo, idx, revision)?;
+    let store = listing.store;
     let mut change_cache: HashMap<ObjectId, Rc<Change>> = HashMap::new();
-    let mut tree_cache = TreeCache::new(repo.store());
+    let mut tree_cache = TreeCache::new(store);
 
     let target_change = Rc::new(listing.change(&rev_id)?);
     change_cache.insert(rev_id.clone(), Rc::clone(&target_change));
@@ -326,7 +337,7 @@ fn prepare_annotate<S: ObjectStore>(
     }
 
     let target_bytes = Rc::new(pqvcs_cli_engine::commands::diff_core::read_file_compact(
-        repo.store(),
+        store,
         &target_blob_id,
     )?);
     if is_binary_content(&target_bytes) {
@@ -349,7 +360,7 @@ fn prepare_annotate<S: ObjectStore>(
 
     let attributed = if start_idx >= end_exclusive {
         blame_dag_runs_with_options(
-            repo.store(),
+            store,
             &mut change_cache,
             &mut tree_cache,
             &mut BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES),
@@ -362,7 +373,7 @@ fn prepare_annotate<S: ObjectStore>(
         let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
         blob_cache.insert(target_blob_id, Rc::clone(&target_bytes));
         blame_dag_runs_with_options(
-            repo.store(),
+            store,
             &mut change_cache,
             &mut tree_cache,
             &mut blob_cache,
@@ -385,7 +396,19 @@ fn prepare_annotate<S: ObjectStore>(
                 loaded
             }
         };
-        let (time, signer, _tag) = listing.revision_origin(origin_id, &change);
+        let (time, signer, _tag) = if origin_id == &rev_id
+            && let Some(persisted_id) = persisted_wc_rev_id
+        {
+            if idx.creator(origin_id).is_some() {
+                listing.revision_origin(origin_id, &change)
+            } else if idx.creator(persisted_id).is_some() {
+                listing.revision_origin(persisted_id, &change)
+            } else {
+                (change.time, "working copy (unsaved)".to_owned(), "")
+            }
+        } else {
+            listing.revision_origin(origin_id, &change)
+        };
         let origin_path = attributed
             .origin_path(idx_pos)
             .map_or_else(|| target_path.clone(), <[u8]>::to_vec);
@@ -545,7 +568,17 @@ pub(crate) fn annotate_with_listing_options<S: ObjectStore>(
     as_json: bool,
     blame_options: BlameOptions,
 ) -> Result<String, CliError> {
-    let prepared = prepare_annotate(repo, idx, listing, names, revision, range, blame_options)?;
+    let rev_id = revset::resolve(repo, idx, revision.unwrap_or("@"))?;
+    let prepared = prepare_annotate(
+        repo,
+        idx,
+        listing,
+        names,
+        rev_id,
+        None,
+        range,
+        blame_options,
+    )?;
     let path_bytes = join_names(names);
     if as_json {
         let rev_hex = hex::encode(prepared.rev_id.digest());
@@ -613,10 +646,18 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     let idx = super::open_index_read_only(&repo)?;
     super::warn_if_git_stale(ctx, &repo, &idx);
-    let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(repo.store(), &rev_id)?;
+    let path_scope = [join_names(&names)];
+    let resolved =
+        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &path_scope)?;
+    let change = load_change(&resolved.overlay, &resolved.rev_id)?;
 
-    let Some((kind, target_id)) = tree_path::lookup(&repo, &change.tree, &names)? else {
+    let Some((kind, target_id)) = tree_path::lookup_in_store(
+        &resolved.overlay,
+        &change.tree,
+        &names,
+        repo.config().name_folding(),
+    )?
+    else {
         return Err(CliError::PathNotFound(join_names(&names)));
     };
     if kind == EntryKind::Conflict {
@@ -629,7 +670,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(CliError::NotAFile(join_names(&names)));
     }
 
-    let mut reader = open_file(repo.store(), &target_id)?;
+    let mut reader = open_file(&resolved.overlay, &target_id)?;
     let mut out = ctx.stdout_writer();
     while let Some(chunk) = reader.next_chunk()? {
         match out.write_all(chunk) {
@@ -649,9 +690,11 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths, folding)?;
     let idx = super::open_index_read_only(&repo)?;
     super::warn_if_git_stale(ctx, &repo, &idx);
-    let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(repo.store(), &rev_id)?;
-    let entries = flatten_revision_tree(&repo, &change.tree)?;
+    let resolved =
+        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &filters)?;
+    let rev_id = resolved.rev_id;
+    let change = load_change(&resolved.overlay, &rev_id)?;
+    let entries = flatten_revision_tree(&resolved.overlay, &change.tree)?;
     let resolved_filters = resolve_path_filters(&entries, &filters, folding)?;
 
     let matched_entries: Vec<(&[u8], &Entry)> = entries
@@ -721,22 +764,14 @@ struct RevisionMeta {
     origin_path: Vec<u8>,
 }
 
-fn resolve_revision(
-    repo: &Repo,
-    idx: &crate::ops::OpIndex,
-    revision: Option<&str>,
-) -> Result<ObjectId, CliError> {
-    revset::resolve(repo, idx, revision.unwrap_or("@"))
-}
-
 fn flatten_revision_tree(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     tree_id: &ObjectId,
 ) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
-    let tree_bytes = repo.store().get(tree_id)?;
+    let tree_bytes = store.get(tree_id)?;
     let tree = Tree::decode(&tree_bytes).map_err(KernelError::from)?;
     let mut entries = BTreeMap::new();
-    flatten(repo.store(), &tree, &mut entries, None, EmptyDirs::Omit)?;
+    flatten(store, &tree, &mut entries, None, EmptyDirs::Omit)?;
     Ok(entries)
 }
 
