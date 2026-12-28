@@ -56,6 +56,17 @@ impl FastPath {
         Verbosity::from_flags(self.quiet && !self.json, self.verbose)
     }
 
+    pub(super) fn startup_prefs_mode(&self) -> StartupPrefsMode {
+        match &self.command {
+            FastPathCommand::Version
+            | FastPathCommand::ConfigPath { .. }
+            | FastPathCommand::ConfigGet { .. } => StartupPrefsMode::None,
+            FastPathCommand::Status { .. } | FastPathCommand::ConfigList { .. } => {
+                StartupPrefsMode::Repository
+            }
+        }
+    }
+
     pub(super) fn json_command(&self) -> Option<&'static str> {
         self.json.then_some(match &self.command {
             FastPathCommand::Version => "version",
@@ -505,29 +516,40 @@ pub(super) fn execute_fast_path_binary(
         return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
     }
     let is_json = fast.is_json();
-    let startup = if fast.command == FastPathCommand::Version {
-        StartupUiContext::default()
-    } else if is_json {
+    let prefs_mode = fast.startup_prefs_mode();
+    let startup = if is_json || prefs_mode == StartupPrefsMode::None {
         StartupUiContext {
             ui_prefs: pqvcs_cli_runtime::term::UiPreferences::default(),
-            resolved_ctx: startup_state
-                .take_matching_context(&fast.change_dir, fast.repository.as_deref()),
+            resolved_ctx: (fast.command != FastPathCommand::Version)
+                .then(|| {
+                    startup_state
+                        .take_matching_context(&fast.change_dir, fast.repository.as_deref())
+                })
+                .flatten(),
         }
     } else {
-        startup_state.load_ui_preferences(
-            &fast.change_dir,
-            fast.repository.as_deref(),
-            StartupPrefsMode::Repository,
+        startup_state.load_ui_preferences(&fast.change_dir, fast.repository.as_deref(), prefs_mode)
+    };
+    let presentation = if is_json {
+        Presentation {
+            verbosity: fast.verbosity(),
+            ..Presentation::json()
+        }
+    } else if prefs_mode == StartupPrefsMode::None {
+        Presentation {
+            verbosity: fast.verbosity(),
+            ..Presentation::plain()
+        }
+    } else {
+        Presentation::resolve_with_prefs(
+            fast.color,
+            fast.no_pager,
+            None,
+            false,
+            fast.verbosity(),
+            &startup.ui_prefs,
         )
     };
-    let presentation = Presentation::resolve_with_prefs(
-        fast.color,
-        fast.no_pager,
-        None,
-        is_json,
-        fast.verbosity(),
-        &startup.ui_prefs,
-    );
     let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
     let result = run_fast_path(
         fast,
