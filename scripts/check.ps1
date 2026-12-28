@@ -1752,6 +1752,7 @@ try {
         if ($ciStaticClippyNoDefault) {
             Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } }
             Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } }
+            Record-CargoJsonUnits "cargo clippy (pkcs11)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-platform-signers -p pqvcs-keystore -p pqvcs-sign --features pkcs11 --lib --bins --tests @clippyMessageFormatArgs -- -D warnings } }
         } else {
             Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
         }
@@ -2006,6 +2007,7 @@ try {
                 Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } } -NoExit
                 if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
                 if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
+                if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pkcs11)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-platform-signers -p pqvcs-keystore -p pqvcs-sign --features pkcs11 --lib --bins --tests @clippyMessageFormatArgs -- -D warnings } } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
             } else {
                 Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
             }
@@ -2296,10 +2298,8 @@ try {
         Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
-    # Scope secondary feature passes to feature-affected targets: fault-injection
-    # (pqvcs-cli-wc/git/cli), --no-default-features (mldsa-context-gated crates
-    # pqvcs-kernel/sign/keystore; CLI crates enforced by check-cli-mldsa-cfg.py),
-    # and pqvcs-sign's opt-in https-transport feature.
+    # Scope secondary passes to feature-affected targets: fault-injection,
+    # --no-default-features (pqvcs-kernel/sign/keystore), https-transport, and pkcs11.
     if ($localClippyExit -eq 0 -and (Test-StepEnabled "ClippyFaultHostedClient")) {
         Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
@@ -2307,10 +2307,8 @@ try {
     if ($localClippyExit -eq 0 -and (Test-StepEnabled "ClippyNoDefault")) {
         Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
-        if ($localClippyExit -eq 0) {
-            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } } -NoExit
-            if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
-        }
+        if ($localClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } } -NoExit; if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode } }
+        if ($localClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pkcs11)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-platform-signers -p pqvcs-keystore -p pqvcs-sign --features pkcs11 --lib --bins --tests @clippyMessageFormatArgs -- -D warnings } } -NoExit; if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode } }
     }
     if ($localClippyExit -eq 0 -and (Test-StepEnabled "BuildFirewall")) {
         Record-CargoJsonUnits "cargo clippy (pqvcs-build-firewall provenance)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-build-firewall --all-targets --features provenance @clippyMessageFormatArgs -- -D warnings } } -NoExit
@@ -2891,6 +2889,7 @@ try {
             }
             if (Test-StepEnabled "DocTests") { Step "cargo test --doc" { Invoke-DocTests } }
             if (-not $Quick) { Step-TestRun "cargo nextest run (pqvcs-sign https-transport)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-sign --features https-transport --lib --test integration } }
+            if (-not $Quick) { Step-TestRun "cargo nextest run (pkcs11)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-platform-signers -p pqvcs-keystore -p pqvcs-sign --features pkcs11 --lib --tests } }
             Step-TestRun "cargo nextest run (pqvcs-build-firewall provenance)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-build-firewall --features provenance --test integration -E 'test(at_c20_provenance) | test(provenance_bounded_reads)' }
         }
         if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) { Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS } }
@@ -2904,6 +2903,7 @@ try {
             Step-TestRun "cargo test (no default features, integration backend_ tests)" { cargo test @cargoWrapperArgs --locked @interimTests --test integration --test unit_backend --test backend_integration backend_ }
             Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
             Step-TestRun "cargo test (pqvcs-sign https-transport)" { cargo test @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --test integration }
+            Step-TestRun "cargo test (pkcs11)" { cargo test @cargoWrapperArgs --locked -p pqvcs-platform-signers -p pqvcs-keystore -p pqvcs-sign --features pkcs11 --lib --tests }
             Step-TestRun "cargo test (pqvcs-build-firewall provenance)" { cargo test @cargoWrapperArgs --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads }
         }
     }

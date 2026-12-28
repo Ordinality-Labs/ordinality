@@ -633,7 +633,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn(r"\.symtab", text)
         self.assertIn(r"\.strtab", text)
         self.assertIn("15728640", text)
-        self.assertIn("pqvcs-sign/https-transport", text)
+        self.assertIn("pqvcs-sign/https-transport,pqvcs-sign/pkcs11", text)
         self.assertIn('"https_transport":true', text)
         self.assertIn("5505024", text)
 
@@ -647,7 +647,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("readelf -SW", dockerfile_text)
         self.assertIn("15728640", dockerfile_text)
         self.assertIn("14680064", dockerfile_text)
-        self.assertIn("pqvcs-sign/https-transport", dockerfile_text)
+        self.assertIn("pqvcs-sign/https-transport,pqvcs-sign/pkcs11", dockerfile_text)
         self.assertIn("4456448", dockerfile_text)
         self.assertIn("5505024", dockerfile_text)
 
@@ -674,7 +674,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         win_x64_body = extract_workflow_job_body(
             text, "build_windows", workflow_label="preview-release.yml"
         )
-        self.assertIn("-Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport'", win_x64_body)
+        self.assertIn("-Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport,pqvcs-sign/pkcs11'", win_x64_body)
         self.assertIn("ord.exe hosted --help", win_x64_body)
         for sub in hosted_subcommands:
             self.assertIn(sub, win_x64_body)

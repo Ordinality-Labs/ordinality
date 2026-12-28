@@ -939,7 +939,7 @@ exit 1
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
             "-C link-arg=-Wl,-z,pack-relative-relocs", "readelf -d", "(RELR)", "(RELRSZ)",
             "readelf -SW", r"\.symtab", r"\.strtab",
-            "--features pqvcs-cli/hosted-client,pqvcs-sign/https-transport",
+            "--features pqvcs-cli/hosted-client,pqvcs-sign/https-transport,pqvcs-sign/pkcs11",
             '"https_transport":true', '"https_transport":false',
             "pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz", "15728640", "14680064", "4456448", "5505024",
         ):
@@ -957,7 +957,7 @@ exit 1
             self.assertIn(token, offline_step)
 
         sign_text = SIGN_ACTION_YML.read_text(encoding="utf-8")
-        for token in ("build-from-source:", "--features https-transport", "fetch-release-binary.sh", "--allow-fallback", "steps.download.outputs.used-binary != 'true'"):
+        for token in ("build-from-source:", "--features https-transport,pkcs11", "fetch-release-binary.sh", "--allow-fallback", "steps.download.outputs.used-binary != 'true'"):
             self.assertIn(token, sign_text)
         # Ensure INPUT_KEY is not passed to the Download step.
         download_block = sign_text.split("- name: Download and verify prebuilt pqvcs-sign", 1)[1].split(
@@ -973,14 +973,14 @@ exit 1
 
         # Cargo.toml must keep publish = false.
         self.assertIn("publish = false", (ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-        # install-ord.sh and install-ord.ps1 source builds must enable pqvcs-sign/https-transport.
-        self.assertIn("pqvcs-sign/https-transport", INSTALL_SH.read_text(encoding="utf-8"))
+        # install-ord.sh and install-ord.ps1 source builds must enable pqvcs-sign/https-transport and pqvcs-sign/pkcs11.
+        self.assertIn("pqvcs-sign/https-transport,pqvcs-sign/pkcs11", INSTALL_SH.read_text(encoding="utf-8"))
 
         # install-ord.ps1 must support all 6 targets, -FromSource, -Version, SHA256SUMS,
         # prebuilt pqvcs-sign, and default gh attestation verification with -SkipAttestation.
         ps1_text = INSTALL_PS1.read_text(encoding="utf-8")
         for token in (
-            "pqvcs-sign/https-transport", "[switch]$FromSource", "[switch]$SkipAttestation",
+            "pqvcs-sign/https-transport", "pqvcs-sign/pkcs11", "[switch]$FromSource", "[switch]$SkipAttestation",
             '[string]$Version = "latest"', "SHA256SUMS", "Get-FileHash",
             "Get-PrebuiltReleaseBinary 'pqvcs-sign'", "Test-ArchiveAttestation",
             "attestation verify", "--repo",

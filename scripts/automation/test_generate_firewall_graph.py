@@ -550,6 +550,7 @@ class CiBuildOverlapContractTest(unittest.TestCase):
                     "rustix v1.1.6\\talloc,fs,process,std (*)",
                     "libc v0.2.191\\t",
                     "pqvcs-platform-signers v0.1.0 (/workspace/crates/pqvcs-platform-signers)\\tdefault,mldsa-context",
+                    "pqvcs-keystore v0.1.0 (/workspace/crates/pqvcs-keystore)\\tdefault,mldsa-context",
                     "pqvcs-kernel v0.1.0 (/workspace/crates/pqvcs-kernel)\\tdefault,mldsa-context",
                     "clap_builder v4.6.10\\tcolor,error-context,help,std,suggestions,unstable-ext,usage",
                     "serde_core v1.0.230\\tresult,std",

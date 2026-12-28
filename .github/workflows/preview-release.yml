@@ -124,7 +124,7 @@ jobs:
               export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
               ;;
           esac
-          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport,pqvcs-sign/pkcs11
           "./target/${TARGET}/release-dist/ord" --version
           "./target/${TARGET}/release-dist/ord" hosted --help | grep -Fq "login"
           "./target/${TARGET}/release-dist/pqvcs-sign" --version
@@ -226,7 +226,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
-          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport,pqvcs-sign/pkcs11
           "./target/${TARGET}/release-dist/ord" --version
           "./target/${TARGET}/release-dist/ord" hosted --help | grep -Fq "login"
           "./target/${TARGET}/release-dist/pqvcs-sign" --version
@@ -287,7 +287,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add aarch64-pc-windows-msvc
-          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
+          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport,pqvcs-sign/pkcs11
           cargo build --locked --release --manifest-path sidecars/ord-tui/Cargo.toml --target aarch64-pc-windows-msvc --bin ord-tui
           ./target/aarch64-pc-windows-msvc/release-dist/ord.exe --version
           hosted_help="$(./target/aarch64-pc-windows-msvc/release-dist/ord.exe hosted --help)"
@@ -388,7 +388,7 @@ jobs:
             -PeSummaryOut "record-${{ matrix.env }}.pe.txt" `
             -SignPeSummaryOut "record-${{ matrix.env }}.pqvcs-sign.pe.txt" `
             -Profile release-dist `
-            -Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport' `
+            -Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport,pqvcs-sign/pkcs11' `
             @binArgs
           if ('${{ matrix.env }}' -eq 'a') {
             & .\dist-windows\ord.exe --version

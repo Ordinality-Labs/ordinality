@@ -32,7 +32,7 @@ RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-rel
             ord_limit=14680064; \
             sign_limit=4456448; \
         else \
-            cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport; \
+            cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport,pqvcs-sign/pkcs11; \
             sign_json="$(target/release-dist/pqvcs-sign --version --json)"; \
             printf "%s\n" "$sign_json"; \
             printf "%s\n" "$sign_json" | grep -Fq "\"https_transport\":true" || { echo "Expected https_transport:true for standard container build" >&2; exit 1; }; \
