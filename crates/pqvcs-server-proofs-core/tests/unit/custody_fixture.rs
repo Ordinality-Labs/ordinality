@@ -254,7 +254,6 @@ impl Fx {
     pub(crate) fn decode(&self) -> Result<GenesisContainer, RecordError> {
         GenesisContainer::decode(&self.bytes(), &ProfileSet::all(), &hasher)
     }
-    #[allow(dead_code)]
     pub(crate) fn with_g(mut self, name: &str, value: Vec<u8>) -> Self {
         self.g = self.g.with(name, value);
         self
