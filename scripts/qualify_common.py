@@ -12,8 +12,9 @@ import copy
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 SHA384_RE = re.compile(r"^sha384:[0-9a-f]{96}$")
 
