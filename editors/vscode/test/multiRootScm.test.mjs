@@ -11,6 +11,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(EXTENSION_DIR, "..", "..");
 const EXTENSION_JS_PATH = path.join(EXTENSION_DIR, "out", "extension.js");
+const RECOVERY_COMMANDS_JS_PATH = path.join(
+  EXTENSION_DIR,
+  "out",
+  "recoveryCommands.js"
+);
 const PROVIDERS_JS_PATH = path.join(EXTENSION_DIR, "out", "providers.js");
 const ORD_BIN = path.join(
   REPO_ROOT,
@@ -217,6 +222,7 @@ function createMultiRootVscodeMock({ folders, executablePath }) {
 function withMockedVscode(vscodeMock, fn) {
   const originalLoad = Module._load;
   delete require.cache[EXTENSION_JS_PATH];
+  delete require.cache[RECOVERY_COMMANDS_JS_PATH];
   delete require.cache[PROVIDERS_JS_PATH];
   Module._load = function patchedLoad(request, parent, isMain) {
     if (request === "vscode") {
@@ -232,6 +238,7 @@ function withMockedVscode(vscodeMock, fn) {
     .finally(() => {
       Module._load = originalLoad;
       delete require.cache[EXTENSION_JS_PATH];
+      delete require.cache[RECOVERY_COMMANDS_JS_PATH];
       delete require.cache[PROVIDERS_JS_PATH];
     });
 }
@@ -338,6 +345,162 @@ test("multi-root workspace discovers .ord repos, registers native SCM + QuickDif
       assert.equal(scA.disposed, false);
 
       // Cleanup subscriptions
+      for (const sub of context.subscriptions) {
+        sub.dispose?.();
+      }
+    });
+  } finally {
+    if (prevKeyDir === undefined) {
+      delete process.env.PQVCS_KEY_DIR;
+    } else {
+      process.env.PQVCS_KEY_DIR = prevKeyDir;
+    }
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, resolveConflict) preview, confirm, and target owning repo", async () => {
+  assert.ok(fs.existsSync(ORD_BIN), `expected built ord binary at ${ORD_BIN}`);
+
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-vscode-multiroot-rec-"));
+  const repoA = path.join(base, "repo-a");
+  const repoB = path.join(base, "repo-b");
+  const keyDir = path.join(base, "keys");
+  fs.mkdirSync(repoA, { recursive: true });
+  fs.mkdirSync(repoB, { recursive: true });
+  fs.mkdirSync(keyDir, { recursive: true });
+  if (process.platform !== "win32") {
+    fs.chmodSync(keyDir, 0o700);
+  }
+
+  const prevKeyDir = process.env.PQVCS_KEY_DIR;
+  process.env.PQVCS_KEY_DIR = keyDir;
+
+  const runOrd = (cwd, args) =>
+    execFileSync(ORD_BIN, args, { cwd, env: process.env, encoding: "utf8" });
+
+  try {
+    // Repo A: two saved revisions so we can test undo, redo, op restore, and conflict resolution
+    runOrd(repoA, ["init", "--no-git", "--non-interactive"]);
+    fs.writeFileSync(path.join(repoA, "a.txt"), "a-v1\n");
+    runOrd(repoA, ["save", "-m", "a v1", "--non-interactive"]);
+    fs.writeFileSync(path.join(repoA, "a.txt"), "a-v2\n");
+    runOrd(repoA, ["save", "-m", "a v2", "--non-interactive"]);
+
+    // Repo B: two modified files so we can verify discardFile targets only the clicked file in repoB
+    runOrd(repoB, ["init", "--no-git", "--non-interactive"]);
+    fs.writeFileSync(path.join(repoB, "b1.txt"), "b1-v1\n");
+    fs.writeFileSync(path.join(repoB, "b2.txt"), "b2-v1\n");
+    runOrd(repoB, ["save", "-m", "b v1", "--non-interactive"]);
+    fs.writeFileSync(path.join(repoB, "b1.txt"), "b1-dirty\n");
+    fs.writeFileSync(path.join(repoB, "b2.txt"), "b2-dirty\n");
+
+    const harness = createMultiRootVscodeMock({
+      folders: [repoA, repoB],
+      executablePath: ORD_BIN,
+    });
+
+    await withMockedVscode(harness.vscodeMock, async ({ activate }) => {
+      const providers = require(PROVIDERS_JS_PATH);
+      const context = { subscriptions: [] };
+      activate(context);
+
+      // 1. Discard single file in repoB via SCM ResourceState while repoA is active
+      const discardCmd = harness.registeredCommands.get("ordinality.discardFile");
+      assert.ok(discardCmd);
+      const b1State = {
+        resourceUri: harness.vscodeMock.Uri.file(path.join(repoB, "b1.txt")),
+      };
+
+      // Cancel first -> file must remain dirty
+      harness.setNextWarningResponse(undefined);
+      await discardCmd(b1State);
+      assert.equal(fs.readFileSync(path.join(repoB, "b1.txt"), "utf8"), "b1-dirty\n");
+
+      // Confirm -> only b1.txt in repoB is restored; b2.txt remains dirty
+      harness.setNextWarningResponse("Discard Changes");
+      await discardCmd(b1State);
+      assert.equal(fs.readFileSync(path.join(repoB, "b1.txt"), "utf8"), "b1-v1\n");
+      assert.equal(fs.readFileSync(path.join(repoB, "b2.txt"), "utf8"), "b2-dirty\n");
+
+      // 2. General undo & redo on repoA (undoing an unsaved edit and redoing it)
+      const undoCmd = harness.registeredCommands.get("ordinality.undo");
+      const redoCmd = harness.registeredCommands.get("ordinality.redo");
+      assert.ok(undoCmd && redoCmd);
+
+      fs.writeFileSync(path.join(repoA, "a.txt"), "a-v3-unsaved\n");
+      harness.setNextWarningResponse("Execute Undo");
+      await undoCmd(repoA);
+      assert.equal(fs.readFileSync(path.join(repoA, "a.txt"), "utf8"), "a-v2\n");
+
+      harness.setNextWarningResponse("Execute Redo");
+      await redoCmd(repoA);
+      assert.equal(
+        fs.readFileSync(path.join(repoA, "a.txt"), "utf8"),
+        "a-v3-unsaved\n"
+      );
+
+      // 3. Operation Log restore on repoA via OpLogTreeItem
+      const opLogJson = JSON.parse(
+        runOrd(repoA, ["--json", "op", "log", "-n", "20"])
+      );
+      const saveOps = opLogJson.data.operations.filter(
+        (op) => op.op_type === "save"
+      );
+      const saveV1 = saveOps[saveOps.length - 1];
+      assert.ok(saveV1);
+
+      const restoreOpCmd = harness.registeredCommands.get(
+        "ordinality.restoreOperation"
+      );
+      assert.ok(restoreOpCmd);
+      const opItem = new providers.OpLogTreeItem(saveV1, repoA);
+      harness.setNextWarningResponse("Restore Operation");
+      await restoreOpCmd(opItem);
+      assert.equal(fs.readFileSync(path.join(repoA, "a.txt"), "utf8"), "a-v1\n");
+
+      // 4. Conflict resolution on repoB via ConflictTreeItem
+      runOrd(repoB, ["restore", "--", "b2.txt"]);
+      runOrd(repoB, ["branch", "create", "left"]);
+      runOrd(repoB, ["switch", "left", "--non-interactive"]);
+      fs.writeFileSync(path.join(repoB, "b1.txt"), "left-change\n");
+      runOrd(repoB, ["save", "-m", "left edit", "--non-interactive"]);
+
+      const logB = JSON.parse(runOrd(repoB, ["--json", "log", "--all", "-n", "20"]));
+      const baseB = logB.data.revisions.find((r) => r.description.includes("b v1"));
+      assert.ok(baseB);
+      runOrd(repoB, ["switch", "--detach", baseB.revision, "--non-interactive"]);
+      runOrd(repoB, ["branch", "create", "right"]);
+      runOrd(repoB, ["switch", "right", "--non-interactive"]);
+      fs.writeFileSync(path.join(repoB, "b1.txt"), "right-change\n");
+      runOrd(repoB, ["save", "-m", "right edit", "--non-interactive"]);
+      runOrd(repoB, ["rebase", "-s", "right", "-d", "left"]);
+      runOrd(repoB, ["switch", "right", "--non-interactive"]);
+
+      const conflictsBefore = JSON.parse(
+        runOrd(repoB, ["--json", "resolve", "--list"])
+      );
+      assert.equal(conflictsBefore.data.conflicts.length, 1);
+
+      const resolveCmd = harness.registeredCommands.get(
+        "ordinality.resolveConflict"
+      );
+      assert.ok(resolveCmd);
+      const conflictItem = new providers.ConflictTreeItem(
+        repoB,
+        conflictsBefore.data.conflicts[0]
+      );
+      harness.queueQuickPicks((items) =>
+        items.find((i) => i.mode === "take" && i.side === "current")
+      );
+      harness.setNextWarningResponse("Apply Resolution");
+      await resolveCmd(conflictItem);
+
+      const conflictsAfter = JSON.parse(
+        runOrd(repoB, ["--json", "resolve", "--list"])
+      );
+      assert.equal(conflictsAfter.data.conflicts.length, 0);
+
       for (const sub of context.subscriptions) {
         sub.dispose?.();
       }
