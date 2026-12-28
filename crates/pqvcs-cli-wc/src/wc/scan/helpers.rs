@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, View};
-use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 
@@ -22,13 +21,15 @@ use crate::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
-use pqvcs_cli_core::ops::{record, OpIndex};
+use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::{TreeStats, TreeStatsIndex};
 use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
 use super::meta::{list_dir_std, DirEntryKind};
 use super::scan_revision_with_store_and_rules_inner;
+
+mod commit;
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -582,17 +583,22 @@ pub fn snapshot_with_rules_and_options(
     check_portability: bool,
     retain_snapshot_tree: bool,
 ) -> Result<(SnapshotReport, WcState, Option<SnapshotTreeState>), CliError> {
-    let scan = scan_revision_with_rules_options(
+    let batch = repo.store().batch();
+    let scan = scan_revision_with_store_and_rules_inner(
         repo,
         idx,
         include,
+        &[],
         preserve_conflicts,
+        &batch,
+        None,
         git_rules,
         cached_wc_state,
         check_portability,
         retain_snapshot_tree,
+        None,
     )?;
-    record_scan_returning_context(repo, idx, signer, scan)
+    commit::record_scan_returning_context_with_batch(repo, idx, signer, scan, Some(batch))
 }
 
 /// [`snapshot_with`] that preserves the existing `EntryKind::Conflict` entries
@@ -647,32 +653,7 @@ fn record_scan_returning_context(
     signer: &(impl SignerProvider + ?Sized),
     scan: RevisionScan,
 ) -> Result<(SnapshotReport, WcState, Option<SnapshotTreeState>), CliError> {
-    let RevisionScan {
-        changed,
-        mut state,
-        save_state,
-        state_delta,
-        mut report,
-        snapshot_tree,
-        pending_tree_stats,
-    } = scan;
-    let did_change = changed.is_some();
-    if let Some((view, rev)) = changed {
-        report.op = Some(record(
-            repo,
-            idx,
-            signer.resolve()?,
-            op_type::SNAPSHOT,
-            &view,
-            std::slice::from_ref(&rev),
-            None,
-        )?);
-    }
-    if did_change || save_state {
-        state.save_with_delta(repo, state_delta.as_ref())?;
-        TreeStatsIndex::persist_entries(repo, &pending_tree_stats);
-    }
-    Ok((report, state, snapshot_tree))
+    commit::record_scan_returning_context_with_batch(repo, idx, signer, scan, None)
 }
 
 /// Steps 1 to 6 of [`snapshot_with`] without recording an Operation or

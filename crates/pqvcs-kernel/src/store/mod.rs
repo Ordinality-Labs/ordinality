@@ -18,6 +18,8 @@ mod zstd_codec;
 
 #[doc(hidden)]
 pub use batch_pool::StoreBatchPool;
+#[cfg(target_os = "linux")]
+pub use fs::PublishedLooseBatch;
 pub use fs::{
     decode_loose_object_bytes, decode_loose_sha384_bytes, decode_loose_sha384_hex,
     materialize_decoded_sha384_dir, CleanupStats, FsStore, FsStoreBatch, LooseObjectStats,

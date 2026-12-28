@@ -827,3 +827,70 @@ fn clean_status_populates_and_refreshes_extended_summary_flags() {
     let repo = open_repo(&ord, LockMode::Read);
     assert!(WcState::load(&repo).unwrap().has_extended_summary());
 }
+
+#[test]
+fn status_recovers_incomplete_uncheckpointed_trailing_snapshot() {
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, Tree, View};
+    use pqvcs_kernel::store::ObjectStore;
+
+    for zero_length in [false, true] {
+        let ord = OrdHarness::new(&format!("status-crash-recover-zero-{zero_length}"));
+        init(&ord);
+        fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
+        let out = ord.run_in_process(["status"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+
+        let cache_path = ord.work().join(".ord").join("opindex.cache");
+        let prev_cache = fs::read(&cache_path).unwrap();
+
+        fs::write(ord.work().join("dirty.txt"), b"edited-before-crash\n").unwrap();
+        let out = ord.run_in_process(["status"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+
+        let repo = open_repo(&ord, LockMode::Read);
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
+        let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
+        let blob_id = tree
+            .entries()
+            .iter()
+            .find(|e| e.name == b"dirty.txt")
+            .unwrap()
+            .target
+            .clone();
+        let blob_path = repo.store().object_path(&blob_id);
+        drop(idx);
+        drop(repo);
+
+        if zero_length {
+            fs::write(&blob_path, b"").unwrap();
+        } else {
+            fs::remove_file(&blob_path).unwrap();
+        }
+        fs::write(&cache_path, &prev_cache).unwrap();
+
+        let recovered = ord.run_in_process(["status"]);
+        assert_eq!(
+            recovered.status.code(),
+            Some(0),
+            "zero_length={zero_length} stderr={}",
+            text(&recovered.stderr)
+        );
+        let stdout = text(&recovered.stdout);
+        assert!(stdout.contains("dirty.txt"), "stdout={stdout}");
+        let sidecar_exists = fs::read_dir(ord.work().join(".ord"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("oplog.discarded-")
+            });
+        assert!(sidecar_exists, "expected oplog.discarded-* sidecar");
+
+        let verify = ord.run_in_process(["verify"]);
+        assert_eq!(verify.status.code(), Some(0), "{}", text(&verify.stderr));
+    }
+}
