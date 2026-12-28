@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use pqvcs_cli_bridge_api::{
     BridgeContext, BridgeProvider, ExportResumePolicy, ExportSummary, GitUnavailablePolicy,
-    ImportSummary,
+    ImportSummary, StagedImportOutcome,
 };
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
@@ -267,6 +267,23 @@ impl BridgeProvider for GitBridgeProvider {
             repo,
             idx,
             signer,
+            ctx,
+            unavailable_policy,
+        )
+    }
+
+    fn stage_import_before_snapshot(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        object_store: &dyn ObjectStore,
+        ctx: &mut BridgeContext,
+        unavailable_policy: GitUnavailablePolicy,
+    ) -> Result<StagedImportOutcome, CliError> {
+        import::stage_import_with_context_and_policy(
+            repo,
+            idx,
+            object_store,
             ctx,
             unavailable_policy,
         )
