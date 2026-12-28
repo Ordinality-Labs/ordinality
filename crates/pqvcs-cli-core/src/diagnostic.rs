@@ -15,8 +15,10 @@ use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, ProofError,
 use pqvcs_kernel::identity::KeyState;
 use pqvcs_keystore::KeyStoreError;
 
+use crate::diag::closest_match;
 use crate::display::{escape, escape_controls, shell_quote};
 use crate::error::{CliError, InvalidPathReason};
+use crate::prefs::{PrefKey, STORAGE_KEY_NAMES};
 
 /// Maximum number of untrusted bytes shown in a diagnostic message.
 const SHOW_LIMIT: usize = 64;
@@ -90,10 +92,22 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             ),
             "open and fix '.ord/config' or your preferences file directly (run 'ord config path' to locate the active config files)",
         ),
-        CliError::ConfigUnknownKey(key) => CliDiagnostic::with_hint(
-            format!("unknown config key '{}'", escape(key.as_bytes())),
-            "run 'ord config list' to see supported configuration keys",
-        ),
+        CliError::ConfigUnknownKey(key) => {
+            let candidates = PrefKey::KNOWN_KEYS
+                .iter()
+                .map(|&(name, _)| name)
+                .chain(STORAGE_KEY_NAMES.iter().copied());
+            let hint = match closest_match(key, candidates, 2) {
+                Some(suggestion) => format!(
+                    "did you mean '{suggestion}'? Run 'ord config list' to see supported configuration keys"
+                ),
+                None => "run 'ord config list' to see supported configuration keys".to_owned(),
+            };
+            CliDiagnostic::with_hint(
+                format!("unknown config key '{}'", escape(key.as_bytes())),
+                hint,
+            )
+        }
         CliError::ConfigImmutable { key, reason } => CliDiagnostic::with_hint(
             format!("config key '{key}' cannot be changed after repository initialization: {reason}"),
             "create a new repository with 'ord init' if you need a different setting",
@@ -318,6 +332,9 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "set VISUAL or EDITOR, or pass '-m <message>' directly",
         ),
+        CliError::InteractiveRequired { message, hint } => {
+            CliDiagnostic::with_hint(message.clone(), hint.clone())
+        }
         CliError::Tag(msg) => {
             CliDiagnostic::with_hint(msg.clone(), "run 'ord tag list' to inspect existing tags")
         }
@@ -394,6 +411,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             "the agent run's delegation is not valid now",
             "start a new 'ord agent' session with a fresh delegation window",
         ),
+        CliError::AgentRunBoundary(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "agents can only undo or restore operations within their active run; use 'ord agent rollback --to-start' or 'ord agent checkpoint list'",
+        ),
         CliError::AgentTimeout {
             limit,
             reason,
@@ -433,6 +454,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::Verify { position, reason } => CliDiagnostic::with_hint(
             format!("verification failed at operation {position}: {reason}"),
             "keep .ord intact; run 'ord verify --repair --dry-run' to check if the operation log prefix can be salvaged, or run 'ord bugreport' to collect sanitized diagnostics",
+        ),
+        CliError::VerifyUnrepairable { position, reason } => CliDiagnostic::with_hint(
+            format!("verification failed at operation {position}: {reason}"),
+            "keep .ord intact; restore from a backup or remote clone, or run 'ord bugreport' to collect sanitized diagnostics",
         ),
         CliError::ProofShowInvalid(msg) => CliDiagnostic::with_hint(
             format!("invalid proof bundle: {msg}"),

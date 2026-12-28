@@ -142,20 +142,20 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.repair {
         return super::verify_repair::repair(args, ctx);
     }
-    let is_json = ctx.is_json();
     let repo = ctx.open_repo(LockMode::Read)?;
     let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
     let summary = verify_repo_with_progress(&repo, args.local_trust_only, &mut |step, count| {
         progress.set_phase(step, count.map(|n| (n, None)));
     })?;
     progress.finish();
-    if let Some(warning) = tail_warning(&summary.report).filter(|_| !is_json) {
+    super::local_metadata::check_read_only_verify(&repo, ctx)?;
+    if let Some(warning) = tail_warning(&summary.report).filter(|_| !ctx.is_json()) {
         ctx.write_warning(&warning);
     }
     if args.trusted_only {
         signatures::enforce_trusted_only(&summary)?;
     }
-    if is_json {
+    if ctx.is_json() {
         json::print_success_stream(ctx, "verify", |w| write_summary_json(w, &summary))?;
     } else {
         ctx.print_human(&render_styled(&summary, ctx.presentation().style()))?;
@@ -248,13 +248,13 @@ fn build_summary(
 }
 
 /// Runs the seven checks on `repo`. [`CliError::Verify`] names the first
-/// failing Operation and the reason; other errors are I/O failures that
-/// stopped the check.
+/// failing Operation and reason; other errors are I/O failures that stopped the check.
 pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
     verify_repo_with_progress(repo, false, &mut |_, _| {})
 }
 
-pub(crate) fn verify_repo_with_progress(
+/// Runs the seven checks on `repo`, reporting phase labels and item counts to `progress`.
+pub fn verify_repo_with_progress(
     repo: &Repo,
     local_trust_only: bool,
     progress: &mut dyn FnMut(&str, Option<u64>),

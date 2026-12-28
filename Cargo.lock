@@ -1256,6 +1256,7 @@ name = "pqvcs-m8-production-service"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "libc",
  "pqvcs-hosted-net",
  "pqvcs-hosted-service",
  "pqvcs-hosted-store",
@@ -1645,6 +1646,16 @@ dependencies = [
  "rustls-pki-types",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-sign-assets"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "clap_mangen",
+ "pqvcs-sign",
 ]
 
 [[package]]

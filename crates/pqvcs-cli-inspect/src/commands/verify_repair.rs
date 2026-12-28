@@ -9,7 +9,7 @@
 //!    never mutates `.ord/` or the working copy.
 //! 2. Without `--dry-run`, `--repair` requires confirmation (`--yes` off a
 //!    terminal, or interactive `y`/`yes` on a terminal), creates a timestamped
-//!    sibling backup of `.ord`, truncates `.ord/oplog` to the verified prefix,
+//!    backup inside `.ord/backups/`, truncates `.ord/oplog` to the verified prefix,
 //!    re-syncs the working copy to the last valid view, and re-runs
 //!    [`verify_repo`] to confirm the repaired repository passes.
 //! 3. When a reachable object is missing or corrupt, or any operation before
@@ -28,6 +28,7 @@ use pqvcs_kernel::history::{Change, Tree};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::local_metadata::{inspect_local_metadata, LocalMetadataReport, WcStateIssue};
 use super::log::print as print_stdout;
 use super::undo::working_copy_tree;
 use super::verify::{diagnose_repo_with_len, verify_repo_with_progress, Summary, VerifyArgs};
@@ -35,6 +36,7 @@ use super::verify_output::{render_styled, summary_json};
 use super::{open_index_read_only, open_index_write, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::git::sync as git_sync;
 use crate::helpers::load_view;
 use crate::json::{self, Json};
 use crate::keys::LazySigner;
@@ -122,87 +124,6 @@ fn diagnose_repo(repo: &Repo, local_trust_only: bool) -> Result<RepairDiagnosis,
     diagnose_repo_with_len(repo, oplog_len, local_trust_only)
 }
 
-#[derive(Debug)]
-enum WcStateIssue {
-    Corrupt(String),
-    TruncatedJournalTail,
-}
-
-#[derive(Debug, Default)]
-struct LocalMetadataIssues {
-    wc_state_issue: Option<WcStateIssue>,
-    wc_rev_corrupt: Option<String>,
-    checkout_pending_corrupt: Option<String>,
-    head_corrupt: Option<String>,
-    bisect_state_corrupt: Option<String>,
-}
-
-impl LocalMetadataIssues {
-    fn is_empty(&self) -> bool {
-        self.wc_state_issue.is_none()
-            && self.wc_rev_corrupt.is_none()
-            && self.checkout_pending_corrupt.is_none()
-            && self.head_corrupt.is_none()
-            && self.bisect_state_corrupt.is_none()
-    }
-
-    fn rebuilds_wc_state_from_scratch(&self) -> bool {
-        matches!(self.wc_state_issue, Some(WcStateIssue::Corrupt(_)))
-    }
-
-    fn describe_items(&self) -> Vec<String> {
-        let mut items = Vec::new();
-        if let Some(ref reason) = self.wc_rev_corrupt {
-            items.push(format!(".ord/wc-rev ({reason})"));
-        }
-        if let Some(ref reason) = self.checkout_pending_corrupt {
-            items.push(format!(".ord/checkout-pending ({reason})"));
-        }
-        if let Some(ref reason) = self.head_corrupt {
-            items.push(format!(".ord/head ({reason})"));
-        }
-        if let Some(ref reason) = self.bisect_state_corrupt {
-            items.push(format!(".ord/bisect-state.json ({reason})"));
-        }
-        match &self.wc_state_issue {
-            Some(WcStateIssue::TruncatedJournalTail) => {
-                items.push(".ord/wc-state.journal (truncated or damaged tail frame)".to_owned());
-            }
-            Some(WcStateIssue::Corrupt(reason)) => {
-                items.push(format!(".ord/wc-state ({reason})"));
-            }
-            None => {}
-        }
-        items
-    }
-}
-
-fn inspect_local_metadata(repo: &Repo) -> LocalMetadataIssues {
-    let mut issues = LocalMetadataIssues::default();
-    match WcState::load_optional(repo) {
-        Ok(Some(state)) if state.journal_had_truncated_tail() => {
-            issues.wc_state_issue = Some(WcStateIssue::TruncatedJournalTail);
-        }
-        Ok(_) => {}
-        Err(err) => {
-            issues.wc_state_issue = Some(WcStateIssue::Corrupt(err.to_string()));
-        }
-    }
-    if let Err(err) = repo.read_wc_rev() {
-        issues.wc_rev_corrupt = Some(err.to_string());
-    }
-    if let Err(err) = checkout::validate_marker(repo) {
-        issues.checkout_pending_corrupt = Some(err.to_string());
-    }
-    if let Err(err) = pqvcs_cli_core::head::read(repo) {
-        issues.head_corrupt = Some(err.to_string());
-    }
-    if let Err(err) = super::bisect::state::BisectState::load(repo) {
-        issues.bisect_state_corrupt = Some(err.to_string());
-    }
-    issues
-}
-
 /// Entry point for `ord verify --repair [--dry-run] [--yes]`.
 pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
@@ -220,7 +141,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
         RepairDiagnosis::Healthy(summary) => {
             let issues = inspect_local_metadata(&repo);
             progress.finish();
-            if !issues.is_empty() {
+            if issues.has_repairable_issues() {
                 return apply_local_metadata_repair(&repo, args, ctx, &issues);
             }
             if ctx.is_json() {
@@ -241,7 +162,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
         }
         RepairDiagnosis::Unrepairable { position, reason } => {
             progress.finish();
-            Err(CliError::Verify {
+            Err(CliError::VerifyUnrepairable {
                 position,
                 reason: format!("cannot safely repair: {reason} (.ord was not modified)"),
             })
@@ -270,7 +191,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
             }
 
             progress.phase("backing up .ord...");
-            let backup_dir = backup_dot_ord(&repo)?;
+            let backup_dir = backup_dot_ord(&repo, RepairBackupScope::SharedAndWorkspace)?;
             progress.phase("truncating operation log...");
             truncate_oplog(&repo, valid_prefix_bytes)?;
             progress.phase("syncing working copy...");
@@ -306,6 +227,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
 
             let mut out = format!(
                 "backed up .ord to {}\n\
+                 note: backup is stored inside .ord/backups/; move it outside .ord/ before deleting .ord/ manually\n\
                  truncated .ord/oplog from {} to {} bytes (salvaged {} valid operations before corrupt frame {})\n\
                  last valid operation: {}\n",
                 escape(backup_dir.as_os_str().as_encoded_bytes()),
@@ -334,7 +256,7 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
             let issues = inspect_local_metadata(&repo);
-            if !issues.is_empty() {
+            if issues.has_repairable_issues() {
                 return report_local_metadata_dry_run(ctx, &summary, &issues);
             }
             if ctx.is_json() {
@@ -354,7 +276,7 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
             print_stdout("repository is already valid; nothing to repair\n", ctx)?;
             print_stdout(&render_styled(&summary, ctx.presentation().style()), ctx)
         }
-        RepairDiagnosis::Unrepairable { position, reason } => Err(CliError::Verify {
+        RepairDiagnosis::Unrepairable { position, reason } => Err(CliError::VerifyUnrepairable {
             position,
             reason: format!("cannot safely repair: {reason} (.ord was not modified)"),
         }),
@@ -404,11 +326,9 @@ pub(super) fn run_repair_confirmation(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> Result<bool, CliError> {
+    ctx.require_interactive_confirmation(yes, is_terminal)?;
     if yes {
         return Ok(true);
-    }
-    if ctx.is_json() || !ctx.is_interactive(is_terminal) {
-        return Err(CliError::NeedsYes);
     }
     output
         .write_all(prompt.as_bytes())
@@ -465,12 +385,40 @@ fn confirm_repair(
     )
 }
 
-/// Copies `.ord` to a timestamped sibling backup directory `<root>/.ord-backup-<unix-ms>`.
-fn backup_dot_ord(repo: &Repo) -> Result<PathBuf, CliError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepairBackupScope {
+    /// Repairs only workspace-local metadata under `repo.workspace_dir()`.
+    WorkspaceLocal,
+    /// Repairs shared repository state under `repo.dir()` (and may also update
+    /// workspace-local state under `repo.workspace_dir()`).
+    SharedAndWorkspace,
+}
+
+/// Copies `.ord` state to a timestamped backup directory
+/// `<target_ord_dir>/backups/repair-<unix-ms>`, where `<target_ord_dir>` is
+/// `repo.workspace_dir()` (equal to `repo.dir()` for the primary workspace).
+///
+/// When a secondary (linked) workspace repairs shared state, both `repo.dir()`
+/// and `repo.workspace_dir()` are backed up into `primary/` and `workspace/`
+/// subdirectories respectively.
+fn backup_dot_ord(repo: &Repo, scope: RepairBackupScope) -> Result<PathBuf, CliError> {
+    let target_ord_dir = repo.workspace_dir();
+    let backups_root = target_ord_dir.join("backups");
+    match fs::create_dir(&backups_root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(source) => {
+            return Err(CliError::Io {
+                path: backups_root,
+                source,
+            });
+        }
+    }
+
     let mut unix_ms = SystemClock.now();
     let mut attempts: u32 = 0;
     let backup_dir = loop {
-        let candidate = repo.root().join(format!(".ord-backup-{unix_ms}"));
+        let candidate = backups_root.join(format!("repair-{unix_ms}"));
         match fs::create_dir(&candidate) {
             Ok(()) => break candidate,
             Err(e)
@@ -483,13 +431,34 @@ fn backup_dot_ord(repo: &Repo) -> Result<PathBuf, CliError> {
                 return Err(CliError::Io {
                     path: candidate,
                     source,
-                })
+                });
             }
         }
     };
-    copy_dir_recursive(repo.dir(), &backup_dir, true)?;
+
+    if scope == RepairBackupScope::SharedAndWorkspace && repo.is_secondary_workspace() {
+        let primary_dst = backup_dir.join("primary");
+        fs::create_dir(&primary_dst).map_err(|source| CliError::Io {
+            path: primary_dst.clone(),
+            source,
+        })?;
+        copy_dir_recursive(repo.dir(), &primary_dst, true)?;
+        flush_dir(&primary_dst)?;
+
+        let workspace_dst = backup_dir.join("workspace");
+        fs::create_dir(&workspace_dst).map_err(|source| CliError::Io {
+            path: workspace_dst.clone(),
+            source,
+        })?;
+        copy_dir_recursive(repo.workspace_dir(), &workspace_dst, true)?;
+        flush_dir(&workspace_dst)?;
+    } else {
+        copy_dir_recursive(target_ord_dir, &backup_dir, true)?;
+    }
+
     flush_dir(&backup_dir)?;
-    flush_dir(repo.root())?;
+    flush_dir(&backups_root)?;
+    flush_dir(target_ord_dir)?;
     Ok(backup_dir)
 }
 
@@ -504,8 +473,9 @@ fn copy_dir_recursive(src: &Path, dst: &Path, is_root: bool) -> Result<(), CliEr
             source,
         })?;
         let name = entry.file_name();
-        // Skip the active lock file so Windows sharing locks cannot block backup.
-        if is_root && name == "lock" {
+        // Skip the active lock file so Windows sharing locks cannot block backup,
+        // and skip the backups directory so repeated repairs do not nest prior backups.
+        if is_root && (name == "lock" || name == "backups") {
             continue;
         }
         let src_path = entry.path();
@@ -603,7 +573,7 @@ fn sync_working_copy_to_view(
 fn report_local_metadata_dry_run(
     ctx: &RunContext,
     summary: &Summary,
-    issues: &LocalMetadataIssues,
+    issues: &LocalMetadataReport,
 ) -> Result<(), CliError> {
     let items = issues.describe_items();
     if ctx.is_json() {
@@ -649,6 +619,11 @@ fn report_local_metadata_dry_run(
             "warning: removing corrupt .ord/bisect-state.json cannot restore the pre-bisect tree automatically; verify working-copy files with 'ord status' after repair; .ord will be backed up before any changes\n",
         );
     }
+    if issues.git_export_pending_corrupt().is_some() {
+        out.push_str(
+            "warning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' after repair to reconcile Git refs; .ord will be backed up before any changes\n",
+        );
+    }
     out.push_str(
         "dry-run: no changes made; run 'ord verify --repair --yes' to back up .ord and repair local working-copy metadata\n",
     );
@@ -658,7 +633,7 @@ fn report_local_metadata_dry_run(
 fn confirm_local_metadata_repair(
     ctx: &RunContext,
     yes: bool,
-    issues: &LocalMetadataIssues,
+    issues: &LocalMetadataReport,
 ) -> Result<bool, CliError> {
     let items = issues.describe_items().join(", ");
     let mut warning = String::new();
@@ -675,6 +650,11 @@ fn confirm_local_metadata_repair(
     if issues.bisect_state_corrupt.is_some() {
         warning.push_str(
             "\nWarning: removing corrupt .ord/bisect-state.json cannot restore the pre-bisect tree automatically; verify working-copy files with 'ord status' afterward.",
+        );
+    }
+    if issues.git_export_pending_corrupt().is_some() {
+        warning.push_str(
+            "\nWarning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' afterward to reconcile Git refs.",
         );
     }
     let prompt = format!(
@@ -697,14 +677,19 @@ fn apply_local_metadata_repair(
     repo: &Repo,
     args: &VerifyArgs,
     ctx: &RunContext,
-    issues: &LocalMetadataIssues,
+    issues: &LocalMetadataReport,
 ) -> Result<(), CliError> {
     if !confirm_local_metadata_repair(ctx, args.yes, issues)? {
         return Ok(());
     }
     let mut progress = ProgressReporter::new(ctx);
     progress.phase("backing up .ord...");
-    let backup_dir = backup_dot_ord(repo)?;
+    let backup_scope = if issues.git_export_pending_corrupt().is_some() {
+        RepairBackupScope::SharedAndWorkspace
+    } else {
+        RepairBackupScope::WorkspaceLocal
+    };
+    let backup_dir = backup_dot_ord(repo, backup_scope)?;
     let backup_display = escape(backup_dir.as_os_str().as_encoded_bytes());
     let mut repaired_items = Vec::new();
 
@@ -722,7 +707,7 @@ fn apply_local_metadata_repair(
         repaired_items.push("rebuilt .ord/wc-rev from current view".to_owned());
     }
 
-    if issues.checkout_pending_corrupt.is_some() {
+    if issues.checkout_pending.corrupt().is_some() {
         let marker = checkout::marker_path(repo);
         match fs::remove_file(&marker) {
             Ok(()) => {}
@@ -765,6 +750,38 @@ fn apply_local_metadata_repair(
         }
         super::bisect::state::BisectState::remove_force(repo)?;
         repaired_items.push("removed corrupt .ord/bisect-state.json".to_owned());
+    }
+
+    if issues.git_export_pending_corrupt().is_some() {
+        if !ctx.is_json() {
+            ctx.write_warning(&format!(
+                "removed corrupt .ord/git/export-pending (backup saved at {backup_display}); run 'ord git sync' to reconcile Git refs"
+            ));
+        }
+        let marker = git_sync::marker_path(repo);
+        match fs::symlink_metadata(&marker) {
+            Ok(meta) if meta.is_dir() => {
+                fs::remove_dir_all(&marker).map_err(|source| CliError::Io {
+                    path: marker.clone(),
+                    source,
+                })?
+            }
+            Ok(_) => fs::remove_file(&marker).map_err(|source| CliError::Io {
+                path: marker.clone(),
+                source,
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(CliError::Io {
+                    path: marker,
+                    source,
+                });
+            }
+        }
+        if let Some(parent) = marker.parent() {
+            flush_dir(parent)?;
+        }
+        repaired_items.push("removed corrupt .ord/git/export-pending".to_owned());
     }
 
     match &issues.wc_state_issue {
@@ -815,7 +832,10 @@ fn apply_local_metadata_repair(
         );
     }
 
-    let mut out = format!("backed up .ord to {backup_display}\n");
+    let mut out = format!(
+        "backed up .ord to {backup_display}\n\
+         note: backup is stored inside .ord/backups/; move it outside .ord/ before deleting .ord/ manually\n"
+    );
     for item in &repaired_items {
         out.push_str(&format!("repaired: {item}\n"));
     }

@@ -26,7 +26,7 @@ use super::atomic_write::{atomic_write_with_retry, WriteDurability};
 use super::binary::Git;
 use super::config::GitConfig;
 use super::drift::{branch_for_ref, tag_for_ref};
-use super::export::ExportReport;
+use super::export::{ExportReport, ExportStatHints};
 use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome, ResetTarget};
 use super::mapping::Mapping;
 use super::objects::{check_object_type, loose_object_exists, CatFile, CatFileCheck};
@@ -47,9 +47,9 @@ pub const MARKER: &str = "export-pending";
 
 #[doc(hidden)]
 pub mod retry;
-use retry::wait_for_index_retry;
 #[cfg(debug_assertions)]
 pub use retry::INDEX_RETRY_DELAY_ENV;
+use retry::{note_index_pending, wait_for_index_retry};
 
 /// The test-only fault-injection hook, in the same style as checkout's.
 /// Built only for unit tests and with the `fault-injection` feature, which is
@@ -413,11 +413,6 @@ pub fn parse_marker(
         exported,
         operation_cursor,
     })
-}
-
-#[doc(hidden)]
-pub fn marker_exists(repo: &Repo) -> bool {
-    marker_path(repo).is_file()
 }
 
 fn print_warning(message: &str) {
@@ -835,27 +830,6 @@ fn mark_plan_with_cache(
     })
 }
 
-fn note_index_pending(
-    repo: &Repo,
-    marker: &mut Marker,
-    stage: PendingStage,
-    target: Option<ResetTarget>,
-    sparse: Vec<Vec<u8>>,
-    staged: Option<GitId>,
-) -> Result<(), CliError> {
-    marker.index = Some(PendingIndex {
-        stage,
-        target,
-        sparse,
-        staged,
-    });
-    write_marker(repo, marker)?;
-    pqvcs_cli_core::stderr::write_line(
-        "ord: Git index update is pending because .git/index.lock is held; it will retry at the start of the next command",
-    );
-    Ok(())
-}
-
 #[doc(hidden)]
 pub fn head_matches_plan(
     git: &Git,
@@ -881,6 +855,7 @@ fn perform_index_update_with_barrier(
     marker: &mut Marker,
     cached_marks: Option<&MarkPlan>,
     defer_barrier: bool,
+    export_hints: Option<&ExportStatHints>,
     mut cat_file: Option<CatFile>,
     pre_commit_view: Option<&View>,
 ) -> Result<IndexUpdateOutcome, CliError> {
@@ -1228,6 +1203,7 @@ fn perform_index_update_with_barrier(
                         &captured,
                         cache_tree.as_ref(),
                         defer_barrier,
+                        export_hints.and_then(|h| h.entries_for_target(&target)),
                         &mut cat_file,
                     )?,
                 };
@@ -1855,7 +1831,8 @@ pub fn import_before_snapshot_with_context_and_policy(
 
 mod resume;
 pub use resume::{
-    has_pending_export, resume_export, resume_export_for_recovery,
+    has_pending_export, marker_exists, resume_export, resume_export_for_recovery,
     resume_export_for_recovery_with_context, resume_export_with_context,
     resume_export_with_context_and_unavailable_policy, resume_export_with_unavailable_policy,
+    validate_marker,
 };

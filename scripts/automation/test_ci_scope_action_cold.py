@@ -326,7 +326,20 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action")
 
+        self.assertIn("needs: [scope, linux_build]", body)
         self.assertIn("VERIFY_PROOF_BUILD_PROFILE: release", body)
+        self.assertIn("- name: Download Linux nextest archive", body)
+        self.assertIn("name: linux-nextest-archive", body)
+        self.assertIn("- name: Extract prebuilt ord from Linux nextest archive", body)
+        self.assertIn('tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C "$extract_dir" target/debug/ord', body)
+        self.assertIn("- name: Start local preview archive server", body)
+        self.assertIn("ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}", body)
+        self.assertIn("ORDINALITY_RELEASE_TAG: v0.1.0-preview.0", body)
+        self.assertEqual(body.count('verify-attestation: "false"'), 2)
+        self.assertIn("- name: Stop local preview archive server", body)
+        self.assertIn("if: always() && steps.preview_server.outputs.server-pid != ''", body)
+        self.assertIn('if [[ -e "$RUNNER_TEMP/ord-verify-proof-target" ]]; then', body)
+
         self.assertIn("- name: Restore verify-proof target cache", body)
         self.assertIn("path: ${{ runner.temp }}/ord-verify-proof-target", body)
         self.assertIn(
@@ -352,12 +365,13 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
             body,
         )
         main_awslc_save_if = (
-            "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+            "if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'"
+            " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
             " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
         )
         self.assertIn("- name: Restore source mtimes from verify-proof target cache", body)
         self.assertIn(
-            "if: runner.environment == 'github-hosted' && steps.verify_proof_target_cache.outputs.cache-matched-key != ''",
+            "if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && steps.verify_proof_target_cache.outputs.cache-matched-key != ''",
             body,
         )
         self.assertIn(

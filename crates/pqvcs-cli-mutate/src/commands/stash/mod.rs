@@ -252,10 +252,12 @@ fn push_with_terminal_and_input(
     if let Some(name) = args.name.as_deref() {
         validate_shelf_name(name)?;
     }
-    if args.patch && !is_terminal {
-        return Err(CliError::Editor(
-            "ord stash push -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive_patch(
+            "ord stash push",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to stash non-interactively",
+        )?;
     }
 
     let interactive: Option<(HunkSelection, ObjectId)> = if args.patch {
@@ -380,10 +382,23 @@ fn push_with_terminal_and_input(
                 "working copy changed during interactive hunk selection; please retry".to_owned(),
             ));
         }
-        let stashed_tree =
-            materialize_selected_tree(&batch, repo.config().hash, &parent_tree, &selection)?;
-        let new_wc_tree =
-            materialize_remaining_tree(&batch, repo.config().hash, &current.tree, &selection)?;
+        let mut cache = TreeCache::new(&batch);
+        cache.load_local_stats(&repo);
+        let stashed_tree = materialize_selected_tree(
+            &mut cache,
+            &batch,
+            repo.config().hash,
+            &parent_tree,
+            &selection,
+        )?;
+        let new_wc_tree = materialize_remaining_tree(
+            &mut cache,
+            &batch,
+            repo.config().hash,
+            &current.tree,
+            &selection,
+        )?;
+        cache.persist_local_stats(&repo);
         (stashed_tree, new_wc_tree)
     } else {
         plan_push_trees(&repo, &batch, &current, &parent_tree, &paths)?
@@ -443,12 +458,16 @@ fn push_with_terminal_and_input(
             ops: &pending_ops,
             batch: Some(batch),
             wc_state: Some(scan.state),
+            cached_trees: bridge.take_cached_trees(),
             head_transition: None,
             skip_checkout: false,
         },
     )?;
     if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
     }
     let op = tx_res.op;
 
@@ -715,12 +734,16 @@ pub(crate) fn apply_or_pop(
             ops: &pending_ops,
             batch: Some(batch),
             wc_state: Some(scan.state),
+            cached_trees: bridge.take_cached_trees(),
             head_transition: None,
             skip_checkout: !needs_checkout,
         },
     )?;
     if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
     }
     let op = tx_res.op;
 

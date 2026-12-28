@@ -35,9 +35,11 @@ use pqvcs_kernel::{DecodeError, KernelError};
 use crate::error::CliError;
 use crate::repo::Repo;
 use crate::temp_name;
+use crate::wc::tree::TreeStats;
 
 mod journal;
 mod records;
+mod scoped;
 mod summary;
 
 pub use journal::WcStateDelta;
@@ -46,8 +48,8 @@ pub use records::{FlatEntries, WcRecords};
 #[cfg(test)]
 use journal::JOURNAL_MAX_FRAMES;
 use journal::{
-    encode_frame, encode_header, replay_journal, resolve_base_crc32c, JournalMeta,
-    JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN,
+    decode_base_tree_stats, decode_state, encode_base_tree_stats, encode_frame, encode_header,
+    replay_journal, resolve_base_crc32c, JournalMeta, JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN,
 };
 
 /// The cache's file name in `.ord`.
@@ -254,6 +256,8 @@ pub struct WcState {
     /// Summary flag bitmask associated with [`Self::base_tree`]. Always `0`
     /// when `base_tree` is `None`.
     pub summary_flags: u64,
+    /// Verified root [`TreeStats`] for [`Self::base_tree`], if known.
+    pub base_tree_stats: Option<TreeStats>,
     /// On-disk base generation and active journal metadata, populated on load
     /// or save so incremental delta appends avoid re-reading `.ord/wc-state`.
     journal_meta: Option<JournalMeta>,
@@ -265,6 +269,7 @@ impl PartialEq for WcState {
             && self.records == other.records
             && self.base_tree == other.base_tree
             && self.summary_flags == other.summary_flags
+            && self.base_tree_stats == other.base_tree_stats
     }
 }
 
@@ -362,6 +367,7 @@ impl WcState {
             records: WcRecords::new(),
             base_tree: None,
             summary_flags: 0,
+            base_tree_stats: None,
             journal_meta: None,
         }
     }
@@ -373,6 +379,7 @@ impl WcState {
             records,
             base_tree: None,
             summary_flags: 0,
+            base_tree_stats: None,
             journal_meta: None,
         }
     }
@@ -756,6 +763,9 @@ impl Canonical for WcState {
         if let Some(base_tree) = &self.base_tree {
             base_tree.encode_into(&mut e);
             e.u64(self.summary_flags & Self::KNOWN_SUMMARY_FLAGS);
+            if let Some(stats) = self.base_tree_stats {
+                encode_base_tree_stats(&mut e, stats);
+            }
         }
         e.finish()
     }
@@ -799,6 +809,7 @@ impl Canonical for WcState {
         }
         let mut base_tree = None;
         let mut summary_flags = 0u64;
+        let mut base_tree_stats = None;
         if !d.is_empty() {
             let fp_count = d.list_len(Decoder::MIN_U64_LEN)?;
             if fp_count != records.len() {
@@ -851,6 +862,9 @@ impl Canonical for WcState {
                 }
                 base_tree = Some(tree_id);
                 summary_flags = flags;
+                if !d.is_empty() {
+                    base_tree_stats = Some(decode_base_tree_stats(&mut d)?);
+                }
             } else if !any_some {
                 return Err(invalid("wc-state fingerprints"));
             }
@@ -864,46 +878,10 @@ impl Canonical for WcState {
             records,
             base_tree,
             summary_flags,
+            base_tree_stats,
             journal_meta: None,
         })
     }
-}
-
-fn decode_state(
-    code: u64,
-    entry: Option<Entry>,
-    disk: Option<ObjectId>,
-    reason: Vec<u8>,
-) -> Result<PathState, DecodeError> {
-    let bad = || invalid("wc-state record");
-    let has_reason = matches!(code, 2 | 3);
-    if has_reason == reason.is_empty() {
-        return Err(bad());
-    }
-    Ok(match (code, entry, disk) {
-        (1, Some(e), None)
-            if matches!(
-                e.kind,
-                EntryKind::File | EntryKind::Executable | EntryKind::Symlink | EntryKind::Submodule
-            ) =>
-        {
-            PathState::Normal(e)
-        }
-        (2, Some(entry), None) => PathState::Unmaterialized { entry, reason },
-        (3, wanted, Some(disk)) => PathState::Pending {
-            wanted,
-            disk,
-            reason,
-        },
-        (4, Some(e), None) if e.kind == EntryKind::Symlink => {
-            PathState::SymlinkAsFile { target: e.target }
-        }
-        (5, Some(e), written) if e.kind == EntryKind::Conflict => PathState::ConflictWritten {
-            conflict: e.target,
-            written,
-        },
-        _ => return Err(bad()),
-    })
 }
 
 #[cfg(any(test, debug_assertions))]

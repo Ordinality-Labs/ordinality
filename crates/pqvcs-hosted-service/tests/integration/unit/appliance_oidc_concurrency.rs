@@ -55,6 +55,9 @@ fn setup_oidc_appliance(
         groups_claim: "groups".to_owned(),
         cert_ttl_secs: 1800,
         jwks: vec![jwk_opt.expect("jwk")],
+        jwks_uri: None,
+        jwks_refresh_secs: 300,
+        jwks_ca_cert_file: None,
         group_bindings: vec![OidcGroupBinding {
             group: "engineering".to_owned(),
             grants: vec!["enrolled-reader".to_owned(), "evidence-writer".to_owned()],
