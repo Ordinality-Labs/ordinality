@@ -37,6 +37,7 @@ class CiScopeWorkerPlanMixin:
                 ROOT, raw_paths, graph=graph
             )
             lines.append(f"CLIPPY_NO_DEFAULT={'1' if clippy_no_default else '0'}")
+            lines.append(f"M4_REVIEW={'1' if plan.m4_review else '0'}")
             lines.extend(f"CRATE={crate}" for crate in plan.crates)
             lines.extend(f"EXISTING={item}" for item in plan.existing_files)
             lines.extend(f"WILDCARD={item}" for item in plan.wildcard_files)
