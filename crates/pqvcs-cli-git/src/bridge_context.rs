@@ -392,7 +392,10 @@ fn git_wc_rules_inner(
     mut ctx: Option<&mut BridgeContext>,
     write_cache_on_miss: bool,
 ) -> Result<GitWcRules, CliError> {
-    let mut rules = GitWcRules::default();
+    let mut rules = GitWcRules {
+        ignore_case: repo.config().case_insensitive,
+        ..GitWcRules::default()
+    };
     let colocated = match ctx.as_deref_mut() {
         Some(ctx) => ctx.is_colocated(repo),
         None => colocate::is_colocated(repo),
