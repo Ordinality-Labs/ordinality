@@ -614,6 +614,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "squash",
         "absorb",
         "cherry-pick",
+        "revert",
         "split",
         "abandon",
         "shelve",

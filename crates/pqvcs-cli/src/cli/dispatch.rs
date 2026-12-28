@@ -60,6 +60,7 @@ use crate::commands::redo::RedoArgs;
 use crate::commands::rehearse::RehearseCommand;
 use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
+use crate::commands::revert::RevertArgs;
 use crate::commands::save::SaveArgs;
 use crate::commands::shelve::ShelveCommand;
 use crate::commands::show::ShowArgs;
@@ -99,6 +100,7 @@ pub(super) enum TopCommand {
     Merge,
     Duplicate,
     CherryPick,
+    Revert,
     Resolve,
     Restore,
     Clean,
@@ -156,6 +158,7 @@ impl TopCommand {
         Self::Merge,
         Self::Duplicate,
         Self::CherryPick,
+        Self::Revert,
         Self::Resolve,
         Self::Restore,
         Self::Clean,
@@ -212,6 +215,7 @@ impl TopCommand {
             "merge" => Some(Self::Merge),
             "duplicate" => Some(Self::Duplicate),
             "cherry-pick" | "pick" => Some(Self::CherryPick),
+            "revert" | "backout" => Some(Self::Revert),
             "resolve" => Some(Self::Resolve),
             "restore" => Some(Self::Restore),
             "clean" => Some(Self::Clean),
@@ -270,6 +274,7 @@ impl TopCommand {
             Self::Merge => "merge",
             Self::Duplicate => "duplicate",
             Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
             Self::Resolve => "resolve",
             Self::Restore => "restore",
             Self::Clean => "clean",
@@ -370,6 +375,7 @@ impl TopCommand {
                 "Copy revisions with new Change_IDs, optionally onto a new destination"
             }
             Self::CherryPick => "Replay revisions linearly onto the active branch or working copy",
+            Self::Revert => "Create inverse commits that undo the changes of one or more revisions",
             Self::Resolve => "Inspect and resolve working-copy conflicts",
             Self::Restore => "Take files back from another revision",
             Self::Clean => {
@@ -434,6 +440,7 @@ impl TopCommand {
             Self::Branch => &["bookmark"],
             Self::Switch => &["checkout"],
             Self::CherryPick => &["pick"],
+            Self::Revert => &["backout"],
             _ => &[],
         }
     }
@@ -735,6 +742,7 @@ fn build_top_subcommand(
             TopCommand::Merge => MergeArgs::augment_args(base),
             TopCommand::Duplicate => DuplicateArgs::augment_args(base),
             TopCommand::CherryPick => CherryPickArgs::augment_args(base),
+            TopCommand::Revert => RevertArgs::augment_args(base),
             TopCommand::Resolve => ResolveArgs::augment_args(base),
             TopCommand::Restore => RestoreArgs::augment_args(base),
             TopCommand::Clean => CleanArgs::augment_args(base),
@@ -862,6 +870,7 @@ fn extract_top_command(
         TopCommand::CherryPick => {
             Command::CherryPick(CherryPickArgs::from_arg_matches(sub_matches)?)
         }
+        TopCommand::Revert => Command::Revert(RevertArgs::from_arg_matches(sub_matches)?),
         TopCommand::Resolve => Command::Resolve(ResolveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Restore => Command::Restore(RestoreArgs::from_arg_matches(sub_matches)?),
         TopCommand::Clean => Command::Clean(CleanArgs::from_arg_matches(sub_matches)?),

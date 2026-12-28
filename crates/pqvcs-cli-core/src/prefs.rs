@@ -96,6 +96,8 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "duplicate",
     "cherry-pick",
     "pick",
+    "revert",
+    "backout",
     "resolve",
     "restore",
     "clean",

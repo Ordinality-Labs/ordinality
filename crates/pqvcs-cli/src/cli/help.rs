@@ -71,6 +71,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "merge",
             "duplicate",
             "cherry-pick",
+            "revert",
             "resolve",
         ],
     },

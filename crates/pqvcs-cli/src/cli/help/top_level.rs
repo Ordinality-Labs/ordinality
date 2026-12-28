@@ -397,6 +397,7 @@ History editing and conflict resolution:
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
   cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
+  revert       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
@@ -555,6 +556,7 @@ History editing and conflict resolution:
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
   cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
+  revert       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:

@@ -68,6 +68,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord merge` | Merge two or more revisions into a multi-parent change. |
 | `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
 | `ord cherry-pick` | Replay revisions linearly onto the active branch or working copy (alias `pick`). |
+| `ord revert` | Create inverse commits that undo the changes of one or more revisions (alias `backout`). |
 | `ord resolve` | Inspect and resolve working-copy conflicts. |
 
 ### Agent control, proofs, and verification
