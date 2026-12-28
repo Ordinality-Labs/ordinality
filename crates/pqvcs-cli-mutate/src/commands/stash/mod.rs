@@ -383,10 +383,23 @@ fn push_with_terminal_and_input(
                 "working copy changed during interactive hunk selection; please retry".to_owned(),
             ));
         }
-        let stashed_tree =
-            materialize_selected_tree(&batch, repo.config().hash, &parent_tree, &selection)?;
-        let new_wc_tree =
-            materialize_remaining_tree(&batch, repo.config().hash, &current.tree, &selection)?;
+        let mut cache = TreeCache::new(&batch);
+        cache.load_local_stats(&repo);
+        let stashed_tree = materialize_selected_tree(
+            &mut cache,
+            &batch,
+            repo.config().hash,
+            &parent_tree,
+            &selection,
+        )?;
+        let new_wc_tree = materialize_remaining_tree(
+            &mut cache,
+            &batch,
+            repo.config().hash,
+            &current.tree,
+            &selection,
+        )?;
+        cache.persist_local_stats(&repo);
         (stashed_tree, new_wc_tree)
     } else {
         plan_push_trees(&repo, &batch, &current, &parent_tree, &paths)?

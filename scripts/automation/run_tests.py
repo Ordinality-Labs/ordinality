@@ -29,8 +29,9 @@ import time
 import traceback
 import unittest
 from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
 CARGO_METADATA_ENV_VAR = "ORD_AUTOMATION_CARGO_METADATA_FILE"
@@ -338,6 +339,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/stitch_workspace_map.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_workspace_map_test.py": ("test_stitch_snapshot",),
     "scripts/automation/ci_scope_conformance_test.py": ("test_ci_scope",),
+    "scripts/automation/ci_scope_gha_events_cancelled_test.py": ("test_ci_scope_gha_events",),
     "scripts/automation/ci_scope_pulumi_test.py": ("test_ci_scope",),
     "scripts/automation/ci_runner_container_contract_test.py": ("test_ci_runner",),
     "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync", "test_stitch_loop_sync_hardening"),
@@ -378,13 +380,23 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_check_static_workers",
         "test_ci_runner",
         *CI_SCOPE_MODULES,
+        "test_ci_scope_push_doctest",
+        "test_ci_scope_sentry_sidecar",
+        "test_configure_windows_lld_link",
+        "test_docs_static_scope",
         "test_generate_firewall_graph",
+        "test_gha_sccache_and_scoped_caches",
         *GITHOOKS_MODULES,
         "test_naming_guard",
+        "test_preview_release",
         "test_privacy_guard",
         "test_prune_gha_target_caches",
+        "test_repro_paths",
         "test_required_checks",
+        "test_windows_pr_core_sharding",
+        "test_windows_secondary_sharding",
         "test_worker_overlap",
+        "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
 }

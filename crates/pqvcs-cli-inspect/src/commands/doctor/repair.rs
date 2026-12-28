@@ -6,7 +6,7 @@
 //! 3. Remove stale Bridge-owned `.git/index.lock` files (carrying the
 //!    `ord-index-lock/v1` header) while `.ord/lock` is idle; foreign Git lock
 //!    files (`.git/{index,HEAD,packed-refs}.lock`) are never auto-deleted.
-//! 4. Prune missing native-path linked workspace entries under `.ord/workspaces/`.
+//! 4. Prune unregistered missing native-path linked workspace entries under `.ord/workspaces/`.
 //!
 //! Refuses automatic repair for active writer contention (`LockProbeStatus::WriterActive`),
 //! foreign Git lock files, foreign OS paths, missing primary roots, and
@@ -26,10 +26,11 @@ use pqvcs_kernel::store::{PackIndexIssue, PackIndexIssueKind};
 use super::super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
 use super::{collect_diagnostics, emit_report, DoctorArgs, DoctorSnapshot};
 use crate::commands::{open_index_read_only, RunContext};
-use crate::display::escape;
+use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::git::colocate;
 use crate::git::index::lock as git_index_lock;
+use crate::helpers::load_view;
 use crate::json::Json;
 use crate::ops::OpIndex;
 use crate::repo::{flush_dir, LockMode, LockProbeStatus, Repo};
@@ -177,6 +178,10 @@ pub(super) struct RepairSummary {
 }
 
 impl RepairSummary {
+    pub(super) fn repaired_count(&self) -> usize {
+        self.repaired.len()
+    }
+
     pub(super) fn to_json(&self) -> Json {
         Json::Object(vec![
             ("dry_run", Json::Bool(self.dry_run)),
@@ -607,18 +612,24 @@ fn build_repair_plan(
     // 5. Corrupt or missing pack indexes — index-independent (rebuilt under LockMode::Write).
     add_pack_index_repairs(&mut plan, lock_status, pack_index_issues);
 
-    if let Err(err) = idx {
-        plan.skipped.push(SkippedItem {
-            id: "oplog_index".to_owned(),
-            reason: format!("not auto-repaired by doctor: could not open oplog index ({err})"),
-            next: "run 'ord verify --repair --dry-run' or 'ord verify --repair'".to_owned(),
-        });
-        return plan;
-    }
+    let idx = match idx {
+        Ok(idx) => idx,
+        Err(err) => {
+            plan.skipped.push(SkippedItem {
+                id: "oplog_index".to_owned(),
+                reason: format!("not auto-repaired by doctor: could not open oplog index ({err})"),
+                next: "run 'ord verify --repair --dry-run' or 'ord verify --repair'".to_owned(),
+            });
+            return plan;
+        }
+    };
 
     // 6. Linked workspace entries under `.ord/workspaces/`.
     let workspaces_dir = repo.dir().join("workspaces");
     if let Ok(entries) = fs::read_dir(&workspaces_dir) {
+        let current_view = idx
+            .current_view()
+            .and_then(|view_id| load_view(repo.store(), view_id).ok());
         let mut dirs: Vec<(String, PathBuf)> = entries
             .flatten()
             .filter_map(|e| {
@@ -662,9 +673,31 @@ fn build_repair_plan(
                 continue;
             }
             if !Path::new(recorded).is_dir() {
+                handled_ids.insert(id.clone());
+                let Some(view) = current_view.as_ref() else {
+                    plan.skipped.push(SkippedItem {
+                        id,
+                        reason: "refused: could not load current repository view to verify workspace registration"
+                            .to_owned(),
+                        next: "run 'ord verify --repair --dry-run' or 'ord verify --repair' before pruning workspace metadata"
+                            .to_owned(),
+                    });
+                    continue;
+                };
+                if view.workspace(ws_id.as_bytes()).is_some() {
+                    plan.skipped.push(SkippedItem {
+                        id,
+                        reason: "refused: linked workspace is still registered in repository view"
+                            .to_owned(),
+                        next: format!(
+                            "run 'ord workspace forget {}'",
+                            shell_quote(&escape(ws_id.as_bytes()))
+                        ),
+                    });
+                    continue;
+                }
                 let is_real_dir =
                     fs::symlink_metadata(&ws_dir).is_ok_and(|meta| meta.file_type().is_dir());
-                handled_ids.insert(id.clone());
                 if is_real_dir {
                     plan.repairable.push(PlannedRepair::MissingLinkedWorkspace {
                         ws_id,
