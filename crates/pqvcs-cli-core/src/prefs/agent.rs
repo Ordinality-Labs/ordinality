@@ -383,6 +383,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
         | PrefKey::DiffToolCmd
         | PrefKey::MergeTool
         | PrefKey::MergeToolCmd
+        | PrefKey::MergeReuseResolutions
         | PrefKey::LogDefaultRevset
         | PrefKey::LogTemplate
         | PrefKey::RevsetTrunk

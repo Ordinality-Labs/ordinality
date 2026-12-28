@@ -48,7 +48,7 @@ fn tree_entry(
 }
 
 fn verify_ok(ord: &OrdHarness) {
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 fn assert_all_ops_frozen(ord: &OrdHarness) {
@@ -80,14 +80,14 @@ fn partial_save_commits_selected_paths_preserves_rest_and_undoes() {
     write(&ord, "a.txt", b"a-v1\n");
     write(&ord, "b.txt", b"b-v1\n");
     write(&ord, "sub/c.txt", b"c-v1\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     // Modify three files, then save only a.txt.
     write(&ord, "a.txt", b"a-v2\n");
     write(&ord, "b.txt", b"b-v2\n");
     write(&ord, "sub/c.txt", b"c-v2\n");
 
-    ok(ord.run(["save", "-m", "only a", "a.txt"]));
+    ok(ord.run_in_process(["save", "-m", "only a", "a.txt"]));
 
     // Disk contents must be completely untouched.
     assert_eq!(read_work(&ord, "a.txt"), b"a-v2\n");
@@ -125,7 +125,7 @@ fn partial_save_commits_selected_paths_preserves_rest_and_undoes() {
     verify_ok(&ord);
 
     // Save directory prefix `sub`.
-    ok(ord.run(["save", "-m", "only sub", "sub"]));
+    ok(ord.run_in_process(["save", "-m", "only sub", "sub"]));
 
     inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
@@ -144,7 +144,7 @@ fn partial_save_commits_selected_paths_preserves_rest_and_undoes() {
     verify_ok(&ord);
 
     // Undo the directory partial save atomically.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
         let parent: Change = get(repo, &wc.parents[0]);
@@ -161,12 +161,12 @@ fn partial_save_path_validation_and_case_folding() {
 
     write(&ord, "a.txt", b"a-v1\n");
     write(&ord, "unchanged.txt", b"same\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "a.txt", b"a-v2\n");
 
     // Nonexistent path returns clear error.
-    let missing = ord.run(["save", "-m", "bad", "no_such_file.txt"]);
+    let missing = ord.run_in_process(["save", "-m", "bad", "no_such_file.txt"]);
     assert!(
         !missing.status.success(),
         "saving nonexistent path must fail"
@@ -178,7 +178,7 @@ fn partial_save_path_validation_and_case_folding() {
     );
 
     // Existing unchanged path returns nothing-to-save error.
-    let unchanged = ord.run(["save", "-m", "noop", "unchanged.txt"]);
+    let unchanged = ord.run_in_process(["save", "-m", "noop", "unchanged.txt"]);
     assert!(
         !unchanged.status.success(),
         "saving unchanged path must fail"
@@ -193,7 +193,7 @@ fn partial_save_path_validation_and_case_folding() {
 
     // Case-insensitive resolution matches `A.TXT` -> `a.txt`.
     set_case_insensitive(&ord, true);
-    ok(ord.run(["save", "-m", "folded", "A.TXT"]));
+    ok(ord.run_in_process(["save", "-m", "folded", "A.TXT"]));
     verify_ok(&ord);
 }
 
@@ -204,7 +204,7 @@ fn partial_save_under_scoped_agent_ignores_unrelated_wc_edits() {
 
     write(&ord, "docs/other.md", b"doc-v1\n");
     write(&ord, "src/lib.rs", b"pub fn a() {}\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     // Pre-existing human edit outside agent scope.
     write(&ord, "docs/other.md", b"doc-human-wip\n");
@@ -262,7 +262,7 @@ fn describe_updates_message_preserves_change_id_replays_descendants_and_undoes()
     init_repo(&ord);
 
     write(&ord, "a.txt", b"one\n");
-    ok(ord.run(["save", "-m", "c1"]));
+    ok(ord.run_in_process(["save", "-m", "c1"]));
     let (c1_id, c1_change_id) = inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
         let c1_id = wc.parents[0].clone();
@@ -271,11 +271,11 @@ fn describe_updates_message_preserves_change_id_replays_descendants_and_undoes()
     });
 
     write(&ord, "b.txt", b"two\n");
-    ok(ord.run(["save", "-m", "c2"]));
+    ok(ord.run_in_process(["save", "-m", "c2"]));
 
     // Dry-run must not mutate .ord/.
     let before_ops = op_count(&ord);
-    let dry = ok(ord.run([
+    let dry = ok(ord.run_in_process([
         "describe",
         "-r",
         &obj_hex(&c1_id)[..12],
@@ -287,7 +287,7 @@ fn describe_updates_message_preserves_change_id_replays_descendants_and_undoes()
     assert_eq!(op_count(&ord), before_ops);
 
     // Real describe on ancestor c1.
-    ok(ord.run(["describe", "-r", &obj_hex(&c1_id)[..12], "-m", "c1 updated"]));
+    ok(ord.run_in_process(["describe", "-r", &obj_hex(&c1_id)[..12], "-m", "c1 updated"]));
 
     inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
@@ -300,21 +300,21 @@ fn describe_updates_message_preserves_change_id_replays_descendants_and_undoes()
     });
 
     // evolog shows the predecessor.
-    let evolog = ok(ord.run(["evolog", "-r", &change_id_hex(&c1_change_id)[..12]]));
+    let evolog = ok(ord.run_in_process(["evolog", "-r", &change_id_hex(&c1_change_id)[..12]]));
     assert!(stdout(&evolog).contains("c1 updated"));
     assert!(stdout(&evolog).contains("c1"));
 
     verify_ok(&ord);
 
     // Describe @ directly (default revision).
-    ok(ord.run(["describe", "-m", "wip"]));
+    ok(ord.run_in_process(["describe", "-m", "wip"]));
     inspect(&ord, |repo, idx| {
         assert_eq!(current_change(repo, idx).description, b"wip");
     });
     verify_ok(&ord);
 
     // Undo restores previous state atomically.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     inspect(&ord, |repo, idx| {
         assert_eq!(current_change(repo, idx).description, b"");
     });
@@ -329,24 +329,24 @@ fn squash_full_partial_descendants_conflicts_dry_run_and_undo() {
 
     write(&ord, "a.txt", b"a1\n");
     write(&ord, "b.txt", b"b1\n");
-    ok(ord.run(["save", "-m", "c1"]));
+    ok(ord.run_in_process(["save", "-m", "c1"]));
     let c1_id = inspect(&ord, |repo, idx| {
         current_change(repo, idx).parents[0].clone()
     });
 
     write(&ord, "a.txt", b"a2\n");
     write(&ord, "b.txt", b"b2\n");
-    ok(ord.run(["save", "-m", "c2"]));
+    ok(ord.run_in_process(["save", "-m", "c2"]));
     let c2_id = inspect(&ord, |repo, idx| {
         current_change(repo, idx).parents[0].clone()
     });
 
     write(&ord, "c.txt", b"c1\n");
-    ok(ord.run(["save", "-m", "c3"]));
+    ok(ord.run_in_process(["save", "-m", "c3"]));
 
     // Dry-run partial squash of a.txt from c2 into c1.
     let before_ops = op_count(&ord);
-    ok(ord.run([
+    ok(ord.run_in_process([
         "squash",
         "--from",
         &obj_hex(&c2_id)[..12],
@@ -360,7 +360,7 @@ fn squash_full_partial_descendants_conflicts_dry_run_and_undo() {
     assert_eq!(op_count(&ord), before_ops);
 
     // Real partial squash of a.txt from c2 into c1.
-    ok(ord.run([
+    ok(ord.run_in_process([
         "squash",
         "--from",
         &obj_hex(&c2_id)[..12],
@@ -392,9 +392,9 @@ fn squash_full_partial_descendants_conflicts_dry_run_and_undo() {
     verify_ok(&ord);
 
     // Undo partial squash, then do a full squash of @ into @-.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     write(&ord, "d.txt", b"d1\n");
-    ok(ord.run(["squash", "-m", "c3+d"]));
+    ok(ord.run_in_process(["squash", "-m", "c3+d"]));
     inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
         let dest: Change = get(repo, &wc.parents[0]);
@@ -413,11 +413,11 @@ fn split_partitions_revision_preserves_first_change_id_replays_descendants_and_u
 
     write(&ord, "a.txt", b"a1\n");
     write(&ord, "b.txt", b"b1\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     write(&ord, "a.txt", b"a2\n");
     write(&ord, "b.txt", b"b2\n");
-    ok(ord.run(["save", "-m", "both"]));
+    ok(ord.run_in_process(["save", "-m", "both"]));
     let (both_id, both_change_id) = inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
         let id = wc.parents[0].clone();
@@ -426,11 +426,11 @@ fn split_partitions_revision_preserves_first_change_id_replays_descendants_and_u
     });
 
     write(&ord, "c.txt", b"c1\n");
-    ok(ord.run(["save", "-m", "after"]));
+    ok(ord.run_in_process(["save", "-m", "after"]));
 
     // Dry-run split.
     let before_ops = op_count(&ord);
-    ok(ord.run([
+    ok(ord.run_in_process([
         "split",
         "-r",
         &obj_hex(&both_id)[..12],
@@ -442,7 +442,7 @@ fn split_partitions_revision_preserves_first_change_id_replays_descendants_and_u
     assert_eq!(op_count(&ord), before_ops);
 
     // Real split.
-    ok(ord.run([
+    ok(ord.run_in_process([
         "split",
         "-r",
         &obj_hex(&both_id)[..12],
@@ -483,7 +483,7 @@ fn split_partitions_revision_preserves_first_change_id_replays_descendants_and_u
     verify_ok(&ord);
 
     // Undo split atomically.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
         let after: Change = get(repo, &wc.parents[0]);
@@ -499,27 +499,27 @@ fn abandon_middle_working_copy_and_leaf_with_conflicts_dry_run_and_undo() {
     init_repo(&ord);
 
     write(&ord, "f.txt", b"line1\n");
-    ok(ord.run(["save", "-m", "c1"]));
+    ok(ord.run_in_process(["save", "-m", "c1"]));
     let c1_id = inspect(&ord, |repo, idx| {
         current_change(repo, idx).parents[0].clone()
     });
 
     write(&ord, "f.txt", b"line2\n");
-    ok(ord.run(["save", "-m", "c2"]));
+    ok(ord.run_in_process(["save", "-m", "c2"]));
     let c2_id = inspect(&ord, |repo, idx| {
         current_change(repo, idx).parents[0].clone()
     });
 
     write(&ord, "f.txt", b"line3\n");
-    ok(ord.run(["save", "-m", "c3"]));
+    ok(ord.run_in_process(["save", "-m", "c3"]));
 
     // Dry-run abandon of middle revision c2.
     let before_ops = op_count(&ord);
-    ok(ord.run(["abandon", &obj_hex(&c2_id)[..12], "--dry-run"]));
+    ok(ord.run_in_process(["abandon", &obj_hex(&c2_id)[..12], "--dry-run"]));
     assert_eq!(op_count(&ord), before_ops);
 
     // Abandon middle revision c2; c3 replays onto c1 with conflict preserved.
-    ok(ord.run(["abandon", &obj_hex(&c2_id)[..12]]));
+    ok(ord.run_in_process(["abandon", &obj_hex(&c2_id)[..12]]));
     inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
         let new_c3: Change = get(repo, &wc.parents[0]);
@@ -534,13 +534,13 @@ fn abandon_middle_working_copy_and_leaf_with_conflicts_dry_run_and_undo() {
     verify_ok(&ord);
 
     // Undo middle abandon so working tree is clean again.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     verify_ok(&ord);
 
     // Modify @ and abandon @ (default): working copy should be checked out back to c3's tree.
     write(&ord, "f.txt", b"dirty-wip\n");
     write(&ord, "extra.txt", b"temp\n");
-    ok(ord.run(["abandon"]));
+    ok(ord.run_in_process(["abandon"]));
     assert_eq!(read_work(&ord, "f.txt"), b"line3\n");
     assert!(
         !ord.work().join("extra.txt").exists(),
@@ -580,7 +580,7 @@ fn abandon_middle_working_copy_and_leaf_with_conflicts_dry_run_and_undo() {
         (parent_id, leaf_id)
     });
 
-    ok(ord.run(["abandon", &obj_hex(&leaf_id)[..12]]));
+    ok(ord.run_in_process(["abandon", &obj_hex(&leaf_id)[..12]]));
     inspect(&ord, |repo, idx| {
         let view: View = current_view(repo, idx);
         let side_tip = view
@@ -594,7 +594,7 @@ fn abandon_middle_working_copy_and_leaf_with_conflicts_dry_run_and_undo() {
     verify_ok(&ord);
 
     // Undo leaf abandon.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     verify_ok(&ord);
     assert_all_ops_frozen(&ord);
     let _ = fs::metadata(ord.work());

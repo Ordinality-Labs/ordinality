@@ -53,7 +53,7 @@ pub struct ShowArgs {
     pub word_diff: bool,
     /// Control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`).
     #[arg(long = "syntax", value_name = "MODE")]
-    pub syntax: Option<SyntaxChoice>,
+    pub(crate) syntax: Option<SyntaxChoice>,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
     #[arg(
         short = 'M',

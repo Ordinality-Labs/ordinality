@@ -116,6 +116,89 @@ fn op_restore_dry_run_is_read_only_and_restore_appends_verified_forward_op() {
 }
 
 #[test]
+fn op_restore_json_emits_envelope_for_dry_run_and_apply_with_branch_deltas() {
+    let ord = OrdHarness::new("op-restore-json");
+    ok(ord.run(["init", "--no-git"]), "init");
+
+    fs::write(ord.work().join("a.txt"), b"alpha\n").unwrap();
+    ok(ord.run(["save", "-m", "add a"]), "save a");
+    let save_a = inspect_ops(&ord)
+        .into_iter()
+        .rev()
+        .find(|op| op.op_type == op_type::SAVE)
+        .unwrap();
+    let save_a_id = short_op_id(&save_a);
+
+    // Advance working copy and create a branch after save_a so restoring save_a
+    // produces both working-copy file diffs and a branch delta.
+    fs::write(ord.work().join("b.txt"), b"beta\n").unwrap();
+    ok(ord.run(["save", "-m", "add b"]), "save b");
+    ok(ord.run(["branch", "create", "feat"]), "branch create feat");
+    let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
+
+    let dry_out = ok(
+        ord.run(["--json", "op", "restore", &save_a_id, "--dry-run"]),
+        "op restore --dry-run --json",
+    );
+    assert!(
+        dry_out.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"op restore\",\"ok\":true,\"data\":{"
+        ),
+        "{dry_out}"
+    );
+    for expected in [
+        "\"dry_run\":true",
+        "\"op_id\":null",
+        &format!("\"target_op_id\":\"{}\"", save_a.op_id.render()),
+        "\"target_op_type\":\"save\"",
+        "\"action\":\"remove\",\"path\":\"b.txt\"",
+        "\"working_copy_summary\":{\"total\":1,\"revert\":0,\"remove\":1,\"restore\":0}",
+        "\"name\":\"feat\",\"status\":\"deleted\"",
+    ] {
+        assert!(
+            dry_out.contains(expected),
+            "missing {expected} in dry-run JSON: {dry_out}"
+        );
+    }
+    assert!(dry_out.ends_with("}}\n"), "{dry_out}");
+    // Dry-run must not mutate `.ord/oplog` or working copy.
+    assert!(ord.work().join("b.txt").exists());
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+
+    let apply_out = ok(
+        ord.run(["--json", "op", "restore", &save_a_id]),
+        "op restore --json",
+    );
+    assert!(
+        apply_out.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"op restore\",\"ok\":true,\"data\":{"
+        ),
+        "{apply_out}"
+    );
+    for expected in [
+        "\"dry_run\":false",
+        "\"op_id\":\"",
+        &format!("\"target_op_id\":\"{}\"", save_a.op_id.render()),
+        "\"target_op_type\":\"save\"",
+        "\"working_copy_summary\":{\"total\":1,\"revert\":0,\"remove\":1,\"restore\":0}",
+        "\"checkout\":{\"written\":0,\"removed\":1,",
+        "\"name\":\"feat\",\"status\":\"deleted\"",
+    ] {
+        assert!(
+            apply_out.contains(expected),
+            "missing {expected} in apply JSON: {apply_out}"
+        );
+    }
+    assert!(!apply_out.contains("\"op_id\":null"), "{apply_out}");
+    assert!(apply_out.ends_with("}}\n"), "{apply_out}");
+    assert!(!ord.work().join("b.txt").exists());
+    assert_eq!(fs::read(ord.work().join("a.txt")).unwrap(), b"alpha\n");
+}
+
+#[test]
 fn undo_selective_reverts_earlier_save_while_keeping_newer_work_and_verifies() {
     let ord = OrdHarness::new("undo-selective-e2e");
     ok(ord.run(["init", "--no-git"]), "init");
@@ -286,8 +369,8 @@ fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
     assert!(repaired.contains(&last_valid_op_id), "{repaired}");
     assert!(repaired.contains("verified"), "{repaired}");
 
-    // Verify untouched backup exists and holds the original damaged oplog.
-    let backups: Vec<_> = fs::read_dir(ord.work())
+    // Verify untouched backup exists inside `.ord/backups/` and holds the original damaged oplog.
+    let root_backups: Vec<_> = fs::read_dir(ord.work())
         .unwrap()
         .filter_map(Result::ok)
         .filter(|e| {
@@ -296,7 +379,24 @@ fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
                 .is_some_and(|name| name.starts_with(".ord-backup-"))
         })
         .collect();
-    assert_eq!(backups.len(), 1, "expected exactly one .ord-backup-* dir");
+    assert!(
+        root_backups.is_empty(),
+        "must not create .ord-backup-* in working copy root"
+    );
+    let backups: Vec<_> = fs::read_dir(ord.work().join(".ord/backups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("repair-"))
+        })
+        .collect();
+    assert_eq!(
+        backups.len(),
+        1,
+        "expected exactly one .ord/backups/repair-* dir"
+    );
     let backup_oplog = fs::read(backups[0].path().join("oplog")).unwrap();
     assert_eq!(backup_oplog, damaged);
 
@@ -333,7 +433,7 @@ fn verify_repair_refuses_when_reachable_object_is_missing() {
         fs::read(ord.work().join(".ord/oplog")).unwrap(),
         oplog_before
     );
-    let backups: Vec<_> = fs::read_dir(ord.work())
+    let root_backups: Vec<_> = fs::read_dir(ord.work())
         .unwrap()
         .filter_map(Result::ok)
         .filter(|e| {
@@ -343,8 +443,12 @@ fn verify_repair_refuses_when_reachable_object_is_missing() {
         })
         .collect();
     assert!(
-        backups.is_empty(),
-        "must not create backup when refusing repair"
+        root_backups.is_empty(),
+        "must not create backup in working copy root when refusing repair"
+    );
+    assert!(
+        !ord.work().join(".ord/backups").exists(),
+        "must not create .ord/backups when refusing repair"
     );
 }
 

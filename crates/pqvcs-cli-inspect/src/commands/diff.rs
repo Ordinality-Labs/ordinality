@@ -34,7 +34,7 @@ use pqvcs_cli_core::prefs::{
 
 /// Value for the `--syntax` flag on diff-rendering commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum SyntaxChoice {
+pub(crate) enum SyntaxChoice {
     /// Highlight syntax automatically when terminal color is active.
     Auto,
     /// Highlight syntax whenever ANSI styling is active.
@@ -87,7 +87,7 @@ pub struct DiffArgs {
     pub word_diff: bool,
     /// Control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`).
     #[arg(long = "syntax", value_name = "MODE")]
-    pub syntax: Option<SyntaxChoice>,
+    pub(crate) syntax: Option<SyntaxChoice>,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
     #[arg(
         short = 'M',

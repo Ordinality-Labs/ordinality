@@ -1,3 +1,4 @@
+use super::format::format_stat_bar;
 use super::*;
 
 #[test]
