@@ -162,18 +162,21 @@ mod reference_flat {
             return Ok(TreeMergeResult {
                 tree: ours_tree.clone(),
                 conflicts: conflict_paths(store, ours_tree)?,
+                auto_resolved: Vec::new(),
             });
         }
         if ours_tree == base_tree {
             return Ok(TreeMergeResult {
                 tree: theirs_tree.clone(),
                 conflicts: conflict_paths(store, theirs_tree)?,
+                auto_resolved: Vec::new(),
             });
         }
         if theirs_tree == base_tree {
             return Ok(TreeMergeResult {
                 tree: ours_tree.clone(),
                 conflicts: conflict_paths(store, ours_tree)?,
+                auto_resolved: Vec::new(),
             });
         }
 
@@ -225,10 +228,15 @@ mod reference_flat {
             }
 
             let composed = flat_compose_with_guard(store, b, o, t)?;
-            match resolve_expr(store, hash_alg, composed, origin, true)? {
+            match resolve_expr(store, hash_alg, composed, origin, true, None, 0)? {
                 MergedPath::Absent => {}
                 MergedPath::Clean(entry) => {
                     result_flat.insert(path.to_vec(), entry);
+                }
+                MergedPath::AutoResolved(entry_opt) => {
+                    if let Some(entry) = entry_opt {
+                        result_flat.insert(path.to_vec(), entry);
+                    }
                 }
                 MergedPath::Conflict(entry) => {
                     result_flat.insert(path.to_vec(), entry);
@@ -255,10 +263,15 @@ mod reference_flat {
             let t = entry_at(store, theirs_tree, &path)?;
 
             let composed = flat_compose_with_guard(store, b.as_ref(), o.as_ref(), t.as_ref())?;
-            match resolve_expr(store, hash_alg, composed, origin, false)? {
+            match resolve_expr(store, hash_alg, composed, origin, false, None, 0)? {
                 MergedPath::Absent => {}
                 MergedPath::Clean(entry) => {
                     result_flat.insert(path, entry);
+                }
+                MergedPath::AutoResolved(entry_opt) => {
+                    if let Some(entry) = entry_opt {
+                        result_flat.insert(path, entry);
+                    }
                 }
                 MergedPath::Conflict(entry) => {
                     result_flat.insert(path.clone(), entry);
@@ -271,6 +284,7 @@ mod reference_flat {
         Ok(TreeMergeResult {
             tree,
             conflicts: conflicts.into_iter().collect(),
+            auto_resolved: Vec::new(),
         })
     }
 }
