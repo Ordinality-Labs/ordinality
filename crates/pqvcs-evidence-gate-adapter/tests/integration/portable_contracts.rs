@@ -6,8 +6,8 @@ use pqvcs_evidence_gate_adapter::portable::{
     PortableInventoryPurpose, PortableObjectKind, PortablePolicyExpectation, PortablePolicyPin,
     PortablePublicationPin, PortableReviewExpectation, PortableRosterPin, PortableScope,
     PortableWitnessExpectation, INVENTORY_CONTRACT_SCHEMA, MAX_ARCHIVE_OBJECTS_PER_PROOF,
-    MAX_CONTROL_MESSAGE_BYTES, MAX_EXPORT_OBJECTS, POLICY_CONTRACT_SCHEMA, REVIEW_CONTRACT_SCHEMA,
-    WITNESS_CONTRACT_SCHEMA,
+    MAX_CONTROL_JSON_DEPTH, MAX_CONTROL_MESSAGE_BYTES, MAX_EXPORT_OBJECTS, POLICY_CONTRACT_SCHEMA,
+    REVIEW_CONTRACT_SCHEMA, WITNESS_CONTRACT_SCHEMA,
 };
 use pqvcs_evidence_gate_adapter::AdapterError;
 use pqvcs_server_proofs::change_proof::{decode as decode_proof, sha384};
@@ -596,6 +596,85 @@ fn portable_inventory_overlimit_guard_preserves_error_precedence() {
             },
         ),
         "duplicate object key",
+    );
+}
+
+#[test]
+fn portable_inventory_streaming_guard_covers_depth_non_object_and_non_array_fallbacks() {
+    let scope = scope();
+    let single_id = [[0x41; 48]];
+    let expected = PortableInventoryExpectation {
+        scope: &scope,
+        purpose: PortableInventoryPurpose::Export,
+        inventory_revision: 12,
+        proof_ids: &single_id,
+    };
+    let min_guard_bytes = MAX_EXPORT_OBJECTS * 2;
+
+    // Non-object root (array) large enough to enter the streaming guard falls back cleanly.
+    let mut array_root = String::with_capacity(min_guard_bytes + 16);
+    array_root.push('[');
+    for idx in 0..MAX_EXPORT_OBJECTS {
+        if idx > 0 {
+            array_root.push(',');
+        }
+        array_root.push('0');
+    }
+    array_root.push_str(",0]");
+    assert!(array_root.len() >= min_guard_bytes);
+    expect_shape(
+        parse_inventory_contract(array_root.as_bytes(), &expected),
+        "expected object",
+    );
+
+    // Non-object scalar root (string) large enough to enter the streaming guard falls back cleanly.
+    let mut string_root = String::with_capacity(min_guard_bytes + 4);
+    string_root.push('"');
+    string_root.push_str(&"a".repeat(min_guard_bytes));
+    string_root.push('"');
+    expect_shape(
+        parse_inventory_contract(string_root.as_bytes(), &expected),
+        "expected object",
+    );
+
+    // Depth-limit violation inside a skipped array large enough to enter the streaming guard.
+    let mut deep_payload = String::with_capacity(min_guard_bytes + 128);
+    deep_payload.push_str(&"[".repeat(MAX_CONTROL_JSON_DEPTH + 1));
+    deep_payload.push('"');
+    deep_payload.push_str(&"x".repeat(min_guard_bytes));
+    deep_payload.push('"');
+    deep_payload.push_str(&"]".repeat(MAX_CONTROL_JSON_DEPTH + 1));
+    expect_shape(
+        parse_inventory_contract(deep_payload.as_bytes(), &expected),
+        "nesting depth exceeds adapter limit",
+    );
+
+    // Non-array `proofs` (object) on a payload large enough to enter the streaming guard.
+    let mut non_array_proofs = inventory_message("export", Vec::new());
+    non_array_proofs["proofs"] = json!({"unexpected": "x".repeat(min_guard_bytes)});
+    let non_array_proofs_bytes = serde_json::to_vec(&non_array_proofs).unwrap();
+    assert!(non_array_proofs_bytes.len() >= min_guard_bytes);
+    expect_shape(
+        parse_inventory_contract(&non_array_proofs_bytes, &expected),
+        "missing array field proofs",
+    );
+
+    // Non-array `reports` on an overlimit-sized payload falls back instead of returning budget error.
+    let (overlimit_bytes, multi_ids) = overlimit_export_inventory_fixture();
+    let overlimit_str = std::str::from_utf8(overlimit_bytes).unwrap();
+    let non_array_reports = overlimit_str.replacen(r#""reports":[]"#, r#""reports":{}"#, 1);
+    assert_ne!(non_array_reports, overlimit_str);
+    expect_shape(
+        parse_inventory_contract(
+            non_array_reports.as_bytes(),
+            &PortableInventoryExpectation {
+                scope: &scope,
+                purpose: PortableInventoryPurpose::Export,
+                inventory_revision: 12,
+                proof_ids: multi_ids,
+            },
+        ),
+        "missing array field reports",
     );
 }
 

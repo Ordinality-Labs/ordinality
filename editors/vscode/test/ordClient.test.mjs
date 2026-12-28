@@ -194,3 +194,122 @@ test("OrdClient terminates options before leading-dash filenames", async () => {
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("OrdClient everyday write commands (save, describe, branch, switch, squash, rebase) work over ordinality.cli.v1 JSON", async () => {
+  assert.ok(fs.existsSync(ORD_BIN), `expected built ord binary at ${ORD_BIN}`);
+
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-vscode-writes-"));
+  const repoDir = path.join(base, "repo");
+  const keyDir = path.join(base, "keys");
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(keyDir, { recursive: true });
+  if (process.platform !== "win32") {
+    fs.chmodSync(keyDir, 0o700);
+  }
+
+  const env = { ...process.env, PQVCS_KEY_DIR: keyDir };
+  const runOrd = (args) =>
+    execFileSync(ORD_BIN, args, { cwd: repoDir, env, encoding: "utf8" });
+
+  try {
+    runOrd(["init", "--no-git", "--non-interactive"]);
+    const client = new OrdClient({
+      executablePath: ORD_BIN,
+      repoDir,
+      lockTimeout: "5s",
+      env,
+    });
+
+    // save
+    fs.writeFileSync(path.join(repoDir, "base.txt"), "v1\n");
+    const saved1 = await client.save("base commit");
+    assert.equal(saved1.dry_run, false);
+    assert.equal(saved1.description, "base commit");
+    assert.equal(saved1.summary.added, 1);
+
+    // describe (dry-run then apply on saved revision @-)
+    const descDry = await client.describe("base commit updated", {
+      revision: "@-",
+      dryRun: true,
+    });
+    assert.equal(descDry.dry_run, true);
+    assert.equal(descDry.description, "base commit updated");
+
+    const descApplied = await client.describe("base commit updated", {
+      revision: "@-",
+    });
+    assert.equal(descApplied.dry_run, false);
+    assert.equal(descApplied.description, "base commit updated");
+
+    // branch create & list
+    const createdBranch = await client.branchCreate("feat");
+    assert.equal(createdBranch.name, "feat");
+    assert.equal(createdBranch.created, true);
+
+    const branches = await client.branchList();
+    assert.ok(branches.branches.some((b) => b.name === "feat"));
+
+    // switch (dry-run then apply)
+    const switchDry = await client.switchTarget("feat", { dryRun: true });
+    assert.equal(switchDry.dry_run, true);
+    assert.equal(switchDry.head.branch, "feat");
+
+    const switched = await client.switchTarget("feat");
+    assert.equal(switched.dry_run, false);
+    assert.equal(switched.head.branch, "feat");
+
+    // Create two changes on feat and squash the top one into its parent
+    fs.writeFileSync(path.join(repoDir, "feat1.txt"), "one\n");
+    await client.save("feat part 1");
+    fs.writeFileSync(path.join(repoDir, "feat2.txt"), "two\n");
+    await client.save("feat part 2");
+
+    const squashDry = await client.squash({
+      revision: "@",
+      message: "feat combined",
+      dryRun: true,
+    });
+    assert.equal(squashDry.dry_run, true);
+    assert.ok(squashDry.source_change_prefix.length > 0);
+    assert.ok(squashDry.dest_change_prefix.length > 0);
+
+    const squashed = await client.squash({
+      revision: "@",
+      message: "feat combined",
+    });
+    assert.equal(squashed.dry_run, false);
+    assert.ok(squashed.op_id);
+
+    // Create a branch from root/main and rebase feat onto it
+    const logBefore = await client.log(20);
+    const baseRev = logBefore.revisions.find((r) =>
+      r.description.includes("base commit updated")
+    );
+    assert.ok(baseRev, "expected base revision in log");
+
+    await client.switchTarget(baseRev.revision, { detach: true });
+    await client.branchCreate("mainline");
+    await client.switchTarget("mainline");
+    fs.writeFileSync(path.join(repoDir, "mainline.txt"), "main\n");
+    await client.save("mainline advance");
+
+    const rebaseDry = await client.rebase("mainline", {
+      source: "feat",
+      dryRun: true,
+    });
+    assert.equal(rebaseDry.dry_run, true);
+    assert.equal(rebaseDry.noop, false);
+    assert.ok(rebaseDry.rebased_count >= 1);
+
+    const rebased = await client.rebase("mainline", { source: "feat" });
+    assert.equal(rebased.dry_run, false);
+    assert.ok(rebased.rebased_count >= 1);
+
+    // branch delete
+    const deleted = await client.branchDelete("feat");
+    assert.equal(deleted.name, "feat");
+    assert.ok(deleted.op_id);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

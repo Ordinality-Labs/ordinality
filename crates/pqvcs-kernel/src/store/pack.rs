@@ -28,6 +28,7 @@ use std::sync::Arc;
 mod base_cache;
 mod delta;
 mod frame;
+mod rebuild;
 mod window;
 mod writer;
 
@@ -36,11 +37,14 @@ pub(super) use base_cache::{DeltaBaseCache, DEFAULT_DELTA_CACHE_BYTES};
 #[doc(hidden)]
 pub use frame::read_exact_vectored_at_with;
 use frame::{read_and_decode_frame, read_exact_at, DecodedFrame};
+pub use rebuild::{inspect_pack_indexes, rebuild_pack_index, PackIndexIssue, PackIndexIssueKind};
 #[cfg(debug_assertions)]
 pub use window::DeltaWindowProbe;
 pub use writer::write_pack_stream;
 #[cfg(debug_assertions)]
-pub use writer::{write_pack, write_pack_stream_with_workers, write_v1_pack};
+pub use writer::{
+    write_pack, write_pack_stream_with_workers, write_v1_pack, write_v2_pack, write_v2_pack_stream,
+};
 
 use super::fs::MAX_OBJECT_LEN;
 use super::verified;
@@ -49,7 +53,8 @@ use crate::hash::{HashAlgorithm, ObjectId};
 use crate::regular_file;
 
 const PACK_MAGIC_V1: &[u8; 8] = b"ORDPACK\x01";
-const PACK_MAGIC: &[u8; 8] = b"ORDPACK\x02";
+const PACK_MAGIC_V2: &[u8; 8] = b"ORDPACK\x02";
+const PACK_MAGIC_V3: &[u8; 8] = b"ORDPACK\x03";
 const IDX_MAGIC: &[u8; 8] = b"ORDPIDX\x01";
 
 #[doc(hidden)]
@@ -72,6 +77,10 @@ pub const COMP_LZ4: u8 = 1;
 pub const COMP_OFS_DELTA_RAW: u8 = 2;
 #[doc(hidden)]
 pub const COMP_OFS_DELTA_LZ4: u8 = 3;
+#[doc(hidden)]
+pub const COMP_ZSTD: u8 = 4;
+#[doc(hidden)]
+pub const COMP_OFS_DELTA_ZSTD: u8 = 5;
 
 /// Maximum number of delta hops allowed when encoding or reconstructing an entry.
 #[doc(hidden)]
@@ -312,6 +321,39 @@ impl LoadedPackIndex {
 enum PackVersion {
     V1,
     V2,
+    V3,
+}
+
+impl PackVersion {
+    fn magic(self) -> &'static [u8; 8] {
+        match self {
+            Self::V1 => PACK_MAGIC_V1,
+            Self::V2 => PACK_MAGIC_V2,
+            Self::V3 => PACK_MAGIC_V3,
+        }
+    }
+
+    fn base_codec(self) -> u8 {
+        match self {
+            Self::V1 | Self::V2 => COMP_LZ4,
+            Self::V3 => COMP_ZSTD,
+        }
+    }
+
+    fn delta_codec(self) -> Option<window::DeltaCodec> {
+        match self {
+            Self::V1 => None,
+            Self::V2 => Some(window::DeltaCodec::Lz4),
+            Self::V3 => Some(window::DeltaCodec::Zstd),
+        }
+    }
+
+    fn compress_base(self, raw: &[u8]) -> Option<Vec<u8>> {
+        match self {
+            Self::V1 | Self::V2 => Some(lz4_flex::block::compress(raw)),
+            Self::V3 => super::zstd_codec::compress_pack(raw).ok(),
+        }
+    }
 }
 
 /// A `.pack` file handle whose header magic and algorithm were verified on open.
@@ -349,6 +391,13 @@ fn invalid_data(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
+fn pack_index_err(idx_path: &Path, reason: &'static str) -> KernelError {
+    KernelError::PackIndex {
+        path: idx_path.to_path_buf(),
+        reason: reason.to_owned(),
+    }
+}
+
 fn read_u32_be(bytes: &[u8]) -> Option<u32> {
     let arr: [u8; 4] = bytes.try_into().ok()?;
     Some(u32::from_be_bytes(arr))
@@ -381,26 +430,26 @@ pub(crate) fn list_index_files(packs_dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Inspects headers and sizes of all published `.pack` / `.idx` pairs under `packs_dir`.
-pub(super) fn list_pack_infos(packs_dir: &Path) -> io::Result<Vec<PackFileInfo>> {
+pub(super) fn list_pack_infos(packs_dir: &Path) -> Result<Vec<PackFileInfo>, KernelError> {
     let idxs = list_index_files(packs_dir)?;
     let mut infos = Vec::with_capacity(idxs.len());
     for idx_path in idxs {
         let (idx_file, idx_meta) = regular_file::open_with_metadata(&idx_path, false)?;
         let mut idx_hdr = [0u8; HEADER_LEN];
         read_exact_at(&idx_file, &mut idx_hdr, 0)
-            .map_err(|_| invalid_data("pack index header truncated"))?;
+            .map_err(|_| pack_index_err(&idx_path, "pack index header truncated"))?;
         if idx_hdr.get(..8) != Some(IDX_MAGIC.as_slice()) {
-            return Err(invalid_data("invalid pack index magic"));
+            return Err(pack_index_err(&idx_path, "invalid pack index magic"));
         }
         let alg = idx_hdr
             .get(8)
             .copied()
             .and_then(byte_to_alg)
-            .ok_or_else(|| invalid_data("unknown pack algorithm"))?;
+            .ok_or_else(|| pack_index_err(&idx_path, "unknown pack algorithm"))?;
         let object_count = idx_hdr
             .get(12..16)
             .and_then(read_u32_be)
-            .ok_or_else(|| invalid_data("truncated index count"))?;
+            .ok_or_else(|| pack_index_err(&idx_path, "truncated index count"))?;
 
         let pack_path = idx_path.with_extension("pack");
         let (pack_file, pack_meta) = regular_file::open_with_metadata(&pack_path, false)?;
@@ -409,8 +458,9 @@ pub(super) fn list_pack_infos(packs_dir: &Path) -> io::Result<Vec<PackFileInfo>>
             .map_err(|_| invalid_data("pack header truncated"))?;
         let format_version = match pack_hdr.get(..8) {
             Some(m) if m == PACK_MAGIC_V1.as_slice() => 1,
-            Some(m) if m == PACK_MAGIC.as_slice() => 2,
-            _ => return Err(invalid_data("invalid pack magic")),
+            Some(m) if m == PACK_MAGIC_V2.as_slice() => 2,
+            Some(m) if m == PACK_MAGIC_V3.as_slice() => 3,
+            _ => return Err(invalid_data("invalid pack magic").into()),
         };
         let pack_alg = pack_hdr
             .get(8)
@@ -418,7 +468,10 @@ pub(super) fn list_pack_infos(packs_dir: &Path) -> io::Result<Vec<PackFileInfo>>
             .and_then(byte_to_alg)
             .ok_or_else(|| invalid_data("unknown pack algorithm"))?;
         if pack_alg != alg {
-            return Err(invalid_data("pack and index algorithm mismatch"));
+            return Err(pack_index_err(
+                &idx_path,
+                "pack and index algorithm mismatch",
+            ));
         }
 
         infos.push(PackFileInfo {
@@ -461,18 +514,19 @@ pub fn list_orphaned_packs(packs_dir: &Path) -> io::Result<Vec<(PathBuf, u64)>> 
 
 /// Opens, validates, and CRC32C-verifies an `.idx` file, returning its in-memory
 /// sorted digest table.
-pub(super) fn load_index(idx_path: &Path) -> io::Result<LoadedPackIndex> {
+pub(super) fn load_index(idx_path: &Path) -> Result<LoadedPackIndex, KernelError> {
     let (file, metadata) = regular_file::open_with_metadata(idx_path, false)?;
     let len = metadata.len();
     if len > MAX_IDX_LEN {
-        return Err(invalid_data("pack index exceeds maximum size"));
+        return Err(pack_index_err(idx_path, "pack index exceeds maximum size"));
     }
     let min_len = u64::try_from(HEADER_LEN.saturating_add(TRAILER_LEN))
-        .map_err(|_| invalid_data("index size overflow"))?;
+        .map_err(|_| pack_index_err(idx_path, "index size overflow"))?;
     if len < min_len {
-        return Err(invalid_data("pack index truncated"));
+        return Err(pack_index_err(idx_path, "pack index truncated"));
     }
-    let cap = usize::try_from(len).map_err(|_| invalid_data("pack index size overflow"))?;
+    let cap =
+        usize::try_from(len).map_err(|_| pack_index_err(idx_path, "pack index size overflow"))?;
     let mut buf = Vec::new();
     buf.try_reserve_exact(cap)
         .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
@@ -480,48 +534,58 @@ pub(super) fn load_index(idx_path: &Path) -> io::Result<LoadedPackIndex> {
         .read_to_end(&mut buf)?;
 
     if buf.len() < HEADER_LEN.saturating_add(TRAILER_LEN) {
-        return Err(invalid_data("pack index truncated"));
+        return Err(pack_index_err(idx_path, "pack index truncated"));
     }
     if buf.get(..8) != Some(IDX_MAGIC.as_slice()) {
-        return Err(invalid_data("invalid pack index magic"));
+        return Err(pack_index_err(idx_path, "invalid pack index magic"));
     }
-    let alg_byte = *buf.get(8).ok_or_else(|| invalid_data("truncated index"))?;
-    let idx_alg = byte_to_alg(alg_byte).ok_or_else(|| invalid_data("unknown pack algorithm"))?;
-    let digest_len = usize::from(*buf.get(9).ok_or_else(|| invalid_data("truncated index"))?);
+    let alg_byte = *buf
+        .get(8)
+        .ok_or_else(|| pack_index_err(idx_path, "truncated index"))?;
+    let idx_alg =
+        byte_to_alg(alg_byte).ok_or_else(|| pack_index_err(idx_path, "unknown pack algorithm"))?;
+    let digest_len = usize::from(
+        *buf.get(9)
+            .ok_or_else(|| pack_index_err(idx_path, "truncated index"))?,
+    );
     if digest_len != idx_alg.len() {
-        return Err(invalid_data("pack index digest length mismatch"));
+        return Err(pack_index_err(
+            idx_path,
+            "pack index digest length mismatch",
+        ));
     }
     let count_u32 = buf
         .get(12..16)
         .and_then(read_u32_be)
-        .ok_or_else(|| invalid_data("truncated index count"))?;
-    let count = usize::try_from(count_u32).map_err(|_| invalid_data("index count overflow"))?;
+        .ok_or_else(|| pack_index_err(idx_path, "truncated index count"))?;
+    let count =
+        usize::try_from(count_u32).map_err(|_| pack_index_err(idx_path, "index count overflow"))?;
     let record_len = digest_len
         .checked_add(IDX_RECORD_META_LEN)
-        .ok_or_else(|| invalid_data("index record size overflow"))?;
+        .ok_or_else(|| pack_index_err(idx_path, "index record size overflow"))?;
     let table_len = count
         .checked_mul(record_len)
-        .ok_or_else(|| invalid_data("index table size overflow"))?;
+        .ok_or_else(|| pack_index_err(idx_path, "index table size overflow"))?;
     let expected_len = HEADER_LEN
         .checked_add(table_len)
         .and_then(|n| n.checked_add(TRAILER_LEN))
-        .ok_or_else(|| invalid_data("index total size overflow"))?;
+        .ok_or_else(|| pack_index_err(idx_path, "index total size overflow"))?;
     if buf.len() != expected_len {
-        return Err(invalid_data("pack index length mismatch"));
+        return Err(pack_index_err(idx_path, "pack index length mismatch"));
     }
 
     let body_end = expected_len
         .checked_sub(TRAILER_LEN)
-        .ok_or_else(|| invalid_data("index trailer underflow"))?;
+        .ok_or_else(|| pack_index_err(idx_path, "index trailer underflow"))?;
     let body = buf
         .get(..body_end)
-        .ok_or_else(|| invalid_data("index body slice"))?;
+        .ok_or_else(|| pack_index_err(idx_path, "index body slice"))?;
     let expected_crc = buf
         .get(body_end..)
         .and_then(read_u32_be)
-        .ok_or_else(|| invalid_data("index trailer slice"))?;
+        .ok_or_else(|| pack_index_err(idx_path, "index trailer slice"))?;
     if crc32c::crc32c(body) != expected_crc {
-        return Err(invalid_data("pack index CRC32C mismatch"));
+        return Err(pack_index_err(idx_path, "pack index CRC32C mismatch"));
     }
 
     buf.truncate(body_end);
@@ -539,8 +603,8 @@ pub(super) fn load_index(idx_path: &Path) -> io::Result<LoadedPackIndex> {
 
 /// Reads and validates an `.idx` file, then binary-searches it for `id`.
 #[cfg(debug_assertions)]
-fn lookup_in_index(idx_path: &Path, id: &ObjectId) -> io::Result<Option<LookupHit>> {
-    load_index(idx_path)?.lookup(id)
+fn lookup_in_index(idx_path: &Path, id: &ObjectId) -> Result<Option<LookupHit>, KernelError> {
+    Ok(load_index(idx_path)?.lookup(id)?)
 }
 
 /// Opens a `.pack` file and validates its 16-byte header magic (`ORDPACK\x01`
@@ -554,7 +618,8 @@ pub(super) fn open_verified_pack(
     read_exact_at(&file, &mut header, 0).map_err(|_| KernelError::Integrity(id.clone()))?;
     let version = match header.get(..8) {
         Some(m) if m == PACK_MAGIC_V1.as_slice() => PackVersion::V1,
-        Some(m) if m == PACK_MAGIC.as_slice() => PackVersion::V2,
+        Some(m) if m == PACK_MAGIC_V2.as_slice() => PackVersion::V2,
+        Some(m) if m == PACK_MAGIC_V3.as_slice() => PackVersion::V3,
         _ => return Err(KernelError::Integrity(id.clone())),
     };
     let pack_alg = header

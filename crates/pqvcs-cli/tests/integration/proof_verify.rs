@@ -843,9 +843,10 @@ fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
             .join(".ord/objects/sha384")
             .join(&hex[..2])
             .join(&hex[2..]);
-        let bytes = fs::read(&store_path).unwrap_or_else(|error| {
+        let raw = fs::read(&store_path).unwrap_or_else(|error| {
             panic!("read closure object {}: {error}", store_path.display())
         });
+        let bytes = pqvcs_kernel::store::decode_loose_sha384_bytes(&object_id, raw).unwrap();
         assert_eq!(sha384(&bytes), object_id);
         objects.push((object_id, bytes));
     }
@@ -1141,9 +1142,8 @@ fn proof_create_multi_file_persists_all_objects_via_batch() {
             .join(".ord/objects/sha384")
             .join(&hex[..2])
             .join(&hex[2..]);
-        let bytes = fs::read(&store_path).unwrap_or_else(|error| {
-            panic!("missing persisted object {}: {error}", store_path.display())
-        });
+        let raw = fs::read(&store_path).unwrap();
+        let bytes = pqvcs_kernel::store::decode_loose_sha384_bytes(object_id, raw).unwrap();
         assert_eq!(sha384(&bytes), *object_id);
     }
     let objects_root = ord.work().join(".ord/objects");

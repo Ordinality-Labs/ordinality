@@ -73,7 +73,7 @@ const CLI_ABOUT: &str = "Signs release files and CI artifacts with post-quantum 
 const CLI_LONG_ABOUT: &str = "\
 Signs release files and CI artifacts with post-quantum signatures, and verifies them against Key_IDs a project publishes.
 
-Early developer preview: supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), native PKCS#11 module loading (`cryptoki`) and helper bridges (`PQVCS_PKCS11_HELPER`), native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`), online HTTPS or offline OIDC JWKS verification with interactive PKCE login, Rekor v1 and custom transparency log inclusion proofs (`--tlog-url` / `--tlog-key` / `--tlog-root`), built-in RFC 3161 TSA requests (`--tsa-url`) and verification, and forge-compatible OpenSSH `SSHSIG` / dual `.pqsig` Git commit signing; makes no FIPS or CNSA 2.0 certification claims. Default and prebuilt binaries are offline-only for HTTPS; online HTTPS workflows (native cloud KMS, `PQVCS_KMS_ENDPOINT`, online OIDC JWKS discovery, `--tlog-url`, and `--tsa-url`) require rebuilding with `--features https-transport` (for offline OIDC verification, pass `--oidc-jwks` or `--offline`).";
+Early developer preview: supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), native PKCS#11 module loading (`cryptoki`) and helper bridges (`PQVCS_PKCS11_HELPER`), native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`), online HTTPS or offline OIDC JWKS verification with interactive PKCE login, Rekor v1 and custom transparency log inclusion proofs (`--tlog-url` / `--tlog-key` / `--tlog-root`), built-in RFC 3161 TSA requests (`--tsa-url`) and verification, and forge-compatible OpenSSH `SSHSIG` / dual `.pqsig` Git commit signing; makes no FIPS or CNSA 2.0 certification claims. Standard prebuilt release binaries, Homebrew packages, the evaluation container, and `actions/sign` include `https-transport`; default `cargo build -p pqvcs-sign` builds and `pqvcs-sign-offline` archives are offline-only for HTTPS (rebuild with `--features https-transport` for online cloud KMS, `PQVCS_KMS_ENDPOINT`, online OIDC JWKS discovery, `--tlog-url`, and `--tsa-url`, or pass `--oidc-jwks` / `--offline` for offline OIDC verification).";
 #[derive(Debug, Parser)]
 #[command(
     name = "pqvcs-sign",
@@ -643,6 +643,13 @@ fn validate_cli(cli: &Cli, cmd: &mut ClapCommand) -> Result<(), clap::Error> {
         )),
         (None, false) => Err(cmd.error(ErrorKind::MissingSubcommand, "a command is required")),
     }
+}
+
+/// Builds the full `clap::Command` definition for `pqvcs-sign` so external
+/// packaging tools can generate shell completions and man pages without adding
+/// `clap_complete` or `clap_mangen` to the `pqvcs-sign` binary.
+pub(crate) fn build_cli_command() -> ClapCommand {
+    Cli::command()
 }
 
 /// Parses `args` (including `argv[0]`) using two-stage lazy `clap` dispatch,

@@ -5,6 +5,7 @@
 - `crates/pqvcs-path-guard/` - zero-I/O, zero-crypto portable path-segment guards shared across kernel, CLI, and server crates.
 - `crates/pqvcs-kernel/` - domain types, canonical records, authorization primitives.
 - `crates/pqvcs-sign/` - signing CLI and signature operations.
+- `crates/pqvcs-sign-assets/` - release packaging generator for `pqvcs-sign` static shell completions and recursive `man1` pages (keeps `clap_complete` and `clap_mangen` out of `pqvcs-sign`).
 - `crates/pqvcs-sign-test-support/` - dev-only shared test helpers and smoke assertions for `pqvcs-sign` tests.
 - `crates/pqvcs-keystore/` - key storage and key lifecycle.
 - `crates/pqvcs-platform-signers/` - isolated platform FFI adapters for dynamic token modules, Windows Credential Manager, and arbitrary `--status-fd` handles (keeps `unsafe` out of core crates).
@@ -49,6 +50,7 @@
 - `crates/pqvcs-server-error/` - shared server error types.
 - `crates/pqvcs-server-qualification/` - server qualification contracts.
 - `crates/pqvcs-server-sim/` - integration simulation and scenarios.
+- `crates/pqvcs-server-sim-helper/` - dev-only `real_os_sim_helper` binary and real-OS filesystem, process-matrix, and scenario modules.
 - `crates/pqvcs-server-sim-test-support/` - dev-only shared test helpers for `pqvcs-server-sim` integration tests.
 - `crates/pqvcs-hosted-net/` - mTLS 1.3 hosted transport layer.
 - `crates/pqvcs-hosted-store/` - fenced PostgreSQL hosted store and custody adapters.

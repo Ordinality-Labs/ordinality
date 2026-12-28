@@ -112,7 +112,7 @@ fn error_frame_writes_to_slow_reader_do_not_hold_challenge_or_nonce_locks() {
     let slow_thread = std::thread::spawn(move || {
         serve_framed_session(
             &mut slow_stream,
-            &config_slow,
+            tls::PeerConfigSource::Static(&config_slow),
             &|_, r: HostedRequest| HostedResponse::accepted(r.request_id, b"ok".to_vec()),
             &challenges_slow,
             &nonces_slow,
@@ -146,7 +146,7 @@ fn error_frame_writes_to_slow_reader_do_not_hold_challenge_or_nonce_locks() {
         let (mut stream, _) = valid_listener.accept().unwrap();
         serve_framed_session(
             &mut stream,
-            &config_valid,
+            tls::PeerConfigSource::Static(&config_valid),
             &|_, r: HostedRequest| HostedResponse::accepted(r.request_id, b"ok".to_vec()),
             &challenges_valid,
             &nonces_valid,
@@ -297,7 +297,7 @@ fn serve_framed_session_rejects_expected_peer_role_mismatch() {
         };
         serve_framed_session(
             &mut stream,
-            &config,
+            tls::PeerConfigSource::Static(&config),
             &handler,
             &challenges,
             &nonces,

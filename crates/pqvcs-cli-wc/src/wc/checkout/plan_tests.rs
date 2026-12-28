@@ -211,8 +211,16 @@ fn checkout_with_state_reuses_preloaded_state_without_reloading() {
     let preloaded = WcState::load(&f.repo).unwrap();
     assert_eq!(state::load_count(), 1);
 
-    let (report, updated) =
-        checkout_with_state(&f.repo, &mut f.idx, &f.device, &from, &to, Some(preloaded)).unwrap();
+    let (report, updated, cached_trees) = checkout_with_state(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &from,
+        &to,
+        Some(preloaded),
+        None,
+    )
+    .unwrap();
     assert_eq!(
         state::load_count(),
         1,
@@ -220,6 +228,7 @@ fn checkout_with_state_reuses_preloaded_state_without_reloading() {
     );
     assert_eq!(report.written, vec![b"a.txt".to_vec()]);
     assert!(updated.records.contains_key(b"a.txt".as_slice()));
+    assert!(!cached_trees.is_empty());
     assert_eq!(read(&f, "a.txt").unwrap(), b"v2");
 }
 
@@ -420,4 +429,186 @@ fn settled_prepass_reuses_one_pack_index_snapshot_for_packed_files() {
         dir_stats_delta <= 6,
         "expected O(1) packs-dir stats across {file_count} settled packed files, got {dir_stats_delta}"
     );
+}
+
+#[test]
+fn plan_and_diff_trees_reuses_warm_source_cached_trees_and_batches_cold_source_dirs() {
+    use std::cell::RefCell;
+
+    struct TrackingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        single_gets: RefCell<Vec<ObjectId>>,
+        batch_ids: RefCell<Vec<Vec<ObjectId>>>,
+    }
+    impl ObjectStore for TrackingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.single_gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+        fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+            self.batch_ids
+                .borrow_mut()
+                .push(ids.iter().map(|id| (*id).clone()).collect());
+            self.inner.get_batch(ids)
+        }
+    }
+
+    let store = pqvcs_kernel::store::MemoryStore::new(pqvcs_kernel::hash::HashAlgorithm::Sha384);
+    let mk_file = |content: &[u8]| {
+        let blob = pqvcs_kernel::object::Blob {
+            content: content.to_vec(),
+        };
+        Entry {
+            kind: EntryKind::File,
+            target: store.put(&blob.encode().unwrap()).unwrap(),
+        }
+    };
+
+    // Build nested `from` tree with:
+    // - `a_removed/sub/r1.txt` (Ordering::Less removed dir with nested child dir)
+    // - `m_modified/sub/f.txt` (modified matched dir)
+    // - `m_file.txt` (modified source file: source blob must NOT be prefetched)
+    // - `z_trailing/sub/t1.txt` (trailing `from_iter` removed dir)
+    let mut from_map = BTreeMap::new();
+    let src_only_file = mk_file(b"source-file-blob-must-not-enter-blob-cache");
+    from_map.insert(b"a_removed/sub/r1.txt".to_vec(), mk_file(b"rem1"));
+    from_map.insert(b"m_file.txt".to_vec(), src_only_file.clone());
+    from_map.insert(b"m_modified/sub/f.txt".to_vec(), mk_file(b"old"));
+    from_map.insert(b"z_trailing/sub/t1.txt".to_vec(), mk_file(b"trail1"));
+    let from_id = build_tree(&store, &from_map).unwrap();
+
+    let mut to_map = BTreeMap::new();
+    to_map.insert(b"m_file.txt".to_vec(), mk_file(b"new-file"));
+    to_map.insert(b"m_modified/sub/f.txt".to_vec(), mk_file(b"new"));
+    let to_id = build_tree(&store, &to_map).unwrap();
+
+    // Part 1: Cold cache — modified, removed, and trailing source directories
+    // must be prefetched via get_batch with zero single get() calls.
+    let cold_tracking = TrackingStore {
+        inner: &store,
+        single_gets: RefCell::new(Vec::new()),
+        batch_ids: RefCell::new(Vec::new()),
+    };
+    let mut cold_cache = TreeCache::with_blob_budget(&cold_tracking, 1024 * 1024, 1024 * 1024);
+    let from_root = cold_cache.load(&from_id).unwrap();
+    let to_root = cold_cache.load(&to_id).unwrap();
+    cold_tracking.single_gets.borrow_mut().clear();
+
+    let mut cold_plan = Plan::default();
+    plan_and_diff_trees(
+        &mut cold_cache,
+        Some(&from_root),
+        &to_root,
+        b"",
+        0,
+        NameFolding::default(),
+        &BTreeSet::new(),
+        false,
+        false,
+        false,
+        &mut cold_plan,
+    )
+    .unwrap();
+
+    assert!(
+        cold_tracking.single_gets.borrow().is_empty(),
+        "cold checkout planning must batch all source and target directory reads via get_batch, got single gets: {:?}",
+        cold_tracking.single_gets.borrow().len()
+    );
+    assert!(
+        !cold_tracking.batch_ids.borrow().is_empty(),
+        "expected get_batch calls during cold planning"
+    );
+    assert!(
+        cold_cache.get_blob(&src_only_file.target).is_none(),
+        "source file blob must not be prefetched into target blob_budget"
+    );
+    assert!(cold_plan
+        .removal_candidates
+        .contains(b"a_removed/sub/r1.txt".as_slice()));
+    assert!(cold_plan
+        .removal_candidates
+        .contains(b"z_trailing/sub/t1.txt".as_slice()));
+
+    // Part 2: Warm CachedTrees seeded from `from` — zero store reads for any
+    // source tree object!
+    let mut prewarm = TreeCache::new(&store);
+    let mut flat = crate::wc::state::FlatEntries::new();
+    prewarm
+        .flatten_entries(&from_id, &mut flat, None, crate::wc::tree::EmptyDirs::Keep)
+        .unwrap();
+    let warm_from_trees = prewarm.into_cached_trees();
+    let warm_source_ids: std::collections::HashSet<ObjectId> = {
+        let mut ids = std::collections::HashSet::new();
+        ids.insert(from_id.clone());
+        let mut probe = TreeCache::with_cached_trees(&store, warm_from_trees.clone());
+        let root = probe.load(&from_id).unwrap();
+        for e in root.entries() {
+            if e.kind == EntryKind::Directory {
+                ids.insert(e.target.clone());
+                if let Some(sub) = probe.try_load(&e.target).unwrap() {
+                    for ce in sub.entries() {
+                        if ce.kind == EntryKind::Directory {
+                            ids.insert(ce.target.clone());
+                        }
+                    }
+                }
+            }
+        }
+        ids
+    };
+
+    let warm_tracking = TrackingStore {
+        inner: &store,
+        single_gets: RefCell::new(Vec::new()),
+        batch_ids: RefCell::new(Vec::new()),
+    };
+    let mut warm_cache = TreeCache::with_cached_trees_and_blob_budget(
+        &warm_tracking,
+        warm_from_trees,
+        1024 * 1024,
+        1024 * 1024,
+    );
+    let from_root = warm_cache.load(&from_id).unwrap();
+    let to_root = warm_cache.load(&to_id).unwrap();
+    assert!(
+        !warm_tracking.single_gets.borrow().contains(&from_id),
+        "warm CachedTrees must satisfy from_root without store read"
+    );
+    warm_tracking.single_gets.borrow_mut().clear();
+
+    let mut warm_plan = Plan::default();
+    plan_and_diff_trees(
+        &mut warm_cache,
+        Some(&from_root),
+        &to_root,
+        b"",
+        0,
+        NameFolding::default(),
+        &BTreeSet::new(),
+        false,
+        false,
+        false,
+        &mut warm_plan,
+    )
+    .unwrap();
+
+    assert!(warm_tracking.single_gets.borrow().is_empty());
+    for batch in warm_tracking.batch_ids.borrow().iter() {
+        for id in batch {
+            assert!(
+                !warm_source_ids.contains(id),
+                "warm source tree {id:?} must not be re-fetched from store"
+            );
+        }
+    }
+    assert_eq!(warm_plan.wanted, cold_plan.wanted);
+    assert_eq!(warm_plan.removal_candidates, cold_plan.removal_candidates);
+    assert_eq!(warm_plan.diff, cold_plan.diff);
 }

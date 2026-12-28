@@ -760,11 +760,34 @@ impl Style {
         self.paint("1;31", text)
     }
 
+    /// Recovery hint label (bold cyan).
+    pub fn hint(self, text: &str) -> String {
+        self.paint("1;36", text)
+    }
+
     /// Formats a standard error `ord: <message>` line using [`Style::conflict`]
-    /// on the `ord:` prefix when enabled.
+    /// on the `ord:` prefix and [`Style::hint`] on any subsequent `hint: `
+    /// label when enabled.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn format_error(self, message: &str) -> String {
-        format!("{} {message}", self.conflict("ord:"))
+        if !self.enabled {
+            return format!("ord: {message}");
+        }
+        let mut lines = message.split('\n');
+        let first = lines.next().unwrap_or("");
+        let mut out = format!("{} {first}", self.conflict("ord:"));
+        let hint_label = self.hint("hint:");
+        for line in lines {
+            out.push('\n');
+            if let Some(rest) = line.strip_prefix("hint: ") {
+                out.push_str(&hint_label);
+                out.push(' ');
+                out.push_str(rest);
+            } else {
+                out.push_str(line);
+            }
+        }
+        out
     }
 
     /// Formats a standard error `ord: warning: <message>` line using
@@ -941,7 +964,6 @@ pub use progress::{format_elapsed, ProgressReporter};
 
 /// Strips ANSI CSI SGR sequences (`\x1b[...m`), preserving standalone `\x1b`
 /// bytes and all non-escape text.
-#[cfg(any(test, debug_assertions))]
 pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();

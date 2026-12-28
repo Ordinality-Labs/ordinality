@@ -18,16 +18,19 @@ use super::save::{id_prefix, write_stdout};
 use crate::commands::dry_run::{
     compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields,
 };
-use crate::commands::{prepare, prepare_for_recovery, RunContext};
+use crate::commands::{prepare_before_snapshot, prepare_before_snapshot_for_recovery, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::head::HeadTransition;
 use crate::helpers::load_view;
 use crate::json;
+use crate::keys::{Signer, AGENT_RUN_VAR};
 use crate::op_resolve::resolve_op;
-use crate::ops::{record, IndexedOp, OpIndex};
+use crate::ops::{IndexedOp, OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::term::Style;
-use crate::wc::checkout;
+use crate::wc::checkout::{self, CheckoutTx};
+use crate::wc::scan::{record_scan_returning_state, scan_revision_with_store_and_context};
 
 pub use pqvcs_cli_engine::commands::undo_helpers::{
     refuse_git_in_progress, warn_dry_run_preflight, working_copy_tree, REDO_JSON_SCHEMA,
@@ -172,31 +175,68 @@ pub fn apply_undo_operation(
 
     // Every writing command starts with `prepare`; `ord undo` uses recovery
     // preparation so an unexportable pending Git export cannot block recovery.
-    let (report, mut bridge) = match kind {
+    let mut bridge = match kind {
         UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => {
-            prepare_for_recovery(&repo, &mut idx, &signer, &signer, &[])?
+            prepare_before_snapshot_for_recovery(&repo, &mut idx, &signer, &signer)?
         }
-        UndoTargetKind::Redo => prepare(&repo, &mut idx, &signer, &signer, &[])?,
+        UndoTargetKind::Redo => prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?,
     };
-    for warning in &report.warnings {
+    let batch = repo.store().batch();
+    let scan = scan_revision_with_store_and_context(&repo, &idx, &[], &batch, Some(&mut bridge))?;
+    for warning in &scan.report.warnings {
         ctx.write_warning(&warning.to_string());
     }
+    let snapshot_op = if scan.changed.is_some() {
+        batch.finish()?;
+        let (report, state) = record_scan_returning_state(&repo, &mut idx, &signer, scan)?;
+        bridge.set_wc_state(state);
+        report.op
+    } else {
+        drop(batch);
+        bridge.set_wc_state(scan.state);
+        None
+    };
+
+    let active_run: Option<[u8; 16]> = if ctx.in_agent_run() {
+        match signer.resolve()? {
+            Signer::Agent { run, .. } => Some(*run),
+            Signer::Device(_) => None,
+        }
+    } else {
+        None
+    };
 
     // `prepare` may have appended a Snapshot; a failure before the undo/redo
     // itself is appended must still name it (Requirement 18.4).
-    let (target, view, from, to) = (|| -> Result<_, CliError> {
+    let (target, view, from, to, head_transition) = (|| -> Result<_, CliError> {
         let (target, nothing_err) = match kind {
             UndoTargetKind::OpPrefix(prefix) => {
-                (resolve_op(&idx, prefix)?, CliError::NothingToUndo)
+                let target = resolve_op(&idx, prefix)?;
+                if let Some(run) = active_run.as_ref() {
+                    idx.check_agent_op_boundary(run, op_type::UNDO, &target.op_id)?;
+                }
+                (target, CliError::NothingToUndo)
             }
-            UndoTargetKind::LatestUndo => (
-                idx.undo_target().cloned().ok_or(CliError::NothingToUndo)?,
-                CliError::NothingToUndo,
-            ),
-            UndoTargetKind::Redo => (
-                idx.redo_target().cloned().ok_or(CliError::NothingToRedo)?,
-                CliError::NothingToRedo,
-            ),
+            UndoTargetKind::LatestUndo => {
+                let target = match active_run.as_ref() {
+                    Some(run) => idx.undo_target_for_run(run),
+                    None => idx.undo_target(),
+                };
+                (
+                    target.cloned().ok_or(CliError::NothingToUndo)?,
+                    CliError::NothingToUndo,
+                )
+            }
+            UndoTargetKind::Redo => {
+                let target = match active_run.as_ref() {
+                    Some(run) => idx.redo_target_for_run(run),
+                    None => idx.redo_target(),
+                };
+                (
+                    target.cloned().ok_or(CliError::NothingToRedo)?,
+                    CliError::NothingToRedo,
+                )
+            }
         };
         let before = target.input_view.clone().ok_or(nothing_err)?;
         let view = load_view(repo.store(), &before)?;
@@ -204,10 +244,10 @@ pub fn apply_undo_operation(
         let current_view = load_view(repo.store(), &current)?;
         let from = working_copy_tree(&repo, repo.store(), &current_view)?;
         let to = working_copy_tree(&repo, repo.store(), &view)?;
-        checkout::begin(&repo, &from, &to)?;
-        Ok((target, view, from, to))
+        let head_transition = plan_head_after_undo(&repo, &view, &target.op_id)?;
+        Ok((target, view, from, to, head_transition))
     })()
-    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
+    .map_err(|error| after_snapshot(snapshot_op.as_ref(), error))?;
 
     let (action, display_id, display_type) = match kind {
         UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => (
@@ -221,29 +261,40 @@ pub fn apply_undo_operation(
         }
     };
 
-    let op = record(
+    let pending_op = PendingOp {
+        op_type: op_type::UNDO,
+        view: &view,
+        created: &[],
+        second_input: Some(&target.op_id),
+    };
+    let tx_res = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        op_type::UNDO,
-        &view,
-        &[],
-        Some(&target.op_id),
-    )?;
-    let is_redo = matches!(kind, UndoTargetKind::Redo);
-    let (checkout_report, wc_state) =
-        checkout::checkout_with_state(&repo, &mut idx, &signer, &from, &to, bridge.take_wc_state())
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            })?;
-    bridge.set_wc_state(wc_state);
-    reconcile_head_after_undo(&repo, &view, &target.op_id, &op).map_err(|source| {
-        CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        }
+        &signer,
+        CheckoutTx {
+            from: &from,
+            to: &to,
+            ops: std::slice::from_ref(&pending_op),
+            batch: None,
+            wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition,
+            skip_checkout: false,
+        },
+    )
+    .map_err(|error| match error {
+        CliError::RecordedThenFailed { .. } => error,
+        other => after_snapshot(snapshot_op.as_ref(), other),
     })?;
+    if let Some(wc_state) = tx_res.wc_state {
+        bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
+    }
+    let op = tx_res.op;
+    let checkout_report = tx_res.report;
+    let is_redo = matches!(kind, UndoTargetKind::Redo);
 
     if as_json {
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -303,16 +354,15 @@ pub fn apply_undo_operation(
     }
 }
 
-fn reconcile_head_after_undo(
+fn plan_head_after_undo(
     repo: &Repo,
     restored_view: &View,
     undone_op: &ObjectId,
-    undo_op: &ObjectId,
-) -> Result<(), CliError> {
+) -> Result<Option<HeadTransition>, CliError> {
     let current = crate::head::read(repo)?;
     let recorded_before = pqvcs_cli_core::head::lookup_before(repo, undone_op)?;
     if current.is_none() && recorded_before.is_none() {
-        return Ok(());
+        return Ok(None);
     }
     let wc = Change::decode(&repo.store().get(&restored_view.working_copy)?)
         .map_err(KernelError::from)?;
@@ -328,9 +378,12 @@ fn reconcile_head_after_undo(
         from_history,
     ) && current.as_ref() != Some(&desired)
     {
-        crate::head::write_transition(repo, undo_op, current, &desired)?;
+        return Ok(Some(HeadTransition {
+            before: current,
+            next: desired,
+        }));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Appends recovery and working-copy notices from a [`checkout::CheckoutReport`]
@@ -398,10 +451,32 @@ fn render_undo_done(
     out
 }
 
+/// Resolves the 16-byte active agent `Run_ID` from [`RunContext`] credentials
+/// or `ORD_AGENT_RUN`, returning `Ok(None)` outside an agent run.
+pub(crate) fn active_agent_run_bytes(ctx: &RunContext) -> Result<Option<[u8; 16]>, CliError> {
+    if !ctx.in_agent_run() {
+        return Ok(None);
+    }
+    let raw = match ctx.agent_credentials().and_then(|c| c.run()) {
+        Some(run) => run.to_owned(),
+        None => pqvcs_cli_core::env::var_os(AGENT_RUN_VAR)
+            .and_then(|v| v.into_string().ok())
+            .ok_or(CliError::AgentEnv(
+                "ORD_AGENT_RUN is missing or not valid UTF-8",
+            ))?,
+    };
+    let decoded =
+        hex::decode(raw.trim()).map_err(|_| CliError::AgentEnv("invalid ORD_AGENT_RUN"))?;
+    let run = <[u8; 16]>::try_from(decoded.as_slice())
+        .map_err(|_| CliError::AgentEnv("ORD_AGENT_RUN must be 16 hex-encoded bytes"))?;
+    Ok(Some(run))
+}
+
 /// Read-only preview of `ord undo [--op <prefix>] --dry-run`. Opens under the
 /// shared lock and never mutates `.ord/oplog`, `.ord/objects`, `.ord/wc-state`,
 /// or the working copy.
 fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let active_run = active_agent_run_bytes(ctx)?;
     run_dry_run(ctx, args.force, "ord undo", |state| {
         let (header, target_op, target_op_type, from_view, to_view) =
             match (&args.op, state.simulated_view.clone()) {
@@ -422,6 +497,11 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                 }
                 (Some(prefix), sim_view) => {
                     let target = resolve_op(state.idx, prefix)?;
+                    if let Some(run) = active_run.as_ref() {
+                        state
+                            .idx
+                            .check_agent_op_boundary(run, op_type::UNDO, &target.op_id)?;
+                    }
                     let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
                     let to_view = load_view(state.overlay, &before)?;
                     let from_view = match sim_view {
@@ -445,11 +525,12 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                     )
                 }
                 (None, None) => {
-                    let target = state
-                        .idx
-                        .undo_target()
-                        .cloned()
-                        .ok_or(CliError::NothingToUndo)?;
+                    let target = match active_run.as_ref() {
+                        Some(run) => state.idx.undo_target_for_run(run),
+                        None => state.idx.undo_target(),
+                    }
+                    .cloned()
+                    .ok_or(CliError::NothingToUndo)?;
                     let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
                     let to_view = load_view(state.overlay, &before)?;
                     let current = state
