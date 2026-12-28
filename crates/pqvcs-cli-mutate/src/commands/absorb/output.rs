@@ -39,14 +39,14 @@ fn render_absorb_human(report: &AbsorbReport, style: Style) -> String {
 
     if absorbed_count == 0 {
         if skipped_count == 0 {
-            out.push_str("nothing to absorb\n");
+            let _ = writeln!(out, "{}", style.dim("nothing to absorb"));
             return out;
         }
-        let _ = writeln!(
-            out,
+        let notice = format!(
             "nothing to absorb ({skipped_count} {} skipped):",
             if skipped_count == 1 { "hunk" } else { "hunks" },
         );
+        let _ = writeln!(out, "{}", style.dim(&notice));
     } else {
         let target_count: usize = report
             .absorbed_hunks
@@ -60,29 +60,40 @@ fn render_absorb_human(report: &AbsorbReport, style: Style) -> String {
         } else {
             "absorbed"
         };
-        let _ = writeln!(
-            out,
-            "{verb} {absorbed_count} {} into {target_count} {} ({rewritten_count} {} rewritten):",
-            if absorbed_count == 1 { "hunk" } else { "hunks" },
-            if target_count == 1 {
-                "revision"
-            } else {
-                "revisions"
-            },
+        let styled_verb = if !report.conflicted_revs.is_empty() {
+            style.warning(verb)
+        } else if report.dry_run {
+            style.header(verb)
+        } else {
+            style.ok(verb)
+        };
+        let rewritten_note = format!(
+            "({rewritten_count} {} rewritten)",
             if rewritten_count == 1 {
                 "revision"
             } else {
                 "revisions"
             },
         );
+        let _ = writeln!(
+            out,
+            "{styled_verb} {absorbed_count} {} into {target_count} {} {}:",
+            if absorbed_count == 1 { "hunk" } else { "hunks" },
+            if target_count == 1 {
+                "revision"
+            } else {
+                "revisions"
+            },
+            style.dim(&rewritten_note),
+        );
         for hunk in &report.absorbed_hunks {
             let _ = writeln!(
                 out,
                 "  {} {} -> {} ({})",
-                escape(&hunk.path),
-                hunk.header,
-                change_prefix(&hunk.target_change_id),
-                rev_prefix(&hunk.target_revision),
+                style.path(&escape(&hunk.path)),
+                style.dim(&hunk.header),
+                style.change_id_unique(&change_prefix(&hunk.target_change_id)),
+                style.revision_id_unique(&rev_prefix(&hunk.target_revision)),
             );
         }
     }
@@ -91,30 +102,26 @@ fn render_absorb_human(report: &AbsorbReport, style: Style) -> String {
         if absorbed_count > 0 {
             let _ = writeln!(
                 out,
-                "skipped {skipped_count} {}:",
+                "{} {skipped_count} {}:",
+                style.warning("skipped"),
                 if skipped_count == 1 { "hunk" } else { "hunks" },
             );
         }
         for skipped in &report.skipped_hunks {
+            let path = style.path(&escape(&skipped.path));
+            let reason_detail = format!("{} ({})", skipped.reason.code(), skipped.detail);
             match &skipped.header {
                 Some(header) => {
                     let _ = writeln!(
                         out,
-                        "  {} {}: {} ({})",
-                        escape(&skipped.path),
-                        header,
-                        skipped.reason.code(),
-                        skipped.detail,
+                        "  {} {}: {}",
+                        path,
+                        style.dim(header),
+                        style.dim(&reason_detail),
                     );
                 }
                 None => {
-                    let _ = writeln!(
-                        out,
-                        "  {}: {} ({})",
-                        escape(&skipped.path),
-                        skipped.reason.code(),
-                        skipped.detail,
-                    );
+                    let _ = writeln!(out, "  {}: {}", path, style.dim(&reason_detail));
                 }
             }
         }
@@ -246,3 +253,6 @@ fn emit_absorb_json(
         });
     })
 }
+
+#[cfg(test)]
+mod tests;
