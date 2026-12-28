@@ -347,8 +347,11 @@ fn rekor_v1_submission_and_offline_verification() {
             );
             let checkpoint_escaped = checkpoint.replace('\n', "\\n");
             let integrated_time = now_secs();
+            let set_payload =
+                pqvcs_sign::rekor_set_payload(&body_b64, integrated_time, &rekor_log_id, 0);
+            let set_b64 = b64_std(&rekor_key.sign(&set_payload));
             let resp = format!(
-                r#"{{"uuid123":{{"body":"{body_b64}","integratedTime":{integrated_time},"logID":"{rekor_log_id}","logIndex":0,"verification":{{"inclusionProof":{{"checkpoint":"{checkpoint_escaped}","hashes":[],"logIndex":0,"rootHash":"{root_hex}","treeSize":1}}}}}}}}"#
+                r#"{{"uuid123":{{"body":"{body_b64}","integratedTime":{integrated_time},"logID":"{rekor_log_id}","logIndex":0,"verification":{{"signedEntryTimestamp":"{set_b64}","inclusionProof":{{"checkpoint":"{checkpoint_escaped}","hashes":[],"logIndex":0,"rootHash":"{root_hex}","treeSize":1}}}}}}}}"#
             );
             (201, "application/json", resp.into_bytes())
         } else if method == "GET" && path == "/api/v1/log/publicKey" {
@@ -389,14 +392,9 @@ fn rekor_v1_submission_and_offline_verification() {
     let root_hex = root_holder.lock().unwrap().clone();
     assert!(!root_hex.is_empty());
 
-    // Compute the key-bound Rekor --tlog-key ID from the verified checkpoint public key + origin.
-    let mut key_id_input = Vec::new();
-    key_id_input.extend_from_slice(b"rekor-checkpoint-key/v2\0");
-    key_id_input.extend_from_slice(&(rekor_pk.len() as u32).to_be_bytes());
-    key_id_input.extend_from_slice(&rekor_pk);
-    key_id_input.push(0);
-    key_id_input.extend_from_slice(origin.as_bytes());
-    let tlog_key_hex = hex::encode(pqvcs_kernel::crypto::jws::sha384_digest(&key_id_input));
+    // Compute the key-bound Rekor --tlog-key ID from the verified algorithm + public key + origin.
+    let tlog_key_hex =
+        hex::encode(pqvcs_sign::derive_rekor_key_id("ed25519", &rekor_pk, origin).as_bytes());
 
     // Offline verification with pinned --tlog-root succeeds without network.
     let verify_out = tool.run([
@@ -451,6 +449,46 @@ fn rekor_v1_submission_and_offline_verification() {
     assert!(
         !forged_out.status.success(),
         "forged Rekor proof omitting checkpoint_public_key must be rejected"
+    );
+
+    // Tampering with integrated_time must fail closed via signed_entry_timestamp verification.
+    let parsed_orig = pqvcs_kernel::json::parse_with_options(
+        &orig_proof,
+        pqvcs_kernel::json::ParseOptions {
+            max_depth: 32,
+            duplicate_keys: pqvcs_kernel::json::DuplicateKeyPolicy::Overwrite,
+            surrogates: pqvcs_kernel::json::SurrogatePolicy::Reject,
+            leading_zeros: pqvcs_kernel::json::LeadingZeroPolicy::Allow,
+            numbers: pqvcs_kernel::json::NumberMode::IntU64OrI64,
+        },
+    )
+    .unwrap();
+    let orig_time = parsed_orig
+        .as_object()
+        .unwrap()
+        .get("integrated_time")
+        .and_then(pqvcs_kernel::json::JsonValue::as_u64)
+        .unwrap();
+    let tampered_time = orig_proof.replace(
+        &format!(r#""integrated_time":{orig_time}"#),
+        &format!(r#""integrated_time":{}"#, orig_time + 60),
+    );
+    assert_ne!(orig_proof, tampered_time);
+    let tampered_path = tool.dir().join("tampered-time.tlog.json");
+    fs::write(&tampered_path, tampered_time).unwrap();
+    let tampered_out = tool.run([
+        "verify",
+        "--key",
+        &key_id_hex,
+        "--tlog-proof",
+        tampered_path.to_str().unwrap(),
+        "--tlog-key",
+        &tlog_key_hex,
+        artifact.to_str().unwrap(),
+    ]);
+    assert!(
+        !tampered_out.status.success(),
+        "forged Rekor proof with tampered integrated_time must be rejected"
     );
 }
 
