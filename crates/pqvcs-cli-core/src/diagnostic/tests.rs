@@ -836,6 +836,14 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         (
+            "VerifyUnrepairable",
+            CliError::VerifyUnrepairable {
+                position: 0,
+                reason: "cannot safely repair: missing object (.ord was not modified)".to_owned(),
+            },
+            true,
+        ),
+        (
             "ProofShowInvalid",
             CliError::ProofShowInvalid("truncated json".to_owned()),
             true,
@@ -920,7 +928,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("DoctorExit", CliError::DoctorExit { exit_code: 1 }, false),
     ];
 
-    assert_eq!(cases.len(), 82);
+    assert_eq!(cases.len(), 83);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

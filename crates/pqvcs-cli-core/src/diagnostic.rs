@@ -434,6 +434,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("verification failed at operation {position}: {reason}"),
             "keep .ord intact; run 'ord verify --repair --dry-run' to check if the operation log prefix can be salvaged, or run 'ord bugreport' to collect sanitized diagnostics",
         ),
+        CliError::VerifyUnrepairable { position, reason } => CliDiagnostic::with_hint(
+            format!("verification failed at operation {position}: {reason}"),
+            "keep .ord intact; restore from a backup or remote clone, or run 'ord bugreport' to collect sanitized diagnostics",
+        ),
         CliError::ProofShowInvalid(msg) => CliDiagnostic::with_hint(
             format!("invalid proof bundle: {msg}"),
             "check that the file is a valid proof bundle created by 'ord proof create'",

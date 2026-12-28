@@ -383,32 +383,68 @@ pub fn descendants_of(
     out
 }
 
+/// Result of discovering local stack branches, including the discovered stack
+/// revision subgraph, trunk stop boundary, and decoded [`Change`] cache so
+/// callers can run bounded follow-up walks without re-decoding objects.
+#[derive(Debug)]
+pub struct DiscoveredStack {
+    /// Local stack branches in bottom-up topological order.
+    pub branches: Vec<(String, ObjectId)>,
+    /// Revisions in the discovered stack subgraph above trunk.
+    pub stack_revs: HashSet<ObjectId>,
+    /// Revisions excluded at or below trunk (stop boundary for bounded walks).
+    pub excluded_revs: HashSet<ObjectId>,
+    /// Decoded [`Change`] cache populated during stack discovery.
+    pub changes: HashMap<ObjectId, Change>,
+}
+
 /// Discovers local branches in the working copy's stack in bottom-up
 /// topological order (closest to trunk first, tips last).
 ///
 /// Collects both ancestors of `working_copy`'s parents above `trunk_revs` and
-/// descendants of `working_copy`'s parents using [`reachable_children`] and
-/// [`descendants_of`]. Branches for which `is_excluded_branch` returns `true`
-/// (such as parked branches, and trunk when `include_trunk` is `false`) are
-/// omitted.
+/// descendants of `working_copy`'s parents using [`reachable_children_cached`]
+/// and [`descendants_of`]. Branches for which `is_excluded_branch` returns
+/// `true` (such as parked branches, and trunk when `include_trunk` is `false`)
+/// are omitted.
 pub fn discover_stack_branches(
     store: &dyn ObjectStore,
     view: &View,
     working_copy: &ObjectId,
     trunk_revs: &[ObjectId],
     include_trunk: bool,
-    mut is_excluded_branch: impl FnMut(&[u8]) -> bool,
+    is_excluded_branch: impl FnMut(&[u8]) -> bool,
 ) -> Result<Vec<(String, ObjectId)>, CliError> {
-    let wc = load_change(store, working_copy)?;
-    let wc_ancestors = revset::ancestors_of_with(store, wc.parents.clone())?;
+    discover_stack_branches_with_cache(
+        store,
+        view,
+        working_copy,
+        trunk_revs,
+        include_trunk,
+        is_excluded_branch,
+    )
+    .map(|discovered| discovered.branches)
+}
+
+/// Like [`discover_stack_branches`], returning the discovered stack revision
+/// set, excluded trunk boundary, and shared [`Change`] cache so callers can
+/// perform bounded ordering walks without re-reading the object store.
+pub fn discover_stack_branches_with_cache(
+    store: &dyn ObjectStore,
+    view: &View,
+    working_copy: &ObjectId,
+    trunk_revs: &[ObjectId],
+    include_trunk: bool,
+    mut is_excluded_branch: impl FnMut(&[u8]) -> bool,
+) -> Result<DiscoveredStack, CliError> {
+    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+    let wc_parents = load_change_cached(store, working_copy, &mut changes)?
+        .parents
+        .clone();
     let trunk_ancestors = if trunk_revs.is_empty() {
         HashSet::new()
     } else {
-        revset::ancestors_of_with(store, trunk_revs.to_vec())?
+        revset::ancestors_of_cached(store, trunk_revs.iter().cloned(), &mut changes)?
     };
-    let children = reachable_children(store, view)?;
-    let descendants = descendants_of(wc.parents.iter().cloned(), &children);
-
     let excluded_revs: HashSet<ObjectId> = if include_trunk {
         let trunk_tips: HashSet<&ObjectId> = trunk_revs.iter().collect();
         trunk_ancestors
@@ -418,6 +454,18 @@ pub fn discover_stack_branches(
     } else {
         trunk_ancestors
     };
+    let wc_ancestors = if include_trunk {
+        revset::ancestors_of_cached(store, wc_parents.iter().cloned(), &mut changes)?
+    } else {
+        revset::ancestors_of_bounded_cached(
+            store,
+            wc_parents.iter().cloned(),
+            &excluded_revs,
+            &mut changes,
+        )?
+    };
+    let children = reachable_children_cached(store, view, &mut changes)?;
+    let descendants = descendants_of(wc_parents, &children);
 
     let mut stack_revs: HashSet<ObjectId> = wc_ancestors
         .into_iter()
@@ -440,10 +488,15 @@ pub fn discover_stack_branches(
         branches.push((branch.to_owned(), rev.clone()));
     }
     if branches.is_empty() {
-        return Ok(branches);
+        return Ok(DiscoveredStack {
+            branches,
+            stack_revs,
+            excluded_revs,
+            changes,
+        });
     }
 
-    let ordered_revs = topo_sort(store, &stack_revs)?;
+    let ordered_revs = topo_sort_cached(store, &stack_revs, &mut changes)?;
     let rank: HashMap<ObjectId, usize> = ordered_revs
         .into_iter()
         .enumerate()
@@ -454,7 +507,12 @@ pub fn discover_stack_branches(
         let rank_b = rank.get(rev_b).copied().unwrap_or(usize::MAX);
         rank_a.cmp(&rank_b).then_with(|| name_a.cmp(name_b))
     });
-    Ok(branches)
+    Ok(DiscoveredStack {
+        branches,
+        stack_revs,
+        excluded_revs,
+        changes,
+    })
 }
 
 /// Topologically sorts `revs` (parents before children) with deterministic
