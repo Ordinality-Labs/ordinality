@@ -764,11 +764,19 @@ fn build_repair_plan(
 }
 
 fn confirm_fix(ctx: &RunContext, yes: bool, planned: &[PlannedRepair]) -> Result<bool, CliError> {
+    let is_terminal = io::stdin().is_terminal() && ctx.stdout_is_terminal();
+    confirm_fix_with_terminal(ctx, yes, is_terminal, planned)
+}
+
+fn confirm_fix_with_terminal(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    planned: &[PlannedRepair],
+) -> Result<bool, CliError> {
+    ctx.require_interactive_confirmation(yes, is_terminal)?;
     if yes {
         return Ok(true);
-    }
-    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
-        return Err(CliError::NeedsYes);
     }
     let stdin = io::stdin();
     let mut input = stdin.lock();
@@ -812,3 +820,6 @@ fn collect_known_run_hexes(idx: &OpIndex) -> HashSet<String> {
 fn short_hex(hex_str: &str) -> &str {
     hex_str.get(..SHORT_ID_LEN).unwrap_or(hex_str)
 }
+
+#[cfg(test)]
+mod confirm_tests;
