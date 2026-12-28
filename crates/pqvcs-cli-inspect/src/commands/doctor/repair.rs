@@ -20,6 +20,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::{PackIndexIssue, PackIndexIssueKind};
 
@@ -253,9 +254,11 @@ impl RepairSummary {
 }
 
 pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let snapshot = collect_diagnostics(ctx);
+    let mut progress = ProgressReporter::new(ctx);
+    let snapshot = collect_diagnostics(ctx, Some(&mut progress));
 
     let Some(repo) = snapshot.opened_repo.as_ref() else {
+        progress.finish();
         let summary = RepairSummary {
             dry_run: args.dry_run,
             cancelled: false,
@@ -277,6 +280,7 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     );
 
     if args.dry_run {
+        progress.finish();
         let summary = RepairSummary {
             dry_run: true,
             cancelled: false,
@@ -288,6 +292,7 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     }
 
     if plan.repairable.is_empty() {
+        progress.finish();
         let summary = RepairSummary {
             dry_run: false,
             cancelled: false,
@@ -298,7 +303,9 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
         return emit_report(ctx, &snapshot, Some(&summary), args.strict);
     }
 
+    progress.clear();
     if !confirm_fix(ctx, args.yes, &plan.repairable)? {
+        progress.finish();
         let summary = RepairSummary {
             dry_run: false,
             cancelled: true,
@@ -313,6 +320,9 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     let mut skipped = plan.skipped;
     let planned = plan.repairable.clone();
     let mut pack_repairs = Vec::new();
+    let total_repairs = u64::try_from(plan.repairable.len()).unwrap_or(u64::MAX);
+    let mut completed_repairs: u64 = 0;
+    progress.phase_with_count("applying repairs...", 0, Some(total_repairs));
 
     for item in &plan.repairable {
         if matches!(item, PlannedRepair::RebuildPackIndex { .. }) {
@@ -335,6 +345,8 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
                 });
             }
         }
+        completed_repairs = completed_repairs.saturating_add(1);
+        progress.set_count(completed_repairs, Some(total_repairs));
     }
 
     // Drop the initial non-blocking Repo handle before acquiring a write lock
@@ -342,6 +354,11 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     drop(snapshot);
 
     if !pack_repairs.is_empty() {
+        progress.phase_with_count(
+            "rebuilding pack indexes...",
+            completed_repairs,
+            Some(total_repairs),
+        );
         let write_repo = ctx.open_repo(LockMode::Write)?;
         for item in &pack_repairs {
             if let PlannedRepair::RebuildPackIndex { pack_path, .. } = item {
@@ -351,11 +368,14 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
                     kind: item.kind(),
                     action: item.action(),
                 });
+                completed_repairs = completed_repairs.saturating_add(1);
+                progress.set_count(completed_repairs, Some(total_repairs));
             }
         }
     }
 
-    let after: DoctorSnapshot = collect_diagnostics(ctx);
+    let after: DoctorSnapshot = collect_diagnostics(ctx, Some(&mut progress));
+    progress.finish();
     let summary = RepairSummary {
         dry_run: false,
         cancelled: false,
