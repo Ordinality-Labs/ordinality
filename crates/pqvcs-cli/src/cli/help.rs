@@ -12,8 +12,9 @@ use clap::Command as ClapCommand;
 use super::dispatch::TopCommand;
 use crate::term::{ColorChoice, Style, Verbosity};
 
-pub(super) const CLI_SHORT_AFTER_HELP: &str =
-    "Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.";
+pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
+Run `ord --help` or `ord help --all` for all 54 commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
@@ -73,6 +74,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "merge",
             "duplicate",
             "cherry-pick",
+            "revert",
             "resolve",
         ],
     },
@@ -138,7 +140,9 @@ fn styled_cli_after_help() -> StyledStr {
         out,
         "{header}Additional help topics:{header:#}\n  \
          {literal}ord help revsets{literal:#}     Complete revset syntax, operators, and all 24 functions\n  \
-         {literal}ord help templates{literal:#}   Complete log template placeholders, combinators, and styling rules"
+         {literal}ord help templates{literal:#}   Complete log template placeholders, combinators, and styling rules\n\n\
+         {header}Interactive terminal UI:{header:#}\n  \
+         {literal}ord-tui{literal:#}              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)"
     );
     out
 }
@@ -352,7 +356,10 @@ pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local enrollment pins, signed
 pub(super) const CLI_AFTER_HELP: &str = "\
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 24 functions
-  ord help templates   Complete log template placeholders, combinators, and styling rules";
+  ord help templates   Complete log template placeholders, combinators, and styling rules
+
+Interactive terminal UI:
+  ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)";
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide

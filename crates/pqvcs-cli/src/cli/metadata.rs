@@ -5,20 +5,15 @@ use crate::commands::git::GitCommand;
 use crate::commands::hosted::HostedCommand;
 use crate::commands::key::KeyCommand;
 use crate::commands::proof_show::ProofCommand;
-use crate::commands::stash::StashCommand;
 
 use super::Command;
 
 pub(super) fn supports_json(command: &Command) -> bool {
     match command {
-        Command::Split(_) | Command::Abandon(_) => false,
+        Command::Split(_) => false,
         Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
-        Command::Stash(args) => matches!(
-            args.subcommand,
-            None | Some(StashCommand::List(_) | StashCommand::Show(_))
-        ),
         Command::Proof(ProofCommand::Protect(_)) => false,
         Command::Hosted(cmd) => match &**cmd {
             HostedCommand::Preview(_)
@@ -60,6 +55,7 @@ pub(super) fn command_label(command: &Command) -> &'static str {
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
         Command::CherryPick(_) => "cherry-pick",
+        Command::Revert(_) => "revert",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Clean(_) => "clean",

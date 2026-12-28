@@ -411,7 +411,8 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 54 commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = concat!(
@@ -456,6 +457,7 @@ History editing and conflict resolution:
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
   cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
+  revert       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
@@ -532,7 +534,10 @@ Options:
 
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 24 functions
-  ord help templates   Complete log template placeholders, combinators, and styling rules\n"
+  ord help templates   Complete log template placeholders, combinators, and styling rules
+
+Interactive terminal UI:
+  ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"
 );
 
 pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_ANSI: &str = "\
@@ -570,7 +575,8 @@ Local-first signed, undoable version control with Git colocation, coding-agent a
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 54 commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
@@ -615,6 +621,7 @@ pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
   \x1b[1mmerge\x1b[0m        Merge two or more revisions into a multi-parent change
   \x1b[1mduplicate\x1b[0m    Copy revisions with new Change_IDs, optionally onto a new destination
   \x1b[1mcherry-pick\x1b[0m  Replay revisions linearly onto the active branch or working copy [aliases: pick]
+  \x1b[1mrevert\x1b[0m       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   \x1b[1mresolve\x1b[0m      Inspect and resolve working-copy conflicts
 
 \x1b[1m\x1b[4mAgent control, proofs, and verification:\x1b[0m
@@ -691,5 +698,8 @@ pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
 
 \x1b[1m\x1b[4mAdditional help topics:\x1b[0m
   \x1b[1mord help revsets\x1b[0m     Complete revset syntax, operators, and all 24 functions
-  \x1b[1mord help templates\x1b[0m   Complete log template placeholders, combinators, and styling rules\n"
+  \x1b[1mord help templates\x1b[0m   Complete log template placeholders, combinators, and styling rules
+
+\x1b[1m\x1b[4mInteractive terminal UI:\x1b[0m
+  \x1b[1mord-tui\x1b[0m              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"
 );

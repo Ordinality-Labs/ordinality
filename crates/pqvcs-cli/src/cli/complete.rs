@@ -348,13 +348,13 @@ fn classify_top_subcommand(
 }
 
 /// Builds a lightweight shallow root `clap::Command` containing [`GlobalArgs`]
-/// and 51 top-level command stubs from [`TopCommand::ALL`] without subcommand
+/// and 54 top-level command stubs from [`TopCommand::ALL`] without subcommand
 /// arguments, nested subcommands, or categorized help templates.
 ///
 /// When `expand_help_subcommand` is `false` (normal top-level completion outside
 /// `ord help`), disables `clap`'s automatic `help` subtree cloning and adds a
 /// single lightweight `help` stub instead so `cmd.build()` does not duplicate
-/// all 51 subcommands.
+/// all 54 subcommands.
 pub(super) fn build_shallow_completion_command(expand_help_subcommand: bool) -> ClapCommand {
     let mut root = GlobalArgs::augment_args(
         ClapCommand::new("ord")
@@ -510,7 +510,7 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             &["revision", "from", "into"],
             ArgValueCompleter::new(complete_revisions),
         ),
-        "merge" | "abandon" | "cherry-pick" => {
+        "merge" | "abandon" | "cherry-pick" | "revert" => {
             with_arg_completer(sub, "revisions", ArgValueCompleter::new(complete_revisions))
         }
         "duplicate" => with_args_completer(
@@ -726,7 +726,9 @@ pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<Comp
 
     // Bounded BFS over recent changes reachable from `@` and local branch tips.
     let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    queue.push_back(view.working_copy.clone());
+    for (_, rev_id) in view.all_working_copies() {
+        queue.push_back(rev_id.clone());
+    }
     for (_, rev_id) in view.branches() {
         queue.push_back(rev_id.clone());
     }

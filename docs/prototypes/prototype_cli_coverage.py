@@ -45,6 +45,7 @@ CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
 CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "abandon": "History pruning command to drop revisions and reparent children; terminal-first mutation.",
     "apply": "Raw unified diff patch application to the working copy; terminal-first patch utility.",
+    "backout": "Visible compatibility alias for `ord revert`; deferred alongside revert.",
     "bugreport": "Read-only diagnostic bundle generator for bug reports; terminal-first support utility.",
     "checkout": "Visible compatibility alias for `ord switch`; terminal-first working-copy switching.",
     "cherry-pick": "Linear revision replay onto the active branch; deferred until multi-revision replay UX is modeled.",
@@ -56,6 +57,7 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "merge": "Multi-parent merge revision creation; deferred until multi-parent graph merge UX is modeled.",
     "pick": "Visible compatibility alias for `ord cherry-pick`; deferred alongside cherry-pick.",
     "restore": "File-level restoration from another revision; terminal-first counterpart to per-hunk revert.",
+    "revert": "Inverse revision replay onto the active branch; deferred until multi-revision replay UX is modeled.",
     "show": "Single-revision metadata and diff printer; represented inline by Working Copy and Action Log views.",
     "switch": "Working-copy branch/revision switching; reflected via the repository selector and timeline scrubber.",
 }

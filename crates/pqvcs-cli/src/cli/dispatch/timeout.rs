@@ -1,3 +1,5 @@
+//! Lock-timeout duration parser for `--lock-timeout`.
+
 pub(in crate::cli) fn parse_lock_timeout(raw: &str) -> Result<std::time::Duration, String> {
     if raw.is_empty() {
         return Err("lock timeout cannot be empty".to_owned());
