@@ -6,6 +6,7 @@
 use std::fmt::Write as _;
 
 use clap::Args;
+use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::record::op_type;
 
@@ -70,6 +71,7 @@ pub(super) fn agent_rollback(args: &AgentRollbackArgs, ctx: &RunContext) -> Resu
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
+    refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
@@ -83,6 +85,10 @@ pub(super) fn agent_rollback(args: &AgentRollbackArgs, ctx: &RunContext) -> Resu
     } else {
         None
     };
+
+    let resolved = resolve_rollback_target(&repo, &idx, args, ctx, active_run.as_ref())?;
+    let target_view = load_view(repo.store(), &resolved.target_op.output_view)?;
+    let to = working_copy_tree(&repo, repo.store(), &target_view)?;
 
     let mut bridge = prepare_before_snapshot_for_recovery(&repo, &mut idx, &signer, &signer)?;
     let batch = repo.store().batch();
@@ -101,14 +107,10 @@ pub(super) fn agent_rollback(args: &AgentRollbackArgs, ctx: &RunContext) -> Resu
         None
     };
 
-    let (resolved, target_view, from, to) = (|| -> Result<_, CliError> {
-        let resolved = resolve_rollback_target(&repo, &idx, args, ctx, active_run.as_ref())?;
-        let target_view = load_view(repo.store(), &resolved.target_op.output_view)?;
+    let from = (|| -> Result<_, CliError> {
         let current = idx.current_view().cloned().ok_or(CliError::NothingToUndo)?;
         let current_view = load_view(repo.store(), &current)?;
-        let from = working_copy_tree(&repo, repo.store(), &current_view)?;
-        let to = working_copy_tree(&repo, repo.store(), &target_view)?;
-        Ok((resolved, target_view, from, to))
+        working_copy_tree(&repo, repo.store(), &current_view)
     })()
     .map_err(|error| after_snapshot(snapshot_op.as_ref(), error))?;
 
