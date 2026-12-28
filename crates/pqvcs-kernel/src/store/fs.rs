@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 #[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -45,6 +45,9 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 #[doc(hidden)]
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
 pub use batch_pack::BatchPackConfig;
+use loose::read_object;
+#[doc(hidden)]
+pub use loose::read_object_from;
 pub use loose::{
     decode_loose_bytes as decode_loose_object_bytes, decode_loose_sha384_bytes,
     decode_loose_sha384_hex, materialize_decoded_sha384_dir,
@@ -71,62 +74,6 @@ use crate::atomic_rename;
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::check_object;
-use crate::regular_file;
-
-fn read_object(path: &Path) -> io::Result<Vec<u8>> {
-    let (file, metadata) = regular_file::open_with_metadata(path, false)?;
-    read_object_from(file, metadata.len())
-}
-
-#[doc(hidden)]
-pub fn read_object_from(mut reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8>> {
-    check_object_len(hinted_len)?;
-    let hinted_usize = usize::try_from(hinted_len).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::OutOfMemory,
-            "object length exceeds addressable memory",
-        )
-    })?;
-    let buf_len = hinted_usize.checked_add(1).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::OutOfMemory,
-            "object length exceeds addressable memory",
-        )
-    })?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(buf_len)
-        .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-    bytes.resize(buf_len, 0);
-
-    let mut filled: usize = 0;
-    let mut saw_read = false;
-    while !saw_read || filled < hinted_usize {
-        let Some(dst) = bytes.get_mut(filled..) else {
-            break;
-        };
-        match reader.read(dst) {
-            Ok(0) => break,
-            Ok(n) => {
-                saw_read = true;
-                filled = filled.saturating_add(n);
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    bytes.truncate(filled);
-
-    if filled > hinted_usize {
-        let filled_u64 = u64::try_from(filled).map_err(|_| object_too_large())?;
-        let remaining = MAX_OBJECT_LEN.saturating_add(1).saturating_sub(filled_u64);
-        reader.take(remaining).read_to_end(&mut bytes)?;
-        if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_OBJECT_LEN) {
-            return Err(object_too_large());
-        }
-    }
-    Ok(bytes)
-}
 
 /// Temporary file names start with this; object file names are pure hex, so they never collide.
 #[doc(hidden)]
@@ -274,6 +221,15 @@ impl FsStore {
             return Ok(bytes);
         }
         self.read_loose_or_pack_fallback(id)
+    }
+
+    #[doc(hidden)]
+    pub fn contains_with_snapshot(
+        &self,
+        id: &ObjectId,
+        snapshot: &PackIndexSnapshot,
+    ) -> Result<bool, KernelError> {
+        Ok(snapshot.contains(id)? || self.loose_object_exists(id)? || self.pack_contains(id)?)
     }
 
     #[cfg(debug_assertions)]
@@ -917,10 +873,9 @@ impl ObjectStore for FsStore {
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        if self.pack_contains(id)? {
-            return Ok(true);
-        }
-        Ok(self.loose_object_exists(id)?)
+        Ok(self.pack_cache.contains_cached(id)?
+            || self.loose_object_exists(id)?
+            || self.pack_contains(id)?)
     }
 
     fn begin_write_batch(&self) -> Option<Box<dyn ObjectWriteBatch + '_>> {

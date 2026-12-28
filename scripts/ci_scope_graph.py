@@ -162,6 +162,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".github/workflows/*",
     "book.toml",
     "docs/*",
+    "site/*",
     "*.md",
     ".kiro/*",
     ".agents/*",
