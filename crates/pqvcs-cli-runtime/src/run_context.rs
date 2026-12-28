@@ -416,20 +416,6 @@ impl RunContext {
         self.non_interactive
     }
 
-    /// Returns whether interactive prompting and editor launches are permitted
-    /// for this run context.
-    ///
-    /// Returns `false` when `stdin_is_terminal` is `false`, `--non-interactive`
-    /// is set, `ORD_NON_INTERACTIVE` is set to a non-empty value, or an agent
-    /// run is active ([`Self::in_agent_run`]).
-    pub fn is_interactive(&self, stdin_is_terminal: bool) -> bool {
-        stdin_is_terminal
-            && !self.non_interactive
-            && !self.in_agent_run()
-            && !pqvcs_cli_core::env::var_os(NON_INTERACTIVE_VAR)
-                .is_some_and(|value| !value.is_empty())
-    }
-
     /// Attaches explicit in-memory capture buffers for stdout and stderr.
     pub fn with_output_buffers(mut self, stdout: OutputBuffer, stderr: OutputBuffer) -> Self {
         self.stdout = OutputSink::Buffer(stdout);
@@ -736,7 +722,14 @@ impl RunContext {
     pub fn key_store(&self) -> Result<KeyStore, CliError> {
         match &self.key_store_dir {
             Some(dir) => Ok(KeyStore::file(dir.clone())),
-            None => Ok(device_key_store()?),
+            None => {
+                let store = device_key_store()?;
+                if store.dir().is_relative() {
+                    Ok(KeyStore::file(self.external_dir.join(store.dir())))
+                } else {
+                    Ok(store)
+                }
+            }
         }
     }
 
@@ -851,6 +844,8 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
     }
     Ok(())
 }
+
+mod interactive;
 
 #[cfg(test)]
 mod tests {

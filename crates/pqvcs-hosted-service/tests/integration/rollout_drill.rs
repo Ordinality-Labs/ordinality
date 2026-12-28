@@ -583,7 +583,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
     // count and lifecycle state/fence snapshot remain byte-for-byte unchanged.
     let alpha_mutations_before = alpha.scopes.mutation_count(&alpha.scope);
     let beta_mutations_before = beta.scopes.mutation_count(&beta.scope);
-    let lifecycle_before = worker.store_mut().state.clone();
+    let lifecycle_before = worker.store_mut().state();
     assert!(matches!(
         alpha.scopes.read_policy(alpha.client, &alpha.scope),
         HostOutcome::Accepted(_)
@@ -619,7 +619,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
         beta.scopes.mutation_count(&beta.scope),
         beta_mutations_before
     );
-    assert_eq!(worker.store_mut().state, lifecycle_before);
+    assert_eq!(worker.store_mut().state(), lifecycle_before);
     for stage in [
         PromotionStage::ShadowReads,
         PromotionStage::Canary,
@@ -1162,14 +1162,14 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
 
     // Perform a forward write on recovered state, then prove a stale pre-write fence
     // cannot commit over it. This is the durable writer-fence check, not a process kill.
-    let fence_before = worker.store_mut().state.clone().unwrap();
+    let fence_before = worker.store_mut().state().unwrap();
     let recovered_export = export_once(
         &mut worker,
         &alpha,
         alpha_receipt.proof_id,
         "rollout-forward-export",
     );
-    let fence_after = worker.store_mut().state.clone().unwrap();
+    let fence_after = worker.store_mut().state().unwrap();
     assert!(fence_after.revision > fence_before.revision);
     assert!(fence_after.fence.get() > fence_before.fence.get());
     let stale_write = worker.store_mut().commit(

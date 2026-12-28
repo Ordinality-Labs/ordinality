@@ -6,7 +6,59 @@ use std::time::Duration;
 use crate::error::CliError;
 use crate::repo::bad;
 
-use super::{is_valid_alias_ident, AgentProfileField, PrefKey};
+use super::{is_valid_alias_ident, PrefKey};
+
+/// Supported fields under `agent.profile.<name>.<field>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AgentProfileField {
+    /// Agent workload name (`name`).
+    Name,
+    /// Delegation duration in hours (`hours`).
+    Hours,
+    /// Delegation TTL duration (`ttl`, e.g. `15m`, `2h`).
+    Ttl,
+    /// Wall-clock command timeout (`timeout`, e.g. `30s`, `15m`).
+    Timeout,
+    /// Action on out-of-scope edits (`on_scope_violation`: `revert`, `keep`, or `prompt`).
+    OnScopeViolation,
+    /// Policy for remote push and pull request actions (`remote_actions`: `deny`, `prompt`, or `allow`).
+    RemoteActions,
+    /// Comma-separated allowed repository-relative path globs (`scope`).
+    Scope,
+    /// Comma-separated denied repository-relative path globs (`deny_paths`).
+    DenyPaths,
+}
+
+impl AgentProfileField {
+    /// Parses a profile field suffix.
+    pub fn parse(field: &str) -> Option<Self> {
+        match field {
+            "name" => Some(Self::Name),
+            "hours" => Some(Self::Hours),
+            "ttl" => Some(Self::Ttl),
+            "timeout" => Some(Self::Timeout),
+            "on_scope_violation" => Some(Self::OnScopeViolation),
+            "remote_actions" => Some(Self::RemoteActions),
+            "scope" => Some(Self::Scope),
+            "deny_paths" => Some(Self::DenyPaths),
+            _ => None,
+        }
+    }
+
+    /// Canonical string form of this profile field.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Hours => "hours",
+            Self::Ttl => "ttl",
+            Self::Timeout => "timeout",
+            Self::OnScopeViolation => "on_scope_violation",
+            Self::RemoteActions => "remote_actions",
+            Self::Scope => "scope",
+            Self::DenyPaths => "deny_paths",
+        }
+    }
+}
 
 /// Built-in default agent workload name when neither `--name` nor preferences
 /// configure one.
@@ -33,24 +85,32 @@ pub enum ScopeViolationAction {
     Revert,
     /// Preserve rejected out-of-scope paths on disk and print the `ord restore` hint.
     Keep,
+    /// Prompt on an interactive terminal to approve under the local device key, revert, or keep on disk; falls back to `Revert` when non-interactive.
+    Prompt,
 }
 
 impl ScopeViolationAction {
     /// Built-in default action when an agent run violates its path scope.
     pub const DEFAULT: Self = Self::Revert;
 
-    /// Parses `"revert"` or `"keep"`.
+    /// Parses `"revert"`, `"keep"`, or `"prompt"`.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "revert" => Some(Self::Revert),
             "keep" => Some(Self::Keep),
+            "prompt" => Some(Self::Prompt),
             _ => None,
         }
     }
 
-    /// Parses and validates a preference value (`revert` or `keep`).
+    /// Parses and validates a preference value (`revert`, `keep`, or `prompt`).
     pub fn parse_pref(key: &str, raw: &str) -> Result<Self, CliError> {
-        Self::parse(raw).ok_or_else(|| bad(key, "on_scope_violation must be 'revert' or 'keep'"))
+        Self::parse(raw).ok_or_else(|| {
+            bad(
+                key,
+                "on_scope_violation must be 'revert', 'keep', or 'prompt'",
+            )
+        })
     }
 
     /// Canonical lowercase string form.
@@ -58,12 +118,57 @@ impl ScopeViolationAction {
         match self {
             Self::Revert => "revert",
             Self::Keep => "keep",
+            Self::Prompt => "prompt",
         }
     }
 }
 
 /// String form of [`ScopeViolationAction::DEFAULT`].
 pub(super) const DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR: &str = "revert";
+
+/// Policy controlling remote push and pull request mutations inside delegated agent runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteActionsPolicy {
+    /// Block remote push and pull request mutations inside delegated agent runs.
+    Deny,
+    /// Require interactive operator confirmation on a terminal; fail closed when non-interactive.
+    Prompt,
+    /// Permit remote push and pull request mutations without prompting.
+    Allow,
+}
+
+impl RemoteActionsPolicy {
+    /// Built-in default remote-action policy for delegated agent runs.
+    pub const DEFAULT: Self = Self::Prompt;
+
+    /// Parses `"deny"`, `"prompt"`, or `"allow"`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "deny" => Some(Self::Deny),
+            "prompt" => Some(Self::Prompt),
+            "allow" => Some(Self::Allow),
+            _ => None,
+        }
+    }
+
+    /// Parses and validates a preference value (`deny`, `prompt`, or `allow`).
+    pub fn parse_pref(key: &str, raw: &str) -> Result<Self, CliError> {
+        Self::parse(raw)
+            .ok_or_else(|| bad(key, "remote_actions must be 'deny', 'prompt', or 'allow'"))
+    }
+
+    /// Canonical lowercase string form.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Deny => "deny",
+            Self::Prompt => "prompt",
+            Self::Allow => "allow",
+        }
+    }
+}
+
+/// String form of [`RemoteActionsPolicy::DEFAULT`].
+pub(super) const DEFAULT_AGENT_REMOTE_ACTIONS_STR: &str = "prompt";
 
 /// Test-only: minimum allowed agent TTL / timeout in milliseconds, below [`AgentDuration::MIN`].
 pub const AGENT_MIN_DURATION_ENV: &str = "ORD_TEST_AGENT_MIN_DURATION_MS";
@@ -362,6 +467,14 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
             let _ = ScopeViolationAction::parse_pref(&key_str, value)?;
             Ok(())
         }
+        PrefKey::AgentRemoteActions
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::RemoteActions,
+            ..
+        } => {
+            let _ = RemoteActionsPolicy::parse_pref(&key_str, value)?;
+            Ok(())
+        }
         PrefKey::AgentDefaultScope
         | PrefKey::AgentDenyPaths
         | PrefKey::AgentProfile {
@@ -382,12 +495,15 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
         | PrefKey::DiffToolCmd
         | PrefKey::MergeTool
         | PrefKey::MergeToolCmd
+        | PrefKey::MergeReuseResolutions
         | PrefKey::LogDefaultRevset
         | PrefKey::LogTemplate
+        | PrefKey::BlameIgnoreRevsFile
         | PrefKey::RevsetTrunk
         | PrefKey::RevsetImmutableHeads
         | PrefKey::Alias(_)
-        | PrefKey::RevsetAlias(_) => Ok(()),
+        | PrefKey::RevsetAlias(_)
+        | PrefKey::TemplateAlias(_) => Ok(()),
     }
 }
 

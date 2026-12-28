@@ -5,10 +5,14 @@
 use std::fmt::Write as _;
 
 use clap::Args;
+use pqvcs_cli_engine::commands::diff_core::render::{render_unified_patch_styled, PatchRenderMode};
 use pqvcs_cli_git::git::remotes::current_attached_branch;
 use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 
+use super::render::{
+    escape_command, style_check_badge, style_pr_id, style_refs_left, style_state_badge,
+};
 use super::{resolve_target_releasing_lock, summary_to_json, ForgeOverrideArgs, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
@@ -142,6 +146,12 @@ pub struct PrDiffArgs {
 /// Arguments of `ord pr status`.
 #[derive(Debug, Args)]
 pub struct PrStatusArgs {
+    /// Show the local branch stack in bottom-to-top order with PR state, CI checks, and reviews.
+    #[arg(long)]
+    pub stack: bool,
+    /// Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`).
+    #[arg(long, value_name = "BRANCH", requires = "stack")]
+    pub base: Option<String>,
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
@@ -193,15 +203,20 @@ pub(super) fn checkout(args: &PrCheckoutArgs, ctx: &RunContext) -> Result<(), Cl
         }
         ctx.print_stdout(&json::success("pr checkout", Json::Object(fields)))
     } else if args.dry_run {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "Would check out {} #{} in {}.",
-            target.kind.short_label(),
-            args.number,
-            target.repo_arg()
+            "{} {} in {}.",
+            style.warning("Would check out"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         );
-        let _ = writeln!(out, "  command: {}", planned_cmd.join(" "));
+        let _ = writeln!(
+            out,
+            "{}",
+            style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
+        );
         ctx.print_human(&out)
     } else {
         if !ctx.presentation().is_quiet() {
@@ -209,11 +224,12 @@ pub(super) fn checkout(args: &PrCheckoutArgs, ctx: &RunContext) -> Result<(), Cl
                 ctx.write_warning(warning);
             }
         }
+        let style = ctx.presentation().style();
         ctx.print_human(&format!(
-            "Checked out {} #{} in {}.\n",
-            target.kind.short_label(),
-            args.number,
-            target.repo_arg()
+            "{} {} in {}.\n",
+            style.ok("Checked out"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         ))
     }
 }
@@ -262,24 +278,32 @@ pub(super) fn checks(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliErr
         ]);
         ctx.print_stdout(&json::success("pr checks", data))
     } else {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         if items.is_empty() {
             let _ = writeln!(
                 out,
-                "No checks found for {} #{} in {}.",
-                target.kind.short_label(),
-                args.number,
-                target.repo_arg()
+                "{}",
+                style.dim(&format!(
+                    "No checks found for {} #{} in {}.",
+                    target.kind.short_label(),
+                    args.number,
+                    escape(target.repo_arg().as_bytes())
+                ))
             );
         } else {
             for check in &items {
+                let badge = style_check_badge(style, &check.bucket, &check.state);
                 let name = escape(check.name.as_bytes());
                 let url_part = if check.url.is_empty() {
                     String::new()
                 } else {
-                    format!(" ({})", escape(check.url.as_bytes()))
+                    format!(
+                        " {}",
+                        style.dim(&format!("({})", escape(check.url.as_bytes())))
+                    )
                 };
-                let _ = writeln!(out, "[{}] {name}{url_part}", check.state);
+                let _ = writeln!(out, "{badge} {name}{url_part}");
             }
         }
         ctx.print_human(&out)
@@ -341,27 +365,33 @@ pub(super) fn edit(args: &PrEditArgs, ctx: &RunContext) -> Result<(), CliError> 
         }
         ctx.print_stdout(&json::success("pr edit", Json::Object(fields)))
     } else if args.dry_run {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "Would edit {} #{} in {}.",
-            target.kind.short_label(),
-            args.number,
-            target.repo_arg()
+            "{} {} in {}.",
+            style.warning("Would edit"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         );
-        let _ = writeln!(out, "  command: {}", planned_cmd.join(" "));
+        let _ = writeln!(
+            out,
+            "{}",
+            style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
+        );
         ctx.print_human(&out)
     } else {
+        let style = ctx.presentation().style();
         let url_part = if url.is_empty() {
             String::new()
         } else {
-            format!(" ({url})")
+            format!(" {}", style.dim(&format!("({})", escape(url.as_bytes()))))
         };
         ctx.print_human(&format!(
-            "Edited {} #{} in {}{url_part}.\n",
-            target.kind.short_label(),
-            args.number,
-            target.repo_arg()
+            "{} {} in {}{url_part}.\n",
+            style.ok("Edited"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         ))
     }
 }
@@ -398,22 +428,28 @@ pub(super) fn close(args: &PrCloseArgs, ctx: &RunContext) -> Result<(), CliError
         }
         ctx.print_stdout(&json::success("pr close", Json::Object(fields)))
     } else if args.dry_run {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "Would close {} #{} in {}.",
-            target.kind.short_label(),
-            args.number,
-            target.repo_arg()
+            "{} {} in {}.",
+            style.warning("Would close"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         );
-        let _ = writeln!(out, "  command: {}", planned_cmd.join(" "));
+        let _ = writeln!(
+            out,
+            "{}",
+            style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
+        );
         ctx.print_human(&out)
     } else {
+        let style = ctx.presentation().style();
         ctx.print_human(&format!(
-            "Closed {} #{} in {}.\n",
-            target.kind.short_label(),
-            args.number,
-            target.repo_arg()
+            "{} {} in {}.\n",
+            style.warning("Closed"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         ))
     }
 }
@@ -448,22 +484,28 @@ pub(super) fn reopen(args: &PrReopenArgs, ctx: &RunContext) -> Result<(), CliErr
         }
         ctx.print_stdout(&json::success("pr reopen", Json::Object(fields)))
     } else if args.dry_run {
+        let style = ctx.presentation().style();
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "Would reopen {} #{} in {}.",
-            target.kind.short_label(),
-            args.number,
-            target.repo_arg()
+            "{} {} in {}.",
+            style.warning("Would reopen"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         );
-        let _ = writeln!(out, "  command: {}", planned_cmd.join(" "));
+        let _ = writeln!(
+            out,
+            "{}",
+            style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
+        );
         ctx.print_human(&out)
     } else {
+        let style = ctx.presentation().style();
         ctx.print_human(&format!(
-            "Reopened {} #{} in {}.\n",
-            target.kind.short_label(),
-            args.number,
-            target.repo_arg()
+            "{} {} in {}.\n",
+            style.ok("Reopened"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         ))
     }
 }
@@ -500,22 +542,38 @@ pub(super) fn ready(args: &PrReadyArgs, ctx: &RunContext) -> Result<(), CliError
         }
         ctx.print_stdout(&json::success("pr ready", Json::Object(fields)))
     } else if args.dry_run {
+        let style = ctx.presentation().style();
+        let state_styled = if args.undo {
+            style.dim(state_label)
+        } else {
+            style.ok(state_label)
+        };
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "Would mark {} #{} as {state_label} in {}.",
-            target.kind.short_label(),
-            args.number,
-            target.repo_arg()
+            "{} {} as {state_styled} in {}.",
+            style.warning("Would mark"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         );
-        let _ = writeln!(out, "  command: {}", planned_cmd.join(" "));
+        let _ = writeln!(
+            out,
+            "{}",
+            style.dim(&format!("  command: {}", escape_command(&planned_cmd)))
+        );
         ctx.print_human(&out)
     } else {
+        let style = ctx.presentation().style();
+        let state_styled = if args.undo {
+            style.dim(state_label)
+        } else {
+            style.ok(state_label)
+        };
         ctx.print_human(&format!(
-            "Marked {} #{} as {state_label} in {}.\n",
-            target.kind.short_label(),
-            args.number,
-            target.repo_arg()
+            "{} {} as {state_styled} in {}.\n",
+            style.ok("Marked"),
+            style_pr_id(style, target.kind.short_label(), args.number),
+            escape(target.repo_arg().as_bytes())
         ))
     }
 }
@@ -536,15 +594,21 @@ pub(super) fn diff(args: &PrDiffArgs, ctx: &RunContext) -> Result<(), CliError> 
         ]);
         ctx.print_stdout(&json::success("pr diff", data))
     } else {
-        let mut out = patch;
+        let style = ctx.presentation().style();
+        let mode = PatchRenderMode::from_context(ctx);
+        let mut out = String::new();
+        render_unified_patch_styled(&mut out, &patch, style, mode);
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
-        ctx.print_human(&out)
+        ctx.print_paged(&out)
     }
 }
 
 pub(super) fn status(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.stack {
+        return super::stack_status::status_stack(args, ctx);
+    }
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
 
@@ -602,52 +666,55 @@ pub(super) fn status(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), CliErr
                 ctx.write_warning(warning);
             }
         }
+        let style = ctx.presentation().style();
         let label = target.kind.short_label();
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "Status for {} ({}):",
-            target.repo_arg(),
-            target.kind.as_str()
+            "{}",
+            style.header(&format!(
+                "Status for {} ({}):",
+                escape(target.repo_arg().as_bytes()),
+                target.kind.as_str()
+            ))
         );
-        let _ = writeln!(out, "Current branch:");
+        let _ = writeln!(out, "{}", style.header("Current branch:"));
         if let Some(item) = &forge_status.current_branch {
             let _ = writeln!(
                 out,
-                "  {label} #{} [{}] {} ({} <- {})",
-                item.number,
-                item.state,
+                "  {} {} {} ({})",
+                style_pr_id(style, label, item.number),
+                style_state_badge(style, &item.state, false),
                 escape(item.title.as_bytes()),
-                item.base_ref,
-                item.head_ref
+                style_refs_left(style, &item.base_ref, &item.head_ref)
             );
         } else {
-            let _ = writeln!(out, "  (none)");
+            let _ = writeln!(out, "{}", style.dim("  (none)"));
         }
-        let _ = writeln!(out, "Created by you:");
+        let _ = writeln!(out, "{}", style.header("Created by you:"));
         if forge_status.created_by_you.is_empty() {
-            let _ = writeln!(out, "  (none)");
+            let _ = writeln!(out, "{}", style.dim("  (none)"));
         } else {
             for item in &forge_status.created_by_you {
                 let _ = writeln!(
                     out,
-                    "  {label} #{} [{}] {}",
-                    item.number,
-                    item.state,
+                    "  {} {} {}",
+                    style_pr_id(style, label, item.number),
+                    style_state_badge(style, &item.state, false),
                     escape(item.title.as_bytes())
                 );
             }
         }
-        let _ = writeln!(out, "Review requested:");
+        let _ = writeln!(out, "{}", style.header("Review requested:"));
         if forge_status.review_requested.is_empty() {
-            let _ = writeln!(out, "  (none)");
+            let _ = writeln!(out, "{}", style.dim("  (none)"));
         } else {
             for item in &forge_status.review_requested {
                 let _ = writeln!(
                     out,
-                    "  {label} #{} [{}] {}",
-                    item.number,
-                    item.state,
+                    "  {} {} {}",
+                    style_pr_id(style, label, item.number),
+                    style_state_badge(style, &item.state, false),
                     escape(item.title.as_bytes())
                 );
             }

@@ -73,33 +73,21 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
 
 mod remote;
 
-#[allow(unused_imports)]
 pub use crate::git_in_process::git_sync_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::init_default_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::isolate_git_env;
-#[allow(unused_imports)]
+pub use crate::git_in_process::read_loose_objects_in_process;
+pub use crate::git_in_process::read_refs_in_process_or_git;
 pub use crate::git_in_process::run_agent_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::save_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::save_message_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::status_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::status_output_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::try_git_sync_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::try_save_with_git_shim_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::try_status_with_git_shim_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::undo_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::undo_run_in_process;
-#[allow(unused_imports)]
 pub use remote::{
     bare_remote_with_seed, colocated_with_bare_origin, colocated_with_bare_remote,
     colocated_with_remote, git_in_dir, rewrite_origin_url,
@@ -442,17 +430,28 @@ where
     ord.run_in_process_with_env(cwd, args, &env_entries)
 }
 
+/// Runs `ord` in-process in `cwd` with the same Git isolation environment as
+/// [`ord_command`].
+pub fn run_ord_in_process_in(ord: &OrdHarness, cwd: &Path, args: &[&str]) -> Output {
+    run_ord_in_process_with_env(ord, cwd, args, &[])
+}
+
+/// Runs `ord` in-process in `cwd` with Git isolation and asserts success.
+pub fn ok_ord_in_process_in(ord: &OrdHarness, cwd: &Path, args: &[&str]) -> Output {
+    let out = run_ord_in_process_in(ord, cwd, args);
+    assert!(out.status.success(), "ord {args:?}: {out:?}");
+    out
+}
+
 /// Runs `ord` in-process in `ord.work()` with the same Git isolation
 /// environment as [`ord_command`].
 pub fn run_ord_in_process(ord: &OrdHarness, args: &[&str]) -> Output {
-    run_ord_in_process_with_env(ord, &ord.work(), args, &[])
+    run_ord_in_process_in(ord, &ord.work(), args)
 }
 
 /// Runs `ord` in-process with Git isolation and asserts success.
 pub fn ok_ord_in_process(ord: &OrdHarness, args: &[&str]) -> Output {
-    let out = run_ord_in_process(ord, args);
-    assert!(out.status.success(), "ord {args:?}: {out:?}");
-    out
+    ok_ord_in_process_in(ord, &ord.work(), args)
 }
 
 pub fn ok(mut command: Command) -> Output {

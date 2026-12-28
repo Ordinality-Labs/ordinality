@@ -286,13 +286,34 @@ fn subcommand_help_and_nested_child_help_build_minimal_scoped_trees() {
         );
     }
 
-    // Built-in help topics also recognize leading global flags on the fast path.
+    // Built-in help topics recognize leading and trailing global flags on the fast path
+    // and fall back to clap on unknown, duplicate, or conflicting flags.
     assert!(super::help_topic_text(&os_args(&["-C", ".", "help", "revsets"])).is_some());
     assert!(super::help_topic_text(&os_args(&["--color=never", "help", "templates"])).is_some());
-    assert_eq!(
-        super::help_topic_text(&os_args(&["--unknown", "help", "revsets"])),
-        None
-    );
+    assert!(super::help_topic_text(&os_args(&["help", "revsets", "--color=always"])).is_some());
+    assert!(super::help_topic_text(&os_args(&[
+        "--no-pager",
+        "help",
+        "templates",
+        "--color",
+        "never",
+    ]))
+    .is_some());
+    for invalid in [
+        &["--unknown", "help", "revsets"][..],
+        &["help", "revsets", "--unknown"],
+        &["help", "revsets", "--color=invalid"],
+        &["-q", "help", "revsets", "-v"],
+        &["-C", ".", "help", "revsets", "-R", "."],
+        &["--color=never", "help", "templates", "--color=always"],
+        &["help", "revsets", "extra"],
+    ] {
+        assert_eq!(
+            super::help_topic_text(&os_args(invalid)),
+            None,
+            "expected clap fallback for {invalid:?}"
+        );
+    }
 
     // `help proof verify` must not trigger proof-verify exit code 64 handling.
     assert!(targets_proof_verify(&os_args(&["ord", "proof", "verify"])));
@@ -524,7 +545,13 @@ fn pure_group_help_uses_shallow_children_without_args() {
 
 #[test]
 fn shallow_error_command_has_zero_nested_subcommands_or_child_args() {
-    let shallow_err = build_shallow_error_command();
+    let mut shallow_err = build_shallow_error_command();
+    shallow_err.build();
+    assert_eq!(
+        count_subcommands(&shallow_err),
+        TopCommand::ALL.len() + 1,
+        "shallow error command must register only TopCommand::ALL stubs plus one lightweight help stub"
+    );
     let top_subs: Vec<&ClapCommand> = shallow_err
         .get_subcommands()
         .filter(|sub| sub.get_name() != "help")
@@ -565,12 +592,18 @@ fn parity_group_help_usage_errors_and_json_quiet_conflicts() {
         &["unknown-cmd"],
         &["statu"],
         &["brnch"],
+        &["stack", "--help"],
+        &["hlp"],
+        &["help", "unknown"],
         &["git", "unknown-child"],
         &["git", "syn"],
-        // Unknown top-level flags and missing subcommand with global flags
+        // Unknown top-level flags, combined short conflicts, and missing subcommand with global flags
         &["--unknown-flag"],
         &["--unknown-flag", "status"],
         &["--no-pager"],
+        &["--json"],
+        &["--json", "--quiet"],
+        &["-qv", "status"],
         &["-C", "."],
     ] {
         let mut full_args = Vec::with_capacity(args.len() + 1);

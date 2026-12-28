@@ -1,12 +1,10 @@
-use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel_test_support::CountingStore;
 
 use super::super::super::diff::PatchRenderMode;
 use super::super::super::log_graph::RenderOptions;
@@ -14,28 +12,17 @@ use super::super::{Listing, LogFormat, RevisionQuery};
 use crate::ops::record;
 use crate::ops::test_support::{fixture, init};
 
-struct CountingStore<'a, S: ObjectStore> {
-    inner: &'a S,
-    change_reads: Cell<usize>,
-}
-
-impl<S: ObjectStore> ObjectStore for CountingStore<'_, S> {
-    fn put(&self, bytes: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(bytes)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        let bytes = self.inner.get(id)?;
-        if Change::decode(&bytes).is_ok() {
-            self.change_reads
-                .set(self.change_reads.get().saturating_add(1));
-        }
-        Ok(bytes)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
+fn change_reads<S: ObjectStore>(store: &CountingStore<S>) -> usize {
+    store
+        .get_ids()
+        .iter()
+        .filter(|id| {
+            store
+                .inner()
+                .get(id)
+                .is_ok_and(|bytes| Change::decode(&bytes).is_ok())
+        })
+        .count()
 }
 
 fn base_query<'a>(limit: usize, revision: Option<&'a str>) -> RevisionQuery<'a> {
@@ -58,6 +45,8 @@ fn base_query<'a>(limit: usize, revision: Option<&'a str>) -> RevisionQuery<'a> 
         patch: false,
         patch_mode: PatchRenderMode::Raw,
         reverse: false,
+        follow: false,
+        find_renames: None,
         json: false,
         paths: &[],
     }
@@ -101,26 +90,20 @@ fn lazy_revset_and_early_pipe_close_stop_decoding_older_commits() {
     .unwrap();
 
     // 1. `ancestors(@)` with `-n 5` uses the lazy frontier and stops after 5 Change reads.
-    let counting = CountingStore {
-        inner: f.repo.store(),
-        change_reads: Cell::new(0),
-    };
+    let counting = CountingStore::new(f.repo.store());
     let mut listing = Listing::open_with_store(&f.repo, &counting, &f.idx, |_| None).unwrap();
     let out = listing
         .revisions(&base_query(5, Some("ancestors(@)")))
         .unwrap();
     assert_eq!(out.lines().count(), 5);
     assert_eq!(
-        counting.change_reads.get(),
+        change_reads(&counting),
         5,
         "lazy ancestors(@) -n 5 should decode exactly 5 commits"
     );
 
     // 2. `-r main -n 5` also uses the lazy frontier and stops after 5 Change reads.
-    let counting_main = CountingStore {
-        inner: f.repo.store(),
-        change_reads: Cell::new(0),
-    };
+    let counting_main = CountingStore::new(f.repo.store());
     let mut listing_main =
         Listing::open_with_store(&f.repo, &counting_main, &f.idx, |_| None).unwrap();
     let main_out = listing_main
@@ -128,16 +111,13 @@ fn lazy_revset_and_early_pipe_close_stop_decoding_older_commits() {
         .unwrap();
     assert_eq!(main_out.lines().count(), 5);
     assert_eq!(
-        counting_main.change_reads.get(),
+        change_reads(&counting_main),
         5,
         "lazy -r main -n 5 should decode exactly 5 commits"
     );
 
     // 3. Lazy range `main~5..main` stops at lower bound without walking older commits.
-    let counting_range = CountingStore {
-        inner: f.repo.store(),
-        change_reads: Cell::new(0),
-    };
+    let counting_range = CountingStore::new(f.repo.store());
     let mut listing_range =
         Listing::open_with_store(&f.repo, &counting_range, &f.idx, |_| None).unwrap();
     let range_out = listing_range
@@ -145,16 +125,13 @@ fn lazy_revset_and_early_pipe_close_stop_decoding_older_commits() {
         .unwrap();
     assert_eq!(range_out.lines().count(), 5);
     assert!(
-        counting_range.change_reads.get() <= 10,
+        change_reads(&counting_range) <= 10,
         "lazy range main~5..main should not decode 40 commits (decoded {})",
-        counting_range.change_reads.get()
+        change_reads(&counting_range)
     );
 
     // 4. Lazy filtered revset `ancestors(@) & description(even)` with `-n 3` stops early.
-    let counting_filter = CountingStore {
-        inner: f.repo.store(),
-        change_reads: Cell::new(0),
-    };
+    let counting_filter = CountingStore::new(f.repo.store());
     let mut listing_filter =
         Listing::open_with_store(&f.repo, &counting_filter, &f.idx, |_| None).unwrap();
     let filter_out = listing_filter
@@ -162,17 +139,14 @@ fn lazy_revset_and_early_pipe_close_stop_decoding_older_commits() {
         .unwrap();
     assert_eq!(filter_out.lines().count(), 3);
     assert!(
-        counting_filter.change_reads.get() <= 8,
+        change_reads(&counting_filter) <= 8,
         "lazy filtered revset should stop early (decoded {})",
-        counting_filter.change_reads.get()
+        change_reads(&counting_filter)
     );
 
     // 5. Unbounded `ord log` stopping early on BrokenPipe (emit returning Ok(false))
     //    after 4 chunks stops walking history immediately.
-    let counting_pipe = CountingStore {
-        inner: f.repo.store(),
-        change_reads: Cell::new(0),
-    };
+    let counting_pipe = CountingStore::new(f.repo.store());
     let mut listing_pipe =
         Listing::open_with_store(&f.repo, &counting_pipe, &f.idx, |_| None).unwrap();
     let mut emitted = 0usize;
@@ -184,9 +158,9 @@ fn lazy_revset_and_early_pipe_close_stop_decoding_older_commits() {
         .unwrap();
     assert_eq!(emitted, 4);
     assert!(
-        counting_pipe.change_reads.get() <= 6,
+        change_reads(&counting_pipe) <= 6,
         "early pipe stop should not decode full 40-commit history (decoded {})",
-        counting_pipe.change_reads.get()
+        change_reads(&counting_pipe)
     );
 
     // 6. Eager fallback (`heads()`) still works accurately.

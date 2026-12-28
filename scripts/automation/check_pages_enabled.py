@@ -4,9 +4,10 @@
 Queries ``GET /repos/{owner}/{repo}`` using read-only permissions
 (``contents: read`` or anonymous public GET) and reports whether
 ``has_pages`` is ``true``. When GitHub Pages is disabled, this script writes
-``pages_enabled=false`` to ``$GITHUB_OUTPUT`` and appends a clear notice to
-``$GITHUB_STEP_SUMMARY`` so ``pages.yml`` skips deployment cleanly without
-failing on ``main``.
+``pages_enabled=false`` to ``$GITHUB_OUTPUT``, appends a remediation notice to
+``$GITHUB_STEP_SUMMARY``, and exits non-zero so ``pages.yml`` fails closed on
+``push`` and ``workflow_dispatch`` instead of silently skipping deployment with
+a green check.
 """
 
 from __future__ import annotations
@@ -35,11 +36,12 @@ def format_disabled_summary(repo: str) -> str:
     """Build a GitHub step summary notice when Pages is disabled."""
     return "\n".join(
         [
-            f"### GitHub Pages deployment skipped ({repo})",
+            f"### GitHub Pages deployment blocked ({repo})",
             "",
             "GitHub Pages is currently disabled for this repository (`has_pages: false`).",
-            "Prototype audit and unit tests succeeded; skipping `actions/configure-pages`,",
-            "artifact upload, and Pages deployment so pushes to `main` stay green.",
+            "`pages.yml` checks Pages availability before running prototype audits or building",
+            "docs and fails closed on `push` and `workflow_dispatch` instead of silently",
+            "skipping deployment with a green check.",
             "",
             "To enable GitHub Pages with GitHub Actions (`build_type: workflow`), run",
             "`.github/workflows/storefront-sync.yml` (`apply: true`), run",
@@ -139,21 +141,14 @@ def main(argv: list[str] | None = None) -> int:
         with args.step_summary.open("a", encoding="utf-8") as fh:
             fh.write(notice + "\n")
 
-    event_name = (args.event_name or "").strip()
-    if event_name == "workflow_dispatch":
-        print(
-            f"ERROR: GitHub Pages is disabled for {args.repo} (has_pages=false). "
-            "Enable GitHub Pages via `.github/workflows/storefront-sync.yml` (`apply: true`) "
-            "or run `python3 scripts/automation/storefront_sync.py --apply` with maintainer credentials.",
-            file=sys.stderr,
-        )
-        return 1
-
+    event_name = (args.event_name or "").strip() or "push"
     print(
-        f"GitHub Pages is disabled for {args.repo} (has_pages=false); "
-        f"skipping Pages configuration and deployment cleanly on {event_name or 'push'}."
+        f"ERROR: GitHub Pages is disabled for {args.repo} (has_pages=false) on {event_name}. "
+        "Enable GitHub Pages via `.github/workflows/storefront-sync.yml` (`apply: true`) "
+        "or run `python3 scripts/automation/storefront_sync.py --apply` with maintainer credentials.",
+        file=sys.stderr,
     )
-    return 0
+    return 1
 
 
 if __name__ == "__main__":

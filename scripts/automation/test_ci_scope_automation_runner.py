@@ -1,4 +1,6 @@
 import ast
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -6,11 +8,10 @@ import sys
 import unittest
 from pathlib import Path
 
-from ci_scope_test_support import (
-    CiScopeTestBase,
-    ROOT,
-    SCRIPT,
-)
+try:
+    from scripts.automation.ci_scope_test_support import CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
+except ModuleNotFoundError:
+    from ci_scope_test_support import CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
 
 
 class CiScopeAutomationRunnerTest(CiScopeTestBase):
@@ -513,7 +514,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ["test_required_checks", "test_workflow_concurrency"],
             ),
             ([".mergify.yml"], ["test_required_checks"]),
-            (["scripts/automation/ruleset_sync.py"], ["test_required_checks"]),
+            (["scripts/automation/ruleset_sync.py"], ["test_file_size_ratchet", "test_required_checks"]),
             ([".github/workflows/codeql.yml"], ["test_ci_scope_workflows", "test_workflow_cache_keys"]),
             ([".github/codeql/codeql-config.yml"], ["test_ci_scope_workflows"]),
             (
@@ -561,7 +562,12 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             (
                 [".github/workflows/nightly.yml"],
-                ["test_aws_lc_prefix", "test_ci_scope_action_cold", "test_workflow_cache_keys"],
+                [
+                    "test_aws_lc_prefix",
+                    "test_ci_scope_action_cold",
+                    "test_ci_scope_workflows",
+                    "test_workflow_cache_keys",
+                ],
             ),
             (
                 [".github/workflows/preview-release.yml"],
@@ -584,20 +590,20 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             (
                 ["scripts/automation/release_workflow_test_support.py"],
-                ["test_preview_release", "test_release_distribution"],
+                ["test_file_size_ratchet", "test_preview_release", "test_release_distribution"],
             ),
             (["packaging/homebrew/ordinality.rb.tmpl"], ["test_release_distribution"]),
-            (["scripts/render-homebrew-formula.py"], ["test_release_distribution"]),
-            (["scripts/render_homebrew_formula.py"], ["test_release_distribution"]),
-            (["scripts/fetch-release-binary.sh"], ["test_release_distribution"]),
-            (["actions/fetch-preview-binary.sh"], ["test_preview_release"]),
-            (["scripts/install-ord.sh"], ["test_install_ord", "test_release_distribution"]),
-            (["scripts/install-ord.ps1"], ["test_install_ord", "test_release_distribution"]),
+            (["scripts/render-homebrew-formula.py"], ["test_file_size_ratchet", "test_release_distribution"]),
+            (["scripts/render_homebrew_formula.py"], ["test_file_size_ratchet", "test_release_distribution"]),
+            (["scripts/fetch-release-binary.sh"], ["test_file_size_ratchet", "test_release_distribution"]),
+            (["actions/fetch-preview-binary.sh"], ["test_file_size_ratchet", "test_preview_release"]),
+            (["scripts/install-ord.sh"], ["test_file_size_ratchet", "test_install_ord", "test_release_distribution"]),
+            (["scripts/install-ord.ps1"], ["test_file_size_ratchet", "test_install_ord", "test_release_distribution"]),
             (
                 [".github/workflows/sample.yml"],
                 ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
             ),
-            (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
+            (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner", "test_file_size_ratchet"]),
             (
                 ["scripts/ci-scope.sh"],
                 [
@@ -612,6 +618,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflows",
                     "test_docs_static_scope",
+                    "test_file_size_ratchet",
                     "test_githooks_guards",
                     "test_naming_guard",
                     "test_windows_secondary_sharding",
@@ -638,7 +645,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_worker_overlap",
                 ],
             ),
-            (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks_launcher_env"]),
+            (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_file_size_ratchet", "test_githooks_launcher_env"]),
             (
                 ["scripts/check.sh"],
                 [
@@ -646,6 +653,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_debuginfo",
                     "test_check_static_workers",
                     "test_ci_scope_push_doctest",
+                    "test_file_size_ratchet",
                     "test_generate_firewall_graph",
                     "test_gha_sccache_and_scoped_caches",
                     "test_githooks_worker",
@@ -661,6 +669,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_debuginfo",
                     "test_check_ps1",
                     "test_check_static_workers",
+                    "test_file_size_ratchet",
                     "test_generate_firewall_graph",
                     "test_no_default_package_parity",
                     "test_sparse_registry_config",
@@ -668,37 +677,41 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_windows_secondary_sharding",
                 ],
             ),
-            (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks_guards"]),
-            (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
+            (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_file_size_ratchet", "test_githooks_guards"]),
+            (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage", "test_file_size_ratchet"]),
+            (["crates/pqvcs-cli/src/cli.rs"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet"]),
+            (["crates/pqvcs-cli/src/cli/mod.rs"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet"]),
             (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet"]),
             (["scripts/file-size-ratchet-baseline.json"], ["test_file_size_ratchet"]),
             (
                 ["scripts/guard_git.py"],
-                ["test_githooks_guards", "test_naming_guard", "test_privacy_guard"],
+                ["test_file_size_ratchet", "test_githooks_guards", "test_naming_guard", "test_privacy_guard"],
             ),
             (
                 ["scripts/rust_lexer.py"],
                 [
                     "test_check_cli_mldsa_cfg",
                     "test_check_rust_static_guards",
+                    "test_file_size_ratchet",
                     "test_rust_lexer",
                     "test_visibility_ratchet",
                 ],
             ),
-            (["scripts/privacy-guard.py"], ["test_githooks_guards", "test_privacy_guard"]),
-            (["scripts/naming-guard.py"], ["test_githooks_guards", "test_naming_guard"]),
-            (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_prune_target_cache"]),
-            (["scripts/prune_target_cache_units.py"], ["test_check_ps1", "test_prune_target_cache"]),
-            (["scripts/prune-gha-target-caches.py"], ["test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
-            (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
-            (["scripts/automation/pr_brief.py"], ["test_preflight"]),
-            (["scripts/automation/review_check.py"], ["test_preflight"]),
-            (["scripts/automation/repair_worker.py"], ["test_repair_worker"]),
-            (["scripts/automation/installed_tool.py"], ["test_repair_worker"]),
-            (["scripts/automation/resolve_registry.py"], ["test_resolve_registry"]),
-            (["scripts/automation/stitch_snapshot.py"], ["test_stitch_snapshot"]),
-            (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
-            (["scripts/sccache-probe.sh"], ["test_ci_runner", "test_gha_sccache_and_scoped_caches"]),
+            (["scripts/privacy-guard.py"], ["test_file_size_ratchet", "test_githooks_guards", "test_privacy_guard"]),
+            (["scripts/naming-guard.py"], ["test_file_size_ratchet", "test_githooks_guards", "test_naming_guard"]),
+            (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_file_size_ratchet", "test_prune_target_cache"]),
+            (["scripts/prune_target_cache_units.py"], ["test_check_ps1", "test_file_size_ratchet", "test_prune_target_cache"]),
+            (["scripts/prune-gha-target-caches.py"], ["test_file_size_ratchet", "test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
+            (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary", "test_file_size_ratchet"]),
+            (["scripts/automation/pr_brief.py"], ["test_file_size_ratchet", "test_preflight"]),
+            (["scripts/automation/path_maps.py"], ["test_ci_scope_automation_runner", "test_file_size_ratchet", "test_run_tests"]),
+            (["scripts/automation/review_check.py"], ["test_file_size_ratchet", "test_preflight"]),
+            (["scripts/automation/repair_worker.py"], ["test_file_size_ratchet", "test_repair_worker"]),
+            (["scripts/automation/installed_tool.py"], ["test_file_size_ratchet", "test_repair_worker"]),
+            (["scripts/automation/resolve_registry.py"], ["test_file_size_ratchet", "test_resolve_registry"]),
+            (["scripts/automation/stitch_snapshot.py"], ["test_file_size_ratchet", "test_stitch_snapshot"]),
+            (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary", "test_file_size_ratchet"]),
+            (["scripts/sccache-probe.sh"], ["test_ci_runner", "test_file_size_ratchet", "test_gha_sccache_and_scoped_caches"]),
             (
                 ["actions/setup-rust-toolchain/action.yml"],
                 ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
@@ -735,7 +748,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             (
                 ["scripts/automation/README.md", "scripts/check-action-pins.py"],
-                ["test_check_action_pins", "test_githooks_guards"],
+                ["test_check_action_pins", "test_file_size_ratchet", "test_githooks_guards"],
             ),
         )
         for paths, expected in targeted_cases:
@@ -830,9 +843,14 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     mapped = sorted(run_tests.EXACT_PATH_MODULES[pattern])
                     self.assertTrue(mapped)
                     self.assertTrue(set(mapped).issubset(discovered_set))
+                    expected = (
+                        sorted(set(mapped) | {"test_file_size_ratchet"})
+                        if run_tests._load_classify_source()(pattern) is not None
+                        else mapped
+                    )
                     self.assertEqual(
                         run_tests.select_modules_for_paths([pattern], discovered),
-                        mapped,
+                        expected,
                     )
                 else:
                     self.fail(
@@ -861,15 +879,17 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 mapped = sorted(run_tests.EXACT_PATH_MODULES[rel_path])
                 self.assertTrue(mapped)
                 self.assertTrue(set(mapped).issubset(discovered_set))
+                expected = sorted(set(mapped) | {"test_file_size_ratchet"})
                 self.assertEqual(
                     run_tests.select_modules_for_paths([rel_path], discovered),
-                    mapped,
+                    expected,
                 )
 
     def test_automation_runner_parallel_execution_and_failure_exit(self) -> None:
         temp_suite = self.tmp_root / "runner_suite"
         temp_suite.mkdir()
         shutil.copy2(ROOT / "scripts" / "automation" / "run_tests.py", temp_suite / "run_tests.py")
+        shutil.copy2(ROOT / "scripts" / "automation" / "path_maps.py", temp_suite / "path_maps.py")
         (temp_suite / "test_alpha.py").write_text(
             "import unittest\n\n\nclass AlphaTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
             encoding="utf-8",
@@ -927,6 +947,48 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         self.assertNotEqual(import_err_proc.returncode, 0)
         self.assertIn("ERROR:", import_err_proc.stderr)
         self.assertIn("nonexistent_module_for_runner_test", import_err_proc.stderr)
+
+    def test_check_mode_main_push_automation_modules_and_fail_closed(self) -> None:
+        repo, green_sha = self.init_repo()
+        (repo / "scripts").mkdir(parents=True, exist_ok=True)
+        (repo / "scripts" / "file-size-ratchet-baseline.json").write_text("{}\n", encoding="utf-8")
+        git(repo, "add", "scripts/file-size-ratchet-baseline.json")
+        git(repo, "commit", "-m", "update baseline")
+        head_sha = git(repo, "rev-parse", "HEAD")
+
+        bin_dir, config_path, _ = self.install_gh_json_stub()
+        runs_key = "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs"
+        jobs_key = "repos/danielrwhitaker/ordinality/actions/runs/951/jobs"
+        base_env = {
+            "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+            "GH_API_CONFIG": str(config_path), "EVENT_NAME": "push", "EVENT_FORCED": "false",
+            "BASE_SHA": green_sha, "HEAD_SHA": head_sha, "GH_REPO": "danielrwhitaker/ordinality",
+            "WORKFLOW_FILE": "check.yml", "REF_NAME": "main", "CURRENT_RUN_ID": "952",
+        }
+        config_path.write_text(json.dumps({runs_key: {"json": {"workflow_runs": [
+            {"id": 950, "event": "push", "conclusion": "success", "head_sha": green_sha},
+        ]}}}), encoding="utf-8")
+        scoped = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
+        self.assertEqual(scoped["automation"], "true")
+        self.assertEqual(scoped["automation_modules"], "test_file_size_ratchet")
+
+        for label, extra_env in (("force_push", {"EVENT_FORCED": "true"}), ("zero_oid_base", {"BASE_SHA": ZERO_OID})):
+            with self.subTest(fail_closed=label):
+                out = self.run_gha_mode(repo, {**base_env, **extra_env}, mode="check", include_metadata=True)
+                self.assertEqual(out["automation_modules"], "all")
+
+        config_path.write_text(json.dumps({
+            runs_key: {"json": {"workflow_runs": [
+                {"id": 951, "event": "push", "conclusion": "failure", "head_sha": green_sha},
+            ]}},
+            jobs_key: {"json": {"total_count": 2, "jobs": [
+                {"name": "check (linux automation)", "status": "completed", "conclusion": "failure"},
+                {"name": "check (linux)", "status": "completed", "conclusion": "failure"},
+            ]}},
+        }), encoding="utf-8")
+        forced = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
+        self.assertEqual(forced["automation"], "true")
+        self.assertEqual(forced["automation_modules"], "all")
 
 
 if __name__ == "__main__":

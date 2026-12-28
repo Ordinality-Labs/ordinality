@@ -18,11 +18,15 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 mod console;
+#[cfg(test)]
+mod console_tests;
 pub mod json;
 pub mod op_resolve;
 pub mod run_context;
 #[cfg(test)]
 mod run_context_cache_tests;
+#[cfg(test)]
+mod run_context_interactive_tests;
 pub mod term;
 pub mod trust;
 

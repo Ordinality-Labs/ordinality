@@ -8,6 +8,8 @@ use std::io::{self, Write};
 use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_os = "linux"))]
+use pqvcs_cli_core::helpers::{classify_metadata_at, FsEntryKind};
 use pqvcs_kernel::chunk::read_file_to_writer;
 #[cfg(unix)]
 use pqvcs_kernel::chunk::store_file;
@@ -171,10 +173,10 @@ impl<'a> Ctx<'a> {
         if !with_content && self.is_alias(path)? {
             return Ok(Disk::Alias);
         }
-        let stat = Stat::of(&m);
-        let ft = m.file_type();
-        Ok(if ft.is_symlink() {
-            Disk::Link {
+        let kind = classify_metadata_at(&abs, &m);
+        let stat = Stat::of(&m, kind);
+        Ok(match kind {
+            FsEntryKind::Symlink => Disk::Link {
                 stat,
                 content: if with_content {
                     self.content_with_store(store, path, &abs, &m, true)?
@@ -182,11 +184,9 @@ impl<'a> Ctx<'a> {
                     None
                 },
                 dir_link: is_dir_link(&m),
-            }
-        } else if ft.is_dir() {
-            Disk::Dir(stat)
-        } else if ft.is_file() {
-            Disk::File {
+            },
+            FsEntryKind::RealDir => Disk::Dir(stat),
+            FsEntryKind::RealFile => Disk::File {
                 stat,
                 content: if with_content {
                     self.content_with_store(store, path, &abs, &m, false)?
@@ -194,9 +194,8 @@ impl<'a> Ctx<'a> {
                     None
                 },
                 exec: file_kind::owner_exec_bit(&m),
-            }
-        } else {
-            Disk::Other(stat)
+            },
+            FsEntryKind::ReparsePoint | FsEntryKind::Other => Disk::Other(stat),
         })
     }
 

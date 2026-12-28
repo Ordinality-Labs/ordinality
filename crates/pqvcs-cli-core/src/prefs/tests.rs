@@ -46,6 +46,12 @@ fn preferences_parse_render_and_roundtrip() {
         )
         .unwrap();
     prefs
+        .set(
+            PrefKey::BlameIgnoreRevsFile,
+            ".git-blame-ignore-revs".to_owned(),
+        )
+        .unwrap();
+    prefs
         .set(PrefKey::Alias("st".to_owned()), "status".to_owned())
         .unwrap();
     prefs
@@ -602,6 +608,33 @@ fn agent_duration_and_scope_violation_action_parsing_and_prefs() {
         empty.effective_get(&PrefKey::AgentOnScopeViolation),
         Some(("revert".to_owned(), PrefScope::Default))
     );
+    assert_eq!(
+        empty.effective_get(&PrefKey::AgentRemoteActions),
+        Some(("prompt".to_owned(), PrefScope::Default))
+    );
+
+    let prompt_and_remote = Preferences::parse(
+        b"agent.on_scope_violation = prompt\n\
+          agent.remote_actions = deny\n\
+          agent.profile.ci.on_scope_violation = prompt\n\
+          agent.profile.ci.remote_actions = allow\n",
+    )
+    .unwrap();
+    assert_eq!(
+        prompt_and_remote.get(&PrefKey::AgentOnScopeViolation),
+        Some("prompt")
+    );
+    assert_eq!(
+        prompt_and_remote.get(&PrefKey::AgentRemoteActions),
+        Some("deny")
+    );
+    assert_eq!(
+        prompt_and_remote.get(&PrefKey::AgentProfile {
+            name: "ci".to_owned(),
+            field: AgentProfileField::RemoteActions,
+        }),
+        Some("allow")
+    );
 
     // Invalid values rejected on parse.
     for bad_line in [
@@ -609,9 +642,11 @@ fn agent_duration_and_scope_violation_action_parsing_and_prefs() {
         "agent.default_ttl = 200h\n",
         "agent.default_timeout = 500ms\n",
         "agent.on_scope_violation = warn\n",
+        "agent.remote_actions = ask\n",
         "agent.profile.ci.ttl = nope\n",
         "agent.profile.ci.timeout = 0s\n",
         "agent.profile.ci.on_scope_violation = ignore\n",
+        "agent.profile.ci.remote_actions = maybe\n",
     ] {
         assert!(
             Preferences::parse(bad_line.as_bytes()).is_err(),
@@ -830,4 +865,41 @@ fn log_template_parses_new_placeholders_and_hybrid_combinators() {
         bad_sep.contains("requires a separator and at least one item"),
         "{bad_sep}"
     );
+}
+
+#[test]
+fn merge_reuse_resolutions_pref_defaults_true_and_layers_local_over_global() {
+    let dir = TestDir::new("merge-reuse");
+    let config_home = dir.0.join("cfg");
+    let repo_dir = dir.0.join("repo");
+    fs::create_dir_all(&config_home).unwrap();
+    fs::create_dir_all(&repo_dir).unwrap();
+    let mut env = EnvGuard::new();
+    env.set(CONFIG_HOME_ENV, &config_home);
+    let global = config_home.join("preferences");
+    let local = local_preferences_path(&repo_dir);
+
+    // Default is true when unset.
+    let layered_default = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(layered_default.merge_reuse_resolutions());
+    assert_eq!(
+        PrefKey::MergeReuseResolutions.builtin_default(),
+        Some("true")
+    );
+
+    // Global false disables replay.
+    let mut g = Preferences::new();
+    g.set(PrefKey::MergeReuseResolutions, "false".to_owned())
+        .unwrap();
+    write_preferences(&global, &g).unwrap();
+    let layered_global = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(!layered_global.merge_reuse_resolutions());
+
+    // Local true overrides global false.
+    let mut l = Preferences::new();
+    l.set(PrefKey::MergeReuseResolutions, "true".to_owned())
+        .unwrap();
+    write_preferences(&local, &l).unwrap();
+    let layered_local = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(layered_local.merge_reuse_resolutions());
 }

@@ -468,22 +468,7 @@ fn incremental_edit_and_freshness_flip_append_journal_without_base_rewrite() {
 
 #[test]
 fn clean_and_incremental_scans_avoid_redundant_tree_puts() {
-    struct CountingStore<'a> {
-        inner: &'a dyn ObjectStore,
-        puts: std::cell::RefCell<Vec<Vec<u8>>>,
-    }
-    impl ObjectStore for CountingStore<'_> {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.puts.borrow_mut().push(encoded.to_vec());
-            self.inner.put(encoded)
-        }
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.inner.get(id)
-        }
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
     let mut f = setup();
     for d1 in 0..4u8 {
@@ -498,33 +483,26 @@ fn clean_and_incremental_scans_avoid_redundant_tree_puts() {
     state.save(&f.repo).unwrap();
 
     // Clean scan performs zero object-store puts.
-    let clean_counter = CountingStore {
-        inner: f.repo.store(),
-        puts: std::cell::RefCell::new(Vec::new()),
-    };
+    let clean_counter = CountingStore::new(f.repo.store());
     let clean =
         scan_revision_with_store(&f.repo, &f.idx, &[], &clean_counter, GitWcRules::default())
             .unwrap();
     assert!(clean.changed.is_none());
     assert_eq!(
-        clean_counter.puts.borrow().len(),
+        clean_counter.put_payloads().len(),
         0,
         "clean scan must perform zero puts"
     );
 
     // Single-file incremental edit writes only O(depth) Tree objects (root + d1 + d1/s2 = 3).
     write(&f, "d1/s2/a.txt", b"modified-content");
-    let dirty_counter = CountingStore {
-        inner: f.repo.store(),
-        puts: std::cell::RefCell::new(Vec::new()),
-    };
+    let dirty_counter = CountingStore::new(f.repo.store());
     let dirty =
         scan_revision_with_store(&f.repo, &f.idx, &[], &dirty_counter, GitWcRules::default())
             .unwrap();
     assert!(dirty.changed.is_some());
     let tree_puts = dirty_counter
-        .puts
-        .borrow()
+        .put_payloads()
         .iter()
         .filter(|bytes| Tree::decode(bytes).is_ok())
         .count();
@@ -944,5 +922,7 @@ fn scan_honors_ignore_case_from_git_wc_rules() {
 }
 
 mod dirfd_and_lookup;
+mod incremental_base_tree;
 mod parallel;
 mod scoped;
+mod syncfs_coalesce;

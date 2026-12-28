@@ -46,10 +46,18 @@ fn annotate_and_blame_align_non_ascii_and_wide_signers_by_display_width() {
     );
     b.record_wc(combining, op_type::SNAPSHOT, &r4);
 
+    let r4_prefix = hex::encode(r4.digest())[..12].to_owned();
     let ord = b.finish();
-    let annotate = ord.run(["--color=never", "file", "annotate", "align.txt"]);
+    let annotate = ord.run_in_process([
+        "--color=never",
+        "file",
+        "annotate",
+        "-r",
+        &r4_prefix,
+        "align.txt",
+    ]);
     assert_eq!(annotate.status.code(), Some(0), "{}", stderr(&annotate));
-    let blame = ord.run(["--color=never", "blame", "align.txt"]);
+    let blame = ord.run_in_process(["--color=never", "blame", "-r", &r4_prefix, "align.txt"]);
     assert_eq!(blame.status.code(), Some(0), "{}", stderr(&blame));
     assert_eq!(annotate.stdout, blame.stdout);
 
@@ -80,4 +88,387 @@ fn annotate_and_blame_align_non_ascii_and_wide_signers_by_display_width() {
         colon_columns.windows(2).all(|w| w[0] == w[1]),
         "signer column widths misaligned: {colon_columns:?}\n{text}"
     );
+}
+
+#[test]
+fn blame_follows_renames_and_emits_original_path_in_json_only_when_changed() {
+    let mut b = Built::new_default("file-blame-renames-json");
+    let bob = b.agent([0x22; 16], b"bob");
+
+    // r1: old.txt created by device key (You)
+    let b1 = b.blob(b"alpha\nbeta\ngamma\ndelta\n");
+    let t1 = b.tree(&[(b"old.txt", EntryKind::File, &b1)]);
+    let r1 = b.change_with_parents(
+        ChangeId([61; 16]),
+        &[],
+        &t1,
+        b"create old",
+        1_700_000_000_000,
+    );
+    b.record_wc(By::You, op_type::INIT, &r1);
+
+    // r2: exact rename old.txt -> mid.txt by bob
+    let t2 = b.tree(&[(b"mid.txt", EntryKind::File, &b1)]);
+    let r2 = b.change_with_parents(
+        ChangeId([62; 16]),
+        &[&r1],
+        &t2,
+        b"exact rename",
+        1_700_000_010_000,
+    );
+    b.record_wc(bob, op_type::SNAPSHOT, &r2);
+
+    // r3: fuzzy rename mid.txt -> new.txt with line 2 edited by bob (75% similarity)
+    let b3 = b.blob(b"alpha\nBETA-EDITED\ngamma\ndelta\n");
+    let t3 = b.tree(&[(b"new.txt", EntryKind::File, &b3)]);
+    let r3 = b.change_with_parents(
+        ChangeId([63; 16]),
+        &[&r2],
+        &t3,
+        b"fuzzy rename",
+        1_700_000_020_000,
+    );
+    b.record_wc(bob, op_type::SNAPSHOT, &r3);
+
+    let r3_prefix = hex::encode(r3.digest())[..12].to_owned();
+    let ord = b.finish();
+
+    // Default blame follows exact + fuzzy renames (50% threshold).
+    let json = ord.run_in_process(["blame", "-r", &r3_prefix, "--json", "new.txt"]);
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    let out = stdout(&json);
+    assert!(out.contains("\"line_number\":1,"), "missing line 1: {out}");
+    assert!(
+        out.contains("\"origin_path\":\"old.txt\",\"content\":\"alpha\""),
+        "pre-rename lines must carry origin_path: {out}"
+    );
+    // Line 2 was edited at new.txt, so its object must NOT include origin_path.
+    let line2_pos = out.find("\"line_number\":2,").expect("missing line 2");
+    let line3_pos = out.find("\"line_number\":3,").expect("missing line 3");
+    let line2_obj = &out[line2_pos..line3_pos];
+    assert!(
+        !line2_obj.contains("origin_path"),
+        "line edited at current path must omit origin_path: {line2_obj}"
+    );
+
+    // High threshold (--find-renames=95) stops at r3 and omits origin_path everywhere.
+    let strict = ord.run_in_process([
+        "blame",
+        "-r",
+        &r3_prefix,
+        "--json",
+        "--find-renames=95",
+        "new.txt",
+    ]);
+    assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
+    let strict_out = stdout(&strict);
+    assert!(
+        !strict_out.contains("origin_path"),
+        "strict threshold should not follow 75% fuzzy rename: {strict_out}"
+    );
+}
+
+#[test]
+fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
+    let mut b = Built::new_default("file-blame-options");
+    let alice = b.agent([0x11; 16], b"alice");
+    let bob = b.agent([0x22; 16], b"bob");
+
+    // r0: empty init by device key
+    let empty_t = b.tree(&[]);
+    let r0 = b.change_with_parents(
+        ChangeId([70; 16]),
+        &[],
+        &empty_t,
+        b"init",
+        1_699_999_990_000,
+    );
+    b.record_wc(By::You, op_type::INIT, &r0);
+
+    // r1: alice writes initial code
+    let b1 = b.blob(b"fn run() {\n    let x = 1;\n    let y = 2;\n}\n");
+    let t1 = b.tree(&[(b"code.rs", EntryKind::File, &b1)]);
+    let r1 = b.change_with_parents(
+        ChangeId([71; 16]),
+        &[&r0],
+        &t1,
+        b"initial",
+        1_700_000_000_000,
+    );
+    b.record_wc(alice, op_type::SNAPSHOT, &r1);
+
+    // r2: bob reformats line 2 (whitespace only) and rewrites line 3 (content change)
+    let b2 = b.blob(b"fn run() {\n\t\tlet   x=1;\n    let y = 200;\n}\n");
+    let t2 = b.tree(&[(b"code.rs", EntryKind::File, &b2)]);
+    let r2 = b.change_with_parents(
+        ChangeId([72; 16]),
+        &[&r1],
+        &t2,
+        b"format and edit",
+        1_700_000_010_000,
+    );
+    b.record_wc(bob, op_type::SNAPSHOT, &r2);
+
+    let r2_prefix = hex::encode(r2.digest())[..12].to_owned();
+    let ord = b.finish();
+
+    // Without -w, lines 2 and 3 belong to bob.
+    let plain = ord.run_in_process(["--color=never", "blame", "-r", &r2_prefix, "code.rs"]);
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    let plain_text = stdout(&plain);
+    let plain_lines: Vec<&str> = plain_text.lines().collect();
+    assert!(plain_lines[1].contains("bob"), "{}", plain_lines[1]);
+    assert!(plain_lines[2].contains("bob"), "{}", plain_lines[2]);
+
+    // With -w, line 2 (whitespace-only) attributes back to alice, line 3 stays bob.
+    let ws = ord.run_in_process(["--color=never", "blame", "-r", &r2_prefix, "-w", "code.rs"]);
+    assert_eq!(ws.status.code(), Some(0), "{}", stderr(&ws));
+    let ws_text = stdout(&ws);
+    let ws_lines: Vec<&str> = ws_text.lines().collect();
+    assert!(ws_lines[1].contains("alice"), "{}", ws_lines[1]);
+    assert!(ws_lines[2].contains("bob"), "{}", ws_lines[2]);
+
+    // With --ignore-rev <r2 rev id>, both line 2 and line 3 forward back to alice.
+    let r2_hex = hex::encode(r2.digest());
+    let ign_rev = ord.run_in_process([
+        "--color=never",
+        "blame",
+        "-r",
+        &r2_prefix,
+        "--ignore-rev",
+        &r2_hex,
+        "code.rs",
+    ]);
+    assert_eq!(ign_rev.status.code(), Some(0), "{}", stderr(&ign_rev));
+    for line in stdout(&ign_rev).lines() {
+        assert!(
+            line.contains("alice"),
+            "expected alice after --ignore-rev: {line}"
+        );
+    }
+
+    // Also works with change ID!
+    let plain_json = ord.run_in_process(["blame", "-r", &r2_prefix, "--json", "code.rs"]);
+    assert_eq!(plain_json.status.code(), Some(0), "{}", stderr(&plain_json));
+    let pj_text = stdout(&plain_json);
+    let line3_pos = pj_text.find("\"line_number\":3,").expect("missing line 3");
+    let cid_marker = "\"change_id\":\"";
+    let cid_start = pj_text[line3_pos..]
+        .find(cid_marker)
+        .expect("missing change_id")
+        + line3_pos
+        + cid_marker.len();
+    let cid_end = pj_text[cid_start..].find('"').expect("unterminated") + cid_start;
+    let r2_change_id = &pj_text[cid_start..cid_end];
+    let ign_cid = ord.run_in_process([
+        "--color=never",
+        "blame",
+        "-r",
+        &r2_prefix,
+        "--ignore-rev",
+        r2_change_id,
+        "code.rs",
+    ]);
+    assert_eq!(ign_cid.status.code(), Some(0), "{}", stderr(&ign_cid));
+    for line in stdout(&ign_cid).lines() {
+        assert!(
+            line.contains("alice"),
+            "expected alice via change id: {line}"
+        );
+    }
+
+    // Write a `#`-commented ignore-revs file and pass via --ignore-revs-file.
+    let ignore_file = ord.work().join(".git-blame-ignore-revs");
+    std::fs::write(
+        &ignore_file,
+        format!("# formatting commit\n\n{r2_hex} # inline comment\n"),
+    )
+    .unwrap();
+    let ign_file = ord.run_in_process([
+        "--color=never",
+        "blame",
+        "-r",
+        &r2_prefix,
+        "--ignore-revs-file",
+        ".git-blame-ignore-revs",
+        "code.rs",
+    ]);
+    assert_eq!(ign_file.status.code(), Some(0), "{}", stderr(&ign_file));
+    for line in stdout(&ign_file).lines() {
+        assert!(
+            line.contains("alice"),
+            "expected alice via --ignore-revs-file: {line}"
+        );
+    }
+
+    // Configure blame.ignoreRevsFile; default blame should now auto-load it.
+    let cfg = ord.run_in_process([
+        "config",
+        "set",
+        "blame.ignoreRevsFile",
+        ".git-blame-ignore-revs",
+    ]);
+    assert_eq!(cfg.status.code(), Some(0), "{}", stderr(&cfg));
+
+    let auto = ord.run_in_process(["--color=never", "blame", "-r", &r2_prefix, "code.rs"]);
+    assert_eq!(auto.status.code(), Some(0), "{}", stderr(&auto));
+    for line in stdout(&auto).lines() {
+        assert!(
+            line.contains("alice"),
+            "expected alice via blame.ignoreRevsFile: {line}"
+        );
+    }
+
+    // Passing --ignore-revs-file "" disables the configured file for this run.
+    let disabled = ord.run_in_process([
+        "--color=never",
+        "blame",
+        "-r",
+        &r2_prefix,
+        "--ignore-revs-file",
+        "",
+        "code.rs",
+    ]);
+    assert_eq!(disabled.status.code(), Some(0), "{}", stderr(&disabled));
+    let dis_text = stdout(&disabled);
+    let dis_lines: Vec<&str> = dis_text.lines().collect();
+    assert!(
+        dis_lines[2].contains("bob"),
+        "expected bob when disabled: {}",
+        dis_lines[2]
+    );
+}
+
+#[test]
+fn log_follow_tracks_exact_and_fuzzy_renames_across_modes_and_validates_paths() {
+    let mut b = Built::new_default("log-follow-renames");
+
+    // r1: create old.txt
+    let b1 = b.blob(b"line1\nline2\nline3\nline4\n");
+    let t1 = b.tree(&[(b"old.txt", EntryKind::File, &b1)]);
+    let r1 = b.change_with_parents(
+        ChangeId([81; 16]),
+        &[],
+        &t1,
+        b"create old.txt",
+        1_700_000_000_000,
+    );
+    b.record_wc(By::You, op_type::INIT, &r1);
+
+    // r2: unrelated commit touching other.txt (should be skipped by --follow)
+    let other_blob = b.blob(b"unrelated\n");
+    let t2 = b.tree(&[
+        (b"old.txt", EntryKind::File, &b1),
+        (b"other.txt", EntryKind::File, &other_blob),
+    ]);
+    let r2 = b.change_with_parents(
+        ChangeId([82; 16]),
+        &[&r1],
+        &t2,
+        b"unrelated change",
+        1_700_000_010_000,
+    );
+    b.record_wc(By::You, op_type::SNAPSHOT, &r2);
+
+    // r3: exact rename old.txt -> mid.txt
+    let t3 = b.tree(&[
+        (b"mid.txt", EntryKind::File, &b1),
+        (b"other.txt", EntryKind::File, &other_blob),
+    ]);
+    let r3 = b.change_with_parents(
+        ChangeId([83; 16]),
+        &[&r2],
+        &t3,
+        b"exact rename to mid",
+        1_700_000_020_000,
+    );
+    b.record_wc(By::You, op_type::SNAPSHOT, &r3);
+
+    // r4: fuzzy rename mid.txt -> final.txt with one line edited
+    let b4 = b.blob(b"line1\nline2-edited\nline3\nline4\n");
+    let t4 = b.tree(&[
+        (b"final.txt", EntryKind::File, &b4),
+        (b"other.txt", EntryKind::File, &other_blob),
+    ]);
+    let r4 = b.change_with_parents(
+        ChangeId([84; 16]),
+        &[&r3],
+        &t4,
+        b"fuzzy rename to final",
+        1_700_000_030_000,
+    );
+    b.record_wc(By::You, op_type::SNAPSHOT, &r4);
+
+    let ord = b.finish();
+
+    // Reject 0 paths and 2 paths with usage error.
+    let no_path = ord.run_in_process(["log", "--follow"]);
+    assert_ne!(no_path.status.code(), Some(0));
+    assert!(
+        stderr(&no_path).contains("--follow requires exactly one PATH"),
+        "{}",
+        stderr(&no_path)
+    );
+    let two_paths = ord.run_in_process(["log", "--follow", "final.txt", "other.txt"]);
+    assert_ne!(two_paths.status.code(), Some(0));
+    assert!(
+        stderr(&two_paths).contains("--follow requires exactly one PATH"),
+        "{}",
+        stderr(&two_paths)
+    );
+
+    // Without --follow, only r4 appears for final.txt.
+    let no_follow = ord.run_in_process(["--color=never", "log", "final.txt"]);
+    assert_eq!(no_follow.status.code(), Some(0), "{}", stderr(&no_follow));
+    let nf_text = stdout(&no_follow);
+    assert!(nf_text.contains("fuzzy rename to final"), "{nf_text}");
+    assert!(!nf_text.contains("create old.txt"), "{nf_text}");
+
+    // Streaming mode with --follow shows r4, r3, r1 and skips r2.
+    let stream = ord.run_in_process(["--color=never", "log", "--follow", "final.txt"]);
+    assert_eq!(stream.status.code(), Some(0), "{}", stderr(&stream));
+    let s_text = stdout(&stream);
+    assert!(s_text.contains("fuzzy rename to final"), "{s_text}");
+    assert!(s_text.contains("exact rename to mid"), "{s_text}");
+    assert!(s_text.contains("create old.txt"), "{s_text}");
+    assert!(!s_text.contains("unrelated change"), "{s_text}");
+
+    // Eager/batch mode (--reverse) shows r1 before r3 before r4.
+    let rev = ord.run_in_process(["--color=never", "log", "--reverse", "--follow", "final.txt"]);
+    assert_eq!(rev.status.code(), Some(0), "{}", stderr(&rev));
+    let rev_text = stdout(&rev);
+    let pos_r1 = rev_text.find("create old.txt").expect("missing r1");
+    let pos_r3 = rev_text.find("exact rename to mid").expect("missing r3");
+    let pos_r4 = rev_text.find("fuzzy rename to final").expect("missing r4");
+    assert!(pos_r1 < pos_r3 && pos_r3 < pos_r4, "{rev_text}");
+
+    // JSON mode with --follow includes all 3 commits and excludes unrelated.
+    let json = ord.run_in_process(["log", "--json", "--follow", "final.txt"]);
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    let j_text = stdout(&json);
+    assert!(j_text.contains("fuzzy rename to final"), "{j_text}");
+    assert!(j_text.contains("exact rename to mid"), "{j_text}");
+    assert!(j_text.contains("create old.txt"), "{j_text}");
+    assert!(!j_text.contains("unrelated change"), "{j_text}");
+
+    // --name-status and --patch with --follow show active path at each revision (not other.txt).
+    let ns = ord.run_in_process([
+        "--color=never",
+        "log",
+        "--follow",
+        "--name-status",
+        "final.txt",
+    ]);
+    assert_eq!(ns.status.code(), Some(0), "{}", stderr(&ns));
+    let ns_text = stdout(&ns);
+    assert!(ns_text.contains("old.txt"), "{ns_text}");
+    assert!(ns_text.contains("final.txt"), "{ns_text}");
+    assert!(!ns_text.contains("other.txt"), "{ns_text}");
+
+    let patch = ord.run_in_process(["--color=never", "log", "--follow", "-p", "final.txt"]);
+    assert_eq!(patch.status.code(), Some(0), "{}", stderr(&patch));
+    let p_text = stdout(&patch);
+    assert!(p_text.contains("+line2-edited"), "{p_text}");
+    assert!(p_text.contains("+line1"), "{p_text}");
+    assert!(!p_text.contains("other.txt"), "{p_text}");
 }
