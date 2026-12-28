@@ -6,3 +6,6 @@ contact_links:
   - name: Preview questions and general discussion
     url: https://github.com/Ordinality-Labs/ordinality/discussions
     about: Ask preview usage questions, share evaluation feedback, or start general discussions in GitHub Discussions.
+  - name: Enterprise pilot and commercial licensing
+    url: https://github.com/Ordinality-Labs/ordinality/blob/main/SUPPORT.md#enterprise-pilot-and-commercial-licensing
+    about: Contact enterprise@ordinality.dev for offline ML-DSA-87 Pilot trials, commercial licenses, and SLA inquiries. Do not post private organization, tenant ID, or procurement details in public issues or discussions.
