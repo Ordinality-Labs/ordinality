@@ -1334,15 +1334,15 @@
       "definitionPins": [
         {
           "path": "crates/pqvcs-hosted-net/src/lib.rs",
-          "bytes": 73196,
-          "sha384": "sha384:61b985ce41946107d7f4eb8e389122f0f7c3942b60ae800689b4ca87250142ff24b1242461502901ebe4d76d31977766"
+          "bytes": 73202,
+          "sha384": "sha384:85f12c422cb3a8ba7b20f14a1db6050f6da92d0b93fd53e8cc46d9d18bc07c1679d6783f49f89c8346d26cabcc1af91e"
         }
       ],
       "implementationPins": [
         {
           "path": "crates/pqvcs-hosted-net/src/lib.rs",
-          "bytes": 73196,
-          "sha384": "sha384:61b985ce41946107d7f4eb8e389122f0f7c3942b60ae800689b4ca87250142ff24b1242461502901ebe4d76d31977766"
+          "bytes": 73202,
+          "sha384": "sha384:85f12c422cb3a8ba7b20f14a1db6050f6da92d0b93fd53e8cc46d9d18bc07c1679d6783f49f89c8346d26cabcc1af91e"
         }
       ],
       "absentSymbols": []
