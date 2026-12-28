@@ -1,9 +1,9 @@
 //! Conservative blame-based hunk extraction and target routing for `ord absorb`.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use pqvcs_cli_engine::commands::apply_core::hunk::apply_hunks_exact;
+use pqvcs_cli_engine::commands::apply_core::hunk::ExactHunkValidator;
 use pqvcs_cli_engine::commands::apply_core::parser::{Hunk, HunkLine, HunkLineKind};
 use pqvcs_cli_engine::commands::diff_core::plan_tree_diffs;
 use pqvcs_cli_engine::commands::file_blame::{
@@ -15,7 +15,8 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 
-use super::super::integrate::{load_change, rev_prefix};
+use super::super::integrate::{ensure_no_existing_conflicts, rev_prefix};
+use super::ancestry::{get_or_load_change, AncestryResolver, TargetScope};
 use crate::error::CliError;
 use crate::repo::Repo;
 use crate::wc::merge::{is_utf8_text, looks_binary, split_lines};
@@ -138,13 +139,14 @@ pub(super) fn plan_file_hunks(
     repo: &Repo,
     store: &dyn ObjectStore,
     tree_cache: &mut TreeCache<'_>,
+    change_cache: &mut HashMap<ObjectId, Rc<Change>>,
+    active_wc: &ObjectId,
     parent_id: &ObjectId,
     parent_tree: &ObjectId,
     source_tree: &ObjectId,
     repo_paths: &[Vec<u8>],
-    candidates: &HashSet<ObjectId>,
-    immutable_remote: &HashSet<ObjectId>,
-    explicit_into: bool,
+    scope: &TargetScope,
+    ancestry: &mut AncestryResolver,
 ) -> Result<RoutingResult, CliError> {
     let hash_alg = repo.config().hash;
     let folding = repo.config().name_folding();
@@ -163,9 +165,8 @@ pub(super) fn plan_file_hunks(
     let mut target_hunks: HashMap<ObjectId, BTreeMap<Vec<u8>, Vec<Hunk>>> = HashMap::new();
     let mut remaining_source_patches: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
 
-    let mut change_cache: HashMap<ObjectId, Rc<Change>> = HashMap::new();
     let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
-    let mut ancestor_cache: HashMap<ObjectId, HashSet<ObjectId>> = HashMap::new();
+    let mut checked_targets: HashSet<ObjectId> = HashSet::new();
 
     for entry in planned {
         match (entry.before, entry.after) {
@@ -240,7 +241,7 @@ pub(super) fn plan_file_hunks(
                 blob_cache.insert(before.target.clone(), Rc::new(before_bytes.clone()));
                 let blamed = blame_dag(
                     store,
-                    &mut change_cache,
+                    change_cache,
                     tree_cache,
                     &mut blob_cache,
                     parent_id,
@@ -251,9 +252,10 @@ pub(super) fn plan_file_hunks(
                     0..old_lines.len(),
                 )?;
 
-                // Cache target file bytes per target revision for this file path.
-                let mut target_file_bytes: HashMap<ObjectId, Option<Vec<u8>>> = HashMap::new();
-                // Track tentative hunks per target revision so multi-hunk batches are validated cumulatively.
+                // Cache one incremental exact-match validator per (owner, path).
+                let mut target_validators: HashMap<ObjectId, Option<ExactHunkValidator>> =
+                    HashMap::new();
+                // Track accepted hunks per target revision for final materialization.
                 let mut accepted_for_target: HashMap<ObjectId, Vec<Hunk>> = HashMap::new();
                 let mut skipped_changes: Vec<RawChange> = Vec::new();
                 let mut absorbed_any_in_file = false;
@@ -273,25 +275,36 @@ pub(super) fn plan_file_hunks(
                         }
                     };
 
-                    if !candidates.contains(&owner) {
-                        let (reason, detail) =
-                            if !explicit_into && immutable_remote.contains(&owner) {
-                                (
-                                    SkipReason::ImmutableTarget,
-                                    format!(
-                                    "blamed revision {} is reachable from a remote-tracking branch",
-                                    rev_prefix(&owner)
-                                ),
-                                )
+                    let scope_rejection = match scope {
+                        TargetScope::Explicit(allowed) => {
+                            if allowed.contains(&owner) {
+                                None
                             } else {
-                                (
+                                Some((
                                     SkipReason::OutOfScope,
                                     format!(
                                         "blamed revision {} is outside the mutable target set",
                                         rev_prefix(&owner)
                                     ),
-                                )
-                            };
+                                ))
+                            }
+                        }
+                        TargetScope::AllAncestors => None,
+                        TargetScope::NonRemote => {
+                            if ancestry.is_remote_immutable(store, change_cache, &owner)? {
+                                Some((
+                                    SkipReason::ImmutableTarget,
+                                    format!(
+                                        "blamed revision {} is reachable from a remote-tracking branch",
+                                        rev_prefix(&owner)
+                                    ),
+                                ))
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some((reason, detail)) = scope_rejection {
                         skipped_hunks.push(SkippedHunkRecord::for_change(
                             entry.path.clone(),
                             ch,
@@ -302,10 +315,18 @@ pub(super) fn plan_file_hunks(
                         continue;
                     }
 
-                    let target_change = get_or_load_change(store, &mut change_cache, &owner)?;
-                    let target_bytes_opt = if let Some(cached) = target_file_bytes.get(&owner) {
-                        cached.as_deref()
-                    } else {
+                    let target_change = get_or_load_change(store, change_cache, &owner)?;
+                    if checked_targets.insert(owner.clone()) {
+                        ensure_no_existing_conflicts(
+                            tree_cache,
+                            &owner,
+                            &target_change,
+                            active_wc,
+                            "absorb into",
+                        )?;
+                    }
+
+                    if !target_validators.contains_key(&owner) {
                         let loaded = load_target_utf8_file(
                             store,
                             tree_cache,
@@ -313,10 +334,12 @@ pub(super) fn plan_file_hunks(
                             &segments,
                             folding,
                         )?;
-                        target_file_bytes.insert(owner.clone(), loaded);
-                        target_file_bytes.get(&owner).and_then(|v| v.as_deref())
-                    };
-                    let Some(target_bytes) = target_bytes_opt else {
+                        target_validators
+                            .insert(owner.clone(), loaded.map(ExactHunkValidator::new));
+                    }
+                    let Some(validator) =
+                        target_validators.get_mut(&owner).and_then(Option::as_mut)
+                    else {
                         skipped_hunks.push(SkippedHunkRecord::for_change(
                             entry.path.clone(),
                             ch,
@@ -330,26 +353,22 @@ pub(super) fn plan_file_hunks(
                         continue;
                     };
 
-                    let target_ancestors = get_or_collect_ancestors(
-                        store,
-                        &mut change_cache,
-                        &mut ancestor_cache,
-                        &owner,
-                    )?;
                     let (hunk, ctx_count) = build_contextual_hunk(
+                        store,
+                        change_cache,
+                        ancestry,
+                        &owner,
                         ch,
                         &old_lines,
                         &new_lines,
                         &modified_old,
                         &blamed,
-                        target_ancestors,
-                    );
+                    )?;
 
                     // Reject zero-context hunks whose old lines match multiple locations in target.
                     if ctx_count == 0 {
-                        let target_lines = split_lines(target_bytes);
                         let needle = old_lines.get(ch.old_start..ch.old_end).unwrap_or_default();
-                        let matches = count_exact_occurrences(&target_lines, needle);
+                        let matches = validator.count_exact_occurrences(needle);
                         if matches > 1 {
                             skipped_hunks.push(SkippedHunkRecord::for_change(
                                 entry.path.clone(),
@@ -365,10 +384,7 @@ pub(super) fn plan_file_hunks(
                         }
                     }
 
-                    let batch = accepted_for_target.entry(owner.clone()).or_default();
-                    batch.push(hunk.clone());
-                    if let Err(err) = apply_hunks_exact(target_bytes, batch) {
-                        batch.pop();
+                    if let Err(err) = validator.validate_next(&hunk) {
                         skipped_hunks.push(SkippedHunkRecord::for_change(
                             entry.path.clone(),
                             ch,
@@ -382,6 +398,10 @@ pub(super) fn plan_file_hunks(
                         skipped_changes.push(ch);
                         continue;
                     }
+                    accepted_for_target
+                        .entry(owner.clone())
+                        .or_default()
+                        .push(hunk);
 
                     absorbed_any_in_file = true;
                     absorbed_hunks.push(AbsorbHunkRecord {
@@ -571,14 +591,18 @@ fn resolve_hunk_owner(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_contextual_hunk(
+    store: &dyn ObjectStore,
+    change_cache: &mut HashMap<ObjectId, Rc<Change>>,
+    ancestry: &mut AncestryResolver,
+    target_owner: &ObjectId,
     ch: RawChange,
     old_lines: &[&[u8]],
     new_lines: &[&[u8]],
     modified_old: &[bool],
     blamed: &[Option<ObjectId>],
-    target_ancestors: &HashSet<ObjectId>,
-) -> (Hunk, usize) {
+) -> Result<(Hunk, usize), CliError> {
     let mut lead_start = ch.old_start;
     let mut lead_count = 0usize;
     while lead_count < DEFAULT_CONTEXT_LINES && lead_start > 0 {
@@ -589,7 +613,7 @@ fn build_contextual_hunk(
         let Some(Some(owner)) = blamed.get(cand) else {
             break;
         };
-        if !target_ancestors.contains(owner) {
+        if !ancestry.is_ancestor(store, change_cache, owner, target_owner)? {
             break;
         }
         lead_start = cand;
@@ -606,7 +630,7 @@ fn build_contextual_hunk(
         let Some(Some(owner)) = blamed.get(cand) else {
             break;
         };
-        if !target_ancestors.contains(owner) {
+        if !ancestry.is_ancestor(store, change_cache, owner, target_owner)? {
             break;
         }
         trail_end = trail_end.saturating_add(1);
@@ -657,7 +681,7 @@ fn build_contextual_hunk(
     };
     let header = format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@");
 
-    (
+    Ok((
         Hunk {
             header,
             old_start,
@@ -667,7 +691,7 @@ fn build_contextual_hunk(
             lines,
         },
         lead_count.saturating_add(trail_count),
-    )
+    ))
 }
 
 fn raw_line_to_hunk_line(kind: HunkLineKind, raw: &[u8]) -> HunkLine {
@@ -684,16 +708,6 @@ fn raw_line_to_hunk_line(kind: HunkLineKind, raw: &[u8]) -> HunkLine {
             has_newline: false,
         }
     }
-}
-
-fn count_exact_occurrences(haystack: &[&[u8]], needle: &[&[u8]]) -> usize {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return 0;
-    }
-    haystack
-        .windows(needle.len())
-        .filter(|w| *w == needle)
-        .count()
 }
 
 fn materialize_changes(old_lines: &[&[u8]], new_lines: &[&[u8]], changes: &[RawChange]) -> Vec<u8> {
@@ -740,41 +754,4 @@ fn load_target_utf8_file(
         return Ok(None);
     }
     Ok(Some(bytes))
-}
-
-fn get_or_load_change(
-    store: &dyn ObjectStore,
-    change_cache: &mut HashMap<ObjectId, Rc<Change>>,
-    rev_id: &ObjectId,
-) -> Result<Rc<Change>, CliError> {
-    if let Some(cached) = change_cache.get(rev_id) {
-        return Ok(Rc::clone(cached));
-    }
-    let loaded = Rc::new(load_change(store, rev_id)?);
-    change_cache.insert(rev_id.clone(), Rc::clone(&loaded));
-    Ok(loaded)
-}
-
-fn get_or_collect_ancestors<'a>(
-    store: &dyn ObjectStore,
-    change_cache: &mut HashMap<ObjectId, Rc<Change>>,
-    ancestor_cache: &'a mut HashMap<ObjectId, HashSet<ObjectId>>,
-    rev_id: &ObjectId,
-) -> Result<&'a HashSet<ObjectId>, CliError> {
-    if !ancestor_cache.contains_key(rev_id) {
-        let mut visited = HashSet::new();
-        let mut queue = VecDeque::new();
-        visited.insert(rev_id.clone());
-        queue.push_back(rev_id.clone());
-        while let Some(curr) = queue.pop_front() {
-            let change = get_or_load_change(store, change_cache, &curr)?;
-            for parent in &change.parents {
-                if visited.insert(parent.clone()) {
-                    queue.push_back(parent.clone());
-                }
-            }
-        }
-        return Ok(ancestor_cache.entry(rev_id.clone()).or_insert(visited));
-    }
-    Ok(ancestor_cache.entry(rev_id.clone()).or_default())
 }

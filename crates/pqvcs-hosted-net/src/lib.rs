@@ -23,10 +23,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod accept_poll;
 mod framing;
 #[cfg(test)]
 mod hello_v2_tests;
 pub mod tls;
+
+pub(crate) use crate::accept_poll::serve_accept_loop;
+pub use crate::accept_poll::CancellationToken;
 
 use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
@@ -307,25 +311,6 @@ impl fmt::Display for TransportError {
     }
 }
 impl std::error::Error for TransportError {}
-
-/// A cooperative cancellation flag.
-#[derive(Clone, Default, Debug)]
-pub struct CancellationToken(Arc<std::sync::atomic::AtomicBool>);
-
-impl CancellationToken {
-    /// Creates a live token.
-    pub fn new() -> Self {
-        Self::default()
-    }
-    /// Marks the operation cancelled.
-    pub fn cancel(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::Release);
-    }
-    /// Returns whether cancellation was requested.
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire)
-    }
-}
 
 /// A monotonic operation deadline.
 #[derive(Clone, Copy, Debug)]
@@ -987,94 +972,6 @@ pub(crate) fn default_queue_capacity(worker_count: usize) -> usize {
     worker_count.saturating_mul(4).max(16)
 }
 
-/// Runs a nonblocking accept loop dispatching connections to a bounded
-/// standard-library worker pool. Excess connections when the bounded queue is
-/// full are closed immediately for explicit overload backpressure.
-pub(crate) fn serve_accept_loop<F>(
-    listener: &TcpListener,
-    cancel: &CancellationToken,
-    worker_count: usize,
-    queue_capacity: usize,
-    handle_stream: F,
-) -> Result<(), TransportError>
-where
-    F: Fn(TcpStream, &CancellationToken) + Send + Sync + 'static,
-{
-    let worker_count = worker_count.max(1);
-    let queue_capacity = queue_capacity.max(1);
-    listener.set_nonblocking(true).map_err(io_error)?;
-    let (tx, rx) = std::sync::mpsc::sync_channel::<TcpStream>(queue_capacity);
-    let rx = Arc::new(Mutex::new(rx));
-    let handler = Arc::new(handle_stream);
-    let mut workers = Vec::with_capacity(worker_count);
-    for index in 0..worker_count {
-        let rx = Arc::clone(&rx);
-        let handler = Arc::clone(&handler);
-        let worker_cancel = cancel.clone();
-        match std::thread::Builder::new()
-            .name(format!("pqvcs-net-worker-{index}"))
-            .spawn(move || loop {
-                let stream = {
-                    let Ok(guard) = rx.lock() else {
-                        break;
-                    };
-                    match guard.recv() {
-                        Ok(stream) => stream,
-                        Err(_) => break,
-                    }
-                };
-                if worker_cancel.is_cancelled() {
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                    drop(stream);
-                    break;
-                }
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    handler(stream, &worker_cancel);
-                }));
-            }) {
-            Ok(handle) => workers.push(handle),
-            Err(error) => {
-                drop(tx);
-                for handle in workers {
-                    let _ = handle.join();
-                }
-                return Err(io_error(error));
-            }
-        }
-    }
-
-    let mut accept_result = Ok(());
-    while !cancel.is_cancelled() {
-        match listener.accept() {
-            Ok((stream, _)) => match tx.try_send(stream) {
-                Ok(()) => {}
-                Err(std::sync::mpsc::TrySendError::Full(stream)) => {
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                    drop(stream);
-                }
-                Err(std::sync::mpsc::TrySendError::Disconnected(stream)) => {
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                    drop(stream);
-                    break;
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            Err(error) => {
-                accept_result = Err(io_error(error));
-                break;
-            }
-        }
-    }
-
-    drop(tx);
-    for handle in workers {
-        let _ = handle.join();
-    }
-    accept_result
-}
-
 /// A real TCP service listener.
 pub struct ServiceListener<H> {
     listener: TcpListener,
@@ -1100,21 +997,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
         if !(1..=MAX_CHALLENGE_LIFETIME_MS).contains(&challenge_lifetime_ms) {
             return Err(TransportError::MalformedFrame("challengeLifetime"));
         }
-        if config.peers.is_empty() {
-            return Err(TransportError::MalformedFrame("peerCredential"));
-        }
-        let mut identities = BTreeSet::new();
-        for peer in &config.peers {
-            if peer.identity.is_empty()
-                || peer.identity.len() > 128
-                || !peer.identity.is_ascii()
-                || peer.identity == config.service_identity
-                || peer.secret.len() < 32
-                || !identities.insert(peer.identity.as_str())
-            {
-                return Err(TransportError::MalformedFrame("peerCredential"));
-            }
-        }
+        tls::validate_service_peers(&config.service_identity, &config.peers)?;
         let listener = TcpListener::bind(config.bind).map_err(io_error)?;
         Ok(Self {
             listener,
@@ -1210,7 +1093,7 @@ impl<H: ServiceHandler> ServiceListener<H> {
             .map_err(io_error)?;
         serve_framed_session(
             stream,
-            config,
+            tls::PeerConfigSource::Static(config),
             handler,
             challenges,
             redeemed_nonces,
@@ -1238,7 +1121,7 @@ fn send_error<S: Write>(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
     stream: &mut S,
-    config: &ServiceConfig,
+    config_source: tls::PeerConfigSource<'_>,
     handler: &H,
     challenge_table: &Mutex<ChallengeTable>,
     nonce_table: &Mutex<NonceTable>,
@@ -1274,6 +1157,11 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
         };
 
         let (identity, hello_scope, request_descriptor) = decode_hello(&hello)?;
+        let active_config = match config_source.resolve() {
+            Ok(active) => active,
+            Err(error) => return send_error(stream, error, cancel),
+        };
+        let config = active_config.config();
         let Some(peer) = config.peers.iter().find(|p| p.identity == identity) else {
             return send_error(stream, TransportError::AuthenticationFailed, cancel);
         };
@@ -1390,6 +1278,9 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
             return send_error(stream, error, cancel);
         }
 
+        if let Err(error) = config_source.verify_active() {
+            return send_error(stream, error, cancel);
+        }
         let handled = {
             let _peer_guard = PeerIdentityGuard::enter(identity.clone());
             handler.handle_authenticated(peer.role, &identity, request)

@@ -61,7 +61,7 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
     for args in [
         &["log", "-n", "1"][..],
         &["file", "list"][..],
-        &["who"][..],
+        &["who", "note.txt"][..],
         &["git", "push", "--dry-run"][..],
         &["git", "mapping", "--json"][..],
     ] {
@@ -88,7 +88,7 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
     let ord_before_drift = snapshot_tree(&ord.work().join(".ord"));
     let git_before_drift = snapshot_tree(&ord.work().join(".git"));
 
-    // Gated commands (`--json` without JSON warnings, `-q`, and `--ops`) must emit empty stderr.
+    // Gated commands (`--json` without JSON warnings, `-q`, `--ops`, and key-only `who`) must emit empty stderr.
     for args in [
         &["log", "-n", "1", "--json"][..],
         &["log", "-n", "1", "-q"][..],
@@ -98,6 +98,7 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
         &["file", "show", "note.txt", "-q"][..],
         &["file", "annotate", "note.txt", "--json"][..],
         &["file", "search", "hello", "--json"][..],
+        &["who"][..],
         &["who", "--json"][..],
         &["who", "note.txt", "--json"][..],
         &["who", "-q"][..],
@@ -118,7 +119,7 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
     for args in [
         &["log", "-n", "1"][..],
         &["file", "list"][..],
-        &["who"][..],
+        &["who", "note.txt"][..],
         &["git", "push", "--dry-run"][..],
         &["git", "mapping"][..],
         &["git", "mapping", "--json"][..],
@@ -143,4 +144,139 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
 
     assert_eq!(snapshot_tree(&ord.work().join(".ord")), ord_before_drift);
     assert_eq!(snapshot_tree(&ord.work().join(".git")), git_before_drift);
+}
+
+#[test]
+fn status_on_unsaved_colocated_repo_does_not_rewrite_ref_state_cache_while_save_refreshes_it() {
+    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("status-nowrite-ref-cache");
+
+    fs::write(ord.work().join("note.txt"), b"initial\n").unwrap();
+    let save = run_ord(&ord, &["save", "-m", "initial"]);
+    assert!(save.status.success(), "{save:?}");
+
+    let cache_path = ord.work().join(".ord").join("git").join("ref-state-cache");
+    assert!(
+        cache_path.is_file(),
+        "ord save must populate ref-state-cache"
+    );
+
+    // Create an unsaved working-copy change and settle ref-state-cache.
+    fs::write(ord.work().join("note.txt"), b"unsaved edit\n").unwrap();
+    let settle_ms = if cfg!(windows) { 80 } else { 15 };
+    thread::sleep(Duration::from_millis(settle_ms));
+    let warm = run_ord(&ord, &["status", "--json"]);
+    assert!(warm.status.success(), "{warm:?}");
+
+    let cache_before = fs::read(&cache_path).unwrap();
+    #[cfg(unix)]
+    let ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(&cache_path).unwrap().ino()
+    };
+
+    // Repeated `ord status --json` on an unsaved working copy hits AttemptOutcome::NoWrite
+    // and must NOT rewrite `.ord/git/ref-state-cache`.
+    thread::sleep(Duration::from_millis(settle_ms));
+    let status = run_ord(&ord, &["status", "--json"]);
+    assert!(status.status.success(), "{status:?}");
+    assert_eq!(
+        fs::read(&cache_path).unwrap(),
+        cache_before,
+        "ord status on NoWrite must not rewrite .ord/git/ref-state-cache"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            fs::metadata(&cache_path).unwrap().ino(),
+            ino_before,
+            "ord status on NoWrite must not atomically replace .ord/git/ref-state-cache"
+        );
+    }
+
+    // Saving exports a new Git commit (`AttemptOutcome::Written`) and must refresh the cache.
+    let save2 = run_ord(&ord, &["save", "-m", "second"]);
+    assert!(save2.status.success(), "{save2:?}");
+    assert_ne!(
+        fs::read(&cache_path).unwrap(),
+        cache_before,
+        "ord save (AttemptOutcome::Written) must refresh .ord/git/ref-state-cache"
+    );
+}
+
+#[test]
+fn updating_and_deleting_peeled_annotated_tag_after_settled_cache_hit_import_succeeds() {
+    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("annotated-tag-cache-hit");
+
+    fs::write(
+        ord.work().join("annotated_tag_test.txt"),
+        b"first-content\n",
+    )
+    .unwrap();
+    let save1 = run_ord(&ord, &["save", "-m", "first"]);
+    assert!(save1.status.success(), "{save1:?}");
+    let first_sha = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    fs::write(
+        ord.work().join("annotated_tag_test.txt"),
+        b"second-content\n",
+    )
+    .unwrap();
+    let save2 = run_ord(&ord, &["save", "-m", "second"]);
+    assert!(save2.status.success(), "{save2:?}");
+    let second_sha = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_ne!(first_sha, second_sha);
+
+    // Create two peeled annotated tags pointing at the first commit and sync.
+    git_ok(
+        &ord,
+        &["tag", "-a", "v1.0", "-m", "release v1.0", &first_sha],
+    );
+    git_ok(
+        &ord,
+        &["tag", "-a", "v2.0", "-m", "release v2.0", &first_sha],
+    );
+    assert_eq!(
+        String::from_utf8(git_ok(&ord, &["cat-file", "-t", "refs/tags/v1.0"]))
+            .unwrap()
+            .trim(),
+        "tag"
+    );
+    let sync = run_ord(&ord, &["git", "sync"]);
+    assert!(sync.status.success(), "{sync:?}");
+
+    // Settle `.ord/git/ref-state-cache` so the next write command takes the cache-hit import path.
+    let settle_ms = if cfg!(windows) { 80 } else { 15 };
+    thread::sleep(Duration::from_millis(settle_ms));
+    let warm = run_ord(&ord, &["git", "sync"]);
+    assert!(warm.status.success(), "{warm:?}");
+
+    // 1. Update peeled annotated tag `v1.0` to point at `main` (`second_sha`) after cache-hit import.
+    let update = run_ord(&ord, &["tag", "set", "--force", "-r", "main", "v1.0"]);
+    assert!(update.status.success(), "{update:?}");
+    let v1_after = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/tags/v1.0^{commit}"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(v1_after, second_sha);
+
+    // Re-settle cache before deleting `v2.0`.
+    thread::sleep(Duration::from_millis(settle_ms));
+    let warm2 = run_ord(&ord, &["git", "sync"]);
+    assert!(warm2.status.success(), "{warm2:?}");
+
+    // 2. Delete peeled annotated tag `v2.0` after cache-hit import.
+    let delete = run_ord(&ord, &["tag", "delete", "v2.0"]);
+    assert!(delete.status.success(), "{delete:?}");
+    let refs_out = String::from_utf8(git_ok(&ord, &["tag", "-l"])).unwrap();
+    assert!(
+        !refs_out.lines().any(|line| line.trim() == "v2.0"),
+        "v2.0 should be deleted from Git, got: {refs_out}"
+    );
 }

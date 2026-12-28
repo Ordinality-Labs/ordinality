@@ -1,6 +1,8 @@
 //! Warning/report types and directory helpers for working-copy snapshot scanning.
 
 use std::collections::{BTreeMap, HashSet};
+#[cfg(all(test, unix))]
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -22,9 +24,11 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::tree::{TreeStats, TreeStatsIndex};
 use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
-use super::{os_bytes, scan_revision_with_store_and_rules_inner};
+use super::meta::{list_dir_std, DirEntryKind};
+use super::scan_revision_with_store_and_rules_inner;
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +144,10 @@ pub struct RevisionScan {
     /// tree cache retained from this scan for downstream reuse in the same
     /// command invocation.
     pub(crate) snapshot_tree: Option<SnapshotTreeState>,
+    /// Newly computed verified [`TreeStats`] entries deferred until this scan
+    /// is actually persisted to `.ord/` (never written on read-only or refused
+    /// scans).
+    pub(crate) pending_tree_stats: Vec<(ObjectId, TreeStats)>,
 }
 
 impl RevisionScan {
@@ -155,9 +163,16 @@ impl RevisionScan {
     }
 
     /// Persists `self.state` to `.ord/`, appending a journal delta frame when
-    /// possible or compacting / writing a full `.ord/wc-state` snapshot.
+    /// possible or compacting / writing a full `.ord/wc-state` snapshot, and
+    /// flushes any newly computed tree stats to `.ord/tree-stats.cache`.
     pub fn persist_state(&mut self, repo: &Repo) -> Result<(), CliError> {
-        self.state.save_with_delta(repo, self.state_delta.as_ref())
+        self.state
+            .save_with_delta(repo, self.state_delta.as_ref())?;
+        if !self.pending_tree_stats.is_empty() {
+            TreeStatsIndex::persist_entries(repo, &self.pending_tree_stats);
+            self.pending_tree_stats.clear();
+        }
+        Ok(())
     }
 
     /// Takes the retained [`SnapshotTreeState`] from this scan, if requested.
@@ -182,6 +197,7 @@ impl RevisionScan {
             state_delta: None,
             report,
             snapshot_tree: None,
+            pending_tree_stats: Vec::new(),
         }
     }
 }
@@ -191,7 +207,7 @@ impl RevisionScan {
 pub(super) struct DirListingEntry {
     pub(super) name: Option<Vec<u8>>,
     pub(super) os: OsString,
-    pub(super) file_type: Option<fs::FileType>,
+    pub(super) file_type: Option<DirEntryKind>,
     #[cfg(windows)]
     pub(super) metadata: Option<fs::Metadata>,
 }
@@ -211,23 +227,7 @@ impl DirListingEntry {
 /// The entries of `dir`, sorted by name bytes; a name is `None` where it
 /// isn't valid Unicode on Windows. Any error listing it is returned.
 pub(super) fn list_dir(dir: &Path) -> io::Result<Vec<DirListingEntry>> {
-    let mut entries = Vec::new();
-    for e in fs::read_dir(dir)? {
-        let e = e?;
-        let os = e.file_name();
-        let file_type = e.file_type().ok();
-        #[cfg(windows)]
-        let metadata = e.metadata().ok();
-        entries.push(DirListingEntry {
-            name: os_bytes(&os),
-            os,
-            file_type,
-            #[cfg(windows)]
-            metadata,
-        });
-    }
-    entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.os.cmp(&b.os)));
-    Ok(entries)
+    list_dir_std(dir)
 }
 
 /// Whether the directory `dir` holds a `.ord` or `.git` entry of any kind.
@@ -267,6 +267,15 @@ pub(super) fn append_symlink_metadata_log(paths: Vec<std::path::PathBuf>) {
     SYMLINK_METADATA_LOG.with(|log| {
         if let Some(existing) = log.borrow_mut().as_mut() {
             existing.extend(paths);
+        }
+    });
+}
+
+#[cfg(all(test, unix))]
+pub(super) fn log_symlink_metadata_entry(dir_abs: &Path, name_os: &OsStr) {
+    SYMLINK_METADATA_LOG.with(|log| {
+        if let Some(paths) = log.borrow_mut().as_mut() {
+            paths.push(dir_abs.join(name_os));
         }
     });
 }
@@ -432,6 +441,7 @@ pub(super) fn finalize_state_delta(
     state_existed: bool,
     started: u64,
     new_base_tree: Option<ObjectId>,
+    new_base_tree_stats: Option<pqvcs_cli_core::wc::tree::TreeStats>,
     has_empty_dirs: bool,
 ) -> (bool, Option<WcStateDelta>) {
     let deletes: Vec<Vec<u8>> = old_state
@@ -448,12 +458,22 @@ pub(super) fn finalize_state_delta(
         old_state.records.apply_delta(&upserts_vec, &deletes);
     }
     let new_summary_flags = if new_base_tree.is_some() {
-        old_state.summary_flags_from_records(has_empty_dirs)
+        if !records_changed
+            && old_state.base_tree == new_base_tree
+            && old_state.has_empty_dirs() == has_empty_dirs
+            && old_state.has_extended_summary()
+        {
+            old_state.summary_flags
+        } else {
+            old_state.summary_flags_from_records(has_empty_dirs)
+        }
     } else {
         0
     };
+    let new_base_tree_stats = new_base_tree.as_ref().and(new_base_tree_stats);
     let base_changed =
         old_state.base_tree != new_base_tree || old_state.summary_flags != new_summary_flags;
+    let stats_changed = old_state.base_tree_stats != new_base_tree_stats;
     let save_state = changed
         || !state_existed
         || records_changed
@@ -462,15 +482,20 @@ pub(super) fn finalize_state_delta(
         || old_state.journal_had_truncated_tail();
     let state_delta = if save_state {
         old_state.written_ms = started;
-        old_state.set_base_tree(new_base_tree.clone(), new_summary_flags);
+        old_state.set_base_tree_with_stats(
+            new_base_tree.clone(),
+            new_summary_flags,
+            new_base_tree_stats,
+        );
         if state_existed {
-            Some(if records_changed || base_changed {
+            Some(if records_changed || base_changed || stats_changed {
                 WcStateDelta::Records {
                     written_ms: started,
                     upserts: upserts_vec,
                     deletes,
                     base_tree: new_base_tree,
                     summary_flags: new_summary_flags,
+                    base_tree_stats: new_base_tree_stats,
                 }
             } else {
                 WcStateDelta::TimestampOnly {
@@ -629,6 +654,7 @@ fn record_scan_returning_context(
         state_delta,
         mut report,
         snapshot_tree,
+        pending_tree_stats,
     } = scan;
     let did_change = changed.is_some();
     if let Some((view, rev)) = changed {
@@ -644,6 +670,7 @@ fn record_scan_returning_context(
     }
     if did_change || save_state {
         state.save_with_delta(repo, state_delta.as_ref())?;
+        TreeStatsIndex::persist_entries(repo, &pending_tree_stats);
     }
     Ok((report, state, snapshot_tree))
 }
@@ -759,6 +786,11 @@ pub fn scan_revision_with_store_scoped(
     scan_store: &dyn ObjectStore,
     git_rules: GitWcRules,
 ) -> Result<RevisionScan, CliError> {
+    if !path_scope.is_empty() && !path_scope.iter().any(Vec::is_empty) {
+        return super::scoped::scan_revision_read_only_scoped(
+            repo, idx, include, path_scope, scan_store, git_rules,
+        );
+    }
     scan_revision_with_store_and_rules_inner(
         repo,
         idx,

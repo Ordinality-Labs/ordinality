@@ -20,7 +20,12 @@ try:
     )
     from scripts.automation.ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
     from scripts.automation.ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
-    from scripts.automation.harness_helpers import git as _harness_git, write_executable
+    from scripts.automation.harness_helpers import (
+        extract_workflow_job_body,
+        git as _harness_git,
+        parse_kv,
+        write_executable,
+    )
 except ModuleNotFoundError:
     from ci_scope_conformance_test import (
         BASE_LINUX_GATE_ENV,
@@ -30,7 +35,12 @@ except ModuleNotFoundError:
     )
     from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
     from ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
-    from harness_helpers import git as _harness_git, write_executable
+    from harness_helpers import (
+        extract_workflow_job_body,
+        git as _harness_git,
+        parse_kv,
+        write_executable,
+    )
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 # Resolve bash through PATH: on Windows a bare "bash" resolves to System32 (WSL), which cannot read C:/ paths.
@@ -56,8 +66,8 @@ _CLASSIFY_WORKER_SCRIPT = (
     '  mode="$_req_mode"; _input=""; _i=0\n'
     '  while (( _i < _req_n )); do IFS= read -r _line; _line="${_line%$\'\\r\'}"; (( _i == 0 )) && _input="$_line" || _input+=$'"'"'\\n'"'"'"$_line"; _i=$(( _i + 1 )); done\n'
     '  classify_paths "$_input"\n'
-    '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nmacos_specific=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndocs_static=%s\\nprototype_browser=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\nverify_proof_action=%s\\nsentry_sidecar=%s\\npulumi=%s\\nappliance_container=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
-    '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$macos_specific" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$sentry_sidecar" "$pulumi" "$appliance_container" "$tier" "$affected_crates"\n'
+    '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nmacos_specific=%s\\nrust_workspace=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndocs_static=%s\\nprototype_browser=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\nverify_proof_action=%s\\naction_cold=%s\\nsentry_sidecar=%s\\npulumi=%s\\nappliance_container=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
+    '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$pulumi" "$appliance_container" "$tier" "$affected_crates"\n'
     "done\n"
 )
 
@@ -74,16 +84,6 @@ def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
             elif len(head_text) in (40, 64) and all(c in "0123456789abcdefABCDEF" for c in head_text):
                 return head_text
     return _harness_git(repo, *args, env=env)
-
-
-def parse_kv(text: str) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if "=" in line:
-            key, value = line.split("=", 1)
-            parsed[key] = value
-    return parsed
 
 
 def expected_check_outputs(
@@ -161,14 +161,7 @@ class CiScopeTestBase(unittest.TestCase):
     _classify_worker: subprocess.Popen[bytes]
 
     def _extract_check_workflow_job_body(self, workflow_text: str, job_name: str) -> str:
-        match = re.search(
-            rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-            workflow_text,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-        assert match is not None
-        return match.group(1)
+        return extract_workflow_job_body(workflow_text, job_name)
 
     @classmethod
     def setUpClass(cls) -> None:

@@ -207,6 +207,47 @@ fn parse_marker_rejects_oversized_and_non_regular_files() {
 }
 
 #[test]
+fn validate_marker_distinguishes_absent_valid_and_corrupt_without_git() {
+    let f = pqvcs_cli_core::ops::test_support::fixture();
+    let path = marker_path(&f.repo);
+
+    // 1. Absent marker returns Ok(false).
+    assert!(!pqvcs_cli_git::git::sync::validate_marker(&f.repo).unwrap());
+
+    // 2. Valid marker in a non-colocated repo (no .ord/git/config, no Git needed) returns Ok(true).
+    fs::create_dir_all(f.repo.dir().join("git")).unwrap();
+    let fake_id = ObjectId::of_encoded(f.repo.config().hash, b"sync-record-stub");
+    fs::write(&path, format!("sync = {}\nfrom = none\n", fake_id.render())).unwrap();
+    assert!(pqvcs_cli_git::git::sync::validate_marker(&f.repo).unwrap());
+
+    // 3. Malformed content returns CorruptLocalMetadata naming export-pending.
+    fs::write(&path, b"not-a-valid-marker\n").unwrap();
+    let err = pqvcs_cli_git::git::sync::validate_marker(&f.repo).unwrap_err();
+    assert!(
+        matches!(err, CliError::CorruptLocalMetadata { ref path, .. } if path.ends_with("export-pending")),
+        "expected CorruptLocalMetadata for export-pending, got: {err:?}"
+    );
+
+    // 4. Empty file returns CorruptLocalMetadata.
+    fs::write(&path, b"").unwrap();
+    let err = pqvcs_cli_git::git::sync::validate_marker(&f.repo).unwrap_err();
+    assert!(
+        matches!(err, CliError::CorruptLocalMetadata { .. }),
+        "{err:?}"
+    );
+
+    // 5. Directory in place of marker returns CorruptLocalMetadata without panicking.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let err = pqvcs_cli_git::git::sync::validate_marker(&f.repo).unwrap_err();
+    assert!(
+        matches!(err, CliError::CorruptLocalMetadata { .. }),
+        "{err:?}"
+    );
+    fs::remove_dir(&path).unwrap();
+}
+
+#[test]
 fn sync_parks_foo_and_foo_slash_1_without_directory_file_collision_in_both_orders() {
     for (order, first_branch, second_branch) in [
         ("foo then foo/1", "foo", "foo/1"),

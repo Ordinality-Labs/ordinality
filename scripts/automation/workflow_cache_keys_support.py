@@ -12,7 +12,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
     check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
     windows_jobs = {
         "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
-        "windows_secondary_fault_build", "windows_secondary_no_default",
+        "windows_secondary_fault_build", "windows_secondary_no_default_build",
     }
     target_cache_jobs = (
         "linux_build",
@@ -23,7 +23,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "windows_e5",
         "windows_pr_core_build",
         "windows_secondary_fault_build",
-        "windows_secondary_no_default",
+        "windows_secondary_no_default_build",
         "macos_build",
         "macos_clippy",
         "macos_secondary",
@@ -94,7 +94,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
         "        uses: ./actions/setup-ci-tools\n"
     )
     for job_name in (
-        "linux_secondary", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default",
+        "linux_secondary", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default_build",
     ):
         with test_case.subTest(nextest_restore_job=job_name):
             match = re.search(
@@ -177,7 +177,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "windows_static",
         "windows_e5",
         "windows_secondary_fault_build",
-        "windows_secondary_no_default",
+        "windows_secondary_no_default_build",
         "windows_pr_core_build",
         "macos_build",
         "macos_clippy",
@@ -188,7 +188,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "linux_build",
         "windows_build",
         "windows_secondary_fault_build",
-        "windows_secondary_no_default",
+        "windows_secondary_no_default_build",
     }
 
     found_restore_jobs: set[str] = set()
@@ -235,14 +235,25 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 r"^\s{12}(rust-target-.+?)\s*$", restore_body, flags=re.MULTILINE
             )
             test_case.assertGreaterEqual(
-                len(restore_keys), 3, f"{job_id} must define rust-target-* restore-keys"
+                len(restore_keys), 6, f"{job_id} must define state-scoped and awslc1 fallback restore-keys"
             )
-            for rk in restore_keys:
+            test_case.assertEqual(
+                len(restore_keys) % 2, 0, f"{job_id} restore-keys must pair state-scoped and awslc1 fallbacks"
+            )
+            half = len(restore_keys) // 2
+            state_scoped_keys = restore_keys[:half]
+            fallback_keys = restore_keys[half:]
+            for rk in state_scoped_keys:
                 test_case.assertRegex(
                     rk,
                     key_prefix_re,
                     f"{job_id} restore-key must place AWS-LC state right after runner.os-runner.arch-: {rk}",
                 )
+            test_case.assertEqual(
+                fallback_keys,
+                [rk.replace(AWS_LC_PREFIX_STATE_SEGMENT, "awslc1") for rk in state_scoped_keys],
+                f"{job_id} must append matching explicit awslc1 fallback restore-keys",
+            )
 
             prefix_match = re.search(
                 r"^\s+CACHE_KEY_PREFIX:\s*(rust-target-.+?)\s*$",
@@ -358,9 +369,18 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
             restore_keys = re.findall(
                 r"^\s{12}(rust-target-.+?)\s*$", restore_body, flags=re.MULTILINE
             )
-            test_case.assertGreaterEqual(len(restore_keys), 3)
-            for rk in restore_keys:
+            test_case.assertGreaterEqual(len(restore_keys), 6)
+            test_case.assertEqual(len(restore_keys) % 2, 0)
+            half = len(restore_keys) // 2
+            state_scoped_keys = restore_keys[:half]
+            fallback_keys = restore_keys[half:]
+            for rk in state_scoped_keys:
                 test_case.assertRegex(rk, key_prefix_re)
+            test_case.assertEqual(
+                fallback_keys,
+                [rk.replace(AWS_LC_PREFIX_STATE_SEGMENT, "awslc1") for rk in state_scoped_keys],
+                f"{rel_path}:{expected_job} must append matching explicit awslc1 fallback restore-keys",
+            )
 
             if expect_save:
                 for step_name in (
@@ -428,21 +448,34 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         if s.uses_raw and strip_yaml_scalar(s.uses_raw).startswith("actions/cache/save@")
     ]
     test_case.assertEqual(save_steps, [], "nightly.yml tier4_rust must stay restore-only")
+    setup_ci_tools_steps = [
+        s for s in tier4_steps if s.uses_raw and strip_yaml_scalar(s.uses_raw) == "./actions/setup-ci-tools"
+    ]
+    test_case.assertEqual(len(setup_ci_tools_steps), 1, "nightly.yml tier4_rust must call ./actions/setup-ci-tools once")
+    save_input = setup_ci_tools_steps[0].with_inputs.get("save")
+    test_case.assertTrue(save_input in (None, "false"), f"tier4_rust setup-ci-tools must be restore-only, got {save_input!r}")
     for token in (
-        "key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0",
+        "CARGO_PROFILE_DEV_DEBUG: 0",
+        "CARGO_PROFILE_TEST_DEBUG: 0",
+        "uses: ./actions/setup-ci-tools",
         "uses: ./actions/export-gha-cache-env",
         "SCCACHE_GHA_RW_MODE: READ_ONLY",
         "run: scripts/sccache-probe.sh",
-        "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
         "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
-        "scripts/aws-lc-prefix.py cache-key",
-        "path: ~/.cache/aws-lc-prefix",
-        "scripts/aws-lc-prefix.py verify",
-        "--allow-missing",
+        "uses: ./actions/restore-aws-lc-prefix",
         "rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
+        "rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
         "if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''",
         "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
+        "cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- atc12_at09_",
+        "cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- df02_storage_performance",
     ):
         test_case.assertIn(token, tier4_body)
-    test_case.assertNotIn("READ_WRITE", tier4_body)
-    test_case.assertNotIn("taiki-e/install-action", tier4_body)
+    for forbidden in (
+        "READ_WRITE",
+        "taiki-e/install-action",
+        "key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0",
+        "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
+        "cargo test --workspace",
+    ):
+        test_case.assertNotIn(forbidden, tier4_body)

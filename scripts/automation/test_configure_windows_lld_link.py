@@ -7,19 +7,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+try:
+    from scripts.automation.harness_helpers import parse_kv
+except ModuleNotFoundError:
+    from harness_helpers import parse_kv
+
 ROOT = Path(__file__).resolve().parents[2]
 ACTION_FILE = ROOT / "actions" / "configure-windows-lld-link" / "action.yml"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
-
-
-def _parse_kv(text: str) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if "=" in line:
-            key, value = line.split("=", 1)
-            parsed[key] = value
-    return parsed
 
 
 class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
@@ -68,7 +63,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
             "windows_e5",
             "windows_pr_core_build",
             "windows_secondary_fault_build",
-            "windows_secondary_no_default",
+            "windows_secondary_no_default_build",
         ):
             with self.subTest(job=job_name):
                 job_match = re.search(
@@ -201,7 +196,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            parsed_env = _parse_kv(github_env.read_text(encoding="utf-8"))
+            parsed_env = parse_kv(github_env.read_text(encoding="utf-8"))
             return proc, parsed_env, sysroot_bin
 
         with tempfile.TemporaryDirectory() as tmp:

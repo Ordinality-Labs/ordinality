@@ -8,15 +8,25 @@ use ratatui::Frame;
 
 use crate::app::{App, Tab};
 use crate::model::short_id;
+use crate::sanitize::{sanitize_code_line, sanitize_display};
 
 /// Renders the entire `ord-tui` screen for the current `App` state.
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
+    let footer_height = if app
+        .banner
+        .as_ref()
+        .is_some_and(|b| b.is_error && b.hint.is_some())
+    {
+        4
+    } else {
+        3
+    };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3),
             Constraint::Min(8),
-            Constraint::Length(3),
+            Constraint::Length(footer_height),
         ])
         .split(frame.area());
 
@@ -41,17 +51,29 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
 }
 
 fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let titles: Vec<Line<'_>> = Tab::ALL.iter().map(|t| Line::from(t.title())).collect();
+    let use_compact = area.width < 92;
+    let tight_padding = area.width < 77;
+    let titles: Vec<Line<'_>> = Tab::ALL
+        .iter()
+        .map(|t| {
+            Line::from(if use_compact {
+                t.compact_title()
+            } else {
+                t.title()
+            })
+        })
+        .collect();
+    let repo_dir = app.client.repo_dir().display().to_string();
     let header = format!(
         " Ordinality TUI  [{}]  Change: {} ",
-        app.client.repo_dir().display(),
+        sanitize_display(&repo_dir),
         if app.status.working_copy_prefix.is_empty() {
-            "-"
+            std::borrow::Cow::Borrowed("-")
         } else {
-            &app.status.working_copy_prefix
+            sanitize_display(&app.status.working_copy_prefix)
         }
     );
-    let tabs = Tabs::new(titles)
+    let mut tabs = Tabs::new(titles)
         .block(Block::default().borders(Borders::ALL).title(header))
         .select(app.active_tab.index())
         .highlight_style(
@@ -59,6 +81,9 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         );
+    if tight_padding {
+        tabs = tabs.padding("", "");
+    }
     frame.render_widget(tabs, area);
 }
 
@@ -89,7 +114,7 @@ fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
                         format!("{code} "),
                         Style::default().fg(color).add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(&c.path),
+                    Span::raw(sanitize_display(&c.path)),
                 ]))
             })
             .collect()
@@ -116,14 +141,16 @@ fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Line::from(vec![
             Span::styled("Change ID: ", Style::default().fg(Color::Cyan)),
             Span::raw(if app.status.working_copy.is_empty() {
-                "-"
+                std::borrow::Cow::Borrowed("-")
             } else {
-                &app.status.working_copy
+                sanitize_display(&app.status.working_copy)
             }),
         ]),
         Line::from(vec![
             Span::styled("Parent:    ", Style::default().fg(Color::Cyan)),
-            Span::raw(app.status.parent.as_deref().unwrap_or("(root)")),
+            Span::raw(sanitize_display(
+                app.status.parent.as_deref().unwrap_or("(root)"),
+            )),
         ]),
         Line::from(vec![
             Span::styled("Conflicts: ", Style::default().fg(Color::Cyan)),
@@ -146,15 +173,19 @@ fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         let head_desc = match &git.head {
             Some(h) => format!(
                 "{} {} {}",
-                h.state,
-                h.branch.as_deref().unwrap_or(""),
-                h.oid_prefix.as_deref().unwrap_or("")
+                sanitize_display(&h.state),
+                sanitize_display(h.branch.as_deref().unwrap_or("")),
+                sanitize_display(h.oid_prefix.as_deref().unwrap_or(""))
             ),
-            None => git.reason.clone().unwrap_or_default(),
+            None => sanitize_display(git.reason.as_deref().unwrap_or("")).into_owned(),
         };
         lines.push(Line::from(vec![
             Span::styled("Git Bridge:", Style::default().fg(Color::Cyan)),
-            Span::raw(format!(" {} ({})", git.status, head_desc.trim())),
+            Span::raw(format!(
+                " {} ({})",
+                sanitize_display(&git.status),
+                head_desc.trim()
+            )),
         ]));
     }
 
@@ -167,7 +198,7 @@ fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         )));
         for w in &app.status.warnings {
-            lines.push(Line::from(format!("  - {w}")));
+            lines.push(Line::from(format!("  - {}", sanitize_display(w))));
         }
     }
 
@@ -201,19 +232,19 @@ fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
             let mut spans = vec![
                 Span::styled(graph, Style::default().fg(Color::Magenta)),
                 Span::styled(
-                    format!("{} ", short_id(&rev.change_id, 8)),
+                    format!("{} ", sanitize_display(short_id(&rev.change_id, 8))),
                     Style::default()
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    format!("{} ", short_id(&rev.revision, 8)),
+                    format!("{} ", sanitize_display(short_id(&rev.revision, 8))),
                     Style::default().fg(Color::Blue),
                 ),
             ];
             for b in &rev.branches {
                 spans.push(Span::styled(
-                    format!("[{b}] "),
+                    format!("[{}] ", sanitize_display(b)),
                     Style::default().fg(Color::Green),
                 ));
             }
@@ -228,7 +259,7 @@ fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
             } else {
                 rev.description.lines().next().unwrap_or("")
             };
-            spans.push(Span::raw(desc));
+            spans.push(Span::raw(sanitize_display(desc)));
             ListItem::new(Line::from(spans))
         })
         .collect();
@@ -254,32 +285,34 @@ fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if let Some(rev) = app.log.revisions.get(app.log_selected) {
         detail_lines.push(Line::from(vec![
             Span::styled("Change ID: ", Style::default().fg(Color::Cyan)),
-            Span::raw(&rev.change_id),
+            Span::raw(sanitize_display(&rev.change_id)),
         ]));
         detail_lines.push(Line::from(vec![
             Span::styled("Revision:  ", Style::default().fg(Color::Cyan)),
-            Span::raw(&rev.revision),
+            Span::raw(sanitize_display(&rev.revision)),
         ]));
         detail_lines.push(Line::from(vec![
             Span::styled("Signer:    ", Style::default().fg(Color::Cyan)),
-            Span::raw(&rev.signer),
+            Span::raw(sanitize_display(&rev.signer)),
         ]));
         detail_lines.push(Line::from(vec![
             Span::styled("Timestamp: ", Style::default().fg(Color::Cyan)),
-            Span::raw(&rev.timestamp),
+            Span::raw(sanitize_display(&rev.timestamp)),
         ]));
         if let Some(run) = &rev.agent_run {
             detail_lines.push(Line::from(vec![
                 Span::styled("Agent Run: ", Style::default().fg(Color::Yellow)),
-                Span::raw(short_id(run, 12)),
+                Span::raw(sanitize_display(short_id(run, 12))),
             ]));
         }
         detail_lines.push(Line::from(""));
-        detail_lines.push(Line::from(if rev.description.is_empty() {
-            "(no description)"
+        if rev.description.is_empty() {
+            detail_lines.push(Line::from("(no description)"));
         } else {
-            &rev.description
-        }));
+            for desc_line in rev.description.lines() {
+                detail_lines.push(Line::from(sanitize_display(desc_line)));
+            }
+        }
     } else {
         detail_lines.push(Line::from("No revisions found."));
     }
@@ -316,7 +349,11 @@ fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
                         f.deletions.unwrap_or(0)
                     )
                 };
-                ListItem::new(format!("[{}] {} ({stats})", f.change, f.path))
+                ListItem::new(format!(
+                    "[{}] {} ({stats})",
+                    sanitize_display(&f.change),
+                    sanitize_display(&f.path)
+                ))
             })
             .collect()
     };
@@ -328,7 +365,9 @@ fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let list = List::new(items)
         .block(Block::default().borders(Borders::ALL).title(format!(
             " Diff Files: {} (+{}/-{}) ",
-            app.diff_target_label, app.diff.summary.insertions, app.diff.summary.deletions
+            sanitize_display(&app.diff_target_label),
+            app.diff.summary.insertions,
+            app.diff.summary.deletions
         )))
         .highlight_style(
             Style::default()
@@ -351,7 +390,7 @@ fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     } else {
                         Style::default()
                     };
-                    Line::from(Span::styled(line, style))
+                    Line::from(Span::styled(sanitize_code_line(line), style))
                 })
                 .collect(),
             None => vec![Line::from(if file.binary {
@@ -385,7 +424,7 @@ fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
         app.files
             .files
             .iter()
-            .map(|f| ListItem::new(f.as_str()))
+            .map(|f| ListItem::new(sanitize_display(f)))
             .collect()
     };
 
@@ -415,18 +454,18 @@ fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .map(|l| {
                 Line::from(vec![
                     Span::styled(
-                        format!("{} ", short_id(&l.change_id, 8)),
+                        format!("{} ", sanitize_display(short_id(&l.change_id, 8))),
                         Style::default().fg(Color::Cyan),
                     ),
                     Span::styled(
-                        format!("{:<16} ", short_id(&l.signer, 16)),
+                        format!("{:<16} ", sanitize_display(short_id(&l.signer, 16))),
                         Style::default().fg(Color::Yellow),
                     ),
                     Span::styled(
                         format!("{:>4}: ", l.line_number),
                         Style::default().fg(Color::DarkGray),
                     ),
-                    Span::raw(&l.content),
+                    Span::raw(sanitize_code_line(&l.content)),
                 ])
             })
             .collect()
@@ -436,9 +475,9 @@ fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .block(Block::default().borders(Borders::ALL).title(format!(
             " Blame: {} (PgUp/PgDn to scroll) ",
             if app.blame.path.is_empty() {
-                "-"
+                std::borrow::Cow::Borrowed("-")
             } else {
-                &app.blame.path
+                sanitize_display(&app.blame.path)
             }
         )))
         .scroll((app.blame_scroll, 0));
@@ -463,19 +502,26 @@ fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 ListItem::new(Line::from(vec![
                     Span::styled(format!("{marker} "), Style::default().fg(Color::Magenta)),
                     Span::styled(
-                        format!("{} ", short_id(&e.change_id, 8)),
+                        format!("{} ", sanitize_display(short_id(&e.change_id, 8))),
                         Style::default().fg(Color::Cyan),
                     ),
                     Span::styled(
-                        format!("{} ", short_id(&e.revision, 8)),
+                        format!("{} ", sanitize_display(short_id(&e.revision, 8))),
                         Style::default().fg(Color::Blue),
                     ),
-                    Span::styled(format!("[{op}] "), Style::default().fg(Color::Green)),
                     Span::styled(
-                        format!("{} ", e.timestamp),
+                        format!("[{}] ", sanitize_display(op)),
+                        Style::default().fg(Color::Green),
+                    ),
+                    Span::styled(
+                        format!("{} ", sanitize_display(&e.timestamp)),
                         Style::default().fg(Color::DarkGray),
                     ),
-                    Span::raw(format!("{} - {desc}", e.signer)),
+                    Span::raw(format!(
+                        "{} - {}",
+                        sanitize_display(&e.signer),
+                        sanitize_display(desc)
+                    )),
                 ]))
             })
             .collect()
@@ -486,11 +532,10 @@ fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
         list_state.select(Some(app.evolog_selected));
     }
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" Evolution Log ({}) ", app.evolog_target)),
-        )
+        .block(Block::default().borders(Borders::ALL).title(format!(
+            " Evolution Log ({}) ",
+            sanitize_display(&app.evolog_target)
+        )))
         .highlight_style(
             Style::default()
                 .bg(Color::DarkGray)
@@ -517,17 +562,17 @@ fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 };
                 ListItem::new(Line::from(vec![
                     Span::styled(
-                        format!("[{}] ", c.kind),
+                        format!("[{}] ", sanitize_display(&c.kind)),
                         Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(&c.path),
+                    Span::raw(sanitize_display(&c.path)),
                     Span::styled(
                         format!(
                             " (origin: {}, current: {}, base: {}, other: {}){mod_tag}",
-                            c.origin.as_deref().unwrap_or("-"),
-                            c.current.as_deref().unwrap_or("-"),
-                            c.base.as_deref().unwrap_or("-"),
-                            c.other.as_deref().unwrap_or("-")
+                            sanitize_display(c.origin.as_deref().unwrap_or("-")),
+                            sanitize_display(c.current.as_deref().unwrap_or("-")),
+                            sanitize_display(c.base.as_deref().unwrap_or("-")),
+                            sanitize_display(c.other.as_deref().unwrap_or("-"))
                         ),
                         Style::default().fg(Color::DarkGray),
                     ),
@@ -571,16 +616,20 @@ fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 let workload = run.workload.as_deref().unwrap_or("agent");
                 ListItem::new(Line::from(vec![
                     Span::styled(
-                        format!("{} ", short_id(&run.run_id, 10)),
+                        format!("{} ", sanitize_display(short_id(&run.run_id, 10))),
                         Style::default()
                             .fg(Color::Cyan)
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
-                        format!("[{}] ", run.status),
+                        format!("[{}] ", sanitize_display(&run.status)),
                         Style::default().fg(Color::Yellow),
                     ),
-                    Span::raw(format!("{workload} ({} ops){undone}", run.operations)),
+                    Span::raw(format!(
+                        "{} ({} ops){undone}",
+                        sanitize_display(workload),
+                        run.operations
+                    )),
                 ]))
             })
             .collect()
@@ -605,16 +654,25 @@ fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     let mut detail_lines = Vec::new();
     if let Some(detail) = &app.agent_detail {
-        detail_lines.push(Line::from(format!("Run ID:     {}", detail.run_id)));
+        detail_lines.push(Line::from(format!(
+            "Run ID:     {}",
+            sanitize_display(&detail.run_id)
+        )));
         detail_lines.push(Line::from(format!(
             "Workload:   {}",
-            detail.workload.as_deref().unwrap_or("-")
+            sanitize_display(detail.workload.as_deref().unwrap_or("-"))
         )));
-        detail_lines.push(Line::from(format!("Status:     {}", detail.status)));
-        detail_lines.push(Line::from(format!("Started:    {}", detail.started_at)));
+        detail_lines.push(Line::from(format!(
+            "Status:     {}",
+            sanitize_display(&detail.status)
+        )));
+        detail_lines.push(Line::from(format!(
+            "Started:    {}",
+            sanitize_display(&detail.started_at)
+        )));
         detail_lines.push(Line::from(format!(
             "Ended:      {}",
-            detail.ended_at.as_deref().unwrap_or("-")
+            sanitize_display(detail.ended_at.as_deref().unwrap_or("-"))
         )));
         detail_lines.push(Line::from(format!("Undone:     {}", detail.undone)));
         detail_lines.push(Line::from(""));
@@ -630,8 +688,8 @@ fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
             for c in &detail.changes {
                 detail_lines.push(Line::from(format!(
                     "  [{}] {} (+{}/-{})",
-                    c.action,
-                    c.path,
+                    sanitize_display(&c.action),
+                    sanitize_display(&c.path),
                     c.added_lines.unwrap_or(0),
                     c.removed_lines.unwrap_or(0)
                 )));
@@ -678,16 +736,16 @@ fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
             let trust = if s.trusted { "trusted" } else { "untrusted" };
             verify_lines.push(Line::from(format!(
                 "  - [{}] {} ({trust}) {}",
-                s.kind,
-                short_id(&s.key_id, 12),
-                s.label.as_deref().unwrap_or("")
+                sanitize_display(&s.kind),
+                sanitize_display(short_id(&s.key_id, 12)),
+                sanitize_display(s.label.as_deref().unwrap_or(""))
             )));
         }
         if !v.warnings.is_empty() {
             verify_lines.push(Line::from(""));
             for w in &v.warnings {
                 verify_lines.push(Line::from(Span::styled(
-                    format!("Warning: {w}"),
+                    format!("Warning: {}", sanitize_display(w)),
                     Style::default().fg(Color::Yellow),
                 )));
             }
@@ -706,16 +764,16 @@ fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
         )));
         verify_lines.push(Line::from(format!(
             "  Schema: {}",
-            proof.schema.as_deref().unwrap_or("-")
+            sanitize_display(proof.schema.as_deref().unwrap_or("-"))
         )));
         if let Some(ids) = &proof.ids {
             verify_lines.push(Line::from(format!(
                 "  Bundle ID: {}",
-                ids.bundle_id.as_deref().unwrap_or("-")
+                sanitize_display(ids.bundle_id.as_deref().unwrap_or("-"))
             )));
             verify_lines.push(Line::from(format!(
                 "  Change ID: {}",
-                ids.change_id.as_deref().unwrap_or("-")
+                sanitize_display(ids.change_id.as_deref().unwrap_or("-"))
             )));
         }
     }
@@ -734,7 +792,10 @@ fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if let Some(plan) = &app.rehearse {
         wave_lines.push(Line::from(format!(
             "Stage: {} | Complete: {} | Candidates: {} | Pairs: {}",
-            plan.stage, plan.complete, plan.totals.candidates, plan.totals.pairs
+            sanitize_display(&plan.stage),
+            plan.complete,
+            plan.totals.candidates,
+            plan.totals.pairs
         )));
         wave_lines.push(Line::from(format!(
             "Pairs: {} clean-disjoint, {} clean-overlap, {} conflict, {} error",
@@ -770,7 +831,11 @@ fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
                         .candidates
                         .get(m.index)
                         .map_or_else(|| format!("#{}", m.index), |c| c.name.clone());
-                    wave_lines.push(Line::from(format!("    - {name}: {}", m.explanation)));
+                    wave_lines.push(Line::from(format!(
+                        "    - {}: {}",
+                        sanitize_display(&name),
+                        sanitize_display(&m.explanation)
+                    )));
                 }
             }
             if !waves.excluded.is_empty() {
@@ -781,9 +846,10 @@ fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
                         .get(ex.index)
                         .map_or_else(|| format!("#{}", ex.index), |c| c.name.clone());
                     wave_lines.push(Line::from(format!(
-                        "    - {name} [{}]: {}",
-                        ex.state,
-                        ex.reason.as_deref().unwrap_or("-")
+                        "    - {} [{}]: {}",
+                        sanitize_display(&name),
+                        sanitize_display(&ex.state),
+                        sanitize_display(ex.reason.as_deref().unwrap_or("-"))
                     )));
                 }
             }
@@ -793,7 +859,7 @@ fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
             "Rehearsal Waves unavailable:",
             Style::default().fg(Color::Yellow),
         )));
-        wave_lines.push(Line::from(err.as_str()));
+        wave_lines.push(Line::from(sanitize_display(err)));
     } else {
         wave_lines.push(Line::from("No M9a rehearsal waves loaded."));
     }
@@ -810,30 +876,37 @@ fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let text = match &app.banner {
+    let mut block = Block::default().borders(Borders::ALL);
+    let lines: Vec<Line<'_>> = match &app.banner {
         Some(banner) if banner.is_error => {
-            let hint = banner
-                .hint
-                .as_deref()
-                .map(|h| format!(" | Hint: {h}"))
-                .unwrap_or_default();
-            Line::from(vec![
+            let extra_errors = app.total_error_count().saturating_sub(1);
+            if extra_errors > 0 {
+                block = block.title(format!(" +{extra_errors} more "));
+            }
+            let mut out = vec![Line::from(vec![
                 Span::styled(
                     "ERROR: ",
                     Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
                 ),
-                Span::raw(format!("{}{hint}", banner.message)),
-            ])
+                Span::raw(sanitize_display(&banner.message)),
+            ])];
+            if let Some(hint) = banner.hint.as_deref() {
+                out.push(Line::from(vec![
+                    Span::styled("Hint: ", Style::default().fg(Color::Yellow)),
+                    Span::raw(sanitize_display(hint)),
+                ]));
+            }
+            out
         }
-        Some(banner) => Line::from(vec![
+        Some(banner) => vec![Line::from(vec![
             Span::styled("INFO: ", Style::default().fg(Color::Green)),
-            Span::raw(&banner.message),
-        ]),
-        None => Line::from(
+            Span::raw(sanitize_display(&banner.message)),
+        ])],
+        None => vec![Line::from(
             "1-8/Tab: Switch View | j/k: Move | Enter: Inspect | u: Preview Agent Undo | r: Refresh | ?: Help | q: Quit",
-        ),
+        )],
     };
-    let footer = Paragraph::new(text).block(Block::default().borders(Borders::ALL));
+    let footer = Paragraph::new(lines).block(block);
     frame.render_widget(footer, area);
 }
 
@@ -843,7 +916,10 @@ fn render_undo_modal(frame: &mut Frame<'_>, modal: &crate::app::UndoPreviewModal
 
     let mut lines = vec![
         Line::from(Span::styled(
-            format!("Dry-Run Preview: ord undo --run {}", modal.run_id),
+            format!(
+                "Dry-Run Preview: ord undo --run {}",
+                sanitize_display(&modal.run_id)
+            ),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
@@ -855,7 +931,11 @@ fn render_undo_modal(frame: &mut Frame<'_>, modal: &crate::app::UndoPreviewModal
     } else {
         lines.push(Line::from("Planned file actions:"));
         for p in &modal.plan.plans {
-            lines.push(Line::from(format!("  - [{}] {}", p.action, p.path)));
+            lines.push(Line::from(format!(
+                "  - [{}] {}",
+                sanitize_display(&p.action),
+                sanitize_display(&p.path)
+            )));
         }
     }
     lines.push(Line::from(""));
@@ -887,8 +967,8 @@ fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("  b (on Status)          : Open Blame for selected file"),
         Line::from("  e (on Log)             : Open Evolution Log for selected revision"),
         Line::from("  u (on Agents)          : Dry-run preview of `ord undo --run`"),
-        Line::from("  r                      : Refresh all read-only views"),
-        Line::from("  ? / Esc / q            : Toggle help / Close modal / Quit"),
+        Line::from("  r                      : Refresh active view"),
+        Line::from("  ? / Esc / q / Ctrl+C   : Toggle help / Close modal / Quit"),
     ];
     let help = Paragraph::new(lines)
         .block(Block::default().borders(Borders::ALL).title(" Help "))

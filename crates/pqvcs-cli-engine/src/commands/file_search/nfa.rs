@@ -9,13 +9,26 @@ const MAX_NFA_STATES: usize = 16_384;
 /// Maximum repetition count allowed in `{m,n}` quantifiers.
 const MAX_REPEAT: usize = 1_000;
 
-/// Decodes `line` into characters alongside their exact starting byte offsets
-/// in `line` (with a trailing sentinel `line.len()`). Invalid UTF-8 bytes each
-/// decode to `U+FFFD` occupying their single original byte so returned spans
-/// never split valid multi-byte UTF-8 sequences.
-fn decode_line_units(line: &[u8]) -> (Vec<char>, Vec<usize>) {
-    let mut chars = Vec::with_capacity(line.len());
-    let mut byte_offsets = Vec::with_capacity(line.len().saturating_add(1));
+/// Decodes `line` into `chars`, clearing it first. Invalid UTF-8 bytes each
+/// decode to `U+FFFD` to match [`decode_line_units_into`].
+fn decode_chars_into(line: &[u8], chars: &mut Vec<char>) {
+    chars.clear();
+    for chunk in line.utf8_chunks() {
+        chars.extend(chunk.valid().chars());
+        chars.resize(
+            chars.len().saturating_add(chunk.invalid().len()),
+            '\u{FFFD}',
+        );
+    }
+}
+
+/// Decodes `line` into `chars` alongside their exact starting byte offsets in
+/// `byte_offsets` (with a trailing sentinel `line.len()`). Invalid UTF-8 bytes
+/// each decode to `U+FFFD` occupying their single original byte so returned
+/// spans never split valid multi-byte UTF-8 sequences.
+fn decode_line_units_into(line: &[u8], chars: &mut Vec<char>, byte_offsets: &mut Vec<usize>) {
+    chars.clear();
+    byte_offsets.clear();
     let mut byte_pos = 0usize;
     for chunk in line.utf8_chunks() {
         for ch in chunk.valid().chars() {
@@ -30,7 +43,39 @@ fn decode_line_units(line: &[u8]) -> (Vec<char>, Vec<usize>) {
         }
     }
     byte_offsets.push(byte_pos);
-    (chars, byte_offsets)
+}
+
+/// Advances the seen-table generation counter, zeroing `seen` only on `u64`
+/// wraparound.
+fn advance_generation(seen: &mut [u64], generation: &mut u64) -> u64 {
+    *generation = generation.wrapping_add(1);
+    if *generation == 0 {
+        seen.fill(0);
+        *generation = 1;
+    }
+    *generation
+}
+
+/// Reusable scratch buffers for linear-time Thompson NFA execution.
+#[derive(Debug, Default)]
+pub(super) struct NfaScratch {
+    chars: Vec<char>,
+    byte_offsets: Vec<usize>,
+    seen: Vec<u64>,
+    generation: u64,
+    current: Vec<usize>,
+    next: Vec<usize>,
+    match_current: Vec<(usize, usize)>,
+    match_next: Vec<(usize, usize)>,
+    match_seeds: Vec<(usize, usize)>,
+    stack: Vec<usize>,
+}
+
+#[cfg(test)]
+impl NfaScratch {
+    pub(super) fn set_generation_for_test(&mut self, generation: u64) {
+        self.generation = generation;
+    }
 }
 
 /// One NFA instruction.
@@ -592,132 +637,170 @@ impl Nfa {
         })
     }
 
+    pub(super) fn new_scratch(&self) -> NfaScratch {
+        NfaScratch {
+            seen: vec![0u64; self.insts.len()],
+            ..NfaScratch::default()
+        }
+    }
+
+    fn prepare_seen(&self, scratch: &mut NfaScratch) {
+        if scratch.seen.len() < self.insts.len() {
+            scratch.seen.resize(self.insts.len(), 0);
+        }
+    }
+
     pub(super) fn is_match(&self, line: &[u8]) -> bool {
-        let text = String::from_utf8_lossy(line);
-        let chars: Vec<char> = text.chars().collect();
-        let state_count = self.insts.len();
-        let mut current = Vec::new();
-        let mut next = Vec::new();
-        let mut seen = vec![0u64; state_count];
-        let mut generation = 1u64;
+        let mut scratch = self.new_scratch();
+        self.is_match_with_scratch(line, &mut scratch)
+    }
+
+    pub(super) fn is_match_with_scratch(&self, line: &[u8], scratch: &mut NfaScratch) -> bool {
+        self.prepare_seen(scratch);
+        decode_chars_into(line, &mut scratch.chars);
+        scratch.current.clear();
+        scratch.next.clear();
+        scratch.stack.clear();
 
         // Unanchored search: a match may start at any character position `0..=chars.len()`.
-        for pos in 0..=chars.len() {
+        let char_len = scratch.chars.len();
+        for pos in 0..=char_len {
             let prev_is_word = pos
                 .checked_sub(1)
-                .and_then(|i| chars.get(i))
+                .and_then(|i| scratch.chars.get(i))
                 .is_some_and(|&c| is_word_char(c));
-            let curr_is_word = chars.get(pos).is_some_and(|&c| is_word_char(c));
+            let curr_is_word = scratch.chars.get(pos).is_some_and(|&c| is_word_char(c));
             let pos_ctx = PosContext {
                 at_start: pos == 0,
-                at_end: pos == chars.len(),
+                at_end: pos == char_len,
                 at_word_boundary: prev_is_word != curr_is_word,
             };
-            generation = generation.wrapping_add(1);
-            if generation == 0 {
-                seen.fill(0);
-                generation = 1;
-            }
-            // Carry over active states from previous step, plus start a new thread at `self.start`.
-            let mut seeds = Vec::with_capacity(current.len().saturating_add(1));
-            seeds.extend_from_slice(&current);
-            seeds.push(self.start);
-            current.clear();
+            let generation = advance_generation(&mut scratch.seen, &mut scratch.generation);
 
-            if self.epsilon_closure(&seeds, pos_ctx, &mut current, &mut seen, generation) {
+            // Carry over active states from previous step, plus start a new thread at `self.start`.
+            scratch.stack.clear();
+            scratch.stack.extend_from_slice(&scratch.current);
+            scratch.stack.push(self.start);
+            scratch.current.clear();
+
+            if self.epsilon_closure(
+                pos_ctx,
+                &mut scratch.stack,
+                &mut scratch.current,
+                &mut scratch.seen,
+                generation,
+            ) {
                 return true;
             }
 
-            let Some(&ch) = chars.get(pos) else {
+            let Some(&ch) = scratch.chars.get(pos) else {
                 break;
             };
 
-            next.clear();
-            for &state in &current {
+            scratch.next.clear();
+            for &state in &scratch.current {
                 if let Some(Inst::Char { pred, next: target }) = self.insts.get(state)
                     && pred.matches(ch)
                 {
-                    next.push(*target);
+                    scratch.next.push(*target);
                 }
             }
-            std::mem::swap(&mut current, &mut next);
+            std::mem::swap(&mut scratch.current, &mut scratch.next);
         }
 
         false
     }
 
     pub(super) fn find_matches(&self, line: &[u8]) -> Vec<Range<usize>> {
-        let (chars, byte_offsets) = decode_line_units(line);
+        let mut scratch = self.new_scratch();
         let mut spans = Vec::new();
+        self.find_matches_with_scratch(line, &mut scratch, &mut spans);
+        spans
+    }
+
+    pub(super) fn find_matches_with_scratch(
+        &self,
+        line: &[u8],
+        scratch: &mut NfaScratch,
+        spans: &mut Vec<Range<usize>>,
+    ) -> bool {
+        spans.clear();
+        self.prepare_seen(scratch);
+        decode_line_units_into(line, &mut scratch.chars, &mut scratch.byte_offsets);
+        let char_len = scratch.chars.len();
+        let mut matched = false;
         let mut search_from = 0usize;
-        while search_from <= chars.len() {
-            let Some((start_c, end_c)) = self.find_next_match(&chars, search_from) else {
+        while search_from <= char_len {
+            let Some((start_c, end_c)) = self.find_next_match(search_from, scratch) else {
                 break;
             };
+            matched = true;
             if start_c < end_c {
-                if let (Some(&b_start), Some(&b_end)) =
-                    (byte_offsets.get(start_c), byte_offsets.get(end_c))
-                    && b_start < b_end
+                if let (Some(&b_start), Some(&b_end)) = (
+                    scratch.byte_offsets.get(start_c),
+                    scratch.byte_offsets.get(end_c),
+                ) && b_start < b_end
                 {
                     spans.push(b_start..b_end);
                 }
                 search_from = end_c;
             } else {
-                if end_c >= chars.len() {
+                if end_c >= char_len {
                     break;
                 }
                 search_from = end_c.saturating_add(1);
             }
         }
-        spans
+        matched
     }
 
     /// Finds the leftmost-longest match starting at or after `search_from`
     /// using linear-time Thompson NFA simulation.
-    fn find_next_match(&self, chars: &[char], search_from: usize) -> Option<(usize, usize)> {
-        let state_count = self.insts.len();
-        let mut current: Vec<(usize, usize)> = Vec::new();
-        let mut next: Vec<(usize, usize)> = Vec::new();
-        let mut seen = vec![0u64; state_count];
-        let mut generation = 1u64;
+    fn find_next_match(
+        &self,
+        search_from: usize,
+        scratch: &mut NfaScratch,
+    ) -> Option<(usize, usize)> {
+        scratch.match_current.clear();
+        scratch.match_next.clear();
+        scratch.match_seeds.clear();
+        scratch.stack.clear();
         let mut best_match: Option<(usize, usize)> = None;
+        let char_len = scratch.chars.len();
 
-        for pos in search_from..=chars.len() {
+        for pos in search_from..=char_len {
             let prev_is_word = pos
                 .checked_sub(1)
-                .and_then(|i| chars.get(i))
+                .and_then(|i| scratch.chars.get(i))
                 .is_some_and(|&c| is_word_char(c));
-            let curr_is_word = chars.get(pos).is_some_and(|&c| is_word_char(c));
+            let curr_is_word = scratch.chars.get(pos).is_some_and(|&c| is_word_char(c));
             let pos_ctx = PosContext {
                 at_start: pos == 0,
-                at_end: pos == chars.len(),
+                at_end: pos == char_len,
                 at_word_boundary: prev_is_word != curr_is_word,
             };
-            generation = generation.wrapping_add(1);
-            if generation == 0 {
-                seen.fill(0);
-                generation = 1;
-            }
+            let generation = advance_generation(&mut scratch.seen, &mut scratch.generation);
 
-            let mut seeds: Vec<(usize, usize)> =
-                Vec::with_capacity(current.len().saturating_add(1));
-            for &(state, start_pos) in &current {
+            scratch.match_seeds.clear();
+            for &(state, start_pos) in &scratch.match_current {
                 if best_match.is_none_or(|(ms, _)| start_pos <= ms) {
-                    seeds.push((state, start_pos));
+                    scratch.match_seeds.push((state, start_pos));
                 }
             }
             if best_match.is_none() {
-                seeds.push((self.start, pos));
+                scratch.match_seeds.push((self.start, pos));
             }
-            if seeds.is_empty() {
+            if scratch.match_seeds.is_empty() {
                 break;
             }
             // Visit smaller start positions first so the first arrival at any
             // NFA state in this generation carries the minimum start position.
-            seeds.sort_unstable_by_key(|&(_, start_pos)| start_pos);
-            current.clear();
+            scratch
+                .match_seeds
+                .sort_unstable_by_key(|&(_, start_pos)| start_pos);
+            scratch.match_current.clear();
 
-            for (seed_state, seed_start) in seeds {
+            for &(seed_state, seed_start) in &scratch.match_seeds {
                 if best_match.is_some_and(|(ms, _)| seed_start > ms) {
                     break;
                 }
@@ -726,33 +809,34 @@ impl Nfa {
                     seed_start,
                     pos_ctx,
                     pos,
-                    &mut current,
-                    &mut seen,
+                    &mut scratch.stack,
+                    &mut scratch.match_current,
+                    &mut scratch.seen,
                     generation,
                     &mut best_match,
                 );
             }
 
-            if best_match.is_some() && current.is_empty() {
+            if best_match.is_some() && scratch.match_current.is_empty() {
                 break;
             }
 
-            let Some(&ch) = chars.get(pos) else {
+            let Some(&ch) = scratch.chars.get(pos) else {
                 break;
             };
 
-            next.clear();
-            for &(state, start_pos) in &current {
+            scratch.match_next.clear();
+            for &(state, start_pos) in &scratch.match_current {
                 if best_match.is_some_and(|(ms, _)| start_pos > ms) {
                     continue;
                 }
                 if let Some(Inst::Char { pred, next: target }) = self.insts.get(state)
                     && pred.matches(ch)
                 {
-                    next.push((*target, start_pos));
+                    scratch.match_next.push((*target, start_pos));
                 }
             }
-            std::mem::swap(&mut current, &mut next);
+            std::mem::swap(&mut scratch.match_current, &mut scratch.match_next);
         }
 
         best_match
@@ -765,12 +849,14 @@ impl Nfa {
         seed_start: usize,
         pos_ctx: PosContext,
         pos: usize,
+        stack: &mut Vec<usize>,
         out: &mut Vec<(usize, usize)>,
         seen: &mut [u64],
         generation: u64,
         best_match: &mut Option<(usize, usize)>,
     ) {
-        let mut stack = vec![seed_state];
+        stack.clear();
+        stack.push(seed_state);
         while let Some(state) = stack.pop() {
             let Some(mark) = seen.get_mut(state) else {
                 continue;
@@ -823,13 +909,12 @@ impl Nfa {
 
     fn epsilon_closure(
         &self,
-        seeds: &[usize],
         pos: PosContext,
+        stack: &mut Vec<usize>,
         out: &mut Vec<usize>,
         seen: &mut [u64],
         generation: u64,
     ) -> bool {
-        let mut stack: Vec<usize> = seeds.to_vec();
         while let Some(state) = stack.pop() {
             let Some(mark) = seen.get_mut(state) else {
                 continue;

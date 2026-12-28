@@ -17,7 +17,8 @@ BASE_WINDOWS_PR_ENV = {
     "WINDOWS_PR_CORE_SHARD_RESULT": "success",
     "WINDOWS_SECONDARY_FAULT_BUILD_RESULT": "skipped",
     "WINDOWS_SECONDARY_FAULT_SHARD_RESULT": "skipped",
-    "WINDOWS_SECONDARY_NO_DEFAULT_RESULT": "skipped",
+    "WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT": "skipped",
+    "WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT": "skipped",
     "WINDOWS_SHARD_RESULT": "skipped",
 }
 WINDOWS_GATE_CASES = (
@@ -526,15 +527,16 @@ WINDOWS_GATE_CASES = (
         1,
     ),
     (
-        "cache_pruning_pr_with_skipped_windows_secondary_build_fails",
+        "cache_pruning_pr_allows_skipped_windows_secondary_builds",
         {
             **BASE_WINDOWS_PR_ENV,
             "SCOPE_FAULT": "true",
+            "SCOPE_NO_DEFAULT": "true",
             "SCOPE_CACHE_PRUNING": "true",
-            "WINDOWS_BUILD_RESULT": "success",
+            "WINDOWS_BUILD_RESULT": "skipped",
             "WINDOWS_STATIC_RESULT": "success",
         },
-        1,
+        0,
     ),
     (
         "cache_pruning_pr_with_succeeded_compile_jobs_and_skipped_shards_passes",
@@ -546,7 +548,7 @@ WINDOWS_GATE_CASES = (
             "WINDOWS_BUILD_RESULT": "success",
             "WINDOWS_STATIC_RESULT": "success",
             "WINDOWS_SECONDARY_FAULT_BUILD_RESULT": "success",
-            "WINDOWS_SECONDARY_NO_DEFAULT_RESULT": "success",
+            "WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT": "success",
         },
         0,
     ),

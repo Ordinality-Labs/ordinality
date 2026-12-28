@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
 use pqvcs_kernel::chunk::open_file;
 use pqvcs_kernel::hash::ObjectId;
@@ -10,7 +10,9 @@ use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::file_search::{is_binary_content, PatternMatcher, BINARY_SNIFF_LEN};
+use super::super::file_search::{
+    is_binary_content, PatternMatcher, PatternScratch, BINARY_SNIFF_LEN,
+};
 use super::super::integrate::load_change;
 use super::super::log::print_paged;
 use super::super::{open_index_read_only, RunContext};
@@ -41,6 +43,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
     let matcher = PatternMatcher::compile(&args.pattern, args.fixed_strings, args.ignore_case)?;
+    let mut scratch = matcher.new_scratch();
     let repo = ctx.open_repo(LockMode::Read)?;
     let folding = repo.config().name_folding();
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths, folding)?;
@@ -72,10 +75,11 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
                             continue;
                         }
                         let path_str = bytes_to_json_str(path);
-                        search_file_streaming(
+                        search_file_streaming_with_scratch(
                             repo.store(),
                             &entry.target,
                             &matcher,
+                            &mut scratch,
                             |line_no, line| {
                                 let line_no = u64::try_from(line_no).unwrap_or(0);
                                 let line_str = bytes_to_json_str(line);
@@ -116,6 +120,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut out = String::new();
     let mut skipped_conflicted: Vec<&[u8]> = Vec::new();
     let mut emitted_any_group = false;
+    let mut spans: Vec<Range<usize>> = Vec::new();
 
     for (path, entry) in &entries {
         if !matches_any_filter(path, &resolved_filters) {
@@ -132,7 +137,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         if args.files_with_matches {
             let mut matched = false;
             stream_text_lines(repo.store(), &entry.target, |_line_no, line| {
-                if matcher.is_match(line) {
+                if matcher.is_match_with_scratch(line, &mut scratch) {
                     matched = true;
                     ControlFlow::Break(())
                 } else {
@@ -145,7 +150,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         } else if args.count {
             let mut match_count = 0usize;
             stream_text_lines(repo.store(), &entry.target, |_line_no, line| {
-                if matcher.is_match(line) {
+                if matcher.is_match_with_scratch(line, &mut scratch) {
                     match_count = match_count.saturating_add(1);
                 }
                 ControlFlow::Continue(())
@@ -165,7 +170,12 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
             let mut last_emitted_line: Option<usize> = None;
 
             stream_text_lines(repo.store(), &entry.target, |line_no, line| {
-                if matcher.is_match(line) {
+                let matched = if style.is_enabled() {
+                    matcher.match_and_find_spans(line, &mut scratch, &mut spans)
+                } else {
+                    matcher.is_match_with_scratch(line, &mut scratch)
+                };
+                if matched {
                     let first_block_line = before_buf.front().map_or(line_no, |(n, _)| *n);
                     let need_sep = if has_context {
                         match last_emitted_line {
@@ -188,12 +198,17 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
                         );
                         last_emitted_line = Some(ctx_no);
                     }
+                    let rendered = if style.is_enabled() {
+                        highlight_spans(line, &spans, style)
+                    } else {
+                        escape(line)
+                    };
                     let _ = writeln!(
                         out,
                         "{}:{}:{}",
                         styled_path,
                         style.line_number(&line_no.to_string()),
-                        highlight_search_line(line, &matcher, style)
+                        rendered
                     );
                     last_emitted_line = Some(line_no);
                     emitted_any_group = true;
@@ -229,16 +244,12 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_paged(&out, ctx)
 }
 
-/// Escapes `line` and wraps each non-overlapping match span with
+/// Escapes `line` and wraps each precomputed non-overlapping match span with
 /// [`Style::search_match`]. Every untrusted slice passes through [`escape`]
 /// before ANSI SGR wrapping so `strip_ansi(colored) == escape(line)` always
 /// holds.
-pub(super) fn highlight_search_line(line: &[u8], matcher: &PatternMatcher, style: Style) -> String {
-    if !style.is_enabled() {
-        return escape(line);
-    }
-    let spans = matcher.find_matches(line);
-    if spans.is_empty() {
+pub(super) fn highlight_spans(line: &[u8], spans: &[Range<usize>], style: Style) -> String {
+    if !style.is_enabled() || spans.is_empty() {
         return escape(line);
     }
     let mut out = String::with_capacity(line.len());
@@ -266,18 +277,43 @@ pub(super) fn highlight_search_line(line: &[u8], matcher: &PatternMatcher, style
     out
 }
 
+/// Escapes `line` and wraps each non-overlapping match span with
+/// [`Style::search_match`]. Every untrusted slice passes through [`escape`]
+/// before ANSI SGR wrapping so `strip_ansi(colored) == escape(line)` always
+/// holds.
+#[cfg(test)]
+pub(super) fn highlight_search_line(line: &[u8], matcher: &PatternMatcher, style: Style) -> String {
+    if !style.is_enabled() {
+        return escape(line);
+    }
+    let spans = matcher.find_matches(line);
+    highlight_spans(line, &spans, style)
+}
+
 /// Streams a tracked file chunk-by-chunk, skipping binary files after
 /// inspecting at most [`BINARY_SNIFF_LEN`] leading bytes, and matching text
 /// lines across chunk boundaries with identical line-splitting semantics to
 /// [`split_lines`].
+#[cfg(test)]
 pub(super) fn search_file_streaming(
     store: &dyn ObjectStore,
     target: &ObjectId,
     matcher: &PatternMatcher,
+    on_match: impl FnMut(usize, &[u8]),
+) -> Result<(), CliError> {
+    let mut scratch = matcher.new_scratch();
+    search_file_streaming_with_scratch(store, target, matcher, &mut scratch, on_match)
+}
+
+fn search_file_streaming_with_scratch(
+    store: &dyn ObjectStore,
+    target: &ObjectId,
+    matcher: &PatternMatcher,
+    scratch: &mut PatternScratch,
     mut on_match: impl FnMut(usize, &[u8]),
 ) -> Result<(), CliError> {
     stream_text_lines(store, target, |line_no, line| {
-        if matcher.is_match(line) {
+        if matcher.is_match_with_scratch(line, scratch) {
             on_match(line_no, line);
         }
         ControlFlow::Continue(())

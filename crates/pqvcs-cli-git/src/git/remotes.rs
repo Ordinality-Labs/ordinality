@@ -19,6 +19,9 @@ use pqvcs_kernel::KernelError;
 use crate::git::binary::Git;
 use crate::git::mapping::Mapping;
 
+mod upstream;
+pub use self::upstream::observe_branch_upstream;
+
 /// Upstream tracking status for a local Git branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchUpstream {
@@ -147,34 +150,89 @@ pub fn observe_all_upstreams(git: &Git) -> HashMap<Vec<u8>, BranchUpstream> {
     result
 }
 
-fn ancestors_of_parents(repo: &Repo, roots: Vec<ObjectId>) -> Result<HashSet<ObjectId>, CliError> {
+fn load_change_cached<'a>(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    cache: &'a mut HashMap<ObjectId, Change>,
+) -> Result<&'a Change, CliError> {
+    use std::collections::hash_map::Entry;
+    match cache.entry(id.clone()) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => {
+            let change = Change::decode(&store.get(id)?).map_err(KernelError::from)?;
+            Ok(entry.insert(change))
+        }
+    }
+}
+
+fn ancestors_of_parents(
+    store: &dyn ObjectStore,
+    roots: Vec<ObjectId>,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
     let mut visited = HashSet::new();
     let mut work = roots;
     while let Some(id) = work.pop() {
         if !visited.insert(id.clone()) {
             continue;
         }
-        let change = Change::decode(&repo.store().get(&id)?).map_err(KernelError::from)?;
-        work.extend(change.parents);
+        let parents = load_change_cached(store, &id, cache)?.parents.clone();
+        for parent in parents {
+            if !visited.contains(&parent) {
+                work.push(parent);
+            }
+        }
+    }
+    Ok(visited)
+}
+
+fn ancestors_in_subgraph(
+    store: &dyn ObjectStore,
+    roots: Vec<ObjectId>,
+    allowed: &HashSet<ObjectId>,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    let mut visited = HashSet::new();
+    let mut work = roots;
+    while let Some(id) = work.pop() {
+        if !allowed.contains(&id) || !visited.insert(id.clone()) {
+            continue;
+        }
+        let parents = load_change_cached(store, &id, cache)?.parents.clone();
+        for parent in parents {
+            if allowed.contains(&parent) && !visited.contains(&parent) {
+                work.push(parent);
+            }
+        }
     }
     Ok(visited)
 }
 
 fn reachable_children_from_view(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     view: &View,
+    cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashMap<ObjectId, Vec<ObjectId>>, CliError> {
     let mut seeds: Vec<ObjectId> = Vec::new();
     seeds.push(view.working_copy.clone());
     seeds.extend(view.branches().iter().map(|(_, id)| id.clone()));
     seeds.extend(view.tags().iter().map(|(_, id)| id.clone()));
     seeds.extend(view.workspaces().iter().map(|(_, id)| id.clone()));
-    let all = ancestors_of_parents(repo, seeds)?;
+    let all = ancestors_of_parents(store, seeds, cache)?;
     let mut children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for rev in &all {
-        let change = Change::decode(&repo.store().get(rev)?).map_err(KernelError::from)?;
-        for parent in change.parents {
-            children.entry(parent).or_default().push(rev.clone());
+        if let Some(change) = cache.get(rev) {
+            for parent in &change.parents {
+                children
+                    .entry(parent.clone())
+                    .or_default()
+                    .push(rev.clone());
+            }
+        } else {
+            let parents = load_change_cached(store, rev, cache)?.parents.clone();
+            for parent in parents {
+                children.entry(parent).or_default().push(rev.clone());
+            }
         }
     }
     for list in children.values_mut() {
@@ -234,6 +292,80 @@ pub fn collect_trunk_revs(
     revs
 }
 
+/// Resolved local (`refs/heads/<branch>`) and optional remote-tracking
+/// (`refs/remotes/<remote>/<branch>`) commit OIDs collected in a single
+/// `git for-each-ref` invocation.
+#[derive(Debug, Default, Clone)]
+pub struct BranchRefOids {
+    local: HashMap<String, String>,
+    remote: HashMap<String, String>,
+}
+
+impl BranchRefOids {
+    /// Returns the lowercase hex commit OID of `refs/heads/<branch>`, if present.
+    pub fn local_oid(&self, branch: &str) -> Option<&str> {
+        self.local.get(branch).map(String::as_str)
+    }
+
+    /// Returns the lowercase hex commit OID of `refs/remotes/<remote>/<branch>`, if present.
+    pub(crate) fn remote_oid(&self, branch: &str) -> Option<&str> {
+        self.remote.get(branch).map(String::as_str)
+    }
+}
+
+/// Resolves all `refs/heads/*` (and, when `remote` is `Some`,
+/// `refs/remotes/<remote>/*`) commit OIDs in a single `git for-each-ref` call.
+pub fn collect_branch_ref_oids(git: &Git, remote: Option<&str>) -> BranchRefOids {
+    let remote_ref_dir = remote.map(|r| format!("refs/remotes/{r}"));
+    let mut args: Vec<&OsStr> = vec![
+        OsStr::new("for-each-ref"),
+        OsStr::new("--format=%(refname)%00%(objectname)"),
+        OsStr::new("refs/heads"),
+    ];
+    if let Some(dir) = remote_ref_dir.as_deref() {
+        args.push(OsStr::new(dir));
+    }
+    let Ok(out) = git.run(&args, b"") else {
+        return BranchRefOids::default();
+    };
+    let remote_prefix = remote.map(|r| format!("refs/remotes/{r}/"));
+    let mut result = BranchRefOids::default();
+    for line in out.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let mut fields = line.splitn(2, |&b| b == 0);
+        let Some(refname_bytes) = fields.next() else {
+            continue;
+        };
+        let Some(oid_bytes) = fields.next() else {
+            continue;
+        };
+        let Ok(refname) = std::str::from_utf8(refname_bytes) else {
+            continue;
+        };
+        let Ok(oid_raw) = std::str::from_utf8(oid_bytes) else {
+            continue;
+        };
+        let oid = oid_raw.trim().to_ascii_lowercase();
+        if oid.is_empty() {
+            continue;
+        }
+        if let Some(branch) = refname.strip_prefix("refs/heads/") {
+            if !branch.is_empty() {
+                result.local.insert(branch.to_owned(), oid);
+            }
+        } else if let Some(prefix) = remote_prefix.as_deref()
+            && let Some(branch) = refname.strip_prefix(prefix)
+            && !branch.is_empty()
+        {
+            result.remote.insert(branch.to_owned(), oid);
+        }
+    }
+    result
+}
+
 /// Filters an already bottom-up-ordered list of `(branch_name, revision)` stack
 /// entries down to those that need export or push to `remote`, preserving the
 /// input topological order.
@@ -244,55 +376,40 @@ pub fn filter_pushable_stack_branches(
     remote: &str,
     ordered_branches: &[(String, ObjectId)],
 ) -> Result<Vec<String>, CliError> {
+    if ordered_branches.is_empty() {
+        return Ok(Vec::new());
+    }
     let mapping = crate::git::mapping::load_read_only(repo, idx)?;
+    let ref_oids = collect_branch_ref_oids(git, Some(remote));
     let mut branches = Vec::new();
     for (branch, rev) in ordered_branches {
-        let local_ref = format!("refs/heads/{branch}");
         let exported_hex = mapping
             .git_for_revision(rev)
             .map(|git_id| hex::encode(git_id.bytes()));
-        let local_head_hex = git
-            .run(
-                &[
-                    OsStr::new("rev-parse"),
-                    OsStr::new("--verify"),
-                    OsStr::new("--quiet"),
-                    OsStr::new(local_ref.as_str()),
-                ],
-                b"",
-            )
-            .ok()
-            .and_then(|out| std::str::from_utf8(&out).ok().map(|s| s.trim().to_owned()));
-        let needs_export = match (&exported_hex, &local_head_hex) {
+        let local_head_hex = ref_oids.local_oid(branch);
+        let needs_export = match (exported_hex.as_deref(), local_head_hex) {
             (Some(expected), Some(actual)) => expected != actual,
             _ => true,
         };
-        if !needs_export {
+        if !needs_export && let Some(remote_head_hex) = ref_oids.remote_oid(branch) {
+            // Skip branches that already match their remote-tracking ref without spawning git.
+            if local_head_hex == Some(remote_head_hex) {
+                continue;
+            }
+            let local_ref = format!("refs/heads/{branch}");
             let remote_ref = format!("refs/remotes/{remote}/{branch}");
-            // Skip branches that are already equal to or behind their remote-tracking ref.
-            let remote_exists = git
+            // Skip branches that are strictly behind their remote-tracking ref.
+            if git
                 .run(
                     &[
-                        OsStr::new("rev-parse"),
-                        OsStr::new("--verify"),
-                        OsStr::new("--quiet"),
+                        OsStr::new("merge-base"),
+                        OsStr::new("--is-ancestor"),
+                        OsStr::new(local_ref.as_str()),
                         OsStr::new(remote_ref.as_str()),
                     ],
                     b"",
                 )
-                .is_ok();
-            if remote_exists
-                && git
-                    .run(
-                        &[
-                            OsStr::new("merge-base"),
-                            OsStr::new("--is-ancestor"),
-                            OsStr::new(local_ref.as_str()),
-                            OsStr::new(remote_ref.as_str()),
-                        ],
-                        b"",
-                    )
-                    .is_ok()
+                .is_ok()
             {
                 continue;
             }
@@ -407,19 +524,45 @@ pub fn collect_stack_branches(
     };
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
     let active_wc = repo.workspace_working_copy(&view)?;
-    let wc = Change::decode(&repo.store().get(active_wc)?).map_err(KernelError::from)?;
     let mapping = crate::git::mapping::load_read_only(repo, idx)?;
     let remote_trunk = resolve_remote_trunk(git, remote);
     let trunk_revs = collect_trunk_revs(&view, &mapping, remote, remote_trunk.as_deref());
+    let ordered = discover_ordered_stack_branches_from_store(
+        repo.store(),
+        &view,
+        active_wc,
+        &trunk_revs,
+        remote_trunk.as_deref(),
+        include_trunk,
+    )?;
+    if ordered.is_empty() {
+        return Ok(Vec::new());
+    }
 
-    let wc_ancestors = ancestors_of_parents(repo, wc.parents.clone())?;
+    filter_pushable_stack_branches(repo, idx, git, remote, &ordered)
+}
+
+fn discover_ordered_stack_branches_from_store(
+    store: &dyn ObjectStore,
+    view: &View,
+    active_wc: &ObjectId,
+    trunk_revs: &[ObjectId],
+    remote_trunk: Option<&str>,
+    include_trunk: bool,
+) -> Result<Vec<(String, ObjectId)>, CliError> {
+    let mut change_cache: HashMap<ObjectId, Change> = HashMap::new();
+    let wc_parents = load_change_cached(store, active_wc, &mut change_cache)?
+        .parents
+        .clone();
+
+    let wc_ancestors = ancestors_of_parents(store, wc_parents.clone(), &mut change_cache)?;
     let trunk_ancestors = if trunk_revs.is_empty() {
         HashSet::new()
     } else {
-        ancestors_of_parents(repo, trunk_revs.clone())?
+        ancestors_of_parents(store, trunk_revs.to_vec(), &mut change_cache)?
     };
-    let children = reachable_children_from_view(repo, &view)?;
-    let descendants = descendants_from_children(wc.parents.iter().cloned(), &children);
+    let children = reachable_children_from_view(store, view, &mut change_cache)?;
+    let descendants = descendants_from_children(wc_parents, &children);
 
     let excluded_revs: HashSet<ObjectId> = if include_trunk {
         let trunk_tips: HashSet<&ObjectId> = trunk_revs.iter().collect();
@@ -449,7 +592,7 @@ pub fn collect_stack_branches(
         let Ok(branch) = std::str::from_utf8(name_bytes) else {
             continue;
         };
-        if !include_trunk && is_excluded_trunk(branch, remote_trunk.as_deref()) {
+        if !include_trunk && is_excluded_trunk(branch, remote_trunk) {
             continue;
         }
         raw_branches.push((branch.to_owned(), rev.clone()));
@@ -459,11 +602,11 @@ pub fn collect_stack_branches(
     }
 
     // Order bottom-up from trunk to tips by counting strict ancestor stack
-    // branches for each candidate, with alphabetical tie-breaking.
+    // branches for each candidate within `stack_revs`, with alphabetical tie-breaking.
     let mut ancestors_by_branch: Vec<(String, ObjectId, HashSet<ObjectId>)> =
         Vec::with_capacity(raw_branches.len());
     for (name, rev) in raw_branches {
-        let anc = ancestors_of_parents(repo, vec![rev.clone()])?;
+        let anc = ancestors_in_subgraph(store, vec![rev.clone()], &stack_revs, &mut change_cache)?;
         ancestors_by_branch.push((name, rev, anc));
     }
     let mut scored: Vec<(usize, usize)> = ancestors_by_branch
@@ -499,36 +642,7 @@ pub fn collect_stack_branches(
                 .map(|(name, rev, _)| (name.clone(), rev.clone()))
         })
         .collect();
-
-    filter_pushable_stack_branches(repo, idx, git, remote, &ordered)
-}
-
-fn branch_needs_export(
-    mapping: &crate::git::mapping::Mapping,
-    git: &Git,
-    branch: &str,
-    rev: &ObjectId,
-) -> bool {
-    let local_ref = format!("refs/heads/{branch}");
-    let exported_hex = mapping
-        .git_for_revision(rev)
-        .map(|git_id| hex::encode(git_id.bytes()));
-    let local_head_hex = git
-        .run(
-            &[
-                OsStr::new("rev-parse"),
-                OsStr::new("--verify"),
-                OsStr::new("--quiet"),
-                OsStr::new(local_ref.as_str()),
-            ],
-            b"",
-        )
-        .ok()
-        .and_then(|out| std::str::from_utf8(&out).ok().map(|s| s.trim().to_owned()));
-    match (&exported_hex, &local_head_hex) {
-        (Some(expected), Some(actual)) => expected != actual,
-        _ => true,
-    }
+    Ok(ordered)
 }
 
 /// Returns the subset of `branches` whose Ordinality `View` revision has not
@@ -539,18 +653,33 @@ pub fn branches_needing_export(
     git: &Git,
     branches: &[String],
 ) -> Result<Vec<String>, CliError> {
+    if branches.is_empty() {
+        return Ok(Vec::new());
+    }
     let Some(view_id) = idx.current_view() else {
         return Ok(Vec::new());
     };
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
     let mapping = crate::git::mapping::load_read_only(repo, idx)?;
+    let ref_oids = collect_branch_ref_oids(git, None);
     let mut stale = Vec::new();
     for branch in branches {
-        if let Some(rev) = view.branch(branch.as_bytes())
-            && branch_needs_export(&mapping, git, branch, rev)
-        {
-            stale.push(branch.clone());
+        if let Some(rev) = view.branch(branch.as_bytes()) {
+            let exported_hex = mapping
+                .git_for_revision(rev)
+                .map(|git_id| hex::encode(git_id.bytes()));
+            let local_head_hex = ref_oids.local_oid(branch);
+            let needs_export = match (exported_hex.as_deref(), local_head_hex) {
+                (Some(expected), Some(actual)) => expected != actual,
+                _ => true,
+            };
+            if needs_export {
+                stale.push(branch.clone());
+            }
         }
     }
     Ok(stale)
 }
+
+#[cfg(test)]
+mod tests;

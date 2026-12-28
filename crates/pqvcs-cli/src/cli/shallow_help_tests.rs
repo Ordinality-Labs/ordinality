@@ -2,12 +2,14 @@
 
 use std::ffi::OsString;
 
-use clap::{Command as ClapCommand, FromArgMatches};
+use clap::error::ErrorKind;
+use clap::{Command as ClapCommand, CommandFactory, FromArgMatches};
 
 use super::dispatch::{
-    build_scoped_command, build_shallow_top_level_command, build_version_command,
-    is_top_level_help_request, is_version_request, parse_cli_from, scan_stage_one,
-    targets_proof_verify, HelpLevel, NestedChild, TopCommand,
+    build_root_error_command, build_scoped_command, build_shallow_error_command,
+    build_shallow_top_level_command, build_version_command, is_top_level_help_request,
+    is_version_request, parse_cli_from, scan_stage_one, targets_proof_verify, HelpLevel,
+    NestedChild, TopCommand,
 };
 use super::{build_cli_command, Cli};
 
@@ -456,4 +458,175 @@ fn parity_subcommand_help_nested_help_and_flagged_version_against_full_cli() {
     assert_eq!(unknown.exit_code, 2);
     assert!(unknown.stdout.is_empty());
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("unrecognized subcommand 'unknown'"));
+}
+
+#[test]
+fn pure_group_help_uses_shallow_children_without_args() {
+    let mut group_count = 0usize;
+    for top in TopCommand::ALL {
+        if !top.is_group() {
+            continue;
+        }
+        group_count += 1;
+        let args = os_args(&["ord", top.cli_name(), "--help"]);
+        let stage_one = scan_stage_one(&args)
+            .unwrap_or_else(|| panic!("expected stage_one match for group {}", top.cli_name()));
+        assert_eq!(stage_one.top(), top);
+        assert_eq!(stage_one.child(), None);
+
+        let scoped = build_scoped_command(stage_one);
+        let top_sub = scoped
+            .get_subcommands()
+            .find(|sub| sub.get_name() == top.cli_name())
+            .unwrap_or_else(|| panic!("missing top subcommand {} in scoped tree", top.cli_name()));
+
+        let child_names: Vec<&str> = top_sub
+            .get_subcommands()
+            .filter(|sub| sub.get_name() != "help")
+            .map(ClapCommand::get_name)
+            .collect();
+        let expected_names: Vec<&str> = NestedChild::children_for_group(top)
+            .iter()
+            .map(|child| child.cli_name())
+            .collect();
+        assert_eq!(
+            child_names,
+            expected_names,
+            "shallow group {} child names/order mismatch",
+            top.cli_name()
+        );
+
+        for child in top_sub
+            .get_subcommands()
+            .filter(|sub| sub.get_name() != "help")
+        {
+            assert_eq!(
+                child.get_arguments().count(),
+                0,
+                "shallow group child `{} {}` must have zero arguments",
+                top.cli_name(),
+                child.get_name()
+            );
+            assert_eq!(
+                count_subcommands(child),
+                0,
+                "shallow group child `{} {}` must have zero nested subcommands",
+                top.cli_name(),
+                child.get_name()
+            );
+        }
+    }
+    assert_eq!(
+        group_count, 14,
+        "expected 14 pure subcommand groups in TopCommand::ALL"
+    );
+}
+
+#[test]
+fn shallow_error_command_has_zero_nested_subcommands_or_child_args() {
+    let shallow_err = build_shallow_error_command();
+    let top_subs: Vec<&ClapCommand> = shallow_err
+        .get_subcommands()
+        .filter(|sub| sub.get_name() != "help")
+        .collect();
+    assert_eq!(top_subs.len(), TopCommand::ALL.len());
+    for sub in top_subs {
+        assert_eq!(
+            count_subcommands(sub),
+            0,
+            "shallow error stub `{}` must have zero nested subcommands",
+            sub.get_name()
+        );
+        assert_eq!(
+            sub.get_arguments().count(),
+            0,
+            "shallow error stub `{}` must have zero arguments",
+            sub.get_name()
+        );
+    }
+}
+
+#[test]
+fn parity_group_help_usage_errors_and_json_quiet_conflicts() {
+    let mut full = build_cli_command();
+    full.build();
+
+    for args in [
+        // Pure group help
+        &["git", "--help"][..],
+        &["pr", "--help"],
+        &["key", "--help"],
+        &["rehearse", "--help"],
+        &["git"],
+        &["pr"],
+        &["key"],
+        &["rehearse"],
+        // Unknown commands and typo suggestions
+        &["unknown-cmd"],
+        &["statu"],
+        &["brnch"],
+        &["git", "unknown-child"],
+        &["git", "syn"],
+        // Unknown top-level flags and missing subcommand with global flags
+        &["--unknown-flag"],
+        &["--unknown-flag", "status"],
+        &["--no-pager"],
+        &["-C", "."],
+    ] {
+        let mut full_args = Vec::with_capacity(args.len() + 1);
+        full_args.push(OsString::from("ord"));
+        full_args.extend(args.iter().map(OsString::from));
+
+        let expected = full
+            .try_get_matches_from_mut(&full_args)
+            .and_then(|m| Cli::from_arg_matches(&m).map_err(|e| e.format(&mut full)))
+            .expect_err(&format!("expected clap Err for {args:?}"));
+        let actual = parse_cli_from(&full_args)
+            .expect_err(&format!("expected parse_cli_from Err for {args:?}"));
+
+        assert_eq!(
+            expected.kind(),
+            actual.kind(),
+            "error kind mismatch for {args:?}\nexpected:\n{}\nactual:\n{}",
+            expected.render(),
+            actual.render(),
+        );
+        assert_eq!(
+            expected.exit_code(),
+            actual.exit_code(),
+            "exit code mismatch for {args:?}"
+        );
+        assert_eq!(
+            expected.render().to_string(),
+            actual.render().to_string(),
+            "rendered output mismatch for {args:?}"
+        );
+    }
+
+    // Lightweight root error builder matches Cli::command() for --json + --quiet conflict.
+    let mut full_cmd = super::color::apply_clap_color(Cli::command(), clap::ColorChoice::Never);
+    let expected_conflict = full_cmd.error(
+        ErrorKind::ArgumentConflict,
+        "--json can't be combined with --quiet",
+    );
+    let mut shallow_root = build_root_error_command(clap::ColorChoice::Never);
+    let actual_conflict = shallow_root.error(
+        ErrorKind::ArgumentConflict,
+        "--json can't be combined with --quiet",
+    );
+    assert_eq!(actual_conflict.kind(), expected_conflict.kind());
+    assert_eq!(actual_conflict.exit_code(), expected_conflict.exit_code());
+    assert_eq!(
+        actual_conflict.render().to_string(),
+        expected_conflict.render().to_string()
+    );
+
+    let cwd = std::env::temp_dir();
+    let in_proc = super::run_in_process(&cwd, ["--json", "--quiet", "status"]);
+    assert_eq!(in_proc.exit_code, expected_conflict.exit_code());
+    assert!(in_proc.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&in_proc.stderr),
+        expected_conflict.to_string()
+    );
 }

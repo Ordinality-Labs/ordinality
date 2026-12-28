@@ -378,9 +378,11 @@ class PythonTrustUnitTests(unittest.TestCase):
             with mock.patch.dict(os.environ, env_clear, clear=False):
                 fallback = python_trust.SubprocessPrimitiveBoundary(cwd=root)
                 self.assertEqual("cargo", fallback._command[0])
+                self.assertIn("pqvcs-primitive-boundary", fallback._command)
+                self.assertIn("--bin", fallback._command)
 
                 binary_name = "aws_lc_primitive_boundary.exe" if os.name == "nt" else "aws_lc_primitive_boundary"
-                prebuilt = root / "target" / "debug" / "examples" / binary_name
+                prebuilt = root / "target" / "debug" / binary_name
                 prebuilt.parent.mkdir(parents=True)
                 prebuilt.write_bytes(b"#!/bin/sh\n")
                 prebuilt.chmod(prebuilt.stat().st_mode | stat.S_IXUSR)
@@ -389,7 +391,7 @@ class PythonTrustUnitTests(unittest.TestCase):
                 self.assertEqual([str(prebuilt)], resolved._command)
 
             custom_target = root / "custom-target"
-            custom_bin = custom_target / "debug" / "examples" / binary_name
+            custom_bin = custom_target / "debug" / binary_name
             custom_bin.parent.mkdir(parents=True)
             custom_bin.write_bytes(b"#!/bin/sh\n")
             custom_bin.chmod(custom_bin.stat().st_mode | stat.S_IXUSR)
@@ -410,7 +412,7 @@ class PythonTrustUnitTests(unittest.TestCase):
                 self.assertEqual(["/custom/boundary", "--flag"], overridden._command)
 
             win_target = root / "win-target"
-            win_bin = win_target / "debug" / "examples" / "aws_lc_primitive_boundary.exe"
+            win_bin = win_target / "debug" / "aws_lc_primitive_boundary.exe"
             win_bin.parent.mkdir(parents=True)
             win_bin.write_bytes(b"MZ")
             win_bin.chmod(win_bin.stat().st_mode | stat.S_IXUSR)

@@ -21,7 +21,7 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::https::https_post_json_utf8;
 use crate::json::{parse_json, Json, JsonValue};
-use crate::keys::{create_temp, sync_dir};
+use crate::keys::create_temp;
 use crate::regular_file::open_regular_file;
 use crate::verify::{parse_key_id, BatchVerifyCache, CheckpointCacheKey};
 
@@ -191,7 +191,6 @@ pub(crate) fn submit_statement_to_tlog(
         .map_err(|e| ToolError::TlogVerification(format!("tlog submission failed: {e}")))?;
     let verified = verify_tlog_proof_json_inner(
         &resp_json,
-        sig_bytes,
         &sig_file.signed.payload,
         &statement_id,
         None,
@@ -243,23 +242,6 @@ pub(crate) fn write_tlog_proof_atomic_nosync(
     if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&tmp, out_path) {
         let _ = fs::remove_file(&tmp);
         return Err(ToolError::Io {
-            path: out_path.to_path_buf(),
-            source,
-        });
-    }
-    Ok(())
-}
-
-/// Atomically writes a transparency log proof JSON document to `out_path`.
-#[allow(dead_code)]
-pub(crate) fn write_tlog_proof_atomic(out_path: &Path, json_text: &str) -> Result<(), ToolError> {
-    write_tlog_proof_atomic_nosync(out_path, json_text)?;
-    let dir = out_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if let Err(source) = sync_dir(dir) {
-        return Err(ToolError::PublicationUncertain {
             path: out_path.to_path_buf(),
             source,
         });
@@ -336,9 +318,9 @@ pub(crate) fn verify_tlog_proof_file_cached(
         TlogTrustMode::RequirePinnedAnchor,
     )?;
     let text = read_tlog_proof_file(path)?;
+    let _ = sig_bytes;
     verify_tlog_proof_json_inner(
         &text,
-        sig_bytes,
         statement_bytes,
         statement_id,
         pinned_log_key,
@@ -442,7 +424,6 @@ fn verify_tlog_proof_json_with_mode(
         .map_err(|e| ToolError::TlogVerification(format!("cannot compute statement_id: {e}")))?;
     verify_tlog_proof_json_inner(
         text,
-        sig_bytes,
         &sig_file.signed.payload,
         &statement_id,
         pinned_log_key,
@@ -455,7 +436,6 @@ fn verify_tlog_proof_json_with_mode(
 #[allow(clippy::too_many_arguments)]
 fn verify_tlog_proof_json_inner(
     text: &str,
-    sig_bytes: &[u8],
     statement_bytes: &[u8],
     statement_id: &ObjectId,
     pinned_log_key: Option<&KeyId>,
@@ -478,12 +458,14 @@ fn verify_tlog_proof_json_inner(
             ToolError::TlogVerification("transparency log proof missing schema".to_owned())
         })?;
     if schema == crate::rekor::REKOR_PROOF_SCHEMA {
-        return crate::rekor::verify_rekor_proof_json(
-            text,
-            sig_bytes,
+        return crate::rekor::verify_rekor_proof_parsed(
+            &root,
+            statement_bytes,
+            statement_id,
             pinned_log_key,
             pinned_root_hex,
             mode == TlogTrustMode::RequirePinnedAnchor,
+            cache,
         );
     }
     if schema != TLOG_PROOF_SCHEMA {

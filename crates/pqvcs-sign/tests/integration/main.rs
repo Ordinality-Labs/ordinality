@@ -73,6 +73,8 @@ mod backend_cli_verify;
 mod backend_cli_version;
 mod backend_git_oidc_revocation;
 mod backend_hardware_signers;
+#[cfg(unix)]
+mod backend_helper_pool;
 #[cfg(not(feature = "https-transport"))]
 mod backend_https_disabled;
 mod backend_https_helpers;

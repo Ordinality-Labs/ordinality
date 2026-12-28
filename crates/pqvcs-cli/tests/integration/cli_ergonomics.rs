@@ -490,3 +490,86 @@ fn dynamic_completion_returns_cleanly_under_active_write_lock() {
     assert!(unlocked.stderr.is_empty());
     assert!(stdout(&unlocked).contains("locked-branch"));
 }
+
+#[test]
+fn dynamic_completion_scoped_factory_handles_registration_aliases_help_and_stashes() {
+    use pqvcs_cli_test_support::run_ok;
+    let ord = OrdHarness::new("ergonomics-dynamic-complete-scoped");
+    run_ok(ord.run(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("file.txt"), b"base\n").unwrap();
+    run_ok(ord.run(["save", "-m", "base commit"]), "save");
+    run_ok(
+        ord.run(["branch", "create", "feature/alias-test"]),
+        "branch",
+    );
+    fs::write(ord.work().join("file.txt"), b"stashed edit\n").unwrap();
+    run_ok(ord.run(["stash", "push", "-m", "wip-stash"]), "stash push");
+
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        // Dynamic registration without `--` separator.
+        let empty: &[&str] = &[];
+        let mut reg_cmd = ord.command(empty);
+        reg_cmd.env("COMPLETE", shell);
+        let reg = reg_cmd.output().unwrap();
+        assert_eq!(reg.status.code(), Some(0), "{shell}: {}", stderr(&reg));
+        assert!(reg.stderr.is_empty(), "{shell} registration stderr");
+        let reg_out = stdout(&reg);
+        assert!(
+            !reg_out.trim().is_empty(),
+            "{shell} registration output should not be empty"
+        );
+
+        // Global flag value completion (`ord --color <TAB>`).
+        let color = run_dynamic_complete(&ord, shell, &["ord", "--color", ""]);
+        assert_eq!(color.status.code(), Some(0), "{shell}: {}", stderr(&color));
+        assert!(color.stderr.is_empty());
+        let color_out = stdout(&color);
+        assert!(
+            color_out.contains("auto")
+                && color_out.contains("always")
+                && color_out.contains("never"),
+            "{shell} --color missing expected values:\n{color_out}"
+        );
+
+        // Visible alias completion (`ord checkout fe<TAB>` and `ord bookmark delete fe<TAB>`).
+        let checkout = run_dynamic_complete(&ord, shell, &["ord", "checkout", "fe"]);
+        assert_eq!(checkout.status.code(), Some(0));
+        assert!(checkout.stderr.is_empty());
+        assert!(
+            stdout(&checkout).contains("feature/alias-test"),
+            "{shell} checkout alias missing branch:\n{}",
+            stdout(&checkout)
+        );
+
+        let bookmark = run_dynamic_complete(&ord, shell, &["ord", "bookmark", "delete", "fe"]);
+        assert_eq!(bookmark.status.code(), Some(0));
+        assert!(bookmark.stderr.is_empty());
+        assert!(
+            stdout(&bookmark).contains("feature/alias-test"),
+            "{shell} bookmark delete alias missing branch:\n{}",
+            stdout(&bookmark)
+        );
+
+        // Help subcommand completion (`ord help branch <TAB>`).
+        let help_branch = run_dynamic_complete(&ord, shell, &["ord", "help", "branch", ""]);
+        assert_eq!(help_branch.status.code(), Some(0));
+        assert!(help_branch.stderr.is_empty());
+        let help_out = stdout(&help_branch);
+        assert!(
+            help_out.contains("create") && help_out.contains("delete"),
+            "{shell} help branch missing nested subcommands:\n{help_out}"
+        );
+
+        // Stash and shelve completion (`ord stash show <TAB>` and `ord shelve show <TAB>`).
+        for sub in ["stash", "shelve"] {
+            let st = run_dynamic_complete(&ord, shell, &["ord", sub, "show", ""]);
+            assert_eq!(st.status.code(), Some(0));
+            assert!(st.stderr.is_empty());
+            assert!(
+                stdout(&st).contains("stash@{0}"),
+                "{shell} {sub} show missing stash@{{0}}:\n{}",
+                stdout(&st)
+            );
+        }
+    }
+}

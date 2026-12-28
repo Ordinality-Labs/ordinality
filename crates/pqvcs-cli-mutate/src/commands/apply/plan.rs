@@ -563,6 +563,7 @@ pub(super) fn plan_apply(
         conflicts,
         hunks_applied,
         hunks_conflicted,
+        cached_trees: cache.into_cached_trees(),
     })
 }
 

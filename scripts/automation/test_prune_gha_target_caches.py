@@ -13,8 +13,10 @@ from unittest import mock
 
 try:
     from scripts.automation.harness_helpers import write_executable
+    from scripts.automation.prune_gha_buildkit_test import PruneGhaBuildkitMixin
 except ModuleNotFoundError:
     from harness_helpers import write_executable
+    from prune_gha_buildkit_test import PruneGhaBuildkitMixin
 
 from scripts import prune_gha_target_caches as _prune_gha_target_caches
 
@@ -26,7 +28,7 @@ def _load_prune_gha_module():
     return _prune_gha_target_caches
 
 
-class PruneGhaTargetCachesTest(unittest.TestCase):
+class PruneGhaTargetCachesTest(PruneGhaBuildkitMixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -39,6 +41,7 @@ class PruneGhaTargetCachesTest(unittest.TestCase):
         fail_ids: set[int] | None = None,
         pr_states: dict[int, str] | None = None,
         pulls_list_response: tuple[int, str, str] | None = None,
+        git_ref_response: tuple[int, str, str] | None = None,
     ) -> tuple[dict[str, object], Path]:
         deleted_log = self.tmp_root / "deleted.log"
         deleted_log.write_text("", encoding="utf-8")
@@ -48,6 +51,7 @@ class PruneGhaTargetCachesTest(unittest.TestCase):
             "fail_ids": {str(i) for i in (fail_ids or set())},
             "pr_states": {str(k): v for k, v in (pr_states or {}).items()},
             "pulls_list_response": pulls_list_response,
+            "git_ref_response": git_ref_response,
             "calls": [],
             "deleted_log": deleted_log,
         }
@@ -60,6 +64,7 @@ class PruneGhaTargetCachesTest(unittest.TestCase):
         fail_ids: set[str] = stub_cfg["fail_ids"]  # type: ignore[assignment]
         pr_states: dict[str, str] = stub_cfg["pr_states"]  # type: ignore[assignment]
         pulls_list_response: tuple[int, str, str] | None = stub_cfg.get("pulls_list_response")  # type: ignore[assignment]
+        git_ref_response: tuple[int, str, str] | None = stub_cfg.get("git_ref_response")  # type: ignore[assignment]
         calls: list[list[str]] = stub_cfg["calls"]  # type: ignore[assignment]
         deleted_log: Path = stub_cfg["deleted_log"]  # type: ignore[assignment]
         log_lock = threading.Lock()
@@ -68,6 +73,11 @@ class PruneGhaTargetCachesTest(unittest.TestCase):
             with log_lock:
                 calls.append(list(cmd))
             gh_args = cmd[1:]
+            if any("/git/ref/" in a for a in gh_args):
+                if git_ref_response is not None:
+                    rc, out, err = git_ref_response
+                    return subprocess.CompletedProcess(cmd, rc, out, err)
+                return subprocess.CompletedProcess(cmd, 0, "0" * 40 + "\n", "")
             if "--method" in gh_args and "DELETE" in gh_args:
                 endpoint = gh_args[-1]
                 cache_id = endpoint.rsplit("/", 1)[-1]
@@ -261,64 +271,15 @@ cat "{caches_file.as_posix()}"
 
         caches = [
             # Legacy 3-hash entries on Linux build (pre-migration)
-            {
-                "id": 701,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{src_hash_1}",
-                "created_at": "2026-12-19T04:16:00Z",
-                "last_accessed_at": "2026-12-19T04:16:00Z",
-                "size_in_bytes": 150_000_000,
-            },
-            {
-                "id": 702,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{src_hash_2}",
-                "created_at": "2026-12-19T05:16:00Z",
-                "last_accessed_at": "2026-12-19T05:16:00Z",
-                "size_in_bytes": 150_000_000,
-            },
+            self._cache_entry(701, "refs/heads/main", f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{src_hash_1}", "2026-12-19T04:16:00Z", "2026-12-19T04:16:00Z", 150_000_000),
+            self._cache_entry(702, "refs/heads/main", f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{src_hash_2}", "2026-12-19T05:16:00Z", "2026-12-19T05:16:00Z", 150_000_000),
             # New 4-hash script-versioned entries on the same Linux build lane
-            {
-                "id": 703,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{script_hash_v1}-{src_hash_2}",
-                "created_at": "2026-12-19T06:16:00Z",
-                "last_accessed_at": "2026-12-19T06:16:00Z",
-                "size_in_bytes": 150_000_000,
-            },
-            {
-                "id": 704,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{script_hash_v2}-{src_hash_3}",
-                "created_at": "2026-12-19T07:16:00Z",
-                "last_accessed_at": "2026-12-19T07:16:00Z",
-                "size_in_bytes": 150_000_000,
-            },
+            self._cache_entry(703, "refs/heads/main", f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{script_hash_v1}-{src_hash_2}", "2026-12-19T06:16:00Z", "2026-12-19T06:16:00Z", 150_000_000),
+            self._cache_entry(704, "refs/heads/main", f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{script_hash_v2}-{src_hash_3}", "2026-12-19T07:16:00Z", "2026-12-19T07:16:00Z", 150_000_000),
             # Windows NoDefaultTests: 2 legacy + 1 script-versioned -> keep newest 2 (802, 803), delete 801
-            {
-                "id": 801,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{src_hash_1}",
-                "created_at": "2026-12-19T04:16:00Z",
-                "last_accessed_at": "2026-12-19T04:16:00Z",
-                "size_in_bytes": 120_000_000,
-            },
-            {
-                "id": 802,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{src_hash_2}",
-                "created_at": "2026-12-19T05:16:00Z",
-                "last_accessed_at": "2026-12-19T05:16:00Z",
-                "size_in_bytes": 120_000_000,
-            },
-            {
-                "id": 803,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{script_hash_v1}-{src_hash_2}",
-                "created_at": "2026-12-19T06:16:00Z",
-                "last_accessed_at": "2026-12-19T06:16:00Z",
-                "size_in_bytes": 120_000_000,
-            },
+            self._cache_entry(801, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{src_hash_1}", "2026-12-19T04:16:00Z", "2026-12-19T04:16:00Z", 120_000_000),
+            self._cache_entry(802, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{src_hash_2}", "2026-12-19T05:16:00Z", "2026-12-19T05:16:00Z", 120_000_000),
+            self._cache_entry(803, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{script_hash_v1}-{src_hash_2}", "2026-12-19T06:16:00Z", "2026-12-19T06:16:00Z", 120_000_000),
         ]
 
         env, deleted_log = self.make_gh_stub(caches)
@@ -630,14 +591,16 @@ cat "{caches_file.as_posix()}"
         for key, expected_group in (
             ("ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "ord-verify-proof-build-Linux-X64"),
             ("ord-verify-proof-build-macOS-ARM64-tc1-lock1-src1", "ord-verify-proof-build-macOS-ARM64"),
+            ("ord-verify-proof-target-Linux-X64-release-awslc1-tc1-lock1-2026-12-21", "ord-verify-proof-target-Linux-X64"),
+            ("ord-verify-proof-target-macOS-ARM64-release-awslc1-tc1-lock1-2026-12-21", "ord-verify-proof-target-macOS-ARM64"),
             ("pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "pqvcs-sign-build-Linux-X64"),
             ("pqvcs-build-firewall-Linux-X64-hash1", "pqvcs-build-firewall-Linux-X64"),
         ):
             self.assertEqual(mod.classify_cache_key(key), ("action-build", expected_group))
         for unmanaged in (
-            "ord-verify-proof-build-Linux-X64", "pqvcs-sign-build-Linux-X64", "pqvcs-build-firewall-Linux-X64",
-            "ord-verify-proof-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1", "mold-Linux-X64-3.0.0",
-            "cargo-deny-Linux-X64-0.22.3", "gitleaks-cache-Linux-X64-8.24.3", "cargo-nextest-Linux-X64-0.9.152",
+            "ord-verify-proof-build-Linux-X64", "ord-verify-proof-target-Linux-X64", "pqvcs-sign-build-Linux-X64",
+            "pqvcs-build-firewall-Linux-X64", "ord-verify-proof-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1",
+            "mold-Linux-X64-3.0.0", "cargo-deny-Linux-X64-0.22.3", "gitleaks-cache-Linux-X64-8.24.3", "cargo-nextest-Linux-X64-0.9.152",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
         self.assertIn("action-build", mod.FAMILY_ORDER)
@@ -648,6 +611,9 @@ cat "{caches_file.as_posix()}"
             self._cache_entry(7001, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 69_000_000),
             self._cache_entry(7002, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src2", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z", 69_000_000),
             self._cache_entry(7003, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src3", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 69_000_000),
+            # Two ord-verify-proof-target-Linux-X64-* on main -> keep newest (7005), delete 7004
+            self._cache_entry(7004, "refs/heads/main", "ord-verify-proof-target-Linux-X64-release-awslc0-tc1-lock1-deadbeef", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z", 91_000_000),
+            self._cache_entry(7005, "refs/heads/main", "ord-verify-proof-target-Linux-X64-release-awslc1-tc1-lock1-2026-12-21", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 85_000_000),
             # Two pqvcs-sign-build-Linux-X64-* on main -> keep newest (7012), delete 7011
             self._cache_entry(7011, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", "2026-12-19T01:00:00Z", 45_000_000),
             self._cache_entry(7012, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src2", "2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z", 45_000_000),
@@ -669,20 +635,20 @@ cat "{caches_file.as_posix()}"
 
         dry = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--dry-run", "--now", now_iso)
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
-        self.assertIn("family=action-build: keeping 3 (", dry.stdout)
-        self.assertIn("pruning 5 (", dry.stdout)
+        self.assertIn("family=action-build: keeping 4 (", dry.stdout)
+        self.assertIn("pruning 6 (", dry.stdout)
         self.assertIn("family=stale-pr:", dry.stdout)
         self.assertIn("stale main cache in pqvcs-sign-build-macOS-ARM64", dry.stdout)
-        for expected_id in (7001, 7002, 7011, 7021, 7031, 7201):
+        for expected_id in (7001, 7002, 7004, 7011, 7021, 7031, 7201):
             self.assertIn(f"[dry-run] would delete id={expected_id}", dry.stdout)
-        for kept_id in (7003, 7012, 7022, 7101, 7102, 7301):
+        for kept_id in (7003, 7005, 7012, 7022, 7101, 7102, 7301):
             self.assertNotIn(f"id={kept_id}", dry.stdout)
         self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
 
         live = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", now_iso)
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertEqual(set(deleted_ids), {"7001", "7002", "7011", "7021", "7031", "7201"})
+        self.assertEqual(set(deleted_ids), {"7001", "7002", "7004", "7011", "7021", "7031", "7201"})
 
     def test_classify_and_prune_cargo_deny_advisory_db_caches(self) -> None:
         mod = _load_prune_gha_module()
@@ -811,11 +777,14 @@ cat "{caches_file.as_posix()}"
             ("sentry-sidecar-cargo-registry-Linux-X64-tc1-lock1", "sentry-sidecar-cargo-registry-Linux-X64"),
             ("sentry-sidecar-cargo-registry-Linux-X64-src-tc1-lock1", "sentry-sidecar-cargo-registry-Linux-X64"),
             ("sentry-sidecar-cargo-registry-Windows-X64-src-tc1-lock1", "sentry-sidecar-cargo-registry-Windows-X64"),
+            ("sentry-sidecar-cargo-registry-packed-Linux-X64-tc1-lock1", "sentry-sidecar-cargo-registry-packed-Linux-X64"),
+            ("sentry-sidecar-cargo-registry-packed-Windows-X64-tc1-lock1", "sentry-sidecar-cargo-registry-packed-Windows-X64"),
         ):
             self.assertEqual(mod.classify_cache_key(key), ("sentry-sidecar", expected_group))
         for unmanaged in (
             "sentry-sidecar-target-Linux-X64",
             "sentry-sidecar-cargo-registry-Linux-X64",
+            "sentry-sidecar-cargo-registry-packed-Linux-X64",
             "sentry-sidecar-other-Linux-X64-abc",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
@@ -986,6 +955,43 @@ cat "{caches_file.as_posix()}"
         capped = self.run_script(cfg, "--pr-max-mib", "5", "--now", now_iso)
         self.assertEqual(capped.returncode, 0, capped.stdout + capped.stderr)
         self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9201", "9202", "9211", "9212"})
+
+    def test_expected_head_guard_skips_stale_runs_and_fails_closed_on_api_error(self) -> None:
+        head_old = "a" * 40
+        head_new = "b" * 40
+        caches = [
+            self._cache_entry(9301, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-old", "2026-12-27T01:00:00Z", "2026-12-27T01:00:00Z", 50_000_000),
+            self._cache_entry(9302, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-new", "2026-12-27T02:00:00Z", "2026-12-27T02:00:00Z", 50_000_000),
+        ]
+
+        # Stale head: skips listing and all deletions, exits 0.
+        stale_cfg, stale_deleted = self.make_gh_stub(caches, git_ref_response=(0, head_new + "\n", ""))
+        stale_proc = self.run_script(stale_cfg, "--ref", "refs/heads/main", "--keep", "1", "--expected-head", head_old, "--now", "2026-12-27T12:00:00Z")
+        self.assertEqual(stale_proc.returncode, 0, stale_proc.stdout + stale_proc.stderr)
+        self.assertIn(f"skipping pruning because refs/heads/main is at {head_new} (expected {head_old})", stale_proc.stdout)
+        self.assertEqual(stale_deleted.read_text(encoding="utf-8").strip(), "")
+        stale_calls: list[list[str]] = stale_cfg["calls"]  # type: ignore[assignment]
+        self.assertEqual(len(stale_calls), 1)
+        self.assertIn("repos/danielrwhitaker/ordinality/git/ref/heads/main", stale_calls[0])
+
+        # Matching head (case-insensitive): proceeds with pruning.
+        ok_cfg, ok_deleted = self.make_gh_stub(caches, git_ref_response=(0, head_new.upper() + "\n", ""))
+        ok_proc = self.run_script(ok_cfg, "--ref", "refs/heads/main", "--keep", "1", "--expected-head", head_new, "--now", "2026-12-27T12:00:00Z")
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        self.assertEqual(ok_deleted.read_text(encoding="utf-8").strip(), "9301")
+
+        # API error or malformed SHA fails closed with exit 1 and zero deletions.
+        for bad_resp in ((1, "", "gh: Internal Server Error (HTTP 500)\n"), (0, "not-a-sha\n", "")):
+            err_cfg, err_deleted = self.make_gh_stub(caches, git_ref_response=bad_resp)
+            err_proc = self.run_script(err_cfg, "--ref", "refs/heads/main", "--expected-head", head_new)
+            self.assertEqual(err_proc.returncode, 1, err_proc.stdout + err_proc.stderr)
+            self.assertEqual(err_deleted.read_text(encoding="utf-8").strip(), "")
+
+        # Invalid CLI arguments exit 2 without calling gh.
+        val_cfg, _ = self.make_gh_stub(caches)
+        self.assertEqual(self.run_script(val_cfg, "--expected-head", "not-a-sha").returncode, 2)
+        self.assertEqual(self.run_script(val_cfg, "--ref", "", "--expected-head", head_new).returncode, 2)
+        self.assertEqual(val_cfg["calls"], [])
 
 
 if __name__ == "__main__":

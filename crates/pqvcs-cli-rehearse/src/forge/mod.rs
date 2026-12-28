@@ -6,6 +6,7 @@
 
 pub(crate) mod github;
 pub(crate) mod gitlab;
+pub(crate) mod parallel;
 pub mod remote;
 
 use clap::ValueEnum;
@@ -308,14 +309,6 @@ pub(crate) struct MergeRequestOptions {
 pub(crate) enum PlannedForgeOp<'a> {
     /// Create a pull/merge request.
     Create(&'a CreateChangeRequest),
-    /// Retarget an existing pull/merge request's base branch.
-    #[allow(dead_code)]
-    UpdateBase {
-        /// Request number.
-        number: u64,
-        /// New target/base branch name.
-        base_ref: &'a str,
-    },
     /// Edit metadata (title, body, base, labels) on an existing pull/merge request.
     Edit(&'a EditChangeRequest),
     /// Check out a pull/merge request branch locally.
@@ -337,11 +330,7 @@ pub(crate) enum PlannedForgeOp<'a> {
 
 /// Multi-forge adapter trait abstracting pull/merge request operations across
 /// GitHub (`gh`), GitLab (`glab`), and future forges.
-pub(crate) trait ForgeAdapter: std::fmt::Debug {
-    /// The forge kind handled by this adapter.
-    #[allow(dead_code)]
-    fn kind(&self) -> ForgeKind;
-
+pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     /// Lists up to `limit` change requests in `state` (`open`, `closed`, `merged`, `all`).
     fn list(
         &self,

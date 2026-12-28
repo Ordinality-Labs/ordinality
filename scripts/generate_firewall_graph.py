@@ -20,7 +20,18 @@ SCHEMA_VERSION = "1"
 TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "workspace": (
         ("--workspace",),
-        ("syn@3.0.10", "rand@0.10.4", "pqvcs-wire", "pqvcs-wire-proofs", "rustix@1.1.6"),
+        (
+            "syn@3.0.10",
+            "rand@0.10.4",
+            "pqvcs-wire",
+            "pqvcs-wire-proofs",
+            "rustix@1.1.6",
+            "pqvcs-platform-signers",
+            "pqvcs-kernel",
+            "clap_builder@4.6.10",
+            "serde_core@1.0.230",
+            "rustls-pki-types@1.16.0",
+        ),
     ),
     "workspace-no-build": (
         ("--workspace", "-e", "no-build"),
@@ -66,15 +77,66 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
     "pqvcs-cli": (
         ("-p", "pqvcs-cli"),
-        ("syn@3.0.10", "rustix@1.1.6"),
+        (
+            "syn@3.0.10",
+            "rustix@1.1.6",
+            "pqvcs-kernel",
+            "clap_builder@4.6.10",
+        ),
     ),
     "pqvcs-cli-no-dev": (
         ("-p", "pqvcs-cli", "-e", "no-dev"),
-        ("syn@3.0.10", "rustix@1.1.6"),
+        (
+            "syn@3.0.10",
+            "rustix@1.1.6",
+            "pqvcs-kernel",
+            "clap_builder@4.6.10",
+        ),
+    ),
+    "pqvcs-cli-no-build": (
+        ("-p", "pqvcs-cli", "-e", "no-build"),
+        ("libc@0.2.191",),
+    ),
+    "pqvcs-sign": (
+        ("-p", "pqvcs-sign"),
+        (
+            "pqvcs-platform-signers",
+            "pqvcs-kernel",
+            "clap_builder@4.6.10",
+            "rustls-pki-types@1.16.0",
+        ),
+    ),
+    "pqvcs-sign-no-build": (
+        ("-p", "pqvcs-sign", "-e", "no-build"),
+        ("libc@0.2.191",),
+    ),
+    "pqvcs-keystore": (
+        ("-p", "pqvcs-keystore"),
+        ("pqvcs-kernel",),
+    ),
+    "pqvcs-keystore-no-build": (
+        ("-p", "pqvcs-keystore", "-e", "no-build"),
+        ("libc@0.2.191",),
+    ),
+    "pqvcs-platform-signers": (
+        ("-p", "pqvcs-platform-signers", "--features", "pkcs11"),
+        ("pqvcs-kernel",),
+    ),
+    "pqvcs-proof-verifier": (
+        ("-p", "pqvcs-proof-verifier"),
+        ("pqvcs-kernel",),
+    ),
+    "pqvcs-cli-inspect": (
+        ("-p", "pqvcs-cli-inspect"),
+        ("clap_builder@4.6.10",),
+    ),
+    "pqvcs-cli-inspect-no-build": (
+        ("-p", "pqvcs-cli-inspect", "-e", "no-build"),
+        ("libc@0.2.191",),
     ),
     "pqvcs-hosted-service": (
         ("-p", "pqvcs-hosted-service"),
-        ("rustix@1.1.6",),
+        ("rustix@1.1.6", "pqvcs-kernel", "serde_core@1.0.230", "rustls-pki-types@1.16.0"),
     ),
 }
 

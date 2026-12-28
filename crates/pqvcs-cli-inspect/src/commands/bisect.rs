@@ -19,7 +19,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::KernelError;
 
-use self::dag::{compute_plan, is_ancestor, BisectPlan, PlanOutcome};
+use self::dag::{compute_plan, find_descendant_of, is_ancestor, BisectPlan, PlanOutcome};
 use self::materialize::{materialize_tree_diff, materialize_tree_full, IsolatedDir};
 use self::render::emit_output;
 pub(crate) use self::state::BisectState;
@@ -298,74 +298,35 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
         )
     })?;
 
-    loop {
-        // Open repository under write lock to inspect state and prepare the candidate.
-        let (candidate, work_dir, isolated_guard, finished_output) = {
-            let repo = ctx.open_repo(LockMode::Write)?;
-            let mut state = load_active_state(&repo)?;
-            let idx = super::open_index_read_only(&repo)?;
-            let plan = compute_plan(
-                repo.store(),
-                &state.bad,
-                &state.good_set(),
-                &state.skipped_set(),
-            )?;
+    // Compute the initial plan and prepare the first candidate under the write
+    // lock, then drop the lock before executing the external test command.
+    let (mut candidate, mut work_dir, mut isolated_guard) = {
+        let repo = ctx.open_repo(LockMode::Write)?;
+        let mut state = load_active_state(&repo)?;
+        let plan = compute_plan(
+            repo.store(),
+            &state.bad,
+            &state.good_set(),
+            &state.skipped_set(),
+        )?;
 
-            match &plan.outcome {
-                PlanOutcome::Culprit(_) | PlanOutcome::Ambiguous(_) => {
-                    apply_plan_to_state(&repo, &mut state, &plan, false)?;
-                    state.save(&repo)?;
-                    let output = build_output(&repo, &idx, &state, &plan, "run", "bisect run")?;
-                    (None, None, None, Some(output))
-                }
-                PlanOutcome::NextCandidate(cand) => {
-                    let cand_change = load_change(repo.store(), cand)?;
-                    let (run_dir, guard) = if args.isolated {
-                        let iso = IsolatedDir::create()?;
-                        let folding = iso.probe_name_folding()?;
-                        materialize_tree_full(
-                            repo.store(),
-                            iso.path(),
-                            &cand_change.tree,
-                            folding,
-                        )?;
-                        let dir = iso.path().to_path_buf();
-                        (dir, Some(iso))
-                    } else {
-                        if state.checked_out_tree != cand_change.tree {
-                            materialize_tree_diff(
-                                repo.store(),
-                                repo.root(),
-                                &state.checked_out_tree,
-                                &cand_change.tree,
-                                repo.config().name_folding(),
-                            )?;
-                            state.checked_out_tree = cand_change.tree.clone();
-                        }
-                        state.current = Some(cand.clone());
-                        state.save(&repo)?;
-                        (repo.root().to_path_buf(), None)
-                    };
-                    (Some(cand.clone()), Some(run_dir), guard, None)
-                }
+        match &plan.outcome {
+            PlanOutcome::Culprit(_) | PlanOutcome::Ambiguous(_) => {
+                apply_plan_to_state(&repo, &mut state, &plan, false)?;
+                state.save(&repo)?;
+                let idx = super::open_index_read_only(&repo)?;
+                let output = build_output(&repo, &idx, &state, &plan, "run", "bisect run")?;
+                return emit_output(&output, ctx);
             }
-        };
-
-        if let Some(output) = finished_output {
-            return emit_output(&output, ctx);
+            PlanOutcome::NextCandidate(cand) => {
+                let (run_dir, guard) =
+                    prepare_automated_candidate(&repo, &mut state, cand, args.isolated)?;
+                (cand.clone(), run_dir, guard)
+            }
         }
+    };
 
-        let Some(candidate) = candidate else {
-            return Err(CliError::Bisect(
-                "internal bisect run state error".to_owned(),
-            ));
-        };
-        let Some(work_dir) = work_dir else {
-            return Err(CliError::Bisect(
-                "internal bisect run directory error".to_owned(),
-            ));
-        };
-
+    loop {
         // Repository lock is dropped while the test command executes so the
         // command may invoke read-only `ord` subcommands if needed.
         let mut cmd = pqvcs_cli_core::executable::command_for_script(program, Some(&work_dir))
@@ -400,33 +361,86 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
 
         let verdict = classify_bisect_exit_code(code)?;
 
-        let repo = ctx.open_repo(LockMode::Write)?;
-        let mut state = load_active_state(&repo)?;
-        apply_verdict(
-            repo.store(),
-            &mut state,
-            candidate,
-            verdict,
-            Some(i64::from(code)),
-        )?;
-        let plan = compute_plan(
-            repo.store(),
-            &state.bad,
-            &state.good_set(),
-            &state.skipped_set(),
-        )?;
-        let checkout_next = !args.isolated;
-        apply_plan_to_state(&repo, &mut state, &plan, checkout_next)?;
-        state.save(&repo)?;
+        let (next_candidate, next_work_dir, next_guard) = {
+            let repo = ctx.open_repo(LockMode::Write)?;
+            let mut state = load_active_state(&repo)?;
+            apply_verdict(
+                repo.store(),
+                &mut state,
+                candidate,
+                verdict,
+                Some(i64::from(code)),
+            )?;
+            let plan = compute_plan(
+                repo.store(),
+                &state.bad,
+                &state.good_set(),
+                &state.skipped_set(),
+            )?;
+            let checkout_next = !args.isolated;
+            apply_plan_to_state(&repo, &mut state, &plan, checkout_next)?;
+            state.save(&repo)?;
 
-        if matches!(
-            plan.outcome,
-            PlanOutcome::Culprit(_) | PlanOutcome::Ambiguous(_)
-        ) {
-            let idx = super::open_index_read_only(&repo)?;
-            let output = build_output(&repo, &idx, &state, &plan, "run", "bisect run")?;
-            return emit_output(&output, ctx);
+            match &plan.outcome {
+                PlanOutcome::Culprit(_) | PlanOutcome::Ambiguous(_) => {
+                    let idx = super::open_index_read_only(&repo)?;
+                    let output = build_output(&repo, &idx, &state, &plan, "run", "bisect run")?;
+                    return emit_output(&output, ctx);
+                }
+                PlanOutcome::NextCandidate(next_cand) => {
+                    let (run_dir, guard) = if args.isolated {
+                        let cand_change = load_change(repo.store(), next_cand)?;
+                        let iso = IsolatedDir::create()?;
+                        let folding = iso.probe_name_folding()?;
+                        materialize_tree_full(
+                            repo.store(),
+                            iso.path(),
+                            &cand_change.tree,
+                            folding,
+                        )?;
+                        let dir = iso.path().to_path_buf();
+                        (dir, Some(iso))
+                    } else {
+                        (repo.root().to_path_buf(), None)
+                    };
+                    (next_cand.clone(), run_dir, guard)
+                }
+            }
+        };
+
+        candidate = next_candidate;
+        work_dir = next_work_dir;
+        isolated_guard = next_guard;
+    }
+}
+
+fn prepare_automated_candidate(
+    repo: &Repo,
+    state: &mut BisectState,
+    cand: &ObjectId,
+    isolated: bool,
+) -> Result<(std::path::PathBuf, Option<IsolatedDir>), CliError> {
+    let cand_change = load_change(repo.store(), cand)?;
+    if isolated {
+        let iso = IsolatedDir::create()?;
+        let folding = iso.probe_name_folding()?;
+        materialize_tree_full(repo.store(), iso.path(), &cand_change.tree, folding)?;
+        let dir = iso.path().to_path_buf();
+        Ok((dir, Some(iso)))
+    } else {
+        if state.checked_out_tree != cand_change.tree {
+            materialize_tree_diff(
+                repo.store(),
+                repo.root(),
+                &state.checked_out_tree,
+                &cand_change.tree,
+                repo.config().name_folding(),
+            )?;
+            state.checked_out_tree = cand_change.tree;
         }
+        state.current = Some(cand.clone());
+        state.save(repo)?;
+        Ok((repo.root().to_path_buf(), None))
     }
 }
 
@@ -594,14 +608,12 @@ fn apply_verdict(
             state.add_good(target.clone());
         }
         StepVerdict::Bad => {
-            for good in &state.good {
-                if is_ancestor(store, &target, good)? {
-                    return Err(CliError::Bisect(format!(
-                        "cannot mark {} as bad because it is equal to or an ancestor of known good revision {}; your bisect state was kept; check your revisions or run 'ord bisect reset'",
-                        rev_prefix(&target),
-                        rev_prefix(good),
-                    )));
-                }
+            if let Some(good) = find_descendant_of(store, &target, &state.good)? {
+                return Err(CliError::Bisect(format!(
+                    "cannot mark {} as bad because it is equal to or an ancestor of known good revision {}; your bisect state was kept; check your revisions or run 'ord bisect reset'",
+                    rev_prefix(&target),
+                    rev_prefix(good),
+                )));
             }
             state.skipped.retain(|id| id != &target);
             state.bad = target.clone();

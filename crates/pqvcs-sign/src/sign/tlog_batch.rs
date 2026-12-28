@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 
 use crate::error::ToolError;
 use crate::output::{BatchOut, OutputMode};
@@ -25,6 +26,31 @@ pub(super) struct TlogItem<'a> {
     pub(super) sig_bytes: Vec<u8>,
 }
 
+/// Output locations for publishing a verified transparency log proof sidecar.
+pub(super) struct TlogPublishTarget<'a> {
+    pub(super) sig_path: &'a Path,
+    pub(super) dir: &'a Path,
+    pub(super) canonical_dir: &'a Path,
+}
+
+/// In-memory outcome of submitting one `.pqsig` statement to a transparency log
+/// and verifying its inclusion proof and signed checkpoint.
+pub(super) type TlogSubmissionOutcome = Result<(String, VerifiedTlogProof), ToolError>;
+
+/// Configuration for pipelined transparency log submission during batch staging.
+#[derive(Clone, Copy)]
+pub(super) struct TlogPipeline<'a> {
+    pub(super) url: &'a str,
+    pub(super) ca_bundle: Option<&'a Path>,
+}
+
+/// Verified `.pqsig` payload handed from a staging worker to a transparency log
+/// submission worker over the bounded pipeline channel.
+pub(super) struct PipelinedTlogJob {
+    pub(super) orig_idx: usize,
+    pub(super) sig_bytes: Vec<u8>,
+}
+
 pub(super) fn resolve_tlog_url(
     args: &SignArgs,
     env: &impl Fn(&str) -> Option<OsString>,
@@ -41,97 +67,105 @@ pub(super) fn resolve_tlog_url(
     }
 }
 
-fn submit_one_tlog(
-    url: &str,
-    item: &TlogItem<'_>,
-    ca_bundle: Option<&Path>,
-) -> Result<(PathBuf, VerifiedTlogProof), ToolError> {
-    let (proof_json, verified) = submit_statement_to_tlog(url, &item.sig_bytes, ca_bundle)?;
-    let proof_path = default_tlog_proof_path(item.sig_path);
-    write_tlog_proof_atomic_nosync(&proof_path, &proof_json)?;
-    Ok((proof_path, verified))
-}
-
-pub(super) fn submit_and_publish_tlog_batch(
-    url: &str,
-    items: &[TlogItem<'_>],
-    ca_bundle: Option<&Path>,
-    mode: OutputMode,
-    out: &mut BatchOut,
-) -> Result<(), ToolError> {
-    if items.is_empty() {
-        return Ok(());
-    }
-    let workers = std::thread::available_parallelism()
+fn tlog_worker_count(item_count: usize) -> usize {
+    std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
         .min(MAX_TLOG_WORKERS)
-        .min(items.len())
-        .max(1);
+        .min(item_count)
+        .max(1)
+}
 
-    let outcomes: Vec<Result<(PathBuf, VerifiedTlogProof), ToolError>> = if workers <= 1 {
-        items
-            .iter()
-            .map(|item| submit_one_tlog(url, item, ca_bundle))
-            .collect()
-    } else {
-        let next = AtomicUsize::new(0);
-        let worker_results = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers.saturating_sub(1))
-                .map(|_| {
-                    let next = &next;
-                    scope.spawn(move || {
-                        let mut local = Vec::new();
-                        loop {
-                            let idx = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(item) = items.get(idx) else {
-                                break;
-                            };
-                            local.push((idx, submit_one_tlog(url, item, ca_bundle)));
-                        }
-                        local
-                    })
-                })
-                .collect();
-            let mut all = Vec::with_capacity(workers);
-            let mut local = Vec::new();
-            loop {
-                let idx = next.fetch_add(1, Ordering::Relaxed);
-                let Some(item) = items.get(idx) else {
-                    break;
-                };
-                local.push((idx, submit_one_tlog(url, item, ca_bundle)));
+fn run_pipelined_tlog_worker(
+    pipeline: TlogPipeline<'_>,
+    rx: &Mutex<mpsc::Receiver<PipelinedTlogJob>>,
+) -> Vec<(usize, TlogSubmissionOutcome)> {
+    let mut local = Vec::new();
+    loop {
+        let job = {
+            let Ok(guard) = rx.lock() else {
+                break;
+            };
+            match guard.recv() {
+                Ok(job) => job,
+                Err(_) => break,
             }
-            all.push(local);
-            for handle in handles {
-                match handle.join() {
-                    Ok(res) => all.push(res),
-                    Err(payload) => std::panic::resume_unwind(payload),
-                }
-            }
-            all
-        });
-        let mut slots: Vec<Option<Result<(PathBuf, VerifiedTlogProof), ToolError>>> =
-            std::iter::repeat_with(|| None).take(items.len()).collect();
-        for batch in worker_results {
-            for (idx, outcome) in batch {
-                if let Some(slot) = slots.get_mut(idx) {
-                    *slot = Some(outcome);
-                }
+        };
+        let outcome = submit_statement_to_tlog(pipeline.url, &job.sig_bytes, pipeline.ca_bundle);
+        local.push((job.orig_idx, outcome));
+    }
+    local
+}
+
+pub(super) type TlogWorkerHandle<'scope> =
+    std::thread::ScopedJoinHandle<'scope, Vec<(usize, TlogSubmissionOutcome)>>;
+
+pub(super) fn spawn_pipelined_tlog_workers<'scope, 'env>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    pipeline: TlogPipeline<'env>,
+    item_count: usize,
+) -> (
+    mpsc::SyncSender<PipelinedTlogJob>,
+    Vec<TlogWorkerHandle<'scope>>,
+) {
+    let tlog_workers = tlog_worker_count(item_count);
+    let (tx, rx) = mpsc::sync_channel::<PipelinedTlogJob>(tlog_workers.saturating_mul(2));
+    let rx = Arc::new(Mutex::new(rx));
+    let handles = (0..tlog_workers)
+        .map(|_| {
+            let rx = Arc::clone(&rx);
+            scope.spawn(move || run_pipelined_tlog_worker(pipeline, &rx))
+        })
+        .collect();
+    drop(rx);
+    (tx, handles)
+}
+
+pub(super) fn join_pipelined_tlog_workers(
+    total: usize,
+    handles: Vec<TlogWorkerHandle<'_>>,
+) -> Vec<TlogSubmissionOutcome> {
+    let mut results = Vec::with_capacity(handles.len());
+    for handle in handles {
+        match handle.join() {
+            Ok(res) => results.push(res),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+    collect_tlog_outcomes(total, results)
+}
+
+fn collect_tlog_outcomes(
+    total: usize,
+    worker_results: Vec<Vec<(usize, TlogSubmissionOutcome)>>,
+) -> Vec<TlogSubmissionOutcome> {
+    let mut slots: Vec<Option<TlogSubmissionOutcome>> =
+        std::iter::repeat_with(|| None).take(total).collect();
+    for batch in worker_results {
+        for (idx, outcome) in batch {
+            if let Some(slot) = slots.get_mut(idx) {
+                *slot = Some(outcome);
             }
         }
-        slots
-            .into_iter()
-            .map(|slot| {
-                slot.unwrap_or_else(|| {
-                    Err(ToolError::TlogVerification(
-                        "tlog worker did not produce a result".to_owned(),
-                    ))
-                })
+    }
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.unwrap_or_else(|| {
+                Err(ToolError::TlogVerification(
+                    "tlog worker did not produce a result".to_owned(),
+                ))
             })
-            .collect()
-    };
+        })
+        .collect()
+}
 
+pub(super) fn publish_tlog_outcomes<'a>(
+    targets: impl IntoIterator<Item = TlogPublishTarget<'a>>,
+    outcomes: Vec<TlogSubmissionOutcome>,
+    mode: OutputMode,
+    out: &mut BatchOut,
+) -> Result<(), ToolError> {
     struct TlogDirGroup<'a> {
         canonical_dir: &'a Path,
         dir: &'a Path,
@@ -142,20 +176,30 @@ pub(super) fn submit_and_publish_tlog_batch(
     let mut succeeded: Vec<(PathBuf, VerifiedTlogProof)> = Vec::with_capacity(outcomes.len());
     let mut first_err: Option<ToolError> = None;
 
-    for (item, outcome) in items.iter().zip(outcomes) {
+    for (target, outcome) in targets.into_iter().zip(outcomes) {
         match outcome {
-            Ok((proof_path, verified)) => {
-                if !dir_groups
-                    .iter()
-                    .any(|g| g.canonical_dir == item.canonical_dir)
-                {
-                    dir_groups.push(TlogDirGroup {
-                        canonical_dir: item.canonical_dir,
-                        dir: item.dir,
-                        first_proof: proof_path.clone(),
-                    });
+            Ok((proof_json, verified)) => {
+                let proof_path = default_tlog_proof_path(target.sig_path);
+                match write_tlog_proof_atomic_nosync(&proof_path, &proof_json) {
+                    Ok(()) => {
+                        if !dir_groups
+                            .iter()
+                            .any(|g| g.canonical_dir == target.canonical_dir)
+                        {
+                            dir_groups.push(TlogDirGroup {
+                                canonical_dir: target.canonical_dir,
+                                dir: target.dir,
+                                first_proof: proof_path.clone(),
+                            });
+                        }
+                        succeeded.push((proof_path, verified));
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
                 }
-                succeeded.push((proof_path, verified));
             }
             Err(e) => {
                 if first_err.is_none() {
@@ -196,4 +240,79 @@ pub(super) fn submit_and_publish_tlog_batch(
         }
     }
     Ok(())
+}
+
+pub(super) fn submit_and_publish_tlog_batch(
+    url: &str,
+    items: &[TlogItem<'_>],
+    ca_bundle: Option<&Path>,
+    mode: OutputMode,
+    out: &mut BatchOut,
+) -> Result<(), ToolError> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let workers = tlog_worker_count(items.len());
+
+    let outcomes: Vec<TlogSubmissionOutcome> = if workers <= 1 {
+        items
+            .iter()
+            .map(|item| submit_statement_to_tlog(url, &item.sig_bytes, ca_bundle))
+            .collect()
+    } else {
+        let next = AtomicUsize::new(0);
+        let worker_results = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers.saturating_sub(1))
+                .map(|_| {
+                    let next = &next;
+                    scope.spawn(move || {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(item) = items.get(idx) else {
+                                break;
+                            };
+                            local.push((
+                                idx,
+                                submit_statement_to_tlog(url, &item.sig_bytes, ca_bundle),
+                            ));
+                        }
+                        local
+                    })
+                })
+                .collect();
+            let mut all = Vec::with_capacity(workers);
+            let mut local = Vec::new();
+            loop {
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(idx) else {
+                    break;
+                };
+                local.push((
+                    idx,
+                    submit_statement_to_tlog(url, &item.sig_bytes, ca_bundle),
+                ));
+            }
+            all.push(local);
+            for handle in handles {
+                match handle.join() {
+                    Ok(res) => all.push(res),
+                    Err(payload) => std::panic::resume_unwind(payload),
+                }
+            }
+            all
+        });
+        collect_tlog_outcomes(items.len(), worker_results)
+    };
+
+    publish_tlog_outcomes(
+        items.iter().map(|item| TlogPublishTarget {
+            sig_path: item.sig_path,
+            dir: item.dir,
+            canonical_dir: item.canonical_dir,
+        }),
+        outcomes,
+        mode,
+        out,
+    )
 }

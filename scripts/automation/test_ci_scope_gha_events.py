@@ -2,6 +2,7 @@ import json
 import os
 import unittest
 
+from ci_scope_gha_events_cancelled_test import CiScopeGhaEventsCancelledMixin
 from ci_scope_test_support import (
     CiScopeTestBase,
     ZERO_OID,
@@ -11,7 +12,7 @@ from ci_scope_test_support import (
 )
 
 
-class CiScopeGhaEventsTest(CiScopeTestBase):
+class CiScopeGhaEventsTest(CiScopeGhaEventsCancelledMixin, CiScopeTestBase):
     def test_schedule_and_workflow_dispatch_fail_open(self) -> None:
         repo, head = self.init_repo()
         for mode in ("check", "codeql"):
@@ -160,7 +161,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
                 "linux_rust": "false",
                 "windows_rust": "false",
                 "actions": "true",
-                "cache_pruning": "true",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
@@ -194,7 +195,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
                 "linux_rust": "false",
                 "windows_rust": "false",
                 "actions": "true",
-                "cache_pruning": "true",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
@@ -318,7 +319,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
             },
             mode="check",
         )
-        self.assertEqual(wf_out, expected_check_outputs(True, True, cache_pruning=True))
+        self.assertEqual(wf_out, expected_check_outputs(True, True))
 
     def test_check_mode_gha_os_scoped_and_excluded_paths(self) -> None:
         repo, base = self.init_repo()
@@ -359,7 +360,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
                 mode="check",
             ),
             expected_check_outputs(
-                True, False, linux_rust=False, windows_rust=True, cache_pruning=True
+                True, False, linux_rust=False, windows_rust=True
             ),
         )
 
@@ -379,7 +380,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
                 mode="check",
             ),
             expected_check_outputs(
-                True, False, linux_rust=True, windows_rust=False, cache_pruning=True
+                True, False, linux_rust=True, windows_rust=False
             ),
         )
 
@@ -395,7 +396,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
                 mode="check",
             ),
             expected_check_outputs(
-                True, False, linux_rust=True, windows_rust=True, cache_pruning=True
+                True, False, linux_rust=True, windows_rust=True
             ),
         )
 
@@ -602,7 +603,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "true",
-                "cache_pruning": "true",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )

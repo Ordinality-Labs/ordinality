@@ -69,10 +69,14 @@ proptest! {
             }
         }
 
-        // Storing again changed nothing on disk.
+        // Storing again changed nothing on disk and still round-trips identically.
         for bytes in &seq {
-            let id = fs.put(bytes).unwrap();
-            prop_assert_eq!(&std::fs::read(fs.object_path(&id)).unwrap(), bytes);
+            let id = pqvcs_kernel::hash::ObjectId::of_encoded(alg, bytes);
+            let before = std::fs::read(fs.object_path(&id)).unwrap();
+            let id_again = fs.put(bytes).unwrap();
+            prop_assert_eq!(&id_again, &id);
+            prop_assert_eq!(&std::fs::read(fs.object_path(&id)).unwrap(), &before);
+            prop_assert_eq!(&fs.get(&id).unwrap(), bytes);
         }
 
         // Batched FsStore writes match single-object puts and round-trip cleanly.

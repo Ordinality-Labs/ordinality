@@ -3,8 +3,8 @@
 //! recording so `ord undo` and `ord verify` work cleanly.
 
 use std::collections::{HashMap, HashSet};
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -13,7 +13,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::editor::{prompt_message_with, prompt_raw_with, resolve_editor_for_repo};
+use super::editor::{prompt_message_with, prompt_raw_with, resolve_interactive_editor_for_repo};
 use super::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
     load_change, load_current_view, parents_tree, reachable_children, resolve_revisions,
@@ -32,12 +32,14 @@ use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
 use crate::keys::LazySigner;
-use crate::ops::record;
+use crate::ops::PendingOp;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+
+const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interactive', or re-run in an interactive terminal without '--non-interactive'";
 
 fn first_line_summary(description: &[u8]) -> String {
     let text = String::from_utf8_lossy(description);
@@ -68,6 +70,17 @@ fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), C
                     .to_owned(),
             ));
         }
+        let editor_spec = if args.interactive {
+            Some(resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                io::stdin().is_terminal(),
+                "ord rebase -i/--interactive",
+                REBASE_INTERACTIVE_HINT,
+            )?)
+        } else {
+            None
+        };
         let mut idx = super::open_index_write(&repo)?;
         let key_store = crate::keys::device_key_store()?;
         let signer =
@@ -112,12 +125,6 @@ fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), C
             ensure_no_existing_conflicts(&mut cache, oid, &change, active_wc, "rebase")?;
             commits_with_summaries.push((oid.clone(), first_line_summary(&change.description)));
         }
-
-        let editor_spec = if args.interactive {
-            Some(resolve_editor_for_repo(&repo)?)
-        } else {
-            None
-        };
 
         (
             editor_spec,
@@ -286,32 +293,34 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let original_wc_tree = load_change(repo.store(), &original_wc_rev)?.tree;
 
     let needs_checkout = current_wc_tree != original_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &current_wc_tree, &original_wc_tree)?;
-    }
-    let op = record(
+    let batch = repo.store().batch();
+    batch.put(&original_view.encode()?)?;
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        op_type::RESTORE,
-        &original_view,
-        std::slice::from_ref(&original_wc_rev),
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &current_wc_tree,
+            to: &original_wc_tree,
+            ops: &[PendingOp {
+                op_type: op_type::RESTORE,
+                view: &original_view,
+                created: std::slice::from_ref(&original_wc_rev),
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
     )?;
-    if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
-            &current_wc_tree,
-            &original_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    let op = tx_result.op;
+    if let Some(wc_state) = tx_result.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_result.cached_trees {
+        bridge.set_cached_trees(cached_trees);
     }
     remove_state(&repo)?;
     write_stdout(ctx, "aborted interactive rebase\n")
@@ -322,17 +331,139 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
 }
 
+fn is_non_interactive_step(step: &TodoStep) -> bool {
+    matches!(
+        step,
+        TodoStep::Pick(_) | TodoStep::Fixup(_) | TodoStep::Drop(_)
+    )
+}
+
+enum BatchConflict {
+    Pick(ObjectId),
+    Fixup(ObjectId),
+}
+
+fn execute_non_interactive_batch(
+    state: &mut RebaseState,
+    ctx: &RunContext,
+) -> Result<Option<BatchConflict>, CliError> {
+    let repo = ctx.open_repo(LockMode::Write)?;
+    let hash_alg = repo.config().hash;
+    repo.with_store_batch(|batch| {
+        let mut cache = TreeCache::new(batch);
+        while state.remaining.front().is_some_and(is_non_interactive_step) {
+            let Some(step) = state.remaining.pop_front() else {
+                break;
+            };
+            match step {
+                TodoStep::Drop(oid) => {
+                    state.rewritten.insert(oid, state.current_head.clone());
+                }
+                TodoStep::Pick(oid) => {
+                    let old_change = load_change(batch, &oid)?;
+                    let now = SystemClock.now();
+                    let (new_id, conflicts) = replay_revision(
+                        &mut cache,
+                        hash_alg,
+                        &oid,
+                        &old_change,
+                        vec![state.current_head.clone()],
+                        now,
+                    )?;
+                    state.current_head = new_id.clone();
+                    state.had_commit_step = true;
+                    state.rewritten.insert(oid, new_id.clone());
+                    state.created.push(new_id.clone());
+                    if !conflicts.is_empty() {
+                        return Ok(Some(BatchConflict::Pick(new_id)));
+                    }
+                }
+                TodoStep::Fixup(oid) => {
+                    if !state.had_commit_step {
+                        return Err(CliError::Integrate(
+                            "cannot squash or fixup without a previous commit in the todo list"
+                                .to_owned(),
+                        ));
+                    }
+                    let prev_change = load_change(batch, &state.current_head)?;
+                    let src_change = load_change(batch, &oid)?;
+                    let src_parent_tree = parents_tree(
+                        &mut cache,
+                        hash_alg,
+                        &src_change.parents,
+                        ConflictOrigin::Rebase,
+                    )?
+                    .tree;
+                    let (merged_tree, conflicts) = if src_parent_tree == prev_change.tree {
+                        (src_change.tree.clone(), Vec::new())
+                    } else {
+                        let merged = tree_merge::merge_trees_with_cache(
+                            &mut cache,
+                            hash_alg,
+                            &src_parent_tree,
+                            &prev_change.tree,
+                            &src_change.tree,
+                            ConflictOrigin::Rebase,
+                        )?;
+                        (merged.tree, merged.conflicts)
+                    };
+                    let folded = Change {
+                        id: prev_change.id,
+                        parents: prev_change.parents,
+                        predecessors: vec![state.current_head.clone(), oid.clone()],
+                        tree: merged_tree,
+                        description: prev_change.description,
+                        time: SystemClock.now(),
+                    };
+                    let folded_id = batch.put(&folded.encode()?)?;
+                    let old_head = state.current_head.clone();
+                    state.current_head = folded_id.clone();
+                    for mapped in state.rewritten.values_mut() {
+                        if *mapped == old_head {
+                            *mapped = folded_id.clone();
+                        }
+                    }
+                    state.rewritten.insert(oid, folded_id.clone());
+                    state.created.push(folded_id.clone());
+                    if !conflicts.is_empty() {
+                        return Ok(Some(BatchConflict::Fixup(folded_id)));
+                    }
+                }
+                _ => unreachable!("guarded by is_non_interactive_step"),
+            }
+        }
+        Ok(None)
+    })
+}
+
 fn execute_todo_state(
     mut state: RebaseState,
     force: bool,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
-    while let Some(step) = state.remaining.pop_front() {
-        match step {
-            TodoStep::Drop(oid) => {
-                state.rewritten.insert(oid, state.current_head.clone());
+    while let Some(next) = state.remaining.front() {
+        if is_non_interactive_step(next) {
+            if let Some(conflict) = execute_non_interactive_batch(&mut state, ctx)? {
+                pause_rebase(&state, force, ctx)?;
+                return Err(match conflict {
+                    BatchConflict::Pick(final_id) => CliError::Integrate(format!(
+                        "conflict while rebasing {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
+                        rev_prefix(&final_id)
+                    )),
+                    BatchConflict::Fixup(folded_id) => CliError::Integrate(format!(
+                        "conflict while squashing into {}; resolve conflicts and run 'ord rebase --continue' or 'ord rebase --abort'",
+                        rev_prefix(&folded_id)
+                    )),
+                });
             }
-            TodoStep::Pick(ref oid) | TodoStep::Reword(ref oid) | TodoStep::Edit(ref oid) => {
+            continue;
+        }
+
+        let Some(step) = state.remaining.pop_front() else {
+            break;
+        };
+        match step {
+            TodoStep::Reword(ref oid) | TodoStep::Edit(ref oid) => {
                 let oid = oid.clone();
                 let is_reword = matches!(step, TodoStep::Reword(_));
                 let is_edit = matches!(step, TodoStep::Edit(_));
@@ -355,7 +486,13 @@ fn execute_todo_state(
                     })?;
                     let new_change = load_change(repo.store(), &new_id)?;
                     let spec = if is_reword {
-                        Some(resolve_editor_for_repo(&repo)?)
+                        Some(resolve_interactive_editor_for_repo(
+                            &repo,
+                            ctx,
+                            io::stdin().is_terminal(),
+                            "ord rebase -i/--interactive (reword)",
+                            REBASE_INTERACTIVE_HINT,
+                        )?)
                     } else {
                         None
                     };
@@ -399,15 +536,13 @@ fn execute_todo_state(
                     );
                 }
             }
-            TodoStep::Squash(ref oid) | TodoStep::Fixup(ref oid) => {
-                let oid = oid.clone();
+            TodoStep::Squash(oid) => {
                 if !state.had_commit_step {
                     return Err(CliError::Integrate(
                         "cannot squash or fixup without a previous commit in the todo list"
                             .to_owned(),
                     ));
                 }
-                let is_squash = matches!(step, TodoStep::Squash(_));
                 let (prev_change, merged_tree, conflicts, combined_template, editor_spec) = {
                     let repo = ctx.open_repo(LockMode::Write)?;
                     let hash_alg = repo.config().hash;
@@ -445,19 +580,18 @@ fn execute_todo_state(
                     } else {
                         format!("{prev_msg}\n\n{src_msg}")
                     };
-                    let spec = if is_squash {
-                        Some(resolve_editor_for_repo(&repo)?)
-                    } else {
-                        None
-                    };
+                    let spec = resolve_interactive_editor_for_repo(
+                        &repo,
+                        ctx,
+                        io::stdin().is_terminal(),
+                        "ord rebase -i/--interactive (squash)",
+                        REBASE_INTERACTIVE_HINT,
+                    )?;
                     (prev_change, merged_tree, conflicts, combined_template, spec)
                 };
 
-                let final_description = if let Some(spec) = editor_spec {
-                    prompt_message_with(&spec, &combined_template)?.into_bytes()
-                } else {
-                    prev_change.description.clone()
-                };
+                let final_description =
+                    prompt_message_with(&editor_spec, &combined_template)?.into_bytes();
 
                 let folded_id = {
                     let repo = ctx.open_repo(LockMode::Write)?;
@@ -506,6 +640,9 @@ fn execute_todo_state(
                     )));
                 }
             }
+            TodoStep::Pick(_) | TodoStep::Fixup(_) | TodoStep::Drop(_) => {
+                unreachable!("handled by execute_non_interactive_batch");
+            }
         }
     }
 
@@ -534,19 +671,11 @@ fn materialize_tree_for_exec(
 }
 
 fn run_shell_command(work_root: &Path, cmd: &str) -> Result<std::process::ExitStatus, CliError> {
-    #[cfg(windows)]
-    let mut command = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", cmd]);
-        c
-    };
-    #[cfg(not(windows))]
-    let mut command = {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd]);
-        c
-    };
-    command.current_dir(work_root).status().map_err(|source| {
+    let mut command =
+        pqvcs_cli_core::executable::shell_command(cmd, Some(work_root)).map_err(|source| {
+            CliError::Integrate(format!("failed to run exec command '{cmd}': {source}"))
+        })?;
+    command.status().map_err(|source| {
         CliError::Integrate(format!("failed to run exec command '{cmd}': {source}"))
     })
 }
@@ -565,32 +694,35 @@ fn pause_rebase(state: &RebaseState, force: bool, ctx: &RunContext) -> Result<()
     let next_view =
         view.with_workspace_revision(repo.workspace_name().as_bytes(), state.current_head.clone())?;
 
-    let needs_checkout = old_wc_tree != target_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &old_wc_tree, &target_tree)?;
-    }
     let (pause_op_kind, pause_outputs): (u64, Vec<ObjectId>) = if state.created.is_empty() {
         (op_type::RESTORE, vec![state.current_head.clone()])
     } else {
         (op_type::REBASE, state.created.clone())
     };
-    let op = record(
+    let needs_checkout = old_wc_tree != target_tree;
+    let batch = repo.store().batch();
+    batch.put(&next_view.encode()?)?;
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        pause_op_kind,
-        &next_view,
-        &pause_outputs,
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &old_wc_tree,
+            to: &target_tree,
+            ops: &[PendingOp {
+                op_type: pause_op_kind,
+                view: &next_view,
+                created: &pause_outputs,
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: None,
+            cached_trees: None,
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
     )?;
-    if needs_checkout {
-        checkout::checkout(&repo, &mut idx, &signer, &old_wc_tree, &target_tree).map_err(
-            |source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            },
-        )?;
-    }
+    let op = tx_result.op;
     save_state(&repo, state)?;
     super::finish_with_context(&repo, &mut idx, &signer, None).map_err(|source| {
         CliError::RecordedThenFailed {
@@ -617,6 +749,7 @@ fn finish_interactive_rebase(
     let base_view = load_view(repo.store(), &state.original_view_id)?;
     let head_change = load_change(repo.store(), &state.current_head)?;
 
+    let batch = repo.store().batch();
     let final_wc_rev = if let Some(orig_empty_wc) = state.trailing_empty_wc.take() {
         let new_wc_change = Change {
             id: ChangeId::random()?,
@@ -626,7 +759,7 @@ fn finish_interactive_rebase(
             description: Vec::new(),
             time: SystemClock.now(),
         };
-        let new_wc_id = repo.store().put(&new_wc_change.encode()?)?;
+        let new_wc_id = batch.put(&new_wc_change.encode()?)?;
         state.rewritten.insert(orig_empty_wc, new_wc_id.clone());
         state.created.push(new_wc_id.clone());
         new_wc_id
@@ -643,36 +776,36 @@ fn finish_interactive_rebase(
                 .unwrap_or_else(|| id.clone())
         })
         .with_workspace_revision(repo.workspace_name().as_bytes(), final_wc_rev.clone())?;
+    batch.put(&next_view.encode()?)?;
 
-    let new_wc_tree = load_change(repo.store(), &final_wc_rev)?.tree;
+    let new_wc_tree = head_change.tree;
     let needs_checkout = old_wc_tree != new_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &old_wc_tree, &new_wc_tree)?;
-    }
-
     let (final_op_kind, final_outputs): (u64, Vec<ObjectId>) = if state.created.is_empty() {
         (op_type::RESTORE, vec![final_wc_rev.clone()])
     } else {
         (op_type::REBASE, state.created.clone())
     };
-    let op = record(
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        final_op_kind,
-        &next_view,
-        &final_outputs,
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &old_wc_tree,
+            to: &new_wc_tree,
+            ops: &[PendingOp {
+                op_type: final_op_kind,
+                view: &next_view,
+                created: &final_outputs,
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: None,
+            cached_trees: None,
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
     )?;
-
-    if needs_checkout {
-        checkout::checkout(&repo, &mut idx, &signer, &old_wc_tree, &new_wc_tree).map_err(
-            |source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            },
-        )?;
-    }
+    let op = tx_result.op;
     remove_state(&repo)?;
 
     let rebased_count = state.created.len();

@@ -8,9 +8,11 @@ use std::fmt::Write as _;
 
 use pqvcs_cli_engine::commands::{finish_sync_with_context, open_index_write, prepare_sync};
 use pqvcs_cli_git::git::remotes::{
-    branches_needing_export, collect_stack_branches, current_attached_branch, resolve_remote_trunk,
+    branches_needing_export, current_attached_branch, filter_pushable_stack_branches,
+    resolve_remote_trunk,
 };
 use pqvcs_cli_git::git::GitUnavailablePolicy;
+use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 
 use super::proof::{
@@ -25,14 +27,18 @@ use super::PrCreateArgs;
 use crate::commands::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::forge::parallel::{run_bounded_parallel_with_progress, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
-    adapter_for, validate_branch_name, ChangeRequestSummary, CreateChangeRequest,
-    EditChangeRequest, ForgeTarget, PlannedForgeOp,
+    adapter_for, validate_branch_name, ChangeRequestSummary, ChangeRequestView,
+    CreateChangeRequest, EditChangeRequest, ForgeTarget, PlannedForgeOp,
 };
 use crate::git::binary::Git;
 use crate::json::{self, Json};
 use crate::repo::LockMode;
+
+/// Page size for the batched open-PR lookup in `ord pr create --stack`.
+const OPEN_PR_LIST_LIMIT: usize = 100;
 
 /// One planned branch item in a single or stacked `ord pr create`.
 #[derive(Debug, Clone)]
@@ -87,49 +93,22 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     let overrides = args.overrides.to_overrides();
     let attach_proof = args.attach_proof || args.proof.is_some();
     let explicit_proof_path = args.proof.as_deref().map(|p| ctx.resolve_external(p));
-
-    // Pre-export check for `--push`: when Ordinality has unexported commits on
-    // any branch to be pushed, run the `pqvcs-cli-git` export flow under
-    // `LockMode::Write` and release the lock before any network / forge CLI.
-    if args.push && !args.dry_run {
-        let needs_export = {
-            let repo = ctx.open_repo(LockMode::Read)?;
-            if !crate::git::colocate::is_colocated(&repo) {
-                return Err(CliError::NotColocated);
-            }
-            let git = Git::find(repo.root()).map_err(|reason| CliError::Git {
-                command: "git".to_owned(),
-                status: None,
-                stderr: reason.0.to_owned(),
-            })?;
-            let (_target, remote_opt) = resolve_from_git(&git, &overrides)?;
-            let remote = remote_opt.unwrap_or_else(|| "origin".to_owned());
-            let idx = open_index_read_only(&repo)?;
-            let candidate_branches = if args.stack {
-                collect_stack_branches(&repo, &idx, &git, &remote, false)?
-            } else if let Some(head) = args.head.as_deref() {
-                validate_branch_name(head)?;
-                vec![head.to_owned()]
-            } else if let Some(head) = current_attached_branch(&git) {
-                vec![head]
-            } else {
-                Vec::new()
-            };
-            let stale = branches_needing_export(&repo, &idx, &git, &candidate_branches)?;
-            !stale.is_empty() || crate::git::sync::has_pending_export(&repo)
-        };
-        if needs_export {
-            export_colocated_git(ctx)?;
-        }
-    }
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase(if args.stack {
+        "planning pull request stack..."
+    } else {
+        "planning pull request..."
+    });
 
     // Phase 1: open repository under LockMode::Read, gather all local metadata
     // (target, trunk, stack order, descriptions, unpushed branches, verified
     // .ocp proof summaries), and drop the lock before any network / forge CLI.
-    let repo = ctx.open_repo(LockMode::Read)?;
+    // For `--push` (without `--dry-run`), check whether any candidate branch
+    // needs export; only release the read lock, export under LockMode::Write,
+    // and re-read when an export is actually required.
+    let mut repo = ctx.open_repo(LockMode::Read)?;
     let repo_root = repo.root().to_path_buf();
-    let colocated = crate::git::colocate::is_colocated(&repo);
-    if !colocated {
+    if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
     let git = Git::find(&repo_root).map_err(|reason| CliError::Git {
@@ -139,7 +118,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     })?;
     let (target, remote_opt) = resolve_from_git(&git, &overrides)?;
     let remote = remote_opt.unwrap_or_else(|| "origin".to_owned());
-    let idx = open_index_read_only(&repo)?;
+    let mut idx = open_index_read_only(&repo)?;
     let trunk = match args.base.as_deref() {
         Some(base) => {
             validate_branch_name(base)?;
@@ -152,7 +131,22 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     let mut push_branches = Vec::new();
 
     if args.stack {
-        let stack = collect_ordered_stack(&repo, &idx, &git, &remote, &trunk)?;
+        let mut stack = collect_ordered_stack(&repo, &idx, &git, &remote, &trunk)?;
+        if args.push && !args.dry_run {
+            let candidate_branches: Vec<String> =
+                stack.iter().map(|entry| entry.head_ref.clone()).collect();
+            let stale = branches_needing_export(&repo, &idx, &git, &candidate_branches)?;
+            if !stale.is_empty() || crate::git::sync::has_pending_export(&repo) {
+                drop(idx);
+                drop(repo);
+                progress.phase("exporting commits to git...");
+                export_colocated_git(ctx)?;
+                progress.phase("planning pull request stack...");
+                repo = ctx.open_repo(LockMode::Read)?;
+                idx = open_index_read_only(&repo)?;
+                stack = collect_ordered_stack(&repo, &idx, &git, &remote, &trunk)?;
+            }
+        }
         if stack.is_empty() {
             return Err(CliError::Forge(
                 "no local stack branches found ahead of trunk; create a branch and save changes first"
@@ -160,9 +154,18 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             ));
         }
         if args.push {
-            push_branches = collect_stack_branches(&repo, &idx, &git, &remote, false)?;
+            let ordered_branches: Vec<(String, _)> = stack
+                .iter()
+                .map(|entry| (entry.head_ref.clone(), entry.revision.clone()))
+                .collect();
+            push_branches =
+                filter_pushable_stack_branches(&repo, &idx, &git, &remote, &ordered_branches)?;
         }
-        for entry in stack {
+        let stack_total = u64::try_from(stack.len()).unwrap_or(u64::MAX);
+        if attach_proof {
+            progress.phase_with_count("verifying proof bundles...", 0, Some(stack_total));
+        }
+        for (stack_idx, entry) in stack.into_iter().enumerate() {
             validate_branch_name(&entry.head_ref)?;
             validate_branch_name(&entry.base_ref)?;
             let (default_title, default_body) =
@@ -181,6 +184,8 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                     entry.git_head.as_deref(),
                     explicit_proof_path.as_deref(),
                 )?;
+                let done = u64::try_from(stack_idx.saturating_add(1)).unwrap_or(u64::MAX);
+                progress.set_count(done, Some(stack_total));
                 append_proof_summary(&mut body, &summary);
                 let digest = summary.proof_digest.clone();
                 (Some(digest), Some(summary))
@@ -200,6 +205,26 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             });
         }
     } else {
+        if args.push && !args.dry_run {
+            let candidate_branches = if let Some(head) = args.head.as_deref() {
+                validate_branch_name(head)?;
+                vec![head.to_owned()]
+            } else if let Some(head) = current_attached_branch(&git) {
+                vec![head]
+            } else {
+                Vec::new()
+            };
+            let stale = branches_needing_export(&repo, &idx, &git, &candidate_branches)?;
+            if !stale.is_empty() || crate::git::sync::has_pending_export(&repo) {
+                drop(idx);
+                drop(repo);
+                progress.phase("exporting commits to git...");
+                export_colocated_git(ctx)?;
+                progress.phase("planning pull request...");
+                repo = ctx.open_repo(LockMode::Read)?;
+                idx = open_index_read_only(&repo)?;
+            }
+        }
         let head_ref = match args.head.as_deref() {
             Some(head) => head.to_owned(),
             None => current_attached_branch(&git).ok_or_else(|| {
@@ -224,6 +249,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         let title = args.title.clone().unwrap_or(default_title);
         let mut body = args.body.clone().unwrap_or(default_body);
         let (proof_digest, proof_summary) = if attach_proof {
+            progress.phase("verifying proof bundle...");
             let summary = load_and_verify_proof_for_branch(
                 &repo_root,
                 &head_ref,
@@ -274,6 +300,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 }
             })
             .collect();
+        progress.finish();
         return render_create_output(
             ctx,
             &target,
@@ -287,6 +314,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
 
     // Optional push of unpushed branches before opening requests.
     if args.push && !push_branches.is_empty() {
+        progress.phase("pushing branches to remote...");
         let mut git_args: Vec<&OsStr> = vec![OsStr::new("push"), OsStr::new("--force-with-lease")];
         git_args.push(OsStr::new(remote.as_str()));
         for branch in &push_branches {
@@ -295,22 +323,79 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         let _ = git.run(&git_args, b"")?;
     }
 
-    // For `--stack`, look up each head branch directly on the forge so
-    // repositories with >100 open PRs never miss existing PRs or create duplicates.
+    // For `--stack`, fetch open PRs in one batched list call and index by head_ref.
+    // If the list reaches its limit (100), fall back to bounded parallel
+    // `find_by_head` queries only for unmatched stack branches so repositories
+    // with >100 open PRs never miss existing PRs or create duplicates.
     let mut existing_by_head: BTreeMap<String, ChangeRequestSummary> = BTreeMap::new();
     if args.stack {
-        for item in &planned {
-            let matches = adapter.find_by_head(&target, &item.request.head_ref, "open")?;
-            if let Some(existing) = matches.into_iter().max_by_key(|pr| pr.number) {
-                existing_by_head.insert(item.request.head_ref.clone(), existing);
+        progress.phase("checking existing pull requests...");
+        let open_prs = adapter.list(&target, "open", OPEN_PR_LIST_LIMIT)?;
+        let hit_limit = open_prs.len() >= OPEN_PR_LIST_LIMIT;
+        for pr in open_prs {
+            let should_replace = existing_by_head
+                .get(&pr.head_ref)
+                .is_none_or(|cur| pr.number > cur.number);
+            if should_replace {
+                existing_by_head.insert(pr.head_ref.clone(), pr);
+            }
+        }
+        if hit_limit {
+            let unmatched: Vec<&str> = planned
+                .iter()
+                .filter(|item| !existing_by_head.contains_key(&item.request.head_ref))
+                .map(|item| item.request.head_ref.as_str())
+                .collect();
+            if !unmatched.is_empty() {
+                let unmatched_total = u64::try_from(unmatched.len()).unwrap_or(u64::MAX);
+                progress.phase_with_count(
+                    "querying forge pull requests...",
+                    0,
+                    Some(unmatched_total),
+                );
+                let fallback_matches = run_bounded_parallel_with_progress(
+                    &unmatched,
+                    DEFAULT_FORGE_CONCURRENCY,
+                    |head_ref| adapter.find_by_head(&target, head_ref, "open"),
+                    |done, total| progress.set_count(done, Some(total)),
+                )?;
+                for (head_ref, matches) in unmatched.into_iter().zip(fallback_matches) {
+                    if let Some(existing) = matches.into_iter().max_by_key(|pr| pr.number) {
+                        existing_by_head.insert(head_ref.to_owned(), existing);
+                    }
+                }
             }
         }
     }
 
-    // Pass 1: create missing PRs and record number/url for every branch in the stack.
+    // Pass 1: create missing PRs in bounded parallel and record number/url for
+    // every branch in deterministic stack order.
+    let to_create: Vec<(usize, &PlannedBranchRequest)> = planned
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !existing_by_head.contains_key(&item.request.head_ref))
+        .collect();
+    let created_views = if to_create.is_empty() {
+        Vec::new()
+    } else {
+        let create_total = u64::try_from(to_create.len()).unwrap_or(u64::MAX);
+        progress.phase_with_count("creating pull requests...", 0, Some(create_total));
+        run_bounded_parallel_with_progress(
+            &to_create,
+            DEFAULT_FORGE_CONCURRENCY,
+            |(_, item)| adapter.create(&target, &item.request),
+            |done, total| progress.set_count(done, Some(total)),
+        )?
+    };
+    let mut created_by_idx: BTreeMap<usize, ChangeRequestView> = to_create
+        .into_iter()
+        .map(|(idx, _)| idx)
+        .zip(created_views)
+        .collect();
+
     let mut outcomes: Vec<CreateOutcome> = Vec::with_capacity(planned.len());
     let mut created_flags: Vec<bool> = Vec::with_capacity(planned.len());
-    for item in &planned {
+    for (idx, item) in planned.iter().enumerate() {
         if let Some(existing) = existing_by_head.get(&item.request.head_ref) {
             outcomes.push(CreateOutcome {
                 action: "unchanged",
@@ -328,8 +413,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 command: None,
             });
             created_flags.push(false);
-        } else {
-            let created = adapter.create(&target, &item.request)?;
+        } else if let Some(created) = created_by_idx.remove(&idx) {
             outcomes.push(CreateOutcome {
                 action: "created",
                 number: created.number,
@@ -346,7 +430,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     }
 
     // Pass 2 (for `--stack`): synchronize base branches, deterministic stack
-    // navigation links, and `.ocp` proof summaries across all PRs in the stack.
+    // navigation links, and `.ocp` proof summaries across all PRs in bounded parallel.
     if args.stack {
         let links: Vec<StackLink> = outcomes
             .iter()
@@ -358,8 +442,15 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             })
             .collect();
 
+        struct PendingEdit {
+            outcome_idx: usize,
+            was_created: bool,
+            request: EditChangeRequest,
+        }
+
+        let mut pending_edits: Vec<PendingEdit> = Vec::new();
         for (idx, item) in planned.iter().enumerate() {
-            let Some(outcome) = outcomes.get_mut(idx) else {
+            let Some(outcome) = outcomes.get(idx) else {
                 continue;
             };
             let was_created = created_flags.get(idx).copied().unwrap_or(false);
@@ -367,14 +458,15 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 if links.len() > 1 && outcome.number > 0 {
                     let mut body_with_stack = item.request.body.clone();
                     upsert_stack_section(&mut body_with_stack, &links, &item.request.head_ref);
-                    let _ = adapter.edit(
-                        &target,
-                        &EditChangeRequest {
+                    pending_edits.push(PendingEdit {
+                        outcome_idx: idx,
+                        was_created: true,
+                        request: EditChangeRequest {
                             number: outcome.number,
                             body: Some(body_with_stack),
                             ..EditChangeRequest::default()
                         },
-                    )?;
+                    });
                 }
                 continue;
             }
@@ -403,15 +495,35 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             };
 
             if base_changed || updated_body.is_some() {
-                let updated = adapter.edit(
-                    &target,
-                    &EditChangeRequest {
+                pending_edits.push(PendingEdit {
+                    outcome_idx: idx,
+                    was_created: false,
+                    request: EditChangeRequest {
                         number: existing.number,
                         base_ref: base_changed.then(|| item.request.base_ref.clone()),
                         body: updated_body,
                         ..EditChangeRequest::default()
                     },
-                )?;
+                });
+            }
+        }
+
+        let edit_results = if pending_edits.is_empty() {
+            Vec::new()
+        } else {
+            let edit_total = u64::try_from(pending_edits.len()).unwrap_or(u64::MAX);
+            progress.phase_with_count("updating pull requests...", 0, Some(edit_total));
+            run_bounded_parallel_with_progress(
+                &pending_edits,
+                DEFAULT_FORGE_CONCURRENCY,
+                |edit| adapter.edit(&target, &edit.request),
+                |done, total| progress.set_count(done, Some(total)),
+            )?
+        };
+        for (edit, updated) in pending_edits.into_iter().zip(edit_results) {
+            if !edit.was_created
+                && let Some(outcome) = outcomes.get_mut(edit.outcome_idx)
+            {
                 if !updated.url.is_empty() {
                     outcome.url = updated.url;
                 }
@@ -420,6 +532,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         }
     }
 
+    progress.finish();
     render_create_output(
         ctx,
         &target,

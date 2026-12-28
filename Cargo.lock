@@ -871,7 +871,6 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "pqvcs-kernel",
- "pqvcs-server-identity",
 ]
 
 [[package]]
@@ -1151,6 +1150,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "rcgen",
+ "rustix",
  "rustls",
  "zeroize",
 ]
@@ -1181,6 +1181,7 @@ dependencies = [
  "rcgen",
  "rustix",
  "rustls",
+ "serde",
  "serde_json",
 ]
 
@@ -1216,6 +1217,7 @@ dependencies = [
  "syn",
  "thiserror",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]
@@ -1254,6 +1256,7 @@ name = "pqvcs-m8-production-service"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "libc",
  "pqvcs-hosted-net",
  "pqvcs-hosted-service",
  "pqvcs-hosted-store",
@@ -1288,6 +1291,15 @@ dependencies = [
  "thiserror",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-primitive-boundary"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-kernel",
+ "pqvcs-server-identity",
 ]
 
 [[package]]
@@ -1576,10 +1588,25 @@ dependencies = [
  "pqvcs-server-ops",
  "pqvcs-server-proofs",
  "pqvcs-server-qualification",
+ "pqvcs-server-sim-helper",
  "pqvcs-server-sim-test-support",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
+ "rustix",
  "serde_json",
+]
+
+[[package]]
+name = "pqvcs-server-sim-helper"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-admission",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-governance",
+ "pqvcs-server-hosted-types",
+ "pqvcs-server-ops-core",
+ "rustix",
 ]
 
 [[package]]
@@ -1616,8 +1643,19 @@ dependencies = [
  "proptest",
  "rcgen",
  "rustls",
+ "rustls-pki-types",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-sign-assets"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "clap_mangen",
+ "pqvcs-sign",
 ]
 
 [[package]]
@@ -2400,3 +2438,31 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd"
+version = "0.14.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "8.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.1+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
+dependencies = [
+ "cc",
+ "pkg-config",
+]

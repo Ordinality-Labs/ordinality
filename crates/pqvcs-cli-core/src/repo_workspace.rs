@@ -284,8 +284,7 @@ pub(crate) fn try_open_secondary_workspace(
     root: &Path,
     dir: &Path,
     dir_subject: &OwnerCheckSubject,
-    lock_access: FileAccess,
-    mode: LockMode,
+    select_mode: &mut impl FnMut(&Path) -> LockMode,
     lock_timeout: Option<Duration>,
     command: Option<&str>,
     oplog_check: OplogCheck,
@@ -300,8 +299,7 @@ pub(crate) fn try_open_secondary_workspace(
         &ws_path,
         ws_file,
         &ws_meta,
-        lock_access,
-        mode,
+        select_mode,
         lock_timeout,
         command,
         oplog_check,
@@ -317,8 +315,7 @@ fn open_secondary_workspace(
     ws_path: &Path,
     ws_file: File,
     ws_meta: &fs::Metadata,
-    lock_access: FileAccess,
-    mode: LockMode,
+    select_mode: &mut impl FnMut(&Path) -> LockMode,
     lock_timeout: Option<Duration>,
     command: Option<&str>,
     oplog_check: OplogCheck,
@@ -338,6 +335,11 @@ fn open_secondary_workspace(
         open_file_nofollow(&config_path, FileAccess::Read).map_err(|e| io_err(&config_path, e))?;
     check_file_owner(&config_path, &config_file, &config_meta, check_owner)?;
 
+    let mode = select_mode(dir);
+    let lock_access = match mode {
+        LockMode::Write => FileAccess::ReadWrite,
+        LockMode::Read => FileAccess::Read,
+    };
     let lock_path = dir.join("lock");
     let lock_file = open_or_create_lock_file(dir, &lock_path, lock_access, check_owner)?;
 
@@ -364,6 +366,47 @@ fn open_secondary_workspace(
 }
 
 impl Repo {
+    /// Same as [`Repo::open_with_options`], but defers `.ord/oplog` ownership
+    /// and reparse-point verification until [`Repo::verify_oplog_owner`] is
+    /// called (for example by `OpIndex::open` or `OpIndex::open_read_only`).
+    ///
+    /// Intended for commands that only inspect or update configuration and
+    /// preferences and never touch `.ord/oplog`.
+    pub fn open_without_oplog_check_with_options(
+        cwd: &Path,
+        mode: LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+    ) -> Result<Self, CliError> {
+        Self::open_with_options_and_oplog_check(
+            cwd,
+            |_| mode,
+            lock_timeout,
+            command,
+            OplogCheck::Defer,
+        )
+    }
+
+    /// Opens the repository nearest to `cwd` in a single discovery pass,
+    /// selecting the [`LockMode`] via `select_mode` once the shared `.ord`
+    /// directory is located (before opening or acquiring `.ord/lock`), while
+    /// deferring `.ord/oplog` ownership verification until
+    /// [`Repo::verify_oplog_owner`] is called.
+    pub fn open_without_oplog_check_with_mode_selector(
+        cwd: &Path,
+        select_mode: impl FnOnce(&Path) -> LockMode,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
+    ) -> Result<Self, CliError> {
+        Self::open_with_options_and_oplog_check(
+            cwd,
+            select_mode,
+            lock_timeout,
+            command,
+            OplogCheck::Defer,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finish_open(
         root: &Path,
@@ -472,8 +515,12 @@ impl Repo {
                 &temp.join(WC_REV_FILE),
                 format!("{}\n", initial_rev.render()).as_bytes(),
             )?;
+            create_flushed(&temp.join("head"), b"detached\n")?;
             flush_dir(&temp)?;
-            set_metadata_entries_owner(&temp, &[WORKSPACE_POINTER_FILE, "lock", WC_REV_FILE])?;
+            set_metadata_entries_owner(
+                &temp,
+                &[WORKSPACE_POINTER_FILE, "lock", WC_REV_FILE, "head"],
+            )?;
             validate_repo_owner(&primary_dir)?;
             let oplog_lock_path = primary_dir.join(OPLOG_LOCK_FILE);
             match File::create_new(&oplog_lock_path) {
@@ -505,6 +552,37 @@ impl Repo {
             return Err(e);
         }
         Self::open(&ws_root, LockMode::Write)
+    }
+
+    /// Atomically updates `<workspace_dir>/workspace` with a new workspace name
+    /// pointing at `primary_dir`.
+    pub fn write_workspace_pointer(
+        workspace_dir: &Path,
+        name: &str,
+        primary_dir: &Path,
+    ) -> Result<(), CliError> {
+        Self::validate_workspace_name(name)?;
+        let primary_dir = std::path::absolute(primary_dir).map_err(|e| io_err(primary_dir, e))?;
+        let pointer = WorkspacePointer {
+            name: name.to_owned(),
+            primary: primary_dir,
+        };
+        let target = workspace_dir.join(WORKSPACE_POINTER_FILE);
+        let (temp, mut file) = temp_name::create_temp_file(workspace_dir, |suffix| {
+            format!("{WORKSPACE_POINTER_FILE}.tmp-{suffix}")
+        })
+        .map_err(|(path, source)| io_err(&path, source))?;
+        let written = file
+            .write_all(pointer.render().as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        let renamed =
+            written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
+        if let Err(e) = renamed {
+            let _ = fs::remove_file(&temp);
+            return Err(io_err(&target, e));
+        }
+        flush_dir(workspace_dir)
     }
 
     /// This workspace's local `.ord` directory (working-copy lock, `wc-state`,

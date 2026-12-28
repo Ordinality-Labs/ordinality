@@ -15,6 +15,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
+use super::editor::resolve_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection,
 };
@@ -95,14 +96,16 @@ fn split_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !ctx.is_interactive(is_terminal) {
-        return Err(CliError::Editor(
-            "ord split -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive_patch(
+            "ord split",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to split non-interactively",
+        )?;
     }
 
     let interactive = if args.patch {
-        let (candidates, expected_target_tree) = {
+        let (candidates, expected_target_tree, editor) = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
@@ -150,7 +153,8 @@ fn split_with_terminal_and_input(
                     "no changes to split in this revision".to_owned(),
                 ));
             }
-            (candidates, target_change.tree)
+            let editor = resolve_editor_for_repo(&repo);
+            (candidates, target_change.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
@@ -160,6 +164,7 @@ fn split_with_terminal_and_input(
             input,
             &mut out_writer,
             ctx.presentation().style(),
+            &editor,
         )?;
         if !selection.has_accepted() {
             return Err(CliError::Integrate(
@@ -227,6 +232,7 @@ fn compute_split(
     let target_change = load_change_cached(store, &target_id, &mut changes)?.clone();
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     ensure_no_existing_conflicts(&mut cache, &target_id, &target_change, active_wc, "split")?;
 
     let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
@@ -251,7 +257,9 @@ fn compute_split(
                     .to_owned(),
             ));
         }
-        materialize_selected_tree(store, hash_alg, &parent_tree, selection)?
+        let tree = materialize_selected_tree(&mut cache, store, hash_alg, &parent_tree, selection)?;
+        cache.persist_local_stats(repo);
+        tree
     } else {
         let folding = repo.config().name_folding();
         let mut resolved = Vec::with_capacity(repo_paths.len());

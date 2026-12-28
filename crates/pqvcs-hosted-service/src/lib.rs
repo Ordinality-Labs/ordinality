@@ -15,6 +15,10 @@
 
 #![forbid(unsafe_code)]
 
+// Keep `serde` referenced so `pqvcs-hosted-service` unifies `serde_core`
+// features (`result,std`) with `--workspace` and `pqvcs-evidence-gate-adapter`.
+use serde as _;
+
 /// M8 scoped external-admission binding for hosted service operations.
 pub mod admission;
 /// Self-hosted single-tenant appliance bootstrap, policy publish, witness, and export workflows.

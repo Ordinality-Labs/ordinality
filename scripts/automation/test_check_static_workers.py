@@ -656,96 +656,72 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         bin_dir = root / "bin"
         target_dir = root / "target"
         bin_dir.mkdir(parents=True)
-        (target_dir / "debug").mkdir(parents=True)
+        (target_dir / "debug" / "deps").mkdir(parents=True)
         self._write_executable(target_dir / "debug" / "pqvcs-build-firewall", "#!/usr/bin/env bash\nexit 0\n")
+        direct_test_log = root / "direct-test-bins.log"
+        e5_test_bin, fq_test_bin, fw_test_bin = [target_dir / "debug" / "deps" / n for n in ("pqvcs_e5_test_adapter-stub", "pqvcs_feature_qualification_adapter-stub", "integration-stub")]
+        for tag, path, n_pass in (("e5", e5_test_bin, 2), ("fq", fq_test_bin, 1), ("fw", fw_test_bin, 7)):
+            self._write_executable(path, f"#!/usr/bin/env bash\nprintf '{tag}:%s\\n' \"$*\" >> \"$STUB_DIRECT_TEST_LOG\"\nprintf 'test result: ok. {n_pass} passed; 0 failed\\n'\n")
 
         cargo_log = root / "cargo.jsonl"
         cargo_stub = textwrap.dedent(
             """\
             import json, os, sys
             from pathlib import Path
-
             args = sys.argv[1:]
-            with Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8") as h:
-                h.write(json.dumps(args) + "\\n")
-
+            with Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8") as h: h.write(json.dumps(args) + "\\n")
             if os.environ.get("STUB_FAIL_CLIPPY") == "1" and args[:1] == ["clippy"]:
-                print("error[E0001]: simulated clippy diagnostic", file=sys.stderr)
-                raise SystemExit(101)
-
+                print("error[E0001]: simulated clippy diagnostic", file=sys.stderr); raise SystemExit(101)
             if args[:2] == ["nextest", "archive"] and "--archive-file" in args:
-                p = Path(args[args.index("--archive-file") + 1])
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(b"archive")
-                raise SystemExit(0)
-
+                p = Path(args[args.index("--archive-file") + 1]); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"archive"); raise SystemExit(0)
             if args[:1] == ["metadata"]:
-                print(json.dumps({"packages": [{"name": "pqvcs-kernel", "targets": [{"doctest": True}]}]}))
-                raise SystemExit(0)
-
+                print(json.dumps({"packages": [{"name": "pqvcs-kernel", "targets": [{"doctest": True}]}]})); raise SystemExit(0)
             if "--message-format=json-render-diagnostics" in args:
+                if args[:1] == ["test"] and "--no-run" in args:
+                    exes = (os.environ["STUB_E5_TEST_BIN"], os.environ["STUB_FQ_TEST_BIN"]) if "pqvcs-e5-test-adapter" in args else ((os.environ["STUB_FW_TEST_BIN"],) if "pqvcs-build-firewall" in args else ())
+                    if exes:
+                        for exe in exes: print(json.dumps({"reason": "compiler-artifact", "fresh": True, "profile": {"test": True}, "executable": exe, "filenames": [exe]}))
+                        print("rendered diagnostic line", file=sys.stderr); raise SystemExit(0)
                 tag = args[0]
-                rec = {
-                    "reason": "compiler-artifact",
-                    "fresh": True,
-                    "filenames": [f"target/debug/build/{tag}/0123456789abcdef/out/lib{tag}-0123456789abcdef.rlib"],
-                }
-                print(json.dumps(rec))
+                print(json.dumps({"reason": "compiler-artifact", "fresh": True, "filenames": [f"target/debug/build/{tag}/0123456789abcdef/out/lib{tag}-0123456789abcdef.rlib"]}))
                 print("rendered diagnostic line", file=sys.stderr)
-                if args[:1] == ["test"] and "--doc" in args:
-                    print("test result: ok. 2 passed; 0 failed")
+                if args[:1] == ["test"] and "--doc" in args: print("test result: ok. 2 passed; 0 failed")
                 raise SystemExit(0)
-
-            if args[:1] == ["test"] and "-p" in args and "pqvcs-e5-test-adapter" in args:
-                print("test result: ok. 3 passed; 0 failed")
-            if args[:1] == ["test"] and "-p" in args and "pqvcs-build-firewall" in args:
-                print("test result: ok. 7 passed; 0 failed")
+            if args[:1] == ["test"] and "-p" in args and "pqvcs-e5-test-adapter" in args: print("test result: ok. 3 passed; 0 failed")
+            if args[:1] == ["test"] and "-p" in args and "pqvcs-build-firewall" in args: print("test result: ok. 7 passed; 0 failed")
             raise SystemExit(0)
             """
         )
         cargo_sh_stub = _POSIX_SH_JSON_ESCAPE + textwrap.dedent(
             """\
             printf '%s\\n' "[${args_json}]" >> "$STUB_CARGO_LOG"
-
-            if [ "${STUB_FAIL_CLIPPY:-}" = "1" ] && [ "${1:-}" = "clippy" ]; then
-              printf 'error[E0001]: simulated clippy diagnostic\\n' >&2
-              exit 101
-            fi
-
+            if [ "${STUB_FAIL_CLIPPY:-}" = "1" ] && [ "${1:-}" = "clippy" ]; then printf 'error[E0001]: simulated clippy diagnostic\\n' >&2; exit 101; fi
             if [ "${1:-}" = "nextest" ] && [ "${2:-}" = "archive" ]; then
               _prev=""
               for _a in "$@"; do
-                if [ "$_prev" = "--archive-file" ]; then
-                  mkdir -p "$(dirname "$_a")"
-                  printf 'archive' > "$_a"
-                  exit 0
-                fi
+                if [ "$_prev" = "--archive-file" ]; then mkdir -p "$(dirname "$_a")"; printf 'archive' > "$_a"; exit 0; fi
                 _prev="$_a"
               done
             fi
-
-            if [ "${1:-}" = "metadata" ]; then
-              printf '%s\\n' '{"packages": [{"name": "pqvcs-kernel", "targets": [{"doctest": true}]}]}'
-              exit 0
-            fi
-
+            if [ "${1:-}" = "metadata" ]; then printf '%s\\n' '{"packages": [{"name": "pqvcs-kernel", "targets": [{"doctest": true}]}]}'; exit 0; fi
             if has_arg "--message-format=json-render-diagnostics" "$@"; then
-              json_escape "${1:-}"
-              tag="$_escaped"
+              if [ "${1:-}" = "test" ] && has_arg "--no-run" "$@" && has_arg "pqvcs-e5-test-adapter" "$@"; then
+                for _e in "$STUB_E5_TEST_BIN" "$STUB_FQ_TEST_BIN"; do json_escape "$_e"; printf '{"reason": "compiler-artifact", "fresh": true, "profile": {"test": true}, "executable": "%s", "filenames": ["%s"]}\\n' "$_escaped" "$_escaped"; done
+                printf 'rendered diagnostic line\\n' >&2; exit 0
+              fi
+              if [ "${1:-}" = "test" ] && has_arg "--no-run" "$@" && has_arg "pqvcs-build-firewall" "$@"; then
+                json_escape "$STUB_FW_TEST_BIN"
+                printf '{"reason": "compiler-artifact", "fresh": true, "profile": {"test": true}, "executable": "%s", "filenames": ["%s"]}\\n' "$_escaped" "$_escaped"
+                printf 'rendered diagnostic line\\n' >&2; exit 0
+              fi
+              json_escape "${1:-}"; tag="$_escaped"
               printf '{"reason": "compiler-artifact", "fresh": true, "filenames": ["target/debug/build/%s/0123456789abcdef/out/lib%s-0123456789abcdef.rlib"]}\\n' "$tag" "$tag"
               printf 'rendered diagnostic line\\n' >&2
-              if [ "${1:-}" = "test" ] && has_arg "--doc" "$@"; then
-                printf 'test result: ok. 2 passed; 0 failed\\n'
-              fi
+              if [ "${1:-}" = "test" ] && has_arg "--doc" "$@"; then printf 'test result: ok. 2 passed; 0 failed\\n'; fi
               exit 0
             fi
-
-            if [ "${1:-}" = "test" ] && has_arg "-p" "$@" && has_arg "pqvcs-e5-test-adapter" "$@"; then
-              printf 'test result: ok. 3 passed; 0 failed\\n'
-            fi
-            if [ "${1:-}" = "test" ] && has_arg "-p" "$@" && has_arg "pqvcs-build-firewall" "$@"; then
-              printf 'test result: ok. 7 passed; 0 failed\\n'
-            fi
+            if [ "${1:-}" = "test" ] && has_arg "-p" "$@" && has_arg "pqvcs-e5-test-adapter" "$@"; then printf 'test result: ok. 3 passed; 0 failed\\n'; fi
+            if [ "${1:-}" = "test" ] && has_arg "-p" "$@" && has_arg "pqvcs-build-firewall" "$@"; then printf 'test result: ok. 7 passed; 0 failed\\n'; fi
             exit 0
             """
         )
@@ -754,17 +730,23 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         _write_stub_binary(
             bin_dir,
             "python3",
-            "import sys\nif len(sys.argv) >= 2 and sys.argv[1] == '-c':\n    print('pqvcs-kernel')\nraise SystemExit(0)\n",
-            posix_sh_body='if [ "${1:-}" = "-c" ]; then\n  printf \'pqvcs-kernel\\n\'\nfi\nexit 0\n',
+            "import sys\nif len(sys.argv) >= 2 and sys.argv[1] == '-c':\n    if len(sys.argv) >= 4:\n        exec(sys.argv[2])\n    else:\n        print('pqvcs-kernel')\nraise SystemExit(0)\n",
+            posix_sh_body=f'if [ "${{1:-}}" = "-c" ]; then\n  if [ $# -ge 3 ]; then\n    exec "{sys.executable}" "$@"\n  fi\n  printf \'pqvcs-kernel\\n\'\nfi\nexit 0\n',
         )
 
         def run_sh(sh_args: list[str], extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
             if cargo_log.exists():
                 cargo_log.unlink()
+            if direct_test_log.exists():
+                direct_test_log.unlink()
             env = os.environ.copy()
             env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
             env["CARGO_TARGET_DIR"] = str(target_dir)
             env["STUB_CARGO_LOG"] = str(cargo_log)
+            env["STUB_DIRECT_TEST_LOG"] = str(direct_test_log)
+            env["STUB_E5_TEST_BIN"] = str(e5_test_bin)
+            env["STUB_FQ_TEST_BIN"] = str(fq_test_bin)
+            env["STUB_FW_TEST_BIN"] = str(fw_test_bin)
             env.pop("CARGO_ACTIVE_UNITS_FILE", None)
             env.pop("PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN", None)
             env.pop("PQVCS_E5_TEST_ADAPTER_BIN", None)
@@ -787,7 +769,7 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
             self.assertIn("pqvcs-feature-qualification-adapter", ws_call, ws_call)
         json_calls = [c for c in calls if "--message-format=json-render-diagnostics" in c]
         self.assertEqual(len(json_calls), 2, calls)
-        self.assertEqual(len(units_build.read_text(encoding="utf-8").splitlines()), 2)
+        self.assertEqual(len(units_build.read_text(encoding="utf-8").splitlines()), 3)
         self.assertIn("rendered diagnostic line", proc.stderr)
 
         # 2. --ci-build with empty --active-units-file skips JSON recording.
@@ -795,29 +777,26 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         self.assertEqual(proc_empty.returncode, 0, proc_empty.stdout + proc_empty.stderr)
         self.assertEqual([c for c in calls_empty if "--message-format=json-render-diagnostics" in c], [])
 
-        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE for firewall, boundary example, 5 clippy passes (including https-transport and provenance), sign, adapter crates, and firewall provenance tests.
+        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE with one batched pre-build (firewall, pqvcs-primitive-boundary, sign), 5 clippy passes, and direct test binary execution after --no-run.
         units_static = root / "units-static.jsonl"
         proc_st, calls_st = run_sh(["--ci-static"], {"CARGO_ACTIVE_UNITS_FILE": str(units_static)})
         self.assertEqual(proc_st.returncode, 0, proc_st.stdout + proc_st.stderr)
         st_json = [c for c in calls_st if "--message-format=json-render-diagnostics" in c]
-        self.assertEqual(len(st_json), 10, st_json)
-        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 10)
-        fw_build_calls = [c for c in calls_st if c[:1] == ["build"] and "pqvcs-build-firewall" in c]
-        self.assertEqual(len(fw_build_calls), 1, fw_build_calls)
-        self.assertNotIn("--no-default-features", fw_build_calls[0])
-        boundary_build_calls = [
-            c for c in calls_st
-            if c[:1] == ["build"] and "pqvcs-bench" in c and "aws_lc_primitive_boundary" in c
-        ]
-        self.assertEqual(len(boundary_build_calls), 1, boundary_build_calls)
-        self.assertTrue(
-            any(c[:1] == ["clippy"] and "pqvcs-build-firewall" in c and "--features" in c and "provenance" in c for c in calls_st),
-            calls_st,
-        )
-        self.assertTrue(
-            any(c[:1] == ["test"] and "pqvcs-build-firewall" in c and "--features" in c and "provenance" in c and "at_c20_provenance" in c for c in calls_st),
-            calls_st,
-        )
+        self.assertEqual(len(st_json), 8, st_json)
+        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 9)
+        build_calls = [c for c in calls_st if c[:1] == ["build"]]
+        self.assertEqual(len(build_calls), 1, build_calls)
+        for token in ("pqvcs-build-firewall", "pqvcs-primitive-boundary", "aws_lc_primitive_boundary", "pqvcs-sign"):
+            self.assertIn(token, build_calls[0])
+        self.assertNotIn("pqvcs-bench", build_calls[0])
+        self.assertNotIn("--no-default-features", build_calls[0])
+        self.assertTrue(any(c[:1] == ["clippy"] and "pqvcs-build-firewall" in c and "--features" in c and "provenance" in c for c in calls_st), calls_st)
+        test_calls = [c for c in calls_st if c[:1] == ["test"]]
+        self.assertEqual(len(test_calls), 2, test_calls)
+        for tc in test_calls:
+            self.assertIn("--no-run", tc, tc); self.assertIn("--message-format=json-render-diagnostics", tc, tc)
+        self.assertTrue(any("pqvcs-build-firewall" in c and "--features" in c and "provenance" in c for c in test_calls), test_calls)
+        self.assertEqual(direct_test_log.read_text(encoding="utf-8").splitlines(), ["e5:", "fq:", "fw:at_c20_provenance provenance_bounded_reads"])
 
         # 4. Non-zero exit code and stderr diagnostics are preserved on failure.
         proc_fail, _ = run_sh(["--ci-static", "--active-units-file", str(root / "units-fail.jsonl")], {"STUB_FAIL_CLIPPY": "1"})
@@ -976,7 +955,9 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         clippy_calls = [r for r in records if r["args"][:1] == ["clippy"]]
         build_calls = [r for r in records if r["args"][:1] == ["build"]]
         self.assertGreaterEqual(len(clippy_calls), 4, records)
-        self.assertGreaterEqual(len(build_calls), 2, records)
+        self.assertEqual(len(build_calls), 1, records)
+        for pkg in ("pqvcs-build-firewall", "pqvcs-primitive-boundary", "pqvcs-sign"):
+            self.assertIn(pkg, build_calls[0]["args"], records)
         for rec in clippy_calls:
             self.assertEqual(rec["rustc_wrapper"], "", rec)
             self.assertEqual(rec["cargo_build_rustc_wrapper"], "", rec)

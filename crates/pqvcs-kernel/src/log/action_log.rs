@@ -73,10 +73,10 @@ use replay::{prehash_entry, PrehashedEntry};
 use super::authorize::{
     authorize_decoded_delegation, authorize_decoded_direct_action, check_profile,
     decode_repo_entry, preverify_cached_delegated_action, record_type, verify_stored_delegation,
-    DecodedRepoEntry, DelegationCache, IdentityChangeToApply, IdentityState, RecordType,
-    VerifiedDelegation,
+    DecodedRepoEntry, DelegationCache, IdentityChangeToApply, IdentityState, ParsedKeyCache,
+    ParsedKeyCacheRef, RecordType, VerifiedDelegation,
 };
-use super::{FileLogStorage, LogStorage, OpenReport, ServerEnvelope, StoredEntry};
+use super::{FileLogStorage, LogStorage, OpenReport, ServerEnvelope, StoredEntry, StoredEntryRef};
 use crate::clock::Clock;
 use crate::crypto::{KeyId, Profile, PublicKey, Signature};
 use crate::encoding::Canonical;
@@ -86,12 +86,33 @@ use crate::identity::{delegation_covers, KeyState, KeyStateModel, RecoveryPolicy
 use crate::merkle::MerkleTree;
 use crate::record::SignedRecord;
 
+/// Result of checking whether a [`KeyResolver`] holds a matching key for a
+/// `Key_ID` without cloning the underlying [`PublicKey`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyPresence {
+    /// A key for the requested `Key_ID` is present and its `Key_ID` matches.
+    Present,
+    /// The resolver returned a key whose `Key_ID` does not match the request.
+    KeyIdMismatch,
+    /// No key is registered for the requested `Key_ID`.
+    Missing,
+}
+
 /// Where an action log finds signing keys and their state.
 pub trait KeyResolver {
     /// The public key with this Key_ID, if known.
     fn public_key(&self, key_id: &KeyId) -> Option<PublicKey>;
     /// The key's state at an Identity_Position (Requirement 11.9).
     fn key_state(&self, key_id: &KeyId, identity_position: u64) -> KeyState;
+    /// Checks whether a matching public key is present for `key_id` without
+    /// requiring a [`PublicKey`] clone.
+    fn key_presence(&self, key_id: &KeyId) -> KeyPresence {
+        match self.public_key(key_id) {
+            Some(pk) if pk.key_id() == *key_id => KeyPresence::Present,
+            Some(_) => KeyPresence::KeyIdMismatch,
+            None => KeyPresence::Missing,
+        }
+    }
 }
 
 /// An identity log's key-state model resolves the keys its records added.
@@ -102,6 +123,14 @@ impl KeyResolver for KeyStateModel {
 
     fn key_state(&self, key_id: &KeyId, identity_position: u64) -> KeyState {
         self.state(key_id, identity_position)
+    }
+
+    fn key_presence(&self, key_id: &KeyId) -> KeyPresence {
+        if self.contains_key(key_id) {
+            KeyPresence::Present
+        } else {
+            KeyPresence::Missing
+        }
     }
 }
 
@@ -141,6 +170,7 @@ pub struct ActionLog<S: LogStorage> {
     clock: Box<dyn Clock>,
     #[doc(hidden)]
     pub state: LogState,
+    parsed_keys: ParsedKeyCache,
 }
 
 /// Everything a log derives from its stored entries.
@@ -235,14 +265,15 @@ impl LogState {
 
     /// Replays the stored entry at `index` (see [`ActionLog::open`]).
     fn replay(&mut self, index: u64, stored: &StoredEntry) -> Result<(), KernelError> {
+        let entry = stored.as_ref();
         let prehashed = prehash_entry(
             index,
-            stored,
+            entry,
             self.alg,
             self.profile,
             self.identity.is_some(),
         )?;
-        self.apply_prehashed(index, stored, prehashed)
+        self.apply_prehashed(index, entry, prehashed)
     }
 
     /// Sequentially validates hash-chain linkage, duplicate Entry_IDs, and
@@ -250,7 +281,7 @@ impl LogState {
     fn apply_prehashed(
         &mut self,
         index: u64,
-        stored: &StoredEntry,
+        stored: StoredEntryRef<'_>,
         prehashed: PrehashedEntry,
     ) -> Result<(), KernelError> {
         let corrupt = KernelError::Corrupt { index };
@@ -262,14 +293,12 @@ impl LogState {
         let change = match &self.identity {
             Some(state) => Some(
                 state
-                    .check(
+                    .check_replay(
                         prehashed.kind,
                         index,
                         &prehashed.entry_id,
                         self.profile,
-                        &stored.payload,
-                        &stored.signature,
-                        false,
+                        stored.payload,
                     )
                     .map_err(|_| KernelError::Corrupt { index })?,
             ),
@@ -316,11 +345,25 @@ impl ActionLog<FileLogStorage> {
         config: LogConfig,
         clock: Box<dyn Clock>,
     ) -> Result<(Self, OpenReport), KernelError> {
-        let (storage, report, entries) = FileLogStorage::open_with_entries(path)?;
         let mut state = LogState::new(config.kind, config.profile, config.alg);
-        let index = state.replay_slice(0, &entries)?;
-        if index != storage.len() {
-            return Err(KernelError::Corrupt { index });
+        let alg = state.alg;
+        let profile = state.profile;
+        let is_identity = state.identity.is_some();
+        let mut replayed: u64 = 0;
+
+        let (storage, report) = FileLogStorage::open_streaming(
+            path,
+            replay::REPLAY_OPEN_BATCH_SIZE,
+            replay::REPLAY_OPEN_BATCH_BYTES,
+            |index, entry| prehash_entry(index, entry, alg, profile, is_identity),
+            |index, entry, prehashed| {
+                state.apply_prehashed(index, entry, prehashed)?;
+                replayed = index.checked_add(1).ok_or(KernelError::Corrupt { index })?;
+                Ok(())
+            },
+        )?;
+        if replayed != storage.len() {
+            return Err(KernelError::Corrupt { index: replayed });
         }
         Ok((
             Self {
@@ -328,6 +371,7 @@ impl ActionLog<FileLogStorage> {
                 storage,
                 clock,
                 state,
+                parsed_keys: ParsedKeyCache::new(),
             },
             report,
         ))
@@ -355,6 +399,7 @@ impl<S: LogStorage> ActionLog<S> {
             storage,
             clock,
             state,
+            parsed_keys: ParsedKeyCache::new(),
         })
     }
 
@@ -431,6 +476,7 @@ impl<S: LogStorage> ActionLog<S> {
                 match decoded {
                     DecodedRepoEntry::Action { header, record } => match &record.delegation {
                         None => {
+                            let mut key_cache = ParsedKeyCacheRef::Exclusive(&mut self.parsed_keys);
                             if let Err(e) = authorize_decoded_direct_action(
                                 &header,
                                 &record,
@@ -439,6 +485,7 @@ impl<S: LogStorage> ActionLog<S> {
                                 sig,
                                 keys,
                                 identity_position,
+                                &mut key_cache,
                             ) {
                                 return (Err(e), None);
                             }
@@ -456,11 +503,14 @@ impl<S: LogStorage> ActionLog<S> {
                                     };
                                     let signed =
                                         SignedRecord::from_parts(stored.payload, stored.signature);
+                                    let mut key_cache =
+                                        ParsedKeyCacheRef::Exclusive(&mut self.parsed_keys);
                                     let verified = match verify_stored_delegation(
                                         &signed,
                                         profile,
                                         keys,
                                         identity_position,
+                                        &mut key_cache,
                                     ) {
                                         Ok(v) => v,
                                         Err(e) => return (Err(e), None),
@@ -490,6 +540,7 @@ impl<S: LogStorage> ActionLog<S> {
                         }
                     },
                     DecodedRepoEntry::Delegation { header, record } => {
+                        let mut key_cache = ParsedKeyCacheRef::Exclusive(&mut self.parsed_keys);
                         match authorize_decoded_delegation(
                             &header,
                             record,
@@ -498,6 +549,7 @@ impl<S: LogStorage> ActionLog<S> {
                             sig,
                             keys,
                             identity_position,
+                            &mut key_cache,
                         ) {
                             Ok(verified) => pending_delegation = Some(Arc::new(verified)),
                             Err(e) => return (Err(e), None),

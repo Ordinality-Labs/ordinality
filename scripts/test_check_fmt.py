@@ -9,7 +9,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -71,6 +70,75 @@ def _run_cargo_fmt_bucket(
 
 
 class CheckFmtUnitTests(unittest.TestCase):
+    _workspace_cache: dict[
+        str | None,
+        tuple[check_fmt.WorkspaceMetadata, dict[str, list[tuple[str, int]]], Path],
+    ] = {}
+    _cached_metadata_dir: tempfile.TemporaryDirectory[str] | None = None
+
+    @classmethod
+    def _cleanup_workspace_cache(cls) -> None:
+        cls._workspace_cache.clear()
+        if cls._cached_metadata_dir is not None:
+            cls._cached_metadata_dir.cleanup()
+            cls._cached_metadata_dir = None
+
+    @classmethod
+    def _get_cached_workspace(
+        cls,
+    ) -> tuple[check_fmt.WorkspaceMetadata, dict[str, list[tuple[str, int]]], Path]:
+        env_metadata_path = _env_path(ENV_CARGO_METADATA_PATH)
+        key = str(env_metadata_path.resolve()) if env_metadata_path is not None else None
+        cached = cls._workspace_cache.get(key)
+        if cached is not None:
+            return cached
+
+        if not cls._workspace_cache:
+            cls.addClassCleanup(cls._cleanup_workspace_cache)
+
+        if env_metadata_path is not None:
+            meta_file = env_metadata_path
+        else:
+            if cls._cached_metadata_dir is None:
+                cls._cached_metadata_dir = tempfile.TemporaryDirectory()
+            meta_file = Path(cls._cached_metadata_dir.name) / "cargo-metadata.json"
+            if not meta_file.is_file():
+                meta_proc = subprocess.run(
+                    ["cargo", "metadata", "--format-version", "1", "--locked", "--offline"],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                if meta_proc.returncode != 0:
+                    meta_proc = subprocess.run(
+                        ["cargo", "metadata", "--format-version", "1", "--locked"],
+                        cwd=REPO_ROOT,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        check=False,
+                    )
+                if meta_proc.returncode != 0:
+                    raise AssertionError(
+                        f"cargo metadata --format-version 1 --locked failed:\n"
+                        f"{meta_proc.stdout}\n{meta_proc.stderr}"
+                    )
+                meta_file.write_text(meta_proc.stdout, encoding="utf-8")
+
+        meta = check_fmt.load_workspace_metadata(
+            REPO_ROOT, metadata_path=meta_file, include_deps=True
+        )
+        files_by_edition = check_fmt.discover_rust_files(
+            meta.workspace_root, meta.members
+        )
+        entry = (meta, files_by_edition, meta_file)
+        cls._workspace_cache[key] = entry
+        return entry
+
     def _validate_parity_receipt(
         self,
         receipt_path: Path,
@@ -142,8 +210,7 @@ class CheckFmtUnitTests(unittest.TestCase):
                 receipt_path.is_file(),
                 msg=f"CI parity receipt missing at {receipt_path}; refusing to skip full-workspace rustfmt parity verification",
             )
-            meta = check_fmt.load_workspace_metadata(REPO_ROOT, metadata_path=env_metadata_path, include_deps=True)
-            files_by_edition = check_fmt.discover_rust_files(meta.workspace_root, meta.members)
+            meta, files_by_edition, _ = self._get_cached_workspace()
             discovered = {rel_path for entries in files_by_edition.values() for rel_path, _size in entries}
             member_names = {member.name for member in meta.members}
             self.assertGreater(len(discovered), 0)
@@ -162,18 +229,11 @@ class CheckFmtUnitTests(unittest.TestCase):
             )
             return
 
-        preloaded_local_packages: set[str] | None = None
-        if env_metadata_path is not None:
-            meta = check_fmt.load_workspace_metadata(
-                REPO_ROOT, metadata_path=env_metadata_path, include_deps=True
-            )
-            workspace_root = meta.workspace_root
-            members = meta.members
-            preloaded_local_packages = meta.local_package_names
-        else:
-            workspace_root, members = check_fmt.load_workspace_packages(REPO_ROOT)
+        meta, files_by_edition, _ = self._get_cached_workspace()
+        workspace_root = meta.workspace_root
+        members = meta.members
+        local_packages = meta.local_package_names
 
-        files_by_edition = check_fmt.discover_rust_files(workspace_root, members)
         discovered_entries = [
             (rel_path, size)
             for entries in files_by_edition.values()
@@ -182,6 +242,15 @@ class CheckFmtUnitTests(unittest.TestCase):
         discovered = {rel_path for rel_path, _size in discovered_entries}
         member_names = {member.name for member in members}
         self.assertGreater(len(discovered), 0)
+        self.assertEqual(
+            member_names,
+            local_packages,
+            msg=(
+                f"workspace members differ from local path packages: "
+                f"extra={sorted(member_names - local_packages)}; "
+                f"missing={sorted(local_packages - member_names)}"
+            ),
+        )
 
         # Attribute discovered file byte sizes to their owning workspace member
         # without re-walking the filesystem.
@@ -215,50 +284,12 @@ class CheckFmtUnitTests(unittest.TestCase):
 
         cargo_fmt_files: set[str] = set()
         with concurrent.futures.ThreadPoolExecutor(
-            max_workers=workers + 1
+            max_workers=workers
         ) as executor:
             bucket_futures = [
                 (bucket, executor.submit(_run_cargo_fmt_bucket, bucket, REPO_ROOT))
                 for bucket in package_buckets
             ]
-            meta_future = None
-            if preloaded_local_packages is None:
-                meta_future = executor.submit(
-                    subprocess.run,
-                    ["cargo", "metadata", "--format-version", "1", "--locked"],
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    check=False,
-                )
-
-            if meta_future is not None:
-                meta_proc = meta_future.result()
-                self.assertEqual(
-                    meta_proc.returncode,
-                    0,
-                    msg=f"cargo metadata --format-version 1 --locked failed:\n{meta_proc.stdout}\n{meta_proc.stderr}",
-                )
-                metadata = json.loads(meta_proc.stdout)
-                local_packages = {
-                    str(pkg["name"])
-                    for pkg in metadata.get("packages", [])
-                    if pkg.get("source") is None
-                }
-            else:
-                local_packages = preloaded_local_packages
-
-            self.assertEqual(
-                member_names,
-                local_packages,
-                msg=(
-                    f"workspace members differ from local path packages: "
-                    f"extra={sorted(member_names - local_packages)}; "
-                    f"missing={sorted(local_packages - member_names)}"
-                ),
-            )
 
             for bucket, future in bucket_futures:
                 proc = future.result()
@@ -467,91 +498,46 @@ class CheckFmtUnitTests(unittest.TestCase):
 
     def test_repo_single_file_scoped_check_passes_with_edition_2024(self) -> None:
         target = "crates/pqvcs-server-ops/src/lib.rs"
-        env_metadata_path = _env_path(ENV_CARGO_METADATA_PATH)
+        _, _, meta_file = self._get_cached_workspace()
         _, files_by_edition = check_fmt.discover_workspace_rust_files(
-            REPO_ROOT, paths=[target], metadata_path=env_metadata_path
+            REPO_ROOT, paths=[target], metadata_path=meta_file
         )
         self.assertEqual(list(files_by_edition.keys()), ["2024"])
         self.assertEqual([p for p, _ in files_by_edition["2024"]], [target])
 
-        cmd = [sys.executable, str(SCRIPTS_DIR / "check_fmt.py")]
-        if env_metadata_path is not None:
-            cmd.extend(["--metadata-path", str(env_metadata_path)])
-        cmd.append(target)
-        proc = subprocess.run(
-            cmd,
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
+        rc, stdout, stderr = self._run_check_fmt_main(
+            [
+                "--workspace-root",
+                str(REPO_ROOT),
+                "--metadata-path",
+                str(meta_file),
+                target,
+            ]
         )
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(rc, 0, stdout + stderr)
 
     def test_metadata_path_matches_live_workspace_discovery(self) -> None:
-        env_metadata_path = _env_path(ENV_CARGO_METADATA_PATH)
-        with tempfile.TemporaryDirectory() as tmpdir:
-            if env_metadata_path is not None:
-                meta_file = env_metadata_path
-            else:
-                meta_proc = subprocess.run(
-                    [
-                        "cargo",
-                        "metadata",
-                        "--locked",
-                        "--format-version",
-                        "1",
-                        "--all-features",
-                        "--offline",
-                    ],
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    check=False,
-                )
-                if meta_proc.returncode != 0:
-                    meta_proc = subprocess.run(
-                        [
-                            "cargo",
-                            "metadata",
-                            "--locked",
-                            "--format-version",
-                            "1",
-                            "--all-features",
-                        ],
-                        cwd=REPO_ROOT,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        check=False,
-                    )
-                self.assertEqual(meta_proc.returncode, 0, meta_proc.stderr)
-                meta_file = Path(tmpdir) / "cargo-metadata.json"
-                meta_file.write_text(meta_proc.stdout, encoding="utf-8")
+        _, _, meta_file = self._get_cached_workspace()
+        live_root, live_members = check_fmt.load_workspace_packages(REPO_ROOT)
+        pre_root, pre_members = check_fmt.load_workspace_packages(
+            REPO_ROOT, metadata_path=meta_file
+        )
+        self.assertEqual(pre_root, live_root)
+        self.assertEqual(
+            sorted(pre_members, key=lambda m: (m.name, m.directory.as_posix())),
+            sorted(live_members, key=lambda m: (m.name, m.directory.as_posix())),
+        )
 
-            live_root, live_files = check_fmt.discover_workspace_rust_files(REPO_ROOT)
-            pre_root, pre_files = check_fmt.discover_workspace_rust_files(
-                REPO_ROOT, metadata_path=meta_file
-            )
-            self.assertEqual(pre_root, live_root)
-            self.assertEqual(pre_files, live_files)
-
-            stdout_buf = io.StringIO()
-            stderr_buf = io.StringIO()
-            with (
-                contextlib.redirect_stdout(stdout_buf),
-                contextlib.redirect_stderr(stderr_buf),
-            ):
-                rc = check_fmt.main(
-                    [
-                        "--metadata-path",
-                        str(meta_file),
-                        "crates/pqvcs-build-firewall/src/lib.rs",
-                    ]
-                )
-            self.assertEqual(rc, 0, stdout_buf.getvalue() + stderr_buf.getvalue())
+        rc, stdout, stderr = self._run_check_fmt_main(
+            [
+                "--workspace-root",
+                str(REPO_ROOT),
+                "--metadata-path",
+                str(meta_file),
+                "crates/pqvcs-build-firewall/src/lib.rs",
+            ]
+        )
+        self.assertEqual(rc, 0, stdout + stderr)
 
     def test_metadata_path_rejects_missing_malformed_and_invalid_schema(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -902,17 +888,27 @@ class CheckFmtUnitTests(unittest.TestCase):
                 p.write_text(body, encoding="utf-8")
                 p.chmod(0o755)
 
-            env = os.environ.copy()
-            env.pop("OS", None)
-            env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
-            env["TEST_CHECK_FMT_LOG"] = str(check_fmt_log)
-            env["TEST_DIRECT_RUSTFMT_LOG"] = str(direct_log)
-            env["TEST_CARGO_LOG"] = str(cargo_log)
+            isolated_target = tmp / "target"
+            outer_target = tmp / "outer-target"
+            outer_firewall = outer_target / "debug" / "pqvcs-build-firewall"
+            outer_firewall.parent.mkdir(parents=True)
+            outer_firewall.write_text("sentinel-binary\n", encoding="utf-8")
 
-            res_fail_open = subprocess.run([sh, ".githooks/pre-commit"], cwd=repo, env=env, capture_output=True, text=True)
+            with mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(outer_target)}):
+                env = os.environ.copy()
+                env.pop("OS", None)
+                env["CARGO_TARGET_DIR"] = str(isolated_target)
+                env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+                env["TEST_CHECK_FMT_LOG"] = str(check_fmt_log)
+                env["TEST_DIRECT_RUSTFMT_LOG"] = str(direct_log)
+                env["TEST_CARGO_LOG"] = str(cargo_log)
+
+                res_fail_open = subprocess.run([sh, ".githooks/pre-commit"], cwd=repo, env=env, capture_output=True, text=True)
             self.assertEqual(res_fail_open.returncode, 0, res_fail_open.stdout + res_fail_open.stderr)
             self.assertTrue(check_fmt_log.is_file())
             self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
+            self.assertTrue((isolated_target / "debug" / "pqvcs-build-firewall").is_file())
+            self.assertEqual(outer_firewall.read_text(encoding="utf-8"), "sentinel-binary\n")
 
             subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
             (repo / "crates" / "a" / "src" / "lib.rs").write_text("pub fn ok2() {}\n", encoding="utf-8")
@@ -920,6 +916,7 @@ class CheckFmtUnitTests(unittest.TestCase):
             res_direct = subprocess.run([sh, ".githooks/pre-commit"], cwd=repo, env=env, capture_output=True, text=True)
             self.assertEqual(res_direct.returncode, 0, res_direct.stdout + res_direct.stderr)
             self.assertIn("crates/a/src/lib.rs", direct_log.read_text(encoding="utf-8"))
+            self.assertEqual(outer_firewall.read_text(encoding="utf-8"), "sentinel-binary\n")
 
     def test_weight_target_roots_multi_root_mod_attribution_and_shared_modules(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -953,10 +950,7 @@ class CheckFmtUnitTests(unittest.TestCase):
             self.assertEqual(fallback[f"{base}/beta.rs"], 20)
 
     def test_weight_target_roots_pqvcs_cli_integration_distribution(self) -> None:
-        meta = check_fmt.load_workspace_metadata(
-            REPO_ROOT, metadata_path=_env_path(ENV_CARGO_METADATA_PATH), include_deps=False
-        )
-        files_by_ed = check_fmt.discover_rust_files(meta.workspace_root, meta.members)
+        meta, files_by_ed, _ = self._get_cached_workspace()
         weighted = {
             rel: weight
             for entries in check_fmt.weight_target_roots(

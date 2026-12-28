@@ -25,7 +25,8 @@ use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 
 use super::binary::Git;
 use super::config::GitConfig;
-use super::objects::CatFile;
+use super::export::VerifiedExportStat;
+use super::objects::{CatFile, LooseWriter};
 use super::sync::fault;
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_cli_core::CliError;
@@ -46,9 +47,8 @@ pub use snapshot::{snapshot_index, CapturedIndex, IndexSnapshot};
 
 #[doc(hidden)]
 pub mod lock;
-use lock::{
-    nul_join, recover_interrupted_index_update, retry_loop, trim_newline, OwnedIndexLock, TempIndex,
-};
+pub(crate) use lock::recover_interrupted_index_update;
+use lock::{nul_join, retry_loop, trim_newline, OwnedIndexLock, TempIndex};
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
 /// `.ord/git/skip-worktree`, NUL-separated sorted paths.
@@ -273,6 +273,7 @@ pub fn reset_to_head_in_session(
         None,
         target_tree,
         false,
+        None,
         cat_file,
     )
 }
@@ -286,6 +287,7 @@ pub(crate) fn reset_to_head_in_session_with_barrier(
     captured: &CapturedIndex,
     target_tree: Option<&GitId>,
     defer_barrier: bool,
+    export_hints: Option<&std::collections::HashMap<Vec<u8>, VerifiedExportStat>>,
     cat_file: &mut Option<CatFile>,
 ) -> Result<ResetOutcome, CliError> {
     reset_with_session(
@@ -298,6 +300,7 @@ pub(crate) fn reset_to_head_in_session_with_barrier(
         Some(&captured.staged),
         target_tree,
         defer_barrier,
+        export_hints,
         cat_file,
     )
 }
@@ -325,6 +328,7 @@ pub fn retry_pending_reset_in_session(
         Some(&captured.staged),
         target_tree,
         false,
+        None,
         cat_file,
     )
 }
@@ -395,20 +399,38 @@ pub fn bridge_marked(repo: &Repo) -> Result<BTreeSet<Vec<u8>>, CliError> {
 
 /// The paths marked skip-worktree in the Git index (Requirement 11.3).
 ///
-/// Runs `git ls-files -z -t` and returns the paths tagged `S`, sorted. When
-/// `core.sparseCheckout` is false and `.git/info/sparse-checkout` does not
+/// When `core.sparseCheckout` is false and `.git/info/sparse-checkout` does not
 /// exist, returns empty without starting a Git process: nothing is sparse.
-/// The set holds both Git's sparse-checkout marks and the Bridge's own
-/// marks; [`bridge_marked`] tells them apart.
+/// Otherwise reads `.git/index` in process via DIRC v2/v3 parsing and falls
+/// back to `git ls-files -z -t` when the index is missing, unreadable, or uses
+/// an unsupported format or extension. The set holds both Git's sparse-checkout
+/// marks and the Bridge's own marks; [`bridge_marked`] tells them apart.
 pub fn sparse_paths(git: &Git, cfg: &GitConfig) -> Result<Vec<Vec<u8>>, CliError> {
     if !cfg.sparse_checkout && !info_sparse_exists(git.git_dir()) {
         return Ok(Vec::new());
+    }
+    if let Ok(bytes) = fs::read(git.index_path())
+        && let Some(validated) = dirc::parse_dirc_validated(cfg.object_format, &bytes)
+        && let Some(paths) = validated.sparse_paths(&bytes)
+    {
+        return Ok(paths);
     }
     let output = git.run(
         &[OsStr::new("ls-files"), OsStr::new("-z"), OsStr::new("-t")],
         b"",
     )?;
     parse_ls_files_t(&output)
+}
+
+/// Extracts sorted `skip_worktree` paths from an already-validated
+/// [`IndexSnapshot`] when available and matching `format`.
+fn expected_sparse_paths(expected: &IndexSnapshot, format: ObjectFormat) -> Option<Vec<Vec<u8>>> {
+    let bytes = expected.bytes.as_deref()?;
+    let validated = expected.parsed.as_deref()?;
+    if validated.format != format {
+        return None;
+    }
+    validated.sparse_paths(bytes)
 }
 
 /// Parses `git ls-files -z -t` output into the paths tagged `S`, sorted.
@@ -493,6 +515,13 @@ fn capture_staged_with_session(
             {
                 return Ok((CaptureRead::Cached(tree), snapshot));
             }
+            let writer = LooseWriter::new(git.common_dir().join("objects"), tree.format());
+            if let Some(written) =
+                dirc::write_staged_tree_for_snapshot(&snapshot, expected_format, &writer)?
+            {
+                writer.flush()?;
+                return Ok((CaptureRead::Cached(written), snapshot));
+            }
         }
         let temp = TempIndex::new(git.git_dir());
         if let Some(bytes) = &snapshot.bytes {
@@ -550,6 +579,7 @@ fn reset_with_session(
     prior_tree: Option<&GitId>,
     target_tree: Option<&GitId>,
     defer_barrier: bool,
+    export_hints: Option<&std::collections::HashMap<Vec<u8>, VerifiedExportStat>>,
     cat_file: &mut Option<CatFile>,
 ) -> Result<ResetOutcome, CliError> {
     if let Some(operation) = session.ensure_ready(git.git_dir())? {
@@ -557,12 +587,20 @@ fn reset_with_session(
     }
     let mut sparse = match (plan, target) {
         (_, ResetTarget::Empty) => Vec::new(),
-        (ResetPlan::Fresh, ResetTarget::Commit(_)) => sparse_paths(git, cfg)?,
+        (ResetPlan::Fresh, ResetTarget::Commit(_)) => {
+            if !cfg.sparse_checkout && !info_sparse_exists(git.git_dir()) {
+                Vec::new()
+            } else if let Some(paths) = expected_sparse_paths(expected, cfg.object_format) {
+                paths
+            } else {
+                sparse_paths(git, cfg)?
+            }
+        }
         (ResetPlan::Resume(sparse), ResetTarget::Commit(_)) => sparse.to_vec(),
     };
     let replacements_may_apply = session.replacements_may_apply(git, cfg);
     let temp = TempIndex::new(git.git_dir());
-    let in_process = if sparse.is_empty() && !replacements_may_apply {
+    let in_process = if !replacements_may_apply {
         dirc::build_replacement_entries(
             git,
             cfg.object_format,
@@ -570,13 +608,14 @@ fn reset_with_session(
             expected,
             prior_tree,
             target_tree,
+            &sparse,
             cat_file,
         )
         .and_then(|mut entries| {
             let write_time = SystemTime::now()
                 .checked_sub(Duration::from_millis(50))
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            match refresh::refresh_dirc_entries(git, cfg, &mut entries, write_time) {
+            match refresh::refresh_dirc_entries(git, cfg, &mut entries, write_time, export_hints) {
                 refresh::TargetedRefresh::Unchanged | refresh::TargetedRefresh::Updated => {
                     dirc::serialize_dirc_with_checksum(cfg.object_format, &entries)
                 }
@@ -810,6 +849,9 @@ fn mark_with_session(
     if mark.is_empty() && unmark.is_empty() {
         return Ok(MarkOutcome::Applied);
     }
+    if let Some(outcome) = mark::try_mark_in_process(git, repo, mark, unmark, schedule)? {
+        return Ok(outcome);
+    }
     // Paths not in the index make `git update-index` fail; drop them first.
     // `ls-files` only reads the index and needs no lock.
     let output = git.run(&[OsStr::new("ls-files"), OsStr::new("-z")], b"")?;
@@ -894,6 +936,7 @@ fn mark_with_session(
 
 #[doc(hidden)]
 pub mod dirc;
+mod mark;
 #[doc(hidden)]
 pub mod refresh;
 mod state;

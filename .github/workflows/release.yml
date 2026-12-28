@@ -146,7 +146,11 @@ jobs:
             --target "$TARGET" \
             -p pqvcs-cli --bin ord \
             -p pqvcs-sign --bin pqvcs-sign \
-            --features pqvcs-cli/hosted-client
+            --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
+          cargo build --locked --release \
+            --manifest-path sidecars/ord-tui/Cargo.toml \
+            --target "$TARGET" \
+            --bin ord-tui
 
       - name: Smoke-test release binaries
         shell: bash
@@ -168,6 +172,18 @@ jobs:
               ;;
           esac
           "$sign_bin" --version
+          sign_version_json="$("$sign_bin" --version --json)"
+          printf '%s\n' "$sign_version_json"
+          case "$sign_version_json" in
+            *'"schema":"ordinality.sign.v1"'*'"command":"version"'*'"ok":true'*'"product":"pqvcs-sign"'*'"https_transport":true'*)
+              ;;
+            *)
+              echo "::error::Unexpected pqvcs-sign --version --json output (expected https_transport:true)" >&2
+              exit 1
+              ;;
+          esac
+          tui_bin="sidecars/ord-tui/target/${TARGET}/release/ord-tui${EXE_EXT}"
+          "$tui_bin" --help >/dev/null
           hosted_help="$("$ord_bin" hosted --help)"
           for sub in login policy-pull proof-push sync-status; do
             if ! grep -Fq "$sub" <<< "$hosted_help"; then
@@ -176,34 +192,42 @@ jobs:
             fi
           done
 
-      - name: Build air-gapped offline-only ord binary (Linux x86_64)
+      - name: Build air-gapped offline-only ord and pqvcs-sign binaries (Linux x86_64)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash
         env:
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ needs.resolve.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
+          if [[ -z "${TAG:-}" ]]; then
+            echo "::error::Release TAG must be non-empty before packaging ord-offline archive" >&2
+            exit 1
+          fi
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
           cargo build --locked --profile release-dist \
             --target "$TARGET" \
             --target-dir target-offline \
             -p pqvcs-cli --no-default-features --features mldsa-context --bin ord
+          cargo build --locked --profile release-dist \
+            --target "$TARGET" \
+            --target-dir target-offline \
+            -p pqvcs-sign --bin pqvcs-sign
           offline_bin="target-offline/${TARGET}/release-dist/ord"
+          offline_sign_bin="target-offline/${TARGET}/release-dist/pqvcs-sign"
           "$offline_bin" version --json
-          mkdir -p dist stage/ord-offline
-          cp "$offline_bin" LICENSE NOTICE stage/ord-offline/
-          chmod 755 stage/ord-offline/ord
-          tar -C stage/ord-offline -czf "dist/ord-offline-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE
-
-      - name: Verify Linux ELF stripping, RELR packing, and size
-        if: endsWith(matrix.target, '-unknown-linux-gnu')
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          for bin in "target/${TARGET}/release-dist/ord" "target/${TARGET}/release-dist/pqvcs-sign"; do
+          "$offline_sign_bin" --version
+          offline_sign_json="$("$offline_sign_bin" --version --json)"
+          printf '%s\n' "$offline_sign_json"
+          case "$offline_sign_json" in
+            *'"schema":"ordinality.sign.v1"'*'"command":"version"'*'"ok":true'*'"product":"pqvcs-sign"'*'"https_transport":false'*)
+              ;;
+            *)
+              echo "::error::Unexpected offline pqvcs-sign --version --json output (expected https_transport:false)" >&2
+              exit 1
+              ;;
+          esac
+          for bin in "$offline_bin" "$offline_sign_bin"; do
             dyn="$(readelf -d "$bin")"
             if ! grep -Fq '(RELR)' <<< "$dyn" || ! grep -Fq '(RELRSZ)' <<< "$dyn"; then
               echo "::error::Missing DT_RELR (RELR/RELRSZ) dynamic entries in ${bin}" >&2
@@ -217,9 +241,74 @@ jobs:
               exit 1
             fi
           done
+          offline_sign_size="$(wc -c < "$offline_sign_bin")"
+          if [ "$offline_sign_size" -gt 4456448 ]; then
+            echo "::error::pqvcs-sign-offline release-dist binary size regression: ${offline_sign_size} bytes (limit 4456448)" >&2
+            exit 1
+          fi
+          mkdir -p dist stage/ord-offline/completions stage/ord-offline/share/man/man1 stage/pqvcs-sign-offline/completions stage/pqvcs-sign-offline/share/man/man1
+          cp "$offline_bin" LICENSE NOTICE stage/ord-offline/
+          chmod 755 stage/ord-offline/ord
+          for cmd_name in ord ordinality; do
+            "$offline_bin" completions bash --command-name "$cmd_name" > "stage/ord-offline/completions/${cmd_name}.bash"
+            "$offline_bin" completions zsh --command-name "$cmd_name" > "stage/ord-offline/completions/_${cmd_name}"
+            "$offline_bin" completions fish --command-name "$cmd_name" > "stage/ord-offline/completions/${cmd_name}.fish"
+            "$offline_bin" completions powershell --command-name "$cmd_name" > "stage/ord-offline/completions/_${cmd_name}.ps1"
+            "$offline_bin" completions --command-name "$cmd_name" --man-dir stage/ord-offline/share/man/man1
+          done
+          tar -C stage/ord-offline -czf "dist/ord-offline-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
+          cp "$offline_sign_bin" LICENSE NOTICE stage/pqvcs-sign-offline/
+          chmod 755 stage/pqvcs-sign-offline/pqvcs-sign
+          cargo run --locked -p pqvcs-sign-assets -- \
+            --completions-dir stage/pqvcs-sign-offline/completions \
+            --man-dir stage/pqvcs-sign-offline/share/man/man1
+          tar -C stage/pqvcs-sign-offline -czf "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE completions share
+
+      - name: Verify Linux ELF stripping, RELR packing, and size
+        if: endsWith(matrix.target, '-unknown-linux-gnu')
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bins=("target/${TARGET}/release-dist/ord" "target/${TARGET}/release-dist/pqvcs-sign")
+          offline_bin="target-offline/${TARGET}/release-dist/ord"
+          if [ -f "$offline_bin" ]; then
+            bins+=("$offline_bin")
+          fi
+          for bin in "${bins[@]}"; do
+            dyn="$(readelf -d "$bin")"
+            if ! grep -Fq '(RELR)' <<< "$dyn" || ! grep -Fq '(RELRSZ)' <<< "$dyn"; then
+              echo "::error::Missing DT_RELR (RELR/RELRSZ) dynamic entries in ${bin}" >&2
+              printf '%s\n' "$dyn" >&2
+              exit 1
+            fi
+            secs="$(readelf -SW "$bin")"
+            if grep -Eq '[[:space:]]\.symtab[[:space:]]' <<< "$secs" || grep -Eq '[[:space:]]\.strtab[[:space:]]' <<< "$secs"; then
+              echo "::error::Unstripped .symtab/.strtab section present in ${bin}" >&2
+              printf '%s\n' "$secs" >&2
+              exit 1
+            fi
+          done
+          ord_size="$(wc -c < "target/${TARGET}/release-dist/ord")"
+          if [ "$ord_size" -gt 15728640 ]; then
+            echo "::error::ord release-dist binary size regression: ${ord_size} bytes (limit 15728640)" >&2
+            exit 1
+          fi
+          if [ "$TARGET" = "x86_64-unknown-linux-gnu" ]; then
+            if [ ! -f "$offline_bin" ]; then
+              echo "::error::Missing expected ord-offline binary at ${offline_bin}" >&2
+              exit 1
+            fi
+            offline_size="$(wc -c < "$offline_bin")"
+            if [ "$offline_size" -gt 14680064 ]; then
+              echo "::error::ord-offline release-dist binary size regression: ${offline_size} bytes (limit 14680064)" >&2
+              exit 1
+            fi
+          fi
           sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
-          if [ "$sign_size" -gt 3145728 ]; then
-            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 3145728)" >&2
+          if [ "$sign_size" -gt 5505024 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 5505024)" >&2
             exit 1
           fi
 
@@ -231,14 +320,28 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          mkdir -p dist stage/ord stage/pqvcs-sign
+          mkdir -p dist stage/ord/completions stage/ord/share/man/man1 stage/pqvcs-sign/completions stage/pqvcs-sign/share/man/man1 stage/ord-tui
           cp "target/${TARGET}/release-dist/ord" LICENSE NOTICE stage/ord/
           chmod 755 stage/ord/ord
-          tar -C stage/ord -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE
+          for cmd_name in ord ordinality; do
+            "target/${TARGET}/release-dist/ord" completions bash --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.bash"
+            "target/${TARGET}/release-dist/ord" completions zsh --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}"
+            "target/${TARGET}/release-dist/ord" completions fish --command-name "$cmd_name" > "stage/ord/completions/${cmd_name}.fish"
+            "target/${TARGET}/release-dist/ord" completions powershell --command-name "$cmd_name" > "stage/ord/completions/_${cmd_name}.ps1"
+            "target/${TARGET}/release-dist/ord" completions --command-name "$cmd_name" --man-dir stage/ord/share/man/man1
+          done
+          tar -C stage/ord -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE completions share
 
           cp "target/${TARGET}/release-dist/pqvcs-sign" LICENSE NOTICE stage/pqvcs-sign/
           chmod 755 stage/pqvcs-sign/pqvcs-sign
-          tar -C stage/pqvcs-sign -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
+          cargo run --locked -p pqvcs-sign-assets -- \
+            --completions-dir stage/pqvcs-sign/completions \
+            --man-dir stage/pqvcs-sign/share/man/man1
+          tar -C stage/pqvcs-sign -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE completions share
+
+          cp "sidecars/ord-tui/target/${TARGET}/release/ord-tui" LICENSE NOTICE stage/ord-tui/
+          chmod 755 stage/ord-tui/ord-tui
+          tar -C stage/ord-tui -czf "dist/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui LICENSE NOTICE
 
       - name: Package Windows release archives
         if: matrix.archive_ext == 'zip'
@@ -248,12 +351,33 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path dist, stage/ord, stage/pqvcs-sign | Out-Null
-          Copy-Item "target/$($env:TARGET)/release-dist/ord.exe", LICENSE, NOTICE -Destination stage/ord/
-          Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE -DestinationPath "dist/ord-$($env:TAG)-$($env:TARGET).zip" -Force
+          $utf8NoBom = [Text.UTF8Encoding]::new($false)
+          New-Item -ItemType Directory -Force -Path dist, stage/ord/completions, stage/ord/share/man/man1, stage/pqvcs-sign/completions, stage/pqvcs-sign/share/man/man1, stage/ord-tui | Out-Null
+          $ordBin = "target/$($env:TARGET)/release-dist/ord.exe"
+          Copy-Item $ordBin, LICENSE, NOTICE -Destination stage/ord/
+          foreach ($cmdName in @('ord', 'ordinality')) {
+            foreach ($spec in @(
+              @{ Shell = 'bash'; File = "$cmdName.bash" },
+              @{ Shell = 'zsh'; File = "_$cmdName" },
+              @{ Shell = 'fish'; File = "$cmdName.fish" },
+              @{ Shell = 'powershell'; File = "_$cmdName.ps1" }
+            )) {
+              $out = (& $ordBin completions $spec.Shell --command-name $cmdName) -join "`n"
+              if ($LASTEXITCODE -ne 0) { throw "ord completions $($spec.Shell) for $cmdName failed" }
+              [IO.File]::WriteAllText((Join-Path (Resolve-Path stage/ord/completions) $spec.File), "$out`n", $utf8NoBom)
+            }
+            & $ordBin completions --command-name $cmdName --man-dir stage/ord/share/man/man1
+            if ($LASTEXITCODE -ne 0) { throw "ord completions --man-dir for $cmdName failed" }
+          }
+          Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE, stage/ord/completions, stage/ord/share -DestinationPath "dist/ord-$($env:TAG)-$($env:TARGET).zip" -Force
 
           Copy-Item "target/$($env:TARGET)/release-dist/pqvcs-sign.exe", LICENSE, NOTICE -Destination stage/pqvcs-sign/
-          Compress-Archive -Path stage/pqvcs-sign/pqvcs-sign.exe, stage/pqvcs-sign/LICENSE, stage/pqvcs-sign/NOTICE -DestinationPath "dist/pqvcs-sign-$($env:TAG)-$($env:TARGET).zip" -Force
+          & cargo run --locked -p pqvcs-sign-assets -- --completions-dir stage/pqvcs-sign/completions --man-dir stage/pqvcs-sign/share/man/man1
+          if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign-assets generation failed' }
+          Compress-Archive -Path stage/pqvcs-sign/pqvcs-sign.exe, stage/pqvcs-sign/LICENSE, stage/pqvcs-sign/NOTICE, stage/pqvcs-sign/completions, stage/pqvcs-sign/share -DestinationPath "dist/pqvcs-sign-$($env:TAG)-$($env:TARGET).zip" -Force
+
+          Copy-Item "sidecars/ord-tui/target/$($env:TARGET)/release/ord-tui.exe", LICENSE, NOTICE -Destination stage/ord-tui/
+          Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist/ord-tui-$($env:TAG)-$($env:TARGET).zip" -Force
 
       - name: Upload release archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -262,9 +386,51 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  build_vscode:
+    name: build VS Code extension (.vsix)
+    needs: [resolve]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Package ordinality-vscode .vsix
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (
+            cd editors/vscode
+            npm ci
+            npm run package
+          )
+          shopt -s nullglob
+          vsix_files=(editors/vscode/ordinality-vscode-*.vsix)
+          if [[ "${#vsix_files[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one .vsix package, found ${#vsix_files[@]}" >&2
+            exit 1
+          fi
+          mkdir -p dist-vscode
+          cp "${vsix_files[0]}" "dist-vscode/ordinality-vscode-${TAG}.vsix"
+          python3 -m zipfile -t "dist-vscode/ordinality-vscode-${TAG}.vsix"
+      - name: Upload VS Code extension package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-vscode
+          path: dist-vscode/*.vsix
+          if-no-files-found: error
+
   package:
     name: package checksums and Homebrew formula
-    needs: [resolve, build]
+    needs: [resolve, build, build_vscode]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -291,7 +457,7 @@ jobs:
           set -euo pipefail
           cd dist
           LC_ALL=C shopt -s nullglob
-          archives=(ord-* pqvcs-sign-*)
+          archives=(ord-* pqvcs-sign-* ordinality-vscode-*.vsix)
           if [[ "${#archives[@]}" -eq 0 ]]; then
             echo "::error::No release archives found in dist/" >&2
             exit 1
@@ -388,7 +554,7 @@ jobs:
           fi
 
       - name: Update Homebrew tap repository
-        if: needs.package.outputs.publish == 'true' && needs.package.outputs.is_prerelease != 'true' && env.HOMEBREW_TAP_TOKEN != ''
+        if: needs.package.outputs.publish == 'true' && needs.package.outputs.is_prerelease != 'true'
         shell: bash
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -396,9 +562,26 @@ jobs:
           TAG: ${{ needs.package.outputs.tag }}
         run: |
           set -euo pipefail
+          if [[ -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN is not configured; skipping Homebrew tap update for ${TAG}."
+            exit 0
+          fi
+          tap_dir=""
+          askpass=""
+          trap 'rm -rf "$tap_dir" "$askpass"' EXIT
           tap_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/homebrew-tap.XXXXXX")"
-          trap 'rm -rf "$tap_dir"' EXIT
-          git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" "$tap_dir"
+          askpass="$(mktemp "${RUNNER_TEMP:-/tmp}/homebrew-tap-askpass.XXXXXX")"
+          chmod 700 "$askpass"
+          cat <<'EOF' > "$askpass"
+          #!/usr/bin/env bash
+          case "${1:-}" in
+            *[Uu]sername*) printf '%s\n' "x-access-token" ;;
+            *[Pp]assword*) printf '%s\n' "${HOMEBREW_TAP_TOKEN}" ;;
+          esac
+          EOF
+          export GIT_ASKPASS="$askpass"
+          export GIT_TERMINAL_PROMPT=0
+          git clone --depth 1 "https://github.com/${HOMEBREW_TAP_REPO}.git" "$tap_dir"
           mkdir -p "$tap_dir/Formula"
           cp dist/ordinality.rb "$tap_dir/Formula/ordinality.rb"
           cd "$tap_dir"
@@ -414,7 +597,8 @@ jobs:
 
   publish_appliance_image:
     name: build and publish self-hosted appliance image
-    needs: publish
+    needs: [resolve, package, publish]
+    if: always() && !cancelled() && needs.resolve.result == 'success' && needs.package.result == 'success' && (needs.publish.result == 'success' || (needs.package.outputs.publish != 'true' && needs.publish.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -427,34 +611,10 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Resolve appliance image metadata
-        id: meta
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          set -euo pipefail
-          if [[ "$EVENT_NAME" == "push" ]]; then
-            tag="$REF_NAME"
-            publish="true"
-          else
-            tag="${INPUT_TAG:-v0.0.0-dev}"
-            if [[ "$INPUT_DRY_RUN" == "false" && -n "$INPUT_TAG" ]]; then
-              publish="true"
-            else
-              publish="false"
-            fi
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "publish=$publish" >> "$GITHUB_OUTPUT"
-
       - name: Build and smoke-test self-hosted appliance image
         shell: bash
         env:
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ needs.resolve.outputs.tag }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -470,12 +630,12 @@ jobs:
 
       - name: Push appliance image to GHCR
         id: push
-        if: steps.meta.outputs.publish == 'true'
+        if: needs.resolve.outputs.publish == 'true'
         shell: bash
         env:
           GHCR_TOKEN: ${{ github.token }}
           GHCR_ACTOR: ${{ github.actor }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           image="ghcr.io/ordinality-labs/ordinality-appliance"
@@ -488,7 +648,7 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Attest appliance container provenance
-        if: steps.meta.outputs.publish == 'true' && steps.push.outputs.digest != ''
+        if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/ordinality-labs/ordinality-appliance

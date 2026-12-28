@@ -10,28 +10,15 @@ import tomllib
 import unittest
 from pathlib import Path
 
+try:
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+except ModuleNotFoundError:
+    from harness_helpers import write_stub_binary as _write_stub_binary
+
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 NEXTEST_CONFIG = ROOT / ".config" / "nextest.toml"
-
-
-def _write_stub_binary(bin_dir: Path, name: str, python_body: str) -> None:
-    impl_path = bin_dir / f"{name}_stub.py"
-    impl_path.write_text(python_body, encoding="utf-8")
-    if os.name == "nt":
-        wrapper = bin_dir / f"{name}.cmd"
-        wrapper.write_text(
-            f'@echo off\r\n"{sys.executable}" "{impl_path}" %*\r\n',
-            encoding="utf-8",
-        )
-    else:
-        wrapper = bin_dir / name
-        wrapper.write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{impl_path}" "$@"\n',
-            encoding="utf-8",
-        )
-        wrapper.chmod(0o755)
 
 
 def _job_body(workflow_text: str, job_name: str) -> str:
@@ -110,7 +97,8 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("uses: ./actions/setup-rust-toolchain", build_body)
         self.assertIn("uses: ./actions/setup-ci-tools", build_body)
         self.assertIn("- name: Restore packed Cargo registry cache", build_body)
-        self.assertIn("- name: Restore AWS-LC static prefix cache", build_body)
+        self.assertIn("- name: Restore AWS-LC static prefix", build_body)
+        self.assertIn("uses: ./actions/restore-aws-lc-prefix", build_body)
         self.assertIn("- name: Restore target cache", build_body)
         self.assertIn(
             './scripts/check.ps1 -CiPrCore -CiBuild -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',

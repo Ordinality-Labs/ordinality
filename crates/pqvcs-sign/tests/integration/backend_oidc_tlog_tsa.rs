@@ -15,11 +15,13 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::merkle::leaf_hash;
 use pqvcs_sign::tlog::{render_tlog_proof_json, tlog_checkpoint_payload, tlog_leaf_payload};
 
-#[cfg(feature = "https-transport")]
-use crate::backend_https_helpers::{b64_std_decode, extract_json_str, node_hash, LocalHttpsServer};
 use crate::backend_https_helpers::{
     build_rfc3161_timestamp_resp, cert_to_pem, format_generalized_time, jwk_for_p256, now_secs,
     self_signed_params, sign_es256_jwt, write_private_key, AwsLcP256Key,
+};
+#[cfg(feature = "https-transport")]
+use crate::backend_https_helpers::{
+    mock_tlog_entry_response, start_overlap_kms_and_tlog_servers, LocalHttpsServer,
 };
 use crate::common::Tool;
 
@@ -258,43 +260,8 @@ fn tlog_submission_and_offline_merkle_inclusion_verification() {
     let root_srv = Arc::clone(&root_holder);
     let srv = LocalHttpsServer::start(Box::new(move |method, path, body| {
         if method == "POST" && path == "/v1/entries" {
-            let body_str = std::str::from_utf8(body).unwrap();
-            let statement_id = extract_json_str(body_str, "statement_id");
-            let statement_b64 = extract_json_str(body_str, "statement_b64");
-            let statement_bytes = b64_std_decode(&statement_b64);
-
-            let integrated_time_ms = now_secs() * 1000;
-            let leaf0 = leaf_hash(HashAlgorithm::Sha384, b"earlier-log-entry");
-            let leaf1_payload = tlog_leaf_payload(&statement_bytes, integrated_time_ms);
-            let leaf1 = leaf_hash(HashAlgorithm::Sha384, &leaf1_payload);
-            let root = node_hash(HashAlgorithm::Sha384, &leaf0, &leaf1);
-            let root_hex = hex::encode(&root);
+            let (proof_json, root_hex) = mock_tlog_entry_response(&log_pair_srv, body);
             *root_srv.lock().unwrap() = root_hex;
-
-            let origin = "ordinality.example/tlog/v1";
-            let tree_size = 2u64;
-            let checkpoint_time_ms = integrated_time_ms + 50;
-            let cp_payload = tlog_checkpoint_payload(
-                origin,
-                tree_size,
-                HashAlgorithm::Sha384,
-                &root,
-                checkpoint_time_ms,
-            );
-            let cp_sig = log_pair_srv.sign(&cp_payload).unwrap();
-            let proof_json = render_tlog_proof_json(
-                &statement_id,
-                1,
-                integrated_time_ms,
-                &[leaf0.to_vec()],
-                origin,
-                tree_size,
-                HashAlgorithm::Sha384,
-                &root,
-                checkpoint_time_ms,
-                log_pair_srv.public(),
-                &cp_sig,
-            );
             (200, proof_json)
         } else {
             (404, r#"{"error":"not found"}"#.to_owned())
@@ -950,4 +917,70 @@ fn rfc3161_timestamp_token_verified_against_trusted_tsa_cert_and_rejects_tamperi
     assert_eq!(bad_sig_res.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&bad_sig_res.stderr)
         .contains("\"kind\":\"oidc_verification_failed\""));
+}
+
+#[cfg(feature = "https-transport")]
+#[test]
+fn batch_sign_tlog_overlaps_signing_with_log_submission() {
+    let tool = Tool::new("tlog-batch-overlap");
+    let mock = start_overlap_kms_and_tlog_servers();
+    let ca_path = tool.dir().join("overlap-ca.pem");
+    fs::write(
+        &ca_path,
+        format!("{}{}", mock.kms_srv.ca_pem, mock.tlog_srv.ca_pem),
+    )
+    .unwrap();
+    let artifacts: Vec<_> = (0..6usize)
+        .map(|i| {
+            let p = tool.dir().join(format!("overlap-{i:02}.bin"));
+            fs::write(&p, format!("overlap payload {i:02}")).unwrap();
+            p
+        })
+        .collect();
+
+    let mut sign_args = vec![
+        "sign".into(),
+        "--signer-backend".into(),
+        "cloud-kms".into(),
+        "--key-uri".into(),
+        "kms://ordinality-test/keys/overlap".into(),
+        "--tlog-url".into(),
+        mock.tlog_srv.base_url(),
+        "--ca-bundle".into(),
+        ca_path.to_str().unwrap().to_owned(),
+    ];
+    sign_args.extend(artifacts.iter().map(|p| p.to_str().unwrap().to_owned()));
+    let sign_out = tool
+        .command(&sign_args)
+        .env("PQVCS_KMS_ENDPOINT", mock.kms_srv.base_url())
+        .output()
+        .unwrap();
+    assert!(
+        sign_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sign_out.stderr)
+    );
+    assert!(
+        mock.overlap_observed.load(Ordering::Relaxed),
+        "first tlog POST must arrive before all files finish signing"
+    );
+    assert_eq!(*mock.tlog_posts.0.lock().unwrap(), artifacts.len());
+    mock.kms_srv.shutdown();
+    mock.tlog_srv.shutdown();
+
+    let mut verify_args = vec![
+        "verify".into(),
+        "--offline".into(),
+        "--key".into(),
+        mock.kms_key_id,
+        "--tlog-key".into(),
+        mock.log_key_id,
+    ];
+    verify_args.extend(artifacts.iter().map(|p| p.to_str().unwrap().to_owned()));
+    let verify_out = tool.run(&verify_args);
+    assert!(
+        verify_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
 }

@@ -932,8 +932,8 @@
       "path": "docs/m4/python_trust.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 42899,
-      "sha384": "sha384:bcf7ead48bb99db8816745a6746ae484fa5932e7d8f034a68ed0e32fbde60ba7dd70a2bab436060fa46ef75601aad666",
+      "bytes": 42895,
+      "sha384": "sha384:765c262b6de8f9bc9a0a85a34fba4e262c93e31bf5a22272296cc2c69f814da287e4a43e51ca43b6d1becdf7c8c82b2a",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1013,8 +1013,8 @@
       "path": "docs/m4/test_python_trust.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 26871,
-      "sha384": "sha384:65abf3f5c13c3cd58b125aee9caba639d4530b24eca10fcb4df539ea1e3397cf7c3c19c27d9abf7551616cb63589d080",
+      "bytes": 26967,
+      "sha384": "sha384:bb590311416fc598d5a65646d92b1cde5e9f5cbe0c80f0090fe1ed24ac72b198839da6a7f06208b723382609454cc8a4",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1022,8 +1022,8 @@
       "path": "docs/m5/proof_fixture_reader.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 28128,
-      "sha384": "sha384:f1abdef20c87bf217b26a07801ef99634e208ea93dacf65a9e5a1515c45a68fc5fe0632bfc1fa513583ac901c2e3b1b3",
+      "bytes": 28155,
+      "sha384": "sha384:1637232d2c9335da06c4da5d020f44ffba8214dd89c056e9ea006d99c2a1cc30b1ceadf3e9fb3a3f259f0ef59c32e7cf",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1040,8 +1040,8 @@
       "path": "docs/m5/demo_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 55043,
-      "sha384": "sha384:6fcb8182418e74598491c91c58153a6a9cb728be914aa44a3f917aaadd9ebefac3e56a400815d23c9da5159b2bfd4921",
+      "bytes": 55066,
+      "sha384": "sha384:c27201daccacee252cbc227e71811a024c9d8c2d6415e83d5d5210e87a8783dccfe99e07f26c790b61c780113b583a30",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1058,8 +1058,8 @@
       "path": "docs/m5/verifier_contract.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 57070,
-      "sha384": "sha384:46890cb1223c2f1390b0dab4ef9a0d4db3c769345b17ac9df93c7cd28fc8c7a8361fe0eaf1571203ac7c7bcfe92c3952",
+      "bytes": 57096,
+      "sha384": "sha384:ec044dbe0710da961ae0f4ab1406ee0afb683d4f21bfc6c1a80e7314f00720fc3b0b3d4d3d2f1123513ebfc9fa875a80",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1112,8 +1112,8 @@
       "path": "docs/m7/m7_wire.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 45192,
-      "sha384": "sha384:78cae0d44aa48063675b7af93f4b19ee1b0aaaeadbe614f1d92cd203c04927c486eef2ef0dd701153328beb2d07674a0",
+      "bytes": 45172,
+      "sha384": "sha384:2057c268a8d5dd101ea30d9bae152329d1f900527e4fea2e96c0a1b9c3382eae9c12f40afa5ba1e0cd3417acdf5d0f64",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1121,8 +1121,8 @@
       "path": "docs/m7/wire_vector_generator.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 39334,
-      "sha384": "sha384:d7a3a4b22fac4bcadced60b56efc677647ffe2a02f81ef0eb0c7189a1cfb045424bf4dd0c04c4519bac97cd0c3f03c83",
+      "bytes": 39337,
+      "sha384": "sha384:98a66aaf3586eba2f578b6169ccd6eb83e2834031758e85463457966dfa74d17a087ebfdb5265924e90f19a62032188e",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -1175,8 +1175,8 @@
       "path": "docs/m7/roster_transition_reader.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 29972,
-      "sha384": "sha384:1b9392c7a901774f9542ed4c059a18a7e007cc16a4af8711a8a6856715d63b3edfddd8ce142a4f1f6f3001c685faba0a",
+      "bytes": 29959,
+      "sha384": "sha384:54bf4c8ad9829709b856b7c44e60ca39a38e101ffdbba62509dfe92214f2a5adcd32359d179f2d35c7aa0395e01e48b6",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {

@@ -16,7 +16,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::commands::file_diff;
-use crate::commands::file_search::{is_binary_content, PatternMatcher};
+use crate::commands::file_search::{is_binary_content, PatternMatcher, PatternScratch};
 use crate::error::CliError;
 use crate::wc::merge::split_lines;
 use crate::wc::state::Entry;
@@ -73,15 +73,18 @@ impl DiffFilter {
         folding: crate::wc::portable::NameFolding,
     ) -> Result<HashSet<ObjectId>, CliError> {
         let mut tree_cache = TreeCache::new(store);
+        let mut scratch = self.regex.as_ref().map(PatternMatcher::new_scratch);
         let mut kept = HashSet::with_capacity(selected.len());
         for id in selected {
-            if self.matches_revision_id(
+            let change = load_change_cached(store, id, changes)?;
+            if self.matches_revision_with_scratch(
                 store,
-                id,
+                &change,
                 changes,
                 &mut tree_cache,
                 path_filters,
                 folding,
+                scratch.as_mut(),
             )? {
                 kept.insert(id.clone());
             }
@@ -114,6 +117,29 @@ impl DiffFilter {
         tree_cache: &mut TreeCache<'_>,
         path_filters: &[Vec<Vec<u8>>],
         folding: crate::wc::portable::NameFolding,
+    ) -> Result<bool, CliError> {
+        let mut scratch = self.regex.as_ref().map(PatternMatcher::new_scratch);
+        self.matches_revision_with_scratch(
+            store,
+            change,
+            changes,
+            tree_cache,
+            path_filters,
+            folding,
+            scratch.as_mut(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn matches_revision_with_scratch(
+        &self,
+        store: &dyn ObjectStore,
+        change: &Change,
+        changes: &mut HashMap<ObjectId, Change>,
+        tree_cache: &mut TreeCache<'_>,
+        path_filters: &[Vec<Vec<u8>>],
+        folding: crate::wc::portable::NameFolding,
+        mut scratch: Option<&mut PatternScratch>,
     ) -> Result<bool, CliError> {
         let mut changed_entries: Vec<TreeDiffEntry> = Vec::new();
         if let Some(parent_id) = change.parents.first() {
@@ -159,7 +185,8 @@ impl DiffFilter {
 
             if !regex_matched
                 && let Some(regex) = &self.regex
-                && diff_lines_match(&old_bytes, &new_bytes, regex)
+                && let Some(regex_scratch) = scratch.as_deref_mut()
+                && diff_lines_match(&old_bytes, &new_bytes, regex, regex_scratch)
             {
                 regex_matched = true;
             }
@@ -249,19 +276,24 @@ fn strip_line_ending(line: &[u8]) -> &[u8] {
 
 /// Returns `true` if any inserted or deleted line between `old_bytes` and
 /// `new_bytes` matches `regex`.
-fn diff_lines_match(old_bytes: &[u8], new_bytes: &[u8], regex: &PatternMatcher) -> bool {
+fn diff_lines_match(
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+    regex: &PatternMatcher,
+    scratch: &mut PatternScratch,
+) -> bool {
     let old_lines = split_lines(old_bytes);
     let new_lines = split_lines(new_bytes);
 
     if old_lines.is_empty() {
         return new_lines
             .iter()
-            .any(|line| regex.is_match(strip_line_ending(line)));
+            .any(|line| regex.is_match_with_scratch(strip_line_ending(line), scratch));
     }
     if new_lines.is_empty() {
         return old_lines
             .iter()
-            .any(|line| regex.is_match(strip_line_ending(line)));
+            .any(|line| regex.is_match_with_scratch(strip_line_ending(line), scratch));
     }
 
     let matches = file_diff::match_lines(&old_lines, &new_lines);
@@ -271,7 +303,7 @@ fn diff_lines_match(old_bytes: &[u8], new_bytes: &[u8], regex: &PatternMatcher) 
     for (m_old, m_new) in matches {
         while old_pos < m_old {
             if let Some(line) = old_lines.get(old_pos)
-                && regex.is_match(strip_line_ending(line))
+                && regex.is_match_with_scratch(strip_line_ending(line), scratch)
             {
                 return true;
             }
@@ -279,7 +311,7 @@ fn diff_lines_match(old_bytes: &[u8], new_bytes: &[u8], regex: &PatternMatcher) 
         }
         while new_pos < m_new {
             if let Some(line) = new_lines.get(new_pos)
-                && regex.is_match(strip_line_ending(line))
+                && regex.is_match_with_scratch(strip_line_ending(line), scratch)
             {
                 return true;
             }
@@ -291,7 +323,7 @@ fn diff_lines_match(old_bytes: &[u8], new_bytes: &[u8], regex: &PatternMatcher) 
 
     while old_pos < old_lines.len() {
         if let Some(line) = old_lines.get(old_pos)
-            && regex.is_match(strip_line_ending(line))
+            && regex.is_match_with_scratch(strip_line_ending(line), scratch)
         {
             return true;
         }
@@ -299,7 +331,7 @@ fn diff_lines_match(old_bytes: &[u8], new_bytes: &[u8], regex: &PatternMatcher) 
     }
     while new_pos < new_lines.len() {
         if let Some(line) = new_lines.get(new_pos)
-            && regex.is_match(strip_line_ending(line))
+            && regex.is_match_with_scratch(strip_line_ending(line), scratch)
         {
             return true;
         }

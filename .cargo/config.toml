@@ -31,9 +31,3 @@ linker = "lld-link"
 # stalling 60-83 ms on startup. Omitting `force = true` allows callers to
 # override with `AWS_LC_SYS_NO_JITTER_ENTROPY=0` in their environment.
 AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
-# Enable AWS-LC's size-optimized build (OPENSSL_SMALL) while keeping aws-lc-sys
-# at opt-level = 3 so unused AVX-512 AES-GCM assembly and large precomputed
-# curve tables are omitted without dropping ML-DSA-87 AVX2 or SHA hardware
-# acceleration. Omitting `force = true` allows callers to override with
-# `AWS_LC_SYS_SMALL=0` in their environment.
-AWS_LC_SYS_SMALL = "1"

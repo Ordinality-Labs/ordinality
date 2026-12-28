@@ -1,0 +1,16 @@
+# Exclude everything by default so only Rust workspace build inputs enter
+# the appliance Docker build context (keeping docs/, scripts/, .github/,
+# infra/, editors/, sidecars/, artifacts/, examples/, etc. out of the context).
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!.cargo
+!.cargo/**
+!crates
+!crates/**
+!scripts/prune_target_cache.py
+!scripts/prune_target_cache_units.py
+**/target
+**/__pycache__
+**/*.rs.bk

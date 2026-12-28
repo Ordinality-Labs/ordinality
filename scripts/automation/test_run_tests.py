@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -9,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
 
@@ -302,6 +305,167 @@ class WeightedLptBatchingTest(unittest.TestCase):
                 run_tests._test_weight(tid),
                 run_tests._MODULE_TEST_WEIGHTS[run_tests._module_name(tid)],
             )
+
+    def test_check_ps1_and_worker_mode_schedule_ahead_of_default_fast_modules(self) -> None:
+        worker_tid = (
+            "scripts.automation.test_check_ps1.CheckPs1ActiveUnitsTest."
+            "test_worker_mode_scopes_static_firewall_clippy_and_fails_closed"
+        )
+        ps1_regular_ids = [
+            f"scripts.automation.test_check_ps1.CheckPs1ActiveUnitsTest.test_ps1_{idx:02d}"
+            for idx in range(8)
+        ]
+        fast_ids = [
+            f"scripts.automation.test_fast_default.FastDefaultTest.test_fast_{idx:02d}"
+            for idx in range(16)
+        ]
+
+        batches = run_tests._build_batches([worker_tid, *ps1_regular_ids, *fast_ids], workers=4)
+
+        self.assertIn("test_check_ps1", run_tests._MODULE_TEST_WEIGHTS)
+        self.assertIn(
+            "test_worker_mode_scopes_static_firewall_clippy_and_fails_closed",
+            run_tests._SLOW_METHOD_WEIGHTS,
+        )
+        self.assertTrue(run_tests._is_singleton_test(worker_tid))
+        self.assertEqual(batches[0], [worker_tid])
+
+        ps1_regular_batches = [
+            (idx, batch)
+            for idx, batch in enumerate(batches)
+            if run_tests._module_name(batch[0]) == "test_check_ps1" and batch != [worker_tid]
+        ]
+        fast_batches = [
+            (idx, batch)
+            for idx, batch in enumerate(batches)
+            if run_tests._module_name(batch[0]) == "test_fast_default"
+        ]
+        self.assertEqual([len(batch) for _, batch in ps1_regular_batches], [2, 2, 2, 2])
+        self.assertEqual([len(batch) for _, batch in fast_batches], [16])
+        self.assertLess(
+            max(idx for idx, _ in ps1_regular_batches),
+            min(idx for idx, _ in fast_batches),
+        )
+
+    def test_precompute_cargo_metadata_offline_first_fallback_and_failure_tolerance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            (fake_root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+
+            # 1. Offline succeeds on first attempt with pinned preinstalled toolchain.
+            offline_ok = subprocess.CompletedProcess(
+                args=[], returncode=0, stdout='{"packages":[]}\n', stderr=""
+            )
+            with (
+                mock.patch.object(run_tests.shutil, "which", return_value="/usr/bin/cargo"),
+                mock.patch.object(
+                    run_tests,
+                    "_resolve_preinstalled_rustup_toolchain",
+                    return_value="stable-mock",
+                ),
+                mock.patch.object(run_tests.subprocess, "run", return_value=offline_ok) as run_mock,
+                mock.patch.dict(os.environ, {}, clear=False),
+            ):
+                os.environ.pop("RUSTUP_TOOLCHAIN", None)
+                meta_path = run_tests._precompute_cargo_metadata(fake_root)
+                self.assertIsNotNone(meta_path)
+                try:
+                    self.assertTrue(meta_path.is_file())
+                    self.assertEqual(meta_path.read_text(encoding="utf-8"), '{"packages":[]}\n')
+                    self.assertEqual(run_mock.call_count, 1)
+                    called_cmd = run_mock.call_args.args[0]
+                    self.assertIn("--offline", called_cmd)
+                    self.assertEqual(run_mock.call_args.kwargs["env"]["RUSTUP_TOOLCHAIN"], "stable-mock")
+                finally:
+                    meta_path.unlink(missing_ok=True)
+
+            # 2. Offline fails -> falls back to online invocation without --offline.
+            offline_fail = subprocess.CompletedProcess(args=[], returncode=101, stdout="", stderr="offline")
+            online_ok = subprocess.CompletedProcess(
+                args=[], returncode=0, stdout='{"packages":["online"]}\n', stderr=""
+            )
+            with (
+                mock.patch.object(run_tests.shutil, "which", return_value="/usr/bin/cargo"),
+                mock.patch.object(
+                    run_tests,
+                    "_resolve_preinstalled_rustup_toolchain",
+                    return_value="stable-mock",
+                ),
+                mock.patch.object(
+                    run_tests.subprocess, "run", side_effect=[offline_fail, online_ok]
+                ) as run_mock,
+            ):
+                meta_path = run_tests._precompute_cargo_metadata(fake_root)
+                self.assertIsNotNone(meta_path)
+                try:
+                    self.assertEqual(
+                        meta_path.read_text(encoding="utf-8"), '{"packages":["online"]}\n'
+                    )
+                    self.assertEqual(run_mock.call_count, 2)
+                    self.assertIn("--offline", run_mock.call_args_list[0].args[0])
+                    self.assertNotIn("--offline", run_mock.call_args_list[1].args[0])
+                finally:
+                    meta_path.unlink(missing_ok=True)
+
+            # 3. Missing cargo or failed metadata returns None without raising.
+            with mock.patch.object(run_tests.shutil, "which", return_value=None):
+                self.assertIsNone(run_tests._precompute_cargo_metadata(fake_root))
+            with (
+                mock.patch.object(run_tests.shutil, "which", return_value="/usr/bin/cargo"),
+                mock.patch.object(
+                    run_tests,
+                    "_resolve_preinstalled_rustup_toolchain",
+                    return_value=None,
+                ),
+                mock.patch.object(
+                    run_tests.subprocess, "run", side_effect=[offline_fail, offline_fail]
+                ),
+            ):
+                self.assertIsNone(run_tests._precompute_cargo_metadata(fake_root))
+
+    def test_main_exports_and_cleans_up_shared_cargo_metadata_on_pass_and_fail(self) -> None:
+        for should_fail in (False, True):
+            with self.subTest(should_fail=should_fail):
+                with tempfile.TemporaryDirectory() as tmp:
+                    suite_dir = Path(tmp)
+                    observed_file = suite_dir / "observed.txt"
+                    created_meta = suite_dir / "precomputed-meta.json"
+                    created_meta.write_text('{"packages":[]}\n', encoding="utf-8")
+
+                    assertion = "self.assertEqual(1, 2)" if should_fail else "self.assertTrue(True)"
+                    mod_name = "test_meta_check_fail" if should_fail else "test_meta_check_pass"
+                    (suite_dir / f"{mod_name}.py").write_text(
+                        "import os\n"
+                        "import unittest\n"
+                        "from pathlib import Path\n\n\n"
+                        "class MetaCheckTest(unittest.TestCase):\n"
+                        "    def test_env_visible(self):\n"
+                        f"        path = os.environ.get({run_tests.CARGO_METADATA_ENV_VAR!r}, '')\n"
+                        "        self.assertTrue(path and Path(path).is_file(), path)\n"
+                        f"        Path({str(observed_file)!r}).write_text(path, encoding='utf-8')\n"
+                        f"        {assertion}\n",
+                        encoding="utf-8",
+                    )
+
+                    prev_env = os.environ.pop(run_tests.CARGO_METADATA_ENV_VAR, None)
+                    try:
+                        with (
+                            mock.patch.object(
+                                run_tests, "_precompute_cargo_metadata", return_value=created_meta
+                            ),
+                            contextlib.redirect_stderr(io.StringIO()),
+                        ):
+                            rc = run_tests.main(["-s", str(suite_dir), "-j", "1"])
+                        self.assertEqual(rc, 1 if should_fail else 0)
+                        self.assertEqual(
+                            observed_file.read_text(encoding="utf-8"), str(created_meta)
+                        )
+                        self.assertFalse(created_meta.exists())
+                        self.assertNotIn(run_tests.CARGO_METADATA_ENV_VAR, os.environ)
+                    finally:
+                        sys.modules.pop(mod_name, None)
+                        if prev_env is not None:
+                            os.environ[run_tests.CARGO_METADATA_ENV_VAR] = prev_env
 
     def test_runner_cli_paths_stdin_and_failure_reporting_intact(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

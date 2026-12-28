@@ -2,11 +2,15 @@
 //! — conservatively route unambiguous text hunks from a source revision into
 //! their originating ancestor revisions in one atomic `op_type::REBASE` op.
 
+mod ancestry;
 mod output;
 mod route;
+#[cfg(test)]
+mod tests;
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use clap::Args;
 use pqvcs_cli_engine::commands::apply_core::hunk::apply_hunks_exact;
@@ -37,6 +41,7 @@ use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
+use self::ancestry::{AncestryResolver, TargetScope};
 use self::output::emit_absorb_output;
 use self::route::{plan_file_hunks, AbsorbHunkRecord, SkippedHunkRecord};
 
@@ -167,48 +172,43 @@ fn compute_absorb(
     let mut cache = TreeCache::new(store);
     ensure_no_existing_conflicts(&mut cache, &source_id, &source_change, active_wc, "absorb")?;
 
-    // Collect all strict ancestors of `source_id`.
-    let ancestors_of_source = collect_ancestors(store, std::slice::from_ref(&parent_id))?;
+    let mut change_cache: HashMap<ObjectId, Rc<Change>> = HashMap::new();
+    change_cache.insert(source_id.clone(), Rc::new(source_change.clone()));
+    change_cache.insert(parent_id.clone(), Rc::new(parent_change.clone()));
 
-    // Compute immutable remote-tracked ancestors and mutable candidate set.
-    let remotes = current_remote_branches(repo, store, idx)?;
-    let remote_tips: Vec<ObjectId> = remotes.values().cloned().collect();
-    let immutable_remote = collect_ancestors(store, &remote_tips)?;
-
-    let candidates: HashSet<ObjectId> = if let Some(into_expr) = args.into.as_deref() {
-        let resolved = resolve_revisions(repo, store, idx, view, &[into_expr.to_owned()])?;
-        resolved
-            .into_iter()
-            .filter(|rev| ancestors_of_source.contains(rev))
-            .collect()
+    let (scope, mut ancestry) = if let Some(into_expr) = args.into.as_deref() {
+        let resolved: HashSet<ObjectId> =
+            resolve_revisions(repo, store, idx, view, &[into_expr.to_owned()])?
+                .into_iter()
+                .collect();
+        (
+            TargetScope::Explicit(resolved),
+            AncestryResolver::new(Vec::new()),
+        )
     } else {
-        ancestors_of_source
-            .iter()
-            .filter(|rev| !immutable_remote.contains(*rev))
-            .cloned()
-            .collect()
+        let remotes = current_remote_branches(repo, store, idx)?;
+        let remote_tips: Vec<ObjectId> = remotes.values().cloned().collect();
+        if remote_tips.is_empty() {
+            (TargetScope::AllAncestors, AncestryResolver::new(Vec::new()))
+        } else {
+            (TargetScope::NonRemote, AncestryResolver::new(remote_tips))
+        }
     };
 
-    // Refuse if any candidate target already contains unresolved conflicts.
-    let mut sorted_candidates: Vec<ObjectId> = candidates.iter().cloned().collect();
-    sorted_candidates.sort_by(|a, b| a.digest().cmp(b.digest()));
-    for cand_id in &sorted_candidates {
-        let cand_change = load_change(store, cand_id)?;
-        ensure_no_existing_conflicts(&mut cache, cand_id, &cand_change, active_wc, "absorb into")?;
-    }
-
-    // Route discrete hunks per modified file.
+    // Route discrete hunks per modified file, checking conflicts on each blamed
+    // mutable target once when first encountered.
     let routing = plan_file_hunks(
         repo,
         store,
         &mut cache,
+        &mut change_cache,
+        active_wc,
         &parent_id,
         &parent_change.tree,
         &source_change.tree,
         repo_paths,
-        &candidates,
-        &immutable_remote,
-        args.into.is_some(),
+        &scope,
+        &mut ancestry,
     )?;
 
     if routing.absorbed_hunks.is_empty() {
@@ -412,28 +412,6 @@ fn compute_absorb(
     };
 
     Ok((Some(plan), report))
-}
-
-fn collect_ancestors(
-    store: &dyn ObjectStore,
-    starts: &[ObjectId],
-) -> Result<HashSet<ObjectId>, CliError> {
-    let mut visited = HashSet::new();
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    for start in starts {
-        if visited.insert(start.clone()) {
-            queue.push_back(start.clone());
-        }
-    }
-    while let Some(rev_id) = queue.pop_front() {
-        let change = load_change(store, &rev_id)?;
-        for parent in change.parents {
-            if visited.insert(parent.clone()) {
-                queue.push_back(parent);
-            }
-        }
-    }
-    Ok(visited)
 }
 
 fn apply_target_hunks(

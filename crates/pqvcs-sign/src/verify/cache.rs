@@ -19,6 +19,8 @@ use crate::oidc::VerifiedOidcAttestation;
 
 /// Domain tag for canonical transparency log checkpoint cache keys.
 const CHECKPOINT_CACHE_KEY_TAG: &[u8] = b"pqvcs/tlog-checkpoint-cache-key/v1\0";
+/// Domain tag for canonical Rekor checkpoint cache keys.
+const REKOR_CHECKPOINT_CACHE_KEY_TAG: &[u8] = b"pqvcs/rekor-checkpoint-cache-key/v1\0";
 
 /// Canonical SHA-384 digest identifying a signed transparency log checkpoint.
 ///
@@ -74,6 +76,66 @@ impl CheckpointCacheKey {
             &cp_sig_len,
             cp_sig_bytes,
         ]);
+        let mut out = [0u8; 48];
+        if let Some(src) = digest.get(..48) {
+            out.copy_from_slice(src);
+        }
+        Self(out)
+    }
+}
+
+/// Canonical SHA-384 digest identifying a Sigstore Rekor signed checkpoint note
+/// and the public key used to verify it.
+///
+/// Commits to `log_id`, `tree_size`, `root_hash`, the full signed `note_body`,
+/// all checkpoint signature entries (signer name and raw signature bytes
+/// including the 4-byte key hint), and the checkpoint public key bytes using
+/// length-prefixed framing under a distinct domain tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RekorCheckpointCacheKey([u8; 48]);
+
+impl RekorCheckpointCacheKey {
+    /// Computes the canonical SHA-384 cache key for a Rekor signed checkpoint.
+    pub(crate) fn compute(
+        log_id: &str,
+        tree_size: u64,
+        root_hash: &[u8],
+        note_body: &str,
+        signatures: &[(String, Vec<u8>)],
+        pk_bytes: &[u8],
+    ) -> Self {
+        let log_id_bytes = log_id.as_bytes();
+        let note_body_bytes = note_body.as_bytes();
+        let mut buf = Vec::with_capacity(
+            REKOR_CHECKPOINT_CACHE_KEY_TAG
+                .len()
+                .saturating_add(log_id_bytes.len())
+                .saturating_add(root_hash.len())
+                .saturating_add(note_body_bytes.len())
+                .saturating_add(pk_bytes.len())
+                .saturating_add(signatures.len().saturating_mul(96))
+                .saturating_add(64),
+        );
+        buf.extend_from_slice(REKOR_CHECKPOINT_CACHE_KEY_TAG);
+        buf.extend_from_slice(&len_be(log_id_bytes));
+        buf.extend_from_slice(log_id_bytes);
+        buf.extend_from_slice(&tree_size.to_be_bytes());
+        buf.extend_from_slice(&len_be(root_hash));
+        buf.extend_from_slice(root_hash);
+        buf.extend_from_slice(&len_be(note_body_bytes));
+        buf.extend_from_slice(note_body_bytes);
+        buf.extend_from_slice(&len_be(pk_bytes));
+        buf.extend_from_slice(pk_bytes);
+        buf.extend_from_slice(&(signatures.len() as u64).to_be_bytes());
+        for (name, sig_bytes) in signatures {
+            let name_bytes = name.as_bytes();
+            buf.extend_from_slice(&len_be(name_bytes));
+            buf.extend_from_slice(name_bytes);
+            buf.extend_from_slice(&len_be(sig_bytes));
+            buf.extend_from_slice(sig_bytes);
+        }
+
+        let digest = HashAlgorithm::Sha384.digest_slices(&[&buf]);
         let mut out = [0u8; 48];
         if let Some(src) = digest.get(..48) {
             out.copy_from_slice(src);
@@ -192,9 +254,12 @@ where
 #[derive(Debug, Default)]
 pub(crate) struct BatchVerifyCache {
     checkpoints: SingleFlightCache<CheckpointCacheKey, ()>,
+    rekor_checkpoints: SingleFlightCache<RekorCheckpointCacheKey, ()>,
     oidc_attestations: SingleFlightCache<PathBuf, Arc<VerifiedOidcAttestation>>,
     #[cfg(test)]
     tlog_checkpoint_verifications: AtomicUsize,
+    #[cfg(test)]
+    rekor_checkpoint_verifications: AtomicUsize,
     #[cfg(test)]
     oidc_attestation_verifications: AtomicUsize,
 }
@@ -221,6 +286,34 @@ impl BatchVerifyCache {
         self.checkpoints.get_or_verify(key, || {
             #[cfg(test)]
             self.tlog_checkpoint_verifications
+                .fetch_add(1, Ordering::Relaxed);
+            verify()
+        })
+    }
+
+    /// Returns `true` if `key` has already been cryptographically verified in
+    /// this batch.
+    #[cfg(test)]
+    pub(crate) fn contains_rekor_checkpoint(&self, key: &RekorCheckpointCacheKey) -> bool {
+        self.rekor_checkpoints.get_verified(key).is_some()
+    }
+
+    /// Coordinates single-flight verification of a Sigstore Rekor checkpoint
+    /// signature.
+    ///
+    /// `verify` is invoked only on a cache miss and only by one leader thread
+    /// per unique `key`. `key` is cached only when `verify` returns `Ok(())`.
+    pub(crate) fn get_or_verify_rekor_checkpoint<E, F>(
+        &self,
+        key: RekorCheckpointCacheKey,
+        verify: F,
+    ) -> Result<(), E>
+    where
+        F: FnOnce() -> Result<(), E>,
+    {
+        self.rekor_checkpoints.get_or_verify(key, || {
+            #[cfg(test)]
+            self.rekor_checkpoint_verifications
                 .fetch_add(1, Ordering::Relaxed);
             verify()
         })
@@ -254,6 +347,13 @@ impl BatchVerifyCache {
     #[cfg(test)]
     pub(crate) fn tlog_checkpoint_verifications(&self) -> usize {
         self.tlog_checkpoint_verifications.load(Ordering::Relaxed)
+    }
+
+    /// Number of times Rekor checkpoint signature verification ran on cache
+    /// misses in this batch.
+    #[cfg(test)]
+    pub(crate) fn rekor_checkpoint_verifications(&self) -> usize {
+        self.rekor_checkpoint_verifications.load(Ordering::Relaxed)
     }
 
     /// Number of times OIDC attestation verification ran on cache misses in

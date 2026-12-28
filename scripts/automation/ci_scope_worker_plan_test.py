@@ -93,23 +93,63 @@ class CiScopeWorkerPlanMixin:
                 self.assertEqual([ln for ln in fc_lines if ln.startswith("WILDCARD=")], [])
 
     def test_worker_plan_single_crate_fixtures_and_non_rust_files(self) -> None:
-        # 1. docs/onramp/format.md scopes to pqvcs-sign (no_default=true only, FAIL_CLOSED=0).
-        format_lines = self._run_worker_plan("docs/onramp/format.md\n")
-        self.assertIn("fault=false", format_lines)
-        self.assertIn("no_default=true", format_lines)
-        self.assertIn("e5=false", format_lines)
-        self.assertIn("doctest=false", format_lines)
-        self.assertIn("FAIL_CLOSED=0", format_lines)
-        self.assertIn("CLIPPY_NO_DEFAULT=1", format_lines)
-        self.assertEqual(
-            [ln for ln in format_lines if ln.startswith("CRATE=")],
-            ["CRATE=pqvcs-sign"],
-        )
-        self.assertEqual(
-            [ln for ln in format_lines if ln.startswith("EXISTING=")],
-            ["EXISTING=docs/onramp/format.md"],
-        )
-        self.assertEqual([ln for ln in format_lines if ln.startswith("WILDCARD=")], [])
+        # 1. docs/onramp/format.md and docs/onramp/schemas/* scope to pqvcs-sign (no_default=true only, FAIL_CLOSED=0).
+        for onramp_path in (
+            "docs/onramp/format.md",
+            "docs/onramp/schemas/tlog-proof-v1.schema.json",
+        ):
+            with self.subTest(onramp_fixture=onramp_path):
+                format_lines = self._run_worker_plan(f"{onramp_path}\n")
+                self.assertIn("fault=false", format_lines)
+                self.assertIn("no_default=true", format_lines)
+                self.assertIn("e5=false", format_lines)
+                self.assertIn("doctest=false", format_lines)
+                self.assertIn("FAIL_CLOSED=0", format_lines)
+                self.assertIn("CLIPPY_NO_DEFAULT=1", format_lines)
+                self.assertEqual(
+                    [ln for ln in format_lines if ln.startswith("CRATE=")],
+                    ["CRATE=pqvcs-sign"],
+                )
+                self.assertEqual(
+                    [ln for ln in format_lines if ln.startswith("EXISTING=")],
+                    [f"EXISTING={onramp_path}"],
+                )
+                self.assertEqual([ln for ln in format_lines if ln.startswith("WILDCARD=")], [])
+
+        # 1b. M8 qualification artifacts enable e5=true without failing closed (standalone and mixed with non-E5 crate).
+        for m8_artifact in (
+            "docs/m8/qualification-evidence-schema.json",
+            "docs/m8/disposable-topology-contract.md",
+            "docs/m8/qualification-case-registry.json",
+            "docs/m8/case-fragments/backup.json",
+        ):
+            with self.subTest(m8_artifact=m8_artifact):
+                standalone_lines = self._run_worker_plan(f"{m8_artifact}\n")
+                self.assertIn("fault=false", standalone_lines)
+                self.assertIn("no_default=false", standalone_lines)
+                self.assertIn("e5=true", standalone_lines)
+                self.assertIn("doctest=false", standalone_lines)
+                self.assertIn("FAIL_CLOSED=0", standalone_lines)
+                self.assertIn("CLIPPY_NO_DEFAULT=0", standalone_lines)
+                self.assertEqual([ln for ln in standalone_lines if ln.startswith("CRATE=")], [])
+                self.assertEqual(
+                    [ln for ln in standalone_lines if ln.startswith("EXISTING=")],
+                    [f"EXISTING={m8_artifact}"],
+                )
+                self.assertEqual([ln for ln in standalone_lines if ln.startswith("WILDCARD=")], [])
+
+                mixed_lines = self._run_worker_plan(
+                    f"crates/pqvcs-bench/src/lib.rs\n{m8_artifact}\n"
+                )
+                self.assertIn("fault=false", mixed_lines)
+                self.assertIn("no_default=false", mixed_lines)
+                self.assertIn("e5=true", mixed_lines)
+                self.assertIn("doctest=false", mixed_lines)
+                self.assertIn("FAIL_CLOSED=0", mixed_lines)
+                self.assertEqual(
+                    [ln for ln in mixed_lines if ln.startswith("CRATE=")],
+                    ["CRATE=pqvcs-bench"],
+                )
 
         # 2. artifacts/*/*.schema.json scopes to pqvcs-evidence-gate-adapter (all secondary lanes false, FAIL_CLOSED=0).
         schema_path = "artifacts/m5-handoff/m5-handoff-packet.schema.json"
@@ -139,11 +179,11 @@ class CiScopeWorkerPlanMixin:
             "packaging/homebrew/ordinality.rb.tmpl",
             "pyproject.toml",
             "scripts/__init__.py",
-            "scripts/release_workflow_test_support.py",
+            "scripts/automation/release_workflow_test_support.py",
             "scripts/render-homebrew-formula.py",
             "scripts/fetch-release-binary.sh",
-            "scripts/test_preview_release.py",
-            "scripts/test_release_distribution.py",
+            "scripts/automation/test_preview_release.py",
+            "scripts/automation/test_release_distribution.py",
             "actions/fetch-preview-binary.sh",
         )
         non_rust_lines = self._run_worker_plan("\n".join(non_rust_paths) + "\n")
@@ -161,3 +201,134 @@ class CiScopeWorkerPlanMixin:
         )
         self.assertTrue(plan.fail_closed)
         self.assertEqual(plan.crates, ())
+
+    def test_worker_plan_non_secondary_ci_config_patterns(self) -> None:
+        graph = self._ci_scope_graph
+        scoped_ci_config_paths = (
+            ".config/windows-shard-weights.json",
+            ".config/linux-shard-weights.json",
+            ".config/nextest.toml",
+            ".config/nextest-archive-bins.txt",
+            "actions/configure-windows-lld-link/action.yml",
+            "scripts/check_fmt.py",
+            "scripts/test_check_fmt.py",
+            "scripts/prune-target-cache.py",
+            "scripts/prune_target_cache.py",
+            "scripts/prune_target_cache_units.py",
+            "scripts/cargo-env.sh",
+            "scripts/sccache-probe.sh",
+            "scripts/sccache-probe.ps1",
+            "scripts/aws-lc-prefix.py",
+            "scripts/aws_lc_prefix.py",
+            "scripts/onramp-action-test.sh",
+            "scripts/generate-firewall-graph.py",
+            "scripts/generate_firewall_graph.py",
+            "actions/cargo-registry-cache/action.yml",
+            "actions/export-gha-cache-env/action.yml",
+            "actions/setup-ci-tools/action.yml",
+        )
+        for ci_path in scoped_ci_config_paths:
+            with self.subTest(standalone_ci_config=ci_path):
+                plan = graph.compute_worker_plan(ROOT, [ci_path])
+                self.assertFalse(plan.fail_closed, f"{ci_path} should not fail closed")
+                self.assertEqual(plan.crates, ())
+            with self.subTest(mixed_ci_config=ci_path):
+                mixed_plan = graph.compute_worker_plan(
+                    ROOT, ["crates/pqvcs-bench/src/lib.rs", ci_path]
+                )
+                self.assertFalse(mixed_plan.fail_closed, f"mixed {ci_path} should not fail closed")
+                self.assertEqual(mixed_plan.crates, ("pqvcs-bench",))
+
+        # CLI subprocess contract check on representative audited CI helper (standalone + mixed).
+        cli_standalone = self._run_worker_plan("scripts/check_fmt.py\n")
+        self.assertIn("FAIL_CLOSED=0", cli_standalone)
+        self.assertIn("fault=false", cli_standalone)
+        self.assertIn("no_default=false", cli_standalone)
+        self.assertEqual([ln for ln in cli_standalone if ln.startswith("CRATE=")], [])
+
+        cli_mixed = self._run_worker_plan(
+            "crates/pqvcs-bench/src/lib.rs\nscripts/check_fmt.py\n"
+        )
+        self.assertIn("FAIL_CLOSED=0", cli_mixed)
+        self.assertIn("fault=false", cli_mixed)
+        self.assertIn("no_default=false", cli_mixed)
+        self.assertEqual(
+            [ln for ln in cli_mixed if ln.startswith("CRATE=")],
+            ["CRATE=pqvcs-bench"],
+        )
+
+        # Workspace-wide lint config files must continue to fail closed in compute_worker_plan.
+        for lint_cfg in ("rustfmt.toml", "clippy.toml"):
+            with self.subTest(fail_closed_lint_cfg=lint_cfg):
+                self.assertTrue(graph.compute_worker_plan(ROOT, [lint_cfg]).fail_closed)
+                self.assertTrue(
+                    graph.compute_worker_plan(
+                        ROOT, ["crates/pqvcs-bench/src/lib.rs", lint_cfg]
+                    ).fail_closed
+                )
+
+    def test_worker_plan_and_scope_helm_vscode_ord_tui(self) -> None:
+        allowlisted_cases = (
+            ("deploy/helm/ordinality-appliance/Chart.yaml", "automation", "false"),
+            ("editors/vscode/package.json", "docs", "false"),
+            ("sidecars/ord-tui/src/main.rs", "docs", "true"),
+            ("sidecars/ord-tui/Cargo.toml", "docs", "true"),
+            ("sidecars/ord-tui/Cargo.lock", "docs", "true"),
+            ("sidecars/ord-tui/README.md", "docs", "false"),
+        )
+        for path, expected_tier, expected_codeql_rust in allowlisted_cases:
+            with self.subTest(allowlisted_path=path):
+                out_check = self.run_classify_stdin(
+                    f"{path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out_check["rust"], "false")
+                self.assertEqual(out_check["deps"], "false")
+                self.assertEqual(out_check["tier"], expected_tier)
+
+                out_codeql = self.run_classify_stdin(
+                    f"{path}\n", mode="codeql", include_metadata=True
+                )
+                self.assertEqual(out_codeql["rust"], expected_codeql_rust)
+                self.assertEqual(out_codeql["deps"], "false")
+
+                standalone_lines = self._run_worker_plan(f"{path}\n")
+                self.assertIn("fault=false", standalone_lines)
+                self.assertIn("no_default=false", standalone_lines)
+                self.assertIn("e5=false", standalone_lines)
+                self.assertIn("doctest=false", standalone_lines)
+                self.assertIn("FAIL_CLOSED=0", standalone_lines)
+                self.assertEqual(
+                    [ln for ln in standalone_lines if ln.startswith("CRATE=")], []
+                )
+
+                mixed_lines = self._run_worker_plan(
+                    f"{path}\ncrates/pqvcs-server-ops/src/lib.rs\n"
+                )
+                self.assertIn("fault=false", mixed_lines)
+                self.assertIn("no_default=false", mixed_lines)
+                self.assertIn("e5=true", mixed_lines)
+                self.assertIn("FAIL_CLOSED=0", mixed_lines)
+                self.assertEqual(
+                    [ln for ln in mixed_lines if ln.startswith("CRATE=")],
+                    ["CRATE=pqvcs-server-ops"],
+                )
+
+        for unknown_path in (
+            "sidecars/other/Cargo.toml",
+            "sidecars/other/Cargo.lock",
+        ):
+            with self.subTest(unknown_sidecar_manifest=unknown_path):
+                out_check = self.run_classify_stdin(
+                    f"{unknown_path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out_check["rust"], "true")
+                self.assertEqual(out_check["deps"], "true")
+
+                fc_lines = self._run_worker_plan(f"{unknown_path}\n")
+                self.assertIn("fault=true", fc_lines)
+                self.assertIn("no_default=true", fc_lines)
+                self.assertIn("e5=true", fc_lines)
+                self.assertIn("FAIL_CLOSED=1", fc_lines)
+                self.assertEqual(
+                    [ln for ln in fc_lines if ln.startswith("CRATE=")], []
+                )

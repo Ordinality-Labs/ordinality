@@ -48,14 +48,21 @@ use crate::repo::Repo;
 use crate::tree_path::{self, TreeEntry};
 use crate::wc::tree::TreeCache;
 
-/// All 17 built-in revset function names, used for typo hints and help.
+/// All 24 built-in revset function names, used for typo hints and help.
 pub const REVSET_FUNCTIONS: &[&str] = &[
     "all",
     "heads",
+    "roots",
     "ancestors",
     "descendants",
     "children",
     "parents",
+    "fork_point",
+    "working_copies",
+    "trunk",
+    "mutable",
+    "immutable",
+    "bookmarks",
     "conflicts",
     "files",
     "diff_contains",
@@ -125,11 +132,36 @@ pub fn resolve_with_metadata(
     view: Option<&View>,
     expr: &str,
 ) -> Result<ResolvedRevision, CliError> {
+    let mut aliases = alias_source::AliasSource::lazy_disk(repo.dir());
+    resolve_with_metadata_using_aliases(repo, store, idx, view, expr, &mut aliases)
+}
+
+/// Like [`resolve_with_metadata`], reusing already-loaded [`LayeredPreferences`]
+/// instead of reading preference files from disk when alias expansion is needed.
+pub fn resolve_with_metadata_with_prefs(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: Option<&View>,
+    expr: &str,
+    prefs: &LayeredPreferences,
+) -> Result<ResolvedRevision, CliError> {
+    let mut aliases = alias_source::AliasSource::from_prefs(prefs);
+    resolve_with_metadata_using_aliases(repo, store, idx, view, expr, &mut aliases)
+}
+
+fn resolve_with_metadata_using_aliases(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: Option<&View>,
+    expr: &str,
+    aliases: &mut alias_source::AliasSource<'_>,
+) -> Result<ResolvedRevision, CliError> {
     let remotes = current_remote_branches(repo, store, idx)?;
-    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut seen = BTreeSet::new();
     let mut cache = HashMap::new();
-    resolve_with_aliases_cached(
+    alias_source::resolve_with_aliases_cached(
         store,
         repo.config().hash,
         repo.workspace_name().as_bytes(),
@@ -137,118 +169,19 @@ pub fn resolve_with_metadata(
         view,
         &remotes,
         expr,
-        &aliases,
+        aliases,
         &mut seen,
         0,
         &mut cache,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_with_aliases_cached(
-    store: &dyn ObjectStore,
-    hash: HashAlgorithm,
-    workspace_name: &[u8],
-    idx: &OpIndex,
-    view: Option<&View>,
-    remotes: &BTreeMap<Vec<u8>, ObjectId>,
-    expr: &str,
-    aliases: &BTreeMap<String, String>,
-    seen: &mut BTreeSet<String>,
-    depth: usize,
-    cache: &mut HashMap<ObjectId, Change>,
-) -> Result<ResolvedRevision, CliError> {
-    let unknown = || CliError::UnknownRevision(expr.to_owned());
-    if expr.is_empty() {
-        return Err(unknown());
-    }
-    let mut remaining = expr;
-    let mut steps: Vec<ParentStep> = Vec::new();
-    loop {
-        if let Some(base) = resolve_exact_base(workspace_name, view, remotes, remaining) {
-            let targets_working_copy = remaining == "@" && steps.is_empty();
-            let id = walk_parents(store, base, &steps, expr, cache)?;
-            return Ok(ResolvedRevision {
-                id,
-                targets_working_copy,
-            });
-        }
-        if let Some(target) = aliases.get(remaining) {
-            if !seen.insert(remaining.to_owned()) {
-                return Err(CliError::InvalidRevset(format!(
-                    "recursive revset alias '{}'",
-                    escape(remaining.as_bytes())
-                )));
-            }
-            if depth >= MAX_REVSET_ALIAS_DEPTH {
-                seen.remove(remaining);
-                return Err(CliError::InvalidRevset(format!(
-                    "revset alias expansion exceeded maximum depth ({MAX_REVSET_ALIAS_DEPTH})"
-                )));
-            }
-            let base = resolve_with_aliases_cached(
-                store,
-                hash,
-                workspace_name,
-                idx,
-                view,
-                remotes,
-                target.trim(),
-                aliases,
-                seen,
-                depth.saturating_add(1),
-                cache,
-            );
-            seen.remove(remaining);
-            let base = base?;
-            let id = walk_parents(store, base.id, &steps, expr, cache)?;
-            return Ok(ResolvedRevision {
-                id,
-                targets_working_copy: base.targets_working_copy && steps.is_empty(),
-            });
-        }
-        if let Some(prefix) = remaining.strip_suffix('-') {
-            if prefix.is_empty() {
-                return Err(unknown());
-            }
-            steps.push(ParentStep::First(1));
-            remaining = prefix;
-            continue;
-        }
-        if let Some((prefix, count)) = strip_tilde_offset(remaining) {
-            if prefix.is_empty() {
-                return Err(unknown());
-            }
-            steps.push(ParentStep::First(count));
-            remaining = prefix;
-            continue;
-        }
-        if let Some((prefix, parent_idx)) = strip_caret_offset(remaining) {
-            if prefix.is_empty() {
-                return Err(unknown());
-            }
-            steps.push(ParentStep::Nth(parent_idx));
-            remaining = prefix;
-            continue;
-        }
-        let base = match resolve_prefix_base(store, hash, idx, view, remaining, expr, cache) {
-            Ok(id) => id,
-            Err(CliError::UnknownRevision(_)) if !remaining.starts_with("run:") => {
-                return Err(unknown_revision_with_suggestion(
-                    remaining, expr, view, remotes, aliases,
-                ));
-            }
-            Err(other) => return Err(other),
-        };
-        let id = walk_parents(store, base, &steps, expr, cache)?;
-        return Ok(ResolvedRevision {
-            id,
-            targets_working_copy: false,
-        });
-    }
-}
-
+mod alias_source;
+mod parity;
+mod parser_args;
 mod suggest;
+use parity::RevsetPrefs;
+use parser_args::{find_word_end, find_word_end_without_dag};
 use suggest::unknown_revision_with_suggestion;
 
 /// Resolves `@`, `tag:<name>`, `remote:<name>`, `refs/remotes/<name>`, or an
@@ -280,6 +213,11 @@ fn resolve_exact_base(
             .or_else(|| view.tag(name.as_bytes()))
         {
             return Some(rev.clone());
+        }
+        if let Some(ws_name) = name.strip_suffix('@')
+            && !ws_name.is_empty()
+        {
+            return view.workspace(ws_name.as_bytes()).cloned();
         }
     }
     remotes.get(name.as_bytes()).cloned()
@@ -543,8 +481,16 @@ impl RevsetContext for NoAuthorContext {
     }
 }
 
+mod ancestors;
+pub use ancestors::{
+    ancestors_of, ancestors_of_bounded_cached, ancestors_of_cached, ancestors_of_with,
+};
 mod date;
 pub use date::{parse_date_spec, DateBound, DateSpec};
+mod stream;
+pub use stream::{
+    make_topo_key, plan_log_stream, LazyRevsetStream, LogStreamPlan, StreamStep, TopoKey,
+};
 
 /// Parses a repository-relative path string for `files(path)` and
 /// `diff_contains(..., path)` into path components.
@@ -632,70 +578,8 @@ pub(crate) fn all_reachable_with_remotes_cached(
     let Some(view) = view else {
         return Ok(HashSet::new());
     };
-    let mut roots = Vec::with_capacity(
-        view.branches()
-            .len()
-            .saturating_add(view.tags().len())
-            .saturating_add(view.workspaces().len())
-            .saturating_add(remotes.len())
-            .saturating_add(1),
-    );
-    roots.push(view.working_copy.clone());
-    for (_, rev) in view.workspaces() {
-        roots.push(rev.clone());
-    }
-    for (_, rev) in view.branches() {
-        roots.push(rev.clone());
-    }
-    for (_, rev) in view.tags() {
-        roots.push(rev.clone());
-    }
-    for rev in remotes.values() {
-        roots.push(rev.clone());
-    }
+    let roots = stream::collect_all_roots(view, remotes);
     ancestors_of_cached(store, roots, cache)
-}
-
-/// All Revisions reachable from `roots` (inclusive), walking every parent in
-/// `Change.parents`.
-pub fn ancestors_of(
-    repo: &Repo,
-    roots: impl IntoIterator<Item = ObjectId>,
-) -> Result<HashSet<ObjectId>, CliError> {
-    ancestors_of_with(repo.store(), roots)
-}
-
-/// All Revisions reachable from `roots` (inclusive), reading `Change` objects
-/// from `store`.
-pub fn ancestors_of_with(
-    store: &dyn ObjectStore,
-    roots: impl IntoIterator<Item = ObjectId>,
-) -> Result<HashSet<ObjectId>, CliError> {
-    let mut cache = HashMap::new();
-    ancestors_of_cached(store, roots, &mut cache)
-}
-
-/// All Revisions reachable from `roots` (inclusive), populating `cache` so
-/// each visited `Change` is decoded once and reused by callers.
-pub fn ancestors_of_cached(
-    store: &dyn ObjectStore,
-    roots: impl IntoIterator<Item = ObjectId>,
-    cache: &mut HashMap<ObjectId, Change>,
-) -> Result<HashSet<ObjectId>, CliError> {
-    let mut seen = HashSet::new();
-    let mut stack: Vec<ObjectId> = roots.into_iter().collect();
-    while let Some(id) = stack.pop() {
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        let parents = load_change_cached(store, &id, cache)?.parents.clone();
-        for parent in parents {
-            if !seen.contains(&parent) {
-                stack.push(parent);
-            }
-        }
-    }
-    Ok(seen)
 }
 
 /// Evaluates a composable revset expression to its exact set of Revisions.
@@ -729,9 +613,19 @@ pub fn resolve_set_with_cached(
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let remotes = current_remote_branches(repo, store, idx)?;
-    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
+    let aliases = if alias_source::can_resolve_set_without_aliases(
+        expr,
+        repo.workspace_name().as_bytes(),
+        view,
+        &remotes,
+    ) {
+        BTreeMap::new()
+    } else {
+        LayeredPreferences::load(Some(repo.dir()))?.revset_aliases()
+    };
     let mut seen = BTreeSet::new();
     let ast = parse_revset_with_aliases(expr, view, &remotes, &aliases, &mut seen, 0)?;
+    let revset_prefs = RevsetPrefs::load_if_needed(repo.dir(), &ast)?;
     let mut eval = Evaluator {
         store,
         hash: repo.config().hash,
@@ -742,6 +636,8 @@ pub fn resolve_set_with_cached(
         remotes: &remotes,
         ctx,
         aliases: &aliases,
+        revset_prefs,
+        config_depth: 0,
         all_cache: None,
         changes: cache,
         children_cache: None,
@@ -761,9 +657,21 @@ pub fn resolve_log_set(
     expr: &str,
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
+    let store = repo.store();
+    let view = current_view_from(store, idx)?;
+    let remotes = current_remote_branches(repo, store, idx)?;
+    let aliases = if alias_source::can_resolve_set_without_aliases(
+        expr,
+        repo.workspace_name().as_bytes(),
+        view.as_ref(),
+        &remotes,
+    ) {
+        BTreeMap::new()
+    } else {
+        LayeredPreferences::load(Some(repo.dir()))?.revset_aliases()
+    };
     let mut cache = HashMap::new();
-    resolve_log_set_cached(repo, repo.store(), idx, expr, &aliases, ctx, &mut cache)
+    resolve_log_set_cached(repo, store, idx, expr, &aliases, ctx, &mut cache)
 }
 
 /// Evaluates a revset expression for `ord log -r`, populating `cache` with
@@ -785,6 +693,7 @@ pub fn resolve_log_set_cached(
         RevsetExpr::Symbol(sym) => RevsetExpr::Ancestors(Box::new(RevsetExpr::Symbol(sym))),
         other => other,
     };
+    let revset_prefs = RevsetPrefs::load_if_needed(repo.dir(), &effective)?;
     let mut eval = Evaluator {
         store,
         hash: repo.config().hash,
@@ -795,6 +704,8 @@ pub fn resolve_log_set_cached(
         remotes: &remotes,
         ctx,
         aliases,
+        revset_prefs,
+        config_depth: 0,
         all_cache: None,
         changes: cache,
         children_cache: None,
@@ -809,10 +720,17 @@ enum RevsetExpr {
     Symbol(String),
     All,
     Heads(Option<Box<RevsetExpr>>),
+    Roots(Box<RevsetExpr>),
     Ancestors(Box<RevsetExpr>),
     Descendants(Box<RevsetExpr>),
     Children(Box<RevsetExpr>),
     Parents(Box<RevsetExpr>),
+    ForkPoint(Box<RevsetExpr>),
+    WorkingCopies,
+    Trunk,
+    Mutable,
+    Immutable,
+    Bookmarks(Option<String>),
     Conflicts,
     Files(Vec<Vec<u8>>),
     DiffContains {
@@ -828,6 +746,10 @@ enum RevsetExpr {
     After(DateSpec),
     Before(DateSpec),
     Range {
+        from: Option<Box<RevsetExpr>>,
+        to: Option<Box<RevsetExpr>>,
+    },
+    DagRange {
         from: Option<Box<RevsetExpr>>,
         to: Option<Box<RevsetExpr>>,
     },
@@ -1010,49 +932,77 @@ impl<'a> Parser<'a> {
         Ok(lhs)
     }
 
-    /// Precedence 3: `a..b`, `..b`, `a..`
+    /// Precedence 3: `a..b`, `..b`, `a..`, `a::b`, `::b`, `a::`
     fn parse_range(&mut self) -> Result<RevsetExpr, CliError> {
         self.skip_ws();
         let op_start = self.offset;
-        if self.eat("..") {
+        let prefix_dag = if self.eat("..") {
+            Some(false)
+        } else if self.eat("::") {
+            Some(true)
+        } else {
+            None
+        };
+        if let Some(is_dag) = prefix_dag {
             let op_end = self.offset;
+            let op = if is_dag { "::" } else { ".." };
             self.skip_ws();
             if self.rest().is_empty()
                 || self.rest().starts_with(['|', '&', '~', ')'])
                 || self.rest().starts_with("..")
+                || self.rest().starts_with("::")
             {
+                let hint = if is_dag {
+                    "use '::B' for ancestors of B, 'A::' for descendants of A, or 'A::B' for an inclusive DAG range"
+                } else {
+                    "use '..B' for ancestors of B or 'A..B' for a range"
+                };
                 return Err(self.error_at(
                     op_start,
                     op_end,
-                    "expected revision after '..'",
-                    Some("use '..B' for ancestors of B or 'A..B' for a range"),
+                    &format!("expected revision after '{op}'"),
+                    Some(hint),
                 ));
             }
             let to = self.parse_primary()?;
             self.skip_ws();
-            if self.rest().starts_with("..") {
+            if self.rest().starts_with("..") || self.rest().starts_with("::") {
                 return Err(self.error_at(
                     self.offset,
                     self.offset.saturating_add(2),
-                    "chained '..' range operators are not allowed",
+                    "chained range operators are not allowed",
                     Some("group sub-expressions with parentheses or combine ranges with '|' / '&'"),
                 ));
             }
-            return Ok(RevsetExpr::Range {
-                from: None,
-                to: Some(Box::new(to)),
+            return Ok(if is_dag {
+                RevsetExpr::DagRange {
+                    from: None,
+                    to: Some(Box::new(to)),
+                }
+            } else {
+                RevsetExpr::Range {
+                    from: None,
+                    to: Some(Box::new(to)),
+                }
             });
         }
 
         let lhs = self.parse_primary()?;
         self.skip_ws();
-        if self.eat("..") {
+        let infix_dag = if self.eat("..") {
+            Some(false)
+        } else if self.eat("::") {
+            Some(true)
+        } else {
+            None
+        };
+        if let Some(is_dag) = infix_dag {
             self.skip_ws();
-            if self.rest().starts_with("..") {
+            if self.rest().starts_with("..") || self.rest().starts_with("::") {
                 return Err(self.error_at(
                     self.offset,
                     self.offset.saturating_add(2),
-                    "chained '..' range operators are not allowed",
+                    "chained range operators are not allowed",
                     Some("group sub-expressions with parentheses or combine ranges with '|' / '&'"),
                 ));
             }
@@ -1061,11 +1011,11 @@ impl<'a> Parser<'a> {
             } else {
                 let rhs = self.parse_primary()?;
                 self.skip_ws();
-                if self.rest().starts_with("..") {
+                if self.rest().starts_with("..") || self.rest().starts_with("::") {
                     return Err(self.error_at(
                         self.offset,
                         self.offset.saturating_add(2),
-                        "chained '..' range operators are not allowed",
+                        "chained range operators are not allowed",
                         Some(
                             "group sub-expressions with parentheses or combine ranges with '|' / '&'",
                         ),
@@ -1073,9 +1023,16 @@ impl<'a> Parser<'a> {
                 }
                 Some(Box::new(rhs))
             };
-            return Ok(RevsetExpr::Range {
-                from: Some(Box::new(lhs)),
-                to,
+            return Ok(if is_dag {
+                RevsetExpr::DagRange {
+                    from: Some(Box::new(lhs)),
+                    to,
+                }
+            } else {
+                RevsetExpr::Range {
+                    from: Some(Box::new(lhs)),
+                    to,
+                }
             });
         }
         Ok(lhs)
@@ -1119,8 +1076,21 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        // Scan up to the next whitespace, delimiter, or `..`.
+        // Check exact branch/remote ref (including names containing `::`) before
+        // splitting on `::`.
         let word_start = self.offset;
+        let full_len = find_word_end_without_dag(self.rest());
+        if let Some(full_word) = self
+            .source
+            .get(word_start..word_start.saturating_add(full_len))
+            && full_word.contains("::")
+            && is_exact_ref_or_offset(self.view, self.remotes, full_word)
+        {
+            self.offset = word_start.saturating_add(full_len);
+            return Ok(RevsetExpr::Symbol(full_word.to_owned()));
+        }
+
+        // Scan up to the next whitespace, delimiter, `..`, or `::`.
         let word_len = find_word_end(self.rest());
         let word_end = word_start.saturating_add(word_len);
         let word = self.source.get(word_start..word_end).ok_or_else(|| {
@@ -1281,6 +1251,36 @@ impl<'a> Parser<'a> {
             "parents" => Ok(RevsetExpr::Parents(Box::new(
                 self.parse_single_expr_arg("parents", lparen)?,
             ))),
+            "roots" => Ok(RevsetExpr::Roots(Box::new(
+                self.parse_single_expr_arg("roots", lparen)?,
+            ))),
+            "fork_point" => Ok(RevsetExpr::ForkPoint(Box::new(
+                self.parse_single_expr_arg("fork_point", lparen)?,
+            ))),
+            "working_copies" => {
+                self.parse_zero_arg("working_copies")?;
+                Ok(RevsetExpr::WorkingCopies)
+            }
+            "trunk" => {
+                self.parse_zero_arg("trunk")?;
+                Ok(RevsetExpr::Trunk)
+            }
+            "mutable" => {
+                self.parse_zero_arg("mutable")?;
+                Ok(RevsetExpr::Mutable)
+            }
+            "immutable" => {
+                self.parse_zero_arg("immutable")?;
+                Ok(RevsetExpr::Immutable)
+            }
+            "bookmarks" => {
+                self.skip_ws();
+                if self.eat(")") {
+                    return Ok(RevsetExpr::Bookmarks(None));
+                }
+                let (pattern, _, _) = self.parse_string_arg("bookmarks", lparen)?;
+                Ok(RevsetExpr::Bookmarks(Some(pattern)))
+            }
             "conflicts" => {
                 self.parse_zero_arg("conflicts")?;
                 Ok(RevsetExpr::Conflicts)
@@ -1403,210 +1403,6 @@ impl<'a> Parser<'a> {
             }
         }
     }
-
-    /// Parses a single quoted or unquoted text argument up to `)`, returning
-    /// `(value, arg_start, arg_end)`.
-    fn parse_string_arg(
-        &mut self,
-        func_name: &str,
-        lparen: usize,
-    ) -> Result<(String, usize, usize), CliError> {
-        self.skip_ws();
-        let arg_start = self.offset;
-        if self.eat("\"") {
-            return self.parse_quoted_arg(arg_start, '"', func_name);
-        }
-        if self.eat("'") {
-            return self.parse_quoted_arg(arg_start, '\'', func_name);
-        }
-        let Some(close_pos) = self.rest().find(')') else {
-            return Err(self.error_at(
-                lparen,
-                lparen.saturating_add(1),
-                &format!("unclosed '(' in {func_name}(...)"),
-                Some("add a matching ')' to close the function call"),
-            ));
-        };
-        let raw_slice = self.rest().get(..close_pos).unwrap_or("");
-        let raw = raw_slice.trim();
-        let arg_end = arg_start.saturating_add(close_pos);
-        if raw.is_empty() {
-            return Err(self.error_at(
-                arg_start,
-                arg_end.max(arg_start.saturating_add(1)),
-                &format!("{func_name}(...) requires a text argument"),
-                Some(&format!("pass a value inside '{func_name}(...)'")),
-            ));
-        }
-        self.offset = arg_end.saturating_add(1);
-        Ok((raw.to_owned(), arg_start, arg_end))
-    }
-
-    fn parse_quoted_arg(
-        &mut self,
-        quote_start: usize,
-        quote: char,
-        func_name: &str,
-    ) -> Result<(String, usize, usize), CliError> {
-        let content_start = self.offset;
-        let src = self.rest();
-        let mut out = String::new();
-        let mut chars = src.char_indices();
-        let mut end_idx: Option<usize> = None;
-        while let Some((idx, ch)) = chars.next() {
-            if ch == '\\' {
-                let Some((_, escaped)) = chars.next() else {
-                    return Err(self.error_at(
-                        content_start.saturating_add(idx),
-                        self.source.len(),
-                        &format!("unterminated escape in {func_name}(...)"),
-                        Some("complete the escape sequence and close the string literal"),
-                    ));
-                };
-                out.push(escaped);
-            } else if ch == quote {
-                end_idx = Some(idx.saturating_add(ch.len_utf8()));
-                break;
-            } else {
-                out.push(ch);
-            }
-        }
-        let Some(after_quote_idx) = end_idx else {
-            return Err(self.error_at(
-                quote_start,
-                self.source.len(),
-                &format!("unterminated string literal in {func_name}(...)"),
-                Some(&format!("add a closing {quote} to terminate the string")),
-            ));
-        };
-        let arg_end = content_start.saturating_add(after_quote_idx);
-        self.offset = arg_end;
-        self.skip_ws();
-        if !self.eat(")") {
-            return Err(self.error_at(
-                self.offset,
-                self.offset.saturating_add(1),
-                &format!("expected ')' after {func_name}(...) string argument"),
-                Some("add a matching ')' after the closing quote"),
-            ));
-        }
-        Ok((out, quote_start, arg_end))
-    }
-
-    /// Parses one required string argument and an optional comma-separated
-    /// second string argument up to `)`.
-    fn parse_one_or_two_string_args(
-        &mut self,
-        func_name: &str,
-        lparen: usize,
-    ) -> Result<(String, Option<SpannedString>), CliError> {
-        let first = self.parse_string_item(func_name, lparen)?;
-        self.skip_ws();
-        if self.eat(")") {
-            return Ok((first, None));
-        }
-        if !self.eat(",") {
-            return Err(self.error_at(
-                self.offset,
-                self.offset.saturating_add(1),
-                &format!("expected ',' or ')' after {func_name}(...) argument"),
-                Some("separate optional arguments with ',' or close with ')'"),
-            ));
-        }
-        let second = self.parse_string_arg(func_name, lparen)?;
-        Ok((first, Some(second)))
-    }
-
-    /// Parses a single quoted or unquoted string argument, stopping before
-    /// `,` or `)` without consuming the delimiter.
-    fn parse_string_item(&mut self, func_name: &str, lparen: usize) -> Result<String, CliError> {
-        self.skip_ws();
-        let arg_start = self.offset;
-        if self.eat("\"") {
-            return self.parse_quoted_item(arg_start, '"', func_name);
-        }
-        if self.eat("'") {
-            return self.parse_quoted_item(arg_start, '\'', func_name);
-        }
-        let Some(delim_pos) = self.rest().find([',', ')']) else {
-            return Err(self.error_at(
-                lparen,
-                lparen.saturating_add(1),
-                &format!("unclosed '(' in {func_name}(...)"),
-                Some("add a matching ')' to close the function call"),
-            ));
-        };
-        let raw = self.rest().get(..delim_pos).unwrap_or("").trim();
-        let arg_end = arg_start.saturating_add(delim_pos);
-        if raw.is_empty() {
-            return Err(self.error_at(
-                arg_start,
-                arg_end.max(arg_start.saturating_add(1)),
-                &format!("{func_name}(...) requires a text argument"),
-                Some(&format!("pass a value inside '{func_name}(...)'")),
-            ));
-        }
-        self.offset = arg_end;
-        Ok(raw.to_owned())
-    }
-
-    fn parse_quoted_item(
-        &mut self,
-        quote_start: usize,
-        quote: char,
-        func_name: &str,
-    ) -> Result<String, CliError> {
-        let content_start = self.offset;
-        let src = self.rest();
-        let mut out = String::new();
-        let mut chars = src.char_indices();
-        let mut end_idx: Option<usize> = None;
-        while let Some((idx, ch)) = chars.next() {
-            if ch == '\\' {
-                let Some((_, escaped)) = chars.next() else {
-                    return Err(self.error_at(
-                        content_start.saturating_add(idx),
-                        self.source.len(),
-                        &format!("unterminated escape in {func_name}(...)"),
-                        Some("complete the escape sequence and close the string literal"),
-                    ));
-                };
-                out.push(escaped);
-            } else if ch == quote {
-                end_idx = Some(idx.saturating_add(ch.len_utf8()));
-                break;
-            } else {
-                out.push(ch);
-            }
-        }
-        let Some(after_quote_idx) = end_idx else {
-            return Err(self.error_at(
-                quote_start,
-                self.source.len(),
-                &format!("unterminated string literal in {func_name}(...)"),
-                Some(&format!("add a closing {quote} to terminate the string")),
-            ));
-        };
-        self.offset = content_start.saturating_add(after_quote_idx);
-        Ok(out)
-    }
-}
-
-/// Byte offset where a symbol/function word ends (before whitespace, `(`, `)`,
-/// `|`, `&`, or `..`).
-fn find_word_end(s: &str) -> usize {
-    let bytes = s.as_bytes();
-    let mut i = 0usize;
-    while let Some(&b) = bytes.get(i) {
-        if b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'|' | b'&') {
-            break;
-        }
-        if b == b'.' && bytes.get(i.saturating_add(1)) == Some(&b'.') {
-            break;
-        }
-        i = i.saturating_add(1);
-    }
-    i
 }
 
 /// Finds the byte index of the first `~` in `word` that is NOT followed by a
@@ -1653,6 +1449,8 @@ struct Evaluator<'a, C: RevsetContext> {
     remotes: &'a BTreeMap<Vec<u8>, ObjectId>,
     ctx: &'a mut C,
     aliases: &'a BTreeMap<String, String>,
+    revset_prefs: RevsetPrefs,
+    config_depth: usize,
     all_cache: Option<HashSet<ObjectId>>,
     changes: &'a mut HashMap<ObjectId, Change>,
     children_cache: Option<HashMap<ObjectId, Vec<ObjectId>>>,
@@ -1692,11 +1490,33 @@ impl<C: RevsetContext> Evaluator<'_, C> {
         Ok(map)
     }
 
+    fn descendants_of(&mut self, seeds: HashSet<ObjectId>) -> Result<HashSet<ObjectId>, CliError> {
+        let children = self.children_map()?.clone();
+        let mut out: HashSet<ObjectId> = HashSet::with_capacity(seeds.len());
+        let mut queue: VecDeque<ObjectId> = VecDeque::with_capacity(seeds.len());
+        for seed in seeds {
+            if out.insert(seed.clone()) {
+                queue.push_back(seed);
+            }
+        }
+        while let Some(cur) = queue.pop_front() {
+            if let Some(kids) = children.get(&cur) {
+                for kid in kids {
+                    if out.insert(kid.clone()) {
+                        queue.push_back(kid.clone());
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn eval(&mut self, expr: &RevsetExpr) -> Result<HashSet<ObjectId>, CliError> {
         match expr {
             RevsetExpr::Symbol(sym) => {
                 let mut seen = BTreeSet::new();
-                let resolved = resolve_with_aliases_cached(
+                let mut aliases = alias_source::AliasSource::from_map(self.aliases);
+                let resolved = alias_source::resolve_with_aliases_cached(
                     self.store,
                     self.hash,
                     self.workspace_name,
@@ -1704,7 +1524,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                     self.view,
                     self.remotes,
                     sym,
-                    self.aliases,
+                    &mut aliases,
                     &mut seen,
                     0,
                     self.changes,
@@ -1741,24 +1561,22 @@ impl<C: RevsetContext> Evaluator<'_, C> {
             }
             RevsetExpr::Descendants(inner) => {
                 let seeds = self.eval(inner)?;
-                let children = self.children_map()?.clone();
-                let mut out: HashSet<ObjectId> = HashSet::with_capacity(seeds.len());
-                let mut queue: VecDeque<ObjectId> = VecDeque::with_capacity(seeds.len());
-                for seed in seeds {
-                    if out.insert(seed.clone()) {
-                        queue.push_back(seed);
-                    }
-                }
-                while let Some(cur) = queue.pop_front() {
-                    if let Some(kids) = children.get(&cur) {
-                        for kid in kids {
-                            if out.insert(kid.clone()) {
-                                queue.push_back(kid.clone());
-                            }
-                        }
-                    }
-                }
-                Ok(out)
+                self.descendants_of(seeds)
+            }
+            RevsetExpr::Roots(inner) => {
+                let base = self.eval(inner)?;
+                parity::eval_roots(self.store, self.changes, base)
+            }
+            RevsetExpr::ForkPoint(inner) => {
+                let seeds = self.eval(inner)?;
+                parity::eval_fork_point(self.store, self.changes, seeds)
+            }
+            RevsetExpr::WorkingCopies => Ok(parity::eval_working_copies(self.view)),
+            RevsetExpr::Trunk => parity::eval_trunk(self),
+            RevsetExpr::Mutable => parity::eval_mutable(self),
+            RevsetExpr::Immutable => parity::eval_immutable(self),
+            RevsetExpr::Bookmarks(pattern) => {
+                Ok(parity::eval_bookmarks(self.view, pattern.as_deref()))
             }
             RevsetExpr::Children(inner) => {
                 let seeds = self.eval(inner)?;
@@ -1995,6 +1813,9 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 };
                 Ok(upper.into_iter().filter(|id| !lower.contains(id)).collect())
             }
+            RevsetExpr::DagRange { from, to } => {
+                parity::eval_dag_range(self, from.as_deref(), to.as_deref())
+            }
             RevsetExpr::Union(lhs, rhs) => {
                 let mut left = self.eval(lhs)?;
                 let right = self.eval(rhs)?;
@@ -2031,5 +1852,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
 
 /// Signature-dependent tests: they record signed Operations, so they run in
 /// both builds (the `backend_tests` marker of issue #20).
+#[cfg(test)]
+mod ancestors_tests;
 #[cfg(test)]
 mod backend_tests;

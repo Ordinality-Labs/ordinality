@@ -12,7 +12,8 @@ use crate::log::authorize::{
     authorize_decoded_delegation, authorize_decoded_direct_action, decode_identity_entry,
     decode_repo_entry, preverify_cached_delegated_action, verify_decoded_identity_with_key,
     verify_decoded_payload, verify_stored_delegation, DecodedIdentityEntry, DecodedRepoEntry,
-    PreverifiedIdentityEntry, VerifiedDelegation, DEFAULT_DELEGATION_CACHE_CAPACITY,
+    ParsedKeyCacheRef, PreverifiedIdentityEntry, VerifiedDelegation,
+    DEFAULT_DELEGATION_CACHE_CAPACITY,
 };
 use crate::log::{KeyResolver, LogStorage, ServerEnvelope};
 use crate::record::{SignedHeader, SignedRecord};
@@ -130,11 +131,16 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         };
 
         let mut verified = Vec::with_capacity(to_verify.len());
+        let mut key_cache = ParsedKeyCacheRef::Shared(&self.parsed_keys);
         for (entry_id, stored) in to_verify {
             let signed = SignedRecord::from_parts(stored.payload, stored.signature);
-            if let Ok(del) =
-                verify_stored_delegation(&signed, self.profile, keys, identity_position)
-            {
+            if let Ok(del) = verify_stored_delegation(
+                &signed,
+                self.profile,
+                keys,
+                identity_position,
+                &mut key_cache,
+            ) {
                 verified.push((entry_id, del));
             }
         }
@@ -175,6 +181,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         let decoded = decode_repo_entry(self.profile, payload)?;
 
         // 2. Signature verification and authorization outside the commit lock.
+        let mut key_cache = ParsedKeyCacheRef::Shared(&self.parsed_keys);
         let (delegated_action, verified_delegation) = match decoded {
             DecodedRepoEntry::Action { header, record } => match &record.delegation {
                 None => {
@@ -186,6 +193,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                         sig,
                         keys,
                         identity_position,
+                        &mut key_cache,
                     )?;
                     (None, None)
                 }
@@ -220,6 +228,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                     sig,
                     keys,
                     identity_position,
+                    &mut key_cache,
                 )?);
                 (None, Some(verified))
             }
@@ -393,8 +402,14 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                 StorageProbe::Index(index) => {
                     let stored = self.get(index)?;
                     let signed = SignedRecord::from_parts(stored.payload, stored.signature);
-                    let verified =
-                        verify_stored_delegation(&signed, self.profile, keys, identity_position)?;
+                    let mut key_cache = ParsedKeyCacheRef::Shared(&self.parsed_keys);
+                    let verified = verify_stored_delegation(
+                        &signed,
+                        self.profile,
+                        keys,
+                        identity_position,
+                        &mut key_cache,
+                    )?;
                     self.write_state()?
                         .delegations
                         .insert(delegation_id.to_vec(), Arc::clone(&verified));

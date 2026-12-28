@@ -20,7 +20,7 @@
 //! This command reads; it does not verify. A tampered Operation_Log can name
 //! a signer it was not signed by, and `ord verify` is what finds that.
 
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -31,7 +31,7 @@ use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgor
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, ObjectFormat, Origin};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, EntryKind, View};
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::KernelError;
@@ -41,13 +41,13 @@ use super::diff::PatchRenderMode;
 #[cfg(test)]
 use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
-use super::tree_path::{self, TreeEntry};
+use super::tree_path;
 use super::RunContext;
 use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::ops::{IndexedOp, OpIndex};
-use crate::prefs::{LayeredPreferences, LogTemplate, PrefKey};
+use crate::prefs::{LogTemplate, PrefKey};
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, DateBound, RevsetContext};
 use crate::term::{
@@ -55,15 +55,20 @@ use crate::term::{
     MIN_UNIQUE_PREFIX,
 };
 use crate::trust::TrustStore;
-use crate::wc::state::Entry;
-use crate::wc::tree::{EmptyDirs, TreeCache};
+use crate::wc::tree::TreeCache;
 
+mod follow;
 mod format;
+mod stream;
 mod template;
-mod topo;
 
+use follow::{
+    follow_revision_file_details, follow_revision_patch_lines, matches_paths,
+    revision_file_details, FollowRevInfo,
+};
 use template::LOG_AFTER_HELP;
 
+pub(crate) use format::read_workload;
 pub(super) use format::{
     classify_node, collect_conflicts, empty_format_output, render_export_format,
     render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
@@ -72,13 +77,7 @@ use format::{
     ensure_git_sync_record, normalize_op_type, render_local_operation, resolve_git_operation_info,
     revision_patch_lines, CachedReadStore, ObservedIdentity,
 };
-pub(crate) use format::{format_stat_bar, read_workload};
 pub use format::{GraphStyleArg, LogFormat};
-
-use super::rev_order::{
-    ensure_change_cached, make_topo_key, resolve_effective_parents, topo_sort_revisions, TopoKey,
-};
-use topo::find_effective_parents_within_explored;
 
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 /// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
@@ -165,6 +164,20 @@ pub struct LogArgs {
     /// Reverse output order (oldest first).
     #[arg(long)]
     pub reverse: bool,
+    /// Follow file history across renames (requires a single PATH).
+    #[arg(long, conflicts_with = "ops")]
+    pub follow: bool,
+    /// Detect renamed files (optional similarity percentage 0..=100, default 50).
+    #[arg(
+        short = 'M',
+        long = "find-renames",
+        value_name = "PERCENT",
+        num_args = 0..=1,
+        default_missing_value = "50",
+        value_parser = clap::value_parser!(u8).range(0..=100),
+        conflicts_with = "ops"
+    )]
+    pub find_renames: Option<u8>,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -179,6 +192,18 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(CliError::InvalidUsage(
             "--json cannot be combined with non-text --format".to_owned(),
         ));
+    }
+    if args.follow {
+        if args.ops {
+            return Err(CliError::InvalidUsage(
+                "--follow cannot be combined with --ops".to_owned(),
+            ));
+        }
+        if args.paths.len() != 1 {
+            return Err(CliError::InvalidUsage(
+                "--follow requires exactly one PATH".to_owned(),
+            ));
+        }
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = ctx.open_repo(LockMode::Read)?;
@@ -218,7 +243,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
-    let text = if args.ops {
+    if args.ops {
         let query = OpsQuery {
             limit,
             op_type: args.op_type.as_deref(),
@@ -227,69 +252,73 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             until_ms,
             reverse: args.reverse,
         };
-        if ctx.is_json() {
+        let text = if ctx.is_json() {
             listing.operations_json(&query)?
         } else {
             listing.operations(&query)?
-        }
+        };
+        return print_paged(&text, ctx);
+    }
+
+    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
+    let (render_options, patch_mode) = if ctx.is_json() {
+        (RenderOptions::ascii_plain(), PatchRenderMode::Raw)
     } else {
-        let prefs = LayeredPreferences::load(Some(repo.dir()))?;
-        let (render_options, patch_mode) = if ctx.is_json() {
-            (RenderOptions::ascii_plain(), PatchRenderMode::Raw)
-        } else {
-            let is_terminal = ctx.stdout_is_terminal();
-            let mode = PatchRenderMode::from_presentation(is_terminal, ctx.presentation());
-            let opts = resolve_render_options(
-                args.graph_style,
-                ctx.presentation().color,
-                is_terminal,
-                crate::env::var_os("NO_COLOR").is_none(),
-            );
-            (opts, mode)
-        };
-        let configured_revset = prefs
-            .configured_get(&PrefKey::LogDefaultRevset)
-            .map(|(v, _)| v.to_owned());
-        let effective_revision = match args.revision.as_deref() {
-            Some(rev) => Some(rev),
-            None if !args.all => configured_revset.as_deref(),
-            None => None,
-        };
-        let revset_aliases = effective_revision.is_some().then(|| prefs.revset_aliases());
-        let template = if ctx.is_json() {
-            None
-        } else if let Some(raw) = args.template.as_deref() {
-            Some(LogTemplate::parse_cli(raw)?)
-        } else if let Some((raw, _)) = prefs.configured_get(&PrefKey::LogTemplate) {
-            Some(LogTemplate::parse(raw)?)
-        } else {
-            None
-        };
-        let query = RevisionQuery {
-            limit,
-            revision: effective_revision,
-            revset_aliases: revset_aliases.as_ref(),
-            all: args.all,
-            no_graph: args.no_graph,
-            format: args.format,
-            render_options,
-            grep: args.grep.as_deref(),
-            diff_filter: diff_filter.as_ref(),
-            author: args.author.as_deref(),
-            template: template.as_ref(),
-            since_ms,
-            until_ms,
-            stat: args.stat,
-            name_status: args.name_status,
-            patch: args.patch,
-            patch_mode,
-            reverse: args.reverse,
-            json: ctx.is_json(),
-            paths: &paths,
-        };
-        listing.revisions(&query)?
+        let is_terminal = ctx.stdout_is_terminal();
+        let mode = PatchRenderMode::from_presentation(is_terminal, ctx.presentation());
+        let opts = resolve_render_options(
+            args.graph_style,
+            ctx.presentation().color,
+            is_terminal,
+            crate::env::var_os("NO_COLOR").is_none(),
+        );
+        (opts, mode)
     };
-    print_paged(&text, ctx)
+    let configured_revset = prefs
+        .configured_get(&PrefKey::LogDefaultRevset)
+        .map(|(v, _)| v.to_owned());
+    let effective_revision = match args.revision.as_deref() {
+        Some(rev) => Some(rev),
+        None if !args.all => configured_revset.as_deref(),
+        None => None,
+    };
+    let revset_aliases = effective_revision.is_some().then(|| prefs.revset_aliases());
+    let template = if ctx.is_json() {
+        None
+    } else if let Some(raw) = args.template.as_deref() {
+        Some(LogTemplate::parse_cli(raw)?)
+    } else if let Some((raw, _)) = prefs.configured_get(&PrefKey::LogTemplate) {
+        Some(LogTemplate::parse(raw)?)
+    } else {
+        None
+    };
+    let query = RevisionQuery {
+        limit,
+        revision: effective_revision,
+        revset_aliases: revset_aliases.as_ref(),
+        all: args.all,
+        no_graph: args.no_graph,
+        format: args.format,
+        render_options,
+        grep: args.grep.as_deref(),
+        diff_filter: diff_filter.as_ref(),
+        author: args.author.as_deref(),
+        template: template.as_ref(),
+        since_ms,
+        until_ms,
+        stat: args.stat,
+        name_status: args.name_status,
+        patch: args.patch,
+        patch_mode,
+        reverse: args.reverse,
+        follow: args.follow,
+        find_renames: args.find_renames,
+        json: ctx.is_json(),
+        paths: &paths,
+    };
+    let mut writer: pqvcs_cli_runtime::term::PagedWriter = ctx.paged_writer();
+    listing.stream_revisions(&query, &mut |chunk| writer.write_chunk(chunk))?;
+    writer.finish()
 }
 
 struct RevisionQuery<'a> {
@@ -311,6 +340,8 @@ struct RevisionQuery<'a> {
     patch: bool,
     patch_mode: PatchRenderMode,
     reverse: bool,
+    follow: bool,
+    find_renames: Option<u8>,
     json: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
@@ -670,305 +701,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Revisions matching `query` in deterministic topological DAG order,
     /// rendered with an ASCII DAG graph by default or flat lines with
     /// `--no-graph`.
+    #[cfg(test)]
     fn revisions(&mut self, query: &RevisionQuery<'_>) -> Result<String, CliError> {
-        let view = self.view()?;
-        if query.revision.is_none() && query.limit < usize::MAX {
-            if query.limit == 0 {
-                return Ok(empty_revisions_output(query));
-            }
-            let Some(view) = view else {
-                return Ok(empty_revisions_output(query));
-            };
-            return self.revisions_bounded(&view, query);
-        }
-
-        let (repo, store, idx) = (self.repo, self.store, self.idx);
-        let empty_aliases = BTreeMap::new();
-        let revset_aliases = query.revset_aliases.unwrap_or(&empty_aliases);
-        let mut changes: HashMap<ObjectId, Change> = HashMap::new();
-        let mut selected = if query.all {
-            let mut set = revset::all_reachable_cached(repo, store, idx, &mut changes)?;
-            if let Some(expr) = query.revision {
-                let extra = revset::resolve_log_set_cached(
-                    repo,
-                    store,
-                    idx,
-                    expr,
-                    revset_aliases,
-                    self,
-                    &mut changes,
-                )?;
-                set.extend(extra);
-            }
-            set
-        } else if let Some(expr) = query.revision {
-            revset::resolve_log_set_cached(
-                repo,
-                store,
-                idx,
-                expr,
-                revset_aliases,
-                self,
-                &mut changes,
-            )?
-        } else {
-            match &view {
-                Some(view) => {
-                    revset::ancestors_of_cached(store, [view.working_copy.clone()], &mut changes)?
-                }
-                None => return Ok(empty_revisions_output(query)),
-            }
-        };
-
-        if query.limit == 0 || selected.is_empty() {
-            return Ok(empty_revisions_output(query));
-        }
-
-        for id in &selected {
-            ensure_change_cached(self.store, id, &mut changes)?;
-        }
-
-        if let Some(grep) = query.grep {
-            let needle = grep.to_lowercase();
-            selected.retain(|id| {
-                changes.get(id).is_some_and(|change| {
-                    utf8_or_escape(&change.description)
-                        .to_lowercase()
-                        .contains(&needle)
-                })
-            });
-        }
-
-        if let Some(author) = query.author {
-            let needle = author.to_lowercase();
-            let mut kept = HashSet::with_capacity(selected.len());
-            for id in selected {
-                let fields = self.author_fields(&id)?;
-                if fields
-                    .iter()
-                    .any(|field| field.to_lowercase().contains(&needle))
-                {
-                    kept.insert(id);
-                }
-            }
-            selected = kept;
-        }
-
-        if let Some(since) = query.since_ms {
-            selected.retain(|id| changes.get(id).is_some_and(|change| change.time >= since));
-        }
-
-        if let Some(until) = query.until_ms {
-            selected.retain(|id| changes.get(id).is_some_and(|change| change.time <= until));
-        }
-
-        if !query.paths.is_empty() && !selected.is_empty() {
-            let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
-            let mut kept = HashSet::with_capacity(selected.len());
-            for id in &selected {
-                if matches_paths(
-                    self.repo,
-                    self.store,
-                    id,
-                    query.paths,
-                    &mut changes,
-                    &mut path_cache,
-                )? {
-                    kept.insert(id.clone());
-                }
-            }
-            selected = kept;
-        }
-
-        if let Some(df) = query.diff_filter
-            && !selected.is_empty()
-        {
-            let f = self.repo.config().name_folding();
-            selected = df.filter_revisions(self.store, &selected, &mut changes, query.paths, f)?;
-        }
-
-        if selected.is_empty() {
-            return Ok(empty_revisions_output(query));
-        }
-
-        // Compute effective parent edges within `selected` (nearest selected
-        // ancestors), preserving edges when intermediate revisions are filtered.
-        let effective_parents =
-            resolve_effective_parents(self.store, &selected, None, &mut changes)?;
-
-        let working_copy = view.as_ref().map(|v| v.working_copy.clone());
-        let mut ordered = topo_sort_revisions(
-            &selected,
-            &effective_parents,
-            &changes,
-            self.idx,
-            working_copy.as_ref(),
-        );
-        ordered.truncate(query.limit);
-        if query.reverse {
-            ordered.reverse();
-        }
-
-        self.render_revisions(
-            &ordered,
-            &effective_parents,
-            &mut changes,
-            view.as_ref(),
-            query,
-        )
-    }
-
-    /// Streams bounded root-based queries (`@` or `--all`) via a max-heap
-    /// frontier ordered by [`TopoKey`], decoding each visited `Change` once
-    /// and stopping once `query.limit` matching revisions are collected.
-    fn revisions_bounded(
-        &mut self,
-        view: &View,
-        query: &RevisionQuery<'_>,
-    ) -> Result<String, CliError> {
-        let active_wc = self.repo.workspace_working_copy(view)?;
-        let mut roots = Vec::with_capacity(if query.all {
-            view.branches()
-                .len()
-                .saturating_add(view.tags().len())
-                .saturating_add(view.workspaces().len())
-                .saturating_add(1)
-        } else {
-            1
-        });
-        roots.push(active_wc.clone());
-        if query.all {
-            roots.push(view.working_copy.clone());
-            for (_, rev) in view.workspaces() {
-                roots.push(rev.clone());
-            }
-            for (_, rev) in view.branches() {
-                roots.push(rev.clone());
-            }
-            for (_, rev) in view.tags() {
-                roots.push(rev.clone());
-            }
-            for (_, rev) in self.ensure_git_mapping()?.remote_branches() {
-                roots.push(rev);
-            }
-        }
-
-        let grep_needle = query.grep.map(str::to_lowercase);
-        let author_needle = query.author.map(str::to_lowercase);
-        let mut changes: HashMap<ObjectId, Change> = HashMap::new();
-        let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
-        let mut tree_cache = TreeCache::new(self.store);
-        let mut discovered: HashSet<ObjectId> = HashSet::new();
-        let mut expanded: HashSet<ObjectId> = HashSet::new();
-        let mut heap: BinaryHeap<TopoKey> = BinaryHeap::new();
-
-        for root in roots {
-            if discovered.insert(root.clone()) {
-                ensure_change_cached(self.store, &root, &mut changes)?;
-                heap.push(make_topo_key(&root, &changes, self.idx, Some(active_wc)));
-            }
-        }
-
-        let mut matched: Vec<ObjectId> = Vec::with_capacity(query.limit.min(64));
-        while matched.len() < query.limit {
-            let Some(key) = heap.pop() else {
-                break;
-            };
-            let id = key.id;
-
-            let mut keep = true;
-            if let Some(needle) = &grep_needle {
-                keep = changes.get(&id).is_some_and(|change| {
-                    utf8_or_escape(&change.description)
-                        .to_lowercase()
-                        .contains(needle)
-                });
-            }
-            if keep && let Some(needle) = &author_needle {
-                let fields = self.author_fields(&id)?;
-                keep = fields
-                    .iter()
-                    .any(|field| field.to_lowercase().contains(needle));
-            }
-            if keep && let Some(since) = query.since_ms {
-                keep = changes.get(&id).is_some_and(|change| change.time >= since);
-            }
-            if keep && let Some(until) = query.until_ms {
-                keep = changes.get(&id).is_some_and(|change| change.time <= until);
-            }
-            if keep && !query.paths.is_empty() {
-                keep = matches_paths(
-                    self.repo,
-                    self.store,
-                    &id,
-                    query.paths,
-                    &mut changes,
-                    &mut path_cache,
-                )?;
-            }
-            if keep && let Some(diff_filter) = query.diff_filter {
-                keep = diff_filter.matches_revision_id(
-                    self.store,
-                    &id,
-                    &mut changes,
-                    &mut tree_cache,
-                    query.paths,
-                    self.repo.config().name_folding(),
-                )?;
-            }
-            if keep {
-                matched.push(id.clone());
-            }
-
-            if matched.len() < query.limit {
-                expanded.insert(id.clone());
-                let parents = changes
-                    .get(&id)
-                    .map_or_else(Vec::new, |c| c.parents.clone());
-                for parent in parents {
-                    if discovered.insert(parent.clone()) {
-                        ensure_change_cached(self.store, &parent, &mut changes)?;
-                        heap.push(make_topo_key(
-                            &parent,
-                            &changes,
-                            self.idx,
-                            Some(&view.working_copy),
-                        ));
-                    }
-                }
-            }
-        }
-
-        if matched.is_empty() {
-            return Ok(empty_revisions_output(query));
-        }
-
-        let selected: HashSet<ObjectId> = matched.into_iter().collect();
-        let mut effective_parents: HashMap<ObjectId, Vec<ObjectId>> =
-            HashMap::with_capacity(selected.len());
-        for id in &selected {
-            let parents =
-                find_effective_parents_within_explored(id, &selected, &expanded, &changes);
-            effective_parents.insert(id.clone(), parents);
-        }
-
-        let mut ordered = topo_sort_revisions(
-            &selected,
-            &effective_parents,
-            &changes,
-            self.idx,
-            Some(&view.working_copy),
-        );
-        if query.reverse {
-            ordered.reverse();
-        }
-        self.render_revisions(
-            &ordered,
-            &effective_parents,
-            &mut changes,
-            Some(view),
-            query,
-        )
+        let mut out = String::new();
+        self.stream_revisions(query, &mut |chunk| {
+            out.push_str(chunk);
+            Ok(true)
+        })?;
+        Ok(out)
     }
 
     /// Formats `ordered` revisions either as flat `--no-graph` rows or as an
@@ -980,15 +720,24 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         changes: &mut HashMap<ObjectId, Change>,
         view: Option<&View>,
         query: &RevisionQuery<'_>,
+        follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
     ) -> Result<String, CliError> {
         if query.json {
-            return self.render_revisions_json(ordered, effective_parents, changes, view, query);
+            return self.render_revisions_json(
+                ordered,
+                effective_parents,
+                changes,
+                view,
+                query,
+                follow_info,
+            );
         }
 
         let want_details = query.stat || query.name_status || query.patch;
         let mut tree_cache = TreeCache::new(self.store);
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let style = self.presentation.style();
+        let folding = self.repo.config().name_folding();
         if want_details {
             let patch_filters: Vec<Vec<u8>> =
                 query.paths.iter().map(|comps| comps.join(&b'/')).collect();
@@ -996,29 +745,58 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
+                let rev_follow = follow_info.and_then(|map| map.get(id));
                 let mut details = if query.stat || query.name_status {
-                    revision_file_details(
-                        self.repo,
-                        &change,
-                        changes,
-                        &mut tree_cache,
-                        query.name_status,
-                        query.stat,
-                        style,
-                    )?
+                    if let Some(info) = rev_follow {
+                        follow_revision_file_details(
+                            self.store,
+                            &change,
+                            changes,
+                            &mut tree_cache,
+                            info,
+                            folding,
+                            query.name_status,
+                            query.stat,
+                            style,
+                        )?
+                    } else {
+                        revision_file_details(
+                            self.repo,
+                            &change,
+                            changes,
+                            &mut tree_cache,
+                            query.name_status,
+                            query.stat,
+                            style,
+                        )?
+                    }
                 } else {
                     Vec::new()
                 };
                 if query.patch {
-                    let patch_lines = revision_patch_lines(
-                        self.repo,
-                        self.store,
-                        &change,
-                        changes,
-                        &patch_filters,
-                        style,
-                        query.patch_mode,
-                    )?;
+                    let patch_lines = if let Some(info) = rev_follow {
+                        follow_revision_patch_lines(
+                            self.store,
+                            &change,
+                            changes,
+                            &mut tree_cache,
+                            info,
+                            folding,
+                            style,
+                            query.patch_mode,
+                        )?
+                    } else {
+                        revision_patch_lines(
+                            self.repo,
+                            self.store,
+                            &change,
+                            changes,
+                            &patch_filters,
+                            query.find_renames,
+                            style,
+                            query.patch_mode,
+                        )?
+                    };
                     details.extend(patch_lines);
                 }
                 details_map.insert(id.clone(), details);
@@ -1080,6 +858,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             return Ok(render_export_format(&input, self));
         }
 
+        let maps = (&branch_map, &tag_map, &conflict_by_rev, working_copy);
+        let tpl_state = query
+            .template
+            .map(|t| self.prepare_template_state(t, ordered, changes, view, maps))
+            .transpose()?;
+
         if query.no_graph {
             let mut out = String::new();
             for id in ordered {
@@ -1097,12 +881,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     .and_then(|s| rev_unique.get(s))
                     .copied()
                     .unwrap_or(MIN_UNIQUE_PREFIX);
-                if let Some(template) = query.template {
-                    let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
-                    let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
-                    let row = self.render_template(
-                        template, id, change, branches, tags, is_wc, change_u, rev_u,
-                    )?;
+                if let Some((t, st)) = query.template.zip(tpl_state.as_ref()) {
+                    let row = self.render_template(t, st, id, change, change_u, rev_u)?;
                     let _ = writeln!(out, "{row}");
                 } else {
                     let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
@@ -1174,10 +954,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 .and_then(|s| rev_unique.get(s))
                 .copied()
                 .unwrap_or(MIN_UNIQUE_PREFIX);
-            let row = match query.template {
-                Some(template) => self.render_template(
-                    template, id, change, branches, tags, is_wc, change_u, rev_u,
-                )?,
+            let row = match query.template.zip(tpl_state.as_ref()) {
+                Some((t, st)) => self.render_template(t, st, id, change, change_u, rev_u)?,
                 None => self.revision_row_with_prefixes(
                     id,
                     change,
@@ -1491,56 +1269,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     }
 }
 
-/// Whether `id` changed at least one path in `paths` relative to every parent.
-fn matches_paths(
-    repo: &Repo,
-    store: &impl ObjectStore,
-    id: &ObjectId,
-    paths: &[Vec<Vec<u8>>],
-    changes: &mut HashMap<ObjectId, Change>,
-    path_cache: &mut HashMap<ObjectId, Vec<TreeEntry>>,
-) -> Result<bool, CliError> {
-    let Some((tree, parents)) = changes
-        .get(id)
-        .map(|change| (change.tree.clone(), change.parents.clone()))
-    else {
-        return Ok(false);
-    };
-    let here = cached_lookup_paths(repo, &tree, paths, path_cache)?;
-    if parents.is_empty() {
-        return Ok(here.iter().any(Option::is_some));
-    }
-    for parent_id in &parents {
-        ensure_change_cached(store, parent_id, changes)?;
-        let Some(parent_tree) = changes.get(parent_id).map(|p| p.tree.clone()) else {
-            continue;
-        };
-        let before = cached_lookup_paths(repo, &parent_tree, paths, path_cache)?;
-        if !here.iter().zip(&before).any(|(h, b)| h != b) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// Looks up every requested path in `root`, caching results by tree ID.
-fn cached_lookup_paths(
-    repo: &Repo,
-    root: &ObjectId,
-    paths: &[Vec<Vec<u8>>],
-    cache: &mut HashMap<ObjectId, Vec<TreeEntry>>,
-) -> Result<Vec<TreeEntry>, CliError> {
-    if let Some(entries) = cache.get(root) {
-        return Ok(entries.clone());
-    }
-    let entries: Vec<TreeEntry> = paths
-        .iter()
-        .map(|names| tree_path::lookup(repo, root, names))
-        .collect::<Result<_, _>>()?;
-    cache.insert(root.clone(), entries.clone());
-    Ok(entries)
-}
-
 impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
     fn author_fields(&mut self, id: &ObjectId) -> Result<Vec<String>, CliError> {
         let signer = self.revision_signer(id);
@@ -1578,6 +1306,7 @@ enum ChangeStatus {
     Added,
     Modified,
     Deleted,
+    Renamed,
     Conflicted,
 }
 
@@ -1587,6 +1316,7 @@ impl ChangeStatus {
             Self::Added => 'A',
             Self::Modified => 'M',
             Self::Deleted => 'D',
+            Self::Renamed => 'R',
             Self::Conflicted => 'C',
         }
     }
@@ -1596,6 +1326,7 @@ impl ChangeStatus {
             Self::Added => "added",
             Self::Modified => "modified",
             Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
             Self::Conflicted => "conflicted",
         }
     }
@@ -1609,136 +1340,6 @@ fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
     }
 }
 
-/// Computes read-only `--name-status` and/or `--stat` summary lines for `change`,
-/// comparing against its first parent (or an empty tree for root revisions).
-fn revision_file_details(
-    repo: &Repo,
-    change: &Change,
-    changes: &mut HashMap<ObjectId, Change>,
-    tree_cache: &mut TreeCache<'_>,
-    show_name_status: bool,
-    show_stat: bool,
-    style: Style,
-) -> Result<Vec<String>, CliError> {
-    let diff = if let Some(parent_id) = change.parents.first() {
-        let parent_tree = if let Some(parent) = changes.get(parent_id) {
-            parent.tree.clone()
-        } else {
-            let bytes = repo.store().get(parent_id)?;
-            let parent = Change::decode(&bytes).map_err(KernelError::from)?;
-            let tree = parent.tree.clone();
-            changes.insert(parent_id.clone(), parent);
-            tree
-        };
-        if parent_tree == change.tree {
-            return Ok(Vec::new());
-        }
-        tree_cache.diff_trees_with(&parent_tree, &change.tree, EmptyDirs::Omit)?
-    } else {
-        tree_cache.diff_from_empty_with(&change.tree, EmptyDirs::Omit)?
-    };
-
-    struct ChangedFile<'a> {
-        path: &'a [u8],
-        status: ChangeStatus,
-        before: Option<&'a Entry>,
-        after: Option<&'a Entry>,
-    }
-
-    let mut changed: Vec<ChangedFile<'_>> = Vec::new();
-    for (path, entry) in &diff {
-        let b = entry.old.as_ref();
-        let a = entry.new.as_ref();
-        if b == a {
-            continue;
-        }
-        let status = match (b, a) {
-            (None, Some(entry)) if entry.kind == EntryKind::Conflict => ChangeStatus::Conflicted,
-            (None, Some(_)) => ChangeStatus::Added,
-            (Some(_), None) => ChangeStatus::Deleted,
-            (Some(_), Some(entry)) if entry.kind == EntryKind::Conflict => ChangeStatus::Conflicted,
-            (Some(_), Some(_)) => ChangeStatus::Modified,
-            (None, None) => continue,
-        };
-        changed.push(ChangedFile {
-            path: path.as_slice(),
-            status,
-            before: b,
-            after: a,
-        });
-    }
-
-    if changed.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut lines = Vec::new();
-    if show_name_status {
-        for item in &changed {
-            lines.push(format!("{} {}", item.status.code(), escape(item.path)));
-        }
-    }
-
-    if show_stat {
-        let mut entries_stat: Vec<(String, StatCounts)> = Vec::with_capacity(changed.len());
-        let mut max_name_len = 0usize;
-        let mut total_ins = 0usize;
-        let mut total_del = 0usize;
-        for item in &changed {
-            let escaped = escape(item.path);
-            max_name_len = max_name_len.max(escaped.len()).min(60);
-            let counts = compute_stat_counts(repo, item.before, item.after)?;
-            if let StatCounts::Text {
-                insertions,
-                deletions,
-            } = counts
-            {
-                total_ins = total_ins.saturating_add(insertions);
-                total_del = total_del.saturating_add(deletions);
-            }
-            entries_stat.push((escaped, counts));
-        }
-        for (escaped, counts) in entries_stat {
-            match counts {
-                StatCounts::Text {
-                    insertions,
-                    deletions,
-                } => {
-                    let total = insertions.saturating_add(deletions);
-                    let bar = format_stat_bar(insertions, deletions, style);
-                    if bar.is_empty() {
-                        lines.push(format!("{escaped:<max_name_len$} | {total}"));
-                    } else {
-                        lines.push(format!("{escaped:<max_name_len$} | {total} {bar}"));
-                    }
-                }
-                StatCounts::Binary => {
-                    lines.push(format!("{escaped:<max_name_len$} | Bin"));
-                }
-            }
-        }
-        let file_count = changed.len();
-        let file_word = if file_count == 1 { "file" } else { "files" };
-        let ins_word = if total_ins == 1 {
-            "insertion"
-        } else {
-            "insertions"
-        };
-        let del_word = if total_del == 1 {
-            "deletion"
-        } else {
-            "deletions"
-        };
-        let ins_part = style.added(&format!("{total_ins} {ins_word}(+)"));
-        let del_part = style.deleted(&format!("{total_del} {del_word}(-)"));
-        lines.push(format!(
-            "{file_count} {file_word} changed, {ins_part}, {del_part}"
-        ));
-    }
-
-    Ok(lines)
-}
-
 /// A time in milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`
 /// (UTC), or `ms:<n>` when it is past the year 9999.
 pub(crate) fn format_time(ms: u64) -> String {
@@ -1746,7 +1347,6 @@ pub(crate) fn format_time(ms: u64) -> String {
 }
 
 mod json_output;
-use json_output::{compute_stat_counts, StatCounts};
 #[cfg(test)]
 mod tests;
 

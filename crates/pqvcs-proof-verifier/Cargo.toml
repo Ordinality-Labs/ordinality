@@ -10,7 +10,7 @@ license.workspace = true
 doctest = false
 
 [features]
-default = ["mldsa-context"]
+default = ["mldsa-context", "pqvcs-kernel/default"]
 mldsa-context = ["pqvcs-kernel/mldsa-context"]
 
 [dependencies]

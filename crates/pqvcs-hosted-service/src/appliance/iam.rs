@@ -2,9 +2,10 @@
 //! per-user short-lived mTLS credential issuance, per-user revocation, and
 //! tamper-evident SIEM JSONL audit export.
 
-use std::collections::BTreeSet;
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pqvcs_hosted_net::tls::cert_digest;
 use pqvcs_kernel::crypto::SecretKey;
@@ -17,6 +18,7 @@ use pqvcs_wire::hosted_enrollment::{
 };
 use serde_json::{json, Value};
 
+use super::iam_license::{active_oidc_subjects, load_and_authorize_appliance_license};
 pub use super::iam_types::{
     ApplianceIamState, IssuedUserCredential, OidcExchangeResult, RegisterRepoOptions,
     RegisteredRepository, RevokeUserResult, DEFAULT_AUDIT_JSONL_REL, IAM_STATE_FILE,
@@ -24,9 +26,52 @@ pub use super::iam_types::{
 };
 use super::oidc::{hosted_grant_name, resolve_grants_for_groups, verify_oidc_jwt, OidcConfig};
 use super::{
-    random_bytes, write_file, ApplianceCa, DEFAULT_CANCEL_EXPORT_MS, DEFAULT_RETENTION_MS,
+    random_bytes, write_file, write_file_atomic, ApplianceCa, DEFAULT_CANCEL_EXPORT_MS,
+    DEFAULT_RETENTION_MS,
 };
 use crate::control_plane_audit::JsonlAuditExporter;
+use crate::license::LicenseError;
+
+const IAM_STATE_LOCK_FILE: &str = ".iam-state.lock";
+
+fn iam_dir_mutex(appliance_dir: &Path) -> Result<Arc<Mutex<()>>, String> {
+    static LOCKS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = fs::canonicalize(appliance_dir).unwrap_or_else(|_| appliance_dir.to_path_buf());
+    let table = LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let mut guard = table
+        .lock()
+        .map_err(|_| "IAM state lock table poisoned".to_owned())?;
+    Ok(Arc::clone(
+        guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))),
+    ))
+}
+
+/// Serializes IAM state read-modify-write operations both across threads in
+/// this process and across separate `pqvcs-appliance` processes via an
+/// exclusive lock file in `appliance_dir`.
+fn with_iam_state_lock<T>(
+    appliance_dir: &Path,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let dir_mutex = iam_dir_mutex(appliance_dir)?;
+    let _in_process_guard = dir_mutex
+        .lock()
+        .map_err(|_| "IAM state mutex poisoned".to_owned())?;
+    let lock_path = appliance_dir.join(IAM_STATE_LOCK_FILE);
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|err| format!("open IAM lock {}: {err}", lock_path.display()))?;
+    lock_file
+        .lock()
+        .map_err(|err| format!("lock IAM state {}: {err}", lock_path.display()))?;
+    let result = f();
+    drop(lock_file);
+    result
+}
 
 /// Loads `iam-state.json` from `appliance_dir`.
 pub fn load_iam_state(appliance_dir: &Path) -> Result<ApplianceIamState, String> {
@@ -37,18 +82,27 @@ pub fn load_iam_state(appliance_dir: &Path) -> Result<ApplianceIamState, String>
     ApplianceIamState::from_json(&val)
 }
 
-/// Saves `iam-state.json` to `appliance_dir`.
+/// Saves `iam-state.json` atomically to `appliance_dir`.
 pub fn save_iam_state(appliance_dir: &Path, state: &ApplianceIamState) -> Result<(), String> {
     let path = appliance_dir.join(IAM_STATE_FILE);
     let bytes = serde_json::to_vec_pretty(&state.to_json())
         .map_err(|err| format!("serialize iam-state.json: {err}"))?;
-    write_file(&path, &bytes, false)
+    write_file_atomic(&path, &bytes, false)
 }
 
 /// Registers an additional repository under an existing single-tenant appliance,
 /// updating `iam-state.json`, `service-config.json`, and writing a signed
 /// enrollment bundle under `repos/<repository_id>/enrollment-bundle.txt`.
 pub fn register_repository(
+    appliance_dir: &Path,
+    opts: &RegisterRepoOptions,
+) -> Result<RegisteredRepository, String> {
+    with_iam_state_lock(appliance_dir, || {
+        register_repository_locked(appliance_dir, opts)
+    })
+}
+
+fn register_repository_locked(
     appliance_dir: &Path,
     opts: &RegisterRepoOptions,
 ) -> Result<RegisteredRepository, String> {
@@ -70,6 +124,20 @@ pub fn register_repository(
         .any(|r| r.repository_id_hex.eq_ignore_ascii_case(&repo_hex))
     {
         return Err(format!("repository `{repo_hex}` is already registered"));
+    }
+
+    let verified_license =
+        load_and_authorize_appliance_license(appliance_dir, team_id, opts.now_ms)
+            .map_err(|err| err.to_string())?;
+    let active_repos = state.repositories.len() as u64;
+    let max_repos = verified_license.payload().max_repos;
+    if active_repos >= max_repos {
+        return Err(LicenseError::QuotaExceeded {
+            resource: "repositories",
+            active: active_repos,
+            limit: max_repos,
+        }
+        .to_string());
     }
     let authority_journal_id = match opts.authority_journal_id {
         Some(v) => v,
@@ -305,57 +373,74 @@ pub fn register_repository(
 /// mappings on the appliance.
 pub fn configure_oidc(appliance_dir: &Path, config: OidcConfig, now_ms: u64) -> Result<(), String> {
     config.validate()?;
-    let mut state = load_iam_state(appliance_dir)?;
-    let scope_digest = primary_scope_digest(&state)?;
-    state.oidc = Some(config);
-    save_iam_state(appliance_dir, &state)?;
+    with_iam_state_lock(appliance_dir, || {
+        let mut state = load_iam_state(appliance_dir)?;
+        let scope_digest = primary_scope_digest(&state)?;
+        state.oidc = Some(config);
+        save_iam_state(appliance_dir, &state)?;
 
-    let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
-    exporter.append_governance_event(
-        now_ms,
-        "appliance-operator",
-        &scope_digest,
-        "oidc-configure",
-        "host-accepted",
-    )?;
-    Ok(())
+        let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
+        exporter.append_governance_event(
+            now_ms,
+            "appliance-operator",
+            &scope_digest,
+            "oidc-configure",
+            "host-accepted",
+        )?;
+        Ok(())
+    })
 }
 
 /// Exchanges an OIDC ID token for short-lived per-user mTLS credentials bound
 /// to the verified OIDC subject and mapped `HostedGrant` roles.
+///
+/// JWT verification and RBAC group resolution run outside the IAM state lock so
+/// concurrent worker threads execute CPU work in parallel; only the durable
+/// read-modify-write section (`next_cert_serial`, `service-config.json`,
+/// `iam-state.json`, and SIEM JSONL append) holds the IAM lock.
 pub fn exchange_oidc_token(
     appliance_dir: &Path,
     id_token: &str,
     requested_repo_id: Option<&str>,
     now_ms: u64,
 ) -> Result<OidcExchangeResult, String> {
-    let mut state = load_iam_state(appliance_dir)?;
-    let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
-    let fallback_scope = primary_scope_digest(&state)?;
+    // Phase 1 (unlocked): read atomic snapshot of iam-state.json for OIDC config.
+    let snapshot = load_iam_state(appliance_dir)?;
+    let fallback_scope = primary_scope_digest(&snapshot)?;
 
-    let Some(oidc) = state.oidc.clone() else {
-        let _ = exporter.append_governance_event(
-            now_ms,
-            "anonymous",
-            &fallback_scope,
-            "oidc-login",
-            "host-deny-scope",
-        );
+    let Some(oidc) = snapshot.oidc.clone() else {
+        let _ = with_iam_state_lock(appliance_dir, || {
+            let exporter = JsonlAuditExporter::new(appliance_dir.join(&snapshot.audit_jsonl_file));
+            let _ = exporter.append_governance_event(
+                now_ms,
+                "anonymous",
+                &fallback_scope,
+                "oidc-login",
+                "host-deny-scope",
+            );
+            Ok(())
+        });
         return Err(
             "host-deny-scope: OIDC authentication is not configured on this appliance".to_owned(),
         );
     };
 
+    // Phase 2 (unlocked): verify JWT signature/claims and resolve RBAC grants concurrently.
     let claims = match verify_oidc_jwt(id_token, &oidc, now_ms / 1000) {
         Ok(c) => c,
         Err(err) => {
-            let _ = exporter.append_governance_event(
-                now_ms,
-                "unverified-oidc",
-                &fallback_scope,
-                "oidc-login",
-                "host-deny-scope",
-            );
+            let _ = with_iam_state_lock(appliance_dir, || {
+                let exporter =
+                    JsonlAuditExporter::new(appliance_dir.join(&snapshot.audit_jsonl_file));
+                let _ = exporter.append_governance_event(
+                    now_ms,
+                    "unverified-oidc",
+                    &fallback_scope,
+                    "oidc-login",
+                    "host-deny-scope",
+                );
+                Ok(())
+            });
             return Err(format!("host-deny-scope: {err}"));
         }
     };
@@ -364,133 +449,220 @@ pub fn exchange_oidc_token(
         match resolve_grants_for_groups(&oidc, &claims.groups, requested_repo_id) {
             Ok(res) => res,
             Err(err) => {
-                let _ = exporter.append_governance_event(
-                    now_ms,
-                    &claims.subject,
-                    &fallback_scope,
-                    "oidc-login",
-                    "host-deny-scope",
-                );
+                let _ = with_iam_state_lock(appliance_dir, || {
+                    let exporter =
+                        JsonlAuditExporter::new(appliance_dir.join(&snapshot.audit_jsonl_file));
+                    let _ = exporter.append_governance_event(
+                        now_ms,
+                        &claims.subject,
+                        &fallback_scope,
+                        "oidc-login",
+                        "host-deny-scope",
+                    );
+                    Ok(())
+                });
                 return Err(err);
             }
         };
-
-    // Determine the exact repositories this user's credential is scoped to.
-    let authorized_repos: Vec<RegisteredRepository> = state
-        .repositories
-        .iter()
-        .filter(|repo| {
-            let matches_requested = requested_repo_id
-                .is_none_or(|req| repo.repository_id_hex.eq_ignore_ascii_case(req));
-            let matches_binding = allowed_repo_filter.is_empty()
-                || allowed_repo_filter
-                    .iter()
-                    .any(|r| r.eq_ignore_ascii_case(&repo.repository_id_hex));
-            matches_requested && matches_binding
-        })
-        .cloned()
-        .collect();
-
-    if authorized_repos.is_empty() {
-        let _ = exporter.append_governance_event(
-            now_ms,
-            &claims.subject,
-            &fallback_scope,
-            "oidc-login",
-            "host-deny-scope",
-        );
-        return Err(
-            "host-deny-scope: no registered repository authorized for this OIDC user".to_owned(),
-        );
-    }
-
-    let audit_scope =
-        decode_fixed_hex::<48>(&authorized_repos[0].scope_digest_hex, "scope_digest_hex")?;
-
-    // Reload appliance CA and mint a short-lived client certificate bound to the OIDC subject.
-    let ca_der = fs::read(appliance_dir.join("tls").join("ca.der"))
-        .map_err(|err| format!("read tls/ca.der: {err}"))?;
-    let ca_key_der = fs::read(appliance_dir.join("tls").join("ca.key.der"))
-        .map_err(|err| format!("read tls/ca.key.der: {err}"))?;
-    let ca = ApplianceCa::from_pkcs8_and_der("ordinality-appliance-ca", ca_der, &ca_key_der)?;
-
-    let serial = state.next_cert_serial;
-    state.next_cert_serial = state.next_cert_serial.saturating_add(1);
-    let sanitized_sub = sanitize_identity_label(&claims.subject);
-    let peer_identity = format!("oidc-{sanitized_sub}-{serial}.{}", state.service_identity);
-
-    let not_before_secs = (now_ms / 1000).saturating_sub(60);
-    let not_after_secs = (now_ms / 1000).saturating_add(oidc.cert_ttl_secs);
-    let expires_at_ms = not_after_secs.saturating_mul(1000);
-
-    let (client_cert_der, client_key_pkcs8, leaf_digest) =
-        ca.mint_short_lived_client_leaf(&peer_identity, serial, not_before_secs, not_after_secs)?;
-    let leaf_digest_hex = hex::encode(leaf_digest);
-    let peer_secret = random_bytes::<32>()?;
-    let secret_rel = format!("secrets/users/{}.secret", &leaf_digest_hex[..16]);
-    write_file(&appliance_dir.join(&secret_rel), &peer_secret, true)?;
 
     let grant_names: Vec<String> = grants
         .iter()
         .map(|g| hosted_grant_name(*g).to_owned())
         .collect();
-    let repo_ids: Vec<String> = authorized_repos
-        .iter()
-        .map(|r| r.repository_id_hex.clone())
-        .collect();
 
-    // Update service-config.json so the running/reloaded service admits this user's mTLS peer.
-    let mut svc_cfg = load_service_config_json(appliance_dir)?;
-    let peer_scopes: Vec<Value> = authorized_repos
-        .iter()
-        .map(|r| {
-            json!({
-                "teamHex": state.team_id_hex,
-                "repositoryHex": r.repository_id_hex,
-                "authorityJournalHex": r.authority_journal_id_hex,
-                "targetLogHex": r.target_log_id_hex,
-                "target": r.target,
-            })
-        })
-        .collect();
-    if let Some(peers) = svc_cfg
-        .get_mut("tls")
-        .and_then(|t| t.get_mut("peers"))
-        .and_then(Value::as_array_mut)
-    {
-        peers.push(json!({
-            "identity": peer_identity,
-            "role": "client",
-            "secretFile": secret_rel,
-            "leafDigestsHex": [leaf_digest_hex],
-            "scopes": peer_scopes,
-        }));
-    }
-    save_service_config_json(appliance_dir, &svc_cfg)?;
+    // Load appliance CA and generate per-user secret outside the IAM lock so
+    // concurrent workers do not hold the lock during disk reads or CSPRNG calls.
+    let ca_der = fs::read(appliance_dir.join("tls").join("ca.der"))
+        .map_err(|err| format!("read tls/ca.der: {err}"))?;
+    let ca_key_der = fs::read(appliance_dir.join("tls").join("ca.key.der"))
+        .map_err(|err| format!("read tls/ca.key.der: {err}"))?;
+    let ca = ApplianceCa::from_pkcs8_and_der("ordinality-appliance-ca", ca_der, &ca_key_der)?;
+    let peer_secret = random_bytes::<32>()?;
 
-    state.issued_credentials.push(IssuedUserCredential {
-        subject: claims.subject.clone(),
-        email: claims.email,
-        peer_identity: peer_identity.clone(),
-        leaf_digest_hex: leaf_digest_hex.clone(),
-        secret_file: secret_rel,
-        grants: grant_names.clone(),
-        repository_ids: repo_ids.clone(),
-        issued_at_ms: now_ms,
+    // Phase 3 (locked): serialize read-modify-write over iam-state.json,
+    // next_cert_serial, service-config.json, and SIEM JSONL appends.
+    let (
+        peer_identity,
+        leaf_digest_hex,
+        repo_ids,
         expires_at_ms,
-        revoked: false,
-        revoked_at_ms: None,
-    });
-    save_iam_state(appliance_dir, &state)?;
+        client_cert_der,
+        client_key_pkcs8,
+    ) = with_iam_state_lock(appliance_dir, || {
+        let mut state = load_iam_state(appliance_dir)?;
+        let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
+        let lock_fallback_scope = primary_scope_digest(&state)?;
+        let Some(current_oidc) = state.oidc.clone() else {
+            let _ = exporter.append_governance_event(
+                now_ms,
+                &claims.subject,
+                &lock_fallback_scope,
+                "oidc-login",
+                "host-deny-scope",
+            );
+            return Err(
+                "host-deny-scope: OIDC authentication is not configured on this appliance"
+                    .to_owned(),
+            );
+        };
 
-    exporter.append_governance_event(
-        now_ms,
-        &claims.subject,
-        &audit_scope,
-        "oidc-login",
-        "host-accepted",
-    )?;
+        // Determine the exact repositories this user's credential is scoped to.
+        let authorized_repos: Vec<RegisteredRepository> = state
+            .repositories
+            .iter()
+            .filter(|repo| {
+                let matches_requested = requested_repo_id
+                    .is_none_or(|req| repo.repository_id_hex.eq_ignore_ascii_case(req));
+                let matches_binding = allowed_repo_filter.is_empty()
+                    || allowed_repo_filter
+                        .iter()
+                        .any(|r| r.eq_ignore_ascii_case(&repo.repository_id_hex));
+                matches_requested && matches_binding
+            })
+            .cloned()
+            .collect();
 
+        if authorized_repos.is_empty() {
+            let _ = exporter.append_governance_event(
+                now_ms,
+                &claims.subject,
+                &lock_fallback_scope,
+                "oidc-login",
+                "host-deny-scope",
+            );
+            return Err(
+                "host-deny-scope: no registered repository authorized for this OIDC user"
+                    .to_owned(),
+            );
+        }
+
+        let audit_scope =
+            decode_fixed_hex::<48>(&authorized_repos[0].scope_digest_hex, "scope_digest_hex")?;
+
+        let team_id = decode_fixed_hex::<16>(&state.team_id_hex, "team_id_hex")?;
+        let verified_license =
+            match load_and_authorize_appliance_license(appliance_dir, team_id, now_ms) {
+                Ok(lic) => lic,
+                Err(err) => {
+                    let _ = exporter.append_governance_event(
+                        now_ms,
+                        &claims.subject,
+                        &audit_scope,
+                        "oidc-login",
+                        "host-deny-license",
+                    );
+                    return Err(err.to_string());
+                }
+            };
+        let active_subjects = active_oidc_subjects(&state, now_ms);
+        let max_seats = verified_license.payload().max_seats;
+        if !active_subjects.contains(claims.subject.as_str())
+            && (active_subjects.len() as u64) >= max_seats
+        {
+            let err = LicenseError::QuotaExceeded {
+                resource: "seats",
+                active: active_subjects.len() as u64,
+                limit: max_seats,
+            };
+            let _ = exporter.append_governance_event(
+                now_ms,
+                &claims.subject,
+                &audit_scope,
+                "oidc-login",
+                "host-deny-license",
+            );
+            return Err(err.to_string());
+        }
+
+        let serial = state.next_cert_serial;
+        state.next_cert_serial = state.next_cert_serial.saturating_add(1);
+        let sanitized_sub = sanitize_identity_label(&claims.subject);
+        let peer_identity = format!("oidc-{sanitized_sub}-{serial}.{}", state.service_identity);
+
+        let not_before_secs = (now_ms / 1000).saturating_sub(60);
+        let not_after_secs = (now_ms / 1000).saturating_add(current_oidc.cert_ttl_secs);
+        let expires_at_ms = not_after_secs.saturating_mul(1000);
+
+        let (client_cert_der, client_key_pkcs8, leaf_digest) = ca.mint_short_lived_client_leaf(
+            &peer_identity,
+            serial,
+            not_before_secs,
+            not_after_secs,
+        )?;
+        let leaf_digest_hex = hex::encode(leaf_digest);
+        let secret_rel = format!("secrets/users/{}.secret", &leaf_digest_hex[..16]);
+        write_file(&appliance_dir.join(&secret_rel), &peer_secret, true)?;
+
+        let repo_ids: Vec<String> = authorized_repos
+            .iter()
+            .map(|r| r.repository_id_hex.clone())
+            .collect();
+
+        // Update service-config.json so the running/reloaded service admits this user's mTLS peer.
+        let mut svc_cfg = load_service_config_json(appliance_dir)?;
+        let expired_secret_files = prune_expired_credentials(&mut state, &mut svc_cfg, now_ms);
+        let peer_scopes: Vec<Value> = authorized_repos
+            .iter()
+            .map(|r| {
+                json!({
+                    "teamHex": state.team_id_hex,
+                    "repositoryHex": r.repository_id_hex,
+                    "authorityJournalHex": r.authority_journal_id_hex,
+                    "targetLogHex": r.target_log_id_hex,
+                    "target": r.target,
+                })
+            })
+            .collect();
+        if let Some(peers) = svc_cfg
+            .get_mut("tls")
+            .and_then(|t| t.get_mut("peers"))
+            .and_then(Value::as_array_mut)
+        {
+            peers.push(json!({
+                "identity": peer_identity,
+                "role": "client",
+                "secretFile": secret_rel,
+                "leafDigestsHex": [leaf_digest_hex],
+                "scopes": peer_scopes,
+            }));
+        }
+        save_service_config_json(appliance_dir, &svc_cfg)?;
+
+        state.issued_credentials.push(IssuedUserCredential {
+            subject: claims.subject.clone(),
+            email: claims.email,
+            peer_identity: peer_identity.clone(),
+            leaf_digest_hex: leaf_digest_hex.clone(),
+            secret_file: secret_rel,
+            grants: grant_names.clone(),
+            repository_ids: repo_ids.clone(),
+            issued_at_ms: now_ms,
+            expires_at_ms,
+            revoked: false,
+            revoked_at_ms: None,
+        });
+        save_iam_state(appliance_dir, &state)?;
+        delete_expired_secret_files(appliance_dir, &expired_secret_files);
+
+        exporter.append_governance_event(
+            now_ms,
+            &claims.subject,
+            &audit_scope,
+            "oidc-login",
+            "host-accepted",
+        )?;
+
+        Ok((
+            peer_identity,
+            leaf_digest_hex,
+            repo_ids,
+            expires_at_ms,
+            client_cert_der,
+            client_key_pkcs8,
+        ))
+    })?;
+
+    // Phase 4 (unlocked): format response payload after releasing the IAM lock.
     let credentials_conf = format!(
         "schema = pqvcs/hosted-client-credentials/v1\n\
          identity = {peer_identity}\n\
@@ -522,12 +694,23 @@ pub fn revoke_user_credential(
     subject_or_identity: &str,
     now_ms: u64,
 ) -> Result<RevokeUserResult, String> {
+    with_iam_state_lock(appliance_dir, || {
+        revoke_user_credential_locked(appliance_dir, subject_or_identity, now_ms)
+    })
+}
+
+fn revoke_user_credential_locked(
+    appliance_dir: &Path,
+    subject_or_identity: &str,
+    now_ms: u64,
+) -> Result<RevokeUserResult, String> {
     let mut state = load_iam_state(appliance_dir)?;
     let mut revoked_identities = Vec::new();
     let mut revoked_leaf_digests_hex = Vec::new();
 
     for cred in &mut state.issued_credentials {
         if !cred.revoked
+            && cred.expires_at_ms > now_ms
             && (cred.subject == subject_or_identity
                 || cred.peer_identity == subject_or_identity
                 || cred
@@ -569,8 +752,10 @@ pub fn revoke_user_credential(
             });
         }
     }
+    let expired_secret_files = prune_expired_credentials(&mut state, &mut svc_cfg, now_ms);
     save_service_config_json(appliance_dir, &svc_cfg)?;
     save_iam_state(appliance_dir, &state)?;
+    delete_expired_secret_files(appliance_dir, &expired_secret_files);
 
     let scope_digest = primary_scope_digest(&state)?;
     let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
@@ -609,6 +794,105 @@ pub fn export_audit_jsonl(
     Ok(content)
 }
 
+fn prune_expired_credentials(
+    state: &mut ApplianceIamState,
+    svc_cfg: &mut Value,
+    now_ms: u64,
+) -> Vec<String> {
+    let mut active = Vec::with_capacity(state.issued_credentials.len());
+    let mut expired = Vec::new();
+    for cred in state.issued_credentials.drain(..) {
+        if cred.expires_at_ms <= now_ms {
+            expired.push(cred);
+        } else {
+            active.push(cred);
+        }
+    }
+    state.issued_credentials = active;
+    if expired.is_empty() {
+        return Vec::new();
+    }
+
+    let active_identities: HashSet<&str> = state
+        .issued_credentials
+        .iter()
+        .map(|cred| cred.peer_identity.as_str())
+        .collect();
+    let active_digests: HashSet<String> = state
+        .issued_credentials
+        .iter()
+        .map(|cred| cred.leaf_digest_hex.to_ascii_lowercase())
+        .collect();
+    let active_secret_files: HashSet<&str> = state
+        .issued_credentials
+        .iter()
+        .map(|cred| cred.secret_file.as_str())
+        .collect();
+
+    let mut expired_identities = HashSet::with_capacity(expired.len());
+    let mut expired_digests = HashSet::with_capacity(expired.len());
+    let mut expired_secret_files = Vec::with_capacity(expired.len());
+    for cred in &expired {
+        if !active_identities.contains(cred.peer_identity.as_str()) {
+            expired_identities.insert(cred.peer_identity.as_str());
+        }
+        let digest_lower = cred.leaf_digest_hex.to_ascii_lowercase();
+        if !active_digests.contains(&digest_lower) {
+            expired_digests.insert(digest_lower);
+        }
+        if !active_secret_files.contains(cred.secret_file.as_str()) {
+            expired_secret_files.push(cred.secret_file.clone());
+        }
+    }
+
+    if let Some(tls) = svc_cfg.get_mut("tls") {
+        if let Some(peers) = tls.get_mut("peers").and_then(Value::as_array_mut) {
+            peers.retain(|peer| {
+                peer.get("identity")
+                    .and_then(Value::as_str)
+                    .is_none_or(|id| !expired_identities.contains(id))
+            });
+        }
+        if let Some(revoked_arr) = tls
+            .get_mut("revokedLeafDigestsHex")
+            .and_then(Value::as_array_mut)
+        {
+            revoked_arr.retain(|v| {
+                v.as_str()
+                    .is_none_or(|s| !expired_digests.contains(&s.to_ascii_lowercase()))
+            });
+        }
+    }
+
+    expired_secret_files
+}
+
+fn delete_expired_secret_files(appliance_dir: &Path, secret_files: &[String]) {
+    for secret_rel in secret_files {
+        if is_user_secret_rel_path(secret_rel) {
+            let _ = fs::remove_file(appliance_dir.join(secret_rel));
+        }
+    }
+}
+
+fn is_user_secret_rel_path(rel: &str) -> bool {
+    let mut components = Path::new(rel).components();
+    matches!(
+        (
+            components.next(),
+            components.next(),
+            components.next(),
+            components.next(),
+        ),
+        (
+            Some(std::path::Component::Normal(a)),
+            Some(std::path::Component::Normal(b)),
+            Some(std::path::Component::Normal(_)),
+            None,
+        ) if a == "secrets" && b == "users"
+    )
+}
+
 fn primary_scope_digest(state: &ApplianceIamState) -> Result<[u8; 48], String> {
     let first = state
         .repositories
@@ -617,7 +901,7 @@ fn primary_scope_digest(state: &ApplianceIamState) -> Result<[u8; 48], String> {
     decode_fixed_hex::<48>(&first.scope_digest_hex, "scope_digest_hex")
 }
 
-fn load_service_config_json(appliance_dir: &Path) -> Result<Value, String> {
+pub(super) fn load_service_config_json(appliance_dir: &Path) -> Result<Value, String> {
     let path = appliance_dir.join("service-config.json");
     let bytes = fs::read(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
     serde_json::from_slice(&bytes).map_err(|err| format!("parse {}: {err}", path.display()))
@@ -627,7 +911,7 @@ fn save_service_config_json(appliance_dir: &Path, val: &Value) -> Result<(), Str
     let path = appliance_dir.join("service-config.json");
     let bytes = serde_json::to_vec_pretty(val)
         .map_err(|err| format!("serialize service-config.json: {err}"))?;
-    write_file(&path, &bytes, false)
+    write_file_atomic(&path, &bytes, false)
 }
 
 fn decode_fixed_hex<const N: usize>(raw: &str, field: &str) -> Result<[u8; N], String> {

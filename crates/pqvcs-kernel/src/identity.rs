@@ -493,6 +493,12 @@ impl KeyStateModel {
         self.keys.get(key).map(|k| &k.public_key)
     }
 
+    /// Whether a key with `key` was added to this model, without cloning its
+    /// [`PublicKey`].
+    pub(crate) fn contains_key(&self, key: &KeyId) -> bool {
+        self.keys.contains_key(key)
+    }
+
     /// The account a key was added to, if it was added.
     pub fn account(&self, key: &KeyId) -> Option<&[u8]> {
         self.keys.get(key).map(|k| k.account.as_slice())

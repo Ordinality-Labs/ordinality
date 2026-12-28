@@ -158,6 +158,31 @@ struct RefStateCache {
     dirs: Vec<(Vec<u8>, Option<StatFingerprint>)>,
 }
 
+impl RefStateCache {
+    /// Returns `true` when every recorded present file and directory fingerprint
+    /// is settled past the filesystem clock quantum relative to `written_ns`.
+    fn all_entries_settled(&self) -> bool {
+        if !self.config_stat.is_settled(self.written_ns)
+            || !self.head_stat.is_settled(self.written_ns)
+        {
+            return false;
+        }
+        if let Some((_, Some(stat))) = &self.active_loose_ref
+            && !stat.is_settled(self.written_ns)
+        {
+            return false;
+        }
+        if let Some(stat) = &self.packed_refs
+            && !stat.is_settled(self.written_ns)
+        {
+            return false;
+        }
+        self.dirs
+            .iter()
+            .all(|(_, stat)| stat.as_ref().is_none_or(|s| s.is_settled(self.written_ns)))
+    }
+}
+
 /// Path to the workspace-local `ref-state-cache` (`.ord/git/ref-state-cache` in the default workspace).
 pub(crate) fn cache_path(repo: &Repo) -> PathBuf {
     repo.workspace_dir().join("git").join("ref-state-cache")
@@ -287,13 +312,33 @@ pub(crate) fn refresh_after_write(
     common_dir: &Path,
     object_format: ObjectFormat,
 ) {
+    refresh_after_write_with_settled(repo, idx, git_dir, common_dir, object_format, true);
+}
+
+/// Captures and atomically writes `.ord/git/ref-state-cache` after a write-side
+/// Git sync, import, or export completes.
+///
+/// When `settled` is `false` (for example, when post-export state was derived
+/// from `observed + updates` without scanning unrelated loose refs on disk),
+/// records `written_ns = 0` so the cache is updated for the new sync point but
+/// fails the racy-timestamp guard until the next full ref scan confirms no
+/// concurrent Git mutation occurred during export.
+pub(crate) fn refresh_after_write_with_settled(
+    repo: &Repo,
+    idx: &OpIndex,
+    git_dir: &Path,
+    common_dir: &Path,
+    object_format: ObjectFormat,
+    settled: bool,
+) {
     if repo.lock_mode() != LockMode::Write {
         return;
     }
     let Some((_, latest_sync_id)) = idx.git_sync_entries().last() else {
         return;
     };
-    let Some(cache) = capture_cache(latest_sync_id, object_format, git_dir, common_dir) else {
+    let Some(cache) = capture_cache(latest_sync_id, object_format, git_dir, common_dir, settled)
+    else {
         let _ = fs::remove_file(cache_path(repo));
         return;
     };
@@ -305,8 +350,39 @@ pub(crate) fn refresh_after_write(
     let _ = atomic_write_with_retry(&cache_path(repo), &encoded, WriteDurability::NONE);
 }
 
+/// Checks whether `.ord/git/ref-state-cache` already exists, decodes cleanly,
+/// matches the current sync point and Git directories, and has settled
+/// timestamps — without re-statting `.git` ref paths on disk.
+///
+/// Used by write-side `import` immediately after a full Git ref scan already
+/// confirmed `same_state == true`.
+fn is_header_current_and_settled(
+    repo: &Repo,
+    latest_sync_id: &ObjectId,
+    object_format: ObjectFormat,
+    git_dir: &Path,
+    common_dir: &Path,
+) -> bool {
+    let path = cache_path(repo);
+    let Ok(BoundedFile::Bytes(bytes)) = read_bounded(&path, MAX_REF_STATE_CACHE_BYTES) else {
+        return false;
+    };
+    let Some(cache) = decode_cache(repo, &bytes) else {
+        return false;
+    };
+    cache.object_format == object_format
+        && cache.sync_id == *latest_sync_id
+        && cache.git_dir == git_dir.as_os_str().as_encoded_bytes()
+        && cache.common_dir == common_dir.as_os_str().as_encoded_bytes()
+        && cache.all_entries_settled()
+}
+
 /// Refreshes `.ord/git/ref-state-cache` on a write-side no-op sync only if the
-/// existing cache is missing, invalid, or racy.
+/// existing cache is missing, corrupt, mismatched, or racy.
+///
+/// Assumes the caller has just scanned Git refs and confirmed `same_state` is
+/// true, so it skips the on-disk `.git` `stat` validation performed by
+/// [`validate`].
 pub(crate) fn refresh_if_needed(
     repo: &Repo,
     idx: &OpIndex,
@@ -320,7 +396,7 @@ pub(crate) fn refresh_if_needed(
     let Some((_, latest_sync_id)) = idx.git_sync_entries().last() else {
         return;
     };
-    if validate_inner(repo, latest_sync_id, object_format, git_dir, common_dir) {
+    if is_header_current_and_settled(repo, latest_sync_id, object_format, git_dir, common_dir) {
         return;
     }
     refresh_after_write(repo, idx, git_dir, common_dir, object_format);
@@ -353,14 +429,22 @@ fn capture_cache(
     object_format: ObjectFormat,
     git_dir: &Path,
     common_dir: &Path,
+    settled: bool,
 ) -> Option<RefStateCache> {
     // Capture `written_ns` BEFORE statting any files or directories so that any
     // concurrent modification during capture produces an mtime >= written_ns and
-    // is rejected by the racy-timestamp guard.
-    let written_ns = now_ns();
-    if written_ns == 0 {
-        return None;
-    }
+    // is rejected by the racy-timestamp guard. When `settled` is `false`, record
+    // `written_ns = 0` so validation fails closed until a full ref scan verifies
+    // the on-disk ref state.
+    let written_ns = if settled {
+        let ts = now_ns();
+        if ts == 0 {
+            return None;
+        }
+        ts
+    } else {
+        0
+    };
 
     // Check `.git/config` is readable and does not configure `reftable`.
     let config_path = common_dir.join("config");

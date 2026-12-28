@@ -4,11 +4,12 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use clap::error::ErrorKind;
-use clap::CommandFactory;
 
+use super::fast_path::FastPathCommand;
 use super::{
-    color, dispatch, expand_cli_aliases_from, help_topic_text, json_command, load_ui_preferences,
-    match_fast_path, run_fast_path, run_with_sinks, Cli, Command, FastPath,
+    color, dispatch, expand_cli_aliases_with_state, help_topic_text, json_command, match_fast_path,
+    run_fast_path, run_with_sinks, startup_prefs_mode, Command, FastPath, StartupPrefsMode,
+    StartupState, StartupUiContext,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::{OutputBuffer, RunContext};
@@ -82,15 +83,22 @@ fn execute_fast_path_in_process(
     base_ctx: RunContext,
     stdout_buf: &OutputBuffer,
     stderr_buf: &OutputBuffer,
+    startup_state: &mut StartupState,
 ) -> InProcessOutput {
     let is_json = fast.is_json();
-    let ui_prefs = if is_json {
-        UiPreferences::default()
+    let startup = if fast.command == FastPathCommand::Version {
+        StartupUiContext::default()
+    } else if is_json {
+        StartupUiContext {
+            ui_prefs: UiPreferences::default(),
+            resolved_ctx: startup_state
+                .take_matching_context(&fast.change_dir, fast.repository.as_deref()),
+        }
     } else {
-        load_ui_preferences(
-            Some(caller_cwd),
+        startup_state.load_ui_preferences(
             &fast.change_dir,
             fast.repository.as_deref(),
+            StartupPrefsMode::Repository,
         )
     };
     let presentation = Presentation::resolve_with_tty_probes_and_prefs(
@@ -99,7 +107,7 @@ fn execute_fast_path_in_process(
         None,
         is_json,
         fast.verbosity(),
-        &ui_prefs,
+        &startup.ui_prefs,
         || base_ctx.stdout_is_terminal(),
         || base_ctx.stderr_is_terminal(),
     );
@@ -109,7 +117,8 @@ fn execute_fast_path_in_process(
         Some(caller_cwd),
         Some((stdout_buf.clone(), stderr_buf.clone())),
         presentation,
-        ui_prefs.pager,
+        startup.ui_prefs.pager,
+        startup.resolved_ctx,
     );
     let finish_ctx = base_ctx.with_presentation(presentation);
     let code = finish_exit_code(result, fast.json_command(), false, &finish_ctx);
@@ -147,6 +156,7 @@ where
     let mut raw_args: Vec<OsString> = vec![OsString::from("ord")];
     raw_args.extend(args.into_iter().map(|a| a.as_ref().to_os_string()));
 
+    let mut startup_state = StartupState::new(Some(caller_cwd));
     if let Some(rest) = raw_args.get(1..) {
         if let Some(topic_text) = help_topic_text(rest) {
             let _ = base_ctx.write_stdout(topic_text);
@@ -182,12 +192,13 @@ where
                 base_ctx,
                 &stdout_buf,
                 &stderr_buf,
+                &mut startup_state,
             );
         }
     }
 
     let (early_color, early_json) = color::scan_color_and_json(&raw_args);
-    let expanded_args = match expand_cli_aliases_from(Some(caller_cwd), raw_args) {
+    let expanded_args = match expand_cli_aliases_with_state(&mut startup_state, raw_args) {
         Ok(args) => args,
         Err(e) => {
             let presentation = Presentation::resolve_with_tty_probes_and_prefs(
@@ -211,7 +222,14 @@ where
     if let Some(rest) = expanded_args.get(1..)
         && let Some(fast) = match_fast_path(rest)
     {
-        return execute_fast_path_in_process(&fast, caller_cwd, base_ctx, &stdout_buf, &stderr_buf);
+        return execute_fast_path_in_process(
+            &fast,
+            caller_cwd,
+            base_ctx,
+            &stdout_buf,
+            &stderr_buf,
+            &mut startup_state,
+        );
     }
 
     let cli = match dispatch::parse_cli_from(&expanded_args) {
@@ -235,7 +253,7 @@ where
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli);
     if cli.global.quiet && json_cmd.is_some() {
-        let mut cmd = Cli::command();
+        let mut cmd = dispatch::build_root_error_command(clap::ColorChoice::Never);
         let err = cmd.error(
             ErrorKind::ArgumentConflict,
             "--json can't be combined with --quiet",
@@ -249,13 +267,23 @@ where
     }
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
-    let ui_prefs = if json_cmd.is_some() {
-        UiPreferences::default()
+    let prefs_mode = startup_prefs_mode(&cli.command);
+    let startup = if json_cmd.is_some() {
+        let resolved_ctx = (prefs_mode == StartupPrefsMode::Repository)
+            .then(|| {
+                startup_state
+                    .take_matching_context(&cli.global.change_dir, cli.global.repository.as_deref())
+            })
+            .flatten();
+        StartupUiContext {
+            ui_prefs: UiPreferences::default(),
+            resolved_ctx,
+        }
     } else {
-        load_ui_preferences(
-            Some(caller_cwd),
+        startup_state.load_ui_preferences(
             &cli.global.change_dir,
             cli.global.repository.as_deref(),
+            prefs_mode,
         )
     };
     let presentation = Presentation::resolve_with_tty_probes_and_prefs(
@@ -264,7 +292,7 @@ where
         cli.global.time,
         json_cmd.is_some(),
         verbosity,
-        &ui_prefs,
+        &startup.ui_prefs,
         || base_ctx.stdout_is_terminal(),
         || base_ctx.stderr_is_terminal(),
     );
@@ -274,7 +302,8 @@ where
         Some(caller_cwd),
         Some((stdout_buf.clone(), stderr_buf.clone())),
         presentation,
-        ui_prefs.pager,
+        startup.ui_prefs.pager,
+        startup.resolved_ctx,
     );
     let finish_ctx = base_ctx.with_presentation(presentation);
     let code = finish_exit_code(result, json_cmd, is_proof_verify, &finish_ctx);

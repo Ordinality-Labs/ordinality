@@ -45,6 +45,10 @@ oidc:
   audience: "ordinality-appliance"
   groupsClaim: "groups"
   certTtlSecs: 3600
+  # Optional HTTPS JWKS discovery endpoint (TLS 1.3 only, cached with 30s kid-miss cooldown).
+  # Leave empty for air-gapped deployments using static jwksJson or existingJwksSecret.
+  jwksUri: ""
+  jwksRefreshSecs: 300
   # Optional existing secret containing `jwks.json`.
   existingJwksSecret: ""
   # Inline JWKS JSON used when existingJwksSecret is empty.
@@ -75,9 +79,21 @@ postgres:
   database: ordinality
   username: ordinality
   # Set via --set postgres.password=... or reference postgres.existingSecret.
-  password: "change-me-in-production"
+  password: ""
   existingSecret: ""
   port: 5432
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+    fsGroup: 70
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
   persistence:
     size: 20Gi
     storageClass: ""

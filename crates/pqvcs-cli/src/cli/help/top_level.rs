@@ -50,15 +50,31 @@ fn is_hyphen_prefixed(arg: &OsStr) -> bool {
     arg.as_encoded_bytes().first() == Some(&b'-')
 }
 
+fn is_ord_binary_name(arg: &OsStr) -> bool {
+    let Some(name) = Path::new(arg).file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        name.eq_ignore_ascii_case("ord") || name.eq_ignore_ascii_case("ord.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        name == "ord" || name.eq_ignore_ascii_case("ord.exe")
+    }
+}
+
 /// Classifies `raw_args` (including `argv[0]`) as a top-level help invocation
-/// when `argv[0]` is `ord` and all leading flags are valid, non-conflicting,
-/// non-duplicate [`GlobalArgs`](crate::cli::GlobalArgs) options.
+/// when `argv[0]` is `ord` (or `ord.exe`) and all leading flags are valid,
+/// non-conflicting, non-duplicate [`GlobalArgs`](crate::cli::GlobalArgs) options.
 ///
 /// Any unknown, invalid, duplicate, or conflicting flag returns `None` so
 /// execution falls through to `clap` error reporting.
 pub(in crate::cli) fn match_top_level_help_kind(raw_args: &[OsString]) -> Option<TopLevelHelpKind> {
-    let bin_name = raw_args.first().and_then(|arg| Path::new(arg).file_name());
-    if bin_name != Some(OsStr::new("ord")) {
+    if !raw_args
+        .first()
+        .is_some_and(|arg| is_ord_binary_name(arg.as_os_str()))
+    {
         return None;
     }
     if raw_args.len() <= 1 {
@@ -336,7 +352,7 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = concat!(
@@ -364,7 +380,8 @@ Repository and everyday workflow:
 
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
-  doctor       Check local environment, repository health, stranded work, and stale locks (read-only)
+  clean        Preview or remove ignored and oversized untracked artifacts from the working copy
+  doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary
   completions  Generate shell completion scripts for bash, zsh, fish, or powershell
@@ -454,8 +471,8 @@ Options:
           Print version
 
 Additional help topics:
-  ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules\n"
+  ord help revsets     Complete revset syntax, operators, and all 24 functions
+  ord help templates   Complete log template placeholders, combinators, and styling rules\n"
 );
 
 pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_ANSI: &str = "\
@@ -493,7 +510,7 @@ Options:
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
@@ -521,7 +538,8 @@ Repository and everyday workflow:
 
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
-  doctor       Check local environment, repository health, stranded work, and stale locks (read-only)
+  clean        Preview or remove ignored and oversized untracked artifacts from the working copy
+  doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary
   completions  Generate shell completion scripts for bash, zsh, fish, or powershell
@@ -611,6 +629,6 @@ Options:
           Print version
 
 Additional help topics:
-  ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules\n"
+  ord help revsets     Complete revset syntax, operators, and all 24 functions
+  ord help templates   Complete log template placeholders, combinators, and styling rules\n"
 );
