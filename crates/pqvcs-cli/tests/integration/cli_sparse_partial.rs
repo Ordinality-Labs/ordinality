@@ -101,40 +101,81 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
     assert!(!dest.join("dir-a/a.txt").exists());
     assert!(!dest.join("dir-b/b.txt").exists());
 
-    // `ord sparse set dir-a` materializes dir-a only.
-    let set_out = ok(ord.run(["-C", dest.to_str().unwrap(), "sparse", "set", "dir-a"]));
+    // `ord git sparse set dir-a` materializes dir-a only without deprecation warnings.
+    let set_out = ok(ord.run([
+        "-C",
+        dest.to_str().unwrap(),
+        "git",
+        "sparse",
+        "set",
+        "dir-a",
+    ]));
     assert!(
         stdout(&set_out).contains("Updated sparse checkout"),
         "{}",
         stdout(&set_out)
     );
+    assert!(
+        !stderr(&set_out).contains("deprecated"),
+        "canonical `ord git sparse` must not warn: {}",
+        stderr(&set_out)
+    );
     assert!(dest.join("dir-a/a.txt").is_file());
     assert!(!dest.join("dir-b/b.txt").exists());
 
-    // `ord sparse list --json` reports active sparse patterns.
+    // `ord git sparse list --json` reports active sparse patterns.
     let list_json = stdout(&ok(ord.run([
         "-C",
         dest.to_str().unwrap(),
+        "git",
         "sparse",
         "list",
         "--json",
     ])));
+    assert!(
+        list_json.contains("\"command\":\"git sparse list\""),
+        "{list_json}"
+    );
     assert!(
         list_json.contains("\"sparse_checkout\":true"),
         "{list_json}"
     );
     assert!(list_json.contains("\"dir-a\""), "{list_json}");
 
-    // `ord sparse add dir-b` adds dir-b alongside dir-a.
-    ok(ord.run(["-C", dest.to_str().unwrap(), "sparse", "add", "dir-b"]));
+    // Deprecated top-level `ord sparse list --json` shim still works, emits
+    // deprecation warning to stderr only, and keeps stdout valid JSON.
+    let shim_out = ok(ord.run(["-C", dest.to_str().unwrap(), "sparse", "list", "--json"]));
+    let shim_stdout = stdout(&shim_out);
+    let shim_stderr = stderr(&shim_out);
+    assert!(
+        shim_stderr.contains("deprecated") && shim_stderr.contains("ord git sparse"),
+        "expected deprecation warning on stderr, got: {shim_stderr}"
+    );
+    assert!(
+        !shim_stdout.contains("deprecated")
+            && shim_stdout.starts_with('{')
+            && shim_stdout.contains("\"sparse_checkout\":true"),
+        "expected clean JSON on stdout, got: {shim_stdout}"
+    );
+
+    // `ord git sparse add dir-b` adds dir-b alongside dir-a.
+    ok(ord.run([
+        "-C",
+        dest.to_str().unwrap(),
+        "git",
+        "sparse",
+        "add",
+        "dir-b",
+    ]));
     assert!(dest.join("dir-a/a.txt").is_file());
     assert!(dest.join("dir-b/b.txt").is_file());
 
-    // `ord sparse disable` disables sparse checkout and materializes everything.
-    ok(ord.run(["-C", dest.to_str().unwrap(), "sparse", "disable"]));
+    // `ord git sparse disable` disables sparse checkout and materializes everything.
+    ok(ord.run(["-C", dest.to_str().unwrap(), "git", "sparse", "disable"]));
     let list_after = stdout(&ok(ord.run([
         "-C",
         dest.to_str().unwrap(),
+        "git",
         "sparse",
         "list",
         "--json",
@@ -148,6 +189,19 @@ fn clone_partial_sparse_single_branch_and_sparse_commands() {
 
     // `ord verify` passes on the colocated repo.
     ok(ord.run(["-C", dest.to_str().unwrap(), "verify"]));
+}
+
+#[test]
+fn git_sparse_rejects_native_non_colocated_repo() {
+    let ord = OrdHarness::new("git-sparse-native");
+    ok(ord.run(["init", "--no-git"]));
+    let out = ord.run(["git", "sparse", "list"]);
+    assert!(!out.status.success(), "native repo must reject git sparse");
+    let err = stderr(&out);
+    assert!(
+        err.contains("colocated") || err.contains("git colocate"),
+        "expected NotColocated error, got: {err}"
+    );
 }
 
 #[test]
