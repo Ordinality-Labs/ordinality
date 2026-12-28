@@ -75,6 +75,27 @@ class CheckBookLinksTest(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("unrendered markdown (.md)", errors[0].reason)
 
+    def test_stripped_internal_folder_links_fail_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book = Path(td) / "book"
+            self._write(
+                book,
+                "index.html",
+                (
+                    '<a href="m4/operations-guide.html">M4 Ops</a>'
+                    '<a href="agent-context/architecture.html">Arch</a>'
+                ),
+            )
+
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = check_book_links.main(["--book-dir", str(book), "--site-url", "/ordinality/"])
+
+            self.assertEqual(code, 1)
+            self.assertIn("m4/operations-guide.html", stderr.getvalue())
+            self.assertIn("agent-context/architecture.html", stderr.getvalue())
+
     def test_parent_escaping_and_outside_site_url_fail(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             book = Path(td) / "book"

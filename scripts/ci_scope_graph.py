@@ -25,11 +25,30 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import os
 import sys
 import tomllib
-from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
+
+try:
+    from scripts.ci_scope_graph_cache import (
+        CI_SCOPE_GRAPH_CACHE_ENV,
+        GRAPH_CACHE_VERSION,
+        WorkspaceGraph,
+        compute_workspace_manifest_fingerprint,
+        load_workspace_graph_from_cache,
+        serialize_workspace_graph,
+    )
+except ModuleNotFoundError:
+    from ci_scope_graph_cache import (
+        CI_SCOPE_GRAPH_CACHE_ENV,
+        GRAPH_CACHE_VERSION,
+        WorkspaceGraph,
+        compute_workspace_manifest_fingerprint,
+        load_workspace_graph_from_cache,
+        serialize_workspace_graph,
+    )
 
 FAULT_ROOTS = frozenset(
     {
@@ -120,6 +139,7 @@ FAIL_CLOSED_PATTERNS = (
     "scripts/ci-scope.sh",
     "scripts/ci-scope-graph.py",
     "scripts/ci_scope_graph.py",
+    "scripts/ci_scope_graph_cache.py",
     ".github/workflows/check.yml",
 )
 
@@ -241,6 +261,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-wildcard-reexports.py",
     "scripts/check_wildcard_reexports.py",
     "scripts/test_check_wildcard_reexports.py",
+    "scripts/wildcard-ratchet-baseline.json",
     "scripts/rust_lexer.py",
     "scripts/check-python-imports.py",
     "scripts/check_python_imports.py",
@@ -579,12 +600,12 @@ def load_workspace_closures(
     return member_dir_to_pkg, closures
 
 
-class WorkspaceGraph(NamedTuple):
-    member_dir_to_pkg: dict[str, str]
-    closures: dict[str, tuple[frozenset[str], frozenset[str]]]
-
-
 def load_workspace_graph(repo_root: Path) -> WorkspaceGraph:
+    cache_env = os.environ.get(CI_SCOPE_GRAPH_CACHE_ENV, "").strip()
+    if cache_env:
+        cached = load_workspace_graph_from_cache(repo_root, Path(cache_env))
+        if cached is not None:
+            return cached
     member_dir_to_pkg, closures = load_workspace_closures(repo_root)
     return WorkspaceGraph(member_dir_to_pkg=member_dir_to_pkg, closures=closures)
 
