@@ -1791,7 +1791,7 @@ try {
                 $scopeFault = ""
                 $scopeNoDefault = ""
                 $workerFailClosed = $true
-                $planClippyNoDefault = $true
+                $planClippyFault = $null; $planClippyNoDefault = $true
                 foreach ($rawPlanLine in $workerPlanLines) {
                     $planLine = ([string]$rawPlanLine).TrimEnd("`r")
                     if ($planLine -eq "fault=true" -or $planLine -eq "fault=false") {
@@ -1802,10 +1802,10 @@ try {
                         $workerFailClosed = $false
                     } elseif ($planLine -eq "FAIL_CLOSED=1") {
                         $workerFailClosed = $true
-                    } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=0") {
-                        $planClippyNoDefault = $false
-                    } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=1") {
-                        $planClippyNoDefault = $true
+                    } elseif ($planLine -eq "CLIPPY_FAULT=0" -or $planLine -eq "CLIPPY_FAULT=1") {
+                        $planClippyFault = ($planLine -eq "CLIPPY_FAULT=1")
+                    } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=0" -or $planLine -eq "CLIPPY_NO_DEFAULT=1") {
+                        $planClippyNoDefault = ($planLine -eq "CLIPPY_NO_DEFAULT=1")
                     } elseif ($planLine.StartsWith("CRATE=")) {
                         $workerClippyPkgArgs.Add("-p")
                         $workerClippyPkgArgs.Add($planLine.Substring("CRATE=".Length))
@@ -1818,7 +1818,7 @@ try {
 
                 if ($scopeFault -ne "" -and $scopeNoDefault -ne "" -and -not $workerFailClosed) {
                     $workerScoped = $true
-                    $workerClippyFault = ($scopeFault -eq "true")
+                    $workerClippyFault = if ($null -ne $planClippyFault) { $planClippyFault } else { $scopeFault -eq "true" }
                     $workerClippyNoDefault = $planClippyNoDefault
                     $workerRunFirewall = ($env:ORD_WORKER_NEEDS_DEPS -ne "0")
                 }

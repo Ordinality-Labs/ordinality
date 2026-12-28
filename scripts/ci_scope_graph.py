@@ -316,6 +316,18 @@ WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS = (
     "clippy.toml",
 )
 
+# Subset of FAIL_CLOSED_PATTERNS that classify as non-Rust in scripts/ci-scope.sh
+# and are already gated independently by pre-push (deps/cargo-deny/build-firewall
+# and automation tests), so worker mode can keep crate-scoped clippy and
+# changed-file static checks on mixed commits.
+WORKER_SCOPED_FAIL_CLOSED_PATTERNS = (
+    "deny.toml",
+    "supply-chain/*",
+    "scripts/ci-scope.sh",
+    "scripts/ci-scope-graph.py",
+    "scripts/ci_scope_graph.py",
+)
+
 # Dependency-only subtrees that Cargo never compiles when a crate is only used
 # as a dependency of another crate.
 NON_LIB_DEP_PREFIXES = ("tests/", "benches/", "examples/")
@@ -581,6 +593,8 @@ def _classify_lanes_for_graph(
     graph: WorkspaceGraph,
     paths: list[str],
     lane_keys: tuple[str, ...],
+    *,
+    exclude_fail_closed: tuple[str, ...] = (),
 ) -> dict[str, bool]:
     member_dir_to_pkg = graph.member_dir_to_pkg
     closures = graph.closures
@@ -599,6 +613,9 @@ def _classify_lanes_for_graph(
     lanes = {key: False for key in lane_keys}
 
     for path in cleaned:
+        if exclude_fail_closed and _matches_any(path, exclude_fail_closed):
+            continue
+
         if _matches_any(path, FAIL_CLOSED_PATTERNS):
             return {key: True for key in lane_keys}
 
@@ -688,6 +705,21 @@ def classify_action_lanes(
     return classify_action_lanes_for_graph(resolved_graph, paths)
 
 
+def classify_fault_clippy(
+    repo_root: Path,
+    paths: list[str],
+    *,
+    graph: WorkspaceGraph | None = None,
+) -> bool:
+    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
+    return _classify_lanes_for_graph(
+        resolved_graph,
+        paths,
+        ("fault",),
+        exclude_fail_closed=WORKER_SCOPED_FAIL_CLOSED_PATTERNS,
+    )["fault"]
+
+
 def classify_no_default_clippy(
     repo_root: Path,
     paths: list[str],
@@ -695,9 +727,12 @@ def classify_no_default_clippy(
     graph: WorkspaceGraph | None = None,
 ) -> bool:
     resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
-    return _classify_lanes_for_graph(resolved_graph, paths, ("no_default_clippy",))[
-        "no_default_clippy"
-    ]
+    return _classify_lanes_for_graph(
+        resolved_graph,
+        paths,
+        ("no_default_clippy",),
+        exclude_fail_closed=WORKER_SCOPED_FAIL_CLOSED_PATTERNS,
+    )["no_default_clippy"]
 
 
 def resolve_lane_name(lane: str) -> str:
@@ -780,11 +815,12 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
     wildcard_files: list[str] = []
 
     for path in cleaned:
-        if _matches_any(path, FAIL_CLOSED_PATTERNS):
+        if _matches_any(path, WORKER_SCOPED_FAIL_CLOSED_PATTERNS):
+            pass
+        elif _matches_any(path, FAIL_CLOSED_PATTERNS):
             fail_closed = True
             break
-        fixture_crates = _match_fixture_crates(path)
-        if fixture_crates:
+        elif (fixture_crates := _match_fixture_crates(path)):
             for fixture_crate in fixture_crates:
                 if (resolved_root / "crates" / fixture_crate / "Cargo.toml").is_file():
                     changed_crates.add(fixture_crate)
@@ -855,7 +891,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--worker-plan",
         action="store_true",
-        help="Also emit worker scoping plan entries (FAIL_CLOSED, CLIPPY_NO_DEFAULT, CRATE, EXISTING, WILDCARD).",
+        help="Also emit worker scoping plan entries (FAIL_CLOSED, CLIPPY_FAULT, CLIPPY_NO_DEFAULT, CRATE, EXISTING, WILDCARD).",
     )
     args = parser.parse_args(argv)
 
@@ -875,9 +911,11 @@ def main(argv: list[str] | None = None) -> int:
         plan = compute_worker_plan(repo_root, raw_paths)
         print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
         if not plan.fail_closed:
+            clippy_fault = classify_fault_clippy(repo_root, raw_paths, graph=graph)
             clippy_no_default = classify_no_default_clippy(
                 repo_root, raw_paths, graph=graph
             )
+            print(f"CLIPPY_FAULT={'1' if clippy_fault else '0'}")
             print(f"CLIPPY_NO_DEFAULT={'1' if clippy_no_default else '0'}")
             for crate in plan.crates:
                 print(f"CRATE={crate}")

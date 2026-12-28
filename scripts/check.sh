@@ -1284,13 +1284,14 @@ if (( ${#worker_tests[@]} )); then
             scope_fault=""
             scope_no_default=""
             worker_fail_closed=1
-            plan_clippy_no_default=1
+            plan_clippy_fault=""; plan_clippy_no_default=1
             while IFS= read -r plan_line; do
                 case "$plan_line" in
                     fault=true|fault=false) scope_fault="${plan_line#fault=}" ;;
                     no_default=true|no_default=false) scope_no_default="${plan_line#no_default=}" ;;
                     FAIL_CLOSED=0) worker_fail_closed=0 ;;
                     FAIL_CLOSED=1) worker_fail_closed=1 ;;
+                    CLIPPY_FAULT=0|CLIPPY_FAULT=1) plan_clippy_fault="${plan_line#CLIPPY_FAULT=}" ;;
                     CLIPPY_NO_DEFAULT=0) plan_clippy_no_default=0 ;;
                     CLIPPY_NO_DEFAULT=1) plan_clippy_no_default=1 ;;
                     CRATE=*) worker_clippy_pkg_args+=(-p "${plan_line#CRATE=}") ;;
@@ -1301,10 +1302,9 @@ if (( ${#worker_tests[@]} )); then
 
             if [[ -n "$scope_fault" && -n "$scope_no_default" && "$worker_fail_closed" -eq 0 ]]; then
                 worker_scoped=1
-                if [[ "$scope_fault" == "true" ]]; then
-                    worker_clippy_fault=1
-                else
-                    worker_clippy_fault=0
+                if [[ -n "$plan_clippy_fault" ]]; then worker_clippy_fault="$plan_clippy_fault"
+                elif [[ "$scope_fault" == "true" ]]; then worker_clippy_fault=1
+                else worker_clippy_fault=0
                 fi
                 worker_clippy_no_default="$plan_clippy_no_default"
                 if [[ "${ORD_WORKER_NEEDS_DEPS:-1}" == "0" ]]; then

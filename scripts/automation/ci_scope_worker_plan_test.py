@@ -418,3 +418,90 @@ class CiScopeWorkerPlanMixin:
                     f"{path}\n", mode="check", include_metadata=True
                 )
                 self.assertEqual(out["verify_proof_action"], exp_verify)
+
+    def test_worker_plan_excludes_policy_and_scope_files_from_fail_closed(self) -> None:
+        policy_and_scope_paths = (
+            "deny.toml",
+            "supply-chain/approved-graph.toml",
+            "scripts/ci-scope.sh",
+            "scripts/ci-scope-graph.py",
+            "scripts/ci_scope_graph.py",
+        )
+        for path in policy_and_scope_paths:
+            with self.subTest(standalone_policy_or_scope=path):
+                lines = self._run_worker_plan(f"{path}\n")
+                self.assertIn("fault=true", lines)
+                self.assertIn("no_default=true", lines)
+                self.assertIn("e5=true", lines)
+                self.assertIn("doctest=true", lines)
+                self.assertIn("FAIL_CLOSED=0", lines)
+                self.assertIn("CLIPPY_FAULT=0", lines)
+                self.assertIn("CLIPPY_NO_DEFAULT=0", lines)
+                self.assertEqual([ln for ln in lines if ln.startswith("CRATE=")], [])
+                self.assertEqual(
+                    [ln for ln in lines if ln.startswith("EXISTING=")],
+                    [f"EXISTING={path}"],
+                )
+                self.assertEqual([ln for ln in lines if ln.startswith("WILDCARD=")], [])
+
+            with self.subTest(mixed_outside_closures=path):
+                mixed_lines = self._run_worker_plan(
+                    f"crates/pqvcs-bench/src/lib.rs\n{path}\n"
+                )
+                self.assertIn("fault=true", mixed_lines)
+                self.assertIn("no_default=true", mixed_lines)
+                self.assertIn("e5=true", mixed_lines)
+                self.assertIn("doctest=true", mixed_lines)
+                self.assertIn("FAIL_CLOSED=0", mixed_lines)
+                self.assertIn("CLIPPY_FAULT=0", mixed_lines)
+                self.assertIn("CLIPPY_NO_DEFAULT=0", mixed_lines)
+                self.assertEqual(
+                    [ln for ln in mixed_lines if ln.startswith("CRATE=")],
+                    ["CRATE=pqvcs-bench"],
+                )
+                self.assertEqual(
+                    [ln for ln in mixed_lines if ln.startswith("EXISTING=")],
+                    sorted([f"EXISTING={path}", "EXISTING=crates/pqvcs-bench/src/lib.rs"]),
+                )
+                self.assertEqual(
+                    [ln for ln in mixed_lines if ln.startswith("WILDCARD=")],
+                    ["WILDCARD=crates/pqvcs-bench/src/lib.rs"],
+                )
+
+        # Mixed commit pairing a policy file with a crate inside fault/no_default closures
+        # must still enable CLIPPY_FAULT=1 and CLIPPY_NO_DEFAULT=1.
+        kernel_mixed = self._run_worker_plan(
+            "crates/pqvcs-kernel/src/lib.rs\ndeny.toml\n"
+        )
+        self.assertIn("fault=true", kernel_mixed)
+        self.assertIn("no_default=true", kernel_mixed)
+        self.assertIn("FAIL_CLOSED=0", kernel_mixed)
+        self.assertIn("CLIPPY_FAULT=1", kernel_mixed)
+        self.assertIn("CLIPPY_NO_DEFAULT=1", kernel_mixed)
+        self.assertEqual(
+            [ln for ln in kernel_mixed if ln.startswith("CRATE=")],
+            ["CRATE=pqvcs-kernel"],
+        )
+
+        # Workspace-wide fail-closed files must still return FAIL_CLOSED=1.
+        workspace_fail_closed_paths = (
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            "scripts/check.sh",
+            "scripts/check.ps1",
+            ".github/workflows/check.yml",
+            "rustfmt.toml",
+            "clippy.toml",
+        )
+        for path in workspace_fail_closed_paths:
+            with self.subTest(workspace_fail_closed=path):
+                standalone_fc = self._run_worker_plan(f"{path}\n")
+                self.assertIn("FAIL_CLOSED=1", standalone_fc)
+                self.assertEqual([ln for ln in standalone_fc if ln.startswith("CRATE=")], [])
+                mixed_fc = self._run_worker_plan(
+                    f"crates/pqvcs-bench/src/lib.rs\n{path}\n"
+                )
+                self.assertIn("FAIL_CLOSED=1", mixed_fc)
+                self.assertEqual([ln for ln in mixed_fc if ln.startswith("CRATE=")], [])
