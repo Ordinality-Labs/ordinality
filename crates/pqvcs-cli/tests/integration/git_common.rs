@@ -7,7 +7,7 @@ mod tests {
 
     use ::pqvcs_kernel::record::op_type;
     use pqvcs_cli_test_support::git::{
-        colocated_repo, git, init_git, isolate_git, parse_cat_file_batch,
+        colocated_repo, git, init_git, parse_cat_file_batch, run_ord_in_process_with_env,
     };
     use pqvcs_cli_test_support::{op_types, OrdHarness};
 
@@ -137,10 +137,12 @@ mod tests {
 
         let no_git = OrdHarness::new("git-init-unavailable");
         let missing_git = no_git.dir().join("missing-git");
-        let mut init = no_git.command(["init"]);
-        isolate_git(&mut init, &no_git);
-        init.env("ORD_GIT", &missing_git);
-        let init = init.output().unwrap();
+        let init = run_ord_in_process_with_env(
+            &no_git,
+            &no_git.work(),
+            ["init"],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
+        );
         assert!(init.status.success(), "{init:?}");
         let stderr = String::from_utf8_lossy(&init.stderr);
         assert_eq!(
@@ -152,7 +154,7 @@ mod tests {
         assert!(!no_git.work().join(".git").exists());
         assert!(!no_git.work().join(".ord/git/config").exists());
         assert!(fs::read_dir(no_git.key_dir()).unwrap().next().is_some());
-        let status = no_git.run(["status"]);
+        let status = run_ord(&no_git, &["status"]);
         assert!(status.status.success(), "{status:?}");
     }
 
@@ -175,10 +177,12 @@ mod tests {
         // nonexistent binary so any bridge invocation would fail on missing Git.
         let missing_git = ord.dir().join("missing-git");
         let run_verify_without_git = || {
-            let mut cmd = ord.command(["verify"]);
-            isolate_git(&mut cmd, &ord);
-            cmd.env("ORD_GIT", &missing_git);
-            cmd.output().unwrap()
+            run_ord_in_process_with_env(
+                &ord,
+                &ord.work(),
+                ["verify"],
+                &[("ORD_GIT", Some(missing_git.as_os_str()))],
+            )
         };
 
         let verify_corrupt = run_verify_without_git();
@@ -215,11 +219,7 @@ mod tests {
     #[test]
     fn two_ord_saves_do_not_drop_a_git_only_commit_from_main() {
         let ord = colocated_repo("git-commit-preserved");
-        let run_ord = |args: &[&str]| {
-            let mut command = ord.command(args);
-            isolate_git(&mut command, &ord);
-            command.output().unwrap()
-        };
+        let run_ord = |args: &[&str]| run_ord(&ord, args);
 
         assert!(ord.work().join(".git").is_dir());
         assert!(ord.work().join(".ord/git/config").is_file());
@@ -312,15 +312,17 @@ mod tests {
     #[test]
     fn git_commands_refuse_key_dir_inside_working_copy_without_creating_key() {
         let ord = OrdHarness::new("git-key-dir-in-wc");
-        let init = ord.run(["init", "--no-git"]);
+        let init = run_ord(&ord, &["init", "--no-git"]);
         assert!(init.status.success(), "{init:?}");
 
         let inside_keys = ord.work().join("leaked-keys");
         for action in ["colocate", "sync"] {
-            let mut command = ord.command(["git", action]);
-            isolate_git(&mut command, &ord);
-            command.env("PQVCS_KEY_DIR", &inside_keys);
-            let out = command.output().unwrap();
+            let out = run_ord_in_process_with_env(
+                &ord,
+                &ord.work(),
+                ["git", action],
+                &[("PQVCS_KEY_DIR", Some(inside_keys.as_os_str()))],
+            );
             assert!(
                 !out.status.success(),
                 "ord git {action} should refuse PQVCS_KEY_DIR inside working copy: {out:?}"
