@@ -812,15 +812,26 @@ pub(super) fn build_root_error_command(color: clap::ColorChoice) -> ClapCommand 
 
 pub(super) fn build_shallow_error_command() -> ClapCommand {
     let mut root = GlobalArgs::augment_args(ClapCommand::new("ord"))
-        .about(CLI_ABOUT)
-        .long_about(CLI_LONG_ABOUT)
+        .mut_args(|arg| arg.global(false))
         .version(version::CLAP_VERSION)
+        .disable_help_subcommand(true)
         .arg_required_else_help(true)
         .subcommand_required(true);
     for top in TopCommand::ALL {
-        root = root.subcommand(top.apply_about(ClapCommand::new(top.cli_name())));
+        let mut sub = ClapCommand::new(top.cli_name()).disable_help_flag(true);
+        for &alias in top.visible_aliases() {
+            sub = sub.visible_alias(alias);
+        }
+        root = root.subcommand(sub);
     }
-    with_cached_categorized_help(root)
+    root.subcommand(
+        ClapCommand::new("help").disable_help_flag(true).arg(
+            clap::Arg::new("subcommand")
+                .num_args(0..)
+                .trailing_var_arg(true)
+                .allow_hyphen_values(true),
+        ),
+    )
 }
 
 pub(super) fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
