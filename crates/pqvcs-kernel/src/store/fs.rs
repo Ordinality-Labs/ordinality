@@ -271,6 +271,15 @@ impl FsStore {
         self.read_loose_or_pack_fallback(id)
     }
 
+    #[doc(hidden)]
+    pub fn contains_with_snapshot(
+        &self,
+        id: &ObjectId,
+        snapshot: &PackIndexSnapshot,
+    ) -> Result<bool, KernelError> {
+        Ok(snapshot.contains(id)? || self.loose_object_exists(id)? || self.pack_contains(id)?)
+    }
+
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn pack_cache(&self) -> &PackCache {
@@ -932,10 +941,9 @@ impl ObjectStore for FsStore {
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        if self.pack_contains(id)? {
-            return Ok(true);
-        }
-        Ok(self.loose_object_exists(id)?)
+        Ok(self.pack_cache.contains_cached(id)?
+            || self.loose_object_exists(id)?
+            || self.pack_contains(id)?)
     }
 
     fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
