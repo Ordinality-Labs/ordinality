@@ -384,14 +384,6 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
         request: &EditChangeRequest,
     ) -> Result<ChangeRequestView, CliError>;
 
-    /// Updates the target/base branch of an existing change request.
-    fn update_base(
-        &self,
-        target: &ForgeTarget,
-        number: u64,
-        base_ref: &str,
-    ) -> Result<ChangeRequestView, CliError>;
-
     /// Closes an open change request.
     fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError>;
 
