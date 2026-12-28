@@ -15,7 +15,8 @@ mod tests {
     use pqvcs_kernel::history::View;
     use pqvcs_kernel::log::OpLogFile;
     use pqvcs_kernel::record::{op_type, LocalOperationRecord};
-    use pqvcs_kernel::store::{FsStore, ObjectStore};
+    use pqvcs_kernel::store::ObjectStore;
+    use pqvcs_kernel_store::FsStore;
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ord_command, GitProbe};
     use pqvcs_cli_test_support::git::{

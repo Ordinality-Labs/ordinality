@@ -16,8 +16,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::ChangeId;
-use pqvcs_kernel::store::{verified, FsStore, ObjectStore, PreparedObject};
+use pqvcs_kernel::store::{verified, ObjectStore, PreparedObject};
 use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::FsStore;
 
 /// Default in-memory byte budget for [`ScanOverlayStore`] before spilling new
 /// objects to a private temporary directory (2 MiB).
