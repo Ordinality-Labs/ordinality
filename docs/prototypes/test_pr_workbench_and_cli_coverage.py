@@ -15,6 +15,7 @@ from docs.prototypes.prototype_audit import audit
 from docs.prototypes.prototype_cli_coverage import (
     CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
     CLI_SINGLE_VERB_EXCLUSIONS,
+    CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS,
     audit_cli_family_prototype_coverage,
 )
 from docs.prototypes.prototype_content_audit import CLI_COMMAND_DIRS, CLI_RS
@@ -55,6 +56,30 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertIn("config", cov["excluded"])
         self.assertIn("completions", cov["excluded"])
         self.assertIn("cherry-pick", cov["excluded"])
+        self.assertEqual(cov["uncategorized_subcommand_count"], 0)
+        self.assertEqual(cov["subcommand_uncategorized"], [])
+        self.assertEqual(cov["stale_subcommand_exclusions"], [])
+        self.assertEqual(
+            set(cov["subcommand_covered"]["key"]),
+            {"export", "export-manifest", "import", "rotate", "revoke", "list", "label", "trust", "untrust"},
+        )
+        self.assertEqual(
+            set(cov["subcommand_covered"]["hosted"]),
+            {
+                "preview",
+                "enroll",
+                "unenroll",
+                "status",
+                "trust-publisher",
+                "policy-import",
+                "disable-sync",
+                "enable-sync",
+                "login",
+                "policy-pull",
+                "proof-push",
+                "sync-status",
+            },
+        )
 
     def test_cli_family_coverage_flags_uncategorized_family_on_drift(self) -> None:
         # Removing a non-covered family from exclusions must fail the coverage check.
@@ -117,6 +142,28 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
             cov = audit_cli_family_prototype_coverage(tmp, CLI_RS, CLI_COMMAND_DIRS)
             self.assertFalse(cov["passed"])
             self.assertIn("pr", cov["uncategorized"])
+
+    def test_cli_subcommand_coverage_fails_when_subcommand_removed_without_exclusion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            # Only list is present for `key`; remaining 8 subcommands have no exclusion.
+            (tmp / "index.html").write_text("<p>ord key list</p>", encoding="utf-8")
+            cov = audit_cli_family_prototype_coverage(tmp, CLI_RS, CLI_COMMAND_DIRS)
+            self.assertFalse(cov["passed"])
+            self.assertIn("key rotate", cov["subcommand_uncategorized"])
+            self.assertIn("key revoke", cov["subcommand_uncategorized"])
+
+    def test_cli_subcommand_coverage_flags_stale_subcommand_exclusion(self) -> None:
+        stale_subs = dict(CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS)
+        stale_subs["key rotate"] = "Stale exclusion for covered key rotate."
+        cov = audit_cli_family_prototype_coverage(
+            PROTOTYPES_DIR,
+            CLI_RS,
+            CLI_COMMAND_DIRS,
+            subcommand_exclusions=stale_subs,
+        )
+        self.assertFalse(cov["passed"])
+        self.assertIn("key rotate", cov["stale_subcommand_exclusions"])
 
     def test_pr_workbench_playwright_end_to_end(self) -> None:
         try:
