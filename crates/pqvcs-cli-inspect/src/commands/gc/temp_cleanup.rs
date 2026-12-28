@@ -14,8 +14,13 @@ use crate::error::CliError;
 
 /// Lists orphaned temporary files across all locations registered in
 /// [`REPO_TEMP_PATTERNS`] without following symlinks.
+///
+/// When run from a secondary workspace (`workspace_dir != repo_dir`), also
+/// sweeps workspace-local root and `git/` temporary files (such as
+/// `export-pending.tmp-*`) under `workspace_dir`.
 pub(super) fn list_registered_repo_temp_files(
     repo_dir: &Path,
+    workspace_dir: &Path,
 ) -> Result<Vec<(PathBuf, u64)>, CliError> {
     let mut out = Vec::new();
     let mut root_prefixes: Vec<&'static str> = Vec::new();
@@ -43,8 +48,14 @@ pub(super) fn list_registered_repo_temp_files(
     }
 
     scan_dir_for_prefixes(repo_dir, &root_prefixes, &mut out)?;
-    for (subdir, prefixes) in subdirs {
-        scan_dir_for_prefixes(&repo_dir.join(subdir), &prefixes, &mut out)?;
+    for (subdir, prefixes) in &subdirs {
+        scan_dir_for_prefixes(&repo_dir.join(subdir), prefixes, &mut out)?;
+    }
+    if workspace_dir != repo_dir {
+        scan_dir_for_prefixes(workspace_dir, &root_prefixes, &mut out)?;
+        for (subdir, prefixes) in &subdirs {
+            scan_dir_for_prefixes(&workspace_dir.join(subdir), prefixes, &mut out)?;
+        }
     }
     for (parent, prefixes) in child_parents {
         let parent_dir = repo_dir.join(parent);

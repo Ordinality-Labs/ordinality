@@ -428,6 +428,7 @@ fn git_with_stdin(root: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
 
 fn empty_marker(sync: ObjectId) -> Marker {
     Marker {
+        workspace: None,
         sync,
         from: None,
         before_head: None,
