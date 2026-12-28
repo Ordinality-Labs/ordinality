@@ -48,6 +48,35 @@ def sha384_file(path: Path) -> str:
     return "sha384:" + digest.hexdigest()
 
 
+def is_executable_file(path: Path) -> bool:
+    return path.is_file() and (os.name == "nt" or os.access(path, os.X_OK))
+
+
+def replay_ord_is_fresh(binary: Path, repo_root: Path) -> bool:
+    if not is_executable_file(binary):
+        return False
+    try:
+        binary_mtime = binary.stat().st_mtime_ns
+        for manifest in (repo_root / "Cargo.toml", repo_root / "Cargo.lock"):
+            if not manifest.is_file() or manifest.stat().st_mtime_ns > binary_mtime:
+                return False
+        crates_dir = repo_root / "crates"
+        if not crates_dir.is_dir():
+            return False
+        stack = [str(crates_dir)]
+        while stack:
+            with os.scandir(stack.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name not in {".git", "target", "__pycache__"}:
+                            stack.append(entry.path)
+                    elif entry.stat().st_mtime_ns > binary_mtime:
+                        return False
+    except OSError:
+        return False
+    return True
+
+
 def require_binary(path_text: str, pin: str) -> dict[str, Any]:
     if not path_text:
         fail("ERR_M8_REPLAY_BINARY_PIN", "ord binary path is required", "$.ordBinary")
@@ -182,13 +211,25 @@ def replay_one(binary: Path, export: dict[str, Any], work: Path) -> dict[str, An
     }
 
 
-def execute(args: argparse.Namespace) -> dict[str, Any]:
-    binary_info = require_binary(args.ord_binary, args.ord_sha384)
-    exports = [load_export(Path(item)) for item in args.export]
+def execute_verified(
+    ord_binary: Path | str,
+    ord_sha384: str,
+    ord_bytes: int,
+    export_paths: list[Path | str],
+) -> dict[str, Any]:
+    if not PIN_RE.fullmatch(ord_sha384 or ""):
+        fail("ERR_M8_REPLAY_BINARY_PIN", "ord binary requires an explicit SHA-384 pin", "$.ordSha384")
+    binary = Path(ord_binary)
+    if not binary.is_file():
+        fail("ERR_M8_REPLAY_BINARY_PIN", f"ord binary does not exist: {binary}", "$.ordBinary")
+    if isinstance(ord_bytes, bool) or not isinstance(ord_bytes, int) or ord_bytes < 0:
+        fail("ERR_M8_REPLAY_BINARY_PIN", "ord binary size must be a nonnegative integer", "$.ordBytes")
+    binary_info = {"path": str(binary), "sha384": ord_sha384, "bytes": ord_bytes}
+    exports = [load_export(Path(item)) for item in export_paths]
     if not exports:
         fail("ERR_M8_REPLAY_EXPORT", "at least one export directory is required", "$.exports")
     with tempfile.TemporaryDirectory(prefix="m8-replay-") as temporary:
-        runs = [replay_one(Path(binary_info["path"]), export, Path(temporary)) for export in exports]
+        runs = [replay_one(binary, export, Path(temporary)) for export in exports]
     return {
         "schema": RESULT_SCHEMA,
         "status": "passed",
@@ -198,6 +239,11 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
         "runs": runs,
         "boundary": BOUNDARY,
     }
+
+
+def execute(args: argparse.Namespace) -> dict[str, Any]:
+    binary_info = require_binary(args.ord_binary, args.ord_sha384)
+    return execute_verified(binary_info["path"], binary_info["sha384"], binary_info["bytes"], list(args.export))
 
 
 def build_parser() -> argparse.ArgumentParser:
