@@ -4,7 +4,7 @@
 
 This document defines the M2 history objects, the Operation_Log and the files next to it, so that an independent verifier can be written from it and the M1 format specification alone. M2 changes no M1 tag or encoding (M2 Requirement 2.1).
 
-Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`, `store/pack.rs`, `store/pack/writer.rs`, `store/pack/delta.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/history/` (checked by `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs`), and the draft packfile golden vectors in `crates/pqvcs-kernel/vectors/pack/` (checked by `crates/pqvcs-kernel/tests/integration/golden_pack.rs` against both the kernel and an independent reference decoder). Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
+Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`, `store/pack.rs`, `store/pack/writer.rs`, `store/pack/delta.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/history/` (checked by `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs`), and the draft packfile golden vectors in `crates/pqvcs-kernel/vectors/pack/` (checked by `crates/pqvcs-kernel/tests/integration/golden_pack/mod.rs` against both the kernel and an independent reference decoder). Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
 
 ## 1. Conventions
 
