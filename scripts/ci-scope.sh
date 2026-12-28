@@ -69,6 +69,37 @@ set_fail_closed_scope_defaults() {
     affected_crates=""
 }
 
+join_sorted_unique_crates() {
+    local LC_ALL=C
+    local -a sorted_crates=()
+    local _item _j _n _dup
+    for _item in "$@"; do
+        _n="${#sorted_crates[@]}"
+        _dup=false
+        _j=0
+        while (( _j < _n )); do
+            if [[ "${sorted_crates[$_j]}" == "$_item" ]]; then
+                _dup=true
+                break
+            elif [[ "$_item" < "${sorted_crates[$_j]}" ]]; then
+                break
+            fi
+            _j=$(( _j + 1 ))
+        done
+        if [[ "$_dup" == false ]]; then
+            if (( _j == _n )); then
+                sorted_crates+=("$_item")
+            elif (( _j == 0 )); then
+                sorted_crates=("$_item" "${sorted_crates[@]}")
+            else
+                sorted_crates=("${sorted_crates[@]:0:$_j}" "$_item" "${sorted_crates[@]:$_j}")
+            fi
+        fi
+    done
+    local IFS=,
+    affected_crates="${sorted_crates[*]}"
+}
+
 classify_paths() {
     local changed="$1"
     set_fail_closed_scope_defaults
@@ -78,7 +109,7 @@ classify_paths() {
     fi
 
     local saw_path=false
-    local crates_list=""
+    local -a crates_arr=()
     local first_crate=""
     local multi_crates=false
     rust=false; linux_rust=false; windows_rust=false; macos_rust=false; macos_specific=false; rust_workspace=false
@@ -276,7 +307,7 @@ classify_paths() {
                 elif [[ "$_crate" != "$first_crate" ]]; then
                     multi_crates=true
                 fi
-                crates_list+="${_crate}"$'\n'
+                crates_arr+=("$_crate")
             done
         elif [[ "$path_rust" == true ]]; then
             rust_workspace=true
@@ -307,7 +338,7 @@ classify_paths() {
 
     if [[ -n "$first_crate" ]]; then
         if [[ "$multi_crates" == true ]]; then
-            affected_crates="$(printf '%s' "$crates_list" | sort -u | paste -sd, -)"
+            join_sorted_unique_crates "${crates_arr[@]}"
         else
             affected_crates="$first_crate"
         fi
