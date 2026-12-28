@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use clap::{Args, Subcommand};
-use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
@@ -21,25 +20,19 @@ use super::diff::{
     diff_path_entries, render_patches_styled, render_stat_entries_styled,
     render_stat_summary_styled, FileDiff, PatchRenderMode,
 };
-use super::dry_run::{render_wc_diff, run_dry_run};
 use super::file_diff::DEFAULT_CONTEXT_LINES;
-use super::integrate::after_snapshot;
 use super::log::{
     format_time, hex_prefix, prefix, print, print_paged, render_git_operation, type_name,
     warn_unreadable_key, Listing, OpsQuery, CHANGE_PREFIX, HEX_PREFIX,
 };
-use super::save::id_prefix;
-use super::undo::{refuse_git_in_progress, working_copy_tree};
-use super::{open_index_read_only, open_index_write, prepare_for_recovery, RunContext};
+use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
-use crate::keys::LazySigner;
 use crate::op_resolve::resolve_op_or_latest;
-use crate::ops::{record, IndexedOp};
+use crate::ops::IndexedOp;
 use crate::repo::LockMode;
 use crate::term::{format_timestamp, Style};
-use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 
 /// Subcommands of `ord op`.
@@ -114,12 +107,12 @@ pub fn op(command: &OpCommand, ctx: &RunContext) -> Result<(), CliError> {
         OpCommand::Log(args) => op_log(args, ctx),
         OpCommand::Show(args) => op_show(args, ctx),
         OpCommand::Diff(args) => op_diff(args, ctx),
-        OpCommand::Restore(args) => op_restore(args, ctx),
+        OpCommand::Restore(args) => super::op_restore::op_restore(args, ctx),
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BranchDeltaKind {
+pub(super) enum BranchDeltaKind {
     Added,
     Moved,
     Deleted,
@@ -136,7 +129,7 @@ impl BranchDeltaKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct BranchDelta {
+pub(super) struct BranchDelta {
     name: Vec<u8>,
     kind: BranchDeltaKind,
     before: Option<ObjectId>,
@@ -475,120 +468,14 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_paged(&out, ctx)
 }
 
-fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
-    if args.dry_run {
-        return op_restore_dry_run(args, ctx);
-    }
-    let repo = ctx.open_repo(LockMode::Write)?;
-    refuse_git_in_progress(&repo, args.force)?;
-    let mut idx = open_index_write(&repo)?;
-    let key_store = crate::keys::device_key_store()?;
-    let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
-
-    let (report, mut bridge) = prepare_for_recovery(&repo, &mut idx, &signer, &signer, &[])?;
-    for warning in &report.warnings {
-        ctx.write_warning(&warning.to_string());
-    }
-
-    let (target, view, from, to) = (|| -> Result<_, CliError> {
-        let target = resolve_op_or_latest(&idx, &args.op)?;
-        let view = load_view(repo.store(), &target.output_view)?;
-        let current = idx
-            .current_view()
-            .cloned()
-            .ok_or(KernelError::InvalidParams(
-                "op restore needs the init operation first",
-            ))?;
-        let current_view = load_view(repo.store(), &current)?;
-        let from = working_copy_tree(&repo, repo.store(), &current_view)?;
-        let to = working_copy_tree(&repo, repo.store(), &view)?;
-        checkout::begin(&repo, &from, &to)?;
-        Ok((target, view, from, to))
-    })()
-    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
-
-    let op = record(
-        &repo,
-        &mut idx,
-        signer
-            .resolve()
-            .map_err(|error| after_snapshot(report.op.as_ref(), error))?,
-        op_type::OP_RESTORE,
-        &view,
-        &[],
-        Some(&target.op_id),
-    )
-    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
-
-    let (_, wc_state, cached_trees) = checkout::checkout_with_state(
-        &repo,
-        &mut idx,
-        &signer,
-        &from,
-        &to,
-        bridge.take_wc_state(),
-        bridge.take_cached_trees(),
-    )
-    .map_err(|source| CliError::RecordedThenFailed {
-        op: id_prefix(&op),
-        source: Box::new(source),
-    })?;
-    bridge.set_wc_state(wc_state);
-    bridge.set_cached_trees(cached_trees);
-    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-        .and_then(|()| {
-            print(
-                &format!(
-                    "restored operation {} ({}) as {}\n",
-                    id_prefix(&target.op_id),
-                    type_name(target.op_type),
-                    id_prefix(&op),
-                ),
-                ctx,
-            )
-        })
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
-}
-
-fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
-    run_dry_run(ctx, args.force, "ord op restore", |state| {
-        let target = resolve_op_or_latest(state.idx, &args.op)?;
-        let target_view = load_view(state.overlay, &target.output_view)?;
-        let current_view = state.effective_view()?;
-        let from = working_copy_tree(state.repo, state.overlay, &current_view)?;
-        let to = working_copy_tree(state.repo, state.overlay, &target_view)?;
-        let branches = diff_branches(Some(&current_view), &target_view);
-
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "would restore operation {} ({})",
-            id_prefix(&target.op_id),
-            type_name(target.op_type),
-        );
-        out.push_str(&render_wc_diff(
-            state.overlay,
-            &from,
-            &to,
-            ctx.presentation().style(),
-        )?);
-        write_branch_deltas(&mut out, &branches, Style::plain());
-        print(&out, ctx)
-    })
-}
-
-fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {
+pub(super) fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {
     let bytes = store.get(id)?;
     View::decode(&bytes)
         .map_err(KernelError::from)
         .map_err(CliError::from)
 }
 
-fn diff_branches(before: Option<&View>, after: &View) -> Vec<BranchDelta> {
+pub(super) fn diff_branches(before: Option<&View>, after: &View) -> Vec<BranchDelta> {
     let before_map: BTreeMap<&[u8], &ObjectId> = before.map_or_else(BTreeMap::new, |view| {
         view.branches()
             .iter()
@@ -706,7 +593,7 @@ fn write_working_copy_delta(
     Ok(())
 }
 
-fn write_branch_deltas(out: &mut String, deltas: &[BranchDelta], style: Style) {
+pub(super) fn write_branch_deltas(out: &mut String, deltas: &[BranchDelta], style: Style) {
     if deltas.is_empty() {
         let _ = writeln!(
             out,
@@ -835,7 +722,7 @@ pub(super) fn write_op_metadata_fields<S: json::JsonSink>(
     Ok(())
 }
 
-fn write_branch_deltas_json<S: json::JsonSink>(
+pub(super) fn write_branch_deltas_json<S: json::JsonSink>(
     arr: &mut json::JsonArray<'_, S>,
     deltas: &[BranchDelta],
 ) {
