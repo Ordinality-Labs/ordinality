@@ -547,7 +547,7 @@ if ($FromSource) {
     $buildFeatures = @()
     if ($installSign -and [string]::IsNullOrWhiteSpace($sourceSignBin)) {
         $buildPkgs += 'pqvcs-sign'
-        $buildFeatures += 'pqvcs-sign/https-transport'
+        $buildFeatures += @('pqvcs-sign/https-transport', 'pqvcs-sign/pkcs11')
     }
     Invoke-CargoBuild -Packages $buildPkgs -Features $buildFeatures
 
