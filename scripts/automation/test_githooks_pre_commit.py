@@ -13,6 +13,7 @@ from pathlib import Path
 from scripts.automation.githooks_binary_replay_test import PreCommitBinaryReplayHooksMixin
 from scripts.automation.githooks_parallel_test import ParallelPreCommitHooksMixin
 from scripts.automation.githooks_rustfmt_test import RustfmtPreCommitHooksMixin
+from scripts.automation.githooks_visual_tools_test import PreCommitVisualToolsHooksMixin
 from scripts.automation.githooks_test_support import (
     GitHooksTestBase,
     NOREPLY_EMAIL,
@@ -37,6 +38,7 @@ class PreCommitHooksTest(
     PreCommitBinaryReplayHooksMixin,
     ParallelPreCommitHooksMixin,
     RustfmtPreCommitHooksMixin,
+    PreCommitVisualToolsHooksMixin,
     GitHooksTestBase,
 ):
     def test_pre_commit_classifies_the_source_path_of_a_staged_rename(self):
