@@ -37,13 +37,18 @@ impl GitHubAdapter {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         crate::env::apply_to_command(&mut command);
-        let output = command
-            .output()
-            .map_err(|error| CliError::Forge(format!("gh could not be started: {error}")))?;
+        let output = command.output().map_err(|error| {
+            CliError::Forge(format!(
+                "gh could not be started: {}",
+                crate::display::escape(error.to_string().as_bytes())
+            ))
+        })?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let first = stderr.lines().next().unwrap_or("no message").trim();
-            return Err(CliError::Forge(format!("gh failed: {first}")));
+            return Err(crate::forge::format_forge_command_failure(
+                "gh",
+                output.status,
+                &output.stderr,
+            ));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
