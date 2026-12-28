@@ -5,9 +5,47 @@ use std::fmt::Write as _;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 
 use super::metadata::{format_list_summary, format_run_status_label};
-use super::{format_duration, style_run_status, RunSummary};
+use super::{RunStatus, RunSummary};
 use crate::commands::{log, RunContext};
 use crate::display::escape;
+
+/// Formats an elapsed duration in whole seconds as `12s`, `3m 45s`, `1h 02m`,
+/// or `-` for open runs.
+pub(super) fn format_duration(secs: Option<u64>) -> String {
+    let Some(s) = secs else {
+        return "-".to_owned();
+    };
+    if s < 60 {
+        return format!("{s}s");
+    }
+    if s < 3_600 {
+        let mins = s.checked_div(60).unwrap_or(0);
+        let rem_secs = s.checked_rem(60).unwrap_or(0);
+        return format!("{mins}m {rem_secs:02}s");
+    }
+    let hours = s.checked_div(3_600).unwrap_or(0);
+    let mins = s
+        .checked_rem(3_600)
+        .unwrap_or(0)
+        .checked_div(60)
+        .unwrap_or(0);
+    format!("{hours}h {mins:02}m")
+}
+
+pub(super) fn style_run_status(
+    status: RunStatus,
+    exit_code: Option<i32>,
+    text: &str,
+    style: crate::term::Style,
+) -> String {
+    match status {
+        RunStatus::Active => style.branch_badge(text),
+        RunStatus::Ended if exit_code.is_some_and(|code| code != 0) => style.conflict(text),
+        RunStatus::Ended => style.ok(text),
+        RunStatus::Closed => style.warning(text),
+        RunStatus::Dead => style.conflict(text),
+    }
+}
 
 /// Renders non-empty `ord agent list` output with an aligned column header row.
 pub(super) fn render_agent_list_table(runs: &[RunSummary], ctx: &RunContext) -> String {
