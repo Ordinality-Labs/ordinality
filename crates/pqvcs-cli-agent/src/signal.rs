@@ -24,6 +24,8 @@ use std::process::{Child, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pqvcs_kernel::clock::{Clock, SystemClock};
+
 use crate::error::CliError;
 
 #[cfg(unix)]
@@ -282,28 +284,98 @@ impl ChildWaitOutcome {
     }
 }
 
-/// Supervises `child` against the earlier of `timeout` and `ttl` (minus a short
-/// finalization reserve so `Agent_Key` can still sign `RUN_END`).
-pub(crate) fn wait_for_agent_child(
-    child: &mut Child,
+/// Delegation timing window captured when the delegation record is created so
+/// child supervision subtracts startup latency before computing its deadline.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DelegationBudget {
     ttl: Duration,
+    not_before: u64,
+    expiry: u64,
+    started: Instant,
+}
+
+impl DelegationBudget {
+    /// Starts a new delegation timing window for `ttl` using [`SystemClock`].
+    pub(crate) fn start(ttl: Duration) -> Result<Self, CliError> {
+        let not_before = SystemClock.now();
+        let started = Instant::now();
+        let length = u64::try_from(ttl.as_millis())
+            .map_err(|_| CliError::BadAgentArgs("the delegation length overflows"))?;
+        let expiry = not_before
+            .checked_add(length)
+            .ok_or(CliError::BadAgentArgs("the delegation expiry overflows"))?;
+        Ok(Self {
+            ttl,
+            not_before,
+            expiry,
+            started,
+        })
+    }
+
+    /// Wall-clock `not_before` timestamp in milliseconds since the Unix epoch.
+    pub(crate) fn not_before(&self) -> u64 {
+        self.not_before
+    }
+
+    /// Wall-clock `expiry` timestamp in milliseconds since the Unix epoch.
+    pub(crate) fn expiry(&self) -> u64 {
+        self.expiry
+    }
+
+    /// Remaining time before delegation `expiry`, taking the minimum of the
+    /// monotonic elapsed budget and wall-clock time remaining until `expiry`.
+    pub(crate) fn remaining(&self, now_ms: u64) -> Duration {
+        let monotonic_remaining = self.ttl.saturating_sub(self.started.elapsed());
+        let wall_remaining = Duration::from_millis(self.expiry.saturating_sub(now_ms));
+        monotonic_remaining.min(wall_remaining)
+    }
+}
+
+/// Computes `(budget, reported_limit, reason, grace)` for child supervision,
+/// anchored to `remaining_ttl` before delegation `expiry` while preserving
+/// the configured `ttl` for timeout error reporting.
+fn compute_supervision_plan(
+    ttl: Duration,
+    remaining_ttl: Duration,
     timeout: Option<Duration>,
-    program: &OsStr,
-) -> Result<ChildWaitOutcome, CliError> {
+) -> (Duration, Duration, &'static str, Duration) {
     let reserve = FINALIZATION_RESERVE.min(ttl.checked_div(4).unwrap_or(Duration::ZERO));
-    let half_reserve = reserve.checked_div(2).unwrap_or(Duration::ZERO);
-    let delegation_budget = ttl.saturating_sub(reserve);
-    let (budget, limit, reason, grace) = match timeout {
+    let delegation_budget = remaining_ttl.saturating_sub(reserve);
+    let available_reserve = remaining_ttl.min(reserve);
+    let half_reserve = available_reserve.checked_div(2).unwrap_or(Duration::ZERO);
+    match timeout {
         Some(t) if t <= delegation_budget => {
-            let max_grace = ttl.saturating_sub(t).saturating_sub(half_reserve);
-            let grace = TERM_GRACE_PERIOD.min(max_grace.max(Duration::from_millis(200)));
+            let max_grace = remaining_ttl.saturating_sub(t).saturating_sub(half_reserve);
+            let grace = TERM_GRACE_PERIOD.min(
+                max_grace
+                    .max(Duration::from_millis(200))
+                    .min(remaining_ttl.saturating_sub(t)),
+            );
             (t, t, "timeout", grace)
         }
         _ => {
-            let grace = TERM_GRACE_PERIOD.min(half_reserve.max(Duration::from_millis(100)));
+            let grace = TERM_GRACE_PERIOD.min(
+                half_reserve
+                    .max(Duration::from_millis(100))
+                    .min(available_reserve),
+            );
             (delegation_budget, ttl, "delegation ttl", grace)
         }
-    };
+    }
+}
+
+/// Supervises `child` against the earlier of `timeout` and the remaining time
+/// before delegation `expiry` (minus a short finalization reserve so
+/// `Agent_Key` can still sign `RUN_END`).
+pub(crate) fn wait_for_agent_child(
+    child: &mut Child,
+    delegation: DelegationBudget,
+    timeout: Option<Duration>,
+    program: &OsStr,
+) -> Result<ChildWaitOutcome, CliError> {
+    let remaining_ttl = delegation.remaining(SystemClock.now());
+    let (budget, limit, reason, grace) =
+        compute_supervision_plan(delegation.ttl, remaining_ttl, timeout);
     let deadline = Instant::now()
         .checked_add(budget)
         .unwrap_or_else(Instant::now);
@@ -420,3 +492,6 @@ impl fmt::Debug for SignalGuard {
         f.debug_struct("SignalGuard").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests;
