@@ -12,9 +12,10 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
 
 BASE_ENV_ALLOWLIST = (
     "PATH",
