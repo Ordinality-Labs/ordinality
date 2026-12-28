@@ -242,6 +242,67 @@ fn merge_named_entries(
     merged.into_iter().collect()
 }
 
+/// Debug-only test hook tracking and injecting `syncfs(2)` errors in
+/// [`append_and_sync_oplog_batch`].
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub mod syncfs_hook {
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct State {
+        calls: usize,
+        fail_errno: Option<i32>,
+    }
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    /// Resets the hook state for the current thread.
+    pub fn reset() {
+        STATE.with(|s| *s.borrow_mut() = State::default());
+    }
+
+    /// Injects `errno` on the next `syncfs(2)` call on this thread.
+    pub fn fail_with_errno(errno: i32) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = 0;
+            state.fail_errno = Some(errno);
+        });
+    }
+
+    /// Returns and resets the number of `syncfs(2)` calls observed on this thread.
+    pub fn take_count() -> usize {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            let calls = state.calls;
+            state.calls = 0;
+            state.fail_errno = None;
+            calls
+        })
+    }
+
+    pub(super) fn before_call() -> Result<(), rustix::io::Errno> {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            state.calls = state.calls.saturating_add(1);
+            if let Some(code) = state.fail_errno.take() {
+                return Err(rustix::io::Errno::from_raw_os_error(code));
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn syncfs_oplog_file(file: &std::fs::File) -> Result<(), rustix::io::Errno> {
+    #[cfg(debug_assertions)]
+    syncfs_hook::before_call()?;
+    rustix::fs::syncfs(file)
+}
+
 /// Pre-sync callback invoked after appending oplog frames and before the
 /// coalesced durability barrier, receiving the signed operation IDs.
 pub type PreSyncHook<'a> = &'a mut dyn FnMut(&[ObjectId]) -> Result<(), CliError>;
@@ -302,7 +363,7 @@ pub(crate) fn append_and_sync_oplog_batch(
                     pre_sync_err = Some(err);
                     return Err(std::io::Error::other("pre-sync hook failed"));
                 }
-                match rustix::fs::syncfs(file) {
+                match syncfs_oplog_file(file) {
                     Ok(()) => Ok(()),
                     Err(errno)
                         if errno == rustix::io::Errno::NOSYS

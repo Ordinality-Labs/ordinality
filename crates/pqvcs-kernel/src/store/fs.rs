@@ -24,6 +24,8 @@ use std::sync::Arc;
 mod batch;
 #[cfg(debug_assertions)]
 mod batch_hooks;
+#[cfg(target_os = "linux")]
+mod batch_linux;
 mod loose;
 mod loose_counter;
 mod sync_pool;
@@ -34,7 +36,7 @@ pub use batch::FsStoreBatch;
 pub use batch::BATCH_CHUNK_SIZE;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub use batch::LINUX_SYNCFS_THRESHOLD;
+pub use batch::{PublishedLooseBatch, LINUX_SYNCFS_THRESHOLD};
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use batch_hooks::{batch_get_hook, stage_write_hook};

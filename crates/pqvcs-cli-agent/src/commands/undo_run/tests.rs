@@ -45,7 +45,8 @@ fn prepare_skips_untouched_sibling_directories() {
     crate::wc::scan::snapshot(&f.repo, &mut f.idx, &f.device).unwrap();
 
     let root_view = load_view(f.repo.store(), f.idx.current_view().unwrap()).unwrap();
-    let root_change = load_change_from_store(f.repo.store(), &root_view.working_copy).unwrap();
+    let root_change =
+        load_change_from_store(f.repo.store(), root_view.default_working_copy()).unwrap();
     let root_tree = Tree::decode(&f.repo.store().get(&root_change.tree).unwrap()).unwrap();
     let untouched_a_id = root_tree.get(b"untouched_a").unwrap().target.clone();
     let untouched_b_id = root_tree.get(b"untouched_b").unwrap().target.clone();
@@ -118,6 +119,7 @@ fn prepare_skips_untouched_sibling_directories() {
         gets: std::cell::RefCell::new(Vec::new()),
     };
     let prepared = prepare(
+        &f.repo,
         &counting,
         &f.idx,
         &args,
