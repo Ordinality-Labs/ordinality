@@ -284,6 +284,16 @@ pub enum CliError {
     /// Launching or reading the interactive description editor failed.
     #[error("{0}")]
     Editor(String),
+    /// A command or flag requires an interactive terminal or editor, which is
+    /// unavailable or disabled (for example by `--non-interactive`,
+    /// `ORD_NON_INTERACTIVE`, or an active agent run).
+    #[error("{message}")]
+    InteractiveRequired {
+        /// Plain-language explanation of what required an interactive terminal.
+        message: String,
+        /// Command-specific recovery hint.
+        hint: String,
+    },
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
@@ -355,6 +365,9 @@ pub enum CliError {
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
     AgentWindow,
+    /// An agent operation attempted to undo or restore across its `RUN_START` boundary.
+    #[error("{0}")]
+    AgentRunBoundary(String),
     /// An agent run exceeded its configured wall-clock timeout or delegation deadline.
     #[error(
         "agent run timed out after {limit} ({reason}{kill})",
@@ -551,6 +564,15 @@ impl CliError {
         }
     }
 
+    /// Constructs a [`CliError::InteractiveRequired`] with a summary message
+    /// and a command-specific recovery hint.
+    pub fn interactive_required(message: impl Into<String>, hint: impl Into<String>) -> Self {
+        Self::InteractiveRequired {
+            message: message.into(),
+            hint: hint.into(),
+        }
+    }
+
     /// Constructs a [`CliError::Io`] from a path-like value and underlying I/O error.
     pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Io {
@@ -611,6 +633,7 @@ impl CliError {
             Self::RebaseExecFailed { .. } => "rebase_exec_failed",
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
+            Self::InteractiveRequired { .. } => "interactive_required",
             Self::Tag(_) => "tag_error",
             Self::Workspace(_) => "workspace_error",
             Self::StaleWorkspace { .. } => "stale_workspace",
@@ -629,6 +652,7 @@ impl CliError {
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
+            Self::AgentRunBoundary(_) => "agent_run_boundary",
             Self::AgentTimeout { .. } => "agent_timeout",
             Self::AgentScopeViolation { .. } => "agent_scope_violation",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",

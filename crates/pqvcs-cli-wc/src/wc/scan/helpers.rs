@@ -24,6 +24,7 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::tree::{TreeStats, TreeStatsIndex};
 use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
 use super::meta::{list_dir_std, DirEntryKind};
@@ -143,6 +144,10 @@ pub struct RevisionScan {
     /// tree cache retained from this scan for downstream reuse in the same
     /// command invocation.
     pub(crate) snapshot_tree: Option<SnapshotTreeState>,
+    /// Newly computed verified [`TreeStats`] entries deferred until this scan
+    /// is actually persisted to `.ord/` (never written on read-only or refused
+    /// scans).
+    pub(crate) pending_tree_stats: Vec<(ObjectId, TreeStats)>,
 }
 
 impl RevisionScan {
@@ -158,9 +163,16 @@ impl RevisionScan {
     }
 
     /// Persists `self.state` to `.ord/`, appending a journal delta frame when
-    /// possible or compacting / writing a full `.ord/wc-state` snapshot.
+    /// possible or compacting / writing a full `.ord/wc-state` snapshot, and
+    /// flushes any newly computed tree stats to `.ord/tree-stats.cache`.
     pub fn persist_state(&mut self, repo: &Repo) -> Result<(), CliError> {
-        self.state.save_with_delta(repo, self.state_delta.as_ref())
+        self.state
+            .save_with_delta(repo, self.state_delta.as_ref())?;
+        if !self.pending_tree_stats.is_empty() {
+            TreeStatsIndex::persist_entries(repo, &self.pending_tree_stats);
+            self.pending_tree_stats.clear();
+        }
+        Ok(())
     }
 
     /// Takes the retained [`SnapshotTreeState`] from this scan, if requested.
@@ -185,6 +197,7 @@ impl RevisionScan {
             state_delta: None,
             report,
             snapshot_tree: None,
+            pending_tree_stats: Vec::new(),
         }
     }
 }
@@ -428,6 +441,7 @@ pub(super) fn finalize_state_delta(
     state_existed: bool,
     started: u64,
     new_base_tree: Option<ObjectId>,
+    new_base_tree_stats: Option<pqvcs_cli_core::wc::tree::TreeStats>,
     has_empty_dirs: bool,
 ) -> (bool, Option<WcStateDelta>) {
     let deletes: Vec<Vec<u8>> = old_state
@@ -456,8 +470,10 @@ pub(super) fn finalize_state_delta(
     } else {
         0
     };
+    let new_base_tree_stats = new_base_tree.as_ref().and(new_base_tree_stats);
     let base_changed =
         old_state.base_tree != new_base_tree || old_state.summary_flags != new_summary_flags;
+    let stats_changed = old_state.base_tree_stats != new_base_tree_stats;
     let save_state = changed
         || !state_existed
         || records_changed
@@ -466,15 +482,20 @@ pub(super) fn finalize_state_delta(
         || old_state.journal_had_truncated_tail();
     let state_delta = if save_state {
         old_state.written_ms = started;
-        old_state.set_base_tree(new_base_tree.clone(), new_summary_flags);
+        old_state.set_base_tree_with_stats(
+            new_base_tree.clone(),
+            new_summary_flags,
+            new_base_tree_stats,
+        );
         if state_existed {
-            Some(if records_changed || base_changed {
+            Some(if records_changed || base_changed || stats_changed {
                 WcStateDelta::Records {
                     written_ms: started,
                     upserts: upserts_vec,
                     deletes,
                     base_tree: new_base_tree,
                     summary_flags: new_summary_flags,
+                    base_tree_stats: new_base_tree_stats,
                 }
             } else {
                 WcStateDelta::TimestampOnly {
@@ -633,6 +654,7 @@ fn record_scan_returning_context(
         state_delta,
         mut report,
         snapshot_tree,
+        pending_tree_stats,
     } = scan;
     let did_change = changed.is_some();
     if let Some((view, rev)) = changed {
@@ -648,6 +670,7 @@ fn record_scan_returning_context(
     }
     if did_change || save_state {
         state.save_with_delta(repo, state_delta.as_ref())?;
+        TreeStatsIndex::persist_entries(repo, &pending_tree_stats);
     }
     Ok((report, state, snapshot_tree))
 }

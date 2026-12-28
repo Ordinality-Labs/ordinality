@@ -3,6 +3,7 @@
 //! recording so `ord undo` and `ord verify` work cleanly.
 
 use std::collections::HashMap;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -12,7 +13,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::editor::{prompt_message_with, resolve_editor_for_repo};
+use super::editor::{prompt_message_with, resolve_interactive_editor_for_repo};
 use super::integrate::{after_snapshot, load_change, load_current_view, parents_tree, rev_prefix};
 use super::rebase::{replay_revision, RebaseArgs, REBASE_JSON_SCHEMA};
 use super::rebase_state::{
@@ -30,6 +31,8 @@ use crate::repo::LockMode;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+
+const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interactive', or re-run in an interactive terminal without '--non-interactive'";
 
 /// Entry point for `ord rebase --continue` and `ord rebase --abort`.
 pub(crate) fn run_continue_or_abort(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -387,7 +390,13 @@ fn execute_todo_state(
                     })?;
                     let new_change = load_change(repo.store(), &new_id)?;
                     let spec = if is_reword {
-                        Some(resolve_editor_for_repo(&repo)?)
+                        Some(resolve_interactive_editor_for_repo(
+                            &repo,
+                            ctx,
+                            io::stdin().is_terminal(),
+                            "ord rebase -i/--interactive (reword)",
+                            REBASE_INTERACTIVE_HINT,
+                        )?)
                     } else {
                         None
                     };
@@ -475,7 +484,13 @@ fn execute_todo_state(
                     } else {
                         format!("{prev_msg}\n\n{src_msg}")
                     };
-                    let spec = resolve_editor_for_repo(&repo)?;
+                    let spec = resolve_interactive_editor_for_repo(
+                        &repo,
+                        ctx,
+                        io::stdin().is_terminal(),
+                        "ord rebase -i/--interactive (squash)",
+                        REBASE_INTERACTIVE_HINT,
+                    )?;
                     (prev_change, merged_tree, conflicts, combined_template, spec)
                 };
 
