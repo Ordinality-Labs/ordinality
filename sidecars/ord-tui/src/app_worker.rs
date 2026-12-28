@@ -435,6 +435,7 @@ impl App {
                             confirm_prompt:
                                 "Press [y] to execute `ord undo --run --yes --json`, or [n]/[Esc] to cancel."
                                     .to_owned(),
+                            scroll: 0,
                             action: ConfirmAction::AgentUndo { run_id, plan },
                         }));
                     }
@@ -448,11 +449,7 @@ impl App {
                 match result {
                     Ok(undo_result) => {
                         let op = undo_result.op_id.as_deref().unwrap_or("-");
-                        self.banner = None;
-                        self.fatal_error_locked = false;
-                        self.pane_error_counts = [0; 8];
-                        self.mark_all_tabs_dirty();
-                        self.refresh_tab(self.active_tab);
+                        self.invalidate_and_refresh_active();
                         self.set_info(format!(
                             "undid agent run {} (op {})",
                             run_id,
