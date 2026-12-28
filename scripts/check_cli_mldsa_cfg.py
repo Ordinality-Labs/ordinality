@@ -8,12 +8,13 @@ enforces two invariants across `crates/`:
 1. None of the CLI crates (`pqvcs-cli-core`, `pqvcs-cli-runtime`,
    `pqvcs-cli-hosted`, `pqvcs-cli-wc`, `pqvcs-cli-git`, `pqvcs-cli-engine`,
    `pqvcs-cli-proof`, `pqvcs-cli-rehearse`, `pqvcs-cli-agent`,
-   `pqvcs-cli-inspect`, `pqvcs-cli-mutate`, `pqvcs-cli`) may contain
-   `mldsa-context` feature gates
-   (`#[cfg(... feature = "mldsa-context" ...)]`, `#[cfg_attr(...)]`,
+   `pqvcs-cli-inspect`, `pqvcs-cli-mutate`, `pqvcs-cli`) or
+   `crates/pqvcs-kernel/tests/unit_core/` may contain `mldsa-context` feature
+   gates (`#[cfg(... feature = "mldsa-context" ...)]`, `#[cfg_attr(...)]`,
    `cfg!(...)`, or `CARGO_FEATURE_MLDSA_CONTEXT`).
 2. `AwsLcSysContextBackend` (the only public `mldsa-context`-gated item in
-   `pqvcs-kernel`) may not be referenced outside `crates/pqvcs-kernel/`.
+   `pqvcs-kernel`) may not be referenced outside `crates/pqvcs-kernel/` or
+   inside `crates/pqvcs-kernel/tests/unit_core/`.
 
 Usage:
     python3 scripts/check-cli-mldsa-cfg.py [--repo-root <dir>] [path ...]
@@ -49,6 +50,7 @@ CLI_CRATES = frozenset(
     }
 )
 KERNEL_CRATE = "pqvcs-kernel"
+KERNEL_UNIT_CORE_PREFIX = f"crates/{KERNEL_CRATE}/tests/unit_core/"
 GATED_FEATURE = "mldsa-context"
 GATED_ENV_VAR = "CARGO_FEATURE_MLDSA_CONTEXT"
 GATED_BACKEND_IDENT = "AwsLcSysContextBackend"
@@ -92,6 +94,11 @@ def crate_name_for_path(
     return None, rel.as_posix()
 
 
+def is_kernel_unit_core_rel(rel: str) -> bool:
+    """Return True if a normalized relative path falls under `crates/pqvcs-kernel/tests/unit_core/`."""
+    return rel.replace("\\", "/").startswith(KERNEL_UNIT_CORE_PREFIX)
+
+
 def iter_target_files(repo_root: Path, raw_paths: list[str]) -> list[Path]:
     """Collect target `.rs` files, failing closed if expected paths are missing."""
     if not raw_paths:
@@ -104,6 +111,13 @@ def iter_target_files(repo_root: Path, raw_paths: list[str]) -> list[Path]:
             print(
                 f"error: expected CLI crate directory(ies) missing under {crates_dir}: "
                 f"{', '.join(missing_cli)}",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        unit_core_dir = crates_dir / KERNEL_CRATE / "tests" / "unit_core"
+        if not unit_core_dir.is_dir():
+            print(
+                f"error: expected {KERNEL_CRATE} unit_core test directory missing at {unit_core_dir}",
                 file=sys.stderr,
             )
             sys.exit(2)
@@ -130,16 +144,19 @@ def check_file(
     repo_root: Path,
     resolved_root: Path | None = None,
 ) -> list[str]:
-    """Check one Rust source file against CLI `mldsa-context` cfg and backend rules."""
+    """Check one Rust source file against CLI and `unit_core` `mldsa-context` cfg/backend rules."""
     crate_name, rel = crate_name_for_path(path, repo_root, resolved_root)
-    if crate_name is None or crate_name == KERNEL_CRATE:
+    if crate_name is None:
+        return []
+    is_kernel_unit_core = crate_name == KERNEL_CRATE and is_kernel_unit_core_rel(rel)
+    if crate_name == KERNEL_CRATE and not is_kernel_unit_core:
         return []
 
-    check_cli_cfg = crate_name in CLI_CRATES
+    check_cfg = crate_name in CLI_CRATES or is_kernel_unit_core
     raw = path.read_bytes()
     has_backend_b = b"AwsLcSysContextBackend" in raw
-    has_cli_b = check_cli_cfg and (b"mldsa" in raw or b"MLDSA" in raw)
-    if not has_backend_b and not has_cli_b:
+    has_cfg_b = check_cfg and (b"mldsa" in raw or b"MLDSA" in raw)
+    if not has_backend_b and not has_cfg_b:
         return []
     source = raw.decode("utf-8", errors="surrogateescape")
     tokens = tokenize_rust(source)
@@ -148,14 +165,22 @@ def check_file(
     n = len(tokens)
     for idx, (kind, value, lineno) in enumerate(tokens):
         if kind == "IDENT" and value == GATED_BACKEND_IDENT:
-            violations.append(
-                f"{rel}:{lineno}: disallowed reference to `{GATED_BACKEND_IDENT}` outside "
-                f"`crates/{KERNEL_CRATE}/` (use `MlDsaBackend` or add `-p {crate_name}` to "
-                f"Pass 3 Clippy in scripts/check.sh and scripts/check.ps1)"
-            )
+            if is_kernel_unit_core:
+                violations.append(
+                    f"{rel}:{lineno}: disallowed reference to `{GATED_BACKEND_IDENT}` in "
+                    f"`{KERNEL_UNIT_CORE_PREFIX}` (use `MlDsaBackend`, move to "
+                    f"`tests/unit_backend/`, or add `--test unit_core` back to Pass 3 Clippy "
+                    f"in scripts/check.sh and scripts/check.ps1)"
+                )
+            else:
+                violations.append(
+                    f"{rel}:{lineno}: disallowed reference to `{GATED_BACKEND_IDENT}` outside "
+                    f"`crates/{KERNEL_CRATE}/` (use `MlDsaBackend` or add `-p {crate_name}` to "
+                    f"Pass 3 Clippy in scripts/check.sh and scripts/check.ps1)"
+                )
             continue
 
-        if check_cli_cfg:
+        if check_cfg:
             if (
                 kind == "IDENT"
                 and value == "feature"
@@ -165,19 +190,35 @@ def check_file(
                 and tokens[idx + 2][0] == "STRING"
                 and tokens[idx + 2][1] == GATED_FEATURE
             ):
-                violations.append(
-                    f"{rel}:{lineno}: disallowed `{GATED_FEATURE}` cfg gate in CLI crate "
-                    f"`{crate_name}` (add `-p {crate_name}` and its targets back to Pass 3 "
-                    f"Clippy in scripts/check.sh and scripts/check.ps1, and update "
-                    f"scripts/check-cli-mldsa-cfg.py)"
-                )
+                if is_kernel_unit_core:
+                    violations.append(
+                        f"{rel}:{lineno}: disallowed `{GATED_FEATURE}` cfg gate in "
+                        f"`{KERNEL_UNIT_CORE_PREFIX}` (move to `tests/unit_backend/` or add "
+                        f"`--test unit_core` back to Pass 3 Clippy in scripts/check.sh and "
+                        f"scripts/check.ps1, and update scripts/check-cli-mldsa-cfg.py)"
+                    )
+                else:
+                    violations.append(
+                        f"{rel}:{lineno}: disallowed `{GATED_FEATURE}` cfg gate in CLI crate "
+                        f"`{crate_name}` (add `-p {crate_name}` and its targets back to Pass 3 "
+                        f"Clippy in scripts/check.sh and scripts/check.ps1, and update "
+                        f"scripts/check-cli-mldsa-cfg.py)"
+                    )
             elif kind == "STRING" and value == GATED_ENV_VAR:
-                violations.append(
-                    f"{rel}:{lineno}: disallowed `{GATED_ENV_VAR}` check in CLI crate "
-                    f"`{crate_name}` (add `-p {crate_name}` and its targets back to Pass 3 "
-                    f"Clippy in scripts/check.sh and scripts/check.ps1, and update "
-                    f"scripts/check-cli-mldsa-cfg.py)"
-                )
+                if is_kernel_unit_core:
+                    violations.append(
+                        f"{rel}:{lineno}: disallowed `{GATED_ENV_VAR}` check in "
+                        f"`{KERNEL_UNIT_CORE_PREFIX}` (move to `tests/unit_backend/` or add "
+                        f"`--test unit_core` back to Pass 3 Clippy in scripts/check.sh and "
+                        f"scripts/check.ps1, and update scripts/check-cli-mldsa-cfg.py)"
+                    )
+                else:
+                    violations.append(
+                        f"{rel}:{lineno}: disallowed `{GATED_ENV_VAR}` check in CLI crate "
+                        f"`{crate_name}` (add `-p {crate_name}` and its targets back to Pass 3 "
+                        f"Clippy in scripts/check.sh and scripts/check.ps1, and update "
+                        f"scripts/check-cli-mldsa-cfg.py)"
+                    )
 
     return violations
 
@@ -185,8 +226,9 @@ def check_file(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Verify CLI crates contain no `mldsa-context` cfg gates and "
-            "`AwsLcSysContextBackend` is not referenced outside `crates/pqvcs-kernel/`."
+            "Verify CLI crates and `crates/pqvcs-kernel/tests/unit_core/` contain no "
+            "`mldsa-context` cfg gates and `AwsLcSysContextBackend` is not referenced "
+            "outside `crates/pqvcs-kernel/` or inside `crates/pqvcs-kernel/tests/unit_core/`."
         )
     )
     parser.add_argument(

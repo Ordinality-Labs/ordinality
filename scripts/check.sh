@@ -1033,10 +1033,10 @@ if [[ -n "$ci_static" ]]; then
         #   pqvcs-cli (lib hooks and fault_integration).
         # - --no-default-features: the three mldsa-context-gated crates
         #   (pqvcs-kernel, pqvcs-sign, pqvcs-keystore), the pqvcs-sign binary, and
-        #   their integration tests (kept in one Cargo invocation so dependency
-        #   features remain unified). The four CLI crates have no mldsa-context cfg
-        #   gates (enforced by scripts/check-cli-mldsa-cfg.py) and are still built
-        #   and tested with --no-default-features in NoDefaultBackend.
+        #   their mldsa-context-affected tests (one Cargo call so dependency
+        #   features remain unified). CLI crates and
+        #   crates/pqvcs-kernel/tests/unit_core/ are guarded by
+        #   scripts/check-cli-mldsa-cfg.py; CLI crates still run in NoDefaultBackend.
         # Extend these target lists if new fault-injection or mldsa-context-gated
         # binaries, crates, or integration tests are added.
         if [[ "$fg_rc" -eq 0 ]]; then
@@ -1048,7 +1048,7 @@ if [[ -n "$ci_static" ]]; then
         fi
         if [[ "$fg_rc" -eq 0 ]]; then
             if [[ "$ci_static_scope_no_default" != "false" ]]; then
-                record_cargo_json_units_rc "cargo clippy (no default features)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+                record_cargo_json_units_rc "cargo clippy (no default features)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
                 [[ "$fg_rc" -eq 0 ]] && { record_cargo_json_units_rc "cargo clippy (pqvcs-sign https-transport)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; }
             else
                 printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
@@ -1418,7 +1418,7 @@ if (( ${#worker_tests[@]} )); then
 
     if [[ "$worker_fg_rc" -eq 0 ]]; then
         if [[ "$worker_clippy_no_default" -eq 1 ]]; then
-            step_rc "cargo clippy (no default features)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings || worker_fg_rc=$?
+            step_rc "cargo clippy (no default features)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend -- -D warnings || worker_fg_rc=$?
             [[ "$worker_fg_rc" -eq 0 ]] && { step_rc "cargo clippy (pqvcs-sign https-transport)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || worker_fg_rc=$?; }
         else
             printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
@@ -1551,12 +1551,12 @@ local_fg_rc=0
 step_rc "cargo clippy" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || local_fg_rc=$?
 # Scope secondary feature passes to feature-affected targets: fault-injection
 # (pqvcs-cli-wc/git/cli), --no-default-features (mldsa-context-gated crates
-# pqvcs-kernel/sign/keystore unified in one Cargo call; CLI crates enforced by
-# check-cli-mldsa-cfg.py), pqvcs-sign's opt-in https-transport feature, and
-# pqvcs-build-firewall's provenance feature. Extend these target lists if new
-# feature-gated targets are added.
+# pqvcs-kernel/sign/keystore in one Cargo call; CLI crates and
+# crates/pqvcs-kernel/tests/unit_core/ guarded by scripts/check-cli-mldsa-cfg.py),
+# pqvcs-sign https-transport, and pqvcs-build-firewall provenance. Extend these
+# target lists if new feature-gated targets are added.
 if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (fault-injection)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || local_fg_rc=$?; fi
-if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (no default features)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings || local_fg_rc=$?; fi
+if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (no default features)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend -- -D warnings || local_fg_rc=$?; fi
 if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-sign https-transport)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || local_fg_rc=$?; fi
 if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-build-firewall provenance)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance -- -D warnings || local_fg_rc=$?; fi
 

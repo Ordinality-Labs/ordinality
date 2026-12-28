@@ -1,5 +1,6 @@
 import contextlib
 import io
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,9 @@ class CheckCliMldsaCfgTest(unittest.TestCase):
             src = repo / "crates" / crate / "src"
             src.mkdir(parents=True, exist_ok=True)
             (src / "lib.rs").write_text(CLEAN_LIB_RS, encoding="utf-8")
+        unit_core = repo / "crates" / "pqvcs-kernel" / "tests" / "unit_core"
+        unit_core.mkdir(parents=True, exist_ok=True)
+        (unit_core / "main.rs").write_text(CLEAN_LIB_RS, encoding="utf-8")
         return repo
 
     def _run_guard(self, repo: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
@@ -150,6 +154,77 @@ class CheckCliMldsaCfgTest(unittest.TestCase):
 
         missing_proc = self._run_guard(repo, "crates/pqvcs-cli/src/does_not_exist.rs")
         self.assertEqual(missing_proc.returncode, 2, missing_proc.stdout + missing_proc.stderr)
+
+    def test_rejects_mldsa_context_and_backend_in_kernel_unit_core(self) -> None:
+        snippets = (
+            '#[cfg(feature = "mldsa-context")]\npub fn gated() {}\n',
+            '#[cfg(not(feature = "mldsa-context"))]\npub fn gated() {}\n',
+            '#[cfg_attr(feature = "mldsa-context", allow(dead_code))]\npub fn gated() {}\n',
+            'pub fn f() -> bool { cfg!(feature = "mldsa-context") }\n',
+            'pub fn f() -> Option<&\'static str> { option_env!("CARGO_FEATURE_MLDSA_CONTEXT") }\n',
+            "use pqvcs_kernel::crypto::AwsLcSysContextBackend;\n",
+        )
+        repo = self._make_repo()
+        target = repo / "crates" / "pqvcs-kernel" / "tests" / "unit_core" / "main.rs"
+        for idx, snippet in enumerate(snippets):
+            with self.subTest(mode="workspace", case=idx):
+                try:
+                    target.write_text(snippet, encoding="utf-8")
+                    proc = self._run_guard_in_process(repo)
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertIn("crates/pqvcs-kernel/tests/unit_core/main.rs", proc.stderr)
+                    self.assertIn("Pass 3 Clippy", proc.stderr)
+                    self.assertIn("--test unit_core", proc.stderr)
+                    self.assertIn("scripts/check.sh", proc.stderr)
+                    self.assertIn("scripts/check.ps1", proc.stderr)
+                finally:
+                    target.write_text(CLEAN_LIB_RS, encoding="utf-8")
+
+        nested = repo / "crates" / "pqvcs-kernel" / "tests" / "unit_core" / "nested" / "bad.rs"
+        nested.parent.mkdir(parents=True, exist_ok=True)
+        nested.write_text(
+            '#[cfg(feature = "mldsa-context")]\npub fn nested_gated() {}\n',
+            encoding="utf-8",
+        )
+        proc = self._run_guard_in_process(
+            repo, "crates/pqvcs-kernel/tests/unit_core/nested/bad.rs"
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("crates/pqvcs-kernel/tests/unit_core/nested/bad.rs", proc.stderr)
+        self.assertIn("Pass 3 Clippy", proc.stderr)
+
+    def test_fail_closed_when_kernel_unit_core_missing(self) -> None:
+        repo = self._make_repo()
+        shutil.rmtree(repo / "crates" / "pqvcs-kernel" / "tests" / "unit_core")
+        proc = self._run_guard_in_process(repo)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("unit_core", proc.stderr)
+
+    def test_allows_kernel_src_integration_and_unit_backend(self) -> None:
+        repo = self._make_repo()
+        gated_code = (
+            '#[cfg(feature = "mldsa-context")]\n'
+            "pub use pqvcs_kernel::crypto::AwsLcSysContextBackend;\n"
+            'pub fn env() -> Option<&\'static str> { option_env!("CARGO_FEATURE_MLDSA_CONTEXT") }\n'
+        )
+        allowed_paths = (
+            repo / "crates" / "pqvcs-kernel" / "src" / "lib.rs",
+            repo / "crates" / "pqvcs-kernel" / "tests" / "integration" / "main.rs",
+            repo / "crates" / "pqvcs-kernel" / "tests" / "unit_backend" / "main.rs",
+        )
+        for path in allowed_paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(gated_code, encoding="utf-8")
+        proc = self._run_guard_in_process(repo)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for rel in (
+            "crates/pqvcs-kernel/src/lib.rs",
+            "crates/pqvcs-kernel/tests/integration/main.rs",
+            "crates/pqvcs-kernel/tests/unit_backend/main.rs",
+        ):
+            with self.subTest(rel=rel):
+                explicit = self._run_guard_in_process(repo, rel)
+                self.assertEqual(explicit.returncode, 0, explicit.stdout + explicit.stderr)
 
 
 if __name__ == "__main__":
