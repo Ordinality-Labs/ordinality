@@ -370,7 +370,7 @@ exit 1
             &["pr", "diff", "42"][..],
         ] {
             let _ = fs::remove_file(&pager_log);
-            let paged = run_ord_in_pty_with_env(&ord, args, b"", &env_pairs);
+            let paged = run_ord_in_pty_with_env(&ord, args, &env_pairs, b"");
             assert!(
                 paged.status.success(),
                 "{args:?} PTY failed: {}",
@@ -387,7 +387,7 @@ exit 1
             let _ = fs::remove_file(&pager_log);
             let mut no_pager_args = vec!["--no-pager"];
             no_pager_args.extend_from_slice(args);
-            let unpaged = run_ord_in_pty_with_env(&ord, &no_pager_args, b"", &env_pairs);
+            let unpaged = run_ord_in_pty_with_env(&ord, &no_pager_args, &env_pairs, b"");
             assert!(
                 unpaged.status.success(),
                 "{args:?} --no-pager failed: {}",

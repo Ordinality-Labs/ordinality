@@ -4,7 +4,7 @@
 //! wrapping it in `script -q -e -c` (whose util-linux implementation sleeps
 //! 250ms on exit).
 
-use std::ffi::CStr;
+use std::ffi::{CStr, OsStr};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::FromRawFd;
@@ -84,16 +84,16 @@ unsafe fn slave_pty_path(master_fd: libc::c_int) -> io::Result<std::ffi::CString
 /// master side, drains all output until EOF/`EIO`, and returns the status and
 /// captured transcript.
 pub(crate) fn run_ord_in_pty(ord: &OrdHarness, args: &[&str], input: &[u8]) -> PtyOutput {
-    run_ord_in_pty_with_env(ord, args, input, &[])
+    run_ord_in_pty_with_env(ord, args, &[], input)
 }
 
-/// Like [`run_ord_in_pty`], with extra environment variable overrides applied to
-/// the spawned `ord` process.
+/// Variant of [`run_ord_in_pty`] that injects additional environment variables
+/// into the PTY child process.
 pub(crate) fn run_ord_in_pty_with_env(
     ord: &OrdHarness,
     args: &[&str],
+    extra_env: &[(&str, &OsStr)],
     input: &[u8],
-    envs: &[(&str, &std::ffi::OsStr)],
 ) -> PtyOutput {
     let (mut master, slave) = open_pty_pair().expect("open Unix PTY pair");
     let slave_stdout = slave.try_clone().expect("clone PTY slave for stdout");
@@ -109,7 +109,7 @@ pub(crate) fn run_ord_in_pty_with_env(
         .stdin(Stdio::from(slave))
         .stdout(Stdio::from(slave_stdout))
         .stderr(Stdio::from(slave_stderr));
-    for (k, v) in envs {
+    for (k, v) in extra_env {
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().expect("spawn ord on PTY slave");
