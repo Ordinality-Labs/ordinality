@@ -306,7 +306,7 @@ GPG-compatible `gpg.program` adapter for signing and verifying Git commits and t
 | Variable | Used by | Effect |
 | --- | --- | --- |
 | `PQVCS_SIGNING_KEY` | `sign`, `key`, `key rotate`, `key revoke`, `key attest-oidc`, `git-signer` | Private signing key (`Secret_Key_Text`), used when `--key-file` is not passed. |
-| `PQVCS_SIGNING_KEY_URI` | `sign`, `key`, `key rotate`, `key revoke`, `key attest-oidc`, `git-signer` | Default key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...` via external `PQVCS_PKCS11_HELPER` — does not ship native in-process HSM drivers, or `kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...` via external helper `PQVCS_KMS_HELPER` or custom HTTPS proxy bridge `PQVCS_KMS_ENDPOINT`) when `--key-uri` is not passed. |
+| `PQVCS_SIGNING_KEY_URI` | `sign`, `key`, `key rotate`, `key revoke`, `key attest-oidc`, `git-signer` | Default key URI for a pluggable signer backend (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager; `pkcs11:...` via opt-in native `cryptoki` module loading (`--features pkcs11`) or external `PQVCS_PKCS11_HELPER`; or `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...` via native HTTPS cloud KMS with `--features https-transport` or optional `PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`) when `--key-uri` is not passed. |
 | `PQVCS_SIGN_KEY_DIR` | `sign`, `key`, `verify` (OIDC cache) | Override the default key-store and OIDC JWKS cache directory. |
 | `PQVCS_TLOG_URL` | `sign` | Default HTTPS transparency log URL when `--tlog-url` is not passed. |
 | `PQVCS_TLOG_PROTOCOL` | `sign` | Override the transparency log protocol (`ordinality` or `rekor`) when submitting statements via `--tlog-url` / `PQVCS_TLOG_URL`. |
