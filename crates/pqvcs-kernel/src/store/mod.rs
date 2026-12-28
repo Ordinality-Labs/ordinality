@@ -160,6 +160,42 @@ pub trait ObjectStore {
     }
 }
 
+impl<S: ObjectStore + ?Sized> ObjectStore for &S {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        (**self).put(encoded)
+    }
+
+    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        (**self).get(id)
+    }
+
+    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        (**self).contains(id)
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        (**self).put_batch(encoded)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        (**self).put_prepared_batch(objects)
+    }
+
+    fn put_prepared_batch_reclaim(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
+        (**self).put_prepared_batch_reclaim(objects)
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        (**self).get_batch(ids)
+    }
+}
+
 /// Checks that `bytes` hash to `id`, returning [`KernelError::Integrity`] on mismatch.
 fn verify_bytes(id: &ObjectId, bytes: &[u8]) -> Result<(), KernelError> {
     if id.alg().digest(bytes) == id.digest() {
