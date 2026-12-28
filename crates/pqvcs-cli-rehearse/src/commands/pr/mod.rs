@@ -1,19 +1,24 @@
 //! Top-level `ord pr` command: multi-forge pull request and merge request
-//! workflows (`check`, `list`, `view`, `create`, `sync`, `checkout`, `checks`,
-//! `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`).
+//! workflows (`check`, `list`, `view`, `comments`, `create`, `sync`, `checkout`,
+//! `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`).
 //!
 //! All network transport and authentication are delegated to `gh` (`ORD_GH`)
 //! and `glab` (`ORD_GLAB`) subprocesses through [`crate::forge::ForgeAdapter`].
 //! Repository locks are always released before invoking external forge CLIs.
 
+mod comments;
 mod create;
 mod lifecycle;
-mod merge;
 mod proof;
 mod stack;
+mod stack_merge;
+#[cfg(test)]
+mod stack_ops_tests;
+mod stack_status;
 #[cfg(test)]
 mod stack_tests;
 mod sync;
+mod sync_render;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -21,6 +26,7 @@ use std::path::PathBuf;
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
 
+pub use self::comments::PrCommentsArgs;
 pub use self::lifecycle::{
     PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs,
     PrStatusArgs,
@@ -56,6 +62,8 @@ pub enum PrCommand {
     List(PrListArgs),
     /// View metadata and diff for a pull request or merge request.
     View(PrViewArgs),
+    /// Inspect review decisions, top-level comments, and inline review threads.
+    Comments(PrCommentsArgs),
     /// Create a single or stacked pull request / merge request.
     Create(PrCreateArgs),
     /// Sync a local PR/MR stack after upstream merges (fetch, prune, rebase, push, retarget).
@@ -175,6 +183,12 @@ pub struct PrViewArgs {
     /// Show only metadata without fetching the unified diff.
     #[arg(long)]
     pub no_diff: bool,
+    /// Include review decision, top-level comments, and inline review threads.
+    #[arg(long)]
+    pub comments: bool,
+    /// Show only unresolved inline review threads (requires `--comments`).
+    #[arg(long, requires = "comments")]
+    pub unresolved: bool,
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
@@ -256,20 +270,25 @@ pub struct PrReviewArgs {
 /// Arguments of `ord pr merge`.
 #[derive(Debug, Args)]
 pub struct PrMergeArgs {
-    /// Pull request or merge request number (required unless `--stack` is set).
+    /// Pull request or merge request number (required unless `--stack` is passed).
     #[arg(
         value_name = "NUMBER",
         required_unless_present = "stack",
         conflicts_with = "stack"
     )]
     pub number: Option<u64>,
-    /// Discover and merge the current PR/MR stack from bottom to top after preflight validation.
-    #[arg(long)]
+    /// Merge ready pull/merge requests in the local branch stack bottom-to-top.
+    #[arg(long, conflicts_with = "number")]
     pub stack: bool,
-    /// Stop stack merge after this branch (inclusive; requires `--stack`).
-    #[arg(long, value_name = "BRANCH", requires = "stack")]
-    pub up_to: Option<String>,
-    /// Override the trunk / base branch for stack discovery (defaults to remote trunk or `main`; requires `--stack`).
+    /// Stop merging the stack after this branch name or PR/MR number (requires `--stack`).
+    #[arg(
+        long,
+        alias = "up-to",
+        value_name = "BRANCH|NUMBER",
+        requires = "stack"
+    )]
+    pub upto: Option<String>,
+    /// Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`).
     #[arg(long, value_name = "BRANCH", requires = "stack")]
     pub base: Option<String>,
     /// Skip CI check / pipeline preflight validation during `--stack` merge (requires `--stack`).
@@ -307,6 +326,7 @@ pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
         )),
         PrCommand::List(args) => list(args, ctx),
         PrCommand::View(args) => view(args, ctx),
+        PrCommand::Comments(args) => comments::comments(args, ctx),
         PrCommand::Create(args) => create::create(args, ctx),
         PrCommand::Sync(args) => sync::sync(args, ctx),
         PrCommand::Checkout(args) => lifecycle::checkout(args, ctx),
@@ -409,9 +429,14 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         Some(adapter.diff(&target, args.number)?)
     };
+    let reviews = if args.comments {
+        Some(adapter.reviews(&target, args.number)?)
+    } else {
+        None
+    };
 
     if ctx.is_json() {
-        let data = Json::Object(vec![
+        let mut fields = vec![
             ("forge", Json::text(target.kind.as_str())),
             ("repo", Json::text(target.repo_arg())),
             ("number", Json::Number(item.number)),
@@ -425,8 +450,11 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("body", Json::text(&item.body)),
             ("draft", Json::Bool(item.is_draft)),
             ("diff", diff.as_deref().map_or(Json::Null, Json::text)),
-        ]);
-        ctx.print_stdout(&json::success("pr view", data))
+        ];
+        if let Some(ref feedback) = reviews {
+            fields.extend(comments::reviews_json_fields(feedback, args.unresolved));
+        }
+        ctx.print_stdout(&json::success("pr view", Json::Object(fields)))
     } else {
         let mut out = String::new();
         let _ = writeln!(
@@ -452,6 +480,10 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
         if !item.body.trim().is_empty() {
             let _ = writeln!(out);
             let _ = writeln!(out, "{}", item.body.trim_end());
+        }
+        if let Some(ref feedback) = reviews {
+            let _ = writeln!(out);
+            comments::append_reviews_human(&mut out, feedback, args.unresolved);
         }
         if let Some(ref patch) = diff
             && !patch.is_empty()
@@ -573,13 +605,11 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         MergeMethod::Merge
     };
-
     if args.stack {
-        return merge::merge_stack(args, method, ctx);
+        return stack_merge::merge_stack(args, method, ctx);
     }
-
     let number = args.number.ok_or_else(|| {
-        CliError::Forge("request number is required unless --stack is specified".to_owned())
+        CliError::Forge("pass a pull/merge request <NUMBER> or --stack".to_owned())
     })?;
     validate_pr_number(number)?;
 

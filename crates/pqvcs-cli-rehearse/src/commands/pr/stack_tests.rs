@@ -8,13 +8,11 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 
-use super::merge::{failing_checks, slice_stack_up_to};
 use super::stack::{
-    build_stack_links, collect_ordered_stack_from_view, plan_stack_nav_edits, remove_stack_section,
-    sync_stack_section, upsert_stack_section, StackEntry, StackPrSnapshot,
+    build_stack_links, collect_ordered_stack_from_view, remove_stack_section, sync_stack_section,
+    upsert_stack_section,
 };
 use super::sync::plan_branch_replay;
-use crate::forge::CheckStatus;
 
 struct CountingStore {
     inner: MemoryStore,
@@ -467,135 +465,34 @@ fn plan_stack_nav_edits_combines_retarget_and_body_skips_unchanged_and_removes_s
     let mut c_body = "Layer C".to_owned();
     upsert_stack_section(&mut c_body, &initial_links, "feat/c");
 
-    // After PR #10 merges, PR #11 retargets to `main` and both #11 and #12 refresh nav links.
-    let surviving_two = vec![
-        StackPrSnapshot {
-            number: 11,
-            head_ref: "feat/b".to_owned(),
-            base_ref: "main".to_owned(),
-            current_base_ref: "feat/a".to_owned(),
-            url: "https://github.com/acme/repo/pull/11".to_owned(),
-            body: Some(b_body),
-        },
-        StackPrSnapshot {
-            number: 12,
-            head_ref: "feat/c".to_owned(),
-            base_ref: "feat/b".to_owned(),
-            current_base_ref: "feat/b".to_owned(),
-            url: "https://github.com/acme/repo/pull/12".to_owned(),
-            body: Some(c_body),
-        },
-    ];
-    let edits = plan_stack_nav_edits(&surviving_two);
-    assert_eq!(edits.len(), 2);
-    assert_eq!(edits[0].number, 11);
-    assert!(edits[0].base_changed);
-    assert!(edits[0].body_changed);
-    assert!(!edits[0].nav_removed);
-    assert_eq!(edits[0].request.base_ref.as_deref(), Some("main"));
-    let updated_b_body = edits[0].request.body.as_ref().expect("b body updated");
-    assert!(!updated_b_body.contains("#10"), "{updated_b_body}");
+    // Updating with two surviving links updates the section and drops merged #10.
+    let surviving_links = build_stack_links([
+        (11, "feat/b", "main", "https://github.com/acme/repo/pull/11"),
+        (
+            12,
+            "feat/c",
+            "feat/b",
+            "https://github.com/acme/repo/pull/12",
+        ),
+    ]);
+    sync_stack_section(&mut b_body, &surviving_links, "feat/b");
+    assert!(!b_body.contains("#10"), "{b_body}");
     assert!(
-        updated_b_body
-            .contains("**[#11](https://github.com/acme/repo/pull/11) `feat/b`** <- `main`"),
-        "{updated_b_body}"
+        b_body.contains("**[#11](https://github.com/acme/repo/pull/11) `feat/b`** <- `main`"),
+        "{b_body}"
+    );
+    let b_body_after_first = b_body.clone();
+    sync_stack_section(&mut b_body, &surviving_links, "feat/b");
+    assert_eq!(
+        b_body, b_body_after_first,
+        "idempotent second sync must not alter body"
     );
 
-    assert_eq!(edits[1].number, 12);
-    assert!(!edits[1].base_changed);
-    assert!(edits[1].body_changed);
-    assert!(edits[1].request.base_ref.is_none());
-    let updated_c_body = edits[1].request.body.as_ref().expect("c body updated");
-    assert!(!updated_c_body.contains("#10"), "{updated_c_body}");
-
-    // Second pass with updated state produces zero edits.
-    let synced_two = vec![
-        StackPrSnapshot {
-            current_base_ref: "main".to_owned(),
-            body: Some(updated_b_body.clone()),
-            ..surviving_two[0].clone()
-        },
-        StackPrSnapshot {
-            body: Some(updated_c_body.clone()),
-            ..surviving_two[1].clone()
-        },
-    ];
-    assert!(
-        plan_stack_nav_edits(&synced_two).is_empty(),
-        "idempotent second sync must emit zero edits"
-    );
-
-    // After PR #11 merges too, only PR #12 survives: retarget to `main` and remove stack block.
-    let surviving_one = vec![StackPrSnapshot {
-        base_ref: "main".to_owned(),
-        current_base_ref: "feat/b".to_owned(),
-        body: Some(updated_c_body.clone()),
-        ..surviving_two[1].clone()
-    }];
-    let final_edits = plan_stack_nav_edits(&surviving_one);
-    assert_eq!(final_edits.len(), 1);
-    assert!(final_edits[0].base_changed);
-    assert!(final_edits[0].body_changed);
-    assert!(final_edits[0].nav_removed);
-    assert_eq!(final_edits[0].request.base_ref.as_deref(), Some("main"));
-    assert_eq!(final_edits[0].request.body.as_deref(), Some("Layer C"));
+    sync_stack_section(&mut c_body, &surviving_links, "feat/c");
+    assert!(!c_body.contains("#10"), "{c_body}");
 
     // sync_stack_section removes markers when <= 1 link remains.
-    let mut single_body = updated_c_body.clone();
+    let mut single_body = c_body.clone();
     sync_stack_section(&mut single_body, &initial_links[..1], "feat/c");
     assert_eq!(single_body, "Layer C");
-}
-
-#[test]
-fn failing_checks_and_slice_stack_up_to_behave_as_expected() {
-    let checks = vec![
-        CheckStatus {
-            name: "build".to_owned(),
-            state: "SUCCESS".to_owned(),
-            bucket: "pass".to_owned(),
-            url: String::new(),
-        },
-        CheckStatus {
-            name: "lint".to_owned(),
-            state: "FAILURE".to_owned(),
-            bucket: "fail".to_owned(),
-            url: String::new(),
-        },
-        CheckStatus {
-            name: "docs".to_owned(),
-            state: "PENDING".to_owned(),
-            bucket: "pending".to_owned(),
-            url: String::new(),
-        },
-        CheckStatus {
-            name: "e2e".to_owned(),
-            state: "CANCELLED".to_owned(),
-            bucket: "cancel".to_owned(),
-            url: String::new(),
-        },
-    ];
-    let failed = failing_checks(&checks);
-    let names: Vec<&str> = failed.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, vec!["lint", "e2e"]);
-
-    let rev = ObjectId::from_digest(HashAlgorithm::Sha384, &[7u8; 48]).unwrap();
-    let mk = |head: &str, base: &str| StackEntry {
-        head_ref: head.to_owned(),
-        base_ref: base.to_owned(),
-        revision: rev.clone(),
-        description: String::new(),
-        git_head: None,
-    };
-    let stack = vec![
-        mk("feat/a", "main"),
-        mk("feat/b", "feat/a"),
-        mk("feat/c", "feat/b"),
-    ];
-    let (targeted, upper) = slice_stack_up_to(&stack, Some("feat/b")).expect("slice up-to");
-    assert_eq!(targeted.len(), 2);
-    assert_eq!(upper.len(), 1);
-    assert_eq!(upper[0].head_ref, "feat/c");
-
-    let err = slice_stack_up_to(&stack, Some("feat/missing")).unwrap_err();
-    assert!(err.to_string().contains("feat/missing"));
 }

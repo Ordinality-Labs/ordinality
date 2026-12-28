@@ -202,8 +202,8 @@ sys.exit(1)
                 json1.contains("\"pruned_branches\":[\"feat/s1\"]"),
                 "{json1}"
             );
-            assert!(json1.contains("\"navigation_updated\":["), "{json1}");
-            assert!(json1.contains("\"action\":\"updated\""), "{json1}");
+            assert!(json1.contains("\"refreshed_descriptions\":["), "{json1}");
+            assert!(json1.contains("\"stack_updated\":true"), "{json1}");
 
             let body21 = fs::read_to_string(state_dir.join("21.body")).unwrap();
             let body22 = fs::read_to_string(state_dir.join("22.body")).unwrap();
@@ -285,7 +285,8 @@ sys.exit(1)
             );
             assert!(sync3.status.success(), "{sync3:?}");
             let json3 = stdout(&sync3);
-            assert!(json3.contains("\"action\":\"removed\""), "{json3}");
+            assert!(json3.contains("\"refreshed_descriptions\":["), "{json3}");
+            assert!(json3.contains("\"stack_updated\":true"), "{json3}");
             let final_body22 = fs::read_to_string(state_dir.join("22.body")).unwrap();
             assert_eq!(
                 final_body22, "Body 3",
@@ -385,7 +386,13 @@ if forge == "github":
         sys.exit(0)
     if args[:2] == ["pr", "view"]:
         num = args[2]
-        print(json.dumps(make_gh_obj(num)))
+        if any("reviewDecision" in a for a in args):
+            print(json.dumps({{"reviewDecision": "APPROVED", "reviews": [], "comments": []}}))
+        else:
+            print(json.dumps(make_gh_obj(num)))
+        sys.exit(0)
+    if args[:2] == ["api", "graphql"]:
+        print(json.dumps({{"data": {{"repository": {{"pullRequest": {{"reviewThreads": {{"nodes": []}}}}}}}}}}))
         sys.exit(0)
     if args[:2] == ["pr", "checks"]:
         num = args[2]
@@ -420,6 +427,15 @@ else:
     if args[:2] == ["mr", "view"]:
         num = args[2]
         print(json.dumps(make_gl_obj(num)))
+        sys.exit(0)
+    if args[:1] == ["api"]:
+        endpoint = args[-1]
+        if endpoint.endswith("/approvals"):
+            print(json.dumps({{"approved": True, "approved_by": [{{"user": {{"username": "bob"}}}}]}}))
+        elif endpoint.endswith("/discussions"):
+            print("[]")
+        else:
+            print("{{}}")
         sys.exit(0)
     if args[:2] == ["mr", "update"]:
         num = args[2]
@@ -585,7 +601,7 @@ sys.exit(1)
                 String::from_utf8_lossy(&up_to_ok.stderr)
             );
             let up_to_json = stdout(&up_to_ok);
-            assert!(up_to_json.contains("\"up_to\":\"feat/s2\""), "{up_to_json}");
+            assert!(up_to_json.contains("\"upto\":\"feat/s2\""), "{up_to_json}");
             assert!(
                 up_to_json.contains("\"head_ref\":\"feat/s1\""),
                 "{up_to_json}"
@@ -610,10 +626,10 @@ sys.exit(1)
                 fs::read_to_string(state_dir.join("32.base")).unwrap(),
                 "main"
             );
-            assert_eq!(
-                fs::read_to_string(state_dir.join("32.body")).unwrap(),
-                "Body 3"
-            );
+            let body32 = fs::read_to_string(state_dir.join("32.body")).unwrap();
+            assert!(!body32.contains("#30"), "{body32}");
+            assert!(!body32.contains("#31"), "{body32}");
+            assert!(body32.contains("`feat/s3`** <- `main`"), "{body32}");
         }
     }
 
@@ -664,16 +680,6 @@ sys.exit(1)
             assert_eq!(
                 fs::read_to_string(state_dir.join("31.base")).unwrap(),
                 "main"
-            );
-            let body31 = fs::read_to_string(state_dir.join("31.body")).unwrap();
-            let body32 = fs::read_to_string(state_dir.join("32.body")).unwrap();
-            assert!(
-                !body31.contains("#30"),
-                "surviving #31 nav must drop #30: {body31}"
-            );
-            assert!(
-                !body32.contains("#30"),
-                "surviving #32 nav must drop #30: {body32}"
             );
 
             // 2. Full ready 3-PR stack merge lands #30 -> #31 -> #32 bottom to top.

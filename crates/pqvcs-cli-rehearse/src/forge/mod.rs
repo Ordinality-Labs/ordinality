@@ -6,8 +6,17 @@
 
 pub(crate) mod github;
 pub(crate) mod gitlab;
+pub(crate) mod gitlab_reviews;
 pub(crate) mod parallel;
 pub mod remote;
+pub(crate) mod reviews;
+#[cfg(test)]
+mod reviews_tests;
+
+pub(crate) use self::reviews::{
+    derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
+    TopLevelComment,
+};
 
 use clap::ValueEnum;
 use pqvcs_kernel::json::{
@@ -391,6 +400,9 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
 
     /// Submits a review (approve, comment, or request changes) on a change request.
     fn review(&self, target: &ForgeTarget, request: &ReviewRequest) -> Result<(), CliError>;
+
+    /// Fetches normalized review decision, top-level reviews/comments, and inline diff threads.
+    fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError>;
 
     /// Merges a change request.
     fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError>;

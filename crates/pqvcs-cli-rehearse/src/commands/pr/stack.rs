@@ -11,7 +11,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
-use crate::forge::{ChangeRequestSummary, EditChangeRequest};
+use crate::forge::ChangeRequestSummary;
 use crate::git::binary::Git;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
@@ -406,33 +406,6 @@ pub(super) fn select_best_pr(items: &[ChangeRequestSummary]) -> Option<&ChangeRe
         .or_else(|| items.iter().max_by_key(|item| item.number))
 }
 
-/// Snapshot of one surviving open PR/MR in a stack used to compute combined
-/// base-branch retargeting and stack navigation body edits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct StackPrSnapshot {
-    pub(super) number: u64,
-    pub(super) head_ref: String,
-    /// Desired target/base branch after reparenting.
-    pub(super) base_ref: String,
-    /// Current target/base branch recorded on the forge.
-    pub(super) current_base_ref: String,
-    pub(super) url: String,
-    /// Current PR/MR body fetched from the forge (`None` if unavailable).
-    pub(super) body: Option<String>,
-}
-
-/// Planned combined `adapter.edit` operation for one surviving stack PR/MR.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct StackPrEdit {
-    pub(super) number: u64,
-    pub(super) head_ref: String,
-    pub(super) base_ref: String,
-    pub(super) base_changed: bool,
-    pub(super) body_changed: bool,
-    pub(super) nav_removed: bool,
-    pub(super) request: EditChangeRequest,
-}
-
 /// Builds deterministic bottom-to-top [`StackLink`] entries from `(number, head_ref, base_ref, url)` tuples.
 pub(super) fn build_stack_links<'a, I>(items: I) -> Vec<StackLink>
 where
@@ -447,51 +420,6 @@ where
             url: url.to_owned(),
         })
         .collect()
-}
-
-/// Plans combined base-retarget and stack-navigation body edits for surviving
-/// open stack PRs/MRs. Skips any PR whose `base_ref` and rendered body are both unchanged.
-pub(super) fn plan_stack_nav_edits(items: &[StackPrSnapshot]) -> Vec<StackPrEdit> {
-    let links = build_stack_links(items.iter().map(|item| {
-        (
-            item.number,
-            item.head_ref.as_str(),
-            item.base_ref.as_str(),
-            item.url.as_str(),
-        )
-    }));
-    let nav_removed = links.len() <= 1;
-
-    let mut edits = Vec::new();
-    for item in items {
-        if item.number == 0 {
-            continue;
-        }
-        let base_changed = item.current_base_ref != item.base_ref;
-        let updated_body = item.body.as_deref().and_then(|current_body| {
-            let mut desired = current_body.to_owned();
-            sync_stack_section(&mut desired, &links, &item.head_ref);
-            (desired != current_body).then_some(desired)
-        });
-        let body_changed = updated_body.is_some();
-        if base_changed || body_changed {
-            edits.push(StackPrEdit {
-                number: item.number,
-                head_ref: item.head_ref.clone(),
-                base_ref: item.base_ref.clone(),
-                base_changed,
-                body_changed,
-                nav_removed: body_changed && nav_removed,
-                request: EditChangeRequest {
-                    number: item.number,
-                    base_ref: base_changed.then(|| item.base_ref.clone()),
-                    body: updated_body,
-                    ..EditChangeRequest::default()
-                },
-            });
-        }
-    }
-    edits
 }
 
 /// Planned sync disposition for one branch in a local stack.

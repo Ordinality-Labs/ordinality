@@ -35,8 +35,16 @@ history or Git moves.
   repository-local preferences (`agent.profile.<name>.*`).
 - `--name <name>`: workload ID `local:<name>` (1 to 64 printable ASCII bytes;
   defaults to configured preference or `agent`).
-- `--hours <h>`: delegation lifetime from `1` to `168` hours (defaults to
-  configured preference or `8`).
+- `--hours <h>`: delegation lifetime from `1` to `168` hours (backward-compatible
+  alias for `--ttl`; conflicts with `--ttl`; defaults to configured preference
+  or `8`).
+- `--ttl <duration>`: delegation lifetime supporting `s`, `m`, and `h` units
+  from `1s` to `168h` (conflicts with `--hours`; defaults to configured
+  preference or `8h`).
+- `--timeout <duration>`: maximum wall-clock runtime for the child command,
+  supporting `s`, `m`, and `h` units (for example `30s`, `15m`, `2h`).
+- `--on-scope-violation <mode>`: action when the run ends with out-of-scope
+  edits (`revert` or `keep`; defaults to configured preference or `revert`).
 - `--scope <glob>`: allowed repository-relative path glob (repeatable; defaults
   to configured preference or `**`).
 - `--deny-path <glob>`: denied repository-relative path glob that overrides
@@ -104,11 +112,23 @@ timeline (5):
 ```
 
 You can also pass `--stat` or `--patch` to `ord agent show`, inspect diffs with
-`ord agent diff <run-prefix>`, or roll back an entire run in one command:
+`ord agent diff <run-prefix>`, interactively review and keep selected hunks
+(optionally promoting them straight into a Device-signed saved revision), or
+roll back an entire run in one command:
 
 ```console
+$ ord agent review f7a21458 --save -m "feat: add helper"
+$ ord agent review f7a21458 --dry-run
 $ ord undo --run f7a21458 --yes
 ```
+
+`ord agent review <run-prefix>` accepts optional `<path>...` filters,
+`--exclude <path>` (repeatable), `--save`, `-m`/`--message <text>` (implies
+`--save`), and `-n`/`--dry-run` (also usable with `--json`). Rejected hunks are
+reverted via a Device-signed `UNDO_RUN` operation (using 3-way merge or
+first-class conflicts if later human edits touched the same paths) while
+keeping all original `Agent_Key` run operations intact for `ord verify` and
+`ord provenance`.
 
 ---
 
