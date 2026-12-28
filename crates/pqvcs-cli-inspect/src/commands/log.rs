@@ -41,7 +41,7 @@ use super::diff::PatchRenderMode;
 #[cfg(test)]
 use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
-use super::tree_path::{self, TreeEntry};
+use super::tree_path;
 use super::RunContext;
 use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
@@ -58,9 +58,12 @@ use crate::trust::TrustStore;
 use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
+mod follow;
 mod format;
 mod stream;
 mod template;
+
+use follow::FollowRevisionPaths;
 
 use template::LOG_AFTER_HELP;
 
@@ -74,8 +77,6 @@ use format::{
 };
 pub(crate) use format::{format_stat_bar, read_workload};
 pub use format::{GraphStyleArg, LogFormat};
-
-use super::rev_order::ensure_change_cached;
 
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 /// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
@@ -162,6 +163,9 @@ pub struct LogArgs {
     /// Reverse output order (oldest first).
     #[arg(long)]
     pub reverse: bool,
+    /// Follow file history across renames (requires a single PATH).
+    #[arg(long, conflicts_with = "ops")]
+    pub follow: bool,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -175,6 +179,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() && args.format != LogFormat::Text {
         return Err(CliError::InvalidUsage(
             "--json cannot be combined with non-text --format".to_owned(),
+        ));
+    }
+    if args.follow && args.paths.len() != 1 {
+        return Err(CliError::InvalidUsage(
+            "--follow requires exactly one path".to_owned(),
         ));
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
@@ -283,6 +292,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         patch: args.patch,
         patch_mode,
         reverse: args.reverse,
+        follow: args.follow,
         json: ctx.is_json(),
         paths: &paths,
     };
@@ -310,6 +320,7 @@ struct RevisionQuery<'a> {
     patch: bool,
     patch_mode: PatchRenderMode,
     reverse: bool,
+    follow: bool,
     json: bool,
     paths: &'a [Vec<Vec<u8>>],
 }
@@ -542,7 +553,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Loads the Git revision-to-commit mapping read-only, reusing
     /// `.ord/git/mapping-cache` in O(1) when current.
-    fn ensure_git_mapping(&mut self) -> Result<&Mapping, CliError> {
+    pub(super) fn ensure_git_mapping(&mut self) -> Result<&Mapping, CliError> {
         self.ensure_git_mapping_inner(None)
     }
 
@@ -688,9 +699,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         changes: &mut HashMap<ObjectId, Change>,
         view: Option<&View>,
         query: &RevisionQuery<'_>,
+        follow_paths: Option<&HashMap<ObjectId, FollowRevisionPaths>>,
     ) -> Result<String, CliError> {
         if query.json {
-            return self.render_revisions_json(ordered, effective_parents, changes, view, query);
+            return self.render_revisions_json(
+                ordered,
+                effective_parents,
+                changes,
+                view,
+                query,
+                follow_paths,
+            );
         }
 
         let want_details = query.stat || query.name_status || query.patch;
@@ -698,12 +717,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let style = self.presentation.style();
         if want_details {
-            let patch_filters: Vec<Vec<u8>> =
+            let default_patch_filters: Vec<Vec<u8>> =
                 query.paths.iter().map(|comps| comps.join(&b'/')).collect();
             for id in ordered {
                 let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
+                let follow_info = follow_paths.and_then(|map| map.get(id));
+                let follow_filter = follow_info.map(FollowRevisionPaths::filter_paths);
                 let mut details = if query.stat || query.name_status {
                     revision_file_details(
                         self.repo,
@@ -712,18 +733,22 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         &mut tree_cache,
                         query.name_status,
                         query.stat,
+                        follow_filter.as_deref(),
                         style,
                     )?
                 } else {
                     Vec::new()
                 };
                 if query.patch {
+                    let patch_filters = follow_filter.as_deref().unwrap_or(&default_patch_filters);
+                    let find_renames = follow_info.and_then(FollowRevisionPaths::find_renames);
                     let patch_lines = revision_patch_lines(
                         self.repo,
                         self.store,
                         &change,
                         changes,
-                        &patch_filters,
+                        patch_filters,
+                        find_renames,
                         style,
                         query.patch_mode,
                     )?;
@@ -1199,56 +1224,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     }
 }
 
-/// Whether `id` changed at least one path in `paths` relative to every parent.
-fn matches_paths(
-    repo: &Repo,
-    store: &impl ObjectStore,
-    id: &ObjectId,
-    paths: &[Vec<Vec<u8>>],
-    changes: &mut HashMap<ObjectId, Change>,
-    path_cache: &mut HashMap<ObjectId, Vec<TreeEntry>>,
-) -> Result<bool, CliError> {
-    let Some((tree, parents)) = changes
-        .get(id)
-        .map(|change| (change.tree.clone(), change.parents.clone()))
-    else {
-        return Ok(false);
-    };
-    let here = cached_lookup_paths(repo, &tree, paths, path_cache)?;
-    if parents.is_empty() {
-        return Ok(here.iter().any(Option::is_some));
-    }
-    for parent_id in &parents {
-        ensure_change_cached(store, parent_id, changes)?;
-        let Some(parent_tree) = changes.get(parent_id).map(|p| p.tree.clone()) else {
-            continue;
-        };
-        let before = cached_lookup_paths(repo, &parent_tree, paths, path_cache)?;
-        if !here.iter().zip(&before).any(|(h, b)| h != b) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// Looks up every requested path in `root`, caching results by tree ID.
-fn cached_lookup_paths(
-    repo: &Repo,
-    root: &ObjectId,
-    paths: &[Vec<Vec<u8>>],
-    cache: &mut HashMap<ObjectId, Vec<TreeEntry>>,
-) -> Result<Vec<TreeEntry>, CliError> {
-    if let Some(entries) = cache.get(root) {
-        return Ok(entries.clone());
-    }
-    let entries: Vec<TreeEntry> = paths
-        .iter()
-        .map(|names| tree_path::lookup(repo, root, names))
-        .collect::<Result<_, _>>()?;
-    cache.insert(root.clone(), entries.clone());
-    Ok(entries)
-}
-
 impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
     fn author_fields(&mut self, id: &ObjectId) -> Result<Vec<String>, CliError> {
         let signer = self.revision_signer(id);
@@ -1319,6 +1294,7 @@ fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
 
 /// Computes read-only `--name-status` and/or `--stat` summary lines for `change`,
 /// comparing against its first parent (or an empty tree for root revisions).
+#[allow(clippy::too_many_arguments)]
 fn revision_file_details(
     repo: &Repo,
     change: &Change,
@@ -1326,6 +1302,7 @@ fn revision_file_details(
     tree_cache: &mut TreeCache<'_>,
     show_name_status: bool,
     show_stat: bool,
+    path_filter: Option<&[Vec<u8>]>,
     style: Style,
 ) -> Result<Vec<String>, CliError> {
     let diff = if let Some(parent_id) = change.parents.first() {
@@ -1355,6 +1332,11 @@ fn revision_file_details(
 
     let mut changed: Vec<ChangedFile<'_>> = Vec::new();
     for (path, entry) in &diff {
+        if let Some(allowed) = path_filter
+            && !allowed.iter().any(|p| p == path)
+        {
+            continue;
+        }
         let b = entry.old.as_ref();
         let a = entry.new.as_ref();
         if b == a {

@@ -20,17 +20,19 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod ignore_revs;
 mod search;
 
 pub use search::search;
 #[cfg(test)]
 use search::{highlight_search_line, search_file_streaming, stream_text_lines};
 
+use pqvcs_cli_engine::commands::diff_core::DEFAULT_RENAME_THRESHOLD;
 #[cfg(test)]
 use pqvcs_cli_engine::commands::file_blame::{blame_dag, split_blame_lines as split_lines};
 use pqvcs_cli_engine::commands::file_blame::{
-    blame_dag_runs, count_blame_lines, iter_blame_lines, BlamePath, BlameRun, BlameRuns, BlobCache,
-    BLAME_BLOB_CACHE_BUDGET_BYTES,
+    blame_dag_runs, count_blame_lines, iter_blame_lines, BlameOptions, BlamePath, BlameRun,
+    BlameRuns, BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES,
 };
 
 use clap::{Args, Subcommand};
@@ -81,6 +83,25 @@ pub struct FileAnnotateArgs {
     /// Restrict output to an inclusive 1-based line range `START,END`.
     #[arg(short = 'L', value_name = "START,END")]
     pub lines: Option<String>,
+    /// Ignore all whitespace differences when attributing lines.
+    #[arg(short = 'w', long = "ignore-all-space")]
+    pub ignore_all_space: bool,
+    /// Ignore changes made by REV when attributing lines (repeatable).
+    #[arg(long = "ignore-rev", value_name = "REV", action = clap::ArgAction::Append)]
+    pub ignore_revs: Vec<String>,
+    /// Load revisions to ignore from FILE (pass `""` to disable `blame.ignoreRevsFile`).
+    #[arg(long = "ignore-revs-file", value_name = "FILE")]
+    pub ignore_revs_file: Option<std::ffi::OsString>,
+    /// Follow file renames using similarity percentage 0..=100 (default 50).
+    #[arg(
+        long = "find-renames",
+        value_name = "PERCENT",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "50",
+        value_parser = clap::value_parser!(u8).range(0..=100)
+    )]
+    pub find_renames: Option<u8>,
     /// Path to the file to annotate.
     pub path: PathBuf,
 }
@@ -186,6 +207,21 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
     )?;
+    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
+    let ignore_revs = ignore_revs::resolve_ignore_revs(
+        &repo,
+        &idx,
+        &mut listing,
+        &prefs,
+        ctx.work_dir(),
+        &args.ignore_revs,
+        args.ignore_revs_file.as_deref().map(Path::new),
+    )?;
+    let blame_options = BlameOptions {
+        ignore_all_space: args.ignore_all_space,
+        ignore_revs,
+        find_renames: Some(args.find_renames.unwrap_or(DEFAULT_RENAME_THRESHOLD)),
+    };
     let prepared = prepare_annotate(
         &repo,
         &idx,
@@ -193,6 +229,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         &names,
         args.revision.as_deref(),
         range,
+        &blame_options,
     )?;
     if ctx.is_json() {
         let rev_hex = hex::encode(prepared.rev_id.digest());
@@ -209,6 +246,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
                         let Some(meta) = prepared.rev_meta.get(run.rev_idx) else {
                             continue;
                         };
+                        let orig_path = prepared.attributed.orig_path(run.rev_idx);
                         for offset in 0..run.len {
                             let line_no = prepared
                                 .start_idx
@@ -224,6 +262,10 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
                                 line.field_u64("time", meta.time);
                                 line.field_str("timestamp", &meta.timestamp);
                                 line.field_str("signer", &meta.signer);
+                                if let Some(orig) = orig_path {
+                                    let orig_str = bytes_to_json_str(orig);
+                                    line.field_str("original_path", &orig_str);
+                                }
                                 line.field_str("content", &content);
                             });
                         }
@@ -254,6 +296,7 @@ fn prepare_annotate<S: ObjectStore>(
     names: &[Vec<u8>],
     revision: Option<&str>,
     range: Option<(usize, usize)>,
+    options: &BlameOptions,
 ) -> Result<PreparedAnnotate, CliError> {
     let rev_id = resolve_revision(repo, idx, revision)?;
     let mut change_cache: HashMap<ObjectId, Rc<Change>> = HashMap::new();
@@ -306,6 +349,7 @@ fn prepare_annotate<S: ObjectStore>(
             &rev_id,
             BlamePath { names, folding },
             0..0,
+            options,
         )?
     } else {
         let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
@@ -318,6 +362,7 @@ fn prepare_annotate<S: ObjectStore>(
             &rev_id,
             BlamePath { names, folding },
             start_idx..end_exclusive,
+            options,
         )?
     };
 
@@ -462,7 +507,11 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
     range: Option<(usize, usize)>,
     as_json: bool,
 ) -> Result<String, CliError> {
-    let prepared = prepare_annotate(repo, idx, listing, names, revision, range)?;
+    let options = BlameOptions {
+        find_renames: Some(DEFAULT_RENAME_THRESHOLD),
+        ..BlameOptions::default()
+    };
+    let prepared = prepare_annotate(repo, idx, listing, names, revision, range, &options)?;
     let path_bytes = join_names(names);
     if as_json {
         let rev_hex = hex::encode(prepared.rev_id.digest());
@@ -478,6 +527,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
                         let Some(meta) = prepared.rev_meta.get(run.rev_idx) else {
                             continue;
                         };
+                        let orig_path = prepared.attributed.orig_path(run.rev_idx);
                         for offset in 0..run.len {
                             let line_no = prepared
                                 .start_idx
@@ -493,6 +543,10 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
                                 line.field_u64("time", meta.time);
                                 line.field_str("timestamp", &meta.timestamp);
                                 line.field_str("signer", &meta.signer);
+                                if let Some(orig) = orig_path {
+                                    let orig_str = bytes_to_json_str(orig);
+                                    line.field_str("original_path", &orig_str);
+                                }
                                 line.field_str("content", &content);
                             });
                         }

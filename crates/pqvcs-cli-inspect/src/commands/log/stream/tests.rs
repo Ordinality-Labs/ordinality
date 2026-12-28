@@ -58,6 +58,7 @@ fn base_query<'a>(limit: usize, revision: Option<&'a str>) -> RevisionQuery<'a> 
         patch: false,
         patch_mode: PatchRenderMode::Raw,
         reverse: false,
+        follow: false,
         json: false,
         paths: &[],
     }

@@ -182,6 +182,7 @@ fn single_pass_match_and_highlight_spans_matches_highlight_search_line() {
 
 mod dag_tests {
     use std::cell::RefCell;
+    use std::collections::HashSet;
 
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::hash::HashAlgorithm;
@@ -552,6 +553,7 @@ mod dag_tests {
                 folding: crate::wc::portable::NameFolding::default(),
             },
             0..6,
+            &BlameOptions::default(),
         )
         .unwrap();
 
@@ -574,5 +576,300 @@ mod dag_tests {
             let streamed: Vec<&[u8]> = iter_blame_lines(sample).collect();
             assert_eq!(streamed, expected);
         }
+    }
+
+    #[test]
+    fn blame_dag_runs_follows_exact_and_fuzzy_chained_renames_and_tracks_orig_path() {
+        let store = PerObjectCountingStore::new();
+
+        // r1: old.txt with 4 lines.
+        let b1 = put_blob(&store, b"alpha\nbeta\ngamma\ndelta\n");
+        let t1 = put_tree(&store, &[(b"old.txt", EntryKind::File, &b1)]);
+        let r1 = put_change(&store, 1, &[], &t1, 1_000);
+
+        // r2: exact rename old.txt -> mid.txt.
+        let t2 = put_tree(&store, &[(b"mid.txt", EntryKind::File, &b1)]);
+        let r2 = put_change(&store, 2, &[&r1], &t2, 2_000);
+
+        // r3: fuzzy rename mid.txt -> sub/new.txt with one line edited (75% similarity).
+        let b3 = put_blob(&store, b"alpha\nBETA-EDITED\ngamma\ndelta\n");
+        let sub_tree = put_tree(&store, &[(b"new.txt", EntryKind::File, &b3)]);
+        let t3 = put_tree(&store, &[(b"sub", EntryKind::Directory, &sub_tree)]);
+        let r3 = put_change(&store, 3, &[&r2], &t3, 3_000);
+
+        let names = vec![b"sub".to_vec(), b"new.txt".to_vec()];
+        let run_blame = |threshold: Option<u8>| {
+            let mut change_cache = HashMap::new();
+            let mut tree_cache = TreeCache::new(&store);
+            let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
+            let opts = BlameOptions {
+                find_renames: threshold,
+                ..BlameOptions::default()
+            };
+            blame_dag_runs(
+                &store,
+                &mut change_cache,
+                &mut tree_cache,
+                &mut blob_cache,
+                &r3,
+                BlamePath {
+                    names: &names,
+                    folding: crate::wc::portable::NameFolding::default(),
+                },
+                0..4,
+                &opts,
+            )
+            .unwrap()
+        };
+
+        // With 50% threshold, lines 0, 2, 3 trace back through mid.txt -> old.txt to r1;
+        // line 1 stays at r3 with orig_path == None.
+        let runs = run_blame(Some(50));
+        let mut by_line: Vec<(ObjectId, Option<Vec<u8>>)> = Vec::new();
+        for run in runs.runs() {
+            let rev = runs.revs()[run.rev_idx].clone();
+            let orig = runs.orig_path(run.rev_idx).map(|p| p.to_vec());
+            for _ in 0..run.len {
+                by_line.push((rev.clone(), orig.clone()));
+            }
+        }
+        assert_eq!(
+            by_line,
+            vec![
+                (r1.clone(), Some(b"old.txt".to_vec())),
+                (r3.clone(), None),
+                (r1.clone(), Some(b"old.txt".to_vec())),
+                (r1.clone(), Some(b"old.txt".to_vec())),
+            ]
+        );
+
+        // With 95% threshold, the 75% fuzzy rename mid.txt -> sub/new.txt is NOT followed.
+        let strict_runs = run_blame(Some(95));
+        assert_eq!(strict_runs.runs().len(), 1);
+        assert_eq!(strict_runs.revs()[strict_runs.runs()[0].rev_idx], r3);
+        assert_eq!(strict_runs.orig_path(strict_runs.runs()[0].rev_idx), None);
+
+        // With rename detection disabled (None), all lines stop at r3.
+        let disabled_runs = run_blame(None);
+        assert_eq!(disabled_runs.runs().len(), 1);
+        assert_eq!(disabled_runs.revs()[disabled_runs.runs()[0].rev_idx], r3);
+    }
+
+    #[test]
+    fn blame_dag_runs_ignore_all_space_attributes_whitespace_edits_to_parent() {
+        let store = PerObjectCountingStore::new();
+
+        let b1 = put_blob(&store, b"fn main() {\n    let x = 1;\n}\n");
+        let t1 = put_tree(&store, &[(b"ws.rs", EntryKind::File, &b1)]);
+        let r1 = put_change(&store, 1, &[], &t1, 1_000);
+
+        // r2 changes only indentation/spaces on line 2, and changes content on line 3.
+        let b2 = put_blob(&store, b"fn main() {\n\t\tlet   x=1;\n} // end\n");
+        let t2 = put_tree(&store, &[(b"ws.rs", EntryKind::File, &b2)]);
+        let r2 = put_change(&store, 2, &[&r1], &t2, 2_000);
+
+        let names = vec![b"ws.rs".to_vec()];
+        let run_blame = |ignore_all_space: bool| {
+            let mut change_cache = HashMap::new();
+            let mut tree_cache = TreeCache::new(&store);
+            let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
+            let opts = BlameOptions {
+                ignore_all_space,
+                ..BlameOptions::default()
+            };
+            let runs = blame_dag_runs(
+                &store,
+                &mut change_cache,
+                &mut tree_cache,
+                &mut blob_cache,
+                &r2,
+                BlamePath {
+                    names: &names,
+                    folding: crate::wc::portable::NameFolding::default(),
+                },
+                0..3,
+                &opts,
+            )
+            .unwrap();
+            let mut out = Vec::new();
+            for run in runs.runs() {
+                for _ in 0..run.len {
+                    out.push(runs.revs()[run.rev_idx].clone());
+                }
+            }
+            out
+        };
+
+        assert_eq!(run_blame(false), vec![r1.clone(), r2.clone(), r2.clone()]);
+        assert_eq!(run_blame(true), vec![r1.clone(), r1, r2]);
+    }
+
+    #[test]
+    fn blame_dag_runs_ignore_revs_forwards_edits_splits_collapses_and_root_fallback() {
+        let store = PerObjectCountingStore::new();
+
+        // r1: base lines
+        let b1 = put_blob(
+            &store,
+            b"keep1\nold_a\nsep\nold_b1\nold_b2\nold_b3\nkeep2\n",
+        );
+        let t1 = put_tree(&store, &[(b"fmt.txt", EntryKind::File, &b1)]);
+        let r1 = put_change(&store, 1, &[], &t1, 1_000);
+
+        // r2: edits old_a so we can verify 1->3 split forwards all 3 lines to r2,
+        // and edits old_b2 so we can verify 3->1 collapse forwards to old_b1 (r1).
+        let b2 = put_blob(
+            &store,
+            b"keep1\nold_a_r2\nsep\nold_b1\nold_b2_r2\nold_b3\nkeep2\n",
+        );
+        let t2 = put_tree(&store, &[(b"fmt.txt", EntryKind::File, &b2)]);
+        let r2 = put_change(&store, 2, &[&r1], &t2, 2_000);
+
+        // r3 (ignored):
+        // - splits old_a_r2 (1 line) -> new_a1, new_a2, new_a3 (3 lines)
+        // - collapses old_b1..old_b3 (3 lines) -> merged_b (1 line)
+        // - pure insertion after keep2 -> pure_ins (forwards to adjacent parent line keep2)
+        let b3 = put_blob(
+            &store,
+            b"keep1\nnew_a1\nnew_a2\nnew_a3\nsep\nmerged_b\nkeep2\npure_ins\n",
+        );
+        let t3 = put_tree(&store, &[(b"fmt.txt", EntryKind::File, &b3)]);
+        let r3 = put_change(&store, 3, &[&r2], &t3, 3_000);
+
+        let names = vec![b"fmt.txt".to_vec()];
+        let mut ignore_revs = HashSet::new();
+        ignore_revs.insert(r3.clone());
+        let opts = BlameOptions {
+            ignore_revs,
+            ..BlameOptions::default()
+        };
+
+        let mut change_cache = HashMap::new();
+        let mut tree_cache = TreeCache::new(&store);
+        let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
+        let runs = blame_dag_runs(
+            &store,
+            &mut change_cache,
+            &mut tree_cache,
+            &mut blob_cache,
+            &r3,
+            BlamePath {
+                names: &names,
+                folding: crate::wc::portable::NameFolding::default(),
+            },
+            0..8,
+            &opts,
+        )
+        .unwrap();
+
+        let mut attributed = Vec::new();
+        for run in runs.runs() {
+            for _ in 0..run.len {
+                attributed.push(runs.revs()[run.rev_idx].clone());
+            }
+        }
+        assert_eq!(
+            attributed,
+            vec![
+                r1.clone(), // keep1
+                r2.clone(), // new_a1 -> old_a_r2
+                r2.clone(), // new_a2 -> old_a_r2
+                r2,         // new_a3 -> old_a_r2
+                r1.clone(), // sep
+                r1.clone(), // merged_b -> old_b1
+                r1.clone(), // keep2
+                r1.clone(), // pure_ins -> adjacent keep2
+            ]
+        );
+
+        // Ignoring the root commit itself has no parent to forward to, so lines stay at r1.
+        let mut root_ignore = HashSet::new();
+        root_ignore.insert(r1.clone());
+        let root_opts = BlameOptions {
+            ignore_revs: root_ignore,
+            ..BlameOptions::default()
+        };
+        let root_runs = blame_dag_runs(
+            &store,
+            &mut change_cache,
+            &mut tree_cache,
+            &mut blob_cache,
+            &r1,
+            BlamePath {
+                names: &names,
+                folding: crate::wc::portable::NameFolding::default(),
+            },
+            0..7,
+            &root_opts,
+        )
+        .unwrap();
+        assert_eq!(root_runs.runs().len(), 1);
+        assert_eq!(root_runs.revs()[root_runs.runs()[0].rev_idx], r1);
+    }
+
+    #[test]
+    fn blame_dag_runs_handles_diamond_merge_across_rename() {
+        let store = PerObjectCountingStore::new();
+
+        // r_base: old.txt
+        let b_base = put_blob(&store, b"base1\nbase2\nbase3\n");
+        let t_base = put_tree(&store, &[(b"old.txt", EntryKind::File, &b_base)]);
+        let r_base = put_change(&store, 1, &[], &t_base, 1_000);
+
+        // Branch A: renames old.txt -> new.txt and edits line 2.
+        let b_a = put_blob(&store, b"base1\nbranch_a\nbase3\n");
+        let t_a = put_tree(&store, &[(b"new.txt", EntryKind::File, &b_a)]);
+        let r_a = put_change(&store, 2, &[&r_base], &t_a, 2_000);
+
+        // Branch B: keeps old.txt and edits line 3.
+        let b_b = put_blob(&store, b"base1\nbase2\nbranch_b\n");
+        let t_b = put_tree(&store, &[(b"old.txt", EntryKind::File, &b_b)]);
+        let r_b = put_change(&store, 3, &[&r_base], &t_b, 3_000);
+
+        // Merge: new.txt combines both edits.
+        let b_m = put_blob(&store, b"base1\nbranch_a\nbranch_b\n");
+        let t_m = put_tree(&store, &[(b"new.txt", EntryKind::File, &b_m)]);
+        let r_merge = put_change(&store, 4, &[&r_a, &r_b], &t_m, 4_000);
+
+        let names = vec![b"new.txt".to_vec()];
+        let mut change_cache = HashMap::new();
+        let mut tree_cache = TreeCache::new(&store);
+        let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
+        let opts = BlameOptions {
+            find_renames: Some(50),
+            ..BlameOptions::default()
+        };
+
+        let runs = blame_dag_runs(
+            &store,
+            &mut change_cache,
+            &mut tree_cache,
+            &mut blob_cache,
+            &r_merge,
+            BlamePath {
+                names: &names,
+                folding: crate::wc::portable::NameFolding::default(),
+            },
+            0..3,
+            &opts,
+        )
+        .unwrap();
+
+        let mut by_line = Vec::new();
+        for run in runs.runs() {
+            let rev = runs.revs()[run.rev_idx].clone();
+            let orig = runs.orig_path(run.rev_idx).map(|p| p.to_vec());
+            for _ in 0..run.len {
+                by_line.push((rev.clone(), orig.clone()));
+            }
+        }
+        assert_eq!(
+            by_line,
+            vec![
+                (r_base, Some(b"old.txt".to_vec())),
+                (r_a, None),
+                (r_b, Some(b"old.txt".to_vec())),
+            ]
+        );
     }
 }

@@ -13,7 +13,7 @@
     "crates/pqvcs-cli-git/src/git/import.rs": 1606,
     "crates/pqvcs-cli-git/src/git/refs.rs": 1359,
     "crates/pqvcs-cli-git/src/git/sync.rs": 1838,
-    "crates/pqvcs-cli-inspect/src/commands/log.rs": 1462,
+    "crates/pqvcs-cli-inspect/src/commands/log.rs": 1444,
     "crates/pqvcs-cli-inspect/src/commands/verify.rs": 1171,
     "crates/pqvcs-cli-mutate/src/commands/resolve.rs": 1794,
     "crates/pqvcs-cli-proof/src/commands/proof_create.rs": 1130,

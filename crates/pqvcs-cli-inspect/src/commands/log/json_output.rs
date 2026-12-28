@@ -18,6 +18,7 @@ use crate::wc::merge::split_lines;
 use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
+use super::follow::FollowRevisionPaths;
 use super::{
     collect_conflicts, format_time, normalize_op_type, type_name, ChangeStatus, Listing, OpsQuery,
     RevisionQuery, LOG_JSON_SCHEMA, MAX_STAT_BLOB_BYTES,
@@ -96,6 +97,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         changes: &mut HashMap<ObjectId, Change>,
         view: Option<&View>,
         query: &RevisionQuery<'_>,
+        follow_paths: Option<&HashMap<ObjectId, FollowRevisionPaths>>,
     ) -> Result<String, CliError> {
         let mut tree_cache = TreeCache::new(self.store);
         let conflict_by_rev = collect_conflicts(&mut tree_cache, ordered, changes);
@@ -125,12 +127,16 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
+                let filter = follow_paths
+                    .and_then(|map| map.get(id))
+                    .map(FollowRevisionPaths::filter_paths);
                 let summary = revision_file_summary(
                     self.repo,
                     &change,
                     changes,
                     &mut tree_cache,
                     query.stat,
+                    filter.as_deref(),
                 )?;
                 file_summaries.insert(id.clone(), summary);
             }
@@ -300,6 +306,7 @@ fn revision_file_summary(
     changes: &mut HashMap<ObjectId, Change>,
     tree_cache: &mut TreeCache<'_>,
     include_stat: bool,
+    path_filter: Option<&[Vec<u8>]>,
 ) -> Result<RevisionFileSummary, CliError> {
     let diff = if let Some(parent_id) = change.parents.first() {
         let parent_tree = if let Some(parent) = changes.get(parent_id) {
@@ -326,6 +333,11 @@ fn revision_file_summary(
     let mut total_ins = 0usize;
     let mut total_del = 0usize;
     for (path, entry) in &diff {
+        if let Some(allowed) = path_filter
+            && !allowed.iter().any(|p| p == path)
+        {
+            continue;
+        }
         let b = entry.old.as_ref();
         let a = entry.new.as_ref();
         if b == a {

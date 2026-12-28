@@ -20,11 +20,11 @@ use super::super::rev_order::{
     ensure_change_cached, resolve_effective_parents, topo_sort_revisions,
 };
 use super::super::tree_path::TreeEntry;
+use super::follow::{matches_paths, FollowRevisionPaths, FollowTracker};
 use super::format::{classify_node, revision_patch_lines};
 use super::template::TemplateState;
 use super::{
-    empty_revisions_output, matches_paths, revision_file_details, Listing, RevisionQuery,
-    RowDecorations,
+    empty_revisions_output, revision_file_details, Listing, RevisionQuery, RowDecorations,
 };
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
@@ -204,6 +204,15 @@ impl<S: ObjectStore> Listing<'_, S> {
         let author_needle = query.author.map(str::to_lowercase);
         let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
         let mut tree_cache = TreeCache::new(self.store);
+        let mut follow_tracker = if query.follow {
+            query
+                .paths
+                .first()
+                .cloned()
+                .map(|initial| FollowTracker::new(initial, self.repo.config().name_folding()))
+        } else {
+            None
+        };
         let mut graph = (!query.no_graph).then(|| GraphRenderer::new(query.render_options));
         let mut pending: Option<ObjectId> = None;
         let mut pending_skipped: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
@@ -217,6 +226,9 @@ impl<S: ObjectStore> Listing<'_, S> {
             };
             match step {
                 StreamStep::Skipped { id, parents } => {
+                    if let Some(tracker) = follow_tracker.as_mut() {
+                        tracker.propagate_skipped(&id, &parents);
+                    }
                     if pending.is_some() {
                         pending_skipped.insert(id.clone(), parents.clone());
                         if let Some(renderer) = graph.as_mut() {
@@ -233,6 +245,7 @@ impl<S: ObjectStore> Listing<'_, S> {
                         changes,
                         &mut path_cache,
                         &mut tree_cache,
+                        follow_tracker.as_mut(),
                     )?;
                     if !keep {
                         if pending.is_some() {
@@ -261,11 +274,15 @@ impl<S: ObjectStore> Listing<'_, S> {
                         let parents =
                             resolve_through_skipped(&prev_id, changes, &pending_skipped, &stream);
                         pending_skipped.clear();
+                        let follow_info = follow_tracker
+                            .as_ref()
+                            .and_then(|tracker| tracker.get(&prev_id));
                         self.format_stream_row(
                             &prev_id,
                             parents,
                             false,
                             &decorations,
+                            follow_info,
                             tpl_state.as_mut(),
                             query,
                             changes,
@@ -286,11 +303,14 @@ impl<S: ObjectStore> Listing<'_, S> {
                             skip_connectors.clear();
                         }
                         pending_skipped.clear();
+                        let follow_info =
+                            follow_tracker.as_ref().and_then(|tracker| tracker.get(&id));
                         self.format_stream_row(
                             &id,
                             Vec::new(),
                             true,
                             &decorations,
+                            follow_info,
                             tpl_state.as_mut(),
                             query,
                             changes,
@@ -313,11 +333,15 @@ impl<S: ObjectStore> Listing<'_, S> {
                 chunk.push_str(&skip_connectors);
                 skip_connectors.clear();
             }
+            let follow_info = follow_tracker
+                .as_ref()
+                .and_then(|tracker| tracker.get(&last_id));
             self.format_stream_row(
                 &last_id,
                 Vec::new(),
                 true,
                 &decorations,
+                follow_info,
                 tpl_state.as_mut(),
                 query,
                 changes,
@@ -341,7 +365,21 @@ impl<S: ObjectStore> Listing<'_, S> {
         changes: &mut HashMap<ObjectId, Change>,
         path_cache: &mut HashMap<ObjectId, Vec<TreeEntry>>,
         tree_cache: &mut TreeCache<'_>,
+        follow_tracker: Option<&mut FollowTracker>,
     ) -> Result<bool, CliError> {
+        // Advance rename tracking on every visited revision before any early
+        // filter rejection so rename boundaries are never lost when combined
+        // with `--grep`, `--author`, `--since`, or `--until`.
+        let follow_active = if let Some(tracker) = follow_tracker {
+            let (matched, active_path) =
+                tracker.visit_revision(self.store, tree_cache, id, changes)?;
+            if !matched {
+                return Ok(false);
+            }
+            Some(active_path)
+        } else {
+            None
+        };
         if let Some(needle) = grep_needle
             && !changes.get(id).is_some_and(|change| {
                 utf8_or_escape(&change.description)
@@ -370,22 +408,31 @@ impl<S: ObjectStore> Listing<'_, S> {
         {
             return Ok(false);
         }
-        if !query.paths.is_empty()
+        if follow_active.is_none()
+            && !query.paths.is_empty()
             && !matches_paths(self.repo, self.store, id, query.paths, changes, path_cache)?
         {
             return Ok(false);
         }
-        if let Some(diff_filter) = query.diff_filter
-            && !diff_filter.matches_revision_id(
+        if let Some(diff_filter) = query.diff_filter {
+            let active_slice;
+            let diff_paths = match &follow_active {
+                Some(path) => {
+                    active_slice = [path.clone()];
+                    &active_slice[..]
+                }
+                None => query.paths,
+            };
+            if !diff_filter.matches_revision_id(
                 self.store,
                 id,
                 changes,
                 tree_cache,
-                query.paths,
+                diff_paths,
                 self.repo.config().name_folding(),
-            )?
-        {
-            return Ok(false);
+            )? {
+                return Ok(false);
+            }
         }
         Ok(true)
     }
@@ -397,6 +444,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         parents: Vec<ObjectId>,
         is_last: bool,
         decorations: &StreamDecorations<'_>,
+        follow_info: Option<&FollowRevisionPaths>,
         tpl_state: Option<&mut TemplateState<'_>>,
         query: &RevisionQuery<'_>,
         changes: &mut HashMap<ObjectId, Change>,
@@ -414,6 +462,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         let rev_u = MIN_UNIQUE_PREFIX;
 
         let details = if query.stat || query.name_status || query.patch {
+            let follow_filter = follow_info.map(FollowRevisionPaths::filter_paths);
             let mut lines = if query.stat || query.name_status {
                 revision_file_details(
                     self.repo,
@@ -422,18 +471,24 @@ impl<S: ObjectStore> Listing<'_, S> {
                     tree_cache,
                     query.name_status,
                     query.stat,
+                    follow_filter.as_deref(),
                     style,
                 )?
             } else {
                 Vec::new()
             };
             if query.patch {
+                let patch_filters = follow_filter
+                    .as_deref()
+                    .unwrap_or(&decorations.patch_filters);
+                let find_renames = follow_info.and_then(FollowRevisionPaths::find_renames);
                 let patch_lines = revision_patch_lines(
                     self.repo,
                     self.store,
                     &change,
                     changes,
-                    &decorations.patch_filters,
+                    patch_filters,
+                    find_renames,
                     style,
                     query.patch_mode,
                 )?;
@@ -542,6 +597,35 @@ impl<S: ObjectStore> Listing<'_, S> {
             ensure_change_cached(self.store, id, changes)?;
         }
 
+        let working_copy = view.and_then(|v| self.repo.workspace_working_copy(v).ok().cloned());
+        let mut follow_paths: Option<HashMap<ObjectId, FollowRevisionPaths>> = None;
+
+        if query.follow
+            && let Some(initial_path) = query.paths.first().cloned()
+            && !selected.is_empty()
+        {
+            let pre_parents = resolve_effective_parents(self.store, &selected, None, changes)?;
+            let topo = topo_sort_revisions(
+                &selected,
+                &pre_parents,
+                changes,
+                self.idx,
+                working_copy.as_ref(),
+            );
+            let mut tree_cache = TreeCache::new(self.store);
+            let mut tracker = FollowTracker::new(initial_path, self.repo.config().name_folding());
+            let mut kept = HashSet::with_capacity(topo.len());
+            for id in &topo {
+                let (matched, _) =
+                    tracker.visit_revision(self.store, &mut tree_cache, id, changes)?;
+                if matched {
+                    kept.insert(id.clone());
+                }
+            }
+            selected = kept;
+            follow_paths = Some(tracker.into_map());
+        }
+
         if let Some(grep) = query.grep {
             let needle = grep.to_lowercase();
             selected.retain(|id| {
@@ -576,7 +660,7 @@ impl<S: ObjectStore> Listing<'_, S> {
             selected.retain(|id| changes.get(id).is_some_and(|change| change.time <= until));
         }
 
-        if !query.paths.is_empty() && !selected.is_empty() {
+        if !query.follow && !query.paths.is_empty() && !selected.is_empty() {
             let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
             let mut kept = HashSet::with_capacity(selected.len());
             for id in &selected {
@@ -598,7 +682,33 @@ impl<S: ObjectStore> Listing<'_, S> {
             && !selected.is_empty()
         {
             let f = self.repo.config().name_folding();
-            selected = df.filter_revisions(self.store, &selected, changes, query.paths, f)?;
+            if let Some(ref map) = follow_paths {
+                let mut tree_cache = TreeCache::new(self.store);
+                let mut kept = HashSet::with_capacity(selected.len());
+                for id in &selected {
+                    let active_slice;
+                    let diff_paths = match map.get(id) {
+                        Some(info) => {
+                            active_slice = [info.active_path.clone()];
+                            &active_slice[..]
+                        }
+                        None => query.paths,
+                    };
+                    if df.matches_revision_id(
+                        self.store,
+                        id,
+                        changes,
+                        &mut tree_cache,
+                        diff_paths,
+                        f,
+                    )? {
+                        kept.insert(id.clone());
+                    }
+                }
+                selected = kept;
+            } else {
+                selected = df.filter_revisions(self.store, &selected, changes, query.paths, f)?;
+            }
         }
 
         if selected.is_empty() {
@@ -606,7 +716,6 @@ impl<S: ObjectStore> Listing<'_, S> {
         }
 
         let effective_parents = resolve_effective_parents(self.store, &selected, None, changes)?;
-        let working_copy = view.and_then(|v| self.repo.workspace_working_copy(v).ok().cloned());
         let mut ordered = topo_sort_revisions(
             &selected,
             &effective_parents,
@@ -619,7 +728,14 @@ impl<S: ObjectStore> Listing<'_, S> {
             ordered.reverse();
         }
 
-        self.render_revisions(&ordered, &effective_parents, changes, view, query)
+        self.render_revisions(
+            &ordered,
+            &effective_parents,
+            changes,
+            view,
+            query,
+            follow_paths.as_ref(),
+        )
     }
 }
 
