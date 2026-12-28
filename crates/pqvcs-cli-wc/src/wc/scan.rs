@@ -20,7 +20,9 @@ use crate::wc::portable::{is_hfs_repository_alias, portability_warnings_for_adde
 #[cfg(all(test, unix))]
 use crate::wc::state::mtime_ns;
 use crate::wc::state::{reason, Entry, FlatEntries, PathState, WcRecord, WcState};
-use crate::wc::tree::{join, EmptyDirs, SnapshotTreeState, TreeCache};
+#[cfg(test)]
+use crate::wc::tree::EmptyDirs;
+use crate::wc::tree::{join, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::error::CliError;
 #[cfg(test)]
 use pqvcs_cli_core::ops::record;
@@ -50,7 +52,11 @@ pub use helpers::{snapshot_with_rules, snapshot_with_rules_and_options};
 #[cfg(test)]
 use helpers::{ReusableBufReader, SYMLINK_METADATA_LOG};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
-use old_tree::{collect_added_paths, collect_fast_opaque, store_changed_view, OldTree};
+#[cfg(test)]
+use old_tree::derive_flat_entries_from_diff;
+use old_tree::{
+    collect_added_paths, collect_fast_opaque, load_old_entries, store_changed_view, OldTree,
+};
 pub use verify::verify_wc_matches_state;
 
 /// Conservative entry-count threshold below which `patch_tree_delta` skips
@@ -335,11 +341,8 @@ fn scan_revision_with_store_and_rules_configured(
         }
     }
 
-    let mut old = FlatEntries::new();
-    let mut opaque = Vec::new();
-    // Empty-directory markers can carry Git foreign-only structure that the
-    // filesystem scan cannot observe; keep them as opaque entries.
-    tree_cache.flatten_entries(base_tree_id, &mut old, Some(&mut opaque), EmptyDirs::Keep)?;
+    let (mut old, opaque, derived_from_diff) =
+        load_old_entries(&mut tree_cache, &old_state, base_tree_id)?;
 
     let mut skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
     let mut skip_folded: BTreeSet<Vec<u8>> = if folding.any() {
@@ -435,7 +438,13 @@ fn scan_revision_with_store_and_rules_configured(
     let changed_parts = if entry_delta.is_empty() {
         None
     } else {
-        let root = tree_cache.patch_tree(scan_store, base_tree_id, &entry_delta)?;
+        let root = if derived_from_diff
+            && old.len().saturating_add(entry_delta.len()) <= FAST_PATCH_MAX_ENTRIES
+        {
+            tree_cache.patch_tree_delta(scan_store, base_tree_id, &entry_delta)?
+        } else {
+            tree_cache.patch_tree(scan_store, base_tree_id, &entry_delta)?
+        };
         if root != *base_tree_id {
             Some(store_changed_view(
                 repo,
