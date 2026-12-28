@@ -68,6 +68,7 @@ pub(super) fn validate_pref_value(
         | PrefKey::AgentDefaultTtl
         | PrefKey::AgentDefaultTimeout
         | PrefKey::AgentOnScopeViolation
+        | PrefKey::AgentRemoteActions
         | PrefKey::AgentDefaultScope
         | PrefKey::AgentDenyPaths
         | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
@@ -79,6 +80,19 @@ pub(super) fn validate_pref_value(
             if value.trim().is_empty() {
                 return Err(bad(&key_str, "revset alias target cannot be empty"));
             }
+            Ok(())
+        }
+        PrefKey::TemplateAlias(_) => {
+            if value.trim().is_empty() {
+                return Err(bad(&key_str, "template alias target cannot be empty"));
+            }
+            LogTemplate::parse(value).map_err(|err| match err {
+                CliError::Config { value: diag, .. } => CliError::Config {
+                    key: key_str.clone(),
+                    value: diag,
+                },
+                other => other,
+            })?;
             Ok(())
         }
     }
