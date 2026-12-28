@@ -373,9 +373,9 @@ pre,
   max-width: 1440px;
   margin: 0 auto;
   background: var(--canvas);
-  min-height: calc(100vh - 48px);
+  min-height: 0;
 }
-
+@media (min-width: 961px) { .resolver-workbench { height: var(--desktop-view-h); max-height: var(--desktop-view-h); overflow: hidden; } .resolver-left, .resolver-center, .resolver-right { min-height: 0; } .resolver-left > div:first-child, .resolver-proof-body { flex: 1 1 0; min-height: 0; overflow-y: auto; } .resolver-center > .file-header, .resolver-center > .diff-grid, .resolver-center > .hunk-toolbar, .resolved-header, .rail-footer, .resolver-right-footer { flex-shrink: 0; } .resolved-pane { min-height: 0; overflow: hidden; } .resolved-body { min-height: 0; overflow-y: auto; } }
 .resolver-left {
   width: 220px;
   flex-shrink: 0;
@@ -1518,7 +1518,7 @@ textarea.hunk-card-editor:focus-visible {
   gap: 12px;
   align-items: start;
 }
-
+@media (min-width: 961px) { .proofs-grid { height: calc(var(--desktop-view-h) - 24px); max-height: calc(var(--desktop-view-h) - 24px); min-height: 0; align-items: stretch; overflow: hidden; } .proofs-grid > * { min-height: 0; max-height: 100%; overflow-y: auto; } }
 .log-grid {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr) 380px;
