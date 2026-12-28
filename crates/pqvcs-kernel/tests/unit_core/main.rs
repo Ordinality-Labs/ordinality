@@ -23,6 +23,7 @@ mod object;
 mod record_agent_change_warrant;
 mod record_hosted_policy;
 mod record_warrant_enforcement;
+mod record_warrant_enforcement_batch;
 mod regular_file;
 #[cfg(feature = "storage")]
 mod store;

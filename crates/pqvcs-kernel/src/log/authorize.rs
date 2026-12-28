@@ -855,7 +855,7 @@ pub(crate) fn authorize_decoded_delegation(
         return Err(DelegationError::TooLong.into());
     }
     Ok(VerifiedDelegation::from_verified(
-        delegation, profile, payload,
+        delegation, profile, payload, parsed,
     ))
 }
 
@@ -898,6 +898,7 @@ pub(crate) fn verify_stored_delegation(
         decoded.record,
         profile,
         &signed.payload,
+        parsed,
     )))
 }
 

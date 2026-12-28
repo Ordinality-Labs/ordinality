@@ -4,7 +4,8 @@ use pqvcs_kernel::error::DelegationError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::identity::VerifiedDelegation;
 use pqvcs_kernel::record::warrant_enforcement::{
-    enforce_warrant, enforce_warrant_with_verified_delegation, enforcement_test_counters,
+    enforce_warrant, enforce_warrant_with_verified_delegation, enforce_warrants,
+    enforce_warrants_with_verified_delegation, enforcement_test_counters,
     reset_enforcement_test_counters, AcceptedWarrantUse, EnforcementTestCounters,
     VerifiedWarrantContext, WarrantContext, WarrantEnforcementError, WarrantEnforcementResult,
 };
@@ -334,23 +335,27 @@ fn agent_change_warrant_enforcement_linear_scaling_regression() {
     );
 }
 
-struct ProfiledFixture {
-    profile: Profile,
-    device: KeyPair,
-    agent: KeyPair,
-    delegation: SignedRecord<DelegationRecord>,
-    verified_delegation: VerifiedDelegation,
-    warrant: SignedRecord<AgentChangeWarrant>,
-    action: SignedRecord<ActionRecord>,
-    repository: Vec<u8>,
-    previous_revision: ObjectId,
-    previous_tree: ObjectId,
-    proposal: ObjectId,
-    policy: ObjectId,
+pub(super) struct ProfiledFixture {
+    pub(super) profile: Profile,
+    pub(super) device: KeyPair,
+    pub(super) agent: KeyPair,
+    pub(super) delegation: SignedRecord<DelegationRecord>,
+    pub(super) verified_delegation: VerifiedDelegation,
+    pub(super) warrant: SignedRecord<AgentChangeWarrant>,
+    pub(super) action: SignedRecord<ActionRecord>,
+    pub(super) repository: Vec<u8>,
+    pub(super) previous_revision: ObjectId,
+    pub(super) previous_tree: ObjectId,
+    pub(super) proposal: ObjectId,
+    pub(super) policy: ObjectId,
 }
 
 impl ProfiledFixture {
-    fn new(profile: Profile, warrant_paths: Vec<Vec<u8>>, action_paths: Vec<Vec<u8>>) -> Self {
+    pub(super) fn new(
+        profile: Profile,
+        warrant_paths: Vec<Vec<u8>>,
+        action_paths: Vec<Vec<u8>>,
+    ) -> Self {
         let device = KeyPair::generate(profile).unwrap();
         let agent = KeyPair::generate(profile).unwrap();
         let repository = HashAlgorithm::Sha384.digest(&device.public().encode())[..16].to_vec();
@@ -447,7 +452,7 @@ impl ProfiledFixture {
         }
     }
 
-    fn uncached_context<'a>(
+    pub(super) fn uncached_context<'a>(
         &'a self,
         state: &'a WarrantUseState,
         proposal: &'a ObjectId,
@@ -471,7 +476,7 @@ impl ProfiledFixture {
         }
     }
 
-    fn verified_context<'a>(
+    pub(super) fn verified_context<'a>(
         &'a self,
         state: &'a WarrantUseState,
         proposal: &'a ObjectId,
@@ -729,8 +734,10 @@ fn enforce_warrant_with_verified_delegation_avoids_reverification_on_500_paths()
             uncached,
             EnforcementTestCounters {
                 delegation_verifications: runs,
+                device_key_parses: runs,
                 agent_key_parses: runs,
                 delegation_entry_id_hashes: runs,
+                verify_batch_calls: runs,
             },
             "expected uncached enforce_warrant to verify delegation on every call for {profile:?}"
         );
@@ -747,15 +754,17 @@ fn enforce_warrant_with_verified_delegation_avoids_reverification_on_500_paths()
             cached,
             EnforcementTestCounters {
                 delegation_verifications: 0,
+                device_key_parses: 0,
                 agent_key_parses: 0,
                 delegation_entry_id_hashes: 0,
+                verify_batch_calls: runs,
             },
             "expected VerifiedDelegation path to avoid delegation reverification, key parsing, and Entry_ID hashing for {profile:?}"
         );
     }
 }
 
-fn tamper_signature<T>(record: &SignedRecord<T>) -> SignedRecord<T> {
+pub(super) fn tamper_signature<T>(record: &SignedRecord<T>) -> SignedRecord<T> {
     let mut bytes = record.signature.bytes().to_vec();
     if let Some(first) = bytes.first_mut() {
         *first ^= 0xff;
@@ -878,5 +887,75 @@ fn batched_verification_preserves_error_precedence_and_exact_retry_counters() {
             "expected tampered delegation to be rejected when not retrying for {profile:?}"
         );
         assert_eq!(enforcement_test_counters().delegation_verifications, 1);
+    }
+}
+
+#[test]
+fn batch_enforcement_reuses_cached_keys_and_deduplicates_uncached_keys() {
+    let empty = WarrantUseState::default();
+    let batch_len = 8;
+
+    for profile in [Profile::Default, Profile::Strict] {
+        let f = ProfiledFixture::new(
+            profile,
+            vec![b"src/batch.rs".to_vec()],
+            vec![b"src/batch.rs".to_vec()],
+        );
+        let vctx = f.verified_context(&empty, &f.proposal);
+        let uctx = f.uncached_context(&empty, &f.proposal);
+
+        let verified_items: Vec<_> = (0..batch_len).map(|_| (&f.warrant, &vctx)).collect();
+        reset_enforcement_test_counters();
+        let v_results = enforce_warrants_with_verified_delegation(&verified_items);
+        let v_counters = enforcement_test_counters();
+        assert!(v_results
+            .iter()
+            .all(|r| *r == Ok(WarrantEnforcementResult::Admitted)));
+        assert_eq!(
+            v_counters,
+            EnforcementTestCounters {
+                delegation_verifications: 0,
+                device_key_parses: 0,
+                agent_key_parses: 0,
+                delegation_entry_id_hashes: 0,
+                verify_batch_calls: 1,
+            },
+            "expected zero key parses and one pool dispatch for verified batch on {profile:?}"
+        );
+
+        let uncached_items: Vec<_> = (0..batch_len).map(|_| (&f.warrant, &uctx)).collect();
+        reset_enforcement_test_counters();
+        let u_results = enforce_warrants(&uncached_items);
+        let u_counters = enforcement_test_counters();
+        assert!(u_results
+            .iter()
+            .all(|r| *r == Ok(WarrantEnforcementResult::Admitted)));
+        assert_eq!(
+            u_counters,
+            EnforcementTestCounters {
+                delegation_verifications: batch_len,
+                device_key_parses: 1,
+                agent_key_parses: 1,
+                delegation_entry_id_hashes: batch_len,
+                verify_batch_calls: 1,
+            },
+            "expected deduplicated key parses and one pool dispatch for uncached batch on {profile:?}"
+        );
+
+        // Pre-signature-only failures skip VerifyWorkerPool completely.
+        let malformed = SignedRecord::<AgentChangeWarrant>::from_parts(
+            b"bad-warrant".to_vec(),
+            f.warrant.signature.clone(),
+        );
+        let bad_items = vec![(&malformed, &vctx), (&malformed, &vctx)];
+        reset_enforcement_test_counters();
+        let bad_results = enforce_warrants_with_verified_delegation(&bad_items);
+        let bad_counters = enforcement_test_counters();
+        assert!(bad_results
+            .iter()
+            .all(|r| matches!(r, Err(WarrantEnforcementError::DeviceSignature(_)))));
+        assert_eq!(bad_counters.verify_batch_calls, 0);
+        assert_eq!(bad_counters.device_key_parses, 0);
+        assert_eq!(bad_counters.agent_key_parses, 0);
     }
 }
