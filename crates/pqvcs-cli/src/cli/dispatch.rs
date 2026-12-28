@@ -137,7 +137,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 52] = [
+    pub(super) const ALL: [Self; 53] = [
         Self::Init,
         Self::Clone,
         Self::Pull,

@@ -11,7 +11,7 @@ use clap::Command as ClapCommand;
 use super::dispatch::{skip_global_flags, TopCommand};
 
 pub(super) const CLI_SHORT_AFTER_HELP: &str =
-    "Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.";
+    "Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
