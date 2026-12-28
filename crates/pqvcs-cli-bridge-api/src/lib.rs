@@ -410,6 +410,10 @@ pub trait BridgeProvider: Debug + Send + Sync {
     /// Strictly read-only variant of [`Self::git_wc_rules`].
     fn git_wc_rules_read_only(&self, repo: &Repo) -> Result<GitWcRules, CliError>;
 
+    /// Reads all paths currently tracked in a colocated Git index without
+    /// mutating `.ord` or `.git` state.
+    fn colocated_tracked_paths_read_only(&self, repo: &Repo) -> Result<Vec<Vec<u8>>, CliError>;
+
     /// Resumes any pending colocated Git export before snapshotting.
     fn resume_export(
         &self,
@@ -548,6 +552,19 @@ pub fn git_wc_rules_read_only(repo: &Repo) -> Result<GitWcRules, CliError> {
             excludes: Some(Vec::new()),
             ..GitWcRules::default()
         });
+    }
+    Err(unregistered_provider_error())
+}
+
+/// Reads all paths currently tracked in a colocated Git index without
+/// mutating `.ord` or `.git` state. Non-colocated repositories return an
+/// empty list even if no provider is registered.
+pub fn colocated_tracked_paths_read_only(repo: &Repo) -> Result<Vec<Vec<u8>>, CliError> {
+    if let Some(p) = provider() {
+        return p.colocated_tracked_paths_read_only(repo);
+    }
+    if !fallback_is_colocated(repo) {
+        return Ok(Vec::new());
     }
     Err(unregistered_provider_error())
 }

@@ -229,6 +229,10 @@ impl BridgeProvider for GitBridgeProvider {
         git_wc_rules_read_only(repo)
     }
 
+    fn colocated_tracked_paths_read_only(&self, repo: &Repo) -> Result<Vec<Vec<u8>>, CliError> {
+        index::colocated_tracked_paths_read_only(repo)
+    }
+
     fn resume_export(
         &self,
         repo: &Repo,

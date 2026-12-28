@@ -118,6 +118,9 @@ impl ProtectedPaths {
 /// Previews or deletes ignored and oversized untracked artifacts in the working copy.
 pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
     let dry_run = args.dry_run || !args.force;
+    if !dry_run && ctx.in_agent_run() {
+        return Err(CliError::AgentCleanForce);
+    }
     let (include_ignored, include_too_large) = if !args.ignored && !args.too_large {
         (true, true)
     } else {
@@ -130,6 +133,7 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
         LockMode::Write
     };
     let repo = ctx.open_repo(lock)?;
+    pqvcs_cli_engine::commands::refuse_working_copy_mutation_in_progress(&repo)?;
     let idx = super::open_index_read_only(&repo)?;
     let folding = repo.config().name_folding();
 
@@ -248,15 +252,28 @@ impl CleanWalker {
         let mut pushed_scope = false;
         if !ignored && has_gitignore {
             let gi_path = abs.join(".gitignore");
-            if let Ok(meta) = fs::symlink_metadata(&gi_path)
-                && classify_metadata(&meta) == FsEntryKind::RealFile
-                && let Ok(contents) = fs::read(&gi_path)
-            {
-                if rel.is_empty() {
-                    self.rules.add_file(b"", &contents);
-                } else {
-                    pushed_scope = self.rules.push_scope(rel, &contents);
+            match read_bounded(&gi_path, MAX_EXCLUDE_FILE_BYTES) {
+                Ok(BoundedFile::Bytes(contents)) => {
+                    if rel.is_empty() {
+                        self.rules.add_file(b"", &contents);
+                    } else {
+                        pushed_scope = self.rules.push_scope(rel, &contents);
+                    }
                 }
+                Ok(BoundedFile::NotFound | BoundedFile::NotRegular) => {}
+                Ok(BoundedFile::TooLarge) => {
+                    return Err(CliError::io(
+                        &gi_path,
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                ".gitignore exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"
+                            ),
+                        ),
+                    ));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(CliError::io(&gi_path, e)),
             }
         }
 
@@ -409,6 +426,10 @@ fn load_protected_paths(
         for (path, _) in wc_state.records.iter() {
             protected.insert(path.to_vec());
         }
+    }
+
+    for path in pqvcs_cli_engine::commands::colocated_tracked_paths_read_only(repo)? {
+        protected.insert(path);
     }
     Ok(protected)
 }

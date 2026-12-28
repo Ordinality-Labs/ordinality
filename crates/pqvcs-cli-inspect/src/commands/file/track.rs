@@ -48,7 +48,7 @@ pub fn track(args: &FileTrackArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
-    pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress(&repo)?;
+    pqvcs_cli_engine::commands::refuse_working_copy_mutation_in_progress(&repo)?;
     let mut idx = super::super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
@@ -85,7 +85,7 @@ pub fn track(args: &FileTrackArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn track_dry_run(args: &FileTrackArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
-    pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress(&repo)?;
+    pqvcs_cli_engine::commands::refuse_working_copy_mutation_in_progress(&repo)?;
     let idx = super::super::open_index_read_only(&repo)?;
     let folding = repo.config().name_folding();
     let include = normalize_include_paths(&repo, ctx, &args.paths, folding)?;
