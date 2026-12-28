@@ -26,8 +26,8 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_id, op_type, LocalOperationRecord, SignedRecord, StoredRecord};
-use pqvcs_kernel::store::{FsStore, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel::{store::ObjectStore, KernelError};
+use pqvcs_kernel_store::FsStore;
 
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
