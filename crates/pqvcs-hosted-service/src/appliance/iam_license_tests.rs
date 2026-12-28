@@ -201,6 +201,18 @@ fn license_cache_verifies_once_across_logins_and_revalidates_on_disk_changes() {
     assert_eq!(alt_verified.payload().max_seats, 42);
     assert_eq!(license_verify_count_for(&dir), 3);
 
+    // Switching deploymentMode to self-hosted-single-tenant must immediately
+    // invalidate the local-evaluation cache and reject the self-minted issuer.
+    svc_cfg["deploymentMode"] = json!("self-hosted-single-tenant");
+    fs::write(
+        dir.join("service-config.json"),
+        serde_json::to_vec_pretty(&svc_cfg).expect("serialize service-config.json"),
+    )
+    .expect("write service-config.json");
+    let prod_err = load_and_authorize_appliance_license(&dir, team_id, now_ms)
+        .expect_err("self-hosted-single-tenant must not reuse local-evaluation license cache");
+    assert!(matches!(prod_err, LicenseError::IssuerKeyMismatch));
+
     // Verify shared_audit_exporter returns the same underlying tail-cached exporter instance.
     let exp1 = shared_audit_exporter(&dir, &iam_state.audit_jsonl_file).expect("shared exporter 1");
     let exp2 = shared_audit_exporter(&dir, &iam_state.audit_jsonl_file).expect("shared exporter 2");

@@ -12,7 +12,8 @@ use serde_json::Value;
 use super::iam::load_service_config_json;
 use super::iam_types::ApplianceIamState;
 use crate::license::{
-    load_and_verify_license, LicenseError, LicenseStatus, VerifiedApplianceLicense,
+    load_and_verify_license, load_and_verify_pinned_license, pinned_vendor_issuer_keys,
+    DeploymentMode, LicenseError, LicenseStatus, VerifiedApplianceLicense,
 };
 
 /// Window within which file mtime may not yet have ticked on coarse-timestamp
@@ -64,8 +65,9 @@ impl FileMetadataKey {
 
 #[derive(Debug, Clone)]
 struct CachedVerifiedLicense {
+    deployment_mode: DeploymentMode,
     license_meta: FileMetadataKey,
-    issuer_meta: FileMetadataKey,
+    issuer_meta: Option<FileMetadataKey>,
     content_digest: [u8; 48],
     license: VerifiedApplianceLicense,
 }
@@ -73,6 +75,7 @@ struct CachedVerifiedLicense {
 #[derive(Debug, Clone)]
 struct CachedApplianceLicense {
     service_config_meta: Option<FileMetadataKey>,
+    deployment_mode: DeploymentMode,
     license_path: PathBuf,
     issuer_path: PathBuf,
     verified: Option<CachedVerifiedLicense>,
@@ -114,14 +117,25 @@ fn is_racy_mtime(modified: Option<SystemTime>, now: SystemTime) -> bool {
     }
 }
 
-fn compute_license_pair_digest(license_path: &Path, issuer_path: &Path) -> Option<[u8; 48]> {
+fn compute_license_pair_digest(
+    license_path: &Path,
+    issuer_path: Option<&Path>,
+) -> Option<[u8; 48]> {
     let license_bytes = fs::read(license_path).ok()?;
-    let issuer_bytes = fs::read(issuer_path).ok()?;
     let mut ctx = Context::new(&SHA384);
     ctx.update(&(license_bytes.len() as u64).to_be_bytes());
     ctx.update(&license_bytes);
-    ctx.update(&(issuer_bytes.len() as u64).to_be_bytes());
-    ctx.update(&issuer_bytes);
+    match issuer_path {
+        Some(path) => {
+            let issuer_bytes = fs::read(path).ok()?;
+            ctx.update(&[1u8]);
+            ctx.update(&(issuer_bytes.len() as u64).to_be_bytes());
+            ctx.update(&issuer_bytes);
+        }
+        None => {
+            ctx.update(&[0u8]);
+        }
+    }
     let digest = ctx.finish();
     <[u8; 48]>::try_from(digest.as_ref()).ok()
 }
@@ -149,6 +163,21 @@ pub(super) fn active_oidc_subjects(state: &ApplianceIamState, now_ms: u64) -> BT
         .collect()
 }
 
+pub(super) fn resolve_appliance_deployment_mode(
+    appliance_dir: &Path,
+) -> Result<DeploymentMode, LicenseError> {
+    let Ok(svc_cfg) = load_service_config_json(appliance_dir) else {
+        return Ok(DeploymentMode::SelfHostedSingleTenant);
+    };
+    match svc_cfg.get("deploymentMode") {
+        None => Ok(DeploymentMode::SelfHostedSingleTenant),
+        Some(value) => value
+            .as_str()
+            .and_then(DeploymentMode::parse)
+            .ok_or(LicenseError::Malformed("deploymentMode")),
+    }
+}
+
 pub(super) fn load_and_authorize_appliance_license(
     appliance_dir: &Path,
     expected_tenant: [u8; 16],
@@ -165,36 +194,50 @@ pub(super) fn load_and_authorize_appliance_license(
         guard.get(&cache_key).cloned()
     };
 
-    let (license_path, issuer_path) = match &cached {
+    let (deployment_mode, license_path, issuer_path) = match &cached {
         Some(entry)
             if entry.service_config_meta == svc_cfg_meta
                 && svc_cfg_meta.is_none_or(|m| !is_racy_mtime(m.modified, now)) =>
         {
-            (entry.license_path.clone(), entry.issuer_path.clone())
+            (
+                entry.deployment_mode,
+                entry.license_path.clone(),
+                entry.issuer_path.clone(),
+            )
         }
-        _ => resolve_appliance_license_paths(appliance_dir),
+        _ => match resolve_appliance_license_config(appliance_dir) {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                evict_verified_license(&cache_key);
+                return Err(err);
+            }
+        },
     };
 
-    let (Some(license_meta), Some(issuer_meta)) = (
-        FileMetadataKey::from_path(&license_path),
-        FileMetadataKey::from_path(&issuer_path),
-    ) else {
+    let Some(license_meta) = FileMetadataKey::from_path(&license_path) else {
         evict_verified_license(&cache_key);
         return Err(LicenseError::Missing);
     };
+    let issuer_meta = FileMetadataKey::from_path(&issuer_path);
+    if deployment_mode.is_local_evaluation() && issuer_meta.is_none() {
+        evict_verified_license(&cache_key);
+        return Err(LicenseError::Missing);
+    }
+    let issuer_opt = issuer_meta.map(|_| issuer_path.as_path());
 
     let verified = if let Some(entry) = &cached
         && entry.license_path == license_path
         && entry.issuer_path == issuer_path
         && let Some(cached_verified) = &entry.verified
+        && cached_verified.deployment_mode == deployment_mode
         && cached_verified.license_meta == license_meta
         && cached_verified.issuer_meta == issuer_meta
         && ((!is_racy_mtime(license_meta.modified, now)
-            && !is_racy_mtime(issuer_meta.modified, now))
-            || compute_license_pair_digest(&license_path, &issuer_path)
+            && issuer_meta.is_none_or(|m| !is_racy_mtime(m.modified, now)))
+            || compute_license_pair_digest(&license_path, issuer_opt)
                 == Some(cached_verified.content_digest))
     {
-        if entry.service_config_meta != svc_cfg_meta {
+        if entry.service_config_meta != svc_cfg_meta || entry.deployment_mode != deployment_mode {
             let mut guard = license_cache()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -203,11 +246,19 @@ pub(super) fn load_and_authorize_appliance_license(
                 && current.issuer_path == issuer_path
             {
                 current.service_config_meta = svc_cfg_meta;
+                current.deployment_mode = deployment_mode;
             }
         }
         cached_verified.license.clone()
     } else {
-        let verified = match load_and_verify_license(&license_path, &issuer_path) {
+        let verify_result = if deployment_mode.requires_pinned_vendor_root() {
+            load_and_verify_pinned_license(&license_path, issuer_opt, &pinned_vendor_issuer_keys())
+        } else if deployment_mode.is_local_evaluation() {
+            load_and_verify_license(&license_path, &issuer_path)
+        } else {
+            load_and_verify_pinned_license(&license_path, issuer_opt, &pinned_vendor_issuer_keys())
+        };
+        let verified = match verify_result {
             Ok(v) => v,
             Err(err) => {
                 evict_verified_license(&cache_key);
@@ -221,7 +272,7 @@ pub(super) fn load_and_authorize_appliance_license(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             *counts.entry(cache_key.clone()).or_insert(0) += 1;
         }
-        if let Some(content_digest) = compute_license_pair_digest(&license_path, &issuer_path) {
+        if let Some(content_digest) = compute_license_pair_digest(&license_path, issuer_opt) {
             let mut guard = license_cache()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -229,9 +280,11 @@ pub(super) fn load_and_authorize_appliance_license(
                 cache_key,
                 CachedApplianceLicense {
                     service_config_meta: svc_cfg_meta,
+                    deployment_mode,
                     license_path,
                     issuer_path,
                     verified: Some(CachedVerifiedLicense {
+                        deployment_mode,
                         license_meta,
                         issuer_meta,
                         content_digest,
@@ -242,7 +295,6 @@ pub(super) fn load_and_authorize_appliance_license(
         }
         verified
     };
-
     let payload = verified.payload();
     if payload.tenant_id != expected_tenant {
         return Err(LicenseError::TenantMismatch);
@@ -262,24 +314,40 @@ pub(super) fn load_and_authorize_appliance_license(
     }
 }
 
-fn resolve_appliance_license_paths(appliance_dir: &Path) -> (PathBuf, PathBuf) {
+fn resolve_appliance_license_config(
+    appliance_dir: &Path,
+) -> Result<(DeploymentMode, PathBuf, PathBuf), LicenseError> {
     let default_license = appliance_dir.join("license.txt");
     let default_issuer = appliance_dir.join("keys").join("license-issuer.pub");
     let Ok(svc_cfg) = load_service_config_json(appliance_dir) else {
-        return (default_license, default_issuer);
+        return Ok((
+            DeploymentMode::SelfHostedSingleTenant,
+            default_license,
+            default_issuer,
+        ));
     };
-    let Some(lic_obj) = svc_cfg.get("license").and_then(Value::as_object) else {
-        return (default_license, default_issuer);
+    let deployment_mode = match svc_cfg.get("deploymentMode") {
+        None => DeploymentMode::SelfHostedSingleTenant,
+        Some(value) => value
+            .as_str()
+            .and_then(DeploymentMode::parse)
+            .ok_or(LicenseError::Malformed("deploymentMode"))?,
     };
-    let license_path = lic_obj
-        .get("file")
-        .and_then(Value::as_str)
-        .map(|rel| appliance_dir.join(rel))
-        .unwrap_or(default_license);
-    let issuer_path = lic_obj
-        .get("issuerPublicKeyFile")
-        .and_then(Value::as_str)
-        .map(|rel| appliance_dir.join(rel))
-        .unwrap_or(default_issuer);
-    (license_path, issuer_path)
+    let (license_path, issuer_path) = match svc_cfg.get("license").and_then(Value::as_object) {
+        Some(lic_obj) => {
+            let license_path = lic_obj
+                .get("file")
+                .and_then(Value::as_str)
+                .map(|rel| appliance_dir.join(rel))
+                .unwrap_or(default_license);
+            let issuer_path = lic_obj
+                .get("issuerPublicKeyFile")
+                .and_then(Value::as_str)
+                .map(|rel| appliance_dir.join(rel))
+                .unwrap_or(default_issuer);
+            (license_path, issuer_path)
+        }
+        None => (default_license, default_issuer),
+    };
+    Ok((deployment_mode, license_path, issuer_path))
 }

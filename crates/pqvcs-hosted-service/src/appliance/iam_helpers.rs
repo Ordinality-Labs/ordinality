@@ -8,12 +8,13 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 
+use super::iam_license::resolve_appliance_deployment_mode;
 use super::iam_types::{ApplianceIamState, RegisteredRepository};
 use crate::control_plane_audit::JsonlAuditExporter;
 
 /// Returns a shared process-wide [`JsonlAuditExporter`] for `appliance_dir`
 /// and `audit_jsonl_file` so its in-memory `tail_cache` stays warm across
-/// logins and admin operations.
+/// logins and admin operations, tagged with the appliance's `DeploymentMode`.
 pub(super) fn shared_audit_exporter(
     appliance_dir: &Path,
     audit_jsonl_file: &str,
@@ -22,13 +23,19 @@ pub(super) fn shared_audit_exporter(
     let base = fs::canonicalize(appliance_dir).unwrap_or_else(|_| appliance_dir.to_path_buf());
     let key = base.join(audit_jsonl_file);
     let table = EXPORTERS.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let mut guard = table
-        .lock()
-        .map_err(|_| "audit exporter cache poisoned".to_owned())?;
-    Ok(guard
-        .entry(key.clone())
-        .or_insert_with(|| JsonlAuditExporter::new(key))
-        .clone())
+    let exporter = {
+        let mut guard = table
+            .lock()
+            .map_err(|_| "audit exporter cache poisoned".to_owned())?;
+        guard
+            .entry(key.clone())
+            .or_insert_with(|| JsonlAuditExporter::new(key))
+            .clone()
+    };
+    Ok(match resolve_appliance_deployment_mode(appliance_dir) {
+        Ok(mode) => exporter.with_deployment_mode(mode),
+        Err(_) => exporter,
+    })
 }
 
 pub(super) fn append_oidc_audit_best_effort(
