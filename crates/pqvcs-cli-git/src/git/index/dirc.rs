@@ -119,6 +119,22 @@ impl StatFields {
         })
     }
 
+    #[cfg(unix)]
+    #[allow(clippy::unnecessary_cast)]
+    pub(crate) fn from_unix_stat(st: &rustix::fs::Stat) -> Option<Self> {
+        Some(Self {
+            ctime_sec: u32::try_from(st.st_ctime).ok()?,
+            ctime_nsec: u32::try_from(st.st_ctime_nsec).ok()?,
+            mtime_sec: u32::try_from(st.st_mtime).ok()?,
+            mtime_nsec: u32::try_from(st.st_mtime_nsec).ok()?,
+            dev: st.st_dev as u32,
+            ino: st.st_ino as u32,
+            uid: st.st_uid as u32,
+            gid: st.st_gid as u32,
+            file_size: st.st_size as u32,
+        })
+    }
+
     #[cfg(not(unix))]
     pub(crate) fn from_metadata(meta: &fs::Metadata) -> Option<Self> {
         stat_fields_from_mtime(meta.modified().ok()?, meta.len())

@@ -9,8 +9,8 @@ use pqvcs_cli_runtime::term::UiPreferences;
 
 use super::{
     color, complete, dispatch, execute_fast_path_binary, expand_cli_aliases_with_state,
-    finish_exit_code, help, help_topic_text, json_command, match_fast_path, run_with_sinks,
-    startup_prefs_mode, Command, StartupPrefsMode, StartupState, StartupUiContext,
+    finish_exit_code, help, json_command, match_fast_path, run_with_sinks, startup_prefs_mode,
+    Command, StartupPrefsMode, StartupState, StartupUiContext,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::RunContext;
@@ -27,8 +27,22 @@ pub fn run_binary() -> ExitCode {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
     let mut startup_state = StartupState::new(None);
     if let Some(rest) = raw_args.get(1..) {
-        if let Some(topic_text) = help_topic_text(rest) {
-            let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), topic_text.as_bytes());
+        if let Some(topic_req) = help::parse_help_topic(rest) {
+            let presentation = Presentation::resolve_with_prefs(
+                topic_req.color,
+                topic_req.no_pager,
+                None,
+                topic_req.json,
+                topic_req.verbosity(),
+                &UiPreferences::default(),
+            );
+            let rendered = help::format_help_topic(topic_req.topic, presentation.style());
+            if let Err(e) = crate::term::print_paged(&rendered, presentation) {
+                let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+                let rendered_err = e.diagnostic().render_terminal();
+                helpers::write_error(rendered_err.strip_prefix("ord: ").unwrap_or(&rendered_err));
+                return ExitCode::FAILURE;
+            }
             return ExitCode::SUCCESS;
         }
         if let Some(top_help) = help::resolve_top_level_help(

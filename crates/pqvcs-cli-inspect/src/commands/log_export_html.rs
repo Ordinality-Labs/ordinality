@@ -42,12 +42,12 @@ const LANE_COLORS: [&str; 6] = [
 ];
 
 const RUN_ACCENTS: [&str; 6] = [
-    "#7c3aed", // violet
-    "#0284c7", // sky
-    "#0d9488", // teal
-    "#d97706", // amber
-    "#db2777", // pink
-    "#4f46e5", // indigo
+    "#2151da", // cobalt
+    "#0369a1", // sky
+    "#0f766e", // teal
+    "#b45309", // amber
+    "#be185d", // rose
+    "#166534", // forest
 ];
 
 fn lane_color(col: usize) -> &'static str {
@@ -62,7 +62,7 @@ fn run_accent(cluster_idx: usize) -> &'static str {
         .checked_rem(RUN_ACCENTS.len())
         .and_then(|i| RUN_ACCENTS.get(i))
         .copied()
-        .unwrap_or("#7c3aed")
+        .unwrap_or("#2151da")
 }
 
 /// Escapes untrusted text for HTML attributes, HTML text nodes, and SVG `<text>` nodes.
@@ -399,11 +399,11 @@ fn render_svg(
         );
         let _ = writeln!(
             svg,
-            "    <rect x=\"{frame_x}\" y=\"{frame_y}\" width=\"{frame_w}\" height=\"{frame_h}\" rx=\"12\" fill=\"{accent}\" fill-opacity=\"0.06\" stroke=\"{accent}\" stroke-width=\"1.5\" stroke-dasharray=\"6 4\"/>"
+            "    <rect x=\"{frame_x}\" y=\"{frame_y}\" width=\"{frame_w}\" height=\"{frame_h}\" rx=\"4\" fill=\"none\" stroke=\"{accent}\" stroke-width=\"1.5\" stroke-dasharray=\"6 4\"/>"
         );
         let _ = writeln!(
             svg,
-            "    <rect x=\"{pill_x}\" y=\"{pill_y}\" width=\"{pill_w}\" height=\"20\" rx=\"10\" fill=\"{accent}\"/>"
+            "    <rect x=\"{pill_x}\" y=\"{pill_y}\" width=\"{pill_w}\" height=\"20\" rx=\"2\" fill=\"{accent}\"/>"
         );
         let _ = writeln!(
             svg,
@@ -443,7 +443,7 @@ fn render_svg(
             };
             let _ = writeln!(
                 svg,
-                "  <path class=\"dag-edge\" data-from=\"{row}\" data-to=\"{p_row}\" data-run=\"{run_attr}\" d=\"{path}\" stroke=\"{stroke}\" stroke-width=\"2.2\" stroke-linecap=\"round\" opacity=\"0.85\"/>"
+                "  <path class=\"dag-edge\" data-from=\"{row}\" data-to=\"{p_row}\" data-run=\"{run_attr}\" d=\"{path}\" stroke=\"{stroke}\" stroke-width=\"2.2\" stroke-linecap=\"round\"/>"
             );
         }
     }
@@ -546,7 +546,7 @@ fn render_svg(
         let card_y = cy.saturating_sub(CARD_HEIGHT / 2);
         let _ = writeln!(
             svg,
-            "    <rect class=\"node-card\" x=\"{card_x}\" y=\"{card_y}\" width=\"{CARD_WIDTH}\" height=\"{CARD_HEIGHT}\" rx=\"8\" stroke-width=\"1.4\"/>"
+            "    <rect class=\"node-card\" x=\"{card_x}\" y=\"{card_y}\" width=\"{CARD_WIDTH}\" height=\"{CARD_HEIGHT}\" rx=\"4\" stroke-width=\"1.4\"/>"
         );
 
         let refs_summary = truncate_chars(&format_refs_summary(node), MAX_SVG_REFS_CHARS);
@@ -578,7 +578,7 @@ fn render_svg(
             } else if node.run_id.is_some() {
                 let _ = write!(
                     svg,
-                    " <tspan class=\"card-refs\" fill=\"{accent}\" font-weight=\"600\">{}</tspan>",
+                    " <tspan class=\"card-refs card-refs-agent\" font-weight=\"600\">{}</tspan>",
                     escape_html(&refs_summary)
                 );
             } else {

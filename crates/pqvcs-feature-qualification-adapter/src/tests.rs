@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::sync::LazyLock;
 
 use pqvcs_server_qualification::feature_qualification::{FeatureSelection, PackageScope};
 
@@ -1164,6 +1165,58 @@ fn emit_full_sharded_evidence(dir: &Path) {
     }
 }
 
+static CACHED_SHARDED_EVIDENCE: LazyLock<Vec<(String, Vec<u8>)>> = LazyLock::new(|| {
+    let dir = temp_evidence_dir("cached-sharded-baseline");
+    emit_full_sharded_evidence(&dir);
+    let mut files: Vec<(String, Vec<u8>)> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().into_string().unwrap(),
+                fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(files.len(), 7);
+    files
+});
+
+fn materialize_cached_sharded_evidence(dir: &Path, secondary_only: bool) {
+    let mut written = 0usize;
+    for (name, bytes) in CACHED_SHARDED_EVIDENCE.iter() {
+        if !secondary_only || !name.starts_with("default-workspace-shard-") {
+            fs::write(dir.join(name), bytes).unwrap();
+            written += 1;
+        }
+    }
+    assert_eq!(written, if secondary_only { 3 } else { 7 });
+}
+
+fn cached_sharded_file_bytes(name: &str) -> &'static [u8] {
+    CACHED_SHARDED_EVIDENCE
+        .iter()
+        .find(|(file_name, _)| file_name == name)
+        .map(|(_, bytes)| bytes.as_slice())
+        .unwrap_or_else(|| panic!("missing cached sharded fixture {name}"))
+}
+
+fn write_mutated_cached_shard(dir: &Path, name: &str, mutate: impl FnOnce(&mut Value)) {
+    let mut shard: Value = serde_json::from_slice(cached_sharded_file_bytes(name)).unwrap();
+    mutate(&mut shard);
+    fs::write(dir.join(name), serde_json::to_vec_pretty(&shard).unwrap()).unwrap();
+}
+
+fn assert_qualification_err(dir: &Path, needle: &str) {
+    let err = verify_evidence_dir(dir).unwrap_err();
+    assert!(
+        matches!(err, AdapterError::Qualification(_)) && err.to_string().contains(needle),
+        "unexpected error: {err}"
+    );
+}
+
 #[test]
 fn sharded_default_workspace_and_secondary_lanes_verify_end_to_end() {
     let dir = temp_evidence_dir("valid-sharded");
@@ -1183,7 +1236,7 @@ fn sharded_default_workspace_and_secondary_lanes_verify_end_to_end() {
 #[test]
 fn verify_evidence_refuses_missing_shard_file() {
     let dir = temp_evidence_dir("missing-shard");
-    emit_full_sharded_evidence(&dir);
+    materialize_cached_sharded_evidence(&dir, false);
     fs::remove_file(dir.join("default-workspace-shard-3-of-4.json")).unwrap();
 
     let err = verify_evidence_dir(&dir).unwrap_err();
@@ -1196,78 +1249,53 @@ fn verify_evidence_refuses_missing_shard_file() {
 
 #[test]
 fn verify_evidence_refuses_missing_outcome_duplicate_outcome_and_unlisted_test() {
+    let dir = temp_evidence_dir("sharded-outcome-faults");
+    materialize_cached_sharded_evidence(&dir, false);
+    let shard2_name = "default-workspace-shard-2-of-4.json";
+
     // 1. Missing outcome from shard 2.
-    let dir = temp_evidence_dir("missing-outcome");
-    emit_full_sharded_evidence(&dir);
-    let shard2_path = dir.join("default-workspace-shard-2-of-4.json");
-    let mut shard2: Value =
-        serde_json::from_str(&fs::read_to_string(&shard2_path).unwrap()).unwrap();
-    shard2["outcomes"] = json!([]);
-    fs::write(&shard2_path, serde_json::to_vec_pretty(&shard2).unwrap()).unwrap();
-    let err = verify_evidence_dir(&dir).unwrap_err();
-    assert!(
-        matches!(err, AdapterError::Qualification(_))
-            && err.to_string().contains("missing_outcomes=1"),
-        "unexpected error: {err}"
-    );
-    let _ = fs::remove_dir_all(&dir);
+    write_mutated_cached_shard(&dir, shard2_name, |s| s["outcomes"] = json!([]));
+    assert_qualification_err(&dir, "missing_outcomes=1");
 
     // 2. Duplicate outcome across shard 1 and shard 2.
-    let dir = temp_evidence_dir("duplicate-outcome");
-    emit_full_sharded_evidence(&dir);
-    let shard2_path = dir.join("default-workspace-shard-2-of-4.json");
-    let mut shard2: Value =
-        serde_json::from_str(&fs::read_to_string(&shard2_path).unwrap()).unwrap();
-    shard2["outcomes"].as_array_mut().unwrap().push(json!({
-        "test_id": "pqvcs-server-core::pqvcs_server_core$sharded::t1",
-        "status": "passed",
-    }));
-    fs::write(&shard2_path, serde_json::to_vec_pretty(&shard2).unwrap()).unwrap();
-    let err = verify_evidence_dir(&dir).unwrap_err();
-    assert!(
-        matches!(err, AdapterError::Qualification(_))
-            && err.to_string().contains("duplicate_outcomes=1"),
-        "unexpected error: {err}"
-    );
-    let _ = fs::remove_dir_all(&dir);
+    write_mutated_cached_shard(&dir, shard2_name, |s| {
+        s["outcomes"].as_array_mut().unwrap().push(json!({
+            "test_id": "pqvcs-server-core::pqvcs_server_core$sharded::t1",
+            "status": "passed",
+        }));
+    });
+    assert_qualification_err(&dir, "duplicate_outcomes=1");
+    fs::write(
+        dir.join(shard2_name),
+        cached_sharded_file_bytes(shard2_name),
+    )
+    .unwrap();
 
     // 3. Unlisted outcome in shard 1.
-    let dir = temp_evidence_dir("unlisted-outcome");
-    emit_full_sharded_evidence(&dir);
-    let shard1_path = dir.join("default-workspace-shard-1-of-4.json");
-    let mut shard1: Value =
-        serde_json::from_str(&fs::read_to_string(&shard1_path).unwrap()).unwrap();
-    shard1["outcomes"].as_array_mut().unwrap().push(json!({
-        "test_id": "pqvcs-server-core::pqvcs_server_core$sharded::phantom",
-        "status": "passed",
-    }));
-    fs::write(&shard1_path, serde_json::to_vec_pretty(&shard1).unwrap()).unwrap();
-    let err = verify_evidence_dir(&dir).unwrap_err();
-    assert!(
-        matches!(err, AdapterError::Qualification(_))
-            && err.to_string().contains("unlisted_outcomes=1"),
-        "unexpected error: {err}"
-    );
+    write_mutated_cached_shard(&dir, "default-workspace-shard-1-of-4.json", |s| {
+        s["outcomes"].as_array_mut().unwrap().push(json!({
+            "test_id": "pqvcs-server-core::pqvcs_server_core$sharded::phantom",
+            "status": "passed",
+        }));
+    });
+    assert_qualification_err(&dir, "unlisted_outcomes=1");
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn verify_evidence_refuses_corrupted_json_and_nonzero_exit_status() {
-    let dir = temp_evidence_dir("corrupt-json");
-    emit_full_sharded_evidence(&dir);
-    fs::write(dir.join("corrupt.json"), b"{not valid json").unwrap();
+    let dir = temp_evidence_dir("corrupt-and-nonzero");
+    materialize_cached_sharded_evidence(&dir, false);
+    let corrupt_path = dir.join("corrupt.json");
+    fs::write(&corrupt_path, b"{not valid json").unwrap();
     let err = verify_evidence_dir(&dir).unwrap_err();
     assert!(matches!(err, AdapterError::Evidence { .. }));
-    let _ = fs::remove_dir_all(&dir);
+    fs::remove_file(&corrupt_path).unwrap();
 
-    let dir = temp_evidence_dir("nonzero-exit");
-    emit_full_sharded_evidence(&dir);
-    let shard1_path = dir.join("default-workspace-shard-1-of-4.json");
-    let mut shard1: Value =
-        serde_json::from_str(&fs::read_to_string(&shard1_path).unwrap()).unwrap();
-    shard1["exit_success"] = json!(false);
-    shard1["exit_status"] = json!("exit status: 100");
-    fs::write(&shard1_path, serde_json::to_vec_pretty(&shard1).unwrap()).unwrap();
+    write_mutated_cached_shard(&dir, "default-workspace-shard-1-of-4.json", |s| {
+        s["exit_success"] = json!(false);
+        s["exit_status"] = json!("exit status: 100");
+    });
     let err = verify_evidence_dir(&dir).unwrap_err();
     assert!(matches!(err, AdapterError::CommandFailed { .. }));
     let _ = fs::remove_dir_all(&dir);
@@ -1279,21 +1307,20 @@ fn sharded_compile_time_ignored_skips_collapse_across_shards_while_preserving_fa
 
     // 1. All 4 shards emit `skipped` for a compile-time `#[ignore]` test
     // (matching real `cargo nextest run --partition count:<k>/4 --run-ignored default`).
-    let dir = temp_evidence_dir("ignored-all-shards");
-    emit_full_sharded_evidence(&dir);
+    let dir = temp_evidence_dir("ignored-sharded");
+    materialize_cached_sharded_evidence(&dir, false);
     for shard_index in 1..=4u32 {
-        let shard_path = dir.join(format!("default-workspace-shard-{shard_index}-of-4.json"));
-        let mut shard: Value =
-            serde_json::from_str(&fs::read_to_string(&shard_path).unwrap()).unwrap();
-        shard["outcomes"].as_array_mut().unwrap().push(json!({
-            "test_id": ignored_id,
-            "status": "skipped",
-        }));
-        shard["started_test_ids"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(ignored_id));
-        fs::write(&shard_path, serde_json::to_vec_pretty(&shard).unwrap()).unwrap();
+        let shard_name = format!("default-workspace-shard-{shard_index}-of-4.json");
+        write_mutated_cached_shard(&dir, &shard_name, |s| {
+            s["outcomes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "test_id": ignored_id, "status": "skipped" }));
+            s["started_test_ids"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(ignored_id));
+        });
     }
     let verified = verify_evidence_dir(&dir).unwrap();
     assert_eq!(verified.runs, 4);
@@ -1305,39 +1332,28 @@ fn sharded_compile_time_ignored_skips_collapse_across_shards_while_preserving_fa
     let shard2_path = dir.join("default-workspace-shard-2-of-4.json");
     let mut shard2: Value =
         serde_json::from_str(&fs::read_to_string(&shard2_path).unwrap()).unwrap();
-    shard2["outcomes"].as_array_mut().unwrap().push(json!({
-        "test_id": ignored_id,
-        "status": "passed",
-    }));
+    shard2["outcomes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "test_id": ignored_id, "status": "passed" }));
     fs::write(&shard2_path, serde_json::to_vec_pretty(&shard2).unwrap()).unwrap();
-    let err = verify_evidence_dir(&dir).unwrap_err();
-    assert!(
-        matches!(err, AdapterError::Qualification(_))
-            && err.to_string().contains("duplicate_outcomes=1"),
-        "unexpected error: {err}"
-    );
-    let _ = fs::remove_dir_all(&dir);
+    assert_qualification_err(&dir, "duplicate_outcomes=1");
 
     // 3. Duplicate `skipped` for the compile-time ignored test within a single
     // shard must still be refused.
-    let dir = temp_evidence_dir("ignored-dup-in-shard");
-    emit_full_sharded_evidence(&dir);
-    let shard1_path = dir.join("default-workspace-shard-1-of-4.json");
-    let mut shard1: Value =
-        serde_json::from_str(&fs::read_to_string(&shard1_path).unwrap()).unwrap();
-    for _ in 0..2 {
-        shard1["outcomes"].as_array_mut().unwrap().push(json!({
-            "test_id": ignored_id,
-            "status": "skipped",
-        }));
+    for shard_index in 2..=4u32 {
+        let name = format!("default-workspace-shard-{shard_index}-of-4.json");
+        fs::write(dir.join(&name), cached_sharded_file_bytes(&name)).unwrap();
     }
-    fs::write(&shard1_path, serde_json::to_vec_pretty(&shard1).unwrap()).unwrap();
-    let err = verify_evidence_dir(&dir).unwrap_err();
-    assert!(
-        matches!(err, AdapterError::Qualification(_))
-            && err.to_string().contains("duplicate_outcomes=1"),
-        "unexpected error: {err}"
-    );
+    write_mutated_cached_shard(&dir, "default-workspace-shard-1-of-4.json", |s| {
+        for _ in 0..2 {
+            s["outcomes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "test_id": ignored_id, "status": "skipped" }));
+        }
+    });
+    assert_qualification_err(&dir, "duplicate_outcomes=1");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1746,36 +1762,7 @@ fn sharded_default_workspace_includes_build_firewall_in_balanced_plan_and_verifi
         );
     }
 
-    for lane in [
-        RunKind::ProductionRefusals,
-        RunKind::NoDefaultBackend,
-        RunKind::FaultInjection,
-    ] {
-        let mut runner = |args: Vec<OsString>, _libtest_json: bool, _extra_env: &[(&str, &str)]| {
-            let cmd: Vec<String> = args
-                .iter()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
-            let selector = cmd
-                .windows(2)
-                .find(|w| w[0] == "-E")
-                .map(|w| w[1].as_str())
-                .unwrap();
-            let tests = selector_tests(selector, &cmd);
-            let stdout = if cmd[1] == "list" {
-                list_json(&tests)
-            } else {
-                execution_json(&tests)
-            };
-            Ok(Output {
-                status,
-                stdout: stdout.into_bytes(),
-                stderr: Vec::new(),
-            })
-        };
-        write_lane_evidence_with_runner(lane, None, None, None, &dir, &[], true, &mut runner)
-            .unwrap();
-    }
+    materialize_cached_sharded_evidence(&dir, true);
 
     let verified = verify_evidence_dir(&dir).unwrap();
     assert_eq!(verified.runs, 4);

@@ -24,6 +24,7 @@ use crate::error::CliError;
 use crate::head::HeadTransition;
 use crate::helpers::load_view;
 use crate::json;
+use crate::keys::{Signer, AGENT_RUN_VAR};
 use crate::op_resolve::resolve_op;
 use crate::ops::{IndexedOp, OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
@@ -196,21 +197,46 @@ pub fn apply_undo_operation(
         None
     };
 
+    let active_run: Option<[u8; 16]> = if ctx.in_agent_run() {
+        match signer.resolve()? {
+            Signer::Agent { run, .. } => Some(*run),
+            Signer::Device(_) => None,
+        }
+    } else {
+        None
+    };
+
     // `prepare` may have appended a Snapshot; a failure before the undo/redo
     // itself is appended must still name it (Requirement 18.4).
     let (target, view, from, to, head_transition) = (|| -> Result<_, CliError> {
         let (target, nothing_err) = match kind {
             UndoTargetKind::OpPrefix(prefix) => {
-                (resolve_op(&idx, prefix)?, CliError::NothingToUndo)
+                let target = resolve_op(&idx, prefix)?;
+                if let Some(run) = active_run.as_ref() {
+                    idx.check_agent_op_boundary(run, op_type::UNDO, &target.op_id)?;
+                }
+                (target, CliError::NothingToUndo)
             }
-            UndoTargetKind::LatestUndo => (
-                idx.undo_target().cloned().ok_or(CliError::NothingToUndo)?,
-                CliError::NothingToUndo,
-            ),
-            UndoTargetKind::Redo => (
-                idx.redo_target().cloned().ok_or(CliError::NothingToRedo)?,
-                CliError::NothingToRedo,
-            ),
+            UndoTargetKind::LatestUndo => {
+                let target = match active_run.as_ref() {
+                    Some(run) => idx.undo_target_for_run(run),
+                    None => idx.undo_target(),
+                };
+                (
+                    target.cloned().ok_or(CliError::NothingToUndo)?,
+                    CliError::NothingToUndo,
+                )
+            }
+            UndoTargetKind::Redo => {
+                let target = match active_run.as_ref() {
+                    Some(run) => idx.redo_target_for_run(run),
+                    None => idx.redo_target(),
+                };
+                (
+                    target.cloned().ok_or(CliError::NothingToRedo)?,
+                    CliError::NothingToRedo,
+                )
+            }
         };
         let before = target.input_view.clone().ok_or(nothing_err)?;
         let view = load_view(repo.store(), &before)?;
@@ -338,8 +364,8 @@ fn plan_head_after_undo(
     if current.is_none() && recorded_before.is_none() {
         return Ok(None);
     }
-    let wc = Change::decode(&repo.store().get(&restored_view.working_copy)?)
-        .map_err(KernelError::from)?;
+    let wc_rev = repo.workspace_working_copy(restored_view)?;
+    let wc = Change::decode(&repo.store().get(wc_rev)?).map_err(KernelError::from)?;
     let wc_parent = wc.parents.first();
     let (candidate, from_history) = match recorded_before {
         Some(before) => (before, true),
@@ -425,10 +451,32 @@ fn render_undo_done(
     out
 }
 
+/// Resolves the 16-byte active agent `Run_ID` from [`RunContext`] credentials
+/// or `ORD_AGENT_RUN`, returning `Ok(None)` outside an agent run.
+pub(crate) fn active_agent_run_bytes(ctx: &RunContext) -> Result<Option<[u8; 16]>, CliError> {
+    if !ctx.in_agent_run() {
+        return Ok(None);
+    }
+    let raw = match ctx.agent_credentials().and_then(|c| c.run()) {
+        Some(run) => run.to_owned(),
+        None => pqvcs_cli_core::env::var_os(AGENT_RUN_VAR)
+            .and_then(|v| v.into_string().ok())
+            .ok_or(CliError::AgentEnv(
+                "ORD_AGENT_RUN is missing or not valid UTF-8",
+            ))?,
+    };
+    let decoded =
+        hex::decode(raw.trim()).map_err(|_| CliError::AgentEnv("invalid ORD_AGENT_RUN"))?;
+    let run = <[u8; 16]>::try_from(decoded.as_slice())
+        .map_err(|_| CliError::AgentEnv("ORD_AGENT_RUN must be 16 hex-encoded bytes"))?;
+    Ok(Some(run))
+}
+
 /// Read-only preview of `ord undo [--op <prefix>] --dry-run`. Opens under the
 /// shared lock and never mutates `.ord/oplog`, `.ord/objects`, `.ord/wc-state`,
 /// or the working copy.
 fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let active_run = active_agent_run_bytes(ctx)?;
     run_dry_run(ctx, args.force, "ord undo", |state| {
         let (header, target_op, target_op_type, from_view, to_view) =
             match (&args.op, state.simulated_view.clone()) {
@@ -449,6 +497,11 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                 }
                 (Some(prefix), sim_view) => {
                     let target = resolve_op(state.idx, prefix)?;
+                    if let Some(run) = active_run.as_ref() {
+                        state
+                            .idx
+                            .check_agent_op_boundary(run, op_type::UNDO, &target.op_id)?;
+                    }
                     let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
                     let to_view = load_view(state.overlay, &before)?;
                     let from_view = match sim_view {
@@ -472,11 +525,12 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                     )
                 }
                 (None, None) => {
-                    let target = state
-                        .idx
-                        .undo_target()
-                        .cloned()
-                        .ok_or(CliError::NothingToUndo)?;
+                    let target = match active_run.as_ref() {
+                        Some(run) => state.idx.undo_target_for_run(run),
+                        None => state.idx.undo_target(),
+                    }
+                    .cloned()
+                    .ok_or(CliError::NothingToUndo)?;
                     let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
                     let to_view = load_view(state.overlay, &before)?;
                     let current = state

@@ -1,6 +1,7 @@
 //! Thin `pub use` facade over all CLI command-domain crates.
 
 pub(crate) mod completions;
+pub(crate) mod merge_rehearsal;
 pub(crate) mod pr_check;
 
 pub use pqvcs_cli_agent::commands::{agent, redo, undo, undo_revision, undo_run};
@@ -14,12 +15,13 @@ pub use pqvcs_cli_inspect::commands::{
     status, tag, verify, version, who,
 };
 pub use pqvcs_cli_mutate::commands::{
-    abandon, apply, branch, describe, duplicate, git, init, merge, rebase, resolve, restore,
+    abandon, apply, branch, clean, describe, duplicate, git, init, merge, rebase, resolve, restore,
     shelve, sparse, split, squash, switch, workspace,
 };
 pub(crate) use pqvcs_cli_mutate::commands::{
     absorb,
     cherry_pick::{self, CherryPickArgs},
+    revert::{self, RevertArgs},
     stash,
 };
 pub use pqvcs_cli_proof::commands::save;
