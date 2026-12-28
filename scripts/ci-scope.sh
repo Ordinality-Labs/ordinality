@@ -69,6 +69,37 @@ set_fail_closed_scope_defaults() {
     affected_crates=""
 }
 
+join_sorted_unique_crates() {
+    local LC_ALL=C
+    local -a sorted_crates=()
+    local _item _j _n _dup
+    for _item in "$@"; do
+        _n="${#sorted_crates[@]}"
+        _dup=false
+        _j=0
+        while (( _j < _n )); do
+            if [[ "${sorted_crates[$_j]}" == "$_item" ]]; then
+                _dup=true
+                break
+            elif [[ "$_item" < "${sorted_crates[$_j]}" ]]; then
+                break
+            fi
+            _j=$(( _j + 1 ))
+        done
+        if [[ "$_dup" == false ]]; then
+            if (( _j == _n )); then
+                sorted_crates+=("$_item")
+            elif (( _j == 0 )); then
+                sorted_crates=("$_item" "${sorted_crates[@]}")
+            else
+                sorted_crates=("${sorted_crates[@]:0:$_j}" "$_item" "${sorted_crates[@]:$_j}")
+            fi
+        fi
+    done
+    local IFS=,
+    affected_crates="${sorted_crates[*]}"
+}
+
 classify_paths() {
     local changed="$1"
     set_fail_closed_scope_defaults
@@ -78,7 +109,7 @@ classify_paths() {
     fi
 
     local saw_path=false
-    local crates_list=""
+    local -a crates_arr=()
     local first_crate=""
     local multi_crates=false
     rust=false; linux_rust=false; windows_rust=false; macos_rust=false; macos_specific=false; rust_workspace=false
@@ -107,7 +138,7 @@ classify_paths() {
         esac
         case "$path" in
             scripts/automation/*.md) ;;
-            scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|.spannercgignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/config.toml|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|README.md|docs/README.md|docs/reference/cli-commands.md)
+            scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|.spannercgignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/config.toml|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|README.md|docs/README.md|docs/reference/cli-commands.md)
                 automation=true
                 path_automation=true
                 ;;
@@ -123,7 +154,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py)
+            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py)
                 static_scripts=true
                 path_static_script=true
                 ;;
@@ -211,7 +242,7 @@ classify_paths() {
                 sidecars/sentry-telemetry/*)
                     sentry_sidecar=true
                     ;;
-                scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py) ;;
+                scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py) ;;
                 .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|.githooks/*|.gitleaks.toml|book.toml|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|deploy/appliance/*|deploy/helm/*|editors/vscode/*|sidecars/ord-tui/*|packaging/homebrew/*|pyproject.toml|Dockerfile|.dockerignore|.devcontainer/*|scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|scripts/m8_lab/*|LICENSE*|NOTICE|.gitignore|.ignore|.spannercgignore|.mergify.yml|\
                 scripts/__init__.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/fetch-release-binary.sh|scripts/install-hooks.*|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|scripts/stitch_loop_sync.py|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
@@ -276,7 +307,7 @@ classify_paths() {
                 elif [[ "$_crate" != "$first_crate" ]]; then
                     multi_crates=true
                 fi
-                crates_list+="${_crate}"$'\n'
+                crates_arr+=("$_crate")
             done
         elif [[ "$path_rust" == true ]]; then
             rust_workspace=true
@@ -307,7 +338,7 @@ classify_paths() {
 
     if [[ -n "$first_crate" ]]; then
         if [[ "$multi_crates" == true ]]; then
-            affected_crates="$(printf '%s' "$crates_list" | sort -u | paste -sd, -)"
+            join_sorted_unique_crates "${crates_arr[@]}"
         else
             affected_crates="$first_crate"
         fi

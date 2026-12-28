@@ -255,6 +255,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
         self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT"', windows_static_body)
+        for job_name in ("linux_build", "linux_secondary", "windows_build", "windows_secondary_fault_build", "windows_pr_core_build"):
+            with self.subTest(ord_build_commit_job=job_name):
+                self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(workflow_text, job_name))
 
         linux_gate = self._extract_check_workflow_job_body(workflow_text, "linux")
         self.assertIn(
@@ -680,6 +683,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
     def test_codeql_workflow_rust_target_cache_key_is_toolchain_scoped(self) -> None:
         workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")
+        analyze_rust_body = self._extract_check_workflow_job_body(workflow_text, "analyze_rust")
+        self.assertIn("ORD_BUILD_COMMIT: ci-build", analyze_rust_body.split("    steps:\n", 1)[0])
         step_match = re.search(
             r"^      - name: Restore CodeQL Rust extraction target cache\n(.*?)(?=^      - |\Z)",
             workflow_text,
