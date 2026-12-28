@@ -5,8 +5,9 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 HYGIENE_SCAN_DIRS: tuple[str, ...] = (
     "docs",

@@ -212,8 +212,16 @@ fn restore_with_terminal_and_input(
                 "working copy changed during interactive hunk selection; please retry".to_owned(),
             ));
         }
-        let target_tree =
-            materialize_selected_tree(&batch, repo.config().hash, &current.tree, &selection)?;
+        let mut cache = TreeCache::new(&batch);
+        cache.load_local_stats(&repo);
+        let target_tree = materialize_selected_tree(
+            &mut cache,
+            &batch,
+            repo.config().hash,
+            &current.tree,
+            &selection,
+        )?;
+        cache.persist_local_stats(&repo);
         let resolved_paths: Vec<Vec<u8>> = selection
             .files
             .iter()
