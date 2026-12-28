@@ -4850,7 +4850,7 @@
     renderCliDrawer();
   }
 
-  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert };
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; } };
   wireEvents();
   renderAll();
   if (window.location.hash) {
