@@ -20,7 +20,7 @@ use crate::error::CliError;
 /// Explicit container format version identifier (also used as `ArtifactStatement` name claim).
 pub(super) const BUNDLE_VERSION: &str = "ordinality-bundle/v1";
 /// Exact NUL-terminated container magic header bytes.
-const BUNDLE_MAGIC: &[u8] = b"ordinality-bundle/v1\0";
+pub(super) const BUNDLE_MAGIC: &[u8] = b"ordinality-bundle/v1\0";
 /// Largest accepted bundle file: 256 MiB (matching `pqvcs_wire::capsule::MAX_CAPSULE_BYTES`).
 pub(super) const MAX_BUNDLE_BYTES: u64 = 268_435_456;
 /// Maximum stored revset expression length in bytes.
@@ -391,7 +391,3 @@ impl<'a> BoundedReader<'a> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "format_tests.rs"]
-mod tests;

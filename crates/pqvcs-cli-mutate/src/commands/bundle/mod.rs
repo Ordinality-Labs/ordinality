@@ -10,6 +10,8 @@ use crate::error::CliError;
 
 mod create;
 mod format;
+#[cfg(test)]
+mod format_tests;
 mod import;
 mod verify;
 

@@ -1,4 +1,7 @@
-use super::*;
+use pqvcs_kernel::crypto::Profile;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+
+use super::format::{decode_container, encode_container, BundlePayload, BUNDLE_MAGIC};
 
 fn sample_payload() -> BundlePayload {
     let alg = HashAlgorithm::Sha384;

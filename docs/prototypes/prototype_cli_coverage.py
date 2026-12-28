@@ -34,6 +34,7 @@ CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "bisect": "Interactive binary search over revision history; terminal-first diagnostic command.",
     "bookmark": "Alias family for local pointer management; reflected via Git Bridge ref mappings.",
     "branch": "Local branch CRUD commands; reflected via repository selector and Git Bridge refs.",
+    "bundle": "Offline signed history bundle create/verify/import commands; air-gapped CLI transfer utility.",
     "config": "Local TOML configuration get/set/unset commands; non-UI settings utility.",
     "file": "Low-level file listing, search, and object inspection commands; non-UI utility.",
     "shelve": "Temporary local patch shelf commands; deferred until shelving UX is prioritized.",
