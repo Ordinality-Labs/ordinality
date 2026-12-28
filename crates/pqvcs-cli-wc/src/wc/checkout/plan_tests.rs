@@ -612,3 +612,5 @@ fn plan_and_diff_trees_reuses_warm_source_cached_trees_and_batches_cold_source_d
     assert_eq!(warm_plan.removal_candidates, cold_plan.removal_candidates);
     assert_eq!(warm_plan.diff, cold_plan.diff);
 }
+
+mod left_base_tree_tests;
