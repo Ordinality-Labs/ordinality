@@ -488,7 +488,7 @@ fn scim_v2_lookup_patch_deactivation_and_delete_revoke_credentials_and_audit() {
             &json!({
                 "iss": "https://idp.scim.example",
                 "aud": "ordinality-scim",
-                "sub": "user-alice",
+                "sub": "alice",
                 "email": "alice@example.com",
                 "groups": ["engineering"],
                 "iat": now_secs,
@@ -544,10 +544,10 @@ fn scim_v2_lookup_patch_deactivation_and_delete_revoke_credentials_and_audit() {
     assert_eq!(st, 200);
     let list_val: Value = serde_json::from_str(&body).expect("scim list");
     assert_eq!(list_val["totalResults"].as_u64(), Some(1));
-    assert_eq!(list_val["Resources"][0]["id"].as_str(), Some("user-alice"));
+    assert_eq!(list_val["Resources"][0]["id"].as_str(), Some("alice"));
     assert_eq!(list_val["Resources"][0]["active"].as_bool(), Some(true));
 
-    // 2. SCIM PATCH /scim/v2/Users/user-alice setting active: false revokes all of Alice's leaf digests.
+    // 2. SCIM PATCH /scim/v2/Users/alice setting active: false revokes all of Alice's leaf digests.
     let patch_body = serde_json::to_string(&json!({
         "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
         "Operations": [
@@ -560,7 +560,7 @@ fn scim_v2_lookup_patch_deactivation_and_delete_revoke_credentials_and_audit() {
         &ca_der,
         "appliance.ordinality.local",
         &format!(
-            "PATCH /scim/v2/Users/user-alice HTTP/1.1\r\nHost: appliance.ordinality.local\r\nAuthorization: Bearer scim-provisioner-secret\r\nContent-Type: application/scim+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "PATCH /scim/v2/Users/alice HTTP/1.1\r\nHost: appliance.ordinality.local\r\nAuthorization: Bearer scim-provisioner-secret\r\nContent-Type: application/scim+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             patch_body.len(),
             patch_body
         ),
