@@ -1,67 +1,94 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import Module, { createRequire } from "node:module";
+import Module from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import type * as vscode from "vscode";
+import type * as ExtensionModule from "../src/extension";
+import type { OrdClient } from "../src/ordClient";
+import type * as ProvidersModule from "../src/providers";
+import type * as WatcherFilterModule from "../src/watcherFilter";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const EXTENSION_DIR = path.resolve(__dirname, "..");
+const EXTENSION_DIR = path.resolve(__dirname, "..", "..");
 const PACKAGE_JSON_PATH = path.join(EXTENSION_DIR, "package.json");
-const EXTENSION_JS_PATH = path.join(EXTENSION_DIR, "out", "extension.js");
-const RECOVERY_COMMANDS_JS_PATH = path.join(
-  EXTENSION_DIR,
-  "out",
-  "recoveryCommands.js"
-);
-const PROVIDERS_JS_PATH = path.join(EXTENSION_DIR, "out", "providers.js");
-const SCM_PROVIDER_JS_PATH = path.join(EXTENSION_DIR, "out", "scmProvider.js");
-const WORKSPACE_MANAGER_JS_PATH = path.join(
-  EXTENSION_DIR,
-  "out",
-  "workspaceManager.js"
-);
-const WATCHER_FILTER_JS_PATH = path.join(
-  EXTENSION_DIR,
-  "out",
-  "watcherFilter.js"
-);
-const require = createRequire(import.meta.url);
+
+type ModuleLoader = (
+  request: string,
+  parent: NodeJS.Module | undefined,
+  isMain: boolean
+) => unknown;
+
+const moduleApi = Module as unknown as { _load: ModuleLoader };
+
+interface MockUri {
+  scheme: string;
+  path: string;
+  fsPath: string;
+  query: string;
+}
+
+interface MockWorkspaceFolder {
+  name: string;
+  uri: { scheme: string; fsPath: string; path?: string; query?: string };
+}
+
+interface MockWatcher {
+  pattern: unknown;
+  disposed: boolean;
+  onDidChange: (listener: (uri: MockUri) => void) => { dispose: () => void };
+  onDidCreate: (listener: (uri: MockUri) => void) => { dispose: () => void };
+  onDidDelete: (listener: (uri: MockUri) => void) => { dispose: () => void };
+  emitChange: (uri: MockUri) => void;
+  emitCreate: (uri: MockUri) => void;
+  emitDelete: (uri: MockUri) => void;
+  dispose: () => void;
+}
+
+type CommandHandler = (...args: unknown[]) => unknown;
 
 function createRuntimeVscodeMock({
   folders = [],
   watcherExclude = {},
   textDocuments = [],
   getWorkspaceFolder,
+}: {
+  folders?: string[];
+  watcherExclude?: Record<string, boolean>;
+  textDocuments?: Array<{ uri: Partial<MockUri> }>;
+  getWorkspaceFolder?: (uri: MockUri) => MockWorkspaceFolder | undefined;
 } = {}) {
-  const registeredCommands = new Map();
-  const executedCommands = [];
-  const contentProviders = new Map();
-  const treeProviders = new Map();
-  const infoMessages = [];
-  const warningMessages = [];
-  const errorMessages = [];
-  const openedDocuments = [];
-  const shownDocuments = [];
-  const watchers = [];
+  const registeredCommands = new Map<string, CommandHandler>();
+  const executedCommands: Array<{ command: string; args: unknown[] }> = [];
+  const contentProviders = new Map<
+    string,
+    { onDidChange: (listener: (uri: unknown) => void) => { dispose: () => void } }
+  >();
+  const treeProviders = new Map<
+    string,
+    { onDidChangeTreeData: (listener: () => void) => { dispose: () => void } }
+  >();
+  const infoMessages: string[] = [];
+  const warningMessages: string[] = [];
+  const errorMessages: string[] = [];
+  const openedDocuments: Array<{ uri: MockUri }> = [];
+  const shownDocuments: Array<{ doc: unknown; opts: unknown }> = [];
+  const watchers: MockWatcher[] = [];
 
-  class EventEmitter {
-    constructor() {
-      this._listeners = [];
-      this.event = (listener) => {
-        this._listeners.push(listener);
-        return {
-          dispose: () => {
-            const idx = this._listeners.indexOf(listener);
-            if (idx >= 0) {
-              this._listeners.splice(idx, 1);
-            }
-          },
-        };
+  class EventEmitter<T = unknown> {
+    private _listeners: Array<(data: T) => void> = [];
+    readonly event = (listener: (data: T) => void) => {
+      this._listeners.push(listener);
+      return {
+        dispose: () => {
+          const idx = this._listeners.indexOf(listener);
+          if (idx >= 0) {
+            this._listeners.splice(idx, 1);
+          }
+        },
       };
-    }
-    fire(data) {
+    };
+    fire(data: T) {
       for (const listener of [...this._listeners]) {
         listener(data);
       }
@@ -72,26 +99,31 @@ function createRuntimeVscodeMock({
   }
 
   class TreeItem {
-    constructor(label, collapsibleState = 0) {
+    label: string;
+    collapsibleState: number;
+    constructor(label: string, collapsibleState = 0) {
       this.label = label;
       this.collapsibleState = collapsibleState;
     }
   }
 
   class ThemeIcon {
-    constructor(id) {
+    id: string;
+    constructor(id: string) {
       this.id = id;
     }
   }
 
   class RelativePattern {
-    constructor(base, pattern) {
+    base: unknown;
+    pattern: string;
+    constructor(base: unknown, pattern: string) {
       this.base = base;
       this.pattern = pattern;
     }
   }
 
-  const workspaceFolders = folders.map((f) => ({
+  const workspaceFolders: MockWorkspaceFolder[] = folders.map((f) => ({
     name: path.basename(f),
     uri: { scheme: "file", fsPath: f, path: f, query: "" },
   }));
@@ -103,8 +135,13 @@ function createRuntimeVscodeMock({
     ThemeIcon,
     RelativePattern,
     Uri: {
-      file: (fsPath) => ({ scheme: "file", path: fsPath, fsPath, query: "" }),
-      from: (parts) => ({
+      file: (fsPath: string): MockUri => ({
+        scheme: "file",
+        path: fsPath,
+        fsPath,
+        query: "",
+      }),
+      from: (parts: { scheme: string; path?: string; query?: string }): MockUri => ({
         scheme: parts.scheme,
         path: parts.path ?? "",
         query: parts.query ?? "",
@@ -117,22 +154,22 @@ function createRuntimeVscodeMock({
       textDocuments,
       getWorkspaceFolder:
         getWorkspaceFolder ??
-        ((uri) =>
+        ((uri: MockUri) =>
           workspaceFolders.find((folder) => {
             const rel = path.relative(folder.uri.fsPath, uri.fsPath);
             return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
           })),
-      getConfiguration: (section) => {
+      getConfiguration: (section?: string) => {
         if (section === "files") {
           return {
-            get: (key, defaultValue) =>
+            get: (key: string, defaultValue?: unknown) =>
               key === "watcherExclude" ? watcherExclude : defaultValue,
           };
         }
         return {
-          get: (key, defaultValue) =>
+          get: (key: string, defaultValue?: unknown) =>
             key === "lockTimeout" ? "5s" : defaultValue,
-          inspect: (key) =>
+          inspect: (key: string) =>
             key === "executablePath"
               ? {
                   key: "ordinality.executablePath",
@@ -142,27 +179,30 @@ function createRuntimeVscodeMock({
               : undefined,
         };
       },
-      registerTextDocumentContentProvider: (scheme, provider) => {
+      registerTextDocumentContentProvider: (
+        scheme: string,
+        provider: { onDidChange: (listener: (uri: unknown) => void) => { dispose: () => void } }
+      ) => {
         contentProviders.set(scheme, provider);
         return { dispose() {} };
       },
-      createFileSystemWatcher: (pattern) => {
-        const onChange = new EventEmitter();
-        const onCreate = new EventEmitter();
-        const onDelete = new EventEmitter();
-        const watcher = {
+      createFileSystemWatcher: (pattern: unknown) => {
+        const onChange = new EventEmitter<MockUri>();
+        const onCreate = new EventEmitter<MockUri>();
+        const onDelete = new EventEmitter<MockUri>();
+        const watcher: MockWatcher = {
           pattern,
           disposed: false,
           onDidChange: onChange.event,
           onDidCreate: onCreate.event,
           onDidDelete: onDelete.event,
-          emitChange(uri) {
+          emitChange(uri: MockUri) {
             onChange.fire(uri);
           },
-          emitCreate(uri) {
+          emitCreate(uri: MockUri) {
             onCreate.fire(uri);
           },
-          emitDelete(uri) {
+          emitDelete(uri: MockUri) {
             onDelete.fire(uri);
           },
           dispose() {
@@ -175,7 +215,7 @@ function createRuntimeVscodeMock({
         watchers.push(watcher);
         return watcher;
       },
-      openTextDocument: async (uri) => {
+      openTextDocument: async (uri: MockUri) => {
         const doc = { uri };
         openedDocuments.push(doc);
         return doc;
@@ -183,35 +223,40 @@ function createRuntimeVscodeMock({
       onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
     },
     window: {
-      activeTextEditor: undefined,
+      activeTextEditor: undefined as
+        | { document: { uri: Partial<MockUri> } }
+        | undefined,
       onDidChangeActiveTextEditor: () => ({ dispose() {} }),
-      registerTreeDataProvider: (id, provider) => {
+      registerTreeDataProvider: (
+        id: string,
+        provider: { onDidChangeTreeData: (listener: () => void) => { dispose: () => void } }
+      ) => {
         treeProviders.set(id, provider);
         return { dispose() {} };
       },
-      showTextDocument: async (doc, opts) => {
+      showTextDocument: async (doc: unknown, opts?: unknown) => {
         shownDocuments.push({ doc, opts });
         return { document: doc };
       },
-      showWarningMessage: (msg) => {
+      showWarningMessage: (msg: string) => {
         warningMessages.push(msg);
         return Promise.resolve(undefined);
       },
-      showErrorMessage: (msg) => {
+      showErrorMessage: (msg: string) => {
         errorMessages.push(msg);
         return Promise.resolve(undefined);
       },
-      showInformationMessage: (msg) => {
+      showInformationMessage: (msg: string) => {
         infoMessages.push(msg);
         return Promise.resolve(undefined);
       },
     },
     commands: {
-      registerCommand: (id, handler) => {
+      registerCommand: (id: string, handler: CommandHandler) => {
         registeredCommands.set(id, handler);
         return { dispose() {} };
       },
-      executeCommand: async (command, ...args) => {
+      executeCommand: async (command: string, ...args: unknown[]) => {
         executedCommands.push({ command, args });
         return undefined;
       },
@@ -233,23 +278,37 @@ function createRuntimeVscodeMock({
   };
 }
 
-function clearModuleCache() {
+function clearModuleCache(): void {
   for (const modPath of [
-    EXTENSION_JS_PATH,
-    RECOVERY_COMMANDS_JS_PATH,
-    PROVIDERS_JS_PATH,
-    SCM_PROVIDER_JS_PATH,
-    WORKSPACE_MANAGER_JS_PATH,
-    WATCHER_FILTER_JS_PATH,
+    require.resolve("../src/extension"),
+    require.resolve("../src/recoveryCommands"),
+    require.resolve("../src/providers"),
+    require.resolve("../src/scmProvider"),
+    require.resolve("../src/workspaceManager"),
+    require.resolve("../src/watcherFilter"),
   ]) {
     delete require.cache[modPath];
   }
 }
 
-function withMockedVscode(vscodeMock, fn) {
-  const originalLoad = Module._load;
+interface MockedModules {
+  ext: typeof ExtensionModule;
+  providers: typeof ProvidersModule;
+  watcherFilter: typeof WatcherFilterModule;
+}
+
+function withMockedVscode<T>(
+  vscodeMock: unknown,
+  fn: (modules: MockedModules) => T | Promise<T>
+): Promise<T> {
+  const originalLoad = moduleApi._load;
   clearModuleCache();
-  Module._load = function patchedLoad(request, parent, isMain) {
+  moduleApi._load = function patchedLoad(
+    this: unknown,
+    request: string,
+    parent: NodeJS.Module | undefined,
+    isMain: boolean
+  ) {
     if (request === "vscode") {
       return vscodeMock;
     }
@@ -257,19 +316,26 @@ function withMockedVscode(vscodeMock, fn) {
   };
   return Promise.resolve()
     .then(() => {
-      const ext = require(EXTENSION_JS_PATH);
-      const providers = require(PROVIDERS_JS_PATH);
-      const watcherFilter = require(WATCHER_FILTER_JS_PATH);
+      const ext = require("../src/extension") as typeof ExtensionModule;
+      const providers = require("../src/providers") as typeof ProvidersModule;
+      const watcherFilter =
+        require("../src/watcherFilter") as typeof WatcherFilterModule;
       return fn({ ext, providers, watcherFilter });
     })
     .finally(() => {
-      Module._load = originalLoad;
+      moduleApi._load = originalLoad;
       clearModuleCache();
     });
 }
 
 test("package.json hides context-only commands from Command Palette", () => {
-  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8"));
+  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8")) as {
+    contributes?: {
+      menus?: {
+        commandPalette?: Array<{ command: string; when: string }>;
+      };
+    };
+  };
   const palette = pkg.contributes?.menus?.commandPalette;
   assert.ok(Array.isArray(palette), "menus.commandPalette must be declared");
 
@@ -294,8 +360,10 @@ test("ordinality.openDiff and ordinality.inspectRevision guard missing arguments
   const harness = createRuntimeVscodeMock();
 
   await withMockedVscode(harness.vscodeMock, async ({ ext }) => {
-    const context = { subscriptions: [] };
-    ext.activate(context);
+    const context = {
+      subscriptions: [] as Array<{ dispose?: () => void }>,
+    };
+    ext.activate(context as unknown as vscode.ExtensionContext);
 
     const openDiff = harness.registeredCommands.get("ordinality.openDiff");
     const inspectRevision = harness.registeredCommands.get(
@@ -304,9 +372,9 @@ test("ordinality.openDiff and ordinality.inspectRevision guard missing arguments
     assert.ok(openDiff);
     assert.ok(inspectRevision);
 
-    await assert.doesNotReject(() => openDiff());
-    await assert.doesNotReject(() => openDiff(""));
-    await assert.doesNotReject(() => openDiff({}));
+    await assert.doesNotReject(() => Promise.resolve(openDiff()));
+    await assert.doesNotReject(() => Promise.resolve(openDiff("")));
+    await assert.doesNotReject(() => Promise.resolve(openDiff({})));
     assert.equal(harness.executedCommands.length, 0);
 
     assert.doesNotThrow(() => inspectRevision());
@@ -328,10 +396,12 @@ test("StatusTreeProvider and ordinality.openDiff diff deleted files against an e
   const harness = createRuntimeVscodeMock({ folders: [repoRoot] });
 
   await withMockedVscode(harness.vscodeMock, async ({ ext, providers }) => {
-    const context = { subscriptions: [] };
-    ext.activate(context);
+    const context = {
+      subscriptions: [] as Array<{ dispose?: () => void }>,
+    };
+    ext.activate(context as unknown as vscode.ExtensionContext);
 
-    let fileShowCalls = [];
+    const fileShowCalls: Array<{ relPath: string; rev: string }> = [];
     const fakeClient = {
       status: async () => ({
         working_copy: "chg1234567890",
@@ -344,11 +414,11 @@ test("StatusTreeProvider and ordinality.openDiff diff deleted files against an e
         conflicts: [],
         warnings: [],
       }),
-      fileShow: async (relPath, rev) => {
+      fileShow: async (relPath: string, rev: string) => {
         fileShowCalls.push({ relPath, rev });
         return "base revision content\n";
       },
-    };
+    } as unknown as OrdClient;
 
     const statusProvider = new providers.StatusTreeProvider(
       () => fakeClient,
@@ -360,16 +430,23 @@ test("StatusTreeProvider and ordinality.openDiff diff deleted files against an e
     const modifiedItem = items.find((i) => i.label === "edited.txt");
     assert.ok(deletedItem?.command, "deleted item should have openDiff command");
     assert.ok(modifiedItem?.command, "modified item should have openDiff command");
+    assert.ok(deletedItem.command.arguments);
+    assert.ok(modifiedItem.command.arguments);
     assert.equal(deletedItem.command.arguments[3], "deleted");
     assert.equal(modifiedItem.command.arguments[3], "modified");
 
     const openDiff = harness.registeredCommands.get("ordinality.openDiff");
+    assert.ok(openDiff);
     await openDiff(...deletedItem.command.arguments);
 
     assert.equal(harness.executedCommands.length, 1);
     const [deletedCall] = harness.executedCommands;
     assert.equal(deletedCall.command, "vscode.diff");
-    const [baseUri, rightUri, title] = deletedCall.args;
+    const [baseUri, rightUri, title] = deletedCall.args as [
+      MockUri,
+      MockUri,
+      string,
+    ];
     assert.equal(baseUri.scheme, providers.REV_SCHEME);
     assert.equal(baseUri.path, "/removed.txt");
     assert.match(baseUri.query, /rev=@-/);
@@ -382,8 +459,9 @@ test("StatusTreeProvider and ordinality.openDiff diff deleted files against an e
     const contentProvider = new providers.OrdinalityContentProvider(
       () => fakeClient
     );
-    const rightContent =
-      await contentProvider.provideTextDocumentContent(rightUri);
+    const rightContent = await contentProvider.provideTextDocumentContent(
+      rightUri as unknown as vscode.Uri
+    );
     assert.equal(rightContent, "");
     assert.equal(
       fileShowCalls.length,
@@ -391,15 +469,19 @@ test("StatusTreeProvider and ordinality.openDiff diff deleted files against an e
       "empty virtual document must not call client.fileShow"
     );
 
-    const baseContent =
-      await contentProvider.provideTextDocumentContent(baseUri);
+    const baseContent = await contentProvider.provideTextDocumentContent(
+      baseUri as unknown as vscode.Uri
+    );
     assert.equal(baseContent, "base revision content\n");
     assert.deepEqual(fileShowCalls, [{ relPath: "removed.txt", rev: "@-" }]);
 
     // Modified file still diffs against on-disk file URI
     await openDiff(...modifiedItem.command.arguments);
     assert.equal(harness.executedCommands.length, 2);
-    const [, modRightUri] = harness.executedCommands[1].args;
+    const [, modRightUri] = harness.executedCommands[1].args as [
+      MockUri,
+      MockUri,
+    ];
     assert.equal(modRightUri.scheme, "file");
     assert.equal(modRightUri.fsPath, path.join(repoRoot, "edited.txt"));
 
@@ -411,7 +493,10 @@ test("StatusTreeProvider and ordinality.openDiff diff deleted files against an e
       decorations: { strikeThrough: true },
     });
     assert.equal(harness.executedCommands.length, 3);
-    const [, scmRightUri] = harness.executedCommands[2].args;
+    const [, scmRightUri] = harness.executedCommands[2].args as [
+      MockUri,
+      MockUri,
+    ];
     assert.equal(scmRightUri.scheme, providers.REV_SCHEME);
     assert.match(scmRightUri.query, /empty=1/);
 
@@ -444,13 +529,15 @@ test("ordinality.refresh fires onDidChange for open ordinality-rev and ordinalit
   });
 
   await withMockedVscode(harness.vscodeMock, async ({ ext }) => {
-    const context = { subscriptions: [] };
-    ext.activate(context);
+    const context = {
+      subscriptions: [] as Array<{ dispose?: () => void }>,
+    };
+    ext.activate(context as unknown as vscode.ExtensionContext);
 
     const revProvider = harness.contentProviders.get("ordinality-rev");
     assert.ok(revProvider);
 
-    const changedUris = [];
+    const changedUris: unknown[] = [];
     revProvider.onDidChange((uri) => changedUris.push(uri));
 
     const refreshCmd = harness.registeredCommands.get("ordinality.refresh");
@@ -503,8 +590,10 @@ test("watcher ignores .ord, .git, target, node_modules, and files.watcherExclude
         true
       );
 
-      const context = { subscriptions: [] };
-      ext.activate(context);
+      const context = {
+        subscriptions: [] as Array<{ dispose?: () => void }>,
+      };
+      ext.activate(context as unknown as vscode.ExtensionContext);
 
       const statusProvider = harness.treeProviders.get("ordinality.status");
       const conflictsProvider = harness.treeProviders.get("ordinality.conflicts");
@@ -604,8 +693,10 @@ test("multi-root blameActiveFile uses getWorkspaceFolder and rejects out-of-work
     });
 
     await withMockedVscode(harness.vscodeMock, async ({ ext }) => {
-      const context = { subscriptions: [] };
-      ext.activate(context);
+      const context = {
+        subscriptions: [] as Array<{ dispose?: () => void }>,
+      };
+      ext.activate(context as unknown as vscode.ExtensionContext);
 
       const blameCmd = harness.registeredCommands.get(
         "ordinality.blameActiveFile"
@@ -668,7 +759,13 @@ test("multi-root blameActiveFile uses getWorkspaceFolder and rejects out-of-work
 });
 
 test("package.json contributes ordinality.oplog view, recovery commands, and inline menus", () => {
-  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8"));
+  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8")) as {
+    contributes?: {
+      views?: { ordinality?: Array<{ id: string; name: string }> };
+      commands?: Array<{ command: string }>;
+      menus?: Record<string, Array<{ command: string; when: string }>>;
+    };
+  };
   const views = pkg.contributes?.views?.ordinality ?? [];
   assert.ok(
     views.some((v) => v.id === "ordinality.oplog" && v.name === "Operation Log"),
@@ -739,8 +836,10 @@ test("OpLogTreeProvider and ConflictsTreeProvider emit typed items with contextV
   const harness = createRuntimeVscodeMock({ folders: [repoRoot] });
 
   await withMockedVscode(harness.vscodeMock, async ({ ext, providers }) => {
-    const context = { subscriptions: [] };
-    ext.activate(context);
+    const context = {
+      subscriptions: [] as Array<{ dispose?: () => void }>,
+    };
+    ext.activate(context as unknown as vscode.ExtensionContext);
 
     assert.ok(
       harness.treeProviders.has("ordinality.oplog"),
@@ -777,7 +876,7 @@ test("OpLogTreeProvider and ConflictsTreeProvider emit typed items with contextV
           },
         ],
       }),
-    };
+    } as unknown as OrdClient;
 
     const opLogProvider = new providers.OpLogTreeProvider(
       () => fakeClient,
@@ -810,8 +909,8 @@ test("OpLogTreeProvider and ConflictsTreeProvider emit typed items with contextV
     );
     assert.ok(discardFile);
     assert.ok(resolveConflict);
-    await assert.doesNotReject(() => discardFile());
-    await assert.doesNotReject(() => resolveConflict());
+    await assert.doesNotReject(() => Promise.resolve(discardFile()));
+    await assert.doesNotReject(() => Promise.resolve(resolveConflict()));
     assert.ok(harness.infoMessages.length >= 2);
 
     for (const sub of context.subscriptions) {
