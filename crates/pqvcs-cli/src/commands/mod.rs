@@ -21,7 +21,9 @@ pub use pqvcs_cli_mutate::commands::{
 pub(crate) use pqvcs_cli_mutate::commands::{
     absorb,
     cherry_pick::{self, CherryPickArgs},
-    fix, stash,
+    fix,
+    revert::{self, RevertArgs},
+    stash,
 };
 pub use pqvcs_cli_proof::commands::save;
 pub(crate) use pqvcs_cli_proof::commands::{proof_create, proof_protect, proof_show, proof_verify};

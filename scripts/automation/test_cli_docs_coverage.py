@@ -56,11 +56,12 @@ class CliDocsCoverageTests(unittest.TestCase):
             errors,
         ) = self.mod.check_coverage_details()
         self.assertEqual(errors, [], f"unexpected coverage errors: {errors}")
-        self.assertEqual(len(cli_commands), 53)
+        self.assertEqual(len(cli_commands), 54)
         self.assertIn("absorb", cli_commands)
         self.assertIn("bisect", cli_commands)
         self.assertIn("cherry-pick", cli_commands)
         self.assertIn("clean", cli_commands)
+        self.assertIn("revert", cli_commands)
         self.assertIn("clone", cli_commands)
         self.assertIn("fix", cli_commands)
         self.assertIn("pr", cli_commands)
@@ -71,7 +72,7 @@ class CliDocsCoverageTests(unittest.TestCase):
         for cmd in cli_commands:
             self.assertIn(cmd, documented)
 
-        self.assertEqual(len(visible_surface), 53)
+        self.assertEqual(len(visible_surface), 54)
         self.assertEqual(hidden_commands, set())
         self.assertIn("hosted", visible_surface)
         self.assertIn("rehearse", visible_surface)
@@ -82,6 +83,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             "range-diff",
             "branch",
             "cherry-pick",
+            "revert",
             "switch",
             "stash",
             "sparse",

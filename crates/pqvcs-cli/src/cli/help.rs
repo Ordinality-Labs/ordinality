@@ -13,7 +13,7 @@ use super::dispatch::TopCommand;
 use crate::term::{ColorChoice, Style, Verbosity};
 
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 54 commands and additional help topics.
 Interactive terminal UI: run the opt-in `ord-tui` companion binary.";
 
 pub(super) struct HelpCategory {
@@ -75,6 +75,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "merge",
             "duplicate",
             "cherry-pick",
+            "revert",
             "resolve",
         ],
     },

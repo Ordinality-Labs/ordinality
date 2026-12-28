@@ -20,6 +20,7 @@ use clap::{Args, Command as ClapCommand, FromArgMatches};
 mod nested;
 mod nested_shallow;
 mod stage_one;
+mod timeout;
 
 pub(super) use nested::NestedChild;
 use stage_one::is_top_level_help_subcommand_at;
@@ -27,6 +28,7 @@ pub(super) use stage_one::{
     is_top_level_help_request, is_version_request, scan_leading_global_flags, scan_stage_one,
     HelpLevel, LeadingScan, StageOneMatch,
 };
+pub(super) use timeout::parse_lock_timeout;
 
 use super::color::{apply_clap_color, resolve_clap_color_choice};
 use super::help::{
@@ -66,6 +68,7 @@ use crate::commands::redo::RedoArgs;
 use crate::commands::rehearse::RehearseCommand;
 use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
+use crate::commands::revert::RevertArgs;
 use crate::commands::save::SaveArgs;
 use crate::commands::shelve::ShelveCommand;
 use crate::commands::show::ShowArgs;
@@ -107,6 +110,7 @@ pub(super) enum TopCommand {
     Merge,
     Duplicate,
     CherryPick,
+    Revert,
     Resolve,
     Restore,
     Clean,
@@ -143,7 +147,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 53] = [
+    pub(super) const ALL: [Self; 54] = [
         Self::Init,
         Self::Clone,
         Self::Pull,
@@ -165,6 +169,7 @@ impl TopCommand {
         Self::Merge,
         Self::Duplicate,
         Self::CherryPick,
+        Self::Revert,
         Self::Resolve,
         Self::Restore,
         Self::Clean,
@@ -222,6 +227,7 @@ impl TopCommand {
             "merge" => Some(Self::Merge),
             "duplicate" => Some(Self::Duplicate),
             "cherry-pick" | "pick" => Some(Self::CherryPick),
+            "revert" | "backout" => Some(Self::Revert),
             "resolve" => Some(Self::Resolve),
             "restore" => Some(Self::Restore),
             "clean" => Some(Self::Clean),
@@ -281,6 +287,7 @@ impl TopCommand {
             Self::Merge => "merge",
             Self::Duplicate => "duplicate",
             Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
             Self::Resolve => "resolve",
             Self::Restore => "restore",
             Self::Clean => "clean",
@@ -382,6 +389,7 @@ impl TopCommand {
                 "Copy revisions with new Change_IDs, optionally onto a new destination"
             }
             Self::CherryPick => "Replay revisions linearly onto the active branch or working copy",
+            Self::Revert => "Create inverse commits that undo the changes of one or more revisions",
             Self::Resolve => "Inspect and resolve working-copy conflicts",
             Self::Restore => "Take files back from another revision",
             Self::Clean => {
@@ -446,6 +454,7 @@ impl TopCommand {
             Self::Branch => &["bookmark"],
             Self::Switch => &["checkout"],
             Self::CherryPick => &["pick"],
+            Self::Revert => &["backout"],
             _ => &[],
         }
     }
@@ -508,6 +517,7 @@ fn build_top_subcommand(
             TopCommand::Merge => MergeArgs::augment_args(base),
             TopCommand::Duplicate => DuplicateArgs::augment_args(base),
             TopCommand::CherryPick => CherryPickArgs::augment_args(base),
+            TopCommand::Revert => RevertArgs::augment_args(base),
             TopCommand::Resolve => ResolveArgs::augment_args(base),
             TopCommand::Restore => RestoreArgs::augment_args(base),
             TopCommand::Clean => CleanArgs::augment_args(base),
@@ -639,6 +649,7 @@ fn extract_top_command(
         TopCommand::CherryPick => {
             Command::CherryPick(CherryPickArgs::from_arg_matches(sub_matches)?)
         }
+        TopCommand::Revert => Command::Revert(RevertArgs::from_arg_matches(sub_matches)?),
         TopCommand::Resolve => Command::Resolve(ResolveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Restore => Command::Restore(RestoreArgs::from_arg_matches(sub_matches)?),
         TopCommand::Clean => Command::Clean(CleanArgs::from_arg_matches(sub_matches)?),
@@ -730,38 +741,4 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     let matches =
         apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;
     Cli::from_arg_matches(&matches)
-}
-
-pub(super) fn parse_lock_timeout(raw: &str) -> Result<std::time::Duration, String> {
-    if raw.is_empty() {
-        return Err("lock timeout cannot be empty".to_owned());
-    }
-    if let Some(ms_str) = raw.strip_suffix("ms") {
-        let ms = parse_unsigned_digits(ms_str, raw)?;
-        return Ok(std::time::Duration::from_millis(ms));
-    }
-    if let Some(sec_str) = raw.strip_suffix('s') {
-        let secs = parse_unsigned_digits(sec_str, raw)?;
-        return Ok(std::time::Duration::from_secs(secs));
-    }
-    if let Some(min_str) = raw.strip_suffix('m') {
-        let mins = parse_unsigned_digits(min_str, raw)?;
-        let secs = mins
-            .checked_mul(60)
-            .ok_or_else(|| format!("lock timeout '{raw}' is too large"))?;
-        return Ok(std::time::Duration::from_secs(secs));
-    }
-    let ms = parse_unsigned_digits(raw, raw)?;
-    Ok(std::time::Duration::from_millis(ms))
-}
-
-fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "invalid lock timeout '{raw}': expected milliseconds or a duration like 500ms, 10s, or 2m"
-        ));
-    }
-    digits
-        .parse::<u64>()
-        .map_err(|_| format!("lock timeout '{raw}' is too large"))
 }
