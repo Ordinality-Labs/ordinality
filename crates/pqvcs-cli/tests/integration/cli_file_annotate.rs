@@ -130,10 +130,11 @@ fn blame_follows_renames_and_emits_original_path_in_json_only_when_changed() {
     );
     b.record_wc(bob, op_type::SNAPSHOT, &r3);
 
+    let r3_prefix = hex::encode(r3.digest())[..12].to_owned();
     let ord = b.finish();
 
     // Default blame follows exact + fuzzy renames (50% threshold).
-    let json = ord.run_in_process(["blame", "--json", "new.txt"]);
+    let json = ord.run_in_process(["blame", "-r", &r3_prefix, "--json", "new.txt"]);
     assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
     let out = stdout(&json);
     assert!(out.contains("\"line_number\":1,"), "missing line 1: {out}");
@@ -151,7 +152,14 @@ fn blame_follows_renames_and_emits_original_path_in_json_only_when_changed() {
     );
 
     // High threshold (--find-renames=95) stops at r3 and omits origin_path everywhere.
-    let strict = ord.run_in_process(["blame", "--json", "--find-renames=95", "new.txt"]);
+    let strict = ord.run_in_process([
+        "blame",
+        "-r",
+        &r3_prefix,
+        "--json",
+        "--find-renames=95",
+        "new.txt",
+    ]);
     assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
     let strict_out = stdout(&strict);
     assert!(
@@ -201,10 +209,11 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
     );
     b.record_wc(bob, op_type::SNAPSHOT, &r2);
 
+    let r2_prefix = hex::encode(r2.digest())[..12].to_owned();
     let ord = b.finish();
 
     // Without -w, lines 2 and 3 belong to bob.
-    let plain = ord.run_in_process(["--color=never", "blame", "code.rs"]);
+    let plain = ord.run_in_process(["--color=never", "blame", "-r", &r2_prefix, "code.rs"]);
     assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
     let plain_text = stdout(&plain);
     let plain_lines: Vec<&str> = plain_text.lines().collect();
@@ -212,7 +221,7 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
     assert!(plain_lines[2].contains("bob"), "{}", plain_lines[2]);
 
     // With -w, line 2 (whitespace-only) attributes back to alice, line 3 stays bob.
-    let ws = ord.run_in_process(["--color=never", "blame", "-w", "code.rs"]);
+    let ws = ord.run_in_process(["--color=never", "blame", "-r", &r2_prefix, "-w", "code.rs"]);
     assert_eq!(ws.status.code(), Some(0), "{}", stderr(&ws));
     let ws_text = stdout(&ws);
     let ws_lines: Vec<&str> = ws_text.lines().collect();
@@ -221,8 +230,15 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
 
     // With --ignore-rev <r2 rev id>, both line 2 and line 3 forward back to alice.
     let r2_hex = hex::encode(r2.digest());
-    let ign_rev =
-        ord.run_in_process(["--color=never", "blame", "--ignore-rev", &r2_hex, "code.rs"]);
+    let ign_rev = ord.run_in_process([
+        "--color=never",
+        "blame",
+        "-r",
+        &r2_prefix,
+        "--ignore-rev",
+        &r2_hex,
+        "code.rs",
+    ]);
     assert_eq!(ign_rev.status.code(), Some(0), "{}", stderr(&ign_rev));
     for line in stdout(&ign_rev).lines() {
         assert!(
@@ -232,7 +248,7 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
     }
 
     // Also works with change ID!
-    let plain_json = ord.run_in_process(["blame", "--json", "code.rs"]);
+    let plain_json = ord.run_in_process(["blame", "-r", &r2_prefix, "--json", "code.rs"]);
     assert_eq!(plain_json.status.code(), Some(0), "{}", stderr(&plain_json));
     let pj_text = stdout(&plain_json);
     let line3_pos = pj_text.find("\"line_number\":3,").expect("missing line 3");
@@ -247,6 +263,8 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
     let ign_cid = ord.run_in_process([
         "--color=never",
         "blame",
+        "-r",
+        &r2_prefix,
         "--ignore-rev",
         r2_change_id,
         "code.rs",
@@ -269,6 +287,8 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
     let ign_file = ord.run_in_process([
         "--color=never",
         "blame",
+        "-r",
+        &r2_prefix,
         "--ignore-revs-file",
         ".git-blame-ignore-revs",
         "code.rs",
@@ -290,7 +310,7 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
     ]);
     assert_eq!(cfg.status.code(), Some(0), "{}", stderr(&cfg));
 
-    let auto = ord.run_in_process(["--color=never", "blame", "code.rs"]);
+    let auto = ord.run_in_process(["--color=never", "blame", "-r", &r2_prefix, "code.rs"]);
     assert_eq!(auto.status.code(), Some(0), "{}", stderr(&auto));
     for line in stdout(&auto).lines() {
         assert!(
@@ -303,6 +323,8 @@ fn blame_supports_ignore_all_space_ignore_rev_ignore_revs_file_and_config() {
     let disabled = ord.run_in_process([
         "--color=never",
         "blame",
+        "-r",
+        &r2_prefix,
         "--ignore-revs-file",
         "",
         "code.rs",
