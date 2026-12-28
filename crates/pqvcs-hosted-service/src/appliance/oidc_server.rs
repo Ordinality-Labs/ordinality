@@ -10,10 +10,14 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use rustls::server::WebPkiClientVerifier;
+use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 
+use super::admin_api::{handle_admin_request, AdminAuthConfig, HttpRequestContext, HttpResponse};
 use super::iam::exchange_oidc_token;
+use super::scim_api::handle_scim_request;
+use super::siem_forwarder::{SiemPushConfig, SiemPushForwarder};
 
 const MAX_HTTP_REQUEST_BYTES: usize = 65_536;
 const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -38,12 +42,14 @@ fn default_oidc_queue_capacity(worker_count: usize) -> usize {
         .clamp(MIN_OIDC_QUEUE_CAPACITY, MAX_OIDC_QUEUE_CAPACITY)
 }
 
-/// TLS 1.3 HTTPS server exposing `/v1/oidc/exchange`, `/healthz`, and `/readyz`
-/// for `ord hosted login`.
+/// TLS 1.3 HTTPS server exposing `/v1/oidc/exchange`, `/v1/admin/*`,
+/// `/scim/v2/*`, `/healthz`, and `/readyz`.
 pub struct OidcExchangeServer {
     appliance_dir: PathBuf,
     listener: TcpListener,
     tls_config: Arc<ServerConfig>,
+    auth_config: Arc<AdminAuthConfig>,
+    siem_push: Option<SiemPushConfig>,
     worker_count: usize,
     queue_capacity: usize,
 }
@@ -90,11 +96,24 @@ impl OidcExchangeServer {
             .map_err(|err| format!("read tls/service.der: {err}"))?;
         let key_der = std::fs::read(appliance_dir.join("tls").join("service.key.der"))
             .map_err(|err| format!("read tls/service.key.der: {err}"))?;
+        let ca_der = std::fs::read(appliance_dir.join("tls").join("ca.der"))
+            .map_err(|err| format!("read tls/ca.der: {err}"))?;
+        let mut client_roots = RootCertStore::empty();
+        client_roots
+            .add(CertificateDer::from(ca_der))
+            .map_err(|_| "load tls/ca.der for optional operator mTLS".to_owned())?;
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let client_verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(client_roots),
+            Arc::clone(&provider),
+        )
+        .allow_unauthenticated()
+        .build()
+        .map_err(|err| format!("configure optional mTLS verifier: {err}"))?;
         let tls_config = ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|err| format!("configure TLS 1.3 for OIDC server: {err}"))?
-            .with_no_client_auth()
+            .with_client_cert_verifier(client_verifier)
             .with_single_cert(
                 vec![CertificateDer::from(cert_der)],
                 PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der)),
@@ -108,9 +127,26 @@ impl OidcExchangeServer {
             appliance_dir,
             listener,
             tls_config: Arc::new(tls_config),
+            auth_config: Arc::new(AdminAuthConfig::default()),
+            siem_push: None,
             worker_count,
             queue_capacity,
         })
+    }
+
+    /// Configures scoped bearer tokens for `/v1/admin/*` and `/scim/v2/*`.
+    #[must_use]
+    pub fn with_admin_auth(mut self, auth_config: AdminAuthConfig) -> Self {
+        self.auth_config = Arc::new(auth_config);
+        self
+    }
+
+    /// Configures a decoupled background SIEM push forwarder managed alongside
+    /// the HTTPS server lifecycle.
+    #[must_use]
+    pub fn with_siem_push(mut self, siem_push: SiemPushConfig) -> Self {
+        self.siem_push = Some(siem_push);
+        self
     }
 
     /// Configures a custom worker thread count and bounded pending-connection
@@ -155,13 +191,18 @@ impl OidcExchangeServer {
         let (tx, rx) = mpsc::sync_channel::<TcpStream>(queue_capacity);
         let rx = Arc::new(Mutex::new(rx));
         let tls_config = self.tls_config;
+        let auth_config = self.auth_config;
         let appliance_dir = self.appliance_dir;
+        let siem_handle = self
+            .siem_push
+            .and_then(|cfg| SiemPushForwarder::spawn(cfg).ok());
 
         thread::scope(|scope| {
             let mut workers = Vec::with_capacity(worker_count);
             for index in 0..worker_count {
                 let rx = Arc::clone(&rx);
                 let tls_config = Arc::clone(&tls_config);
+                let auth_config = Arc::clone(&auth_config);
                 let appliance_dir = appliance_dir.as_path();
                 match thread::Builder::new()
                     .name(format!("oidc-exchange-worker-{index}"))
@@ -181,7 +222,13 @@ impl OidcExchangeServer {
                             break;
                         }
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            handle_tls_connection(stream, &tls_config, appliance_dir, stop);
+                            handle_tls_connection(
+                                stream,
+                                &tls_config,
+                                &auth_config,
+                                appliance_dir,
+                                stop,
+                            );
                         }));
                     }) {
                     Ok(handle) => workers.push(handle),
@@ -223,12 +270,16 @@ impl OidcExchangeServer {
                 let _ = handle.join();
             }
         });
+        if let Some(handle) = siem_handle {
+            handle.shutdown();
+        }
     }
 }
 
 fn handle_tls_connection(
     stream: TcpStream,
     tls_config: &Arc<ServerConfig>,
+    auth_config: &AdminAuthConfig,
     appliance_dir: &Path,
     stop: &AtomicBool,
 ) {
@@ -240,7 +291,7 @@ fn handle_tls_connection(
         return;
     };
     let mut tls = StreamOwned::new(conn, stream);
-    let _ = handle_http_connection(&mut tls, appliance_dir, stop);
+    let _ = handle_http_connection(&mut tls, auth_config, appliance_dir, stop);
 }
 
 enum ContentLengthError {
@@ -272,8 +323,9 @@ fn parse_content_length(head: &str) -> Result<usize, ContentLengthError> {
     Ok(parsed.unwrap_or(0))
 }
 
-fn handle_http_connection<S: Read + Write>(
-    stream: &mut S,
+fn handle_http_connection(
+    stream: &mut StreamOwned<ServerConnection, TcpStream>,
+    auth_config: &AdminAuthConfig,
     appliance_dir: &Path,
     stop: &AtomicBool,
 ) -> Result<(), String> {
@@ -390,7 +442,17 @@ fn handle_http_connection<S: Read + Write>(
     let request_line = head_str.lines().next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("");
+    let raw_target = parts.next().unwrap_or("");
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (raw_target, None),
+    };
+    let authorization = extract_header_value(head_str, "authorization");
+    let peer_leaf_der = stream
+        .conn
+        .peer_certificates()
+        .and_then(|certs| certs.first())
+        .map(|c| c.as_ref().to_vec());
     let body_end = buf.len().min(expected_len);
     let Some(body) = buf.get(body_start..body_end) else {
         return write_http_json(
@@ -400,6 +462,25 @@ fn handle_http_connection<S: Read + Write>(
             &json!({"error": "malformed HTTP request"}),
         );
     };
+
+    if path.starts_with("/v1/admin/") || path.starts_with("/scim/v2/") {
+        let req = HttpRequestContext {
+            appliance_dir,
+            auth_config,
+            peer_leaf_der: peer_leaf_der.as_deref(),
+            authorization_header: authorization,
+            method,
+            path,
+            query,
+            body,
+        };
+        let resp = if path.starts_with("/v1/admin/") {
+            handle_admin_request(&req)
+        } else {
+            handle_scim_request(&req)
+        };
+        return write_http_response(stream, &resp);
+    }
 
     match (method, path) {
         ("GET", "/healthz") => write_http_json(stream, 200, "OK", &json!({"status": "ok"})),
@@ -465,6 +546,41 @@ fn handle_http_connection<S: Read + Write>(
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn extract_header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case(name) {
+            Some(v.trim())
+        } else {
+            None
+        }
+    })
+}
+
+fn write_http_response<S: Write>(stream: &mut S, resp: &HttpResponse) -> Result<(), String> {
+    let head = format!(
+        "HTTP/1.1 {} {}\r\n\
+         Content-Type: {}\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        resp.status,
+        resp.reason,
+        resp.content_type,
+        resp.body.len()
+    );
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|()| {
+            if !resp.body.is_empty() {
+                stream.write_all(&resp.body)
+            } else {
+                Ok(())
+            }
+        })
+        .and_then(|()| stream.flush())
+        .map_err(|err| format!("write HTTP response: {err}"))
 }
 
 fn write_http_json<S: Write>(
