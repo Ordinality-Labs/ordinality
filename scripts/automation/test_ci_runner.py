@@ -151,6 +151,7 @@ exit 0
             ("remote_backend", '{"effective_cache_mode":"Redis"}\n', True, None, "sccache cc", "sccache cc"),
             ("missing_cc", '{"effective_cache_mode":"Local"}\n', False, None, None, None),
             ("custom_cc", '{"effective_cache_mode":"Local"}\n', True, {"CC": "clang"}, None, "sccache clang"),
+            ("empty_cc_optout", '{"effective_cache_mode":"Local"}\n', True, {"CC": ""}, None, "sccache cc"),
             ("prewrapped_cc", '{"effective_cache_mode":"Local"}\n', True, {"CC": "sccache gcc"}, None, "sccache gcc"),
             ("explicit_aws_lc_cc", '{"effective_cache_mode":"Local"}\n', True, {"AWS_LC_SYS_CC": "clang"}, "sccache cc", None),
             ("empty_aws_lc_cc_optout", '{"effective_cache_mode":"Local"}\n', True, {"AWS_LC_SYS_CC": ""}, "sccache cc", None),

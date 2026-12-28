@@ -283,15 +283,16 @@ overflow-checks = true
 codegen-units = 16
 
 # Test and check builds skip debuginfo for external crates and optimize only the
-# hot crypto, chunking, and checksum dependencies, including AWS-LC's C code.
-# Property tests sign and verify thousands of times, and an unoptimized AWS-LC
-# made them about 10x slower (prop_no_panic: 220 s to 22 s on the Windows
-# laptop). `aws-lc-sys` uses `opt-level = 1` in dev builds to balance cold C
-# compilation time against property-test speed. Other external dependencies
-# (including proptest, whose nested generators overflowed the 2 MiB test-thread
-# stack when optimized) stay at the dev profile, while `debug-assertions = true`
-# and `overflow-checks = true` still run for our own crates and all output bytes
-# remain identical.
+# hot crypto, chunking, compression, and checksum dependencies, including
+# AWS-LC's and Zstd's C code. Property tests sign and verify thousands of times,
+# and an unoptimized AWS-LC made them about 10x slower (prop_no_panic: 220 s to
+# 22 s on the Windows laptop). `zstd-sys` uses `opt-level = 1` in dev builds to
+# balance cold C compilation time against test speed while `zstd`, `zstd-safe`,
+# and the other listed hot dependencies stay at `opt-level = 3`. Other external
+# dependencies (including proptest, whose nested generators overflowed the 2 MiB
+# test-thread stack when optimized) stay at the dev profile, while
+# `debug-assertions = true` and `overflow-checks = true` still run for our own
+# crates and all output bytes remain identical.
 [profile.dev.package."*"]
 debug = 0
 
@@ -320,7 +321,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.zstd-sys]
-opt-level = 3
+opt-level = 1
 
 # Test binaries keep file/line tables for panic backtraces while skipping full
 # DWARF variable info, and pin codegen-units = 16 so test links stay fast even
