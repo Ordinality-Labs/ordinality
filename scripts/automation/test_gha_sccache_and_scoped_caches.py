@@ -129,7 +129,9 @@ esac
         self.assertEqual(pr_env.get("SCCACHE_GHA_RW_MODE"), "READ_ONLY")
         self.assertNotIn("SCCACHE_GHA_CACHE_FROM", pr_env)
         self.assertNotIn("SCCACHE_GHA_CACHE_TO", pr_env)
-        self.assertNotIn("CC", pr_env)
+        if shutil.which("cc"):
+            self.assertEqual(pr_env.get("CC"), "sccache cc")
+            self.assertEqual(pr_env.get("AWS_LC_SYS_CC"), "sccache cc")
 
         main_env, main_out, _ = self._run_probe(
             '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
@@ -144,6 +146,9 @@ esac
         self.assertEqual(main_env.get("RUSTC_WRAPPER"), "sccache")
         self.assertEqual(main_env.get("SCCACHE_GHA_ENABLED"), "true")
         self.assertEqual(main_env.get("SCCACHE_GHA_RW_MODE"), "READ_WRITE")
+        if shutil.which("cc"):
+            self.assertEqual(main_env.get("CC"), "sccache cc")
+            self.assertEqual(main_env.get("AWS_LC_SYS_CC"), "sccache cc")
 
         empty_mode_env, empty_mode_out, _ = self._run_probe(
             '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
