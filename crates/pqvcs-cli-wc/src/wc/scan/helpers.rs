@@ -9,8 +9,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{EntryKind, View};
+use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
@@ -768,6 +769,14 @@ pub fn scan_revision_with_store_scoped(
             repo, idx, include, path_scope, scan_store, git_rules,
         );
     }
+    let change_time = idx
+        .current_view()
+        .and_then(|view_id| scan_store.get(view_id).ok())
+        .and_then(|bytes| View::decode(&bytes).ok())
+        .and_then(|view| repo.checked_workspace_working_copy(&view).ok().cloned())
+        .and_then(|ws_rev| scan_store.get(&ws_rev).ok())
+        .and_then(|bytes| Change::decode(&bytes).ok())
+        .map(|old_rev| old_rev.time);
     scan_revision_with_store_and_rules_inner(
         repo,
         idx,
@@ -775,7 +784,7 @@ pub fn scan_revision_with_store_scoped(
         path_scope,
         &[],
         scan_store,
-        None,
+        change_time,
         git_rules,
         None,
         true,
