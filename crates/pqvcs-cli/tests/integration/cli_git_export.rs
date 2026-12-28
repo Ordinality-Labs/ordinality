@@ -15,11 +15,14 @@ mod tests {
     use pqvcs_kernel::history::View;
     use pqvcs_kernel::log::OpLogFile;
     use pqvcs_kernel::record::{op_type, LocalOperationRecord};
-    use pqvcs_kernel::store::{FsStore, ObjectStore};
+    use pqvcs_kernel::store::ObjectStore;
+    use pqvcs_kernel_store::FsStore;
 
-    use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
-    use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo, git_text};
-    use pqvcs_cli_test_support::git::{git, git_ignorecase};
+    use crate::cli_git_colocate::{git_ok, git_sync_ids, ord_command, GitProbe};
+    use pqvcs_cli_test_support::git::{
+        colocated_repo, colocated_with_save_repo, git, git_ignorecase, git_text, ok_ord_in_process,
+        run_ord_in_process, run_ord_in_process_with_env,
+    };
     use pqvcs_cli_test_support::OrdHarness;
 
     const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
@@ -297,12 +300,15 @@ mod tests {
 
         let retry_count = pqvcs_cli::git::index::INDEX_LOCK_BACKOFF_MS.len() as u64;
         let test_retry_ms: u64 = 20;
-        let mut save_cmd = ord_command(&ord, &["save", "-m", "second"]);
         #[cfg(debug_assertions)]
-        save_cmd.env(
+        let retry_delay = test_retry_ms.to_string();
+        #[cfg(debug_assertions)]
+        let extra_env = [(
             pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV,
-            test_retry_ms.to_string(),
-        );
+            Some(std::ffi::OsStr::new(&retry_delay)),
+        )];
+        #[cfg(not(debug_assertions))]
+        let extra_env: [(&str, Option<&std::ffi::OsStr>); 0] = [];
         let expected_min_wait = if cfg!(debug_assertions) {
             Duration::from_millis(test_retry_ms * retry_count)
         } else {
@@ -310,7 +316,9 @@ mod tests {
         };
 
         let start = Instant::now();
-        let out = ok(save_cmd);
+        let out =
+            run_ord_in_process_with_env(&ord, &ord.work(), ["save", "-m", "second"], &extra_env);
+        assert!(out.status.success(), "{out:?}");
         assert!(
             start.elapsed() >= expected_min_wait,
             "index retries were skipped"
@@ -392,12 +400,17 @@ mod tests {
     #[test]
     fn export_error_reports_git_failure_and_the_already_recorded_operation() {
         let ord = OrdHarness::shared("export-failure-status");
-        let mut init = ord_command(&ord, &["init"]);
-        init.env("GIT_DEFAULT_REF_FORMAT", "files");
-        ok(init);
-        let usage = ord_command(&ord, &["git", "sync", "--invalid"])
-            .output()
-            .unwrap();
+        let init = run_ord_in_process_with_env(
+            &ord,
+            &ord.work(),
+            ["init"],
+            &[(
+                "GIT_DEFAULT_REF_FORMAT",
+                Some(std::ffi::OsStr::new("files")),
+            )],
+        );
+        assert!(init.status.success(), "{init:?}");
+        let usage = run_ord_in_process(&ord, &["git", "sync", "--invalid"]);
         assert_eq!(usage.status.code(), Some(2), "{usage:?}");
         save(&ord, "before failure\n");
         let head = git_text(&ord, &["rev-parse", "HEAD"]);
@@ -407,12 +420,10 @@ mod tests {
         };
         let lock_path = ord.work().join(".git/refs/heads/main.lock");
         fs::write(lock_path, "external Git ref lock\n").unwrap();
-        let out = ord_command(
+        let out = run_ord_in_process(
             &ord,
             &["save", "--allow-empty", "-m", "recorded but not exported"],
-        )
-        .output()
-        .unwrap();
+        );
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -621,7 +632,7 @@ mod tests {
         let probe = GitProbe::new(&ord);
 
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
-        ok(probe.command(&ord, &["save", "-m", "second"]));
+        probe.ok_in_process(&ord, &["save", "-m", "second"]);
         let starts = probe.starts();
         assert!(
             !starts.lines().any(|verb| verb == "write-tree"),
@@ -637,7 +648,7 @@ mod tests {
         fs::write(ord.work().join("note.txt"), "staged\n").unwrap();
         git_ok(&ord, &["add", "note.txt"]);
         fs::write(ord.work().join("note.txt"), "unstaged\n").unwrap();
-        ok(probe.command(&ord, &["save", "-m", "after staging"]));
+        probe.ok_in_process(&ord, &["save", "-m", "after staging"]);
         let starts = probe.starts();
         assert!(
             !starts.lines().any(|verb| verb == "write-tree"),
@@ -687,7 +698,7 @@ mod tests {
         let ignorecase = git_ignorecase(&ord);
         probe.clear();
         fs::write(ord.work().join("note.txt"), "packed tip\n").unwrap();
-        ok(probe.command(&ord, &["save", "-m", "packed tip"]));
+        probe.ok_in_process(&ord, &["save", "-m", "packed tip"]);
         assert!(
             !probe
                 .starts()
@@ -705,7 +716,7 @@ mod tests {
         let before = fs::read(&oplog).unwrap();
         probe.clear();
 
-        ok(probe.command(&ord, &["status"]));
+        probe.ok_in_process(&ord, &["status"]);
         assert_eq!(
             probe.starts(),
             "",
@@ -720,12 +731,12 @@ mod tests {
         git_ok(&ord, &["config", "--local", "core.ignorecase", "true"]);
         let probe = GitProbe::new(&ord);
         // Warm Git config/version cache after modifying .git/config.
-        ok(probe.command(&ord, &["status"]));
+        probe.ok_in_process(&ord, &["status"]);
 
         // 1. Normal `ord save` on a repo with `core.ignorecase = true`.
         probe.clear();
         fs::write(ord.work().join("note.txt"), "ignorecase save\n").unwrap();
-        ok(probe.command(&ord, &["save", "-m", "ignorecase save"]));
+        probe.ok_in_process(&ord, &["save", "-m", "ignorecase save"]);
         assert_eq!(
             probe.starts(),
             "",
@@ -734,16 +745,16 @@ mod tests {
         );
 
         // 2. Loose-only `ord branch delete` while `packed-refs` exists.
-        ok(probe.command(&ord, &["branch", "create", "old-packed"]));
+        probe.ok_in_process(&ord, &["branch", "create", "old-packed"]);
         git_ok(&ord, &["pack-refs", "--all"]);
         assert!(ord.work().join(".git/packed-refs").is_file());
         // Advance `main` so `HEAD`'s branch is loose while older refs remain packed.
         fs::write(ord.work().join("note.txt"), "after pack\n").unwrap();
-        ok(probe.command(&ord, &["save", "-m", "after pack"]));
-        ok(probe.command(&ord, &["branch", "create", "loose-tmp"]));
+        probe.ok_in_process(&ord, &["save", "-m", "after pack"]);
+        probe.ok_in_process(&ord, &["branch", "create", "loose-tmp"]);
         assert!(ord.work().join(".git/refs/heads/loose-tmp").is_file());
         probe.clear();
-        ok(probe.command(&ord, &["branch", "delete", "loose-tmp"]));
+        probe.ok_in_process(&ord, &["branch", "delete", "loose-tmp"]);
         assert_eq!(
             probe.starts(),
             "",
@@ -754,7 +765,7 @@ mod tests {
 
         // Deleting a packed branch must fall back to `git update-ref`.
         probe.clear();
-        ok(probe.command(&ord, &["branch", "delete", "old-packed"]));
+        probe.ok_in_process(&ord, &["branch", "delete", "old-packed"]);
         assert!(
             probe.starts().lines().any(|verb| verb == "update-ref"),
             "deleting a packed branch must fall back to git update-ref: {}",
@@ -762,7 +773,7 @@ mod tests {
         );
 
         // 3. `ord save` inside a linked worktree with `core.ignorecase = true`.
-        ok(ord.command(["branch", "create", "wt-branch"]));
+        ok_ord_in_process(&ord, &["branch", "create", "wt-branch"]);
         let wt_dir = ord.work().parent().unwrap().join("linked-wt");
         git_ok(
             &ord,
@@ -774,18 +785,16 @@ mod tests {
                 "wt-branch",
             ],
         );
-        let mut wt_init = probe.command(&ord, &["init", "--git"]);
-        wt_init.current_dir(&wt_dir);
-        ok(wt_init);
-        let mut wt_status = probe.command(&ord, &["status"]);
-        wt_status.current_dir(&wt_dir);
-        ok(wt_status);
+        let wt_init = probe.run_in_process_with_env(&ord, &wt_dir, ["init", "--git"], &[]);
+        assert!(wt_init.status.success(), "{wt_init:?}");
+        let wt_status = probe.run_in_process_with_env(&ord, &wt_dir, ["status"], &[]);
+        assert!(wt_status.status.success(), "{wt_status:?}");
 
         probe.clear();
         fs::write(wt_dir.join("note.txt"), "worktree save\n").unwrap();
-        let mut wt_save = probe.command(&ord, &["save", "-m", "worktree save"]);
-        wt_save.current_dir(&wt_dir);
-        ok(wt_save);
+        let wt_save =
+            probe.run_in_process_with_env(&ord, &wt_dir, ["save", "-m", "worktree save"], &[]);
+        assert!(wt_save.status.success(), "{wt_save:?}");
         assert_eq!(
             probe.starts(),
             "",

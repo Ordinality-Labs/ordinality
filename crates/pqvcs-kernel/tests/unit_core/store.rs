@@ -1,8 +1,7 @@
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::{FsStore, MemoryStore, ObjectStore};
+use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
-use crate::test_dir::TestDir;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::object::{Blob, Chunk};
@@ -20,8 +19,6 @@ fn random_id(alg: HashAlgorithm) -> ObjectId {
 fn each_backend(test: impl Fn(&dyn ObjectStore, HashAlgorithm)) {
     for alg in HashAlgorithm::ALL {
         test(&MemoryStore::new(alg), alg);
-        let dir = TestDir::new("store");
-        test(&FsStore::new(dir.path(), alg), alg);
     }
 }
 
@@ -62,49 +59,6 @@ fn put_rejects_bytes_that_are_not_an_object() {
         bad.push(0);
         assert!(matches!(store.put(&bad), Err(KernelError::Decode(_))));
     });
-}
-
-#[test]
-fn fs_layout_and_no_temp_files_left() {
-    let dir = TestDir::new("store-layout");
-    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let blob = Blob { content: vec![] }.encode().unwrap();
-    let id = store.put(&blob).unwrap();
-    let hex = hex::encode(id.digest());
-    let expected = dir
-        .path()
-        .join("objects")
-        .join("sha384")
-        .join(&hex[..2])
-        .join(&hex[2..]);
-    assert_eq!(store.object_path(&id), expected);
-    assert_eq!(std::fs::read(&expected).unwrap(), blob);
-    let names: Vec<_> = std::fs::read_dir(expected.parent().unwrap())
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(names, [std::ffi::OsString::from(&hex[2..])]);
-}
-
-#[test]
-fn fs_corruption_is_an_integrity_error_and_put_does_not_rewrite() {
-    let dir = TestDir::new("store-corrupt");
-    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let blob = Blob {
-        content: b"abc".to_vec(),
-    }
-    .encode()
-    .unwrap();
-    let id = store.put(&blob).unwrap();
-    let path = store.object_path(&id);
-    let mut corrupt = blob.clone();
-    *corrupt.last_mut().unwrap() ^= 1;
-    std::fs::write(&path, &corrupt).unwrap();
-    assert!(matches!(store.get(&id), Err(KernelError::Integrity(ref i)) if *i == id));
-    // A corrupt loose object at a colliding path is atomically repaired on put.
-    store.put(&blob).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), blob);
-    assert_eq!(store.get(&id).unwrap(), blob);
 }
 
 #[test]
@@ -341,22 +295,8 @@ fn put_prepared_batch_round_trip_and_preserves_order() {
         }
     });
 
-    // Also test FsStoreBatch and !Sync default implementation.
+    // Also test !Sync default implementation.
     for alg in HashAlgorithm::ALL {
-        let dir = TestDir::new("prepared-fs-batch");
-        let fs_store = FsStore::new(dir.path(), alg);
-        let batch = fs_store.batch();
-        assert!(batch.put_prepared_batch(Vec::new()).unwrap().is_empty());
-        let items = make_prepared(alg);
-        let expected_ids: Vec<ObjectId> = items.iter().map(|p| p.id().clone()).collect();
-        let expected_bytes: Vec<Vec<u8>> = items.iter().map(|p| p.as_bytes().to_vec()).collect();
-        let ids = batch.put_prepared_batch(items).unwrap();
-        assert_eq!(ids, expected_ids);
-        batch.finish().unwrap();
-        for (id, bytes) in ids.iter().zip(expected_bytes.iter()) {
-            assert_eq!(fs_store.get(id).unwrap(), *bytes);
-        }
-
         let non_sync = NonSyncStore {
             inner: MemoryStore::new(alg),
             puts: RefCell::new(0),
@@ -396,22 +336,6 @@ fn put_prepared_batch_rejects_mismatched_algorithm_without_partial_writes() {
         Err(KernelError::InvalidParams(_))
     ));
     assert!(!mem.contains(&good_id).unwrap());
-
-    let dir = TestDir::new("prepared-alg-mismatch-fs");
-    let fs_store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    assert!(matches!(
-        fs_store.put_prepared_batch(make_mixed()),
-        Err(KernelError::InvalidParams(_))
-    ));
-    assert!(!fs_store.contains(&good_id).unwrap());
-
-    let batch = fs_store.batch();
-    assert!(matches!(
-        batch.put_prepared_batch(make_mixed()),
-        Err(KernelError::InvalidParams(_))
-    ));
-    assert!(!batch.contains(&good_id).unwrap());
-    batch.finish().unwrap();
 }
 
 #[test]

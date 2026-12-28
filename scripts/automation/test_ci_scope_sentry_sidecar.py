@@ -225,6 +225,18 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                 self.assertIn("uses: ./actions/setup-rust-toolchain", lines)
                 self.assertIn("uses: ./actions/setup-ci-tools", lines)
                 self.assertIn("uses: ./actions/export-gha-cache-env", lines)
+                self.assertIn(
+                    "if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''",
+                    lines,
+                )
+                self.assertIn(
+                    "if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''",
+                    lines,
+                )
+                self.assertLess(
+                    body.index("- name: Restore sidecar target cache"),
+                    body.index("- name: Configure sccache"),
+                )
                 self.assertIn("uses: ./actions/cargo-registry-cache", lines)
                 self.assertIn("lockfile: sidecars/sentry-telemetry/Cargo.lock", lines)
                 self.assertIn("key-prefix: sentry-sidecar-cargo-registry-packed", lines)
