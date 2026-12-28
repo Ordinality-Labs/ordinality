@@ -197,7 +197,11 @@ pub(super) fn merge_stack(
             };
             let view = adapter.view(&target, number)?;
             if pos < target_count {
-                let checks = adapter.checks(&target, number)?;
+                let checks = if args.skip_checks {
+                    Vec::new()
+                } else {
+                    adapter.checks(&target, number)?
+                };
                 let reviews = adapter.reviews(&target, number)?;
                 Ok((Some(view), checks, Some(reviews)))
             } else {
@@ -362,7 +366,7 @@ pub(super) fn merge_stack(
 
     // Phase 4: execute bottom-to-top merges, retargeting each immediate child
     // to trunk and stopping immediately on any failure.
-    let mut merged = Vec::new();
+    let mut merged: Vec<MergedRecord> = Vec::new();
     let mut retargeted = Vec::new();
     let mut refreshed = Vec::new();
 
@@ -379,7 +383,33 @@ pub(super) fn merge_stack(
             delete_branch: args.delete_branch,
             auto: args.auto,
         };
-        adapter.merge(&target, &opts)?;
+        if let Err(err) = adapter.merge(&target, &opts) {
+            let label = target.kind.short_label();
+            let merged_summary = if merged.is_empty() {
+                "none".to_owned()
+            } else {
+                merged
+                    .iter()
+                    .map(|m| format!("{label} #{} ({})", m.number, m.head_ref))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let remaining_summary = nodes
+                .get(pos..)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|rem| {
+                    rem.pr
+                        .as_ref()
+                        .map(|v| format!("{label} #{} ({})", v.number, rem.head_ref))
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(CliError::Forge(format!(
+                "stack merge stopped at {label} #{} ({}): {err}\n  already merged: {merged_summary}\n  remaining: {remaining_summary}\n  run 'ord pr sync' to reconcile remaining branches and pull/merge requests",
+                view.number, node.head_ref
+            )));
+        }
         merged.push(MergedRecord {
             number: view.number,
             head_ref: node.head_ref.clone(),
@@ -391,7 +421,12 @@ pub(super) fn merge_stack(
             && let Some(child_view) = &child.pr
             && child_view.base_ref != trunk
         {
-            let _ = adapter.update_base(&target, child_view.number, &trunk)?;
+            let retarget_req = EditChangeRequest {
+                number: child_view.number,
+                base_ref: Some(trunk.clone()),
+                ..EditChangeRequest::default()
+            };
+            let _ = adapter.edit(&target, &retarget_req)?;
             retargeted.push(RetargetRecord {
                 number: child_view.number,
                 head_ref: child.head_ref.clone(),
