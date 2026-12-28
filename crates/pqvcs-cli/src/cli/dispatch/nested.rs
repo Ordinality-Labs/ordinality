@@ -11,6 +11,9 @@ use crate::commands::bisect::{
 use crate::commands::branch::{
     BranchArgs, BranchCommand, BranchCreateArgs, BranchDeleteArgs, BranchListArgs, BranchSetArgs,
 };
+use crate::commands::bundle::{
+    BundleCommand, BundleCreateArgs, BundleImportArgs, BundleVerifyArgs,
+};
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
@@ -83,6 +86,9 @@ pub(in crate::cli) enum NestedChild {
     ProofVerify,
     ProofProtect,
     ProofShow,
+    BundleCreate,
+    BundleVerify,
+    BundleImport,
     HostedPreview,
     HostedEnroll,
     HostedUnenroll,
@@ -212,6 +218,9 @@ impl NestedChild {
             (TopCommand::Proof, "verify") => Some(Self::ProofVerify),
             (TopCommand::Proof, "protect") => Some(Self::ProofProtect),
             (TopCommand::Proof, "show") => Some(Self::ProofShow),
+            (TopCommand::Bundle, "create") => Some(Self::BundleCreate),
+            (TopCommand::Bundle, "verify") => Some(Self::BundleVerify),
+            (TopCommand::Bundle, "import") => Some(Self::BundleImport),
             (TopCommand::Hosted, "preview") => Some(Self::HostedPreview),
             (TopCommand::Hosted, "enroll") => Some(Self::HostedEnroll),
             (TopCommand::Hosted, "unenroll") => Some(Self::HostedUnenroll),
@@ -342,6 +351,9 @@ impl NestedChild {
             Self::ProofVerify => ProofVerifyArgs::augment_args(ClapCommand::new("verify")),
             Self::ProofProtect => ProofProtectArgs::augment_args(ClapCommand::new("protect")),
             Self::ProofShow => ProofShowArgs::augment_args(ClapCommand::new("show")),
+            Self::BundleCreate => BundleCreateArgs::augment_args(ClapCommand::new("create")),
+            Self::BundleVerify => BundleVerifyArgs::augment_args(ClapCommand::new("verify")),
+            Self::BundleImport => BundleImportArgs::augment_args(ClapCommand::new("import")),
             Self::HostedPreview => PreviewArgs::augment_args(ClapCommand::new("preview")),
             Self::HostedEnroll => EnrollArgs::augment_args(ClapCommand::new("enroll")),
             Self::HostedUnenroll => UnenrollArgs::augment_args(ClapCommand::new("unenroll")),
@@ -486,6 +498,9 @@ impl NestedChild {
             Self::ProofVerify => "Verify one portable proof bundle offline (with optional local `--repo` or `--object-root` lookups)",
             Self::ProofProtect => "Compose a protected proof from explicit local evidence",
             Self::ProofShow => "Show IDs and producer-reported evidence without verifying acceptance",
+            Self::BundleCreate => "Export a signed, self-contained revision range to an `.ordb` bundle file",
+            Self::BundleVerify => "Verify a signed `.ordb` bundle offline without modifying the repository",
+            Self::BundleImport => "Verify and import an `.ordb` bundle into the local repository",
             Self::HostedPreview => "Preview the exact enrollment scope and pin digest without writing anything",
             Self::HostedEnroll => "Install the previewed pin after repeating its digest",
             Self::HostedUnenroll => "Remove the local enrollment pin while keeping local proofs and staged policies",
@@ -645,6 +660,15 @@ impl NestedChild {
             Self::ProofShow => Command::Proof(ProofCommand::Show(ProofShowArgs::from_arg_matches(
                 matches,
             )?)),
+            Self::BundleCreate => Command::Bundle(BundleCommand::Create(
+                BundleCreateArgs::from_arg_matches(matches)?,
+            )),
+            Self::BundleVerify => Command::Bundle(BundleCommand::Verify(
+                BundleVerifyArgs::from_arg_matches(matches)?,
+            )),
+            Self::BundleImport => Command::Bundle(BundleCommand::Import(
+                BundleImportArgs::from_arg_matches(matches)?,
+            )),
             Self::HostedPreview => Command::Hosted(Box::new(HostedCommand::Preview(
                 PreviewArgs::from_arg_matches(matches)?,
             ))),
