@@ -22,7 +22,9 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _CMD_SUBCOMMAND_RE = re.compile(r"#\[command\([^]]*\bsubcommand\b")
 _CMD_FLATTEN_RE = re.compile(r"#\[command\([^]]*\bflatten\b")
 _CMD_NAME_RE = re.compile(r'#\[command\([^]]*\bname\s*=\s*"([^"]+)"')
-_CMD_HIDE_RE = re.compile(r"#\[command\([^]]*\bhide\s*=\s*true\b")
+_CMD_HIDE_RE = re.compile(
+    r'#\[(?:command|cfg_attr\([^]]*not\s*\(\s*feature\s*=\s*"hosted-client"\s*\)[^]]*,\s*command)\([^]]*\bhide\s*=\s*true\b'
+)
 _CMD_ALIAS_RE = re.compile(r'#\[command\([^]]*\b(?:visible_)?alias\s*=\s*"([^"]+)"')
 _SUBCMD_TYPE_RE = re.compile(r"(?:Option\s*<\s*)?(?:Box\s*<\s*)?([A-Z][A-Za-z0-9_]*)")
 _BOX_TYPE_RE = re.compile(r"(?:Box\s*<\s*)?([A-Z][A-Za-z0-9_]*)")
@@ -703,15 +705,23 @@ def _validate_synopsis_flags(
     spec = commands[cmd_name]
 
     allowed = dict(global_flags)
-    allowed.update(spec.flags)
-    if len(parts) >= 3:
-        cand_sub = parts[2].strip("[]()")
-        if cand_sub in spec.subcommands:
-            allowed.update(spec.subcommands[cand_sub].flags)
-        elif spec.subcommands:
+    cur_spec = spec
+    allowed.update(cur_spec.flags)
+    part_idx = 2
+    while part_idx < len(parts) and cur_spec.subcommands:
+        cand_sub = parts[part_idx].strip("[]()")
+        if cand_sub in cur_spec.subcommands:
+            cur_spec = cur_spec.subcommands[cand_sub]
+            allowed.update(cur_spec.flags)
+            part_idx += 1
+        else:
             # Synopsis covering multiple subcommands (e.g. `ord branch <list | set>`): union subcommand flags.
-            for sub_spec in spec.subcommands.values():
+            stack = list(cur_spec.subcommands.values())
+            while stack:
+                sub_spec = stack.pop()
                 allowed.update(sub_spec.flags)
+                stack.extend(sub_spec.subcommands.values())
+            break
 
     before_dd = command.split(" -- ", 1)[0]
     for m in re.finditer(r"(?<![A-Za-z0-9_-])(--[a-z][a-z0-9-]*)", before_dd):

@@ -290,13 +290,14 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
+    #[cfg_attr(not(feature = "hosted-client"), command(hide = true))]
     #[command(subcommand, about = HOSTED_ABOUT, long_about = HOSTED_LONG_ABOUT)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
     /// Manage Git sparse-checkout patterns in a colocated repository.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Sparse(SparseCommand),
     /// Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab.
     #[command(subcommand)]
@@ -330,6 +331,12 @@ enum Command {
 /// Builds the full top-level `clap::Command` definition for `ord`.
 pub(crate) fn build_cli_command() -> ClapCommand {
     complete::attach_completers(help::with_categorized_help(Cli::command()))
+}
+
+/// Builds the full top-level `clap::Command` definition for `ord help --all`.
+#[cfg(test)]
+pub(crate) fn build_all_cli_command() -> ClapCommand {
+    complete::attach_completers(help::with_all_categorized_help(Cli::command()))
 }
 
 fn is_json_mode(cli: &Cli) -> bool {

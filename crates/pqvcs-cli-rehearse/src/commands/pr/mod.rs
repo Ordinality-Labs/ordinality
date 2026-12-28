@@ -382,6 +382,14 @@ fn list(args: &PrListArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
+    view_with_command_name(args, ctx, "pr view")
+}
+
+pub(super) fn view_with_command_name(
+    args: &PrViewArgs,
+    ctx: &RunContext,
+    command_name: &str,
+) -> Result<(), CliError> {
     validate_pr_number(args.number)?;
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
@@ -409,7 +417,7 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("draft", Json::Bool(item.is_draft)),
             ("diff", diff.as_deref().map_or(Json::Null, Json::text)),
         ]);
-        ctx.print_stdout(&json::success("pr view", data))
+        ctx.print_stdout(&json::success(command_name, data))
     } else {
         let mut out = String::new();
         let _ = writeln!(

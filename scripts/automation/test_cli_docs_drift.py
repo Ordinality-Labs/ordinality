@@ -64,7 +64,7 @@ class CliDocsDriftTests(unittest.TestCase):
     def test_repo_docs_readme_and_readme_pass_drift_checks(self) -> None:
         result = coverage.check_coverage_details()
         self.assertEqual(result.errors, [], f"unexpected errors: {result.errors}")
-        self.assertEqual(len(result.visible_surface), 51)
+        self.assertEqual(len(result.visible_surface), 49)
 
     def test_fails_when_docs_readme_has_stale_command_count(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

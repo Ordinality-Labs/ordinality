@@ -66,12 +66,13 @@ class CliDocsCoverageTests(unittest.TestCase):
         self.assertIn("sparse", cli_commands)
         self.assertIn("tag", cli_commands)
         self.assertIn("workspace", cli_commands)
-        for cmd in cli_commands:
+        for cmd in visible_surface:
             self.assertIn(cmd, documented)
 
-        self.assertEqual(len(visible_surface), 51)
-        self.assertEqual(hidden_commands, set())
-        self.assertIn("hosted", visible_surface)
+        self.assertEqual(len(visible_surface), 49)
+        self.assertEqual(hidden_commands, {"hosted", "sparse"})
+        self.assertNotIn("hosted", visible_surface)
+        self.assertNotIn("sparse", visible_surface)
         self.assertIn("rehearse", visible_surface)
         for cmd in (
             "absorb",
@@ -82,7 +83,6 @@ class CliDocsCoverageTests(unittest.TestCase):
             "cherry-pick",
             "switch",
             "stash",
-            "sparse",
             "describe",
             "squash",
             "split",
@@ -106,10 +106,6 @@ class CliDocsCoverageTests(unittest.TestCase):
             ["push", "pop", "apply", "show", "list", "drop", "clear"],
         )
         self.assertEqual(
-            visible_surface["sparse"],
-            ["init", "set", "add", "list", "disable"],
-        )
-        self.assertEqual(
             visible_surface["shelve"],
             ["push", "list", "show", "apply", "pop", "drop"],
         )
@@ -130,6 +126,7 @@ class CliDocsCoverageTests(unittest.TestCase):
                 "push",
                 "lfs",
                 "submodule",
+                "sparse",
                 "mapping",
                 "setup-signing",
             ],

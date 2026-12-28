@@ -301,8 +301,12 @@ impl TopCommand {
     }
 
     pub(super) fn is_hidden(self) -> bool {
-        let _ = self;
-        false
+        match self {
+            Self::Sparse => true,
+            #[cfg(not(feature = "hosted-client"))]
+            Self::Hosted => true,
+            _ => false,
+        }
     }
 
     pub(super) fn is_group(self) -> bool {
@@ -764,13 +768,21 @@ fn build_top_subcommand(
 }
 
 pub(super) fn build_shallow_top_level_command() -> ClapCommand {
+    build_shallow_top_level_command_inner(false)
+}
+
+fn build_shallow_top_level_command_inner(show_all: bool) -> ClapCommand {
     let root = GlobalArgs::augment_args(ClapCommand::new("ord"))
         .about(CLI_ABOUT)
         .long_about(CLI_LONG_ABOUT)
         .version(version::CLAP_VERSION)
         .override_usage("ord [OPTIONS] <COMMAND>")
         .arg_required_else_help(true);
-    with_cached_categorized_help(root)
+    if show_all {
+        super::help::with_cached_all_categorized_help(root)
+    } else {
+        with_cached_categorized_help(root)
+    }
 }
 
 pub(super) fn build_version_command() -> ClapCommand {
@@ -925,16 +937,20 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
         let _matches = cmd.try_get_matches_from(args)?;
     }
     if is_top_level_help_request(args) {
-        let cmd = apply_clap_color(build_shallow_top_level_command(), clap_color);
         if let LeadingScan::Token(help_idx) = scan_leading_global_flags(args, 1)
             && is_top_level_help_subcommand_at(args, help_idx)
             && let Some(prefix) = args.get(..help_idx)
         {
+            let cmd = apply_clap_color(
+                build_shallow_top_level_command_inner(is_help_all_at(args, help_idx)),
+                clap_color,
+            );
             let mut effective = Vec::with_capacity(help_idx.saturating_add(1));
             effective.extend_from_slice(prefix);
             effective.push(OsString::from("--help"));
             let _matches = cmd.try_get_matches_from(&effective)?;
         } else {
+            let cmd = apply_clap_color(build_shallow_top_level_command(), clap_color);
             let _matches = cmd.try_get_matches_from(args)?;
         }
     }
