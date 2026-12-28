@@ -42,14 +42,14 @@ fn an_existing_laptop_key_is_confirmed_before_use() {
     let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
     fail_next_confirm_durability(&dir);
 
-    let err = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap_err();
+    let err = laptop_key(Profile::Strict, false, env, OutputMode::HUMAN).unwrap_err();
     assert!(
         matches!(err, ToolError::PublicationUncertain { ref path, .. } if path == &store.path(KEY_FILE_NAME)),
         "{err:?}"
     );
     assert!(!marker_path.exists());
 
-    let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
+    let selected = laptop_key(Profile::Strict, false, env, OutputMode::HUMAN).unwrap();
     assert_eq!(selected.pair.key_id(), created.key_id());
     assert!(marker_path.is_file());
     fs::remove_dir_all(&dir).unwrap();
@@ -75,7 +75,7 @@ fn an_existing_laptop_key_with_stale_marker_reconfirms_with_loaded_key_id() {
     fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600)).unwrap();
 
     let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
-    let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
+    let selected = laptop_key(Profile::Strict, false, env, OutputMode::HUMAN).unwrap();
     assert_eq!(selected.pair.key_id(), created.key_id());
     let updated = fs::read_to_string(&marker_path).unwrap();
     assert!(
@@ -102,7 +102,7 @@ fn key_with_mode_metadata_path_covers_laptop_key_file_env_ci_profile_and_markers
         _ => None,
     };
     let err =
-        key_with_env_and_mode(&KeyArgs::plain(None, None), ci_env, OutputMode::Quiet).unwrap_err();
+        key_with_env_and_mode(&KeyArgs::plain(None, None), ci_env, OutputMode::QUIET).unwrap_err();
     assert!(matches!(err, ToolError::CiNeedsKey), "{err:?}");
     assert!(!missing_dir.exists());
 
@@ -113,7 +113,7 @@ fn key_with_mode_metadata_path_covers_laptop_key_file_env_ci_profile_and_markers
     let created_meta = select_key_metadata_for_args_with_env_and_mode(
         &KeyArgs::plain(None, Some(ProfileArg::Default)),
         laptop_env,
-        OutputMode::Quiet,
+        OutputMode::QUIET,
     )
     .unwrap();
     assert_eq!(created_meta.alg.profile(), Profile::Default);
@@ -129,7 +129,7 @@ fn key_with_mode_metadata_path_covers_laptop_key_file_env_ci_profile_and_markers
     let existing_meta = select_key_metadata_for_args_with_env_and_mode(
         &KeyArgs::plain(None, None),
         laptop_env,
-        OutputMode::Quiet,
+        OutputMode::QUIET,
     )
     .unwrap();
     assert_eq!(existing_meta.key_id, created_meta.key_id);
@@ -138,13 +138,13 @@ fn key_with_mode_metadata_path_covers_laptop_key_file_env_ci_profile_and_markers
         existing_meta.source,
         KeySource::LaptopKey { created: false, .. }
     ));
-    key_with_env_and_mode(&KeyArgs::plain(None, None), laptop_env, OutputMode::Quiet).unwrap();
+    key_with_env_and_mode(&KeyArgs::plain(None, None), laptop_env, OutputMode::QUIET).unwrap();
 
     // 4. --profile mismatch on laptop key returns ProfileFixed.
     let err = key_with_env_and_mode(
         &KeyArgs::plain(None, Some(ProfileArg::Strict)),
         laptop_env,
-        OutputMode::Quiet,
+        OutputMode::QUIET,
     )
     .unwrap_err();
     assert!(
@@ -161,21 +161,21 @@ fn key_with_mode_metadata_path_covers_laptop_key_file_env_ci_profile_and_markers
     // 5. Missing and stale .durable markers on existing laptop key.
     fs::remove_file(&marker_path).unwrap();
     fail_next_confirm_durability(&laptop_dir);
-    let err = key_with_env_and_mode(&KeyArgs::plain(None, None), laptop_env, OutputMode::Quiet)
+    let err = key_with_env_and_mode(&KeyArgs::plain(None, None), laptop_env, OutputMode::QUIET)
         .unwrap_err();
     assert!(
         matches!(err, ToolError::PublicationUncertain { ref path, .. } if path == &store.path(KEY_FILE_NAME)),
         "{err:?}"
     );
     assert!(!marker_path.exists());
-    key_with_env_and_mode(&KeyArgs::plain(None, None), laptop_env, OutputMode::Quiet).unwrap();
+    key_with_env_and_mode(&KeyArgs::plain(None, None), laptop_env, OutputMode::QUIET).unwrap();
     assert!(marker_path.is_file());
 
     let stale = "pqvcs-keystore-durable-v1\n\
         0000000000000000000000000000000000000000000000000000000000000000\n";
     fs::write(&marker_path, stale).unwrap();
     fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600)).unwrap();
-    key_with_env_and_mode(&KeyArgs::plain(None, None), laptop_env, OutputMode::Quiet).unwrap();
+    key_with_env_and_mode(&KeyArgs::plain(None, None), laptop_env, OutputMode::QUIET).unwrap();
     let updated = fs::read_to_string(&marker_path).unwrap();
     assert!(updated.contains(&hex::encode(created_meta.key_id.as_bytes())));
 
@@ -190,7 +190,7 @@ fn key_with_mode_metadata_path_covers_laptop_key_file_env_ci_profile_and_markers
     let file_meta = select_key_metadata_for_args_with_env_and_mode(
         &KeyArgs::plain(Some(key_file_path.clone()), Some(ProfileArg::Strict)),
         |_| None,
-        OutputMode::Quiet,
+        OutputMode::QUIET,
     )
     .unwrap();
     assert_eq!(file_meta.key_id, strict_secret.key_id());
@@ -199,7 +199,7 @@ fn key_with_mode_metadata_path_covers_laptop_key_file_env_ci_profile_and_markers
     let err = key_with_env_and_mode(
         &KeyArgs::plain(Some(key_file_path.clone()), Some(ProfileArg::Default)),
         |_| None,
-        OutputMode::Quiet,
+        OutputMode::QUIET,
     )
     .unwrap_err();
     assert!(
@@ -220,7 +220,7 @@ fn key_with_mode_metadata_path_covers_laptop_key_file_env_ci_profile_and_markers
     let env_meta = select_key_metadata_for_args_with_env_and_mode(
         &KeyArgs::plain(None, Some(ProfileArg::Strict)),
         env_with_key,
-        OutputMode::Quiet,
+        OutputMode::QUIET,
     )
     .unwrap();
     assert_eq!(env_meta.key_id, strict_secret.key_id());
@@ -229,7 +229,7 @@ fn key_with_mode_metadata_path_covers_laptop_key_file_env_ci_profile_and_markers
     let err = key_with_env_and_mode(
         &KeyArgs::plain(None, Some(ProfileArg::Default)),
         env_with_key,
-        OutputMode::Quiet,
+        OutputMode::QUIET,
     )
     .unwrap_err();
     assert!(
@@ -254,7 +254,7 @@ fn metadata_selection_skips_durability_and_never_creates_laptop_key() {
     ));
     let _ = fs::remove_dir_all(&dir);
     let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
-    let err = select_existing_key_metadata_with_env_and_mode(None, None, env, OutputMode::Quiet)
+    let err = select_existing_key_metadata_with_env_and_mode(None, None, env, OutputMode::QUIET)
         .unwrap_err();
     assert!(matches!(err, ToolError::KeyStore { .. }), "{err:?}");
     assert!(!dir.exists());
@@ -270,7 +270,7 @@ fn metadata_selection_skips_durability_and_never_creates_laptop_key() {
         None,
         Some(Profile::Strict),
         env,
-        OutputMode::Quiet,
+        OutputMode::QUIET,
     )
     .unwrap();
     assert_eq!(key_id, created.key_id());
@@ -375,7 +375,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
             None,
             Some(Profile::from(ok_profile)),
             env,
-            OutputMode::Quiet,
+            OutputMode::QUIET,
         )
         .unwrap();
 
@@ -388,7 +388,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
             action: None,
         };
         let meta =
-            select_key_metadata_for_args_with_env_and_mode(&args, env, OutputMode::Quiet).unwrap();
+            select_key_metadata_for_args_with_env_and_mode(&args, env, OutputMode::QUIET).unwrap();
         assert_eq!(meta.key_id, opened.signer.key_id());
         assert_eq!(meta.alg, opened.signer.alg());
         assert_eq!(meta.backend, opened.signer.kind());
@@ -401,7 +401,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
             None,
             Some(Profile::from(ok_profile)),
             env,
-            OutputMode::Quiet,
+            OutputMode::QUIET,
         )
         .unwrap();
         assert_eq!(existing_id, opened.signer.key_id());
@@ -412,7 +412,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
             ..args
         };
         let err =
-            select_key_metadata_for_args_with_env_and_mode(&wrong_args, env, OutputMode::Quiet)
+            select_key_metadata_for_args_with_env_and_mode(&wrong_args, env, OutputMode::QUIET)
                 .unwrap_err();
         assert!(
             matches!(
@@ -429,7 +429,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
             None,
             Some(Profile::from(wrong_profile)),
             env,
-            OutputMode::Quiet,
+            OutputMode::QUIET,
         )
         .unwrap_err();
         assert!(
@@ -467,7 +467,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
             action: None,
         };
         assert!(
-            select_key_metadata_for_args_with_env_and_mode(&bad_args, env, OutputMode::Quiet)
+            select_key_metadata_for_args_with_env_and_mode(&bad_args, env, OutputMode::QUIET)
                 .is_err(),
             "expected malformed key error for {bad_uri}"
         );
@@ -479,7 +479,7 @@ fn key_uri_metadata_lookups_match_open_and_enforce_profile_and_errors() {
                 None,
                 None,
                 env,
-                OutputMode::Quiet,
+                OutputMode::QUIET,
             )
             .is_err(),
             "expected malformed key error for {bad_uri}"
