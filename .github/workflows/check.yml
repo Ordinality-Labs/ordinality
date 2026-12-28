@@ -4872,18 +4872,15 @@ jobs:
         run: |
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo build --locked "${macos_pkgs[@]}" --lib --bins --tests --examples --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo build --locked "${macos_pkgs[@]}" --lib --bins --tests --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
           else
-            cargo build --locked "${macos_pkgs[@]}" --lib --bins --tests --examples
+            cargo build --locked "${macos_pkgs[@]}" --lib --bins --tests
           fi
       - name: Package macOS default-feature nextest archive
         run: |
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
           cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 1 --locked "${macos_pkgs[@]}"
           cargo nextest list --locked "${macos_pkgs[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
-          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"
-          fi
           nextest_bin="$(command -v cargo-nextest)"
           cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
       - name: Upload macOS nextest archive
