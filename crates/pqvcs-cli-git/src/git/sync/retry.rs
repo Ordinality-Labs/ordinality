@@ -72,3 +72,24 @@ pub(super) fn pending_index_for_in_progress(
         }
     }
 }
+
+pub(super) fn note_index_pending(
+    repo: &pqvcs_cli_core::repo::Repo,
+    marker: &mut super::Marker,
+    stage: super::PendingStage,
+    target: Option<crate::git::index::ResetTarget>,
+    sparse: Vec<Vec<u8>>,
+    staged: Option<pqvcs_kernel::git::GitId>,
+) -> Result<(), pqvcs_cli_core::CliError> {
+    marker.index = Some(super::PendingIndex {
+        stage,
+        target,
+        sparse,
+        staged,
+    });
+    super::write_marker(repo, marker)?;
+    pqvcs_cli_core::stderr::write_line(
+        "ord: Git index update is pending because .git/index.lock is held; it will retry at the start of the next command",
+    );
+    Ok(())
+}
