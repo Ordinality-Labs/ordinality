@@ -64,6 +64,8 @@ fn base_query<'a>(limit: usize) -> RevisionQuery<'a> {
         patch: false,
         patch_mode: super::super::diff::PatchRenderMode::Raw,
         reverse: false,
+        follow: false,
+        find_renames: None,
         json: false,
         paths: &[],
     }
@@ -897,6 +899,8 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
         name_status: false,
         patch: false,
         reverse: false,
+        follow: false,
+        find_renames: None,
         paths: vec![],
     };
     mapping::reset_cache_read_counts();
