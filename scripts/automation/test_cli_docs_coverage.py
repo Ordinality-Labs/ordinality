@@ -61,6 +61,7 @@ class CliDocsCoverageTests(unittest.TestCase):
         self.assertIn("bisect", cli_commands)
         self.assertIn("bundle", cli_commands)
         self.assertIn("cherry-pick", cli_commands)
+        self.assertIn("clean", cli_commands)
         self.assertIn("clone", cli_commands)
         self.assertIn("pr", cli_commands)
         self.assertIn("pull", cli_commands)

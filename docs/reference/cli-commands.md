@@ -9,7 +9,7 @@
 > offered.
 
 For installation, quickstart examples, and overview, see the
-[repository README](../../README.md) or the [documentation hub](../README.md).
+[repository README](https://github.com/Ordinality-Labs/ordinality/blob/main/README.md) or the [documentation hub](../README.md).
 For detailed flags and examples for each command, see the
 [Local CLI user guide](../m2/README.md),
 [Agent workflows and parallel workspaces guide](../guides/agent-workflows.md),
