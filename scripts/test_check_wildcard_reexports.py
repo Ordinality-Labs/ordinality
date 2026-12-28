@@ -316,6 +316,201 @@ class CheckWildcardReexportsTests(unittest.TestCase):
             return
         self.assertEqual(CHECKER.main([]), 0)
 
+    def _write_rs(self, root: Path, rel: str, content: str) -> Path:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def test_default_discovery_includes_sidecars_and_skips_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            crate_file = self._write_rs(root, "crates/demo/src/lib.rs", "pub fn a() {}\n")
+            sidecar_file = self._write_rs(
+                root, "sidecars/ord-tui/src/client.rs", "pub fn b() {}\n"
+            )
+            self._write_rs(
+                root, "sidecars/ord-tui/target/debug/build/gen.rs", "use super::*;\n"
+            )
+            discovered = CHECKER.iter_rust_files([], root=root)
+            self.assertEqual(
+                [p.resolve() for p in discovered],
+                [crate_file.resolve(), sidecar_file.resolve()],
+            )
+
+    def test_baseline_ratchet_enforces_caps_and_rejects_unbaselined_test_wildcards(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_rs(
+                root,
+                "crates/demo/src/legacy_tests.rs",
+                "use super::*;\n",
+            )
+            self._write_rs(
+                root,
+                "sidecars/ord-tui/src/client.rs",
+                "#[cfg(test)]\nmod tests {\n    use super::*;\n}\n",
+            )
+            baseline = root / "scripts" / "wildcard-ratchet-baseline.json"
+
+            # --write-baseline records both crates/ and sidecars/ files.
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                rc_write = CHECKER.main(["--root", str(root), "--write-baseline"])
+            self.assertEqual(rc_write, 0)
+            self.assertEqual(
+                CHECKER.load_baseline(baseline),
+                {
+                    "crates/demo/src/legacy_tests.rs": 1,
+                    "sidecars/ord-tui/src/client.rs": 1,
+                },
+            )
+
+            # Clean scan passes against baseline.
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                rc_pass = CHECKER.main(["--root", str(root)])
+            self.assertEqual(rc_pass, 0)
+
+            # Adding a new unbaselined test file with `use super::*;` fails.
+            new_file = self._write_rs(
+                root,
+                "crates/demo/src/new_tests.rs",
+                "use super::*;\n",
+            )
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_unbaselined = CHECKER.main(["--root", str(root)])
+            self.assertEqual(rc_unbaselined, 1)
+            self.assertIn("crates/demo/src/new_tests.rs:1:", stderr_buf.getvalue())
+            self.assertIn("unbaselined file", stderr_buf.getvalue())
+            self.assertIn("explicit named imports", stderr_buf.getvalue())
+            new_file.unlink()
+
+            # Adding `use proptest::prelude::*;` to a baselined file exceeds its cap of 1.
+            self._write_rs(
+                root,
+                "crates/demo/src/legacy_tests.rs",
+                "use super::*;\nuse proptest::prelude::*;\n",
+            )
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_exceed = CHECKER.main(["--root", str(root)])
+            self.assertEqual(rc_exceed, 1)
+            self.assertIn("exceeds recorded baseline cap of 1", stderr_buf.getvalue())
+
+    def test_check_slack_and_tighten_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy = self._write_rs(
+                root,
+                "crates/demo/src/legacy_tests.rs",
+                "use super::*;\nuse proptest::prelude::*;\n",
+            )
+            removed_file = self._write_rs(
+                root,
+                "sidecars/ord-tui/src/old_tests.rs",
+                "use super::*;\n",
+            )
+            cleared_file = self._write_rs(
+                root,
+                "crates/demo/src/cleared_tests.rs",
+                "use super::*;\n",
+            )
+            baseline = root / "scripts" / "wildcard-ratchet-baseline.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    CHECKER.main(["--root", str(root), "--write-baseline"]), 0
+                )
+
+            # Reduce wildcards in legacy (2 -> 1), clear cleared_file (1 -> 0), delete removed_file.
+            legacy.write_text("use super::*;\n", encoding="utf-8")
+            cleared_file.write_text("use super::Item;\n", encoding="utf-8")
+            removed_file.unlink()
+
+            # Default check passes (counts are below caps), but --check-slack fails.
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(CHECKER.main(["--root", str(root)]), 0)
+
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_slack = CHECKER.main(["--root", str(root), "--check-slack"])
+            self.assertEqual(rc_slack, 1)
+            slack_err = stderr_buf.getvalue()
+            self.assertIn("crates/demo/src/legacy_tests.rs: baseline cap 2 exceeds current 1", slack_err)
+            self.assertIn("crates/demo/src/cleared_tests.rs: stale baseline entry (0 test wildcard imports", slack_err)
+            self.assertIn("sidecars/ord-tui/src/old_tests.rs: stale baseline entry (cap 1) no longer matches", slack_err)
+            self.assertIn("--tighten-baseline", slack_err)
+
+            # Add an unbaselined file with a wildcard; --tighten-baseline must NOT add it.
+            unbaselined = self._write_rs(
+                root,
+                "crates/demo/src/unbaselined_tests.rs",
+                "use super::*;\n",
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_tighten = CHECKER.main(["--root", str(root), "--tighten-baseline"])
+            self.assertEqual(rc_tighten, 0)
+            self.assertEqual(
+                CHECKER.load_baseline(baseline),
+                {"crates/demo/src/legacy_tests.rs": 1},
+            )
+
+            # Unbaselined file still fails check; after removing it, --check-slack passes.
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(CHECKER.main(["--root", str(root)]), 1)
+            unbaselined.unlink()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    CHECKER.main(["--root", str(root), "--check-slack"]), 0
+                )
+
+    def test_scoped_path_execution_enforces_ratchet_without_false_stale_errors(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy = self._write_rs(
+                root,
+                "crates/demo/src/legacy_tests.rs",
+                "use super::*;\n",
+            )
+            other = self._write_rs(
+                root,
+                "sidecars/ord-tui/src/other_tests.rs",
+                "use super::*;\n",
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    CHECKER.main(["--root", str(root), "--write-baseline"]), 0
+                )
+
+            # Scoped run on a single baselined file passes (even with --check-slack).
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_scoped_ok = CHECKER.main(
+                    ["--root", str(root), "--check-slack", str(legacy)]
+                )
+            self.assertEqual(rc_scoped_ok, 0)
+
+            # Scoped run on an unbaselined file with a test wildcard fails.
+            new_file = self._write_rs(
+                root,
+                "crates/demo/src/extracted_tests.rs",
+                "use proptest::prelude::*;\n",
+            )
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_scoped_fail = CHECKER.main(["--root", str(root), str(new_file)])
+            self.assertEqual(rc_scoped_fail, 1)
+            self.assertIn("unbaselined file", stderr_buf.getvalue())
+
+            # Scoped run on the other baselined file still passes even though new_file is bad.
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_other_ok = CHECKER.main(["--root", str(root), str(other)])
+            self.assertEqual(rc_other_ok, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
