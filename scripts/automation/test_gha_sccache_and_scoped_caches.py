@@ -371,13 +371,29 @@ cat "{caches_file.as_posix()}"
                 job_body.index("- name: Configure sccache"),
                 f"{job_name} must export GHA cache env before Configure sccache",
             )
+            if job_name == "windows_e5":
+                expected_export_if = (
+                    f"if: needs.windows_build.result != 'success' && "
+                    f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                )
+                expected_sccache_if = (
+                    f"if: needs.windows_build.result != 'success' && "
+                    f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
+                )
+            else:
+                expected_export_if = (
+                    f"if: runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                )
+                expected_sccache_if = (
+                    f"if: runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == ''"
+                )
             self.assertIn(
-                f"if: runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''",
+                expected_export_if,
                 job_body,
                 f"{job_name} must gate export-gha-cache-env on target cache miss",
             )
             self.assertIn(
-                f"if: runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == ''",
+                expected_sccache_if,
                 job_body,
                 f"{job_name} must skip Configure sccache on warm github-hosted target cache hit",
             )
@@ -415,8 +431,8 @@ cat "{caches_file.as_posix()}"
                 "run: sccache --show-stats",
             ):
                 self.assertNotIn(forbidden, job_body, f"{static_job} must not run {forbidden!r}")
-        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
-        self.assertEqual(text.count("steps.lane_cache_key.outputs.manifest_hash"), 5)
+        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 4)
+        self.assertEqual(text.count("steps.lane_cache_key.outputs.manifest_hash"), 4)
 
         tools_action_text = (ROOT / "actions" / "setup-ci-tools" / "action.yml").read_text(encoding="utf-8")
         self.assertGreaterEqual(
