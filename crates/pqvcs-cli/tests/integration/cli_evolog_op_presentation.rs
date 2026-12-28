@@ -47,23 +47,26 @@ fn inspect_ops(ord: &OrdHarness) -> Vec<pqvcs_cli::ops::IndexedOp> {
 
 #[test]
 fn evolog_color_relative_time_unique_prefixes_and_stat_markers() {
-    let ord = OrdHarness::new("evolog-presentation");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("evolog-presentation");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
 
     fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
-    ok(ord.run(["save", "-m", "base"]), "save base");
+    ok(ord.run_in_process(["save", "-m", "base"]), "save base");
 
     fs::write(ord.work().join("a.txt"), b"v2\n").unwrap();
     fs::write(ord.work().join("b.txt"), b"temp\n").unwrap();
-    ok(ord.run(["status"]), "status snapshot");
+    ok(ord.run_in_process(["status"]), "status snapshot");
 
     fs::write(ord.work().join("a.txt"), b"v3\n").unwrap();
     fs::write(ord.work().join("c.txt"), b"added\n").unwrap();
     ok(
-        ord.run(["restore", "--from", "@-", "b.txt"]),
+        ord.run_in_process(["restore", "--from", "@-", "b.txt"]),
         "restore b.txt",
     );
-    ok(ord.run(["save", "-m", "evolved\x1b[31m"]), "save evolved");
+    ok(
+        ord.run_in_process(["save", "-m", "evolved\x1b[31m"]),
+        "save evolved",
+    );
 
     let target_prefix = {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -76,7 +79,7 @@ fn evolog_color_relative_time_unique_prefixes_and_stat_markers() {
 
     // Colored + relative time + --stat.
     let colored_rel = ok(
-        ord.run([
+        ord.run_in_process([
             "--color",
             "always",
             "--time",
@@ -125,7 +128,7 @@ fn evolog_color_relative_time_unique_prefixes_and_stat_markers() {
             "--stat",
         ];
         colored_args.extend_from_slice(extra);
-        let colored_utc = ok(ord.run(&colored_args), "colored utc evolog");
+        let colored_utc = ok(ord.run_in_process(&colored_args), "colored utc evolog");
 
         let mut plain_args = vec![
             "--color",
@@ -139,7 +142,7 @@ fn evolog_color_relative_time_unique_prefixes_and_stat_markers() {
             "--stat",
         ];
         plain_args.extend_from_slice(extra);
-        let plain_utc = ok(ord.run(&plain_args), "plain utc evolog");
+        let plain_utc = ok(ord.run_in_process(&plain_args), "plain utc evolog");
 
         assert!(colored_utc.contains('\x1b'), "{colored_utc:?}");
         assert!(!plain_utc.as_bytes().contains(&0x1b), "{plain_utc:?}");
@@ -148,24 +151,27 @@ fn evolog_color_relative_time_unique_prefixes_and_stat_markers() {
         // NO_COLOR=1 overrides CLICOLOR_FORCE=1 and emits zero ESC bytes.
         let mut no_color_args = vec!["evolog", "-r", &target_prefix, "--stat"];
         no_color_args.extend_from_slice(extra);
-        let no_color_out = ord
-            .command(&no_color_args)
-            .env("NO_COLOR", "1")
-            .env("CLICOLOR_FORCE", "1")
-            .env("TERM", "xterm-256color")
-            .output()
-            .unwrap();
+        let no_color_out = ord.run_in_process_with_env(
+            &ord.work(),
+            &no_color_args,
+            &[
+                ("NO_COLOR", Some(std::ffi::OsStr::new("1"))),
+                ("CLICOLOR_FORCE", Some(std::ffi::OsStr::new("1"))),
+                ("TERM", Some(std::ffi::OsStr::new("xterm-256color"))),
+            ],
+        );
         assert_eq!(no_color_out.status.code(), Some(0));
         assert!(!no_color_out.stdout.contains(&0x1b));
     }
 
     // --json stays plain and byte-identical even with --color always --time relative CLICOLOR_FORCE=1.
     let json_plain = ok(
-        ord.run(["evolog", "-r", &target_prefix, "--stat", "--json"]),
+        ord.run_in_process(["evolog", "-r", &target_prefix, "--stat", "--json"]),
         "evolog --json plain",
     );
-    let json_forced_out = ord
-        .command([
+    let json_forced_out = ord.run_in_process_with_env(
+        &ord.work(),
+        [
             "--color",
             "always",
             "--time",
@@ -175,11 +181,15 @@ fn evolog_color_relative_time_unique_prefixes_and_stat_markers() {
             &target_prefix,
             "--stat",
             "--json",
-        ])
-        .env("CLICOLOR_FORCE", "1")
-        .env("ORD_PAGER", "/nonexistent-pager-should-never-run")
-        .output()
-        .unwrap();
+        ],
+        &[
+            ("CLICOLOR_FORCE", Some(std::ffi::OsStr::new("1"))),
+            (
+                "ORD_PAGER",
+                Some(std::ffi::OsStr::new("/nonexistent-pager-should-never-run")),
+            ),
+        ],
+    );
     assert_eq!(json_forced_out.status.code(), Some(0));
     assert_eq!(stdout(&json_forced_out), json_plain);
     assert!(!json_forced_out.stdout.contains(&0x1b));
@@ -187,7 +197,7 @@ fn evolog_color_relative_time_unique_prefixes_and_stat_markers() {
 
 #[test]
 fn evolog_unicode_graph_semantic_glyphs_and_dot_mermaid_exports() {
-    let ord = OrdHarness::new("evolog-unicode-export");
+    let ord = OrdHarness::shared("evolog-unicode-export");
     let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     let key_dir = ord.key_dir();
@@ -380,7 +390,7 @@ fn evolog_unicode_graph_semantic_glyphs_and_dot_mermaid_exports() {
 
     // Unicode graph with all four semantic glyphs and box-drawing connectors.
     let unicode = ok(
-        ord.run(["--color", "never", "evolog", "--graph-style", "unicode"]),
+        ord.run_in_process(["--color", "never", "evolog", "--graph-style", "unicode"]),
         "evolog --graph-style unicode",
     );
     assert!(!unicode.as_bytes().contains(&0x1b), "{unicode:?}");
@@ -403,7 +413,7 @@ fn evolog_unicode_graph_semantic_glyphs_and_dot_mermaid_exports() {
 
     // Colored Unicode graph strips cleanly to plain Unicode graph.
     let unicode_color = ok(
-        ord.run([
+        ord.run_in_process([
             "--color",
             "always",
             "--time",
@@ -419,7 +429,7 @@ fn evolog_unicode_graph_semantic_glyphs_and_dot_mermaid_exports() {
 
     // ASCII graph with all four ASCII glyphs.
     let ascii = ok(
-        ord.run(["--color", "never", "evolog", "--graph-style", "ascii"]),
+        ord.run_in_process(["--color", "never", "evolog", "--graph-style", "ascii"]),
         "evolog --graph-style ascii",
     );
     assert!(!ascii.as_bytes().contains(&0x1b));
@@ -432,7 +442,7 @@ fn evolog_unicode_graph_semantic_glyphs_and_dot_mermaid_exports() {
 
     // DOT export (non-empty and empty).
     let dot = ok(
-        ord.run(["evolog", "--format", "dot"]),
+        ord.run_in_process(["evolog", "--format", "dot"]),
         "evolog --format dot",
     );
     assert!(
@@ -446,14 +456,14 @@ fn evolog_unicode_graph_semantic_glyphs_and_dot_mermaid_exports() {
     assert!(dot.contains(" -> "), "edges in DOT:\n{dot}");
 
     let empty_dot = ok(
-        ord.run(["evolog", "-n", "0", "--format", "dot"]),
+        ord.run_in_process(["evolog", "-n", "0", "--format", "dot"]),
         "evolog -n 0 --format dot",
     );
     assert_eq!(empty_dot, "digraph ord_log {\n  rankdir=TB;\n}\n");
 
     // Mermaid export (non-empty and empty).
     let mermaid = ok(
-        ord.run(["evolog", "--format", "mermaid"]),
+        ord.run_in_process(["evolog", "--format", "mermaid"]),
         "evolog --format mermaid",
     );
     assert!(mermaid.starts_with("flowchart TD\n"), "{mermaid}");
@@ -464,14 +474,14 @@ fn evolog_unicode_graph_semantic_glyphs_and_dot_mermaid_exports() {
     assert!(mermaid.contains(" --> "), "{mermaid}");
 
     let empty_mermaid = ok(
-        ord.run(["evolog", "-n", "0", "--format", "mermaid"]),
+        ord.run_in_process(["evolog", "-n", "0", "--format", "mermaid"]),
         "evolog -n 0 --format mermaid",
     );
     assert_eq!(empty_mermaid, "flowchart TD\n");
 
     // Reject --format combined with --json.
     for fmt in ["text", "dot", "mermaid"] {
-        let conflict = ord.run(["evolog", "--format", fmt, "--json"]);
+        let conflict = ord.run_in_process(["evolog", "--format", fmt, "--json"]);
         assert_ne!(
             conflict.status.code(),
             Some(0),
@@ -482,7 +492,7 @@ fn evolog_unicode_graph_semantic_glyphs_and_dot_mermaid_exports() {
 
 #[test]
 fn op_log_show_and_diff_presentation_color_relative_time_and_json_invariance() {
-    let ord = OrdHarness::new("op-presentation");
+    let ord = OrdHarness::shared("op-presentation");
     let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     let key_dir = ord.key_dir();
@@ -614,11 +624,11 @@ fn op_log_show_and_diff_presentation_color_relative_time_and_json_invariance() {
 
     // 1. `ord --color always --time relative op log` matches `ord --color always --time relative log --ops`.
     let op_log_colored = ok(
-        ord.run(["--color", "always", "--time", "relative", "op", "log"]),
+        ord.run_in_process(["--color", "always", "--time", "relative", "op", "log"]),
         "op log colored relative",
     );
     let log_ops_colored = ok(
-        ord.run(["--color", "always", "--time", "relative", "log", "--ops"]),
+        ord.run_in_process(["--color", "always", "--time", "relative", "log", "--ops"]),
         "log --ops colored relative",
     );
     assert_eq!(op_log_colored, log_ops_colored);
@@ -627,7 +637,7 @@ fn op_log_show_and_diff_presentation_color_relative_time_and_json_invariance() {
 
     // 2. `ord --color always --time relative op show @ --stat`.
     let show_colored_rel = ok(
-        ord.run([
+        ord.run_in_process([
             "--color", "always", "--time", "relative", "op", "show", "@", "--stat",
         ]),
         "op show colored relative",
@@ -675,7 +685,7 @@ fn op_log_show_and_diff_presentation_color_relative_time_and_json_invariance() {
 
     // 3. `ord --color always --time relative op diff --from <op0> --to <op1> --stat`.
     let diff_colored_rel = ok(
-        ord.run([
+        ord.run_in_process([
             "--color",
             "always",
             "--time",
@@ -744,37 +754,44 @@ fn op_log_show_and_diff_presentation_color_relative_time_and_json_invariance() {
     for sub in subcommands {
         let mut colored_args = vec!["--color", "always", "--time", "utc"];
         colored_args.extend(&sub);
-        let colored = ok(ord.run(&colored_args), "op colored utc");
+        let colored = ok(ord.run_in_process(&colored_args), "op colored utc");
 
         let mut plain_args = vec!["--color", "never", "--time", "utc", "--no-pager"];
         plain_args.extend(&sub);
-        let plain = ok(ord.run(&plain_args), "op plain utc");
+        let plain = ok(ord.run_in_process(&plain_args), "op plain utc");
 
         assert!(colored.contains('\x1b'));
         assert!(!plain.as_bytes().contains(&0x1b));
         assert_eq!(strip_ansi(&colored), plain);
 
-        let no_color = ord
-            .command(&sub)
-            .env("NO_COLOR", "1")
-            .env("CLICOLOR_FORCE", "1")
-            .output()
-            .unwrap();
+        let no_color = ord.run_in_process_with_env(
+            &ord.work(),
+            &sub,
+            &[
+                ("NO_COLOR", Some(std::ffi::OsStr::new("1"))),
+                ("CLICOLOR_FORCE", Some(std::ffi::OsStr::new("1"))),
+            ],
+        );
         assert_eq!(no_color.status.code(), Some(0));
         assert!(!no_color.stdout.contains(&0x1b));
 
         let mut json_args = sub.clone();
         json_args.push("--json");
-        let json_plain = ok(ord.run(&json_args), "op --json");
+        let json_plain = ok(ord.run_in_process(&json_args), "op --json");
 
         let mut json_forced_args = vec!["--color", "always", "--time", "relative"];
         json_forced_args.extend(&json_args);
-        let json_forced = ord
-            .command(&json_forced_args)
-            .env("CLICOLOR_FORCE", "1")
-            .env("ORD_PAGER", "/nonexistent-pager-should-never-run")
-            .output()
-            .unwrap();
+        let json_forced = ord.run_in_process_with_env(
+            &ord.work(),
+            &json_forced_args,
+            &[
+                ("CLICOLOR_FORCE", Some(std::ffi::OsStr::new("1"))),
+                (
+                    "ORD_PAGER",
+                    Some(std::ffi::OsStr::new("/nonexistent-pager-should-never-run")),
+                ),
+            ],
+        );
         assert_eq!(json_forced.status.code(), Some(0));
         assert_eq!(stdout(&json_forced), json_plain);
         assert!(!json_forced.stdout.contains(&0x1b));
@@ -881,10 +898,10 @@ fn run_ord_in_pty(
 fn evolog_and_op_invoke_ord_pager_on_tty_and_skip_with_no_pager_or_json() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new_executable("evolog-op-pager");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared_executable("evolog-op-pager");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
-    ok(ord.run(["save", "-m", "first"]), "save");
+    ok(ord.run_in_process(["save", "-m", "first"]), "save");
 
     let op0_prefix = hex::encode(inspect_ops(&ord)[0].op_id.digest())[..12].to_owned();
     let capture_path = ord.dir().join("pager-capture.txt");
