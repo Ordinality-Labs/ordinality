@@ -3,7 +3,9 @@
 use std::fs;
 
 use pqvcs_cli_test_support::git::ok_ord_in_process;
-use pqvcs_cli_test_support::{inspect, stdout, OrdHarness};
+use pqvcs_cli_test_support::{inspect, stderr, stdout, OrdHarness};
+
+use crate::cli_json::assert_valid_envelope;
 
 fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -151,4 +153,63 @@ fn stash_show_patch_stat_json_and_styling_parity() {
         b"line 1\nline 2\nline 3\n"
     );
     assert!(!ord.work().join("extra.txt").exists());
+}
+
+#[test]
+fn stash_subcommands_emit_json_envelopes() {
+    let ord = OrdHarness::shared("json-stash-all");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
+    fs::write(ord.work().join("a.txt"), b"base\n").unwrap();
+    ok_ord_in_process(&ord, &["save", "-m", "base"]);
+
+    let stash_ok = |sub: &str, extra: &str, needle: &str| {
+        let line = format!("stash {sub} {extra} --json");
+        let out = ord.run_in_process(line.split_whitespace());
+        assert_eq!(out.status.code(), Some(0), "{line}: {}", stderr(&out));
+        assert!(out.stderr.is_empty(), "{line}: {}", stderr(&out));
+        let text = stdout(&out);
+        assert_valid_envelope(&text, &format!("stash {sub}"), true);
+        assert!(text.contains(needle), "missing {needle} in {text}");
+    };
+
+    fs::write(ord.work().join("a.txt"), b"wip\n").unwrap();
+    for (sub, extra, needle) in [
+        ("push", "-m wip --dry-run", "\"dry_run\":true"),
+        ("push", "-m wip", "\"dry_run\":false"),
+        ("apply", "--dry-run", "\"dry_run\":true"),
+        ("apply", "", "\"dropped\":false"),
+    ] {
+        stash_ok(sub, extra, needle);
+    }
+    ok_ord_in_process(&ord, &["restore", "a.txt"]);
+    for (sub, extra, needle) in [
+        ("pop", "--dry-run", "\"would_drop\":true"),
+        ("pop", "", "\"dropped\":true"),
+        ("clear", "", "\"cleared\":0"),
+    ] {
+        stash_ok(sub, extra, needle);
+    }
+
+    fs::write(ord.work().join("a.txt"), b"wip2\n").unwrap();
+    stash_ok("push", "", "\"dry_run\":false");
+    stash_ok("drop", "--dry-run", "\"dropped\":false");
+    stash_ok("drop", "", "\"dropped\":true");
+
+    fs::write(ord.work().join("a.txt"), b"wip3\n").unwrap();
+    stash_ok("push", "", "\"dry_run\":false");
+    stash_ok("clear", "--dry-run", "\"cleared\":1");
+    stash_ok("clear", "", "\"cleared\":1");
+
+    for (sub, extra, needle) in [
+        ("drop", "", "\"ok\":false"),
+        ("push", "--patch", "\"kind\":\"interactive_required\""),
+    ] {
+        let line = format!("stash {sub} {extra} --json");
+        let out = ord.run_in_process(line.split_whitespace());
+        assert_eq!(out.status.code(), Some(1), "{line}: {}", stderr(&out));
+        assert!(out.stdout.is_empty(), "{line}: {}", stdout(&out));
+        let err = stderr(&out);
+        assert_valid_envelope(&err, &format!("stash {sub}"), false);
+        assert!(err.contains(needle), "missing {needle} in {err}");
+    }
 }
