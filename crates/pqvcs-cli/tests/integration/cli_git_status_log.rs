@@ -7,10 +7,11 @@ mod tests {
 
     use crate::cli_git_colocate::git_ok;
     use pqvcs_cli_test_support::git::{
-        colocated_repo, colocated_with_bare_remote, colocated_with_save_repo,
-        disable_git_maintenance_at, git, init_git, isolate_git, ok_ord_in_process,
+        colocated_repo, colocated_with_save_repo, git, init_git, isolate_git, ok_ord_in_process,
         run_ord_in_process_with_env,
     };
+    #[cfg(not(windows))]
+    use pqvcs_cli_test_support::git::{colocated_with_bare_remote, disable_git_maintenance_at};
     use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
     fn save(ord: &OrdHarness, path: &str, bytes: &[u8], message: &str) {
