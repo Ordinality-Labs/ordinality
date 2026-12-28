@@ -987,7 +987,7 @@ fn stash_subcommands_emit_json_envelopes() {
 
     for (sub, extra, needle) in [
         ("drop", "", "\"ok\":false"),
-        ("push", "--patch", "\"kind\":\"editor_error\""),
+        ("push", "--patch", "\"kind\":\"interactive_required\""),
     ] {
         let line = format!("stash {sub} {extra} --json");
         let out = ord.run(line.split_whitespace());

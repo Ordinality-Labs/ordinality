@@ -16,6 +16,7 @@ use aws_lc_rs::signature::{
     ParsedPublicKey, UnparsedPublicKey, ECDSA_P384_SHA384_ASN1, ED25519, ML_DSA_87,
 };
 
+use pqvcs_wire::base64::decode_canonical;
 use pqvcs_wire::config::{Profile, ProfileSet};
 use pqvcs_wire::hosted_witness::{HostedWitnessReceipt, HostedWitnessRequest};
 use pqvcs_wire::rec_codec::{
@@ -702,58 +703,6 @@ fn parse_decimal_u64(text: &str) -> Option<u64> {
     text.parse::<u64>().ok()
 }
 
-fn decode_base64_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'A'..=b'Z' => Some(byte.saturating_sub(b'A')),
-        b'a'..=b'z' => Some(byte.saturating_sub(b'a').saturating_add(26)),
-        b'0'..=b'9' => Some(byte.saturating_sub(b'0').saturating_add(52)),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    }
-}
-
-fn decode_base64_canonical(input: &str) -> Option<Vec<u8>> {
-    let bytes = input.as_bytes();
-    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-    let mut out = Vec::with_capacity((bytes.len() / 4).saturating_mul(3));
-    let mut chunks = bytes.as_chunks::<4>().0.iter().peekable();
-    while let Some(chunk) = chunks.next() {
-        let is_last = chunks.peek().is_none();
-        let c0 = *chunk.first()?;
-        let c1 = *chunk.get(1)?;
-        let c2 = *chunk.get(2)?;
-        let c3 = *chunk.get(3)?;
-        let v0 = decode_base64_value(c0)?;
-        let v1 = decode_base64_value(c1)?;
-        if c2 == b'=' {
-            if !is_last || c3 != b'=' || (v1 & 0x0f) != 0 {
-                return None;
-            }
-            out.push((v0 << 2) | (v1 >> 4));
-        } else if c3 == b'=' {
-            if !is_last {
-                return None;
-            }
-            let v2 = decode_base64_value(c2)?;
-            if (v2 & 0x03) != 0 {
-                return None;
-            }
-            out.push((v0 << 2) | (v1 >> 4));
-            out.push((v1 << 4) | (v2 >> 2));
-        } else {
-            let v2 = decode_base64_value(c2)?;
-            let v3 = decode_base64_value(c3)?;
-            out.push((v0 << 2) | (v1 >> 4));
-            out.push((v1 << 4) | (v2 >> 2));
-            out.push((v2 << 6) | v3);
-        }
-    }
-    Some(out)
-}
-
 /// Parses one canonical C2SP signed publication note.
 pub fn parse_publication_note(
     signed_note: &[u8],
@@ -796,8 +745,8 @@ pub fn parse_publication_note(
         {
             return Err(ProtectedEvidenceError::MalformedEvidence);
         }
-        let signature = decode_base64_canonical(encoded_signature)
-            .ok_or(ProtectedEvidenceError::MalformedEvidence)?;
+        let signature =
+            decode_canonical(encoded_signature).ok_or(ProtectedEvidenceError::MalformedEvidence)?;
         let key_bytes = signature
             .get(..4)
             .ok_or(ProtectedEvidenceError::MalformedEvidence)?;
@@ -836,7 +785,7 @@ pub fn parse_publication_note(
         .get(2)
         .ok_or(ProtectedEvidenceError::MalformedEvidence)?;
     let root_bytes =
-        decode_base64_canonical(root_line).ok_or(ProtectedEvidenceError::MalformedEvidence)?;
+        decode_canonical(root_line).ok_or(ProtectedEvidenceError::MalformedEvidence)?;
     if root_bytes.len() != 32 {
         return Err(ProtectedEvidenceError::MalformedEvidence);
     }
@@ -1073,7 +1022,7 @@ impl<'a> AwsLcWitnessVerifiers<'a> {
             let line = line.strip_suffix('\n')?;
             let rest = line.strip_prefix("— ")?;
             let (label, b64_sig) = rest.split_once(' ')?;
-            let raw = decode_base64_canonical(b64_sig)?;
+            let raw = decode_canonical(b64_sig)?;
             let sig = raw.get(4..)?;
             let Some(pinned) = self.anchors.note_keys.get(label.as_bytes()) else {
                 // Unknown signature lines are ignored per C2SP note rules.
