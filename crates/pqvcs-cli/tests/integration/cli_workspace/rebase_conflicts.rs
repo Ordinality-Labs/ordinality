@@ -16,8 +16,8 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::{ord_in, OrdHarness};
-use pqvcs_cli_test_support::git::{ok, ord_command};
+use super::OrdHarness;
+use pqvcs_cli_test_support::git::{ok_ord_in_process, ok_ord_in_process_in};
 
 fn load_current_view(repo: &Repo, idx: &OpIndex) -> View {
     let view_id = idx.current_view().unwrap();
@@ -44,11 +44,11 @@ fn store_dummy_revision(repo: &Repo, parent: &ObjectId, desc: &[u8]) -> ObjectId
 }
 
 fn setup_two_workspaces(name: &str) -> (OrdHarness, std::path::PathBuf, ObjectId, ObjectId) {
-    let ord = OrdHarness::new(name);
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared(name);
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "commit 1"]));
+    ok_ord_in_process(&ord, &["save", "-m", "commit 1"]);
     let rev1 = {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
@@ -57,7 +57,7 @@ fn setup_two_workspaces(name: &str) -> (OrdHarness, std::path::PathBuf, ObjectId
     };
 
     fs::write(ord.work().join("file.txt"), b"v2\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "commit 2"]));
+    ok_ord_in_process(&ord, &["save", "-m", "commit 2"]);
     let rev2 = {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
@@ -66,10 +66,10 @@ fn setup_two_workspaces(name: &str) -> (OrdHarness, std::path::PathBuf, ObjectId
     };
 
     let ws2 = ord.work().parent().unwrap().join(format!("{name}-ws2"));
-    ok(ord_command(
+    ok_ord_in_process(
         &ord,
         &["workspace", "add", ws2.to_str().unwrap(), "--name", "ws2"],
-    ));
+    );
 
     (ord, ws2, rev1, rev2)
 }
@@ -88,18 +88,9 @@ fn concurrent_branch_conflicts_reject_and_preserve_first_writer() {
     let rev2_hex = hex::encode(&rev2.digest()[..8]);
 
     // Seed branches for update-update, modify-delete, and delete-modify cases.
-    ok(ord_command(
-        &ord,
-        &["branch", "set", "shared-upd", "-r", &rev1_hex],
-    ));
-    ok(ord_command(
-        &ord,
-        &["branch", "set", "shared-md", "-r", &rev1_hex],
-    ));
-    ok(ord_command(
-        &ord,
-        &["branch", "set", "shared-dm", "-r", &rev1_hex],
-    ));
+    ok_ord_in_process(&ord, &["branch", "set", "shared-upd", "-r", &rev1_hex]);
+    ok_ord_in_process(&ord, &["branch", "set", "shared-md", "-r", &rev1_hex]);
+    ok_ord_in_process(&ord, &["branch", "set", "shared-dm", "-r", &rev1_hex]);
 
     // 1. Add-add conflict on `shared-add`.
     {
@@ -109,10 +100,7 @@ fn concurrent_branch_conflicts_reject_and_preserve_first_writer() {
         branches.push((b"shared-add".to_vec(), rev2.clone()));
         let proposed = stale_view.with_branches(branches).unwrap();
 
-        ok(ord_command(
-            &ord,
-            &["branch", "set", "shared-add", "-r", &rev1_hex],
-        ));
+        ok_ord_in_process(&ord, &["branch", "set", "shared-add", "-r", &rev1_hex]);
 
         let err = record(
             &ws2_repo,
@@ -147,10 +135,10 @@ fn concurrent_branch_conflicts_reject_and_preserve_first_writer() {
         branches.push((b"shared-upd".to_vec(), rev3));
         let proposed = stale_view.with_branches(branches).unwrap();
 
-        ok(ord_command(
+        ok_ord_in_process(
             &ord,
             &["branch", "set", "--force", "shared-upd", "-r", &rev2_hex],
-        ));
+        );
 
         let err = record(
             &ws2_repo,
@@ -184,7 +172,7 @@ fn concurrent_branch_conflicts_reject_and_preserve_first_writer() {
         branches.push((b"shared-md".to_vec(), rev2.clone()));
         let proposed = stale_view.with_branches(branches).unwrap();
 
-        ok(ord_command(&ord, &["branch", "delete", "shared-md"]));
+        ok_ord_in_process(&ord, &["branch", "delete", "shared-md"]);
 
         let err = record(
             &ws2_repo,
@@ -217,10 +205,10 @@ fn concurrent_branch_conflicts_reject_and_preserve_first_writer() {
         branches.retain(|(k, _)| k.as_slice() != b"shared-dm");
         let proposed = stale_view.with_branches(branches).unwrap();
 
-        ok(ord_command(
+        ok_ord_in_process(
             &ord,
             &["branch", "set", "--force", "shared-dm", "-r", &rev2_hex],
-        ));
+        );
 
         let err = record(
             &ws2_repo,
@@ -253,10 +241,7 @@ fn concurrent_branch_conflicts_reject_and_preserve_first_writer() {
         branches.push((b"foo/bar".to_vec(), rev2.clone()));
         let proposed = stale_view.with_branches(branches).unwrap();
 
-        ok(ord_command(
-            &ord,
-            &["branch", "set", "foo", "-r", &rev1_hex],
-        ));
+        ok_ord_in_process(&ord, &["branch", "set", "foo", "-r", &rev1_hex]);
 
         let err = record(
             &ws2_repo,
@@ -291,7 +276,7 @@ fn concurrent_branch_conflicts_reject_and_preserve_first_writer() {
     assert_eq!(final_view.branch(b"shared-dm"), Some(&rev2));
     assert_eq!(final_view.branch(b"foo"), Some(&rev1));
     assert_eq!(final_view.branch(b"foo/bar"), None);
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
@@ -313,7 +298,7 @@ fn concurrent_tag_workspace_and_working_copy_conflicts_reject() {
         )
         .unwrap();
 
-        ok(ord_command(&ord, &["tag", "set", "v1", "-r", &rev1_hex]));
+        ok_ord_in_process(&ord, &["tag", "set", "v1", "-r", &rev1_hex]);
 
         let err = record(
             &ws2_repo,
@@ -350,7 +335,7 @@ fn concurrent_tag_workspace_and_working_copy_conflicts_reject() {
 
         // Advance default workspace's working copy concurrently.
         fs::write(ord.work().join("file.txt"), b"v3\n").unwrap();
-        ok(ord_command(&ord, &["save", "-m", "commit 3"]));
+        ok_ord_in_process(&ord, &["save", "-m", "commit 3"]);
 
         let err = record(
             &ws2_repo,
@@ -390,7 +375,7 @@ fn concurrent_tag_workspace_and_working_copy_conflicts_reject() {
 
         // Concurrently mutate ws2's working copy via a real save in ws2.
         fs::write(ws2.join("ws2_edit.txt"), b"concurrent\n").unwrap();
-        ok(ord_in(&ord, &ws2, &["save", "-m", "ws2 concurrent save"]));
+        ok_ord_in_process_in(&ord, &ws2, &["save", "-m", "ws2 concurrent save"]);
 
         let err = record(
             &ws1_repo,
@@ -412,7 +397,7 @@ fn concurrent_tag_workspace_and_working_copy_conflicts_reject() {
         ));
     }
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
@@ -428,10 +413,7 @@ fn concurrent_undo_and_git_import_reject_when_view_changes() {
         let undo_view =
             View::decode(&ws2_repo.store().get(&target_input_view_id).unwrap()).unwrap();
 
-        ok(ord_command(
-            &ord,
-            &["branch", "set", "concurrent-b", "-r", &rev1_hex],
-        ));
+        ok_ord_in_process(&ord, &["branch", "set", "concurrent-b", "-r", &rev1_hex]);
 
         let err = record(
             &ws2_repo,
@@ -467,10 +449,7 @@ fn concurrent_undo_and_git_import_reject_when_view_changes() {
         .unwrap();
         let sync_id = ws2_repo.store().put(&sync.encode().unwrap()).unwrap();
 
-        ok(ord_command(
-            &ord,
-            &["tag", "set", "concurrent-t", "-r", &rev1_hex],
-        ));
+        ok_ord_in_process(&ord, &["tag", "set", "concurrent-t", "-r", &rev1_hex]);
 
         let err = record(
             &ws2_repo,
@@ -498,7 +477,7 @@ fn concurrent_undo_and_git_import_reject_when_view_changes() {
     let final_view = load_current_view(&repo, &idx);
     assert_eq!(final_view.branch(b"concurrent-b"), Some(&rev1));
     assert_eq!(final_view.tag(b"concurrent-t"), Some(&rev1));
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
@@ -524,12 +503,9 @@ fn disjoint_multi_workspace_save_branch_and_tag_rebase_cleanly() {
 
     // Workspace 1 performs disjoint save, branch, and tag operations.
     fs::write(ord.work().join("ws1_only.txt"), b"from ws1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "ws1 disjoint save"]));
-    ok(ord_command(
-        &ord,
-        &["branch", "set", "feat-a", "-r", &rev1_hex],
-    ));
-    ok(ord_command(&ord, &["tag", "set", "v1-a", "-r", &rev1_hex]));
+    ok_ord_in_process(&ord, &["save", "-m", "ws1 disjoint save"]);
+    ok_ord_in_process(&ord, &["branch", "set", "feat-a", "-r", &rev1_hex]);
+    ok_ord_in_process(&ord, &["tag", "set", "v1-a", "-r", &rev1_hex]);
 
     // Workspace 2 rebases its disjoint delta onto the latest view cleanly.
     record(
@@ -552,5 +528,5 @@ fn disjoint_multi_workspace_save_branch_and_tag_rebase_cleanly() {
     assert_eq!(final_view.tag(b"v1-b"), Some(&rev2));
     assert_eq!(final_view.workspace(b"ws2"), Some(&ws2_new_rev));
     assert_ne!(final_view.working_copy, stale_view.working_copy);
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
