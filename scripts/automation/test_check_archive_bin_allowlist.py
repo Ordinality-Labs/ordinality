@@ -175,7 +175,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             check_ps1,
         )
         self.assertIn(
-            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 6 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs",
+            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 6 --locked @cargoWrapperArgs --workspace @ciArchiveExcludeArgs @archiveTargetArgs @featureArgs",
             check_ps1,
         )
 

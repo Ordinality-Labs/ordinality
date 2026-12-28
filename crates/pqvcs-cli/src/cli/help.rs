@@ -434,8 +434,20 @@ pub(super) const TEMPLATES_HELP: &str = "\
 Ordinality Log Template Syntax Guide
 
 USAGE
-  ord log -T '<TEMPLATE>'
-  ord config set log.template '<TEMPLATE>'
+  ord log -T '<TEMPLATE|PRESET|ALIAS>'
+  ord config set log.template '<TEMPLATE|PRESET|ALIAS>'
+  ord config set template-alias.<name> '<TEMPLATE>'
+
+BUILT-IN PRESETS
+  oneline                  Single-line change ID, branches/tags, and first-line description
+  compact                  Short change ID, revision, timestamp, branches/tags, status, first line
+  detailed                 Change ID, revision, timestamp, signer, metadata, and full description
+  full                     Full change and revision IDs, parents, metadata, and full description
+
+TEMPLATE ALIASES
+  Define reusable named templates with 'ord config set [--global|--local] template-alias.<name> <value>'.
+  Local aliases override global aliases. Aliases may reference built-in presets or chain to other
+  aliases (up to 16 hops; cycles are rejected). Built-in preset names cannot be shadowed.
 
 PLACEHOLDERS (20 canonical + 4 shorthands)
   {change_id}              Full 32-character Change_ID (shortest-unique prefix highlighted)
@@ -483,6 +495,10 @@ STYLING & COLOR
   - All untrusted repository bytes are escaped before rendering
 
 EXAMPLES
+  ord log -T oneline
+  ord log -T compact
+  ord config set --global template-alias.short '{change_id_short} {branches} {description_first_line}'
+  ord log -T short
   ord log -T '{working_copy} {change_id_short} {time} {branches} {description}'
   ord log -T 'if(empty, \"(empty)\", description_first_line)'
   ord log -T 'separate(\" \", change_id_short, label(\"warning\", conflict), truncate_end(50, description_first_line))'
