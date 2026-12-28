@@ -1,7 +1,6 @@
 use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
 use pqvcs_kernel::crypto::jws::{sha256_digest, Ed25519SigningKey};
-use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile};
-use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use super::*;
@@ -23,13 +22,17 @@ fn make_signed_pqsig() -> (Vec<u8>, String, String) {
     (sig_bytes, stmt_id, stmt_sha256_hex)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_rekor_proof_json(
     stmt_id: &str,
     stmt_sha256_hex: &str,
     origin: &str,
     log_id: &str,
+    integrated_time: u64,
+    checkpoint_alg: Option<&str>,
     checkpoint_pk_hex: Option<&str>,
     sig_payload_override: Option<Option<Vec<u8>>>,
+    set_override: Option<Option<String>>,
     signing_key: &Ed25519SigningKey,
 ) -> (String, String) {
     let body = format!(
@@ -51,16 +54,29 @@ fn build_rekor_proof_json(
         }
     };
 
+    let set_json = match set_override {
+        Some(None) => Json::Null,
+        Some(Some(s)) => Json::text(s),
+        None => {
+            let set_payload = rekor_set_payload(&body_b64, integrated_time, log_id, 0);
+            let set_sig = signing_key.sign(&set_payload);
+            Json::text(encode_standard(&set_sig))
+        }
+    };
+
     let mut fields = vec![
         ("schema", Json::text(REKOR_PROOF_SCHEMA)),
         ("statement_id", Json::text(stmt_id)),
         ("uuid", Json::text("uuid-test")),
         ("log_id", Json::text(log_id)),
         ("log_index", Json::Number(0)),
-        ("integrated_time", Json::Number(1_700_000_010)),
+        ("integrated_time", Json::Number(integrated_time)),
         ("body", Json::text(body_b64)),
-        ("signed_entry_timestamp", Json::Null),
+        ("signed_entry_timestamp", set_json),
     ];
+    if let Some(alg) = checkpoint_alg {
+        fields.push(("checkpoint_key_algorithm", Json::text(alg)));
+    }
     if let Some(pk_hex) = checkpoint_pk_hex {
         fields.push(("checkpoint_public_key", Json::text(pk_hex)));
     }
@@ -96,6 +112,51 @@ fn rekor_public_key_pem_roundtrip_and_spki_log_id() {
 }
 
 #[test]
+fn parse_sigstore_checkpoint_rejects_zero_signatures() {
+    let root = [0xABu8; 32];
+    let note = format!(
+        "rekor.sigstore.dev - 12345\n1\n{}\n\n",
+        encode_standard(&root)
+    );
+    let err = parse_sigstore_checkpoint(&note).unwrap_err();
+    assert!(err.contains("no signatures"), "unexpected error: {err}");
+}
+
+#[test]
+fn convert_rekor_response_validates_spki_log_id_and_emits_key_metadata() {
+    let key = Ed25519SigningKey::generate().unwrap();
+    let pk = key.public_key_bytes();
+    let log_id = rekor_log_id_for_public_key(&pk).unwrap();
+    let root_hex = "ab".repeat(32);
+    let resp = format!(
+        r#"{{"uuid-1":{{"body":"eyJ0ZXN0IjoxfQ==","integratedTime":1750000001,"logID":"{log_id}","logIndex":0,"verification":{{"signedEntryTimestamp":"c2V0LWJ5dGVz","inclusionProof":{{"checkpoint":"rekor.sigstore.dev - 1\n1\nAAAA\n\n\u2014 rekor.sigstore.dev AAAAAAAA\n","hashes":[],"logIndex":0,"rootHash":"{root_hex}","treeSize":1}}}}}}}}"#
+    );
+    let (rendered, parsed) =
+        convert_rekor_response_to_proof(&resp, "sha384:0123456789abcdef", &pk).unwrap();
+    assert_eq!(parse_json(&rendered).unwrap(), parsed);
+    let obj = parsed.as_object().unwrap();
+    assert_eq!(
+        obj.get("checkpoint_key_algorithm")
+            .and_then(JsonValue::as_str),
+        Some(REKOR_ALG_ED25519)
+    );
+    assert_eq!(
+        obj.get("checkpoint_public_key").and_then(JsonValue::as_str),
+        Some(hex::encode(pk).as_str())
+    );
+
+    // Mismatched key SPKI vs logID must fail.
+    let other_key = Ed25519SigningKey::generate().unwrap();
+    let err = convert_rekor_response_to_proof(
+        &resp,
+        "sha384:0123456789abcdef",
+        &other_key.public_key_bytes(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("logID"), "unexpected error: {err}");
+}
+
+#[test]
 fn valid_rekor_proof_verifies_with_pinned_key_id() {
     let (sig_bytes, stmt_id, sha256_hex) = make_signed_pqsig();
     let rekor_key = Ed25519SigningKey::generate().unwrap();
@@ -103,14 +164,17 @@ fn valid_rekor_proof_verifies_with_pinned_key_id() {
     let pk_hex = hex::encode(pk);
     let origin = "rekor.sigstore.dev - 12345";
     let log_id = rekor_log_id_for_public_key(&pk).unwrap();
-    let pinned_key = derive_rekor_key_id(&pk, origin);
+    let pinned_key = derive_rekor_key_id(REKOR_ALG_ED25519, &pk, origin);
 
-    let (proof_json, _root_hex) = build_rekor_proof_json(
+    let (proof_json, root_hex) = build_rekor_proof_json(
         &stmt_id,
         &sha256_hex,
         origin,
         &log_id,
+        1_700_000_010,
+        Some(REKOR_ALG_ED25519),
         Some(&pk_hex),
+        None,
         None,
         &rekor_key,
     );
@@ -119,40 +183,93 @@ fn valid_rekor_proof_verifies_with_pinned_key_id() {
         verify_rekor_proof_json(&proof_json, &sig_bytes, Some(&pinned_key), None, true).unwrap();
     assert_eq!(verified.log_key_id, pinned_key);
     assert_eq!(verified.origin, origin);
+    assert_eq!(verified.integrated_time_ms, 1_700_000_010_000);
+
+    // Also verifies in --tlog-root mode when all key/SET fields are valid.
+    let verified_root =
+        verify_rekor_proof_json(&proof_json, &sig_bytes, None, Some(&root_hex), true).unwrap();
+    assert_eq!(verified_root.log_key_id, pinned_key);
 }
 
 #[test]
-fn rejects_missing_checkpoint_public_key_when_pinned_log_key_is_set() {
+fn rejects_missing_checkpoint_public_key_or_algorithm_in_all_modes() {
     let (sig_bytes, stmt_id, sha256_hex) = make_signed_pqsig();
     let rekor_key = Ed25519SigningKey::generate().unwrap();
     let pk = rekor_key.public_key_bytes();
+    let pk_hex = hex::encode(pk);
     let origin = "rekor.sigstore.dev - 12345";
     let log_id = rekor_log_id_for_public_key(&pk).unwrap();
-    let pinned_key = derive_rekor_key_id(&pk, origin);
+    let pinned_key = derive_rekor_key_id(REKOR_ALG_ED25519, &pk, origin);
 
-    // Forged proof omitting checkpoint_public_key with 5-byte zero signature.
-    let (forged_json, _root_hex) = build_rekor_proof_json(
+    // Missing checkpoint_public_key fails under --tlog-key, --tlog-root, and unpinned.
+    let (no_pk_json, root_hex) = build_rekor_proof_json(
         &stmt_id,
         &sha256_hex,
         origin,
         &log_id,
+        1_700_000_010,
+        Some(REKOR_ALG_ED25519),
         None,
-        Some(Some(vec![0, 0, 0, 0, 0])),
+        None,
+        None,
         &rekor_key,
     );
+    for (k, r, req) in [
+        (Some(&pinned_key), None, true),
+        (None, Some(root_hex.as_str()), true),
+        (None, None, false),
+    ] {
+        let err = verify_rekor_proof_json(&no_pk_json, &sig_bytes, k, r, req).unwrap_err();
+        assert_eq!(err.stable_kind(), "tlog_verification_failed");
+        assert!(
+            err.to_string().contains("checkpoint_public_key"),
+            "unexpected error: {err}"
+        );
+    }
 
-    let err = verify_rekor_proof_json(&forged_json, &sig_bytes, Some(&pinned_key), None, true)
+    // Missing checkpoint_key_algorithm fails under both --tlog-key and --tlog-root.
+    let (no_alg_json, root_hex) = build_rekor_proof_json(
+        &stmt_id,
+        &sha256_hex,
+        origin,
+        &log_id,
+        1_700_000_010,
+        None,
+        Some(&pk_hex),
+        None,
+        None,
+        &rekor_key,
+    );
+    let err = verify_rekor_proof_json(&no_alg_json, &sig_bytes, Some(&pinned_key), None, true)
         .unwrap_err();
-    assert_eq!(err.stable_kind(), "tlog_verification_failed");
     assert!(
-        err.to_string().contains("checkpoint_public_key"),
+        err.to_string().contains("checkpoint_key_algorithm"),
         "unexpected error: {err}"
     );
+    let err_root =
+        verify_rekor_proof_json(&no_alg_json, &sig_bytes, None, Some(&root_hex), true).unwrap_err();
+    assert!(
+        err_root.to_string().contains("checkpoint_key_algorithm"),
+        "unexpected error: {err_root}"
+    );
 
-    // Also rejected when pinned_root_hex is absent even if require_anchor is false.
-    let err_no_root =
-        verify_rekor_proof_json(&forged_json, &sig_bytes, None, None, false).unwrap_err();
-    assert_eq!(err_no_root.stable_kind(), "tlog_verification_failed");
+    // Mismatched algorithm vs key length fails closed.
+    let (bad_alg_json, _) = build_rekor_proof_json(
+        &stmt_id,
+        &sha256_hex,
+        origin,
+        &log_id,
+        1_700_000_010,
+        Some(REKOR_ALG_ECDSA_P256),
+        Some(&pk_hex),
+        None,
+        None,
+        &rekor_key,
+    );
+    let err_mismatch =
+        verify_rekor_proof_json(&bad_alg_json, &sig_bytes, Some(&pinned_key), None, true)
+            .unwrap_err();
+    assert_eq!(err_mismatch.stable_kind(), "tlog_verification_failed");
 }
 
 #[test]
@@ -163,7 +280,7 @@ fn rejects_invalid_or_missing_checkpoint_signature() {
     let pk_hex = hex::encode(pk);
     let origin = "rekor.sigstore.dev - 12345";
     let log_id = rekor_log_id_for_public_key(&pk).unwrap();
-    let pinned_key = derive_rekor_key_id(&pk, origin);
+    let pinned_key = derive_rekor_key_id(REKOR_ALG_ED25519, &pk, origin);
 
     // 5-byte zero signature with valid public key.
     let (bad_sig_json, root_hex) = build_rekor_proof_json(
@@ -171,8 +288,11 @@ fn rejects_invalid_or_missing_checkpoint_signature() {
         &sha256_hex,
         origin,
         &log_id,
+        1_700_000_010,
+        Some(REKOR_ALG_ED25519),
         Some(&pk_hex),
         Some(Some(vec![0, 0, 0, 0, 0])),
+        None,
         &rekor_key,
     );
     let err = verify_rekor_proof_json(&bad_sig_json, &sig_bytes, Some(&pinned_key), None, true)
@@ -183,7 +303,7 @@ fn rejects_invalid_or_missing_checkpoint_signature() {
         "unexpected error: {err}"
     );
 
-    // Even in --tlog-root mode, an embedded checkpoint_public_key with an invalid signature fails closed.
+    // Even in --tlog-root mode, an invalid checkpoint signature fails closed.
     let err_root = verify_rekor_proof_json(&bad_sig_json, &sig_bytes, None, Some(&root_hex), true)
         .unwrap_err();
     assert_eq!(err_root.stable_kind(), "tlog_verification_failed");
@@ -194,8 +314,11 @@ fn rejects_invalid_or_missing_checkpoint_signature() {
         &sha256_hex,
         origin,
         &log_id,
+        1_700_000_010,
+        Some(REKOR_ALG_ED25519),
         Some(&pk_hex),
         Some(None),
+        None,
         &rekor_key,
     );
     let err_empty =
@@ -209,13 +332,85 @@ fn rejects_invalid_or_missing_checkpoint_signature() {
 }
 
 #[test]
+fn rejects_missing_or_tampered_signed_entry_timestamp_or_integrated_time() {
+    let (sig_bytes, stmt_id, sha256_hex) = make_signed_pqsig();
+    let rekor_key = Ed25519SigningKey::generate().unwrap();
+    let pk = rekor_key.public_key_bytes();
+    let pk_hex = hex::encode(pk);
+    let origin = "rekor.sigstore.dev - 12345";
+    let log_id = rekor_log_id_for_public_key(&pk).unwrap();
+    let pinned_key = derive_rekor_key_id(REKOR_ALG_ED25519, &pk, origin);
+
+    // 1. Null signed_entry_timestamp fails closed.
+    let (no_set_json, _) = build_rekor_proof_json(
+        &stmt_id,
+        &sha256_hex,
+        origin,
+        &log_id,
+        1_700_000_010,
+        Some(REKOR_ALG_ED25519),
+        Some(&pk_hex),
+        None,
+        Some(None),
+        &rekor_key,
+    );
+    let err_no_set =
+        verify_rekor_proof_json(&no_set_json, &sig_bytes, Some(&pinned_key), None, true)
+            .unwrap_err();
+    assert_eq!(err_no_set.stable_kind(), "tlog_verification_failed");
+    assert!(
+        err_no_set.to_string().contains("signed_entry_timestamp"),
+        "unexpected error: {err_no_set}"
+    );
+
+    // 2. Tampered integrated_time (SET was signed over 1_700_000_010, proof claims 1_700_000_999).
+    let (valid_json, root_hex) = build_rekor_proof_json(
+        &stmt_id,
+        &sha256_hex,
+        origin,
+        &log_id,
+        1_700_000_010,
+        Some(REKOR_ALG_ED25519),
+        Some(&pk_hex),
+        None,
+        None,
+        &rekor_key,
+    );
+    let tampered_time_json = valid_json.replace(
+        r#""integrated_time":1700000010"#,
+        r#""integrated_time":1700000999"#,
+    );
+    assert_ne!(valid_json, tampered_time_json);
+    let err_time = verify_rekor_proof_json(
+        &tampered_time_json,
+        &sig_bytes,
+        Some(&pinned_key),
+        None,
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(err_time.stable_kind(), "tlog_verification_failed");
+    assert!(
+        err_time
+            .to_string()
+            .contains("signed_entry_timestamp signature verification failed"),
+        "unexpected error: {err_time}"
+    );
+    // Also fails in --tlog-root mode.
+    let err_time_root =
+        verify_rekor_proof_json(&tampered_time_json, &sig_bytes, None, Some(&root_hex), true)
+            .unwrap_err();
+    assert_eq!(err_time_root.stable_kind(), "tlog_verification_failed");
+}
+
+#[test]
 fn rejects_attacker_keypair_copying_pinned_log_id_and_origin() {
     let (sig_bytes, stmt_id, sha256_hex) = make_signed_pqsig();
     let trusted_key = Ed25519SigningKey::generate().unwrap();
     let trusted_pk = trusted_key.public_key_bytes();
     let origin = "rekor.sigstore.dev - 12345";
     let trusted_log_id = rekor_log_id_for_public_key(&trusted_pk).unwrap();
-    let pinned_key = derive_rekor_key_id(&trusted_pk, origin);
+    let pinned_key = derive_rekor_key_id(REKOR_ALG_ED25519, &trusted_pk, origin);
 
     let attacker_key = Ed25519SigningKey::generate().unwrap();
     let attacker_pk = attacker_key.public_key_bytes();
@@ -228,7 +423,10 @@ fn rejects_attacker_keypair_copying_pinned_log_id_and_origin() {
         &sha256_hex,
         origin,
         &trusted_log_id,
+        1_700_000_010,
+        Some(REKOR_ALG_ED25519),
         Some(&attacker_pk_hex),
+        None,
         None,
         &attacker_key,
     );
@@ -252,7 +450,10 @@ fn rejects_attacker_keypair_copying_pinned_log_id_and_origin() {
         &sha256_hex,
         origin,
         &attacker_log_id,
+        1_700_000_010,
+        Some(REKOR_ALG_ED25519),
         Some(&attacker_pk_hex),
+        None,
         None,
         &attacker_key,
     );
@@ -268,35 +469,5 @@ fn rejects_attacker_keypair_copying_pinned_log_id_and_origin() {
     assert!(
         err2.to_string().contains("--tlog-key"),
         "unexpected error: {err2}"
-    );
-}
-
-#[test]
-fn root_only_mode_accepts_pinned_root_without_public_key_and_never_matches_key_id() {
-    let (sig_bytes, stmt_id, sha256_hex) = make_signed_pqsig();
-    let rekor_key = Ed25519SigningKey::generate().unwrap();
-    let pk = rekor_key.public_key_bytes();
-    let origin = "rekor.sigstore.dev - 12345";
-    let log_id = rekor_log_id_for_public_key(&pk).unwrap();
-    let pinned_key = derive_rekor_key_id(&pk, origin);
-
-    let (root_only_json, root_hex) = build_rekor_proof_json(
-        &stmt_id,
-        &sha256_hex,
-        origin,
-        &log_id,
-        None,
-        None,
-        &rekor_key,
-    );
-
-    let verified =
-        verify_rekor_proof_json(&root_only_json, &sig_bytes, None, Some(&root_hex), true).unwrap();
-    assert_ne!(verified.log_key_id, pinned_key);
-    assert_ne!(
-        verified.log_key_id,
-        KeyId(pqvcs_kernel::crypto::jws::sha384_digest(
-            format!("rekor-log-id/v1\0{log_id}\0{origin}").as_bytes()
-        ))
     );
 }
