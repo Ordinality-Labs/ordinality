@@ -1267,8 +1267,8 @@ fn at18_proof_generation_reuses_validated_subtree_memo() {
     serve(&mut server, &warm6_request(&note6)).expect("warm proof");
     assert_eq!(
         server.storage_mut().reads,
-        2,
-        "the validated sidecar is read once rather than once per proof item"
+        1,
+        "the validated 32-byte sidecar is read in a single bounded read rather than once per proof item"
     );
 }
 
