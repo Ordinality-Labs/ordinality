@@ -24,6 +24,13 @@ use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager}
 /// Minimum prefix length highlighted for unique IDs, matching `ord`'s prefix
 /// acceptance rules (Requirements 11.6, 12.3).
 pub const MIN_UNIQUE_PREFIX: usize = 4;
+
+/// Detects the current terminal width in columns, consulting `COLUMNS` first
+/// and then querying the platform console/TTY (`TIOCGWINSZ` on Unix,
+/// `GetConsoleScreenBufferInfo` on Windows).
+pub fn terminal_columns() -> Option<usize> {
+    crate::console::terminal_columns()
+}
 /// Hex digits of a Revision, Op_ID, Git commit, or Key_ID prefix.
 pub const HEX_PREFIX: usize = 12;
 /// Letters of a Change_ID prefix.
