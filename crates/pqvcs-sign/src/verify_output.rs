@@ -9,6 +9,7 @@ use crate::json::{JsonObject, JsonSink};
 use crate::keys::profile_name;
 use crate::oidc::VerifiedOidcAttestation;
 use crate::output::BatchOut;
+use crate::style::SignStyle;
 use crate::tlog::VerifiedTlogProof;
 use crate::verify::VerifyArgs;
 
@@ -71,39 +72,55 @@ pub(crate) fn write_verified_human(
     attested: Option<&VerifiedOidcAttestation>,
     tlog: Option<&VerifiedTlogProof>,
     args: &VerifyArgs,
+    style: SignStyle,
 ) {
-    out.line(format_args!("verified {}", input.display()));
-    out.line(format_args!("  digest     {}", v.digest));
-    out.line(format_args!("  length     {}", v.length));
+    out.line(format_args!("{} {}", style.ok("verified"), input.display()));
+    out.line(format_args!("  {}     {}", style.label("digest"), v.digest));
+    out.line(format_args!("  {}     {}", style.label("length"), v.length));
     out.line(format_args!(
-        "  key        {}",
-        hex::encode(v.key_id.as_bytes())
+        "  {}        {}",
+        style.label("key"),
+        style.key_id(&hex::encode(v.key_id.as_bytes()))
     ));
     out.line(format_args!(
-        "  profile    {} ({})",
+        "  {}    {} ({})",
+        style.label("profile"),
         profile_name(v.profile),
         escape(v.alg.id())
     ));
-    out.line(format_args!("  statement  {}", v.statement_id));
+    out.line(format_args!(
+        "  {}  {}",
+        style.label("statement"),
+        v.statement_id
+    ));
     if let Some(att) = attested {
-        out.line(format_args!("  oidc       issuer={}", att.issuer));
+        out.line(format_args!(
+            "  {}       issuer={}",
+            style.label("oidc"),
+            att.issuer
+        ));
         if let Some(repo) = &att.repository {
-            out.line(format_args!("  oidc_repo  {repo}"));
+            out.line(format_args!("  {}  {repo}", style.label("oidc_repo")));
         }
         if let Some(ts) = att.verified_timestamp_secs {
             out.line(format_args!(
-                "  timestamp  {}",
+                "  {}  {}",
+                style.label("timestamp"),
                 utc_time(ts.saturating_mul(1000))
             ));
         }
     }
     if let Some(proof) = tlog {
         out.line(format_args!(
-            "  tlog       {} index={} tree_size={} root={}",
-            proof.origin, proof.log_index, proof.tree_size, proof.root_hash_hex
+            "  {}       {} index={} tree_size={} root={}",
+            style.label("tlog"),
+            proof.origin,
+            proof.log_index,
+            proof.tree_size,
+            proof.root_hash_hex
         ));
     }
-    write_verified_claims_batch(out, &v.claims, args);
+    write_verified_claims_batch(out, &v.claims, args, style);
 }
 
 /// Streams untrusted Claims for JSON output, escaping bytes before JSON string
@@ -126,18 +143,39 @@ pub(crate) fn write_claims_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, c: &
 }
 
 /// Writes the Claims into `BatchOut`, escaped; an absent claim shows as `(none)`.
-pub(crate) fn print_claims(out: &mut BatchOut, c: &Claims) {
+pub(crate) fn print_claims(out: &mut BatchOut, c: &Claims, style: SignStyle) {
     let show = |v: &Option<Vec<u8>>| match v {
         Some(b) => format!("\"{}\"", escape(b)),
-        None => "(none)".to_owned(),
+        None => style.dim("(none)"),
     };
-    out.line(format_args!("  name       {}", show(&c.name)));
-    out.line(format_args!("  repository {}", show(&c.source_repository)));
-    out.line(format_args!("  revision   {}", show(&c.source_revision)));
-    out.line(format_args!("  tag        {}", show(&c.release_tag)));
-    out.line(format_args!("  run        {}", show(&c.ci_run)));
     out.line(format_args!(
-        "  signed at  {} (UTC)",
+        "  {}       {}",
+        style.label("name"),
+        show(&c.name)
+    ));
+    out.line(format_args!(
+        "  {} {}",
+        style.label("repository"),
+        show(&c.source_repository)
+    ));
+    out.line(format_args!(
+        "  {}   {}",
+        style.label("revision"),
+        show(&c.source_revision)
+    ));
+    out.line(format_args!(
+        "  {}        {}",
+        style.label("tag"),
+        show(&c.release_tag)
+    ));
+    out.line(format_args!(
+        "  {}        {}",
+        style.label("run"),
+        show(&c.ci_run)
+    ));
+    out.line(format_args!(
+        "  {}  {} (UTC)",
+        style.label("signed at"),
         utc_time(c.signing_time)
     ));
 }
@@ -145,38 +183,65 @@ pub(crate) fn print_claims(out: &mut BatchOut, c: &Claims) {
 /// Writes the Claims into `BatchOut`, separating claims checked against the
 /// caller's inputs/flags from unchecked signer claims. All claim values are
 /// escaped; an absent claim shows as `(none)`.
-fn write_verified_claims_batch(out: &mut BatchOut, c: &Claims, args: &VerifyArgs) {
+fn write_verified_claims_batch(
+    out: &mut BatchOut,
+    c: &Claims,
+    args: &VerifyArgs,
+    style: SignStyle,
+) {
     let show = |v: &Option<Vec<u8>>| match v {
         Some(b) => format!("\"{}\"", escape(b)),
-        None => "(none)".to_owned(),
+        None => style.dim("(none)"),
     };
     let optional = [
-        ("repository", &c.source_repository, args.repo.is_some()),
-        ("revision  ", &c.source_revision, args.revision.is_some()),
-        ("tag       ", &c.release_tag, args.tag.is_some()),
-        ("run       ", &c.ci_run, args.run.is_some()),
+        ("repository", "", &c.source_repository, args.repo.is_some()),
+        (
+            "revision",
+            "  ",
+            &c.source_revision,
+            args.revision.is_some(),
+        ),
+        ("tag", "       ", &c.release_tag, args.tag.is_some()),
+        ("run", "       ", &c.ci_run, args.run.is_some()),
     ];
 
     out.line(format_args!(
-        "claims checked (matched against your inputs; not attested by a third-party log):"
+        "{}",
+        style.checked(
+            "claims checked (matched against your inputs; not attested by a third-party log):"
+        )
     ));
-    out.line(format_args!("  name       {}", show(&c.name)));
-    for (label, value, checked) in &optional {
+    out.line(format_args!(
+        "  {}       {}",
+        style.label("name"),
+        show(&c.name)
+    ));
+    for (label, pad, value, checked) in &optional {
         if *checked {
-            out.line(format_args!("  {label} {}", show(value)));
+            out.line(format_args!(
+                "  {}{pad} {}",
+                style.label(label),
+                show(value)
+            ));
         }
     }
 
     out.line(format_args!(
-        "unchecked signer claims (not checked by anyone):"
+        "{}",
+        style.unchecked("unchecked signer claims (not checked by anyone):")
     ));
-    for (label, value, checked) in &optional {
+    for (label, pad, value, checked) in &optional {
         if !*checked {
-            out.line(format_args!("  {label} {}", show(value)));
+            out.line(format_args!(
+                "  {}{pad} {}",
+                style.label(label),
+                show(value)
+            ));
         }
     }
     out.line(format_args!(
-        "  signed at  {} (UTC)",
+        "  {}  {} (UTC)",
+        style.label("signed at"),
         utc_time(c.signing_time)
     ));
 }

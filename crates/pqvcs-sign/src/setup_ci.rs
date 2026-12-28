@@ -16,7 +16,8 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
 use crate::keys::{create_private, profile_name, write_key, ProfileArg, SIGNING_KEY_VAR};
-use crate::output::OutputMode;
+use crate::output::{OutputFormat, OutputMode};
+use crate::style::SignStyle;
 use crate::version::interim_key_note;
 
 /// The Actions secret `setup-ci` writes unless `--secret-name` says otherwise.
@@ -100,10 +101,12 @@ pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), To
 
     if args.print_secret {
         let (pair, text) = generate(profile)?;
+        let err_style = mode.stderr_style();
         errln!(
-            "warning: the next line on standard output is a private signing key. Anyone who \
+            "{} the next line on standard output is a private signing key. Anyone who \
              has it can sign as you. Store it only as the CI secret {name}, and don't save it \
-             anywhere else."
+             anywhere else.",
+            err_style.warn("warning:")
         );
         // shortcut: stdout's buffer and the terminal's scrollback keep a copy
         // we can't clear; upgrade with the M2 OS keystore.
@@ -116,8 +119,13 @@ pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), To
                 source,
             })?;
         drop(out);
-        print_created(&pair, &format!("Print it into the CI secret {name}."), true)?;
-        print_readme_line(&pair, true)?;
+        print_created(
+            &pair,
+            &format!("Print it into the CI secret {name}."),
+            true,
+            err_style,
+        )?;
+        print_readme_line(&pair, true, err_style)?;
         return Ok(());
     }
 
@@ -140,8 +148,9 @@ pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), To
     gh_set_secret(name, &args.repo, &text)?;
     drop(text);
 
-    match mode {
-        OutputMode::Human => {
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
             print_created(
                 &pair,
                 &format!(
@@ -149,19 +158,23 @@ pub fn setup_ci_with_mode(args: &SetupCiArgs, mode: OutputMode) -> Result<(), To
                     args.repo
                 ),
                 false,
+                style,
             )?;
             if exists {
                 outln!(
-                    "The old key in {name} is gone for good. Tell your users to pin the new Key_ID \
-                     instead of the old one, or use `pqvcs-sign key rotate` / `pqvcs-sign key revoke` \
-                     before replacing a key to publish a signed revocation manifest."
+                    "{}",
+                    style.warn(&format!(
+                        "The old key in {name} is gone for good. Tell your users to pin the new Key_ID \
+                         instead of the old one, or use `pqvcs-sign key rotate` / `pqvcs-sign key revoke` \
+                         before replacing a key to publish a signed revocation manifest."
+                    ))
                 );
             }
-            print_readme_line(&pair, false)?;
+            print_readme_line(&pair, false, style)?;
             Ok(())
         }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
+        OutputFormat::Quiet => Ok(()),
+        OutputFormat::Json => {
             let key_id = hex::encode(pair.key_id().as_bytes());
             let alg = escape(pair.alg().id());
             let note = interim_key_note(pair.alg());
@@ -209,17 +222,18 @@ pub fn keygen_with_mode(args: &KeygenArgs, mode: OutputMode) -> Result<(), ToolE
             source,
         });
     }
-    match mode {
-        OutputMode::Human => print_created(
+    match mode.format() {
+        OutputFormat::Human => print_created(
             &pair,
             &format!(
                 "Wrote it to {}. Pass it to pqvcs-sign in {SIGNING_KEY_VAR} or with --key-file.",
                 path.display()
             ),
             false,
+            mode.stdout_style(),
         ),
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
+        OutputFormat::Quiet => Ok(()),
+        OutputFormat::Json => {
             let key_id = hex::encode(pair.key_id().as_bytes());
             let alg = escape(pair.alg().id());
             let path_str = path.display().to_string();
@@ -245,16 +259,22 @@ fn generate(profile: Profile) -> Result<(KeyPair, SecretText), ToolError> {
 
 /// `Created CI signing key <Key_ID> (<profile label>)`, then `then`, and the
 /// Interim_Build note when it applies; on standard error if `to_stderr`.
-fn print_created(pair: &KeyPair, then: &str, to_stderr: bool) -> Result<(), ToolError> {
+fn print_created(
+    pair: &KeyPair,
+    then: &str,
+    to_stderr: bool,
+    style: SignStyle,
+) -> Result<(), ToolError> {
     let mut text = format!(
-        "Created CI signing key {} ({} profile, {})\n{then}",
-        hex::encode(pair.key_id().as_bytes()),
+        "{} {} ({} profile, {})\n{then}",
+        style.ok("Created CI signing key"),
+        style.key_id(&hex::encode(pair.key_id().as_bytes())),
         profile_name(pair.profile()),
         escape(pair.alg().id())
     );
     if let Some(note) = interim_key_note(pair.alg()) {
         text.push('\n');
-        text.push_str(&note);
+        text.push_str(&style.warn(&note));
     }
     if to_stderr {
         errln!("{text}");
@@ -265,11 +285,13 @@ fn print_created(pair: &KeyPair, then: &str, to_stderr: bool) -> Result<(), Tool
 }
 
 /// The ready-to-paste README line (Requirement 4.3).
-fn print_readme_line(pair: &KeyPair, to_stderr: bool) -> Result<(), ToolError> {
+fn print_readme_line(pair: &KeyPair, to_stderr: bool, style: SignStyle) -> Result<(), ToolError> {
     let id = hex::encode(pair.key_id().as_bytes());
+    let styled_id = style.key_id(&id);
     let text = format!(
-        "Add this line to your README or SECURITY.md:\n  Release files are signed by key {id}. \
-         Check one with: pqvcs-sign verify <file> --key {id}"
+        "{}\n  Release files are signed by key {styled_id}. \
+         Check one with: pqvcs-sign verify <file> --key {styled_id}",
+        style.dim("Add this line to your README or SECURITY.md:")
     );
     if to_stderr {
         errln!("{text}");

@@ -45,10 +45,12 @@ use crate::keys::{
     create_temp, profile_name, select_key_with_env_and_mode, select_signer_with_env_and_mode,
     sync_dir, ProfileArg, SelectedKey, SelectedSigner, SignerBackendArg,
 };
-use crate::output::{BatchOut, OutputMode};
+use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::{open_regular_file, read_signature_regular_file};
 pub(crate) use crate::sign_plan::name_bytes;
-use crate::sign_plan::{build_claims, io_error, plan, report_partial, shell_quote, verify_options};
+use crate::sign_plan::{
+    build_claims, io_error, plan, report_batch_failure, shell_quote, verify_options,
+};
 use crate::verify::lpt_order;
 
 mod tlog_batch;
@@ -159,7 +161,7 @@ struct StagedSignature {
 
 /// `pqvcs-sign sign`: signs each file (Requirement 8).
 pub fn sign(args: &SignArgs) -> Result<(), ToolError> {
-    sign_with_mode(args, OutputMode::Human)
+    sign_with_mode(args, OutputMode::HUMAN)
 }
 
 /// Like [`sign`], formatting output according to `mode`.
@@ -201,7 +203,7 @@ pub fn sign_with_env(
     args: &SignArgs,
     env: impl Fn(&str) -> Option<OsString>,
 ) -> Result<SelectedKey, ToolError> {
-    sign_with_env_and_mode(args, env, OutputMode::Human)
+    sign_with_env_and_mode(args, env, OutputMode::HUMAN)
 }
 
 /// Like [`sign_with_env`], formatting output according to `mode`.
@@ -332,17 +334,19 @@ fn sign_with_backend(
         }
         command
     });
-    match mode {
-        OutputMode::Human => {
+    match mode.format() {
+        OutputFormat::Human => {
             if let Some(command) = &upload_command {
+                let style = mode.stdout_style();
                 out.line(format_args!(
-                    "Attach the signatures to the release with:\n  {command}"
+                    "{}\n  {command}",
+                    style.dim("Attach the signatures to the release with:")
                 ));
             }
             out.finish()?;
         }
-        OutputMode::Quiet => {}
-        OutputMode::Json => {
+        OutputFormat::Quiet => {}
+        OutputFormat::Json => {
             let alg = escape(key.alg().id());
             let backend = key.kind().as_str();
             json::write_success_stream("sign", |w| {
@@ -384,44 +388,31 @@ fn emit_signed<'a>(
     digest: &str,
     key_id_hex: &str,
 ) {
-    match mode {
-        OutputMode::Human => {
-            out.line(format_args!("signed {}", p.input.display()));
-            out.line(format_args!("  digest {digest}"));
-            out.line(format_args!("  key {key_id_hex}"));
-            out.line(format_args!("  signature {}", p.out.display()));
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
+            out.line(format_args!("{} {}", style.ok("signed"), p.input.display()));
+            out.line(format_args!("  {} {digest}", style.label("digest")));
+            out.line(format_args!(
+                "  {} {}",
+                style.label("key"),
+                style.key_id(key_id_hex)
+            ));
+            out.line(format_args!(
+                "  {} {}",
+                style.label("signature"),
+                p.out.display()
+            ));
         }
-        OutputMode::Json => {
+        OutputFormat::Json => {
             json_files.push(SignedJsonEntry {
                 input: p.input,
                 out: p.out.as_path(),
                 digest: digest.to_owned(),
             });
         }
-        OutputMode::Quiet => {}
+        OutputFormat::Quiet => {}
     }
-}
-
-fn report_batch_failure(
-    mode: OutputMode,
-    failed: &Path,
-    err: ToolError,
-    signed: &[&Path],
-    uncertain: &[&Path],
-    not_signed: &[&Path],
-) -> ToolError {
-    if mode.is_json() {
-        return ToolError::BatchSign {
-            failed: failed.to_path_buf(),
-            source: Box::new(err),
-            signed: signed.iter().map(|p| p.to_path_buf()).collect(),
-            uncertain: uncertain.iter().map(|p| p.to_path_buf()).collect(),
-            not_signed: not_signed.iter().map(|p| p.to_path_buf()).collect(),
-        };
-    }
-    errln!("pqvcs-sign: could not sign {}", failed.display());
-    report_partial(signed, uncertain, not_signed);
-    err
 }
 
 /// Parallel staging (optionally pipelined with transparency log HTTP submission)
