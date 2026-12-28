@@ -118,6 +118,7 @@ impl NestedChild {
             Self::AgentPolicy => "policy",
             Self::AgentClose => "close",
             Self::AgentWatch => "watch",
+            Self::AgentReview => "review",
             Self::AgentCheckpoint => "checkpoint",
             Self::AgentRollback => "rollback",
             Self::BranchList => "list",

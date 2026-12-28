@@ -1,7 +1,6 @@
 //! CLI argument definition for `ord agent`.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Args, ValueEnum};
@@ -43,7 +42,7 @@ fn parse_timeout_arg(raw: &str) -> Result<Duration, String> {
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct AgentArgs {
-    /// Optional subcommand (`list`, `show`, `diff`, `policy`, `close`, or `watch`).
+    /// Optional subcommand (`list`, `show`, `diff`, `policy`, `close`, `watch`, or `review`).
     #[command(subcommand)]
     pub subcommand: Option<AgentCommand>,
     /// Named guardrail profile defined in user-global or repository-local preferences.
@@ -131,18 +130,4 @@ pub struct AgentShowArgs {
     /// Include unified patch diffs for changed files.
     #[arg(long)]
     pub patch: bool,
-}
-
-/// Arguments of `ord agent diff`.
-#[derive(Debug, Args)]
-pub struct AgentDiffArgs {
-    /// The agent run to inspect (a Run_ID hex prefix).
-    #[arg(value_name = "PREFIX")]
-    pub run: String,
-    /// Show per-file change kinds and line counts instead of unified hunks.
-    #[arg(long)]
-    pub stat: bool,
-    /// Limit diff output to these file or directory paths.
-    #[arg(value_name = "PATH")]
-    pub paths: Vec<PathBuf>,
 }

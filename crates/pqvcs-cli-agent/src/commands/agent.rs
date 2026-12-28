@@ -39,9 +39,10 @@ mod close;
 mod list;
 mod metadata;
 mod policy;
+mod review;
 mod rollback;
 mod watch;
-pub use args::{AgentArgs, AgentDiffArgs, AgentListArgs, AgentShowArgs};
+pub use args::{AgentArgs, AgentListArgs, AgentShowArgs};
 use checkpoint::{
     agent_checkpoint, format_timeline_checkpoint_suffix, read_run_checkpoints,
     write_checkpoints_json, write_checkpoints_section,
@@ -62,6 +63,9 @@ use metadata::{
 };
 use policy::{agent_policy, check_args, resolve_agent_policy, CliPolicyOverrides};
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as scope;
+use review::agent_review;
+#[cfg(any(test, debug_assertions))]
+pub use review::agent_review_with_terminal_and_input_for_test;
 use rollback::agent_rollback;
 use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
@@ -70,7 +74,9 @@ use watch::agent_watch;
 pub use {
     checkpoint::{AgentCheckpointArgs, AgentCheckpointCommand},
     close::AgentCloseArgs,
+    diff::AgentDiffArgs,
     policy::AgentPolicyArgs,
+    review::AgentReviewArgs,
     rollback::AgentRollbackArgs,
     watch::AgentWatchArgs,
 };
@@ -133,6 +139,8 @@ pub enum AgentCommand {
     Close(AgentCloseArgs),
     /// Watch an active agent run and stream live read-only working-copy changes.
     Watch(AgentWatchArgs),
+    /// Interactively review hunks from a finished agent run and optionally save.
+    Review(AgentReviewArgs),
     /// Create or list named checkpoints for an agent run.
     Checkpoint(AgentCheckpointArgs),
     /// Roll back an agent run to a named checkpoint or run start.
@@ -140,7 +148,7 @@ pub enum AgentCommand {
 }
 
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close` / `watch`). The
+/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close` / `watch` / `review`). The
 /// child's exit status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -152,6 +160,7 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
             AgentCommand::Policy(policy_args) => agent_policy(policy_args, ctx),
             AgentCommand::Close(close_args) => agent_close(close_args, ctx),
             AgentCommand::Watch(watch_args) => agent_watch(watch_args, ctx),
+            AgentCommand::Review(review_args) => agent_review(review_args, ctx),
             AgentCommand::Checkpoint(cp_args) => agent_checkpoint(cp_args, ctx),
             AgentCommand::Rollback(rb_args) => agent_rollback(rb_args, ctx),
         };
@@ -1162,7 +1171,7 @@ fn summarize_run_with_precomputed(
 
 /// Classifies an agent run using precomputed openness and a non-mutating
 /// shared lock probe on `.ord/runs/<run>/active`.
-fn classify_run_status_with_open(
+pub(super) fn classify_run_status_with_open(
     repo: &Repo,
     start: &IndexedOp,
     end: &IndexedOp,
