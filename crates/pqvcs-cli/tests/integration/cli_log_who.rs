@@ -3,6 +3,7 @@
 //! commands are other tasks, so each test records its Operations with
 //! `ops::record`, signed by a Device_Key kept in the test's `PQVCS_KEY_DIR`.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -432,7 +433,7 @@ fn log_runs_from_a_subdirectory() {
     let h = history();
     let sub = h.ord.work().join("a").join("b");
     std::fs::create_dir_all(&sub).unwrap();
-    let from_sub = ok(h.ord.command_in(&sub, ["log"]).output().unwrap());
+    let from_sub = ok(h.ord.run_in_process_in(&sub, ["log"]));
     assert_eq!(text(&from_sub), text(&ok(exec(&h.ord, ["log"]))));
 }
 
@@ -459,12 +460,11 @@ fn readers_share_the_lock_and_a_writer_excludes_them() {
     }
     let _writer = Repo::open(&work, LockMode::Write).unwrap();
     for args in [&["log"][..], &["log", "--ops"], &["who"], &["who", "a"]] {
-        let out = h
-            .ord
-            .command(args)
-            .env(LOCK_WAIT_ENV, "0")
-            .output()
-            .unwrap();
+        let out = h.ord.run_in_process_with_env(
+            &h.ord.work(),
+            args,
+            &[(LOCK_WAIT_ENV, Some(OsStr::new("0")))],
+        );
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains("locked"));
@@ -495,21 +495,21 @@ fn who_shows_the_run_inside_an_agent_run() {
     let b = Built::new("who-run", Profile::Default, true);
     let ord = b.finish();
     let run = "0123456789abcdef0123456789ABCDEF";
-    let out = ok(ord
-        .command(["who"])
-        .env("ORD_AGENT_RUN", run)
-        .output()
-        .unwrap());
+    let out = ok(ord.run_in_process_with_env(
+        &ord.work(),
+        ["who"],
+        &[("ORD_AGENT_RUN", Some(OsStr::new(run)))],
+    ));
     let rows = lines(&out);
     assert_eq!(rows.len(), 5);
     assert_eq!(rows[4], format!("Run_ID:    {}", run.to_ascii_lowercase()));
     // A value that is not a Run_ID is not shown, and does not fail `who`.
     for bad in ["nothex", "\u{1b}[31m", "0123456789abcdef"] {
-        let out = ok(ord
-            .command(["who"])
-            .env("ORD_AGENT_RUN", bad)
-            .output()
-            .unwrap());
+        let out = ok(ord.run_in_process_with_env(
+            &ord.work(),
+            ["who"],
+            &[("ORD_AGENT_RUN", Some(OsStr::new(bad)))],
+        ));
         assert_eq!(lines(&out).len(), 4, "{bad:?}");
     }
 }
@@ -685,20 +685,16 @@ fn who_path_is_read_from_the_current_directory() {
     let dir = f.ord.work().join("dir");
     std::fs::create_dir_all(&dir).unwrap();
     let from_root = text(&ok(exec(&f.ord, ["who", "dir/b.txt"])));
-    let from_dir = |arg: &str| text(&ok(f.ord.command_in(&dir, ["who", arg]).output().unwrap()));
+    let from_dir = |arg: &str| text(&ok(f.ord.run_in_process_in(&dir, ["who", arg])));
     assert_eq!(from_dir("b.txt"), from_root);
     assert_eq!(from_dir("./b.txt"), from_root);
     assert_eq!(from_dir("../dir/b.txt"), from_root);
     assert_eq!(
-        text(&ok(f
-            .ord
-            .command_in(&dir, ["who", "../a.txt"])
-            .output()
-            .unwrap())),
+        text(&ok(f.ord.run_in_process_in(&dir, ["who", "../a.txt"]))),
         text(&ok(exec(&f.ord, ["who", "a.txt"])))
     );
     // `who` with no argument from a subdirectory is still the device key.
-    ok(f.ord.command_in(&dir, ["who"]).output().unwrap());
+    ok(f.ord.run_in_process_in(&dir, ["who"]));
 }
 
 #[test]
@@ -1441,11 +1437,11 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(plain.contains("|\\"), "{plain}");
     assert!(plain.contains("|/"), "{plain}");
 
-    let no_color = text(&ok(ord
-        .command(["log", "--all"])
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap()));
+    let no_color = text(&ok(ord.run_in_process_with_env(
+        &ord.work(),
+        ["log", "--all"],
+        &[("NO_COLOR", Some(OsStr::new("1")))],
+    )));
     assert_eq!(no_color, plain);
     assert!(!no_color.contains('\x1b'), "{no_color}");
 
@@ -1916,7 +1912,7 @@ fn log_and_revsets_display_and_match_non_ascii_utf8() {
         std::slice::from_ref(&r2),
         None,
     );
-
+    let r2_rev = hex::encode(r2.digest())[..12].to_owned();
     let ord = b.finish();
 
     // `ord log` displays valid UTF-8 descriptions and agent workloads without `\xHH` escapes.
@@ -1927,11 +1923,11 @@ fn log_and_revsets_display_and_match_non_ascii_utf8() {
     assert!(!log_out.contains("\\xc3\\xa9"), "{log_out}");
 
     // `ord file list` and `ord file search` preserve UTF-8 paths and lines.
-    let list_out = text(&ok(exec(&ord, ["file", "list"])));
+    let list_out = text(&ok(exec(&ord, ["file", "list", "-r", &r2_rev])));
     assert!(list_out.contains("café file.txt"), "{list_out}");
     assert!(!list_out.contains("\\xc3\\xa9"), "{list_out}");
 
-    let search_out = text(&ok(exec(&ord, ["file", "search", "café"])));
+    let search_out = text(&ok(exec(&ord, ["file", "search", "-r", &r2_rev, "café"])));
     assert!(search_out.contains("café file.txt"), "{search_out}");
     assert!(search_out.contains("héllo café 日本語"), "{search_out}");
     assert!(!search_out.contains("\\xc3\\xa9"), "{search_out}");
@@ -2247,21 +2243,21 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
 
 #[test]
 fn log_patch_renders_unified_diffs_with_limits_stat_and_path_filters() {
-    let ord = OrdHarness::new("log-patch-e2e");
-    ok(ord.run(["init", "--no-git"]));
+    let ord = OrdHarness::shared("log-patch-e2e");
+    ok(ord.run_in_process(["init", "--no-git"]));
 
     std::fs::write(ord.work().join("a.txt"), b"alpha1\n").unwrap();
     std::fs::write(ord.work().join("b.txt"), b"beta1\n").unwrap();
-    ok(ord.run(["save", "-m", "r1 add files"]));
+    ok(ord.run_in_process(["save", "-m", "r1 add files"]));
 
     std::fs::write(ord.work().join("a.txt"), b"alpha1\nalpha2\n").unwrap();
     std::fs::write(ord.work().join("b.txt"), b"beta1\nbeta2\n").unwrap();
-    ok(ord.run(["save", "-m", "r2 update both"]));
+    ok(ord.run_in_process(["save", "-m", "r2 update both"]));
 
     let ord_dir_before = listing(&ord.work().join(".ord"));
 
     // `ord log -p` renders unified diffs for listed revisions.
-    let full = text(&ok(ord.run([
+    let full = text(&ok(ord.run_in_process([
         "--color=never",
         "log",
         "--no-graph",
@@ -2278,7 +2274,7 @@ fn log_patch_renders_unified_diffs_with_limits_stat_and_path_filters() {
     assert!(full.contains("+beta2"), "{full}");
 
     // `ord log --patch --stat` renders both stat and patch, respecting path filter.
-    let filtered = text(&ok(ord.run([
+    let filtered = text(&ok(ord.run_in_process([
         "--color=never",
         "log",
         "--no-graph",

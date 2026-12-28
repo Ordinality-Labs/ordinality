@@ -70,6 +70,9 @@ const DEFAULT_DIFF_CONTEXT: usize = 3;
 /// Built-in default unified diff context line count as a string.
 const DEFAULT_DIFF_CONTEXT_STR: &str = "3";
 
+/// Built-in default for `merge.reuse_resolutions`.
+const DEFAULT_MERGE_REUSE_RESOLUTIONS_STR: &str = "true";
+
 /// Environment variable overriding the user-global configuration directory.
 pub const CONFIG_HOME_ENV: &str = "ORD_CONFIG_HOME";
 
@@ -96,8 +99,11 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "duplicate",
     "cherry-pick",
     "pick",
+    "revert",
+    "backout",
     "resolve",
     "restore",
+    "clean",
     "shelve",
     "sparse",
     "apply",
@@ -247,6 +253,8 @@ pub enum PrefKey {
     MergeTool,
     /// Custom merge tool command template (`merge.tool_cmd`).
     MergeToolCmd,
+    /// Whether automatic replay of cached conflict resolutions is enabled (`merge.reuse_resolutions`).
+    MergeReuseResolutions,
     /// Default revset expression for `ord log` (`log.default_revset`).
     LogDefaultRevset,
     /// Default row template for `ord log` (`log.template`).
@@ -282,14 +290,53 @@ pub enum PrefKey {
     RevsetAlias(String),
 }
 
+/// Repository storage configuration key names accepted by `ord config`.
+pub const STORAGE_KEY_NAMES: &[&str] = &[
+    "format",
+    "repository",
+    "hash",
+    "profile",
+    "case_insensitive",
+    "normalization",
+    "max_new_file_size",
+    "git_provenance_trailers",
+    "mergetool",
+    "pre_save_hook",
+    "commit_msg_hook",
+    "post_save_hook",
+    "pre_push_hook",
+    "allow_tracked_pre_save_hook",
+    "allow_tracked_hooks",
+    "git_pre_commit_hook",
+    "git_hooks",
+    "git_pre_push_hook",
+    "hook_timeout_seconds",
+    "lock_timeout_ms",
+    "auto_pack_loose_objects",
+    "auto_pack_loose_bytes",
+];
+
 impl PrefKey {
     /// Static preference keys and short descriptions for shell completion.
     pub const KNOWN_KEYS: &'static [(&'static str, &'static str)] = &[
         ("core.editor", "preference: interactive commit/merge editor"),
         ("user.name", "preference: author display name"),
         ("user.email", "preference: author email address"),
+        ("ui.color", "preference: default terminal color mode"),
+        ("ui.pager", "preference: default pager mode or command"),
+        ("ui.time", "preference: default timestamp display mode"),
+        (
+            "diff.context",
+            "preference: default unified diff context lines",
+        ),
+        ("diff.tool", "preference: default diff tool preset"),
+        ("diff.tool_cmd", "preference: custom diff tool command"),
         ("merge.tool", "preference: default merge tool preset"),
         ("merge.tool_cmd", "preference: custom merge tool command"),
+        (
+            "merge.reuse_resolutions",
+            "preference: automatically reuse cached conflict resolutions",
+        ),
         (
             "log.default_revset",
             "preference: default revset for ord log",
@@ -310,6 +357,18 @@ impl PrefKey {
         (
             "agent.default_hours",
             "preference: default agent delegation hours",
+        ),
+        (
+            "agent.default_ttl",
+            "preference: default agent delegation TTL",
+        ),
+        (
+            "agent.default_timeout",
+            "preference: default agent wall-clock timeout",
+        ),
+        (
+            "agent.on_scope_violation",
+            "preference: default action on out-of-scope edits",
         ),
         (
             "agent.default_scope",
@@ -335,6 +394,7 @@ impl PrefKey {
             "diff.tool_cmd" => Ok(Self::DiffToolCmd),
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
+            "merge.reuse_resolutions" => Ok(Self::MergeReuseResolutions),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
             "log.template" => Ok(Self::LogTemplate),
             "revset.trunk" => Ok(Self::RevsetTrunk),
@@ -386,6 +446,7 @@ impl PrefKey {
             Self::DiffToolCmd => "diff.tool_cmd".to_owned(),
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
+            Self::MergeReuseResolutions => "merge.reuse_resolutions".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
             Self::LogTemplate => "log.template".to_owned(),
             Self::RevsetTrunk => "revset.trunk".to_owned(),
@@ -412,6 +473,7 @@ impl PrefKey {
             Self::UiPager => Some(DEFAULT_UI_PAGER),
             Self::UiTime => Some(DEFAULT_UI_TIME),
             Self::DiffContext => Some(DEFAULT_DIFF_CONTEXT_STR),
+            Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
@@ -782,6 +844,15 @@ impl LayeredPreferences {
     pub fn revset_immutable_heads(&self) -> Option<&str> {
         self.configured_get(&PrefKey::RevsetImmutableHeads)
             .map(|(v, _)| v)
+    }
+
+    /// Whether automatic conflict resolution replay from `.ord/resolution-cache/`
+    /// is enabled (Local > Global > built-in default `true`).
+    pub fn merge_reuse_resolutions(&self) -> bool {
+        match self.configured_get(&PrefKey::MergeReuseResolutions) {
+            Some((raw, _)) => crate::repo::parse_bool_setting(raw).unwrap_or(true),
+            None => true,
+        }
     }
 }
 

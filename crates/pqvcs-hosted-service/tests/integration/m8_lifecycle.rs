@@ -309,11 +309,9 @@ fn m8_lifecycle_interrupted_purge_resumes_without_duplication_or_resurrection() 
 
     let snapshot = worker
         .store_mut()
-        .state
-        .as_ref()
+        .state()
         .expect("committed lifecycle state")
-        .bytes
-        .clone();
+        .bytes;
     let service =
         pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_state_snapshot(
             &snapshot,
@@ -399,8 +397,8 @@ fn m8_lifecycle_unsafe_and_colliding_names_are_rejected_before_worker_effects() 
         .is_err());
 
     let store = worker.store_mut();
-    assert!(store.state.is_none());
-    assert!(store.pending.is_empty());
+    assert!(store.state().is_none());
+    assert!(store.pending().is_empty());
     let counts = store.archive.counts();
     assert_eq!(counts.stage, 0);
     assert_eq!(counts.publish, 0);
@@ -458,11 +456,9 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
 
     let snapshot = worker
         .store_mut()
-        .state
-        .as_ref()
+        .state()
         .expect("committed lifecycle state")
-        .bytes
-        .clone();
+        .bytes;
     assert!(
         pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_state_snapshot(
             &snapshot
@@ -571,6 +567,9 @@ mod f2_transactional_lifecycle {
         HostedAuditReplay, HostedStateStore, JournalSnapshot, PendingResolution, StateCommit,
         StateSnapshot,
     };
+    use pqvcs_hosted_store_test_support::{
+        FailureMode, InMemoryHostedStateStore, InMemoryStoreConfig,
+    };
     use pqvcs_server_error::StorageFailure;
     use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
     use pqvcs_server_hosted_ops::hosted_operations::{AuditAction, AuditChain, AuditEvent};
@@ -583,23 +582,33 @@ mod f2_transactional_lifecycle {
     struct SharedTxLifecycleState {
         archive: SimArchiveStore,
         fence_seq: u64,
-        state: Option<StateSnapshot>,
-        time_state: Option<StateSnapshot>,
-        journal: BTreeMap<u64, Vec<u8>>,
         audit_rows: Vec<Vec<u8>>,
         pending: BTreeMap<(Vec<u8>, Vec<u8>), (OperationIntent, u64)>,
         committed: BTreeMap<(Vec<u8>, Vec<u8>), (OperationIntent, FencedCommitReceipt)>,
         fail_next_commit: bool,
         committed_state_lens: Vec<usize>,
         committed_journal_lens: Vec<usize>,
-        load_journal_calls: usize,
-        load_journal_from_calls: Vec<(u64, usize)>,
-        time_load_calls: usize,
     }
 
-    #[derive(Debug, Clone, Default)]
+    #[derive(Debug, Clone)]
     struct SharedTxLifecycleStore {
         inner: Arc<Mutex<SharedTxLifecycleState>>,
+        state_store: InMemoryHostedStateStore,
+    }
+
+    impl Default for SharedTxLifecycleStore {
+        fn default() -> Self {
+            Self {
+                inner: Arc::new(Mutex::new(SharedTxLifecycleState::default())),
+                state_store: InMemoryHostedStateStore::with_config(
+                    InMemoryStoreConfig::default()
+                        .with_append_journal_failure(FailureMode::Always(
+                            StorageFailure::PermissionDenied,
+                        ))
+                        .with_pending_noop(true),
+                ),
+            }
+        }
     }
 
     impl SharedTxLifecycleStore {
@@ -608,11 +617,8 @@ mod f2_transactional_lifecycle {
         }
 
         fn state_revision(&self) -> u64 {
-            self.inner
-                .lock()
-                .unwrap()
-                .state
-                .as_ref()
+            self.state_store
+                .state(ARCHIVE_STATE_SUBJECT)
                 .map_or(0, |s| s.revision)
         }
 
@@ -621,22 +627,17 @@ mod f2_transactional_lifecycle {
         }
 
         fn state_bytes(&self) -> Vec<u8> {
-            self.inner
-                .lock()
-                .unwrap()
-                .state
-                .as_ref()
-                .map(|s| s.bytes.clone())
+            self.state_store
+                .state(ARCHIVE_STATE_SUBJECT)
+                .map(|s| s.bytes)
                 .unwrap_or_default()
         }
 
         fn journal_entries(&self) -> Vec<(u64, Vec<u8>)> {
-            self.inner
-                .lock()
-                .unwrap()
-                .journal
-                .iter()
-                .map(|(seq, payload)| (*seq, payload.clone()))
+            self.state_store
+                .journal_entries(ARCHIVE_STATE_SUBJECT)
+                .into_iter()
+                .map(|entry| (entry.sequence, entry.payload))
                 .collect()
         }
 
@@ -649,37 +650,41 @@ mod f2_transactional_lifecycle {
         }
 
         fn load_journal_calls(&self) -> usize {
-            self.inner.lock().unwrap().load_journal_calls
+            self.state_store.load_journal_calls()
         }
 
         fn load_journal_from_calls(&self) -> Vec<(u64, usize)> {
-            self.inner.lock().unwrap().load_journal_from_calls.clone()
+            self.state_store.load_journal_from_calls()
         }
 
         fn time_load_calls(&self) -> usize {
-            self.inner.lock().unwrap().time_load_calls
+            self.state_store
+                .load_calls(pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT)
         }
 
         fn bump_fence_externally(&self) {
             let mut guard = self.inner.lock().unwrap();
             guard.fence_seq += 1;
             let next_fence = guard.fence_seq;
-            if let Some(state) = guard.state.as_mut() {
-                state.fence = FenceToken::new(next_fence);
-            }
+            self.state_store
+                .update_state(ARCHIVE_STATE_SUBJECT, |state| {
+                    state.fence = FenceToken::new(next_fence);
+                });
         }
 
         fn bump_time_high_water_externally(&self, new_high_water_ms: u64) {
-            let mut guard = self.inner.lock().unwrap();
-            let (rev, fence) = guard
-                .time_state
-                .as_ref()
+            let (rev, fence) = self
+                .state_store
+                .state(pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT)
                 .map_or((0, 0), |s| (s.revision, s.fence.get()));
-            guard.time_state = Some(StateSnapshot {
-                revision: rev + 1,
-                fence: FenceToken::new(fence + 1),
-                bytes: new_high_water_ms.to_be_bytes().to_vec(),
-            });
+            self.state_store.set_state(
+                pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT,
+                Some(StateSnapshot {
+                    revision: rev + 1,
+                    fence: FenceToken::new(fence + 1),
+                    bytes: new_high_water_ms.to_be_bytes().to_vec(),
+                }),
+            );
         }
 
         fn set_raw_state(
@@ -690,11 +695,14 @@ mod f2_transactional_lifecycle {
             audit_rows: Vec<Vec<u8>>,
         ) {
             let mut guard = self.inner.lock().unwrap();
-            guard.state = Some(StateSnapshot {
-                revision,
-                fence: FenceToken::new(fence),
-                bytes,
-            });
+            self.state_store.set_state(
+                ARCHIVE_STATE_SUBJECT,
+                Some(StateSnapshot {
+                    revision,
+                    fence: FenceToken::new(fence),
+                    bytes,
+                }),
+            );
             guard.audit_rows = audit_rows;
             guard.fence_seq = guard.fence_seq.max(fence);
         }
@@ -872,13 +880,7 @@ mod f2_transactional_lifecycle {
 
     impl HostedStateStore for SharedTxLifecycleStore {
         fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-            let mut guard = self.inner.lock().unwrap();
-            if subject == pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT {
-                guard.time_load_calls += 1;
-                Ok(guard.time_state.clone())
-            } else {
-                Ok(guard.state.clone())
-            }
+            self.state_store.load(subject)
         }
 
         fn commit(
@@ -888,47 +890,25 @@ mod f2_transactional_lifecycle {
             expected_fence: FenceToken,
             next_fence: FenceToken,
             state: &[u8],
-            _audit: &[u8],
-            _outbox: &[Vec<u8>],
+            audit: &[u8],
+            outbox: &[Vec<u8>],
         ) -> Result<StateCommit, StorageFailure> {
-            let mut guard = self.inner.lock().unwrap();
-            let slot = if subject == pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT {
-                &mut guard.time_state
-            } else {
-                &mut guard.state
-            };
-            let (rev, fence) = slot
-                .as_ref()
-                .map_or((0, FenceToken::new(0)), |s| (s.revision, s.fence));
-            if rev != expected_revision {
-                return Err(StorageFailure::GenerationMismatch {
-                    expected: expected_revision,
-                    actual: rev,
-                });
-            }
-            if fence != expected_fence {
-                return Err(StorageFailure::FenceMismatch {
-                    expected: expected_fence.get(),
-                    actual: fence.get(),
-                });
-            }
-            let next_rev = rev + 1;
-            *slot = Some(StateSnapshot {
-                revision: next_rev,
-                fence: next_fence,
-                bytes: state.to_vec(),
-            });
-            Ok(StateCommit {
-                revision: next_rev,
-                fence: next_fence,
-            })
+            self.state_store.commit(
+                subject,
+                expected_revision,
+                expected_fence,
+                next_fence,
+                state,
+                audit,
+                outbox,
+            )
         }
 
         fn load_journal(
             &mut self,
             subject: &[u8],
         ) -> Result<Option<JournalSnapshot>, StorageFailure> {
-            self.load_journal_from(subject, 0)
+            self.state_store.load_journal(subject)
         }
 
         fn load_journal_from(
@@ -936,76 +916,68 @@ mod f2_transactional_lifecycle {
             subject: &[u8],
             min_sequence: u64,
         ) -> Result<Option<JournalSnapshot>, StorageFailure> {
-            let (head, entries) = {
-                let mut guard = self.inner.lock().unwrap();
-                guard.load_journal_calls += 1;
-                let entries: Vec<_> = guard
-                    .journal
-                    .range(min_sequence..)
-                    .map(|(sequence, payload)| pqvcs_hosted_store::JournalEntry {
-                        sequence: *sequence,
-                        payload: payload.clone(),
-                    })
-                    .collect();
-                guard
-                    .load_journal_from_calls
-                    .push((min_sequence, entries.len()));
-                let head = if subject == pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT {
-                    guard.time_state.clone()
-                } else {
-                    guard.state.clone()
-                };
-                (head, entries)
-            };
-            match head {
-                None if entries.is_empty() => Ok(None),
-                None => Err(StorageFailure::Corrupted),
-                Some(head) => Ok(Some(JournalSnapshot { head, entries })),
-            }
+            self.state_store.load_journal_from(subject, min_sequence)
         }
 
         fn append_journal(
             &mut self,
-            _subject: &[u8],
-            _expected_revision: u64,
-            _expected_fence: FenceToken,
-            _next_fence: FenceToken,
-            _head: &[u8],
-            _event: &[u8],
-            _audit: &[u8],
-            _outbox: &[Vec<u8>],
+            subject: &[u8],
+            expected_revision: u64,
+            expected_fence: FenceToken,
+            next_fence: FenceToken,
+            head: &[u8],
+            event: &[u8],
+            audit: &[u8],
+            outbox: &[Vec<u8>],
         ) -> Result<StateCommit, StorageFailure> {
-            Err(StorageFailure::PermissionDenied)
+            self.state_store.append_journal(
+                subject,
+                expected_revision,
+                expected_fence,
+                next_fence,
+                head,
+                event,
+                audit,
+                outbox,
+            )
         }
 
         fn resolve(
             &mut self,
-            _operation: &[u8],
-            _request_id: &[u8],
+            operation: &[u8],
+            request_id: &[u8],
         ) -> Result<PendingResolution, StorageFailure> {
-            Ok(PendingResolution::Absent)
+            self.state_store.resolve(operation, request_id)
         }
 
         fn reserve_pending(
             &mut self,
-            _operation: &[u8],
-            _request_id: &[u8],
-            _key_input: &[u8],
-            _request_digest: [u8; 48],
+            operation: &[u8],
+            request_id: &[u8],
+            subject: &[u8],
+            request_digest: [u8; 48],
         ) -> Result<(), StorageFailure> {
-            Ok(())
+            self.state_store
+                .reserve_pending(operation, request_id, subject, request_digest)
         }
 
         fn complete_pending(
             &mut self,
-            _operation: &[u8],
-            _request_id: &[u8],
-            _request_digest: [u8; 48],
-            _result: &[u8],
-            _audit: &[u8],
-            _outbox: &[Vec<u8>],
+            operation: &[u8],
+            request_id: &[u8],
+            request_digest: [u8; 48],
+            result: &[u8],
+            audit: &[u8],
+            outbox: &[Vec<u8>],
         ) -> Result<(), StorageFailure> {
-            Ok(())
+            self.state_store.complete_pending(
+                operation,
+                request_id,
+                request_digest,
+                result,
+                audit,
+                outbox,
+            )
         }
     }
 
@@ -1045,9 +1017,9 @@ mod f2_transactional_lifecycle {
             commit: &CommitInput,
         ) -> Result<(), StorageFailure> {
             let mut guard = self.inner.lock().unwrap();
-            let (rev, fence) = guard
-                .state
-                .as_ref()
+            let (rev, fence) = self
+                .state_store
+                .state(ARCHIVE_STATE_SUBJECT)
                 .map_or((0, 0), |s| (s.revision, s.fence.get()));
             if rev != commit.expected_revision {
                 return Err(StorageFailure::GenerationMismatch {
@@ -1117,9 +1089,9 @@ mod f2_transactional_lifecycle {
                 guard.pending.remove(&key);
                 return Err(StorageFailure::Timeout);
             }
-            let (rev, fence) = guard
-                .state
-                .as_ref()
+            let (rev, fence) = self
+                .state_store
+                .state(ARCHIVE_STATE_SUBJECT)
                 .map_or((0, 0), |s| (s.revision, s.fence.get()));
             if rev != commit.expected_revision {
                 return Err(StorageFailure::GenerationMismatch {
@@ -1136,16 +1108,27 @@ mod f2_transactional_lifecycle {
             guard.fence_seq += 1;
             let next_rev = rev + 1;
             let next_fence = guard.fence_seq;
-            guard.state = Some(StateSnapshot {
-                revision: next_rev,
-                fence: FenceToken::new(next_fence),
-                bytes: commit.state.clone(),
-            });
+            self.state_store.set_state(
+                ARCHIVE_STATE_SUBJECT,
+                Some(StateSnapshot {
+                    revision: next_rev,
+                    fence: FenceToken::new(next_fence),
+                    bytes: commit.state.clone(),
+                }),
+            );
             for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
-                guard.journal.insert((idx as u64) + 1, legacy_entry.clone());
+                self.state_store.insert_journal_entry(
+                    ARCHIVE_STATE_SUBJECT,
+                    (idx as u64) + 1,
+                    legacy_entry.clone(),
+                );
             }
             if let Some(entry) = &commit.journal_entry {
-                guard.journal.insert(next_rev, entry.clone());
+                self.state_store.insert_journal_entry(
+                    ARCHIVE_STATE_SUBJECT,
+                    next_rev,
+                    entry.clone(),
+                );
                 guard.committed_journal_lens.push(entry.len());
             }
             guard.committed_state_lens.push(commit.state.len());

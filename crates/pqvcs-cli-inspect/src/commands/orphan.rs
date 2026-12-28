@@ -14,6 +14,7 @@ use std::fs::{File, TryLockError};
 use std::io;
 use std::path::PathBuf;
 
+use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitId;
 use pqvcs_kernel::hash::ObjectId;
@@ -228,6 +229,18 @@ impl OrphanReport {
     }
 }
 
+const ORPHAN_SCAN_CLASS_COUNT: u64 = 7;
+
+fn report_orphan_class(
+    progress: &mut Option<&mut ProgressReporter<'_>>,
+    label: &str,
+    completed: u64,
+) {
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase_with_count(label, completed, Some(ORPHAN_SCAN_CLASS_COUNT));
+    }
+}
+
 /// Runs the shared read-only orphan scanner across all seven M9b R13 classes.
 ///
 /// Never acquires a write lock, never writes to `.ord`, and never persists
@@ -236,6 +249,7 @@ pub(crate) fn scan_repo(
     repo: &Repo,
     idx: &OpIndex,
     lock_status: LockProbeStatus,
+    mut progress: Option<&mut ProgressReporter<'_>>,
 ) -> Result<OrphanReport, CliError> {
     let colocated = colocate::is_colocated(repo);
     let mut items = Vec::new();
@@ -245,9 +259,11 @@ pub(crate) fn scan_repo(
     let mut journal_truncated_tail = local_metadata.has_truncated_journal_tail();
 
     // Class 1: Dead agent wrappers.
+    report_orphan_class(&mut progress, "scanning dead agent runs...", 0);
     let known_run_hexes = scan_dead_agent_runs(repo, idx, &mut items)?;
 
     // Class 2: Unsaved working-copy files (ephemeral ScanOverlayStore).
+    report_orphan_class(&mut progress, "scanning unsaved working-copy files...", 1);
     if !local_metadata.has_wc_cache_corruption() {
         match scan_unsaved_files(repo, idx, &mut items, &mut unsaved_paths) {
             Ok(truncated_tail) => journal_truncated_tail |= truncated_tail,
@@ -256,6 +272,7 @@ pub(crate) fn scan_repo(
     }
 
     // Shared read-only Git context for Classes 3 and 6 (if colocated).
+    report_orphan_class(&mut progress, "scanning unpublished revisions...", 2);
     let git_ctx = if colocated {
         load_git_read_only(repo, idx)?
     } else {
@@ -266,15 +283,19 @@ pub(crate) fn scan_repo(
     scan_unpublished_revisions(repo, idx, colocated, git_ctx.as_ref(), &mut items)?;
 
     // Class 4: Interrupted checkouts.
+    report_orphan_class(&mut progress, "scanning interrupted checkouts...", 3);
     scan_interrupted_checkout(&local_metadata.checkout_pending, &mut items);
 
     // Class 5: Interrupted Git exports.
+    report_orphan_class(&mut progress, "scanning interrupted git exports...", 4);
     scan_interrupted_git_export(&local_metadata.git_export_pending, &mut items);
 
     // Class 6: Parked Git commits.
+    report_orphan_class(&mut progress, "scanning parked git commits...", 5);
     scan_parked_git_commits(repo, idx, git_ctx.as_ref(), &mut items)?;
 
     // Class 7: Stale locks and missing, moved, or foreign workspace roots.
+    report_orphan_class(&mut progress, "scanning stale locks and workspaces...", 6);
     locks::scan_stale_locks_and_roots(
         repo,
         idx,
@@ -283,6 +304,9 @@ pub(crate) fn scan_repo(
         &known_run_hexes,
         &mut items,
     )?;
+    if let Some(p) = progress {
+        p.set_count(ORPHAN_SCAN_CLASS_COUNT, Some(ORPHAN_SCAN_CLASS_COUNT));
+    }
 
     let metadata_status = if !metadata_errors.is_empty() {
         WorkingCopyMetadataStatus::Error(metadata_errors.join("; "))
@@ -470,8 +494,8 @@ fn scan_unsaved_files(
         return Ok(truncated_tail);
     };
     let recorded_view = load_view(&overlay, view_id)?;
-    let recorded_change =
-        Change::decode(&overlay.get(&recorded_view.working_copy)?).map_err(KernelError::from)?;
+    let active_wc = repo.workspace_working_copy(&recorded_view)?;
+    let recorded_change = Change::decode(&overlay.get(active_wc)?).map_err(KernelError::from)?;
     let scanned_change = Change::decode(&overlay.get(&snap_rev)?).map_err(KernelError::from)?;
     if recorded_change.tree == scanned_change.tree {
         return Ok(truncated_tail);
@@ -528,25 +552,36 @@ fn scan_unpublished_revisions(
     // Collect revisions reachable from the current View (branches, tags, working_copy).
     let view_reachable = collect_view_reachable(repo, &view);
 
-    // 1. Non-empty working-copy revision (snapshotted changes not yet saved/published).
-    if let Ok(wc_bytes) = repo.store().get(&view.working_copy)
-        && let Ok(wc_change) = Change::decode(&wc_bytes)
-    {
-        let wc_has_changes = change_differs_from_parent(repo, &wc_change, &empty_tree_id);
-        let is_exported = exported.is_some_and(|m| m.contains_key(&view.working_copy));
-        if wc_has_changes && !is_exported && reported.insert(view.working_copy.clone()) {
-            let prefix = short_obj_id(&view.working_copy);
-            items.push(OrphanItem {
-                class: OrphanClass::UnpublishedRevision,
-                id: prefix.clone(),
-                summary: format!(
-                    "working-copy revision {prefix} has unpublished changes not saved or exported"
-                ),
-                reachable_elsewhere: false,
-                reachability_locations: Vec::new(),
-                recovery: RecoveryGuidance::command("ord save -m \"save working copy\""),
-                blocks_gc: true,
-            });
+    // 1. Non-empty working-copy revisions across all workspaces (snapshotted
+    //    changes not yet saved/published).
+    for (ws_name, wc_rev) in view.all_working_copies() {
+        if let Ok(wc_bytes) = repo.store().get(wc_rev)
+            && let Ok(wc_change) = Change::decode(&wc_bytes)
+        {
+            let wc_has_changes = change_differs_from_parent(repo, &wc_change, &empty_tree_id);
+            let is_exported = exported.is_some_and(|m| m.contains_key(wc_rev));
+            if wc_has_changes && !is_exported && reported.insert(wc_rev.clone()) {
+                let prefix = short_obj_id(wc_rev);
+                let summary = if ws_name == View::DEFAULT_WORKSPACE {
+                    format!(
+                        "working-copy revision {prefix} has unpublished changes not saved or exported"
+                    )
+                } else {
+                    let ws_label = escape(ws_name);
+                    format!(
+                        "workspace '{ws_label}' working-copy revision {prefix} has unpublished changes not saved or exported"
+                    )
+                };
+                items.push(OrphanItem {
+                    class: OrphanClass::UnpublishedRevision,
+                    id: prefix.clone(),
+                    summary,
+                    reachable_elsewhere: false,
+                    reachability_locations: Vec::new(),
+                    recovery: RecoveryGuidance::command("ord save -m \"save working copy\""),
+                    blocks_gc: true,
+                });
+            }
         }
     }
 
@@ -640,7 +675,9 @@ fn scan_unpublished_revisions(
 fn collect_view_reachable(repo: &Repo, view: &View) -> HashSet<ObjectId> {
     let mut seen = HashSet::new();
     let mut stack = Vec::new();
-    stack.push(view.working_copy.clone());
+    for (_, rev) in view.all_working_copies() {
+        stack.push(rev.clone());
+    }
     for (_, rev) in view.branches() {
         stack.push(rev.clone());
     }
