@@ -27,6 +27,7 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "pqvcs-wire-proofs",
             "rustix@1.1.6",
             "pqvcs-platform-signers",
+            "pqvcs-keystore",
             "pqvcs-kernel",
             "clap_builder@4.6.10",
             "serde_core@1.0.230",
@@ -80,6 +81,7 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         (
             "syn@3.0.10",
             "rustix@1.1.6",
+            "pqvcs-keystore",
             "pqvcs-kernel",
             "clap_builder@4.6.10",
         ),
@@ -89,6 +91,7 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         (
             "syn@3.0.10",
             "rustix@1.1.6",
+            "pqvcs-keystore",
             "pqvcs-kernel",
             "clap_builder@4.6.10",
         ),
@@ -101,6 +104,7 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("-p", "pqvcs-sign"),
         (
             "pqvcs-platform-signers",
+            "pqvcs-keystore",
             "pqvcs-kernel",
             "clap_builder@4.6.10",
             "rustls-pki-types@1.16.0",
@@ -112,7 +116,7 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
     "pqvcs-keystore": (
         ("-p", "pqvcs-keystore"),
-        ("pqvcs-kernel",),
+        ("pqvcs-keystore", "pqvcs-kernel"),
     ),
     "pqvcs-keystore-no-build": (
         ("-p", "pqvcs-keystore", "-e", "no-build"),

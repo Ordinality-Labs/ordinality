@@ -777,13 +777,13 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         self.assertEqual(proc_empty.returncode, 0, proc_empty.stdout + proc_empty.stderr)
         self.assertEqual([c for c in calls_empty if "--message-format=json-render-diagnostics" in c], [])
 
-        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE with one batched pre-build (firewall, pqvcs-primitive-boundary, sign), 5 clippy passes, and direct test binary execution after --no-run.
+        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE with one batched pre-build (firewall, pqvcs-primitive-boundary, sign), 6 clippy passes, and direct test binary execution after --no-run.
         units_static = root / "units-static.jsonl"
         proc_st, calls_st = run_sh(["--ci-static"], {"CARGO_ACTIVE_UNITS_FILE": str(units_static)})
         self.assertEqual(proc_st.returncode, 0, proc_st.stdout + proc_st.stderr)
         st_json = [c for c in calls_st if "--message-format=json-render-diagnostics" in c]
-        self.assertEqual(len(st_json), 8, st_json)
-        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 9)
+        self.assertEqual(len(st_json), 9, st_json)
+        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 10)
         build_calls = [c for c in calls_st if c[:1] == ["build"]]
         self.assertEqual(len(build_calls), 1, build_calls)
         for token in ("pqvcs-build-firewall", "pqvcs-primitive-boundary", "aws_lc_primitive_boundary", "pqvcs-sign"):
