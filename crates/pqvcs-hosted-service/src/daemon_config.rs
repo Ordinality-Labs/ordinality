@@ -19,6 +19,11 @@ use pqvcs_hosted_net::tls::{cert_digest, TlsIdentityMaterial, TlsServiceConfig, 
 use pqvcs_hosted_net::{HostedScope, PeerCredential, PeerRole, ServiceConfig, TransportError};
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 
+use crate::daemon_license::DaemonLicenseSpec;
+pub use crate::daemon_license::{
+    spawn_daemon_license_watcher, DaemonLicenseReloader, DaemonLicenseWatcherHandle,
+    LicensedDaemonService, SharedDaemonLicense, DEFAULT_DAEMON_LICENSE_POLL_INTERVAL,
+};
 use crate::license::{
     current_time_ms, daemon_required_entitlement, load_and_verify_license, LicenseError,
     VerifiedApplianceLicense,
@@ -661,6 +666,8 @@ pub struct DaemonConfig {
     /// Verified offline enterprise license when operating in self-hosted
     /// appliance mode or when explicitly configured.
     pub license: Option<VerifiedApplianceLicense>,
+    /// Reload specification for periodic `license.txt` hot reload.
+    pub license_spec: Option<DaemonLicenseSpec>,
 }
 
 /// Loads a bounded text configuration and returns it with the directory used
@@ -681,11 +688,11 @@ fn load_daemon_license(
     root: &Path,
     daemon: &str,
     self_hosted_appliance: bool,
-) -> Result<Option<VerifiedApplianceLicense>, DaemonError> {
+) -> Result<(Option<VerifiedApplianceLicense>, Option<DaemonLicenseSpec>), DaemonError> {
     let license_file = parsed.optional_one("license.file")?;
     let issuer_key_file = parsed.optional_one("license.issuer_public_key_file")?;
     if !self_hosted_appliance && license_file.is_none() && issuer_key_file.is_none() {
-        return Ok(None);
+        return Ok((None, None));
     }
     let Some(license_rel) = license_file else {
         let err = LicenseError::Missing;
@@ -699,18 +706,29 @@ fn load_daemon_license(
     let issuer_path = resolve(root, issuer_rel)?;
     let verified = load_and_verify_license(&license_path, &issuer_path)
         .map_err(|err| DaemonError::new(err.code(), err.to_string()))?;
-    let check_time_ms = match parsed.optional_one("license.check_time_ms")? {
-        Some(raw) => raw
-            .parse::<u64>()
-            .map_err(|_| config_error("license.check_time_ms"))?,
-        None => current_time_ms(),
+    let configured_check_time = match parsed.optional_one("license.check_time_ms")? {
+        Some(raw) => Some(
+            raw.parse::<u64>()
+                .map_err(|_| config_error("license.check_time_ms"))?,
+        ),
+        None => None,
     };
+    let check_time_ms = configured_check_time.unwrap_or_else(current_time_ms);
     if let Some(entitlement) = daemon_required_entitlement(daemon) {
         verified
             .authorize_entitlement_at(None, entitlement, check_time_ms)
             .map_err(|err| DaemonError::new(err.code(), err.to_string()))?;
     }
-    Ok(Some(verified))
+    let spec = DaemonLicenseSpec {
+        daemon: daemon.to_owned(),
+        license_path,
+        issuer_key_path: issuer_path,
+        check_time_ms: configured_check_time,
+        self_hosted_appliance,
+        pinned_roots: None,
+        expected_tenant_id: Some(verified.payload().tenant_id),
+    };
+    Ok((Some(verified), Some(spec)))
 }
 
 impl DaemonConfig {
@@ -729,7 +747,8 @@ impl DaemonConfig {
             Some("self-hosted-single-tenant") => true,
             Some(_) => return Err(config_error("deployment_mode")),
         };
-        let license = load_daemon_license(&parsed, &root, daemon, self_hosted_appliance)?;
+        let (license, license_spec) =
+            load_daemon_license(&parsed, &root, daemon, self_hosted_appliance)?;
         let independence = DaemonIndependence::parse(&parsed)?;
         let storage_dir = resolve(&root, parsed.one("storage_dir")?)?;
         let tls = load_tls(&parsed, &root)?;
@@ -739,6 +758,7 @@ impl DaemonConfig {
             storage_dir,
             tls,
             license,
+            license_spec,
         })
     }
 }
