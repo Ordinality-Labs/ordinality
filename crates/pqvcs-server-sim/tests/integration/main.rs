@@ -27,3 +27,5 @@ mod atc18_offline_bundle_io;
 mod core_storage;
 mod df02_storage_performance;
 mod m6_contracts;
+mod realfs;
+mod simfs;
