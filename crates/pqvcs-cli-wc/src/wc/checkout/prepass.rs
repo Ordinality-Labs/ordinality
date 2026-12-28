@@ -159,11 +159,13 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let recorded_id = recorded_id.clone();
-        let in_pack_snapshot = match pack_snapshot {
-            Some(snapshot) => snapshot.contains(&recorded_id)?,
-            None => false,
+        let exists = match pack_snapshot {
+            Some(snapshot) => repo
+                .store()
+                .contains_with_snapshot(&recorded_id, snapshot)?,
+            None => repo.store().contains(&recorded_id)?,
         };
-        if !in_pack_snapshot && !repo.store().contains(&recorded_id)? {
+        if !exists {
             return Ok(None);
         }
         let stat = stat_of_unix(&st);
@@ -255,11 +257,13 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let recorded_id = recorded_id.clone();
-        let in_pack_snapshot = match pack_snapshot {
-            Some(snapshot) => snapshot.contains(&recorded_id)?,
-            None => false,
+        let exists = match pack_snapshot {
+            Some(snapshot) => repo
+                .store()
+                .contains_with_snapshot(&recorded_id, snapshot)?,
+            None => repo.store().contains(&recorded_id)?,
         };
-        if !in_pack_snapshot && !repo.store().contains(&recorded_id)? {
+        if !exists {
             return Ok(None);
         }
         let stat = Stat {
