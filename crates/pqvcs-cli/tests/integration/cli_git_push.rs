@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli::repo::{LockMode, Repo};
 
-use crate::cli_git_colocate::{git_ok, ok, ord_command};
+use crate::cli_git_colocate::git_ok;
 use crate::git_commands::{run_ord, setup_colocated_with_bare_remote};
+use pqvcs_cli_test_support::git::{ok_ord_in_process as ok_ord, run_ord_in_process_with_env};
 
 fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
@@ -36,18 +37,20 @@ fn git_push_dry_run_is_readonly_holds_read_lock_and_reports_unexported_stack_bra
     // refs/remotes/origin/feat-unexported.
     git_ok(&ord, &["checkout", "-q", "-b", "feat-unexported"]);
     fs::write(ord.work().join("feat.txt"), b"v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "feat v1"]));
-    ok(ord_command(
-        &ord,
-        &["git", "push", "-u", "origin", "feat-unexported"],
-    ));
+    ok_ord(&ord, &["save", "-m", "feat v1"]);
+    ok_ord(&ord, &["git", "push", "-u", "origin", "feat-unexported"]);
 
     // Record a new Ordinality commit on feat-unexported without exporting it to Git,
     // leaving refs/heads/feat-unexported equal to refs/remotes/origin/feat-unexported.
     fs::write(ord.work().join("feat.txt"), b"v2 unexported\n").unwrap();
-    let mut save = ord_command(&ord, &["save", "-m", "feat v2 unexported"]);
-    save.env("ORD_GIT", ord.dir().join("missing-git"));
-    ok(save);
+    let missing_git = ord.dir().join("missing-git");
+    let save = run_ord_in_process_with_env(
+        &ord,
+        &ord.work(),
+        ["save", "-m", "feat v2 unexported"],
+        &[("ORD_GIT", Some(missing_git.as_os_str()))],
+    );
+    assert!(save.status.success(), "{save:?}");
 
     // Remove config-cache to also verify --dry-run does not rewrite derived caches.
     let config_cache = ord.work().join(".ord/git/config-cache");
@@ -139,35 +142,32 @@ fn git_push_stack_from_lowest_branch_pushes_rebased_descendants_in_topological_o
     let (ord, bare, _peer) = setup_colocated_with_bare_remote("git-push-stack-bidirectional");
 
     // Create an unrelated sibling branch off main to ensure it is NOT included.
-    ok(ord_command(&ord, &["switch", "-c", "unrelated-branch"]));
+    ok_ord(&ord, &["switch", "-c", "unrelated-branch"]);
     fs::write(ord.work().join("unrelated.txt"), b"unrelated\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "unrelated work"]));
+    ok_ord(&ord, &["save", "-m", "unrelated work"]);
 
     // Build a 3-branch stack on top of main: main -> feat-1 -> feat-2 -> feat-3.
-    ok(ord_command(&ord, &["switch", "main"]));
-    ok(ord_command(&ord, &["switch", "-c", "feat-1"]));
+    ok_ord(&ord, &["switch", "main"]);
+    ok_ord(&ord, &["switch", "-c", "feat-1"]);
     fs::write(ord.work().join("f1.txt"), b"f1 v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "feat 1 v1"]));
+    ok_ord(&ord, &["save", "-m", "feat 1 v1"]);
 
-    ok(ord_command(&ord, &["switch", "-c", "feat-2"]));
+    ok_ord(&ord, &["switch", "-c", "feat-2"]);
     fs::write(ord.work().join("f2.txt"), b"f2 v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "feat 2 v1"]));
+    ok_ord(&ord, &["save", "-m", "feat 2 v1"]);
 
-    ok(ord_command(&ord, &["switch", "-c", "feat-3"]));
+    ok_ord(&ord, &["switch", "-c", "feat-3"]);
     fs::write(ord.work().join("f3.txt"), b"f3 v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "feat 3 v1"]));
+    ok_ord(&ord, &["save", "-m", "feat 3 v1"]);
 
     // Initial push of the stack from the top branch.
-    ok(ord_command(&ord, &["git", "push", "--stack"]));
+    ok_ord(&ord, &["git", "push", "--stack"]);
 
     // Now switch to the LOWEST branch (feat-1), update it, and rebase feat-2 (+ descendant feat-3).
-    ok(ord_command(&ord, &["switch", "feat-1"]));
+    ok_ord(&ord, &["switch", "feat-1"]);
     fs::write(ord.work().join("f1.txt"), b"f1 v2 review fix\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "feat 1 v2"]));
-    ok(ord_command(
-        &ord,
-        &["rebase", "-s", "feat-2", "-d", "feat-1"],
-    ));
+    ok_ord(&ord, &["save", "-m", "feat 1 v2"]);
+    ok_ord(&ord, &["rebase", "-s", "feat-2", "-d", "feat-1"]);
 
     // Dry-run JSON from lowest branch must list all 3 branches in bottom-up topological order
     // without modifying .ord/, .git/, or bare remote.
@@ -175,10 +175,7 @@ fn git_push_stack_from_lowest_branch_pushes_rebased_descendants_in_topological_o
     let git_before = snapshot_tree(&ord.work().join(".git"));
     let bare_before = snapshot_tree(&bare);
 
-    let dry_json = ok(ord_command(
-        &ord,
-        &["git", "push", "--stack", "--dry-run", "--json"],
-    ));
+    let dry_json = ok_ord(&ord, &["git", "push", "--stack", "--dry-run", "--json"]);
     let dry_stdout = String::from_utf8_lossy(&dry_json.stdout);
     assert!(
         dry_stdout.contains("\"schema\":\"pqvcs/git-push/v1\""),
@@ -198,7 +195,7 @@ fn git_push_stack_from_lowest_branch_pushes_rebased_descendants_in_topological_o
     assert_eq!(snapshot_tree(&bare), bare_before);
 
     // Real push from lowest branch pushes all 3 branches in topological order and syncs refs.
-    let push_out = ok(ord_command(&ord, &["git", "push", "--stack"]));
+    let push_out = ok_ord(&ord, &["git", "push", "--stack"]);
     let push_stdout = String::from_utf8_lossy(&push_out.stdout);
     assert!(
         push_stdout.contains("Pushed feat-1, feat-2, feat-3 to origin (--force-with-lease)"),
@@ -209,10 +206,7 @@ fn git_push_stack_from_lowest_branch_pushes_rebased_descendants_in_topological_o
         let local_oid = git_in(&ord.work(), &["rev-parse", &format!("refs/heads/{branch}")]);
         let bare_oid = git_in(&bare, &["rev-parse", &format!("refs/heads/{branch}")]);
         assert_eq!(local_oid, bare_oid, "bare {branch} must match local");
-        let log_remote = ok(ord_command(
-            &ord,
-            &["log", "-r", &format!("origin/{branch}")],
-        ));
+        let log_remote = ok_ord(&ord, &["log", "-r", &format!("origin/{branch}")]);
         let log_stderr = String::from_utf8_lossy(&log_remote.stderr);
         assert!(
             !log_stderr.contains("colocated Git state has moved"),
@@ -234,12 +228,12 @@ fn git_push_tags_and_delete_succeed_and_validate_leading_hyphens() {
 
     // Create a tag and push it with `ord git push --tags`.
     git_ok(&ord, &["tag", "v1.0.0"]);
-    let tags_dry = ok(ord_command(&ord, &["git", "push", "--tags", "--dry-run"]));
+    let tags_dry = ok_ord(&ord, &["git", "push", "--tags", "--dry-run"]);
     assert_eq!(
         String::from_utf8_lossy(&tags_dry.stdout),
         "Would push tags to origin.\n"
     );
-    let tags_out = ok(ord_command(&ord, &["git", "push", "--tags"]));
+    let tags_out = ok_ord(&ord, &["git", "push", "--tags"]);
     let tags_stdout = String::from_utf8_lossy(&tags_out.stdout);
     assert!(
         tags_stdout.contains("Pushed tags to origin"),
@@ -250,28 +244,22 @@ fn git_push_tags_and_delete_succeed_and_validate_leading_hyphens() {
     assert_eq!(bare_tag, local_tag);
 
     // Push a temporary branch, then delete it on remote with `ord git push --delete`.
-    ok(ord_command(&ord, &["switch", "-c", "temp-remote"]));
+    ok_ord(&ord, &["switch", "-c", "temp-remote"]);
     fs::write(ord.work().join("tmp.txt"), b"temp\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "temp commit"]));
-    ok(ord_command(
-        &ord,
-        &["git", "push", "-u", "origin", "temp-remote"],
-    ));
+    ok_ord(&ord, &["save", "-m", "temp commit"]);
+    ok_ord(&ord, &["git", "push", "-u", "origin", "temp-remote"]);
     assert!(!git_in(&bare, &["rev-parse", "refs/heads/temp-remote"]).is_empty());
 
-    let del_dry = ok(ord_command(
+    let del_dry = ok_ord(
         &ord,
         &["git", "push", "--delete", "temp-remote", "--dry-run"],
-    ));
+    );
     assert_eq!(
         String::from_utf8_lossy(&del_dry.stdout),
         "Would delete temp-remote on origin.\n"
     );
 
-    let del_out = ok(ord_command(
-        &ord,
-        &["git", "push", "--delete", "temp-remote"],
-    ));
+    let del_out = ok_ord(&ord, &["git", "push", "--delete", "temp-remote"]);
     let del_stdout = String::from_utf8_lossy(&del_out.stdout);
     assert!(
         del_stdout.contains("Deleted temp-remote on origin"),
@@ -299,16 +287,16 @@ fn git_pull_stack_restacks_attached_and_detached_head_and_preserves_conflicts() 
     let (ord, _bare, peer) = setup_colocated_with_bare_remote("git-pull-stack");
 
     // Build a 2-branch stack: main -> feat-1 -> feat-2.
-    ok(ord_command(&ord, &["switch", "-c", "feat-1"]));
+    ok_ord(&ord, &["switch", "-c", "feat-1"]);
     fs::write(ord.work().join("f1.txt"), b"feat-1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "feat 1"]));
+    ok_ord(&ord, &["save", "-m", "feat 1"]);
 
-    ok(ord_command(&ord, &["switch", "-c", "feat-2"]));
+    ok_ord(&ord, &["switch", "-c", "feat-2"]);
     fs::write(ord.work().join("f2.txt"), b"feat-2\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "feat 2"]));
+    ok_ord(&ord, &["save", "-m", "feat 2"]);
 
     // Switch back to lower branch feat-1.
-    ok(ord_command(&ord, &["switch", "feat-1"]));
+    ok_ord(&ord, &["switch", "feat-1"]);
 
     // Advance upstream main on peer.
     fs::write(peer.join("trunk1.txt"), b"trunk commit 1\n").unwrap();
@@ -318,7 +306,7 @@ fn git_pull_stack_restacks_attached_and_detached_head_and_preserves_conflicts() 
     let peer_main_1 = git_in(&peer, &["rev-parse", "refs/heads/main"]);
 
     // Run `ord git pull --stack` while attached to feat-1.
-    let pull_attached = ok(ord_command(&ord, &["git", "pull", "--stack"]));
+    let pull_attached = ok_ord(&ord, &["git", "pull", "--stack"]);
     let pull_stdout = String::from_utf8_lossy(&pull_attached.stdout);
     assert!(
         pull_stdout.contains("Restacked 2 branches onto origin/main"),
@@ -353,10 +341,10 @@ fn git_pull_stack_restacks_attached_and_detached_head_and_preserves_conflicts() 
     );
 
     // Undo reverses the single signed REBASE operation cleanly.
-    ok(ord_command(&ord, &["undo"]));
+    ok_ord(&ord, &["undo"]);
     assert!(!ord.work().join("trunk1.txt").exists());
     // Redo restores it.
-    ok(ord_command(&ord, &["redo"]));
+    ok_ord(&ord, &["redo"]);
     assert!(ord.work().join("trunk1.txt").exists());
 
     // Now detach HEAD at feat-1 and advance upstream main again.
@@ -367,7 +355,7 @@ fn git_pull_stack_restacks_attached_and_detached_head_and_preserves_conflicts() 
     git_in(&peer, &["push", "-q", "origin", "main"]);
     let peer_main_2 = git_in(&peer, &["rev-parse", "refs/heads/main"]);
 
-    let pull_detached = ok(ord_command(&ord, &["git", "pull", "--stack"]));
+    let pull_detached = ok_ord(&ord, &["git", "pull", "--stack"]);
     let pull_det_stdout = String::from_utf8_lossy(&pull_detached.stdout);
     assert!(
         pull_det_stdout.contains("Restacked 2 branches onto origin/main"),
@@ -406,13 +394,13 @@ fn git_pull_stack_restacks_attached_and_detached_head_and_preserves_conflicts() 
     git_in(&peer, &["commit", "-q", "-m", "conflicting trunk edit"]);
     git_in(&peer, &["push", "-q", "origin", "main"]);
 
-    let pull_conflict = ok(ord_command(&ord, &["git", "pull", "--stack"]));
+    let pull_conflict = ok_ord(&ord, &["git", "pull", "--stack"]);
     let conflict_stdout = String::from_utf8_lossy(&pull_conflict.stdout);
     assert!(
         conflict_stdout.contains("conflict"),
         "expected conflict summary in output: {conflict_stdout}"
     );
-    let status_after = ok(ord_command(&ord, &["status"]));
+    let status_after = ok_ord(&ord, &["status"]);
     let status_stdout = String::from_utf8_lossy(&status_after.stdout);
     assert!(
         status_stdout.contains("f1.txt"),
@@ -425,28 +413,22 @@ fn git_pull_stack_prune_removes_merged_gone_branches_and_refuses_unmerged() {
     let (ord, _bare, peer) = setup_colocated_with_bare_remote("git-pull-stack-prune");
 
     // 1. Create and push `merged-feat` with upstream tracking.
-    ok(ord_command(&ord, &["switch", "-c", "merged-feat"]));
+    ok_ord(&ord, &["switch", "-c", "merged-feat"]);
     fs::write(ord.work().join("merged.txt"), b"merged work\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "merged work"]));
-    ok(ord_command(
-        &ord,
-        &["git", "push", "-u", "origin", "merged-feat"],
-    ));
+    ok_ord(&ord, &["save", "-m", "merged work"]);
+    ok_ord(&ord, &["git", "push", "-u", "origin", "merged-feat"]);
 
     // 2. Create and push `unmerged-feat` with upstream tracking, then add an unmerged local commit.
-    ok(ord_command(&ord, &["switch", "main"]));
-    ok(ord_command(&ord, &["switch", "-c", "unmerged-feat"]));
+    ok_ord(&ord, &["switch", "main"]);
+    ok_ord(&ord, &["switch", "-c", "unmerged-feat"]);
     fs::write(ord.work().join("unmerged.txt"), b"unmerged v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "unmerged v1"]));
-    ok(ord_command(
-        &ord,
-        &["git", "push", "-u", "origin", "unmerged-feat"],
-    ));
+    ok_ord(&ord, &["save", "-m", "unmerged v1"]);
+    ok_ord(&ord, &["git", "push", "-u", "origin", "unmerged-feat"]);
     fs::write(ord.work().join("unmerged.txt"), b"unmerged local only\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "unmerged local only"]));
+    ok_ord(&ord, &["save", "-m", "unmerged local only"]);
 
     // Switch back to main.
-    ok(ord_command(&ord, &["switch", "main"]));
+    ok_ord(&ord, &["switch", "main"]);
 
     // On peer: fetch, merge `origin/merged-feat` into `main`, push `main`, and delete BOTH
     // `merged-feat` and `unmerged-feat` on the bare remote so both become `[gone]`.
@@ -466,7 +448,7 @@ fn git_pull_stack_prune_removes_merged_gone_branches_and_refuses_unmerged() {
     );
 
     // Run `ord git pull --stack --prune`.
-    let prune_out = ok(ord_command(&ord, &["git", "pull", "--stack", "--prune"]));
+    let prune_out = ok_ord(&ord, &["git", "pull", "--stack", "--prune"]);
     let prune_stdout = String::from_utf8_lossy(&prune_out.stdout);
     let prune_stderr = String::from_utf8_lossy(&prune_out.stderr);
     assert!(
@@ -478,7 +460,7 @@ fn git_pull_stack_prune_removes_merged_gone_branches_and_refuses_unmerged() {
         "expected warning refusing to prune unmerged-feat:\nstderr: {prune_stderr}"
     );
 
-    let list_after = ok(ord_command(&ord, &["branch", "list"]));
+    let list_after = ok_ord(&ord, &["branch", "list"]);
     let list_stdout = String::from_utf8_lossy(&list_after.stdout);
     assert!(
         !list_stdout.contains(" merged-feat "),
@@ -490,8 +472,8 @@ fn git_pull_stack_prune_removes_merged_gone_branches_and_refuses_unmerged() {
     );
 
     // Undo restores the pruned branch cleanly.
-    ok(ord_command(&ord, &["undo"]));
-    let list_undone = ok(ord_command(&ord, &["branch", "list"]));
+    ok_ord(&ord, &["undo"]);
+    let list_undone = ok_ord(&ord, &["branch", "list"]);
     assert!(
         String::from_utf8_lossy(&list_undone.stdout).contains(" merged-feat "),
         "undo must restore pruned branch"
@@ -503,32 +485,29 @@ fn branch_list_verbose_and_json_report_upstream_tracking_and_preserve_fast_path(
     let (ord, _bare, peer) = setup_colocated_with_bare_remote("branch-list-upstream");
 
     // Create a local-only branch (no upstream tracking).
-    ok(ord_command(&ord, &["branch", "create", "local-only"]));
+    ok_ord(&ord, &["branch", "create", "local-only"]);
 
     // Create a tracked branch whose remote branch will be deleted -> [gone].
-    ok(ord_command(&ord, &["switch", "-c", "gone-feat"]));
+    ok_ord(&ord, &["switch", "-c", "gone-feat"]);
     fs::write(ord.work().join("gone.txt"), b"gone\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "gone feat"]));
-    ok(ord_command(
-        &ord,
-        &["git", "push", "-u", "origin", "gone-feat"],
-    ));
+    ok_ord(&ord, &["save", "-m", "gone feat"]);
+    ok_ord(&ord, &["git", "push", "-u", "origin", "gone-feat"]);
     git_in(&peer, &["push", "-q", "origin", "--delete", "gone-feat"]);
 
     // Switch back to main, make 1 local commit and 1 remote commit -> ahead 1, behind 1.
-    ok(ord_command(&ord, &["switch", "main"]));
+    ok_ord(&ord, &["switch", "main"]);
     fs::write(ord.work().join("local-main.txt"), b"local\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "local main commit"]));
+    ok_ord(&ord, &["save", "-m", "local main commit"]);
 
     fs::write(peer.join("peer-main.txt"), b"peer\n").unwrap();
     git_in(&peer, &["add", "peer-main.txt"]);
     git_in(&peer, &["commit", "-q", "-m", "peer main commit"]);
     git_in(&peer, &["push", "-q", "origin", "main"]);
 
-    ok(ord_command(&ord, &["git", "fetch", "--prune"]));
+    ok_ord(&ord, &["git", "fetch", "--prune"]);
 
     // `ord branch list -v` displays upstream ref, ahead/behind counts, and `[gone]`.
-    let verbose = ok(ord_command(&ord, &["branch", "list", "-v"]));
+    let verbose = ok_ord(&ord, &["branch", "list", "-v"]);
     let verbose_stdout = String::from_utf8_lossy(&verbose.stdout);
     assert!(
         verbose_stdout.contains("[origin/main: ahead 1, behind 1]"),
@@ -544,7 +523,7 @@ fn branch_list_verbose_and_json_report_upstream_tracking_and_preserve_fast_path(
     );
 
     // `ord branch list --json` includes optional upstream tracking objects.
-    let json_out = ok(ord_command(&ord, &["branch", "list", "--json"]));
+    let json_out = ok_ord(&ord, &["branch", "list", "--json"]);
     let json_stdout = String::from_utf8_lossy(&json_out.stdout);
     assert!(
         json_stdout.contains(
@@ -562,13 +541,22 @@ fn branch_list_verbose_and_json_report_upstream_tracking_and_preserve_fast_path(
     // Zero-child-process fast path: when `.git/config` has no `[branch ...]` upstream sections,
     // `ord branch list -v` and `--json` succeed even when `ORD_GIT` points to a missing binary.
     let no_upstream = pqvcs_cli_test_support::git::colocated_repo("branch-list-fast-path");
-    let mut cmd_v = ord_command(&no_upstream, &["branch", "list", "-v"]);
-    cmd_v.env("ORD_GIT", no_upstream.dir().join("missing-git"));
-    ok(cmd_v);
+    let missing_git = no_upstream.dir().join("missing-git");
+    let cmd_v = run_ord_in_process_with_env(
+        &no_upstream,
+        &no_upstream.work(),
+        ["branch", "list", "-v"],
+        &[("ORD_GIT", Some(missing_git.as_os_str()))],
+    );
+    assert!(cmd_v.status.success(), "{cmd_v:?}");
 
-    let mut cmd_json = ord_command(&no_upstream, &["branch", "list", "--json"]);
-    cmd_json.env("ORD_GIT", no_upstream.dir().join("missing-git"));
-    let json_fast = ok(cmd_json);
+    let json_fast = run_ord_in_process_with_env(
+        &no_upstream,
+        &no_upstream.work(),
+        ["branch", "list", "--json"],
+        &[("ORD_GIT", Some(missing_git.as_os_str()))],
+    );
+    assert!(json_fast.status.success(), "{json_fast:?}");
     assert!(
         !String::from_utf8_lossy(&json_fast.stdout).contains("\"upstream\":"),
         "untracked branches should omit upstream field"
