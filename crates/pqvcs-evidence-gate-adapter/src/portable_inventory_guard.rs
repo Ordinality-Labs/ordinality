@@ -54,11 +54,9 @@ pub(crate) fn precheck_export_inventory_budget(
     }
 
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let scan = RootScanSeed {
-        max_depth: MAX_CONTROL_JSON_DEPTH,
-    }
-    .deserialize(&mut deserializer)
-    .map_err(|error| shape("json", error))?;
+    let scan = ScanSeed::new(0, MAX_CONTROL_JSON_DEPTH, RootScanMode)
+        .deserialize(&mut deserializer)
+        .map_err(|error| shape("json", error))?;
     deserializer.end().map_err(|error| shape("json", error))?;
 
     let RootScanResult::Object(state) = scan else {
@@ -141,114 +139,61 @@ impl Visitor<'_> for SkipKeySeed {
     }
 }
 
-#[derive(Clone, Copy)]
-struct SkipValueSeed {
-    depth: usize,
-    max_depth: usize,
-}
+trait ScanMode: Sized {
+    type Output;
 
-impl SkipValueSeed {
-    fn child(self) -> Self {
-        Self {
-            depth: self.depth.saturating_add(1),
-            max_depth: self.max_depth,
-        }
-    }
-}
+    fn non_matching() -> Self::Output;
 
-impl<'de> DeserializeSeed<'de> for SkipValueSeed {
-    type Value = ();
-
-    fn deserialize<D>(self, deserializer: D) -> Result<(), D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        if self.depth > self.max_depth {
-            return Err(de::Error::custom("nesting depth exceeds adapter limit"));
-        }
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for SkipValueSeed {
-    type Value = ();
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("any valid JSON value")
-    }
-
-    fn visit_bool<E>(self, _value: bool) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_i64<E>(self, _value: i64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_u64<E>(self, _value: u64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<(), E>
-    where
-        E: de::Error,
-    {
-        if value.is_finite() {
-            Ok(())
-        } else {
-            Err(de::Error::custom("non-finite float"))
-        }
-    }
-
-    fn visit_str<E>(self, _value: &str) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_none<E>(self) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_some<D>(self, deserializer: D) -> Result<(), D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        self.deserialize(deserializer)
-    }
-
-    fn visit_unit<E>(self) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_seq<A>(self, mut seq: A) -> Result<(), A::Error>
+    fn visit_seq<'de, A>(
+        self,
+        child_depth: usize,
+        max_depth: usize,
+        mut seq: A,
+    ) -> Result<Self::Output, A::Error>
     where
         A: SeqAccess<'de>,
     {
-        let child = self.child();
+        let child = ScanSeed::new(child_depth, max_depth, SkipMode);
         while seq.next_element_seed(child)?.is_some() {}
-        Ok(())
+        Ok(Self::non_matching())
     }
 
-    fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
+    fn visit_map<'de, A>(
+        self,
+        child_depth: usize,
+        max_depth: usize,
+        mut map: A,
+    ) -> Result<Self::Output, A::Error>
     where
         A: MapAccess<'de>,
     {
-        let child = self.child();
+        let child = ScanSeed::new(child_depth, max_depth, SkipMode);
         while map.next_key_seed(SkipKeySeed)?.is_some() {
             map.next_value_seed(child)?;
         }
-        Ok(())
+        Ok(Self::non_matching())
     }
 }
 
-/// Counts elements if the value is a JSON array, otherwise skips it and returns `None`.
 #[derive(Clone, Copy)]
-struct CountArraySeed {
+struct ScanSeed<M> {
     depth: usize,
     max_depth: usize,
+    mode: M,
 }
 
-impl<'de> DeserializeSeed<'de> for CountArraySeed {
-    type Value = Option<usize>;
+impl<M> ScanSeed<M> {
+    const fn new(depth: usize, max_depth: usize, mode: M) -> Self {
+        Self {
+            depth,
+            max_depth,
+            mode,
+        }
+    }
+}
+
+impl<'de, M: ScanMode> DeserializeSeed<'de> for ScanSeed<M> {
+    type Value = M::Output;
 
     fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
@@ -261,23 +206,23 @@ impl<'de> DeserializeSeed<'de> for CountArraySeed {
     }
 }
 
-impl<'de> Visitor<'de> for CountArraySeed {
-    type Value = Option<usize>;
+impl<'de, M: ScanMode> Visitor<'de> for ScanSeed<M> {
+    type Value = M::Output;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("any valid JSON value")
     }
 
     fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
-        Ok(None)
+        Ok(M::non_matching())
     }
 
     fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
-        Ok(None)
+        Ok(M::non_matching())
     }
 
     fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
-        Ok(None)
+        Ok(M::non_matching())
     }
 
     fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
@@ -285,18 +230,18 @@ impl<'de> Visitor<'de> for CountArraySeed {
         E: de::Error,
     {
         if value.is_finite() {
-            Ok(None)
+            Ok(M::non_matching())
         } else {
             Err(de::Error::custom("non-finite float"))
         }
     }
 
     fn visit_str<E>(self, _value: &str) -> Result<Self::Value, E> {
-        Ok(None)
+        Ok(M::non_matching())
     }
 
     fn visit_none<E>(self) -> Result<Self::Value, E> {
-        Ok(None)
+        Ok(M::non_matching())
     }
 
     fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
@@ -307,135 +252,88 @@ impl<'de> Visitor<'de> for CountArraySeed {
     }
 
     fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(None)
+        Ok(M::non_matching())
     }
 
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
     where
         A: SeqAccess<'de>,
     {
-        let child = SkipValueSeed {
-            depth: self.depth.saturating_add(1),
-            max_depth: self.max_depth,
-        };
+        self.mode
+            .visit_seq(self.depth.saturating_add(1), self.max_depth, seq)
+    }
+
+    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        self.mode
+            .visit_map(self.depth.saturating_add(1), self.max_depth, map)
+    }
+}
+
+/// Skips any JSON value while still enforcing nesting depth and finite floats.
+#[derive(Clone, Copy)]
+struct SkipMode;
+
+impl ScanMode for SkipMode {
+    type Output = ();
+
+    fn non_matching() {}
+}
+
+/// Counts elements if the value is a JSON array, otherwise skips it and returns `None`.
+#[derive(Clone, Copy)]
+struct CountArrayMode;
+
+impl ScanMode for CountArrayMode {
+    type Output = Option<usize>;
+
+    fn non_matching() -> Self::Output {
+        None
+    }
+
+    fn visit_seq<'de, A>(
+        self,
+        child_depth: usize,
+        max_depth: usize,
+        mut seq: A,
+    ) -> Result<Self::Output, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let child = ScanSeed::new(child_depth, max_depth, SkipMode);
         let mut count = 0usize;
         while seq.next_element_seed(child)?.is_some() {
             count = count.saturating_add(1);
         }
         Ok(Some(count))
     }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let child = SkipValueSeed {
-            depth: self.depth.saturating_add(1),
-            max_depth: self.max_depth,
-        };
-        while map.next_key_seed(SkipKeySeed)?.is_some() {
-            map.next_value_seed(child)?;
-        }
-        Ok(None)
-    }
 }
 
 /// Scans one proof entry object, rejecting duplicate header keys and counting
 /// its `"objects"` array if present.
 #[derive(Clone, Copy)]
-struct ProofEntryScanSeed {
-    depth: usize,
-    max_depth: usize,
-}
+struct ProofEntryScanMode;
 
-impl<'de> DeserializeSeed<'de> for ProofEntryScanSeed {
-    type Value = Option<usize>;
+impl ScanMode for ProofEntryScanMode {
+    type Output = Option<usize>;
 
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        if self.depth > self.max_depth {
-            return Err(de::Error::custom("nesting depth exceeds adapter limit"));
-        }
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for ProofEntryScanSeed {
-    type Value = Option<usize>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("any valid JSON value")
+    fn non_matching() -> Self::Output {
+        None
     }
 
-    fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        if value.is_finite() {
-            Ok(None)
-        } else {
-            Err(de::Error::custom("non-finite float"))
-        }
-    }
-
-    fn visit_str<E>(self, _value: &str) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_none<E>(self) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        self.deserialize(deserializer)
-    }
-
-    fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        let child = SkipValueSeed {
-            depth: self.depth.saturating_add(1),
-            max_depth: self.max_depth,
-        };
-        while seq.next_element_seed(child)?.is_some() {}
-        Ok(None)
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    fn visit_map<'de, A>(
+        self,
+        child_depth: usize,
+        max_depth: usize,
+        mut map: A,
+    ) -> Result<Self::Output, A::Error>
     where
         A: MapAccess<'de>,
     {
-        let child_depth = self.depth.saturating_add(1);
-        let skip_child = SkipValueSeed {
-            depth: child_depth,
-            max_depth: self.max_depth,
-        };
-        let count_objects = CountArraySeed {
-            depth: child_depth,
-            max_depth: self.max_depth,
-        };
+        let skip_child = ScanSeed::new(child_depth, max_depth, SkipMode);
+        let count_objects = ScanSeed::new(child_depth, max_depth, CountArrayMode);
         let mut seen = BTreeSet::new();
         let mut objects_count = None;
         while let Some(key) = map.next_key::<String>()? {
@@ -461,82 +359,31 @@ struct ProofsArrayScan {
 }
 
 #[derive(Clone, Copy)]
-struct ProofsArraySeed {
-    depth: usize,
-    max_depth: usize,
-}
+struct ProofsArrayMode;
 
-impl<'de> DeserializeSeed<'de> for ProofsArraySeed {
-    type Value = ProofsArrayScan;
+impl ScanMode for ProofsArrayMode {
+    type Output = ProofsArrayScan;
 
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        if self.depth > self.max_depth {
-            return Err(de::Error::custom("nesting depth exceeds adapter limit"));
-        }
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for ProofsArraySeed {
-    type Value = ProofsArrayScan;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("any valid JSON value")
-    }
-
-    fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
-        Ok(Self::non_array())
-    }
-
-    fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
-        Ok(Self::non_array())
-    }
-
-    fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
-        Ok(Self::non_array())
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        if value.is_finite() {
-            Ok(Self::non_array())
-        } else {
-            Err(de::Error::custom("non-finite float"))
+    fn non_matching() -> Self::Output {
+        ProofsArrayScan {
+            is_array: false,
+            proof_count: 0,
+            all_object_arrays: false,
+            objects_total: 0,
+            objects_overflow: false,
         }
     }
 
-    fn visit_str<E>(self, _value: &str) -> Result<Self::Value, E> {
-        Ok(Self::non_array())
-    }
-
-    fn visit_none<E>(self) -> Result<Self::Value, E> {
-        Ok(Self::non_array())
-    }
-
-    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        self.deserialize(deserializer)
-    }
-
-    fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(Self::non_array())
-    }
-
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    fn visit_seq<'de, A>(
+        self,
+        child_depth: usize,
+        max_depth: usize,
+        mut seq: A,
+    ) -> Result<Self::Output, A::Error>
     where
         A: SeqAccess<'de>,
     {
-        let entry_seed = ProofEntryScanSeed {
-            depth: self.depth.saturating_add(1),
-            max_depth: self.max_depth,
-        };
+        let entry_seed = ScanSeed::new(child_depth, max_depth, ProofEntryScanMode);
         let mut proof_count = 0usize;
         let mut all_object_arrays = true;
         let mut objects_total = 0usize;
@@ -559,32 +406,6 @@ impl<'de> Visitor<'de> for ProofsArraySeed {
             objects_overflow,
         })
     }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let child = SkipValueSeed {
-            depth: self.depth.saturating_add(1),
-            max_depth: self.max_depth,
-        };
-        while map.next_key_seed(SkipKeySeed)?.is_some() {
-            map.next_value_seed(child)?;
-        }
-        Ok(Self::non_array())
-    }
-}
-
-impl ProofsArraySeed {
-    fn non_array() -> ProofsArrayScan {
-        ProofsArrayScan {
-            is_array: false,
-            proof_count: 0,
-            all_object_arrays: false,
-            objects_total: 0,
-            objects_overflow: false,
-        }
-    }
 }
 
 struct RootScanState {
@@ -603,99 +424,28 @@ enum RootScanResult {
 }
 
 #[derive(Clone, Copy)]
-struct RootScanSeed {
-    max_depth: usize,
-}
+struct RootScanMode;
 
-impl<'de> DeserializeSeed<'de> for RootScanSeed {
-    type Value = RootScanResult;
+impl ScanMode for RootScanMode {
+    type Output = RootScanResult;
 
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for RootScanSeed {
-    type Value = RootScanResult;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("any valid JSON value")
+    fn non_matching() -> Self::Output {
+        RootScanResult::NonObject
     }
 
-    fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
-        Ok(RootScanResult::NonObject)
-    }
-
-    fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
-        Ok(RootScanResult::NonObject)
-    }
-
-    fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
-        Ok(RootScanResult::NonObject)
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        if value.is_finite() {
-            Ok(RootScanResult::NonObject)
-        } else {
-            Err(de::Error::custom("non-finite float"))
-        }
-    }
-
-    fn visit_str<E>(self, _value: &str) -> Result<Self::Value, E> {
-        Ok(RootScanResult::NonObject)
-    }
-
-    fn visit_none<E>(self) -> Result<Self::Value, E> {
-        Ok(RootScanResult::NonObject)
-    }
-
-    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        self.deserialize(deserializer)
-    }
-
-    fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(RootScanResult::NonObject)
-    }
-
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        let child = SkipValueSeed {
-            depth: 1,
-            max_depth: self.max_depth,
-        };
-        while seq.next_element_seed(child)?.is_some() {}
-        Ok(RootScanResult::NonObject)
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    fn visit_map<'de, A>(
+        self,
+        child_depth: usize,
+        max_depth: usize,
+        mut map: A,
+    ) -> Result<Self::Output, A::Error>
     where
         A: MapAccess<'de>,
     {
-        let strict_child = StrictValueSeed::new(1, self.max_depth);
-        let skip_child = SkipValueSeed {
-            depth: 1,
-            max_depth: self.max_depth,
-        };
-        let proofs_seed = ProofsArraySeed {
-            depth: 1,
-            max_depth: self.max_depth,
-        };
-        let reports_seed = CountArraySeed {
-            depth: 1,
-            max_depth: self.max_depth,
-        };
+        let strict_child = StrictValueSeed::new(child_depth, max_depth);
+        let skip_child = ScanSeed::new(child_depth, max_depth, SkipMode);
+        let proofs_seed = ScanSeed::new(child_depth, max_depth, ProofsArrayMode);
+        let reports_seed = ScanSeed::new(child_depth, max_depth, CountArrayMode);
 
         let mut header_root = Map::new();
         let mut proofs_is_array = false;

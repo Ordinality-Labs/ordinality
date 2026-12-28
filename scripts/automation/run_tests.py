@@ -29,8 +29,9 @@ import time
 import traceback
 import unittest
 from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
 CARGO_METADATA_ENV_VAR = "ORD_AUTOMATION_CARGO_METADATA_FILE"

@@ -1,7 +1,8 @@
 //! Entry point for `ord-tui`, an opt-in Ratatui terminal UI over `ord --json`.
 
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::Parser;
@@ -39,8 +40,16 @@ struct TerminalGuard;
 
 impl TerminalGuard {
     fn enter() -> io::Result<Self> {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            return Err(io::Error::other(
+                "ord-tui requires an interactive terminal (stdin and stdout must be a TTY)",
+            ));
+        }
         enable_raw_mode()?;
-        execute!(io::stdout(), EnterAlternateScreen)?;
+        if let Err(err) = execute!(io::stdout(), EnterAlternateScreen) {
+            let _ = disable_raw_mode();
+            return Err(err);
+        }
         Ok(Self)
     }
 }
@@ -52,18 +61,18 @@ impl Drop for TerminalGuard {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = Args::parse();
+fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let ord_bin = args
         .ord_bin
         .or_else(|| std::env::var_os("ORD_BIN").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("ord"));
-    let client = OrdClient::new(ord_bin, args.repo, args.lock_timeout);
-    let mut app = App::new(client, args.proof);
 
     let _guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
+
+    let client = OrdClient::new(ord_bin, args.repo, args.lock_timeout);
+    let mut app = App::new(client, args.proof);
 
     while !app.should_quit {
         terminal.draw(|frame| ui::draw(frame, &app))?;
@@ -76,4 +85,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    if let Err(err) = run(args) {
+        eprintln!("ord-tui: {err}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
