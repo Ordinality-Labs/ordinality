@@ -8,20 +8,21 @@ Sources, highest first: the kernel ([Git formats](../../crates/pqvcs-kernel/src/
 
 ## 1. Conventions
 
-The three objects use the [M1 canonical encoding](../format-spec/01-encoding.md): ASCII tag and one NUL byte, then the fields in table order. `bytes` is a 4-byte big-endian length followed by that many bytes; `u64` is an 8-byte big-endian unsigned integer; `list<T>` is a 4-byte big-endian count followed by the items. A compound list item is its fields in order with no prefix of its own. An embedded [Object_ID](../format-spec/02-objects.md#22-object_id) is the algorithm name and raw digest, each encoded as `bytes`.
+M3 defines four domain tags across three object kinds, all using the [M1 canonical encoding](../format-spec/01-encoding.md): ASCII tag and one NUL byte, then the fields in table order. `bytes` is a 4-byte big-endian length followed by that many bytes; `u64` is an 8-byte big-endian unsigned integer; `list<T>` is a 4-byte big-endian count followed by the items. A compound list item is its fields in order with no prefix of its own. An embedded [Object_ID](../format-spec/02-objects.md#22-object_id) is the algorithm name and raw digest, each encoded as `bytes`.
 
-Byte sorting is lexicographic on unsigned bytes, with a proper prefix before the longer value. The M1 [decoder rules](../format-spec/01-encoding.md#12-decoder-rules) apply. In particular, a strict prefix of a valid object can fail with `Truncated`, `LengthExceedsInput` or `CountExceedsInput`, depending on where it ends; extra bytes fail with `TrailingBytes`. The list prechecks use minimum item sizes of 16 bytes for a Foreign_Entry, 4 bytes for a boundary parent Git_ID, and 8 bytes each for a ref pair and an Object_ID. The value errors added here are `InvalidValue`.
+Byte sorting is lexicographic on unsigned bytes, with a proper prefix before the longer value. The M1 [decoder rules](../format-spec/01-encoding.md#12-decoder-rules) apply. In particular, a strict prefix of a valid object can fail with `Truncated`, `LengthExceedsInput` or `CountExceedsInput`, depending on where it ends; extra bytes fail with `TrailingBytes`. The list prechecks use minimum item sizes of 16 bytes each for a Foreign_Entry and a secondary workspace `HEAD` entry, 4 bytes for a boundary parent Git_ID, and 8 bytes each for a ref pair and an Object_ID. The value errors added here are `InvalidValue`.
 
 **Worked examples.** A block opened with ```` ```hex <vector file> <tcId> <field> ```` names a case and field in `crates/pqvcs-kernel/vectors/git/`. Remove each `;` comment and join the hex across spaces and lines to recover exactly that field. The short Git known answers give the same fields in a table, with `(empty)` for zero bytes.
 
 ## 2. Domain tags
 
-These three tags extend the [M1](../format-spec/01-encoding.md#13-domain-tags) and [M2](../m2/format.md#2-domain-tags) tables (Requirements 2.1, 2.9):
+These four tags extend the [M1](../format-spec/01-encoding.md#13-domain-tags) and [M2](../m2/format.md#2-domain-tags) tables (Requirements 2.1, 2.9):
 
 | Constant | Tag | Kind | Hashed? |
 | --- | --- | --- | --- |
 | `GIT_COMMIT` | `pqvcs/gitcommit/v1` | Git_Commit_Record | Yes: Object_ID |
 | `GIT_SYNC` | `pqvcs/gitsync/v1` | Git_Sync_Record | Yes: Object_ID |
+| `GIT_SYNC_V2` | `pqvcs/gitsync/v2` | Git_Sync_Record | Yes: Object_ID |
 | `GIT_LINK` | `pqvcs/gitlink/v1` | Git_Link | Yes: Object_ID |
 
 These are unsigned objects in `.ord/objects/`. The object store selects the decoder by tag. The repository's object hash covers the entire canonical encoding, including the tag and its NUL. The Git_ID inside an object is a different kind of ID.
@@ -386,7 +387,7 @@ d513ba251bf0029a3708fadf6f919c9602cf68e1c6ea6552a58d34c6b245b14774214addb64bff89
 
 ## 5. Parsing a Git commit body
 
-[The kernel parser](../../crates/pqvcs-kernel/src/git.rs#L686) takes the Object_Format and the body, not the loose-object header. It scans bytes up to the first empty LF-terminated line. A line ends at LF and excludes that LF; nothing else is stripped. In particular, CRLF is not normalized, a line containing only spaces or CR is not empty, and bodies need not be UTF-8. The message is all bytes after the empty line, unchanged. It can be empty, can contain header-like text and need not end in LF.
+[The kernel parser](../../crates/pqvcs-kernel/src/git.rs#L843) takes the Object_Format and the body, not the loose-object header. It scans bytes up to the first empty LF-terminated line. A line ends at LF and excludes that LF; nothing else is stripped. In particular, CRLF is not normalized, a line containing only spaces or CR is not empty, and bodies need not be UTF-8. The message is all bytes after the empty line, unchanged. It can be empty, can contain header-like text and need not end in LF.
 
 A nonempty line must pass the rule for the current stage in this order:
 
@@ -428,22 +429,25 @@ When one or more trailers are emitted, the exporter follows standard Git trailer
 
 Like Git author/committer fields and the `ord-change` header, `Ord-Signer` and `Ord-Agent-Run` Git trailers are unverified advisory claims until verified offline against signed operations with `ord verify` or `ord proof verify`.
 
-## 6. Git_Sync_Record (`pqvcs/gitsync/v1`)
+## 6. Git_Sync_Record (`pqvcs/gitsync/v1`, `pqvcs/gitsync/v2`)
 
-Git-side state read back after a sync, and what its Operation added (Requirement 2.3).
+Git-side state read back after a sync, and what its Operation added (Requirement 2.3). Fields 1–6 are shared by both versions; field 7 is present only under `pqvcs/gitsync/v2` when one or more secondary workspaces have recorded `HEAD` states.
 
 | # | Field | Encoding | Meaning and decoder checks |
 | --- | --- | --- | --- |
 | 1 | object format | `u64` | 1 `sha1`, 2 `sha256` |
-| 2 | head kind | `u64` | 1 attached, 2 detached, 3 unborn |
+| 2 | head kind | `u64` | Primary (`default`) workspace `HEAD` kind: 1 attached, 2 detached, 3 unborn |
 | 3 | head value | `bytes` | Ref name for 1 (attached) or 3 (unborn); raw commit Git_ID of the proper length for 2 (detached) |
 | 4 | refs | `list` of (name `bytes`, Git_ID `bytes`) | Managed refs other than `HEAD`; strictly ascending by name bytes, no repeats |
 | 5 | commits | `list<Object_ID>` | Git_Commit_Records added by this Operation, parents first |
 | 6 | revisions | `list<Object_ID>` | Revisions created by this Operation, in creation order |
+| 7 | `workspace_heads` (`v2` only) | `list` of (`workspace_name`: `bytes`, `head_kind`: `u64`, `head_value`: `bytes`) | Secondary workspace `HEAD` states; non-empty, strictly ascending by `workspace_name` bytes, no repeats, excluding empty names and `default` |
 
-Attached `HEAD` names its ref; unborn `HEAD` names the ref that does not yet exist. A ref in field 4 must be one of four Managed_Ref forms (`is_managed_ref_name` and `is_remote_tracking_ref_name` in `crates/pqvcs-kernel/src/git.rs`): `refs/heads/<name>` with a nonempty suffix; `refs/tags/<name>` with a nonempty suffix; `refs/remotes/<remote>/<branch>` (split at the **first** slash after `refs/remotes/`) with a nonempty `<remote>` and a nonempty `<branch>` excluding `HEAD`; or `refs/ord/parked/<branch>/<n>` with a nonempty branch and a nonempty suffix of ASCII decimal digits. Split the parked suffix at its **last** slash, so the branch can itself contain slashes. The decoder does not parse the digits as an integer or apply Git's general refname rules. It does not apply this check to `HEAD` values of kinds 1 and 3, which are accepted as raw bytes. Nor does it check that `HEAD` agrees with the ref list.
+Attached `HEAD` names its ref; unborn `HEAD` names the ref that does not yet exist. A ref in field 4 must be one of four Managed_Ref forms (`is_managed_ref_name` and `is_remote_tracking_ref_name` in `crates/pqvcs-kernel/src/git.rs`): `refs/heads/<name>` with a nonempty suffix; `refs/tags/<name>` with a nonempty suffix; `refs/remotes/<remote>/<branch>` (split at the **first** slash after `refs/remotes/`) with a nonempty `<remote>` and a nonempty `<branch>` excluding `HEAD`; or `refs/ord/parked/<branch>/<n>` with a nonempty branch and a nonempty suffix of ASCII decimal digits. Split the parked suffix at its **last** slash, so the branch can itself contain slashes. The decoder does not parse the digits as an integer or apply Git's general refname rules. It does not apply this check to `HEAD` values of kinds 1 and 3 (either for `default` in fields 2–3 or for secondary workspaces in field 7), which are accepted as raw bytes. Nor does it check that `HEAD` agrees with the ref list.
 
-An undefined object format or `HEAD` kind, an incorrect detached or ref Git_ID length, an invalid Object_ID, or a ref name outside the above rule is a decode error. The decoder checks ref order and then ref names after the end-of-record check. The writer's constructor sorts refs by name and refuses duplicates, invalid names and detached or ref Git_IDs of another format. Lists 5 and 6 are not sorted by Object_ID; the decoder preserves their order and checks only the encoding of each ID, not uniqueness, ancestry, object kind or existence. It does not require empty lists for unborn `HEAD`.
+**`v1` / `v2` encoding and decoding rules.** `GitSyncRecord::encode` writes `pqvcs/gitsync/v1` (omitting field 7) when `workspace_heads` is empty, and `pqvcs/gitsync/v2` (appending field 7) when `workspace_heads` is non-empty. Each field 7 item encodes `(workspace_name, head_kind, head_value)` with the same `HEAD` encoding and object-format check as fields 2–3. `GitSyncRecord::decode` accepts both tags: `pqvcs/gitsync/v1` decodes with an empty `workspace_heads` list, while `pqvcs/gitsync/v2` decodes field 7 using the 16-byte minimum item precheck (`MIN_WORKSPACE_HEAD_LEN`) and validates each entry's `head_kind` and detached Git_ID length as in fields 2–3.
+
+An undefined object format or `HEAD` kind, an incorrect detached or ref Git_ID length, an invalid Object_ID, a ref name outside the above rule, an empty `workspace_heads` list under `pqvcs/gitsync/v2`, or an empty, `default`, out-of-order, or repeated workspace name is a decode error (`InvalidValue`). In `pqvcs/gitsync/v2`, an empty `workspace_heads` list is rejected **before** the end-of-record check (`d.finish()`). After `d.finish()`, the decoder checks ref order (`check_ref_order`), then ref names (`check_ref_names`), and then secondary workspace names and order (`check_workspace_head_names`, which rejects empty names and `default` before checking strict ascending order). The writer's constructors (`GitSyncRecord::new` and `GitSyncRecord::new_with_workspaces`) sort refs and secondary workspace heads by name bytes and refuse duplicates, invalid ref or workspace names, and detached or ref Git_IDs of another format. Lists 5 and 6 are not sorted by Object_ID; the decoder preserves their order and checks only the encoding of each ID, not uniqueness, ancestry, object kind or existence. It does not require empty lists for unborn `HEAD`.
 
 ### Worked examples: SHA-1 sync records
 
@@ -605,7 +609,7 @@ bc0cf692d21fdf45eaf2514b1ae99e657f3dc508450a8cbe0bc923e16ad5d9a84be53abf6244333a
 9c13e23d87a5d07e6ed32d6f1826cb17379e3deda800cdf60129c4a49731f0b43478d2113b05524732bbbd8d56186d67e017141b2d8f35e8e3dc2c96aa3da671 ; SHA-512 Object_ID digest
 ```
 
-### 6.3 Multi-workspace `pqvcs/gitsync/v2` vectors
+### Worked examples: multi-workspace `pqvcs/gitsync/v2` sync records
 
 When one or more secondary workspaces have recorded `HEAD` states, `Git_Sync_Record` uses domain tag `pqvcs/gitsync/v2` and appends field 7: a non-empty list of `(workspace_name: bytes, head_kind: u64, head_value: bytes)` entries sorted strictly ascending by `workspace_name`, excluding empty names and `default`. In [vector `sync-records-v2.txt`](../../crates/pqvcs-kernel/vectors/git/sync-records-v2.txt):
 

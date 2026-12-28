@@ -508,6 +508,367 @@ pub struct RehearseExcluded {
     pub reason: Option<String>,
 }
 
+/// Summary counts for `ord save --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SaveSummary {
+    #[serde(default)]
+    pub added: u64,
+    #[serde(default)]
+    pub modified: u64,
+    #[serde(default)]
+    pub deleted: u64,
+}
+
+/// Payload of `ord save --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SaveData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub change_id: String,
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub working_copy: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub summary: SaveSummary,
+    #[serde(default)]
+    pub added: Vec<String>,
+    #[serde(default)]
+    pub modified: Vec<String>,
+    #[serde(default)]
+    pub deleted: Vec<String>,
+    #[serde(default)]
+    pub proof_path: Option<String>,
+}
+
+/// Conflict summary per revision emitted by `describe`, `squash`, `rebase`, and `resolve --dry-run`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RevisionConflicts {
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+/// Payload of `ord describe --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DescribeData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub change_prefix: String,
+    #[serde(default)]
+    pub revision_prefix: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub replayed_descendants: u64,
+    #[serde(default)]
+    pub conflicts: Vec<RevisionConflicts>,
+}
+
+/// Local HEAD state emitted by `ord branch list --json` and `ord switch --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BranchHead {
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+/// Single local branch entry emitted by `ord branch list --json`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BranchInfo {
+    pub name: String,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub change_id: String,
+    #[serde(default)]
+    pub active: bool,
+}
+
+/// Payload of `ord branch list --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BranchListData {
+    #[serde(default)]
+    pub head: BranchHead,
+    #[serde(default)]
+    pub branches: Vec<BranchInfo>,
+}
+
+/// Payload of `ord branch create --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BranchCreateData {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub change_id: String,
+    #[serde(default)]
+    pub created: bool,
+    #[serde(default)]
+    pub previous_revision: Option<String>,
+    #[serde(default)]
+    pub op_id: Option<String>,
+}
+
+/// Payload of `ord branch delete --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BranchDeleteData {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub previous_revision: String,
+    #[serde(default)]
+    pub detached_head: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+}
+
+/// Payload of `ord switch --json` (both dry-run and apply).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SwitchData {
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub head: BranchHead,
+    #[serde(default)]
+    pub created_branch: bool,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub change_id: String,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub updated: Option<u64>,
+    #[serde(default)]
+    pub removed: Option<u64>,
+    #[serde(default)]
+    pub carried_edits: bool,
+    #[serde(default)]
+    pub orphaned_change_id: Option<String>,
+    #[serde(default)]
+    pub orphaned_revision: Option<String>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    #[serde(default)]
+    pub paths: Vec<UndoFilePlan>,
+}
+
+/// Checkout statistics emitted by `restore`, `resolve`, `undo`, and `redo`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CheckoutCounts {
+    #[serde(default)]
+    pub written: u64,
+    #[serde(default)]
+    pub removed: u64,
+    #[serde(default)]
+    pub rescued: u64,
+    #[serde(default)]
+    pub unmaterialized: u64,
+    #[serde(default)]
+    pub pending: u64,
+}
+
+/// Working-copy diff summary emitted by dry-run previews (`write_wc_diff_fields`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WcDiffSummary {
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub revert: u64,
+    #[serde(default)]
+    pub remove: u64,
+    #[serde(default)]
+    pub restore: u64,
+}
+
+/// Payload of `ord restore --json` (both dry-run and apply).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RestoreData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub working_copy: Option<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub checkout: Option<CheckoutCounts>,
+    #[serde(default)]
+    pub working_copy_changes: Vec<UndoFilePlan>,
+    #[serde(default)]
+    pub working_copy_summary: Option<WcDiffSummary>,
+}
+
+/// Single resolved path entry emitted by `ord resolve --take` / `--mark-resolved`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResolvedPathEntry {
+    pub path: String,
+    pub action: String,
+}
+
+/// Payload of `ord resolve --take` or `ord resolve --mark-resolved` (both dry-run and apply).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ResolveApplyData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub is_working_copy: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub resolved_revision: String,
+    #[serde(default)]
+    pub created_revisions: Vec<String>,
+    #[serde(default)]
+    pub replayed_descendants: u64,
+    #[serde(default)]
+    pub replay_conflicts: Vec<RevisionConflicts>,
+    #[serde(default)]
+    pub resolved: Vec<ResolvedPathEntry>,
+    #[serde(default)]
+    pub checkout: Option<CheckoutCounts>,
+    #[serde(default)]
+    pub working_copy_changes: Vec<UndoFilePlan>,
+    #[serde(default)]
+    pub working_copy_summary: Option<WcDiffSummary>,
+}
+
+/// Payload of `ord squash --json` (both dry-run and apply).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SquashData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub source_change_prefix: String,
+    #[serde(default)]
+    pub dest_change_prefix: String,
+    #[serde(default)]
+    pub dest_revision_prefix: String,
+    #[serde(default)]
+    pub conflicts: Vec<RevisionConflicts>,
+}
+
+/// Payload of `ord rebase --json` (both dry-run and apply).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RebaseData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub noop: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub rebased_count: u64,
+    #[serde(default)]
+    pub working_copy: Option<String>,
+    #[serde(default)]
+    pub created_revisions: Vec<String>,
+    #[serde(default)]
+    pub conflicts: Vec<RevisionConflicts>,
+    #[serde(default)]
+    pub working_copy_changes: Vec<UndoFilePlan>,
+    #[serde(default)]
+    pub working_copy_summary: Option<WcDiffSummary>,
+}
+
+/// Payload of general `ord undo [--dry-run] --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UndoOpData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub target_op_id: Option<String>,
+    #[serde(default)]
+    pub target_op_type: String,
+    #[serde(default)]
+    pub working_copy: Option<String>,
+    #[serde(default)]
+    pub checkout: Option<CheckoutCounts>,
+    #[serde(default)]
+    pub working_copy_changes: Vec<UndoFilePlan>,
+    #[serde(default)]
+    pub working_copy_summary: Option<WcDiffSummary>,
+}
+
+/// Payload of `ord redo [--dry-run] --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RedoOpData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub target_op_id: Option<String>,
+    #[serde(default)]
+    pub target_op_type: String,
+    #[serde(default)]
+    pub working_copy: Option<String>,
+    #[serde(default)]
+    pub checkout: Option<CheckoutCounts>,
+    #[serde(default)]
+    pub working_copy_changes: Vec<UndoFilePlan>,
+    #[serde(default)]
+    pub working_copy_summary: Option<WcDiffSummary>,
+}
+
+/// Payload of `ord abandon [--dry-run] --json`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AbandonData {
+    #[serde(default)]
+    pub schema: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub op_id: Option<String>,
+    #[serde(default)]
+    pub abandoned_count: usize,
+    #[serde(default)]
+    pub replayed_descendants: usize,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+}
+
 /// Shorten a hex, digest (`sha384:...`), or change ID for compact terminal display.
 pub fn short_id(id: &str, len: usize) -> &str {
     let body = id.split_once(':').map_or(id, |(_, rest)| rest);

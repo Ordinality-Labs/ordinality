@@ -47,6 +47,12 @@ pub(super) fn validate_pref_value(
         PrefKey::DiffToolCmd => difftool::validate_tool_cmd(value),
         PrefKey::MergeTool => mergetool::validate_tool(value, existing_tool_cmd),
         PrefKey::MergeToolCmd => mergetool::validate_tool_cmd(value),
+        PrefKey::MergeReuseResolutions => {
+            if pqvcs_cli_core::repo::parse_bool_setting(value).is_none() {
+                return Err(bad(&key_str, "expected true or false"));
+            }
+            Ok(())
+        }
         PrefKey::LogDefaultRevset | PrefKey::RevsetTrunk | PrefKey::RevsetImmutableHeads => {
             if value.trim().is_empty() {
                 return Err(bad(&key_str, "revset cannot be empty"));
@@ -62,6 +68,7 @@ pub(super) fn validate_pref_value(
         | PrefKey::AgentDefaultTtl
         | PrefKey::AgentDefaultTimeout
         | PrefKey::AgentOnScopeViolation
+        | PrefKey::AgentRemoteActions
         | PrefKey::AgentDefaultScope
         | PrefKey::AgentDenyPaths
         | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
