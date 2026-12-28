@@ -7,9 +7,10 @@ use std::process::Command;
 use serde::de::DeserializeOwned;
 
 use crate::model::{
-    AgentListData, AgentShowData, BlameData, CliEnvelope, DiffData, EnvelopeError, EvologData,
-    FileListData, LogData, ProofShowData, RehearsePlanData, ResolveListData, StatusData,
-    UndoPlanData, VerifyData, ENVELOPE_SCHEMA,
+    AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
+    BranchListData, CliEnvelope, DescribeData, DiffData, EnvelopeError, EvologData, FileListData,
+    LogData, ProofShowData, RebaseData, RehearsePlanData, ResolveListData, RestoreData, SaveData,
+    SquashData, StatusData, SwitchData, UndoPlanData, VerifyData, ENVELOPE_SCHEMA,
 };
 
 /// Errors returned by [`OrdClient`] when invoking `ord --json`.
@@ -100,6 +101,7 @@ impl OrdClient {
             .arg("--lock-timeout")
             .arg(&self.lock_timeout)
             .arg("--no-pager")
+            .arg("--non-interactive")
             .arg("--json")
             .args(args)
             .output()
@@ -197,6 +199,169 @@ impl OrdClient {
     pub fn rehearse_plan(&self) -> Result<RehearsePlanData, ClientError> {
         self.call_json(&["rehearse", "plan"])
     }
+
+    /// Saves working-copy changes (`ord save -m <msg> [--dry-run] --json`).
+    pub fn save(&self, message: &str, dry_run: bool) -> Result<SaveData, ClientError> {
+        let mut args = vec!["save", "-m", message];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        self.call_json(&args)
+    }
+
+    /// Updates a revision description (`ord describe [-r <rev>] -m <msg> [--dry-run] --json`).
+    pub fn describe(
+        &self,
+        message: &str,
+        revision: Option<&str>,
+        dry_run: bool,
+    ) -> Result<DescribeData, ClientError> {
+        let mut args = vec!["describe"];
+        if let Some(rev) = revision {
+            args.push("-r");
+            args.push(rev);
+        }
+        args.push("-m");
+        args.push(message);
+        if dry_run {
+            args.push("--dry-run");
+        }
+        self.call_json(&args)
+    }
+
+    /// Lists local branches and active HEAD (`ord branch list --json`).
+    pub fn branch_list(&self) -> Result<BranchListData, ClientError> {
+        self.call_json(&["branch", "list"])
+    }
+
+    /// Creates a branch (`ord branch create [-r <rev>] -- <name> --json`).
+    pub fn branch_create(
+        &self,
+        name: &str,
+        revision: Option<&str>,
+    ) -> Result<BranchCreateData, ClientError> {
+        let mut args = vec!["branch", "create"];
+        if let Some(rev) = revision {
+            args.push("-r");
+            args.push(rev);
+        }
+        args.push("--");
+        args.push(name);
+        self.call_json(&args)
+    }
+
+    /// Deletes a branch (`ord branch delete -- <name> --json`).
+    pub fn branch_delete(&self, name: &str) -> Result<BranchDeleteData, ClientError> {
+        self.call_json(&["branch", "delete", "--", name])
+    }
+
+    /// Switches branches or detaches HEAD (`ord switch [flags] -- <target> --json`).
+    pub fn switch(&self, target: &str, opts: SwitchOptions) -> Result<SwitchData, ClientError> {
+        let mut args = vec!["switch"];
+        if opts.create {
+            args.push("-c");
+        }
+        if opts.detach {
+            args.push("--detach");
+        }
+        if opts.carry {
+            args.push("--carry");
+        }
+        if opts.discard {
+            args.push("--discard");
+        }
+        if opts.dry_run {
+            args.push("--dry-run");
+        }
+        args.push("--");
+        args.push(target);
+        self.call_json(&args)
+    }
+
+    /// Squashes a revision into its parent (`ord squash [-r <rev>] [-m <msg>] [--dry-run] --json`).
+    pub fn squash(
+        &self,
+        revision: Option<&str>,
+        message: Option<&str>,
+        dry_run: bool,
+    ) -> Result<SquashData, ClientError> {
+        let mut args = vec!["squash"];
+        if let Some(rev) = revision {
+            args.push("-r");
+            args.push(rev);
+        }
+        if let Some(msg) = message {
+            args.push("-m");
+            args.push(msg);
+        }
+        if dry_run {
+            args.push("--dry-run");
+        }
+        self.call_json(&args)
+    }
+
+    /// Rebases a revision onto a destination (`ord rebase [-r <rev>] -d <dest> [--dry-run] --json`).
+    pub fn rebase(
+        &self,
+        destination: &str,
+        revision: Option<&str>,
+        dry_run: bool,
+    ) -> Result<RebaseData, ClientError> {
+        let mut args = vec!["rebase"];
+        if let Some(rev) = revision {
+            args.push("-r");
+            args.push(rev);
+        }
+        args.push("-d");
+        args.push(destination);
+        if dry_run {
+            args.push("--dry-run");
+        }
+        self.call_json(&args)
+    }
+
+    /// Restores working-copy paths (`ord restore [--from <rev>] [--dry-run] [-- <paths>...] --json`).
+    pub fn restore(
+        &self,
+        from: Option<&str>,
+        paths: &[&str],
+        dry_run: bool,
+    ) -> Result<RestoreData, ClientError> {
+        let mut args = vec!["restore"];
+        if let Some(rev) = from {
+            args.push("--from");
+            args.push(rev);
+        }
+        if dry_run {
+            args.push("--dry-run");
+        }
+        if !paths.is_empty() {
+            args.push("--");
+            args.extend_from_slice(paths);
+        }
+        self.call_json(&args)
+    }
+
+    /// Abandons a revision (`ord abandon [--dry-run] -- <rev> --json`).
+    pub fn abandon(&self, revision: &str, dry_run: bool) -> Result<AbandonData, ClientError> {
+        let mut args = vec!["abandon"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        args.push("--");
+        args.push(revision);
+        self.call_json(&args)
+    }
+}
+
+/// Options for [`OrdClient::switch`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SwitchOptions {
+    pub create: bool,
+    pub detach: bool,
+    pub carry: bool,
+    pub discard: bool,
+    pub dry_run: bool,
 }
 
 /// Parses `ordinality.cli.v1` JSON from stdout or stderr.
