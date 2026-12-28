@@ -542,15 +542,42 @@ def validate_snapshot(
             errors.append(f"working tree is dirty ({dirty_count} modified/untracked files" + (f": {preview})" if preview else ")"))
     resolved_crates = workspace_crates
     crates = payload.get("crates")
-    if not isinstance(crates, list) or not all(isinstance(c, str) and c for c in crates):
-        errors.append("snapshot.crates must be a non-empty list of crate names")
-    elif repo_root is not None:
-        if resolved_crates is None:
-            resolved_crates = parse_crates_fn(repo_root)
-        if sorted(crates) != resolved_crates:
-            missing = sorted(set(resolved_crates) - set(crates))
-            extra = sorted(set(crates) - set(resolved_crates))
-            errors.append(f"snapshot.crates does not match Cargo.toml (missing={missing}, extra={extra})")
+    if isinstance(crates, list):
+        if not crates or not all(isinstance(c, str) and c for c in crates):
+            errors.append("snapshot.crates must be a non-empty list of crate names")
+        elif repo_root is not None:
+            if resolved_crates is None:
+                resolved_crates = parse_crates_fn(repo_root)
+            if sorted(crates) != resolved_crates:
+                missing = sorted(set(resolved_crates) - set(crates))
+                extra = sorted(set(crates) - set(resolved_crates))
+                errors.append(f"snapshot.crates does not match Cargo.toml (missing={missing}, extra={extra})")
+    elif isinstance(crates, dict):
+        count = crates.get("count")
+        sha256 = crates.get("sha256")
+        valid_count = isinstance(count, int) and not isinstance(count, bool) and count > 0
+        valid_sha = (
+            isinstance(sha256, str)
+            and len(sha256) == 64
+            and all(ch in "0123456789abcdef" for ch in sha256)
+        )
+        if not valid_count or not valid_sha:
+            errors.append("snapshot.crates summary must have positive integer 'count' and 64-char hex 'sha256'")
+        elif repo_root is not None:
+            import hashlib
+
+            if resolved_crates is None:
+                resolved_crates = parse_crates_fn(repo_root)
+            expected_crates = sorted(resolved_crates)
+            expected_count = len(expected_crates)
+            expected_sha = hashlib.sha256("\n".join(expected_crates).encode("utf-8")).hexdigest()
+            if count != expected_count or sha256 != expected_sha:
+                errors.append(
+                    f"snapshot.crates summary does not match Cargo.toml "
+                    f"(expected count={expected_count} sha256={expected_sha}, got count={count} sha256={sha256})"
+                )
+    else:
+        errors.append("snapshot.crates must be a non-empty list of crate names or a {count, sha256} summary")
     if (require_spannercg or "spannercg" in payload) and (require_spannercg or payload.get("spannercg") is not None):
         expected_sha = git.get("head_full") if isinstance(git, dict) and isinstance(git.get("head_full"), str) else None
         errors.extend(validate_spannercg_fn(payload.get("spannercg"), expected_commit_sha=expected_sha))
@@ -713,7 +740,7 @@ def parse_args_argparse(
     build_cmd.add_argument(
         "--compact",
         action="store_true",
-        help="Emit compact single-line JSON with no extra whitespace, cap git.recent_commits to 5 entries, and omit directory index sample lists.",
+        help="Emit compact single-line JSON with no extra whitespace, summarize crates by count/sha256, prune empty optional status/git fields, cap git.recent_commits to 5 entries, and omit directory index sample lists.",
     )
     build_cmd.add_argument(
         "--recent-commits",
