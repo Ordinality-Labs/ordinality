@@ -14,8 +14,8 @@ use crate::ops::test_support::TestDir;
 use crate::wc::state::Entry;
 use crate::wc::tree::tests::put_tree;
 use crate::wc::tree::{
-    build_tree, tree_stats_from_sorted_leaf_paths, validate_ord_tree_budget_cached, TreeCache,
-    TreeStats, TreeStatsIndex, MAX_DEPTH, MAX_ENTRIES, TREE_STATS_CACHE_FILE,
+    build_tree, tree_stats_from_sorted_leaf_paths, validate_ord_tree_budget_cached, ConflictState,
+    TreeCache, TreeStats, TreeStatsIndex, MAX_DEPTH, MAX_ENTRIES, TREE_STATS_CACHE_FILE,
 };
 
 struct ReadWriteCountingStore<'a> {
@@ -610,5 +610,66 @@ fn tree_stats_index_round_trip_cap_eviction_and_corruption_recovery() {
         recovered.get(&patched),
         Some(oracle_stats(&store, &patched)),
         "cold fallback should re-persist verified stats for subsequent commands"
+    );
+}
+
+#[test]
+fn tree_stats_index_v2_conflict_states_and_v1_degradation() {
+    let dir = TestDir::new();
+    let cache_path = dir.0.join(TREE_STATS_CACHE_FILE);
+
+    let id = |b: u8| ObjectId::of_encoded(HashAlgorithm::Sha384, &[b]);
+    let s = |e: usize| TreeStats::from_verified_parts(e, e.saturating_mul(8), 2).unwrap();
+
+    // 1. Round-trip all three conflict states (Unknown, Clean, Conflicted).
+    let mut idx = TreeStatsIndex::new(16);
+    idx.insert_with_conflict(id(1), s(10), ConflictState::Unknown);
+    idx.insert_with_conflict(id(2), s(20), ConflictState::Clean);
+    idx.insert_with_conflict(id(3), s(30), ConflictState::Conflicted);
+    // Inserting matching stats with Unknown must not clobber Clean.
+    idx.insert(id(2), s(20));
+    idx.save_to(&dir.0);
+
+    let mut reloaded = TreeStatsIndex::load_from(&cache_path, 16);
+    assert_eq!(reloaded.get(&id(1)), Some(s(10)));
+    assert_eq!(
+        reloaded.get_conflict_state(&id(1)),
+        Some(ConflictState::Unknown)
+    );
+    assert_eq!(reloaded.get(&id(2)), Some(s(20)));
+    assert_eq!(
+        reloaded.get_conflict_state(&id(2)),
+        Some(ConflictState::Clean)
+    );
+    assert_eq!(reloaded.get(&id(3)), Some(s(30)));
+    assert_eq!(
+        reloaded.get_conflict_state(&id(3)),
+        Some(ConflictState::Conflicted)
+    );
+
+    // 2. Valid v1 payload (ORDTST\x00\x01 with valid CRC32C) degrades cleanly to empty.
+    let mut v1_bytes = Vec::new();
+    v1_bytes.extend_from_slice(b"ORDTST\x00\x01");
+    v1_bytes.extend_from_slice(&1u32.to_le_bytes());
+    v1_bytes.push(0u8); // Sha384
+    v1_bytes.extend_from_slice(id(9).digest());
+    v1_bytes.extend_from_slice(&10u64.to_le_bytes());
+    v1_bytes.extend_from_slice(&80u64.to_le_bytes());
+    v1_bytes.extend_from_slice(&2u32.to_le_bytes());
+    let crc = pqvcs_kernel::crc32c(&v1_bytes);
+    v1_bytes.extend_from_slice(&crc.to_le_bytes());
+    fs::write(&cache_path, &v1_bytes).unwrap();
+    assert!(
+        TreeStatsIndex::load_from(&cache_path, 16).is_empty(),
+        "v1 tree-stats.cache must degrade cleanly to an empty index"
+    );
+
+    // 3. Recovery on next persist writes valid v2 cache.
+    idx.save_to(&dir.0);
+    let mut recovered = TreeStatsIndex::load_from(&cache_path, 16);
+    assert_eq!(recovered.len(), 3);
+    assert_eq!(
+        recovered.get_conflict_state(&id(2)),
+        Some(ConflictState::Clean)
     );
 }
