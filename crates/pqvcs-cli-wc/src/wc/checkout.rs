@@ -3184,22 +3184,22 @@ fn run_with_coalesced(
     if mode == Mode::Resume {
         transaction::note_resume_dirty_dirs(&mut ctx, &removals, &empty_dirs, &writes)?;
     }
+    let from_empty = from_root.entries().is_empty();
     if let Some(c) = coalesced {
         return transaction::finalize_coalesced(
             ctx,
             repo,
             from,
             to,
-            from_root.entries().is_empty(),
+            from_empty,
             (plan.to_saw_submodule, plan.to_saw_empty_dir),
             c,
         );
     }
     ctx.flush_dirty_dirs()?;
+    // Clear base_tree whenever left paths remain so scans flatten `to`.
     let synced = mode == Mode::Normal
-        && !plan.to_saw_submodule
-        && (ctx.old.base_tree.as_ref() == Some(from)
-            || (from_root.entries().is_empty() && ctx.old.records.is_empty()));
+        && plan::can_bind_base_tree(&ctx, from, from_empty, plan.to_saw_submodule);
     let (report, mut next, delta, cached_trees) =
         ctx.into_report_and_state(synced.then_some(to), plan.to_saw_empty_dir);
     if delta.is_some() || !next.has_on_disk_base() {
