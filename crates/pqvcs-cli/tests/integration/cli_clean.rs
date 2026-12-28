@@ -5,8 +5,9 @@ use std::path::Path;
 
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::{Entry, PathState, WcRecord, WcState};
+use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
 use pqvcs_cli_test_support::git::{git_ok, init_git_on_branch, ok_ord_in_process};
-use pqvcs_cli_test_support::{set_case_insensitive, stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::{set_case_insensitive, stderr, stdout, OrdHarness, TestDir};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::object::Blob;
@@ -408,4 +409,154 @@ fn clean_does_not_follow_dir_symlinks_inside_ignored_dirs() {
     assert!(!ord.work().join("ignored_dir").exists());
     assert!(target.join(".git/HEAD").exists());
     assert!(target.join("keep.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_force_leaves_symlink_targets_untouched_and_removes_ignored_dir_tree() {
+    use std::os::unix::fs::symlink;
+
+    let ord = init_no_git("clean-symlink-safety");
+    let external = TestDir::new("clean-symlink-external");
+    let external_file = external.path().join("secret.txt");
+    fs::write(&external_file, "do-not-delete\n").unwrap();
+
+    fs::write(ord.work().join(".gitignore"), "build/\n*.link\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "gitignore"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    // Ignored directory tree containing a symlink to an external directory.
+    let build_dir = ord.work().join("build");
+    fs::create_dir_all(&build_dir).unwrap();
+    fs::write(build_dir.join("local.txt"), "artifact\n").unwrap();
+    symlink(external.path(), build_dir.join("ext_dir_link")).unwrap();
+
+    // Top-level ignored symlinks pointing to external directory and file.
+    let top_dir_link = ord.work().join("top_dir.link");
+    let top_file_link = ord.work().join("top_file.link");
+    symlink(external.path(), &top_dir_link).unwrap();
+    symlink(&external_file, &top_file_link).unwrap();
+
+    let clean = ord.run_in_process(["clean", "--force"]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+
+    assert!(fs::symlink_metadata(&build_dir).is_err());
+    assert!(fs::symlink_metadata(&top_dir_link).is_err());
+    assert!(fs::symlink_metadata(&top_file_link).is_err());
+    assert_eq!(
+        fs::read_to_string(&external_file).unwrap(),
+        "do-not-delete\n",
+        "ord clean --force must never follow symlinks into external targets"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn clean_force_skips_windows_junction_and_removes_ignored_dir_with_nested_junction() {
+    use std::process::Command;
+
+    let ord = init_no_git("clean-windows-junction-safety");
+    let external = TestDir::new("clean-junction-external");
+    let external_file = external.path().join("secret.txt");
+    fs::write(&external_file, "do-not-delete\n").unwrap();
+
+    fs::write(ord.work().join(".gitignore"), "build/\ntop_junction\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "gitignore"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    let make_junction = |link: &Path, target: &Path| -> bool {
+        Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+
+    let top_junction = ord.work().join("top_junction");
+    if !make_junction(&top_junction, external.path()) {
+        return;
+    }
+
+    let build_dir = ord.work().join("build");
+    fs::create_dir_all(&build_dir).unwrap();
+    fs::write(build_dir.join("local.txt"), "artifact\n").unwrap();
+    let nested_junction = build_dir.join("nested_junction");
+    if !make_junction(&nested_junction, external.path()) {
+        let _ = fs::remove_dir(&top_junction);
+        return;
+    }
+
+    let clean = ord.run_in_process(["clean", "--force"]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+
+    assert!(
+        fs::symlink_metadata(&build_dir).is_err(),
+        "ignored directory tree containing nested junction must be removed"
+    );
+    assert!(
+        fs::symlink_metadata(&top_junction).is_ok(),
+        "top-level Windows junction must be skipped as ReparsePoint rather than failing fs::remove_file"
+    );
+    assert_eq!(
+        fs::read_to_string(&external_file).unwrap(),
+        "do-not-delete\n",
+        "ord clean --force must never delete files through Windows junctions"
+    );
+    let _ = fs::remove_dir(&top_junction);
+}
+
+#[test]
+fn clean_force_handles_oversized_and_non_regular_per_directory_gitignore() {
+    let ord = init_no_git("clean-oversized-gitignore");
+    fs::write(ord.work().join(".gitignore"), "*.log\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "gitignore"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    fs::write(ord.work().join("root_drop.log"), "drop\n").unwrap();
+
+    // Directory with an oversized `.gitignore` (> MAX_EXCLUDE_FILE_BYTES) must
+    // fail closed by being skipped rather than exhausting memory or dropping
+    // potential negation rules.
+    let oversized_dir = ord.work().join("oversized");
+    fs::create_dir_all(&oversized_dir).unwrap();
+    fs::File::create(oversized_dir.join(".gitignore"))
+        .unwrap()
+        .set_len(MAX_EXCLUDE_FILE_BYTES.saturating_add(1))
+        .unwrap();
+    fs::write(oversized_dir.join("keep.log"), "keep\n").unwrap();
+
+    // Sibling directory remains unaffected and is still cleaned.
+    let normal_dir = ord.work().join("normal");
+    fs::create_dir_all(&normal_dir).unwrap();
+    fs::write(normal_dir.join("drop.log"), "drop\n").unwrap();
+
+    // Non-regular `.gitignore` (e.g., symlink on Unix) is ignored without
+    // blocking or failing closed, so parent rules still apply.
+    #[cfg(unix)]
+    let symlink_gi_dir = {
+        use std::os::unix::fs::symlink;
+        let dir = ord.work().join("symlink_gi");
+        fs::create_dir_all(&dir).unwrap();
+        let target = ord.work().join("outside_gi_rules.txt");
+        fs::write(&target, "!drop.log\n").unwrap();
+        symlink(&target, dir.join(".gitignore")).unwrap();
+        fs::write(dir.join("drop.log"), "drop\n").unwrap();
+        dir
+    };
+
+    let clean = ord.run_in_process(["clean", "--force"]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+
+    assert!(!ord.work().join("root_drop.log").exists());
+    assert!(!normal_dir.join("drop.log").exists());
+    assert!(
+        oversized_dir.join("keep.log").exists(),
+        "directory with oversized .gitignore must be skipped (fail closed)"
+    );
+    #[cfg(unix)]
+    assert!(
+        !symlink_gi_dir.join("drop.log").exists(),
+        "non-regular symlink .gitignore must be ignored"
+    );
 }
