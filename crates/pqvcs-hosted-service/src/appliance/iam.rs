@@ -18,7 +18,9 @@ use pqvcs_wire::hosted_enrollment::{
 };
 use serde_json::{json, Value};
 
-use super::iam_license::{active_oidc_subjects, load_and_authorize_appliance_license};
+use super::iam_license::{
+    active_oidc_subjects, load_and_authorize_appliance_license, resolve_appliance_deployment_mode,
+};
 pub use super::iam_types::{
     ApplianceIamState, IssuedUserCredential, OidcExchangeResult, RegisterRepoOptions,
     RegisteredRepository, RevokeUserResult, DEFAULT_AUDIT_JSONL_REL, IAM_STATE_FILE,
@@ -358,7 +360,7 @@ fn register_repository_locked(
     state.repositories.push(record.clone());
     save_iam_state(appliance_dir, &state)?;
 
-    let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
+    let exporter = iam_audit_exporter(appliance_dir, &state.audit_jsonl_file);
     exporter.append_governance_event(
         opts.now_ms,
         "appliance-operator",
@@ -379,7 +381,7 @@ pub fn configure_oidc(appliance_dir: &Path, config: OidcConfig, now_ms: u64) -> 
         state.oidc = Some(config);
         save_iam_state(appliance_dir, &state)?;
 
-        let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
+        let exporter = iam_audit_exporter(appliance_dir, &state.audit_jsonl_file);
         exporter.append_governance_event(
             now_ms,
             "appliance-operator",
@@ -410,7 +412,7 @@ pub fn exchange_oidc_token(
 
     let Some(oidc) = snapshot.oidc.clone() else {
         let _ = with_iam_state_lock(appliance_dir, || {
-            let exporter = JsonlAuditExporter::new(appliance_dir.join(&snapshot.audit_jsonl_file));
+            let exporter = iam_audit_exporter(appliance_dir, &snapshot.audit_jsonl_file);
             let _ = exporter.append_governance_event(
                 now_ms,
                 "anonymous",
@@ -430,8 +432,7 @@ pub fn exchange_oidc_token(
         Ok(c) => c,
         Err(err) => {
             let _ = with_iam_state_lock(appliance_dir, || {
-                let exporter =
-                    JsonlAuditExporter::new(appliance_dir.join(&snapshot.audit_jsonl_file));
+                let exporter = iam_audit_exporter(appliance_dir, &snapshot.audit_jsonl_file);
                 let _ = exporter.append_governance_event(
                     now_ms,
                     "unverified-oidc",
@@ -450,8 +451,7 @@ pub fn exchange_oidc_token(
             Ok(res) => res,
             Err(err) => {
                 let _ = with_iam_state_lock(appliance_dir, || {
-                    let exporter =
-                        JsonlAuditExporter::new(appliance_dir.join(&snapshot.audit_jsonl_file));
+                    let exporter = iam_audit_exporter(appliance_dir, &snapshot.audit_jsonl_file);
                     let _ = exporter.append_governance_event(
                         now_ms,
                         &claims.subject,
@@ -490,7 +490,7 @@ pub fn exchange_oidc_token(
         client_key_pkcs8,
     ) = with_iam_state_lock(appliance_dir, || {
         let mut state = load_iam_state(appliance_dir)?;
-        let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
+        let exporter = iam_audit_exporter(appliance_dir, &state.audit_jsonl_file);
         let lock_fallback_scope = primary_scope_digest(&state)?;
         let Some(current_oidc) = state.oidc.clone() else {
             let _ = exporter.append_governance_event(
@@ -758,7 +758,7 @@ fn revoke_user_credential_locked(
     delete_expired_secret_files(appliance_dir, &expired_secret_files);
 
     let scope_digest = primary_scope_digest(&state)?;
-    let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
+    let exporter = iam_audit_exporter(appliance_dir, &state.audit_jsonl_file);
     exporter.append_governance_event(
         now_ms,
         subject_or_identity,
@@ -899,6 +899,14 @@ fn primary_scope_digest(state: &ApplianceIamState) -> Result<[u8; 48], String> {
         .first()
         .ok_or_else(|| "iam-state.json contains no registered repositories".to_owned())?;
     decode_fixed_hex::<48>(&first.scope_digest_hex, "scope_digest_hex")
+}
+
+fn iam_audit_exporter(appliance_dir: &Path, audit_jsonl_rel: &str) -> JsonlAuditExporter {
+    let exporter = JsonlAuditExporter::new(appliance_dir.join(audit_jsonl_rel));
+    match resolve_appliance_deployment_mode(appliance_dir) {
+        Ok(mode) => exporter.with_deployment_mode(mode),
+        Err(_) => exporter,
+    }
 }
 
 pub(super) fn load_service_config_json(appliance_dir: &Path) -> Result<Value, String> {

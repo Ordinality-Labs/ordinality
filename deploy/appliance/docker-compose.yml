@@ -31,11 +31,13 @@ services:
         condition: service_healthy
     environment:
       PQVCS_POSTGRES_URL: postgres://${POSTGRES_USER:-ordinality}:${POSTGRES_PASSWORD:-ordinality-change-me}@postgres:5432/${POSTGRES_DB:-ordinality}
+      APPLIANCE_LICENSE_FILE: ${APPLIANCE_LICENSE_FILE:-}
+      APPLIANCE_LOCAL_EVALUATION_PILOT: ${APPLIANCE_LOCAL_EVALUATION_PILOT:-false}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
         if [ ! -f /var/lib/ordinality/service-config.json ]; then
-          /usr/local/bin/pqvcs-appliance bootstrap \
+          set -- \
             --output-dir /var/lib/ordinality \
             --postgres-url "$$PQVCS_POSTGRES_URL" \
             --service-bind 0.0.0.0:8443 \
@@ -46,11 +48,23 @@ services:
             --backup-bind 0.0.0.0:8446 \
             --telemetry-bind 0.0.0.0:8447 \
             --target "${APPLIANCE_TARGET:-refs/heads/main}"
+          if [ -n "$$APPLIANCE_LICENSE_FILE" ]; then
+            if [ ! -f /run/ordinality-license/license.txt ] || [ ! -s /run/ordinality-license/license.txt ]; then
+              echo "ERR_LICENSE_MISSING: APPLIANCE_LICENSE_FILE is set but /run/ordinality-license/license.txt is missing or empty" >&2
+              exit 1
+            fi
+            set -- "$$@" --license-file /run/ordinality-license/license.txt
+          fi
+          if [ "$$APPLIANCE_LOCAL_EVALUATION_PILOT" = "true" ] || [ "$$APPLIANCE_LOCAL_EVALUATION_PILOT" = "1" ]; then
+            set -- "$$@" --local-evaluation-pilot
+          fi
+          /usr/local/bin/pqvcs-appliance bootstrap "$$@"
         else
           echo "Appliance already bootstrapped at /var/lib/ordinality/service-config.json"
         fi
     volumes:
       - appliance_state:/var/lib/ordinality
+      - ${APPLIANCE_LICENSE_FILE:-/dev/null}:/run/ordinality-license/license.txt:ro
     networks:
       - appliance_net
     restart: "no"
