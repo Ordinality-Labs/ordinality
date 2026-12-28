@@ -369,6 +369,20 @@ impl PackCache {
         Ok(self.lookup_hit(id, false)?.is_some())
     }
 
+    /// Checks whether `id` exists in fresh cached pack indexes without calling
+    /// `read_dir_stamp` or forcing a directory rescan on a miss.
+    pub(super) fn contains_cached(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        let current_gen = self.generation.load(Ordering::Acquire);
+        let index_state = self.current_index_state();
+        if index_state.initialized && index_state.cached_generation == current_gen {
+            return Ok(index_state.merged.contains(id));
+        }
+        if current_gen == 0 {
+            return Ok(false);
+        }
+        Ok(self.lookup_hit(id, false)?.is_some())
+    }
+
     /// Reads and verifies `id` from fresh cached pack indexes without calling
     /// `read_dir_stamp` or forcing a directory rescan on a miss.
     pub(super) fn get_cached(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, KernelError> {
