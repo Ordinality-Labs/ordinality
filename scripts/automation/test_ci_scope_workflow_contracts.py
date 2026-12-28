@@ -33,6 +33,17 @@ class CiScopeWorkflowContractsTest(
     CiScopeWorkflowActionsMixin,
     CiScopeTestBase,
 ):
+    _tracked_non_crate_check_scopes_cache: dict[str, dict[str, str]] | None = None
+
+    def _get_tracked_non_crate_check_scopes(self) -> dict[str, dict[str, str]]:
+        cls = type(self)
+        if cls._tracked_non_crate_check_scopes_cache is None:
+            tracked = [p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")]
+            cls._tracked_non_crate_check_scopes_cache = {
+                p: self.run_classify_stdin(f"{p}\n", mode="check", include_metadata=True) for p in tracked
+            }
+        return cls._tracked_non_crate_check_scopes_cache
+
     def test_classify_stdin_cache_pruning_scope(self) -> None:
         trigger_paths = (
             "scripts/prune-target-cache.py",
@@ -546,6 +557,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/check-no-path-attrs.py",
             "scripts/check-wildcard-reexports.py",
             "scripts/test_check_wildcard_reexports.py",
+            "scripts/wildcard-ratchet-baseline.json",
             "scripts/rust_lexer.py",
             "scripts/check-python-imports.py",
             "scripts/test_check_python_imports.py",
@@ -632,14 +644,13 @@ class CiScopeWorkflowContractsTest(
 
     def test_tracked_non_crate_files_allowlist_parity(self) -> None:
         graph = self._ci_scope_graph
-        tracked = [p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")]
-        self.assertGreater(len(tracked), 0)
+        tracked_scopes = self._get_tracked_non_crate_check_scopes()
+        self.assertGreater(len(tracked_scopes), 0)
 
         missing_from_allowlist: list[str] = []
         fail_closed_leaks: list[str] = []
         unexpected_allowlisted: list[str] = []
-        for path in tracked:
-            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+        for path, scoped in tracked_scopes.items():
             is_non_rust = scoped["rust"] == "false" and scoped["deps"] == "false" and scoped["binary_replay"] == "false"
             in_fail_closed = graph._matches_any(path, graph.FAIL_CLOSED_PATTERNS)
             in_allowlist = graph._matches_any(path, graph.NON_RUST_ALLOWLIST_PATTERNS)
@@ -769,10 +780,8 @@ class CiScopeWorkflowContractsTest(
         )
 
     def test_tracked_scripts_no_unlisted_fallthrough(self) -> None:
-        tracked_non_crate = [
-            p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")
-        ]
-        self.assertGreater(len(tracked_non_crate), 0)
+        tracked_scopes = self._get_tracked_non_crate_check_scopes()
+        self.assertGreater(len(tracked_scopes), 0)
 
         # Cross-OS Rust/workspace/tooling files outside crates/ that intentionally trigger
         # all three OS Rust lanes (with macos_specific=false).
@@ -794,11 +803,10 @@ class CiScopeWorkflowContractsTest(
             "scripts/generate_firewall_graph.py",
         }
         actual_all_os_fallthrough: set[str] = set()
-        for path in tracked_non_crate:
+        for path, scoped in tracked_scopes.items():
             # Artifact schemas are explicitly classified as all-OS Rust fixture paths.
             if fnmatch.fnmatchcase(path, "artifacts/*/*.schema.json"):
                 continue
-            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
             if (
                 scoped["linux_rust"] == "true"
                 and scoped["windows_rust"] == "true"

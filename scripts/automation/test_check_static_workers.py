@@ -641,6 +641,16 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         self.assertEqual(len(co_fw), 1, co_fw)
         self.assertIn("--metadata-path", co_fw[0])
         self.assertTrue(any(c[:1] == ["scripts/check-wildcard-reexports.py"] for c in co_py), co_py)
+        fault_compile_calls = [
+            c
+            for c in co_cargo
+            if c[:1] in (["nextest"], ["test"]) and "fault-injection" in c
+        ]
+        self.assertEqual(len(fault_compile_calls), 1, co_cargo)
+        self.assertNotIn("pqvcs-cli-core", fault_compile_calls[0])
+        self.assertNotIn("--lib", fault_compile_calls[0])
+        self.assertIn("pqvcs-cli", fault_compile_calls[0])
+        self.assertIn("fault_integration", fault_compile_calls[0])
 
         # 3. Failing background static step reports exact step name and exit code.
         fail_proc, _, _, _ = run_local([], fail_substr="check-no-path-attrs.py")
