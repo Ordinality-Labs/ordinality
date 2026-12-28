@@ -26,6 +26,7 @@ mod cli_rehearse;
 mod cli_rehearse_pairs;
 mod cli_rehearse_plan;
 mod cli_reshape;
+mod cli_resolution_cache;
 mod cli_resolve;
 mod cli_resolve_parity;
 #[cfg(unix)]

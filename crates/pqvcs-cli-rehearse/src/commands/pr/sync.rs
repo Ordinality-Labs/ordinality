@@ -22,6 +22,7 @@ use pqvcs_cli_engine::revset::{ancestors_of_bounded_cached, ancestors_of_cached}
 use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_remote_trunk};
 use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_cli_wc::wc::checkout;
+use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
 use pqvcs_cli_wc::wc::tree::TreeCache;
 use pqvcs_cli_wc::wc::tree_merge;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -56,6 +57,9 @@ pub struct PrSyncArgs {
     /// Print planned sync actions without fetching, mutating branches, pushing, or editing PRs.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
+    #[arg(long = "no-reuse-resolutions")]
+    pub no_reuse_resolutions: bool,
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
@@ -131,6 +135,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
             &[],
             &[],
             &[],
+            &[],
             &warnings,
         );
     }
@@ -160,7 +165,8 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         pruned,
         rebased,
         conflicts,
-    } = apply_local_sync(ctx, &trunk, &plan)?;
+        auto_resolved,
+    } = apply_local_sync(ctx, &trunk, &plan, args.no_reuse_resolutions)?;
 
     // Phase 4: push updated surviving branches and retarget open PR base branches.
     let surviving_heads: Vec<String> = plan
@@ -223,6 +229,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         &pushed,
         &retargeted,
         &conflicts,
+        &auto_resolved,
         &warnings,
     )
 }
@@ -337,12 +344,14 @@ struct LocalSyncOutcome {
     pruned: Vec<String>,
     rebased: Vec<String>,
     conflicts: Vec<String>,
+    auto_resolved: Vec<String>,
 }
 
 fn apply_local_sync(
     ctx: &RunContext,
     trunk: &str,
     plan: &[SyncBranchPlan],
+    no_reuse_resolutions: bool,
 ) -> Result<LocalSyncOutcome, CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = open_index_write(&repo)?;
@@ -370,6 +379,8 @@ fn apply_local_sync(
     let mut pruned = Vec::new();
     let mut rebased = Vec::new();
     let mut conflict_branches = Vec::new();
+    let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), no_reuse_resolutions);
 
     // Map branch name -> current ObjectId, updated as we rebase bottom-to-top.
     let mut branch_tips: HashMap<String, ObjectId> = view
@@ -440,11 +451,19 @@ fn apply_local_sync(
                 if new_parents == change.parents {
                     continue;
                 }
-                let (new_id, conflicts) =
-                    replay_revision(&mut cache, hash_alg, rev_id, &change, new_parents, now)?;
+                let (new_id, conflicts, auto_resolved) = replay_revision(
+                    &mut cache,
+                    hash_alg,
+                    rev_id,
+                    &change,
+                    new_parents,
+                    now,
+                    res_cache.as_ref(),
+                )?;
                 if !conflicts.is_empty() {
                     branch_had_conflict = true;
                 }
+                auto_resolved_paths.extend(auto_resolved);
                 rewritten.insert(rev_id.clone(), new_id.clone());
                 created.push(new_id);
             }
@@ -496,6 +515,7 @@ fn apply_local_sync(
             pruned,
             rebased,
             conflicts: conflict_branches,
+            auto_resolved: Vec::new(),
         });
     }
 
@@ -529,7 +549,7 @@ fn apply_local_sync(
                 .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                 .collect(),
         );
-        let (replayed_wc_id, _) = repo.with_store_batch(|batch| {
+        let (replayed_wc_id, _, wc_auto_resolved) = repo.with_store_batch(|batch| {
             let mut cache = TreeCache::new(batch);
             replay_revision(
                 &mut cache,
@@ -538,8 +558,10 @@ fn apply_local_sync(
                 &old_wc_change,
                 new_wc_parents,
                 now,
+                res_cache.as_ref(),
             )
         })?;
+        auto_resolved_paths.extend(wc_auto_resolved);
         let replayed_wc = load_change(repo.store(), &replayed_wc_id)?;
         next_wc_id = replayed_wc_id;
         next_wc_tree = replayed_wc.tree;
@@ -624,6 +646,12 @@ fn apply_local_sync(
         GitUnavailablePolicy::Fail,
     )?;
 
+    auto_resolved_paths.sort();
+    auto_resolved_paths.dedup();
+    let auto_resolved: Vec<String> = auto_resolved_paths
+        .iter()
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect();
     // Release write lock before returning to network phase.
     drop(signer);
     drop(idx);
@@ -632,6 +660,7 @@ fn apply_local_sync(
         pruned,
         rebased,
         conflicts: conflict_branches,
+        auto_resolved,
     })
 }
 
@@ -702,6 +731,7 @@ pub(super) fn plan_branch_replay(
     Ok(Some(to_replay))
 }
 
+#[allow(clippy::type_complexity)]
 fn replay_revision(
     cache: &mut TreeCache<'_>,
     hash_alg: HashAlgorithm,
@@ -709,22 +739,28 @@ fn replay_revision(
     old_change: &Change,
     new_parents: Vec<ObjectId>,
     now: u64,
-) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
+    resolution_cache: Option<&ResolutionCache>,
+) -> Result<(ObjectId, Vec<Vec<u8>>, Vec<Vec<u8>>), CliError> {
     let old_parent_tree =
         parents_tree(cache, hash_alg, &old_change.parents, ConflictOrigin::Rebase)?.tree;
     let new_parent_res = parents_tree(cache, hash_alg, &new_parents, ConflictOrigin::Rebase)?;
-    let (new_tree, conflicts) = if old_parent_tree == new_parent_res.tree {
-        (old_change.tree.clone(), new_parent_res.conflicts)
+    let (new_tree, conflicts, auto_resolved) = if old_parent_tree == new_parent_res.tree {
+        (
+            old_change.tree.clone(),
+            new_parent_res.conflicts,
+            Vec::new(),
+        )
     } else {
-        let merged = tree_merge::merge_trees_with_cache(
+        let merged = tree_merge::merge_trees_with_resolution_cache(
             cache,
             hash_alg,
             &old_parent_tree,
             &new_parent_res.tree,
             &old_change.tree,
             ConflictOrigin::Rebase,
+            resolution_cache,
         )?;
-        (merged.tree, merged.conflicts)
+        (merged.tree, merged.conflicts, merged.auto_resolved)
     };
 
     let new_change = Change {
@@ -736,7 +772,7 @@ fn replay_revision(
         time: now,
     };
     let new_id = cache.store().put(&new_change.encode()?)?;
-    Ok((new_id, conflicts))
+    Ok((new_id, conflicts, auto_resolved))
 }
 
 fn render_sync_dry_run(
@@ -800,6 +836,7 @@ fn render_sync_output(
     pushed: &[String],
     retargeted: &[RetargetOutcome],
     conflicts: &[String],
+    auto_resolved: &[String],
     warnings: &[String],
 ) -> Result<(), CliError> {
     if ctx.is_json() {
@@ -837,6 +874,10 @@ fn render_sync_output(
                 Json::Array(conflicts.iter().map(Json::text).collect()),
             ),
             (
+                "auto_resolved",
+                Json::Array(auto_resolved.iter().map(Json::text).collect()),
+            ),
+            (
                 "warnings",
                 Json::Array(warnings.iter().map(Json::text).collect()),
             ),
@@ -858,6 +899,9 @@ fn render_sync_output(
         }
         for branch in rebased {
             let _ = writeln!(out, "  rebased branch: {branch}");
+        }
+        for path in auto_resolved {
+            let _ = writeln!(out, "  auto-resolved from cache: {path}");
         }
         for branch in pushed {
             let _ = writeln!(out, "  pushed branch: {branch}");
