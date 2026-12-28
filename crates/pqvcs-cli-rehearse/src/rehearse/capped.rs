@@ -41,6 +41,12 @@ impl<'a> CappedStore<'a> {
     pub(crate) fn cap_reached(&self) -> bool {
         self.hit.get()
     }
+
+    /// Total distinct object bytes recorded by the overlay so far.
+    #[cfg(test)]
+    pub(crate) fn used_bytes(&self) -> u64 {
+        self.used.get()
+    }
 }
 
 impl ObjectStore for CappedStore<'_> {
