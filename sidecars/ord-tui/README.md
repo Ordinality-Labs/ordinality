@@ -51,6 +51,6 @@ cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- -C /path/to/repo --ord-
 | `m` (Conflicts tab) | Dry-run preview and confirm `ord resolve --mark-resolved` for selected path |
 | `u` (Agents tab) | Dry-run preview of `ord undo --run <id>` |
 | `u` (other tabs) / `U` | Dry-run preview of `ord undo` / `ord redo` |
-| `r` | Refresh all views |
+| `r` | Refresh active view |
 | `?` | Toggle help overlay |
-| `q` | Quit |
+| `q` / `Ctrl+C` | Quit |

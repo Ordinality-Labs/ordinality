@@ -165,8 +165,8 @@ pub fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("  t / m (on Conflicts)   : Resolve `--take <side>` / `--mark-resolved`"),
         Line::from("  u (on Agents)          : Dry-run preview of `ord undo --run`"),
         Line::from("  u (other tabs) / U     : Dry-run preview of `ord undo` / `ord redo`"),
-        Line::from("  r                      : Refresh all views"),
-        Line::from("  ? / Esc / q            : Toggle help / Cancel modal / Quit"),
+        Line::from("  r                      : Refresh active view"),
+        Line::from("  ? / Esc / q / Ctrl+C   : Toggle help / Cancel modal / Quit"),
     ];
     let help = Paragraph::new(lines)
         .block(Block::default().borders(Borders::ALL).title(" Help "))

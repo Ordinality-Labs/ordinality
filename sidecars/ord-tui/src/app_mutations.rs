@@ -89,7 +89,7 @@ impl App {
                     action: ConfirmAction::AgentUndo { run_id, plan },
                 }));
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_active_error(&err),
         }
     }
 
@@ -184,7 +184,7 @@ impl App {
                     action: PickerAction::SwitchBranch,
                 }));
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_active_error(&err),
         }
     }
 
@@ -215,7 +215,7 @@ impl App {
                     action: PickerAction::DeleteBranch,
                 }));
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_active_error(&err),
         }
     }
 
@@ -289,7 +289,7 @@ impl App {
                     action: ConfirmAction::Restore { path },
                 }));
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_active_error(&err),
         }
     }
 
@@ -360,7 +360,7 @@ impl App {
                     action: ConfirmAction::ResolveMarkResolved { path },
                 }));
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_active_error(&err),
         }
     }
 
@@ -391,7 +391,7 @@ impl App {
                     action: ConfirmAction::Undo,
                 }));
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_active_error(&err),
         }
     }
 
@@ -422,7 +422,7 @@ impl App {
                     action: ConfirmAction::Redo,
                 }));
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_active_error(&err),
         }
     }
 
@@ -472,7 +472,7 @@ impl App {
                     },
                 }));
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_active_error(&err),
         }
     }
 
@@ -505,7 +505,7 @@ impl App {
                     action: ConfirmAction::Squash { source, into },
                 }));
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_active_error(&err),
         }
     }
 
@@ -545,7 +545,7 @@ impl App {
                     },
                 }));
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_active_error(&err),
         }
     }
 
@@ -568,7 +568,7 @@ impl App {
                             res.summary.deleted
                         ));
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_active_error(&err),
                 }
             }
             PromptAction::Describe { revision } => {
@@ -580,7 +580,7 @@ impl App {
                             res.change_prefix, res.revision_prefix
                         ));
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_active_error(&err),
                 }
             }
             PromptAction::BranchCreate { revision } => {
@@ -597,7 +597,7 @@ impl App {
                             short_id(&res.revision, 12)
                         ));
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_active_error(&err),
                 }
             }
             PromptAction::LogRevset => {
@@ -618,7 +618,7 @@ impl App {
                             None => self.set_info("cleared log revset filter (showing --all)"),
                         }
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_active_error(&err),
                 }
             }
             PromptAction::SquashDest { source } => {
@@ -703,7 +703,7 @@ impl App {
                             short_id(op, 12)
                         ));
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_active_error(&err),
                 }
             }
         }
@@ -725,7 +725,7 @@ impl App {
                             short_id(op, 12)
                         ));
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_active_error(&err),
                 }
             }
             ConfirmAction::Restore { path } => {
@@ -735,7 +735,7 @@ impl App {
                         self.refresh_all();
                         self.set_info(format!("restored {path} (op {})", short_id(op, 12)));
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_active_error(&err),
                 }
             }
             ConfirmAction::Switch {
@@ -759,7 +759,7 @@ impl App {
                             short_id(&res.revision, 12)
                         ));
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_active_error(&err),
                 }
             }
             ConfirmAction::BranchDelete { name } => match self.client.branch_delete(&name) {
@@ -772,7 +772,7 @@ impl App {
                         short_id(op, 12)
                     ));
                 }
-                Err(err) => self.set_error(&err),
+                Err(err) => self.set_active_error(&err),
             },
             ConfirmAction::Squash { source, into } => {
                 match self
@@ -788,7 +788,7 @@ impl App {
                             res.dest_revision_prefix
                         ));
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_active_error(&err),
                 }
             }
             ConfirmAction::Rebase {
@@ -806,7 +806,7 @@ impl App {
                         ));
                     }
                 }
-                Err(err) => self.set_error(&err),
+                Err(err) => self.set_active_error(&err),
             },
             ConfirmAction::Undo => match self.client.undo(false) {
                 Ok(res) => {
@@ -818,7 +818,7 @@ impl App {
                         short_id(op, 12)
                     ));
                 }
-                Err(err) => self.set_error(&err),
+                Err(err) => self.set_active_error(&err),
             },
             ConfirmAction::Redo => match self.client.redo(false) {
                 Ok(res) => {
@@ -830,7 +830,7 @@ impl App {
                         short_id(op, 12)
                     ));
                 }
-                Err(err) => self.set_error(&err),
+                Err(err) => self.set_active_error(&err),
             },
             ConfirmAction::ResolveMarkResolved { path } => {
                 match self.client.resolve_mark_resolved(&path, false) {
@@ -839,7 +839,7 @@ impl App {
                         self.refresh_all();
                         self.set_info(format!("marked {path} resolved (op {})", short_id(op, 12)));
                     }
-                    Err(err) => self.set_error(&err),
+                    Err(err) => self.set_active_error(&err),
                 }
             }
         }

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::client::{ClientError, OrdClient};
 use crate::graph::render_graph_prefixes;
@@ -47,6 +47,20 @@ impl Tab {
             Self::Conflicts => "6:Conflicts",
             Self::Agents => "7:Agents",
             Self::ProofAndWaves => "8:Proof/Waves",
+        }
+    }
+
+    /// Compact tab title used on narrow terminals (e.g., 80 columns).
+    pub const fn compact_title(self) -> &'static str {
+        match self {
+            Self::Status => "1:Status",
+            Self::Log => "2:Log",
+            Self::Diff => "3:Diff",
+            Self::Blame => "4:Blame",
+            Self::Evolog => "5:Evo",
+            Self::Conflicts => "6:Conf",
+            Self::Agents => "7:Agents",
+            Self::ProofAndWaves => "8:Proof",
         }
     }
 
@@ -96,6 +110,9 @@ pub struct App {
     pub should_quit: bool,
     pub show_help: bool,
     pub banner: Option<Banner>,
+    pub fatal_error_locked: bool,
+    pub loaded_tabs: [bool; 8],
+    pub pane_error_counts: [usize; 8],
 
     pub status: StatusData,
     pub status_selected: usize,
@@ -135,7 +152,7 @@ pub struct App {
 }
 
 impl App {
-    /// Creates a new `App` bound to `client` and performs an initial read-only refresh.
+    /// Creates a new `App` bound to `client` and loads only the initial Status pane.
     pub fn new(client: OrdClient, proof_bundle_path: Option<PathBuf>) -> Self {
         let mut app = Self {
             client,
@@ -144,6 +161,9 @@ impl App {
             should_quit: false,
             show_help: false,
             banner: None,
+            fatal_error_locked: false,
+            loaded_tabs: [false; 8],
+            pane_error_counts: [0; 8],
             status: StatusData::default(),
             status_selected: 0,
             log: LogData::default(),
@@ -173,16 +193,48 @@ impl App {
             rehearse_error: None,
             proof_scroll: 0,
         };
-        app.refresh_all();
+        app.ensure_tab_loaded(Tab::Status);
         app
     }
 
-    pub(crate) fn set_error(&mut self, err: &ClientError) {
+    fn is_fatal_error(err: &ClientError) -> bool {
+        matches!(
+            err.kind(),
+            "no_repository"
+                | "not_a_repository"
+                | "spawn_failed"
+                | "repo_corrupt"
+                | "unsupported_format"
+        )
+    }
+
+    /// Returns the recorded error count for a specific pane.
+    pub fn pane_error_count(&self, tab: Tab) -> usize {
+        self.pane_error_counts[tab.index()]
+    }
+
+    /// Returns the total error count recorded across all panes.
+    pub fn total_error_count(&self) -> usize {
+        self.pane_error_counts.iter().sum()
+    }
+
+    pub(crate) fn set_active_error(&mut self, err: &ClientError) {
+        self.set_error(self.active_tab, err);
+    }
+
+    pub(crate) fn set_error(&mut self, tab: Tab, err: &ClientError) {
+        self.pane_error_counts[tab.index()] = self.pane_error_counts[tab.index()].saturating_add(1);
+        if self.fatal_error_locked {
+            return;
+        }
         self.banner = Some(Banner {
             is_error: true,
             message: err.to_string(),
             hint: err.hint().map(str::to_owned),
         });
+        if Self::is_fatal_error(err) {
+            self.fatal_error_locked = true;
+        }
     }
 
     pub(crate) fn set_info(&mut self, message: impl Into<String>) {
@@ -193,59 +245,91 @@ impl App {
         });
     }
 
+    /// Switches to `tab` and lazily loads its data on first visit.
+    pub fn select_tab(&mut self, tab: Tab) {
+        self.active_tab = tab;
+        self.ensure_tab_loaded(tab);
+    }
+
+    /// Ensures `tab` has been loaded at least once, caching its data until refreshed.
+    pub fn ensure_tab_loaded(&mut self, tab: Tab) {
+        if !self.loaded_tabs[tab.index()] {
+            self.refresh_tab(tab);
+        }
+    }
+
+    /// Refreshes only the specified read-only pane via `ord --json`.
+    pub fn refresh_tab(&mut self, tab: Tab) {
+        self.loaded_tabs[tab.index()] = true;
+        match tab {
+            Tab::Status => self.refresh_status(),
+            Tab::Log => self.refresh_log(),
+            Tab::Diff => self.refresh_diff(None, None, "working copy (@)"),
+            Tab::Blame => self.refresh_files(),
+            Tab::Evolog => {
+                let target = self.evolog_target.clone();
+                self.refresh_evolog(&target);
+            }
+            Tab::Conflicts => self.refresh_conflicts(),
+            Tab::Agents => self.refresh_agents(),
+            Tab::ProofAndWaves => self.refresh_proof_and_waves(),
+        }
+    }
+
     /// Refreshes all read-only panes via `ord --json`.
     pub fn refresh_all(&mut self) {
         self.banner = None;
-        self.refresh_status();
-        self.refresh_log();
-        self.refresh_diff(None, None, "working copy (@)");
-        self.refresh_files();
-        self.refresh_evolog("@");
-        self.refresh_conflicts();
-        self.refresh_agents();
-        self.refresh_proof_and_waves();
+        self.fatal_error_locked = false;
+        self.pane_error_counts = [0; 8];
+        for tab in Tab::ALL {
+            self.refresh_tab(tab);
+        }
     }
 
     pub fn refresh_status(&mut self) {
         match self.client.status() {
             Ok(data) => {
+                self.pane_error_counts[Tab::Status.index()] = 0;
                 self.status = data;
                 if self.status_selected >= self.status.changes.len() {
                     self.status_selected = self.status.changes.len().saturating_sub(1);
                 }
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_error(Tab::Status, &err),
         }
     }
 
     pub fn refresh_log(&mut self) {
         match self.client.log_revset(self.log_revset.as_deref(), 100) {
             Ok(data) => {
+                self.pane_error_counts[Tab::Log.index()] = 0;
                 self.log_graph_prefixes = render_graph_prefixes(&data.revisions);
                 self.log = data;
                 if self.log_selected >= self.log.revisions.len() {
                     self.log_selected = self.log.revisions.len().saturating_sub(1);
                 }
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_error(Tab::Log, &err),
         }
     }
 
     pub fn refresh_diff(&mut self, rev: Option<&str>, path: Option<&str>, label: &str) {
         match self.client.diff(rev, path) {
             Ok(data) => {
+                self.pane_error_counts[Tab::Diff.index()] = 0;
                 self.diff = data;
                 self.diff_selected = 0;
                 self.diff_scroll = 0;
                 self.diff_target_label = label.to_owned();
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_error(Tab::Diff, &err),
         }
     }
 
     pub fn refresh_files(&mut self) {
         match self.client.file_list() {
             Ok(data) => {
+                self.pane_error_counts[Tab::Blame.index()] = 0;
                 self.files = data;
                 if self.blame_file_selected >= self.files.files.len() {
                     self.blame_file_selected = self.files.files.len().saturating_sub(1);
@@ -255,7 +339,7 @@ impl App {
                     self.load_blame(&path);
                 }
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_error(Tab::Blame, &err),
         }
     }
 
@@ -265,7 +349,7 @@ impl App {
                 self.blame = data;
                 self.blame_scroll = 0;
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_error(Tab::Blame, &err),
         }
     }
 
@@ -273,35 +357,38 @@ impl App {
         self.evolog_target = target.to_owned();
         match self.client.evolog(target) {
             Ok(data) => {
+                self.pane_error_counts[Tab::Evolog.index()] = 0;
                 self.evolog = data;
                 self.evolog_selected = 0;
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_error(Tab::Evolog, &err),
         }
     }
 
     pub fn refresh_conflicts(&mut self) {
         match self.client.conflicts() {
             Ok(data) => {
+                self.pane_error_counts[Tab::Conflicts.index()] = 0;
                 self.conflicts = data;
                 if self.conflict_selected >= self.conflicts.conflicts.len() {
                     self.conflict_selected = self.conflicts.conflicts.len().saturating_sub(1);
                 }
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_error(Tab::Conflicts, &err),
         }
     }
 
     pub fn refresh_agents(&mut self) {
         match self.client.agent_list() {
             Ok(data) => {
+                self.pane_error_counts[Tab::Agents.index()] = 0;
                 self.agents = data;
                 if self.agent_selected >= self.agents.runs.len() {
                     self.agent_selected = self.agents.runs.len().saturating_sub(1);
                 }
                 self.load_selected_agent_detail();
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_error(Tab::Agents, &err),
         }
     }
 
@@ -313,19 +400,20 @@ impl App {
         let run_id = run.run_id.clone();
         match self.client.agent_show(&run_id) {
             Ok(detail) => self.agent_detail = Some(detail),
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_error(Tab::Agents, &err),
         }
     }
 
     pub fn refresh_proof_and_waves(&mut self) {
+        self.pane_error_counts[Tab::ProofAndWaves.index()] = 0;
         match self.client.verify() {
             Ok(data) => self.verify = Some(data),
-            Err(err) => self.set_error(&err),
+            Err(err) => self.set_error(Tab::ProofAndWaves, &err),
         }
         if let Some(path) = self.proof_bundle_path.clone() {
             match self.client.proof_show(&path) {
                 Ok(data) => self.proof_show = Some(data),
-                Err(err) => self.set_error(&err),
+                Err(err) => self.set_error(Tab::ProofAndWaves, &err),
             }
         }
         match self.client.rehearse_plan() {
@@ -346,6 +434,13 @@ impl App {
 
     /// Handles a single keyboard event.
     pub fn handle_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
+        {
+            self.should_quit = true;
+            return;
+        }
+
         if self.modal.is_some() {
             self.handle_modal_key(key);
             return;
@@ -365,21 +460,27 @@ impl App {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char('?') => self.show_help = true,
             KeyCode::Char('r') => {
-                self.refresh_all();
+                self.banner = None;
+                self.fatal_error_locked = false;
+                self.pane_error_counts[self.active_tab.index()] = 0;
+                self.refresh_tab(self.active_tab);
                 if self.banner.is_none() {
-                    self.set_info("refreshed from ord --json");
+                    self.set_info(format!(
+                        "refreshed {} from ord --json",
+                        self.active_tab.title()
+                    ));
                 }
             }
-            KeyCode::Tab => self.active_tab = self.active_tab.next(),
-            KeyCode::BackTab => self.active_tab = self.active_tab.prev(),
-            KeyCode::Char('1') => self.active_tab = Tab::Status,
-            KeyCode::Char('2') => self.active_tab = Tab::Log,
-            KeyCode::Char('3') => self.active_tab = Tab::Diff,
-            KeyCode::Char('4') => self.active_tab = Tab::Blame,
-            KeyCode::Char('5') => self.active_tab = Tab::Evolog,
-            KeyCode::Char('6') => self.active_tab = Tab::Conflicts,
-            KeyCode::Char('7') => self.active_tab = Tab::Agents,
-            KeyCode::Char('8') => self.active_tab = Tab::ProofAndWaves,
+            KeyCode::Tab => self.select_tab(self.active_tab.next()),
+            KeyCode::BackTab => self.select_tab(self.active_tab.prev()),
+            KeyCode::Char('1') => self.select_tab(Tab::Status),
+            KeyCode::Char('2') => self.select_tab(Tab::Log),
+            KeyCode::Char('3') => self.select_tab(Tab::Diff),
+            KeyCode::Char('4') => self.select_tab(Tab::Blame),
+            KeyCode::Char('5') => self.select_tab(Tab::Evolog),
+            KeyCode::Char('6') => self.select_tab(Tab::Conflicts),
+            KeyCode::Char('7') => self.select_tab(Tab::Agents),
+            KeyCode::Char('8') => self.select_tab(Tab::ProofAndWaves),
             KeyCode::Down | KeyCode::Char('j') => self.move_down(),
             KeyCode::Up | KeyCode::Char('k') => self.move_up(),
             KeyCode::PageDown => self.scroll_detail_down(10),
@@ -533,6 +634,7 @@ impl App {
                 if let Some(change) = self.status.changes.get(self.status_selected) {
                     let path = change.path.clone();
                     let label = format!("working copy: {path}");
+                    self.loaded_tabs[Tab::Diff.index()] = true;
                     self.refresh_diff(None, Some(&path), &label);
                     self.active_tab = Tab::Diff;
                 }
@@ -541,6 +643,7 @@ impl App {
                 if let Some(rev) = self.log.revisions.get(self.log_selected) {
                     let rev_id = rev.revision.clone();
                     let label = format!("revision {}", crate::model::short_id(&rev_id, 12));
+                    self.loaded_tabs[Tab::Diff.index()] = true;
                     self.refresh_diff(Some(&rev_id), None, &label);
                     self.active_tab = Tab::Diff;
                 }
@@ -555,6 +658,19 @@ impl App {
             && let Some(change) = self.status.changes.get(self.status_selected)
         {
             let path = change.path.clone();
+            if !self.loaded_tabs[Tab::Blame.index()] {
+                self.loaded_tabs[Tab::Blame.index()] = true;
+                match self.client.file_list() {
+                    Ok(data) => {
+                        self.pane_error_counts[Tab::Blame.index()] = 0;
+                        self.files = data;
+                    }
+                    Err(err) => self.set_error(Tab::Blame, &err),
+                }
+            }
+            if let Some(idx) = self.files.files.iter().position(|f| f == &path) {
+                self.blame_file_selected = idx;
+            }
             self.load_blame(&path);
             self.active_tab = Tab::Blame;
         }
@@ -565,6 +681,7 @@ impl App {
             && let Some(rev) = self.log.revisions.get(self.log_selected)
         {
             let rev_id = rev.revision.clone();
+            self.loaded_tabs[Tab::Evolog.index()] = true;
             self.refresh_evolog(&rev_id);
             self.active_tab = Tab::Evolog;
         }

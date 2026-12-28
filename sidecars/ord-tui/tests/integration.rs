@@ -57,8 +57,8 @@ fn run_ord(ord: &Path, cwd: &Path, key_dir: &Path, args: &[&str]) {
     );
 }
 
-fn render_to_string(app: &App) -> String {
-    let backend = TestBackend::new(120, 32);
+fn render_to_string_at(app: &App, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     terminal
         .draw(|frame| ui::draw(frame, app))
@@ -72,6 +72,10 @@ fn render_to_string(app: &App) -> String {
         out.push('\n');
     }
     out
+}
+
+fn render_to_string(app: &App) -> String {
+    render_to_string_at(app, 120, 32)
 }
 
 #[test]
@@ -150,18 +154,18 @@ fn tui_renders_live_repo_and_handles_dry_run_first_agent_undo() {
     assert!(status_screen.contains("Ordinality TUI"));
     assert!(status_screen.contains("hello.txt"));
 
-    // 2. Log tab renders revision graph and initial commit
-    app.active_tab = Tab::Log;
+    // 2. Log tab renders revision graph and initial commit (loaded lazily on first visit)
+    app.select_tab(Tab::Log);
     let log_screen = render_to_string(&app);
     assert!(log_screen.contains("initial commit"));
 
     // 3. Diff tab renders unified diff hunks
-    app.active_tab = Tab::Diff;
+    app.select_tab(Tab::Diff);
     let diff_screen = render_to_string(&app);
     assert!(diff_screen.contains("hello.txt"));
 
     // 4. Blame tab renders per-line Change IDs and content (and navigates across files)
-    app.active_tab = Tab::Blame;
+    app.select_tab(Tab::Blame);
     let blame_screen_0 = render_to_string(&app);
     assert!(blame_screen_0.contains("agent change"));
     app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
@@ -169,17 +173,17 @@ fn tui_renders_live_repo_and_handles_dry_run_first_agent_undo() {
     assert!(blame_screen_1.contains("line one"));
 
     // 5. Evolog tab renders evolution entries
-    app.active_tab = Tab::Evolog;
+    app.select_tab(Tab::Evolog);
     let evolog_screen = render_to_string(&app);
     assert!(evolog_screen.contains("Evolution Log"));
 
     // 6. Conflicts tab renders clean state
-    app.active_tab = Tab::Conflicts;
+    app.select_tab(Tab::Conflicts);
     let conflicts_screen = render_to_string(&app);
     assert!(conflicts_screen.contains("No active conflicts"));
 
     // 7. Agents tab lists demo-agent and supports dry-run-first undo
-    app.active_tab = Tab::Agents;
+    app.select_tab(Tab::Agents);
     assert_eq!(app.agents.runs.len(), 1);
     let agents_screen = render_to_string(&app);
     assert!(agents_screen.contains("demo-agent"));
@@ -207,9 +211,16 @@ fn tui_renders_live_repo_and_handles_dry_run_first_agent_undo() {
     );
 
     // 8. Proof & Waves tab renders offline verification PASS
-    app.active_tab = Tab::ProofAndWaves;
+    app.select_tab(Tab::ProofAndWaves);
     let proof_screen = render_to_string(&app);
     assert!(proof_screen.contains("Offline Repository Verification: PASS"));
+
+    // Also verify 80x24 rendering shows all 8 tabs including tabs 7 and 8
+    let narrow_screen = render_to_string_at(&app, 80, 24);
+    assert!(
+        narrow_screen.contains("7:Agents") && narrow_screen.contains("8:Proof"),
+        "expected tabs 7 and 8 to remain visible at 80x24:\n{narrow_screen}"
+    );
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -375,12 +386,12 @@ fn tui_sanitizes_control_and_bidi_sequences_in_live_repo() {
 
     // Render every tab and assert zero raw control or bidi characters appear in any cell.
     for tab in Tab::ALL {
-        app.active_tab = tab;
+        app.select_tab(tab);
         let _ = render_and_assert_safe(&app, 180, 40);
     }
 
     // Diff tab must contain literal hex escapes and expanded tabs.
-    app.active_tab = Tab::Diff;
+    app.select_tab(Tab::Diff);
     let diff_screen = render_and_assert_safe(&app, 180, 40);
     assert!(
         diff_screen.contains("\\x1b]0;ORD_TUI_MARKER\\x07"),
@@ -396,7 +407,7 @@ fn tui_sanitizes_control_and_bidi_sequences_in_live_repo() {
     );
 
     // Blame tab: select the bidi file and check rendered blame lines and file list.
-    app.active_tab = Tab::Blame;
+    app.select_tab(Tab::Blame);
     if let Some(idx) = app.files.files.iter().position(|f| f == bidi_name) {
         app.blame_file_selected = idx;
         app.load_blame(bidi_name);
@@ -437,6 +448,9 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
             message: format!("err {payload}"),
             hint: Some(format!("hint {payload}")),
         }),
+        fatal_error_locked: false,
+        loaded_tabs: [true; 8],
+        pane_error_counts: [0; 8],
         status: StatusData {
             working_copy: format!("wc_{payload}"),
             working_copy_prefix: format!("wcp_{payload}"),

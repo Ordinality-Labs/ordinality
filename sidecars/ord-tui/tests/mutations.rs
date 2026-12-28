@@ -494,7 +494,7 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
     );
 
     let mut app = App::new(client, None);
-    app.active_tab = Tab::Conflicts;
+    app.select_tab(Tab::Conflicts);
     assert_eq!(
         app.conflicts.conflicts.len(),
         1,
