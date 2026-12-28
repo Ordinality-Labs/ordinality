@@ -202,7 +202,11 @@ fn doctor_detects_all_seven_orphan_classes_and_never_mutates_ord() {
         // Class 5: Interrupted Git export marker (`.ord/git/export-pending`).
         let git_meta = repo.dir().join("git");
         fs::create_dir_all(&git_meta).unwrap();
-        fs::write(git_meta.join("export-pending"), b"pending").unwrap();
+        fs::write(
+            git_meta.join("export-pending"),
+            format!("sync = {}\nfrom = none\n", rescue_tree_id.render()),
+        )
+        .unwrap();
 
         // Class 7: Stale unknown run lock + foreign/missing linked workspace root.
         let stale_run_dir = repo

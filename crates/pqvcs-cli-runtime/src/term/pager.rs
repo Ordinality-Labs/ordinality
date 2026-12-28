@@ -96,9 +96,12 @@ impl PagedWriter {
         if matches!(self.target, PagedTarget::PendingPager { .. }) {
             let prev = std::mem::replace(&mut self.target, PagedTarget::Closed);
             if let PagedTarget::PendingPager { program, args } = prev {
-                let mut command = crate::executable::command_for(OsStr::new(&program), None);
-                command.args(&args).stdin(Stdio::piped());
-                if let Ok(mut child) = command.spawn() {
+                let spawned = crate::executable::command_for_script(OsStr::new(&program), None)
+                    .and_then(|mut command| {
+                        command.args(&args).stdin(Stdio::piped());
+                        command.spawn()
+                    });
+                if let Ok(mut child) = spawned {
                     if let Some(stdin) = child.stdin.take() {
                         self.target = PagedTarget::Pager {
                             child,
@@ -152,6 +155,56 @@ impl PagedWriter {
                     Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
                         self.close_pager_child();
                         Ok(())
+                    }
+                    Err(e) => {
+                        let program = self.close_pager_child().unwrap_or_default();
+                        Err(CliError::Io {
+                            path: PathBuf::from(program),
+                            source: e,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes `text` to the underlying sink and flushes immediately so
+    /// downstream pipe closures (`BrokenPipe`) are observed promptly.
+    ///
+    /// Returns `Ok(true)` if the caller should continue streaming, or
+    /// `Ok(false)` if output stopped cleanly (quiet mode or `BrokenPipe`).
+    pub fn write_chunk(&mut self, text: &str) -> Result<bool, CliError> {
+        if text.is_empty() {
+            return Ok(!self.is_closed());
+        }
+        self.write_str(text)?;
+        match &mut self.target {
+            PagedTarget::Quiet | PagedTarget::Closed => Ok(false),
+            PagedTarget::Buffer(_) | PagedTarget::PendingPager { .. } => Ok(true),
+            PagedTarget::DirectStdout(out) => match out.flush() {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                    self.target = PagedTarget::Closed;
+                    Ok(false)
+                }
+                Err(e) => {
+                    self.target = PagedTarget::Closed;
+                    Err(CliError::Io {
+                        path: PathBuf::from("standard output"),
+                        source: e,
+                    })
+                }
+            },
+            PagedTarget::Pager { stdin, .. } => {
+                let flush_res = match stdin.as_mut() {
+                    Some(w) => w.flush(),
+                    None => Ok(()),
+                };
+                match flush_res {
+                    Ok(()) => Ok(true),
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                        self.close_pager_child();
+                        Ok(false)
                     }
                     Err(e) => {
                         let program = self.close_pager_child().unwrap_or_default();
@@ -445,3 +498,6 @@ pub(super) fn try_run_pager(program: &str, args: &[String], text: &str) -> Resul
     let _ = child.wait();
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests;

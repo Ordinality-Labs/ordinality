@@ -151,6 +151,7 @@ E5_BINARY_REPLAY_PATTERNS = (
 # secondary-lane expansion when paired with a scoped crate change.
 NON_RUST_ALLOWLIST_PATTERNS = (
     ".github/workflows/*",
+    "book.toml",
     "docs/*",
     "*.md",
     ".kiro/*",
@@ -241,6 +242,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-cli-docs-coverage.py",
     "scripts/check_cli_docs_coverage.py",
     "scripts/cli_docs_parity.py",
+    "scripts/cli_docs_drift.py",
     "scripts/artifact_schema_fixtures.py",
     "scripts/test_artifact_schemas.py",
     "scripts/test_artifact_schemas_batch.py",
@@ -261,12 +263,9 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "packaging/homebrew/*",
     "pyproject.toml",
     "scripts/__init__.py",
-    "scripts/release_workflow_test_support.py",
     "scripts/render-homebrew-formula.py",
     "scripts/render_homebrew_formula.py",
     "scripts/fetch-release-binary.sh",
-    "scripts/test_preview_release.py",
-    "scripts/test_release_distribution.py",
     "sidecars/ord-tui/*",
     "sidecars/sentry-telemetry/*",
 )

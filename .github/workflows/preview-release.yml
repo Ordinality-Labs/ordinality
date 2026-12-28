@@ -124,10 +124,15 @@ jobs:
               export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
               ;;
           esac
-          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
           "./target/${TARGET}/release-dist/ord" --version
           "./target/${TARGET}/release-dist/ord" hosted --help | grep -Fq "login"
           "./target/${TARGET}/release-dist/pqvcs-sign" --version
+          sign_json="$("./target/${TARGET}/release-dist/pqvcs-sign" --version --json)"
+          printf '%s\n' "$sign_json"
+          grep -Fq '"https_transport":true' <<< "$sign_json"
+          cargo build --locked --release --manifest-path sidecars/ord-tui/Cargo.toml --target "$TARGET" --bin ord-tui
+          "./sidecars/ord-tui/target/${TARGET}/release/ord-tui" --help >/dev/null
       - name: Verify Linux ELF stripping, RELR packing, and size
         shell: bash
         env:
@@ -148,9 +153,14 @@ jobs:
               exit 1
             fi
           done
+          ord_size="$(wc -c < "target/${TARGET}/release-dist/ord")"
+          if [ "$ord_size" -gt 15728640 ]; then
+            echo "::error::ord release-dist binary size regression: ${ord_size} bytes (limit 15728640)" >&2
+            exit 1
+          fi
           sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
-          if [ "$sign_size" -gt 4456448 ]; then
-            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 4456448)" >&2
+          if [ "$sign_size" -gt 5505024 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 5505024)" >&2
             exit 1
           fi
       - name: Package Linux archives
@@ -161,7 +171,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf dist-linux stage
-          mkdir -p dist-linux stage/ord stage/pqvcs-sign
+          mkdir -p dist-linux stage/ord stage/pqvcs-sign stage/ord-tui
           install -m 0755 "target/${TARGET}/release-dist/ord" stage/ord/ord
           install -m 0644 LICENSE stage/ord/LICENSE
           install -m 0644 NOTICE stage/ord/NOTICE
@@ -172,7 +182,12 @@ jobs:
           install -m 0644 NOTICE stage/pqvcs-sign/NOTICE
           tar -C stage/pqvcs-sign -czf "dist-linux/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
 
-          sha256sum "dist-linux/ord-${TAG}-${TARGET}.tar.gz" "dist-linux/pqvcs-sign-${TAG}-${TARGET}.tar.gz"
+          install -m 0755 "sidecars/ord-tui/target/${TARGET}/release/ord-tui" stage/ord-tui/ord-tui
+          install -m 0644 LICENSE stage/ord-tui/LICENSE
+          install -m 0644 NOTICE stage/ord-tui/NOTICE
+          tar -C stage/ord-tui -czf "dist-linux/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui LICENSE NOTICE
+
+          sha256sum "dist-linux/ord-${TAG}-${TARGET}.tar.gz" "dist-linux/pqvcs-sign-${TAG}-${TARGET}.tar.gz" "dist-linux/ord-tui-${TAG}-${TARGET}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preview-archive-${{ matrix.target }}
@@ -211,10 +226,15 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
-          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
           "./target/${TARGET}/release-dist/ord" --version
           "./target/${TARGET}/release-dist/ord" hosted --help | grep -Fq "login"
           "./target/${TARGET}/release-dist/pqvcs-sign" --version
+          sign_json="$("./target/${TARGET}/release-dist/pqvcs-sign" --version --json)"
+          printf '%s\n' "$sign_json"
+          grep -Fq '"https_transport":true' <<< "$sign_json"
+          cargo build --locked --release --manifest-path sidecars/ord-tui/Cargo.toml --target "$TARGET" --bin ord-tui
+          "./sidecars/ord-tui/target/${TARGET}/release/ord-tui" --help >/dev/null
       - name: Package macOS archives
         shell: bash
         env:
@@ -223,7 +243,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf dist-macos stage
-          mkdir -p dist-macos stage/ord stage/pqvcs-sign
+          mkdir -p dist-macos stage/ord stage/pqvcs-sign stage/ord-tui
           install -m 0755 "target/${TARGET}/release-dist/ord" stage/ord/ord
           install -m 0644 LICENSE stage/ord/LICENSE
           install -m 0644 NOTICE stage/ord/NOTICE
@@ -234,7 +254,12 @@ jobs:
           install -m 0644 NOTICE stage/pqvcs-sign/NOTICE
           tar -C stage/pqvcs-sign -czf "dist-macos/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
 
-          shasum -a 256 "dist-macos/ord-${TAG}-${TARGET}.tar.gz" "dist-macos/pqvcs-sign-${TAG}-${TARGET}.tar.gz"
+          install -m 0755 "sidecars/ord-tui/target/${TARGET}/release/ord-tui" stage/ord-tui/ord-tui
+          install -m 0644 LICENSE stage/ord-tui/LICENSE
+          install -m 0644 NOTICE stage/ord-tui/NOTICE
+          tar -C stage/ord-tui -czf "dist-macos/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui LICENSE NOTICE
+
+          shasum -a 256 "dist-macos/ord-${TAG}-${TARGET}.tar.gz" "dist-macos/pqvcs-sign-${TAG}-${TARGET}.tar.gz" "dist-macos/ord-tui-${TAG}-${TARGET}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preview-archive-${{ matrix.target }}
@@ -262,7 +287,8 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add aarch64-pc-windows-msvc
-          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client
+          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
+          cargo build --locked --release --manifest-path sidecars/ord-tui/Cargo.toml --target aarch64-pc-windows-msvc --bin ord-tui
           ./target/aarch64-pc-windows-msvc/release-dist/ord.exe --version
           hosted_help="$(./target/aarch64-pc-windows-msvc/release-dist/ord.exe hosted --help)"
           for sub in login policy-pull proof-push sync-status; do
@@ -272,18 +298,25 @@ jobs:
             fi
           done
           ./target/aarch64-pc-windows-msvc/release-dist/pqvcs-sign.exe --version
+          sign_json="$(./target/aarch64-pc-windows-msvc/release-dist/pqvcs-sign.exe --version --json)"
+          printf '%s\n' "$sign_json"
+          grep -Fq '"https_transport":true' <<< "$sign_json"
+          ./sidecars/ord-tui/target/aarch64-pc-windows-msvc/release/ord-tui.exe --help >/dev/null
       - name: Package Windows ARM64 archives
         shell: pwsh
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path dist-windows-arm64, stage/ord, stage/pqvcs-sign | Out-Null
+          New-Item -ItemType Directory -Force -Path dist-windows-arm64, stage/ord, stage/pqvcs-sign, stage/ord-tui | Out-Null
           Copy-Item target/aarch64-pc-windows-msvc/release-dist/ord.exe, LICENSE, NOTICE -Destination stage/ord/
           Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE -DestinationPath "dist-windows-arm64/ord-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
 
           Copy-Item target/aarch64-pc-windows-msvc/release-dist/pqvcs-sign.exe, LICENSE, NOTICE -Destination stage/pqvcs-sign/
           Compress-Archive -Path stage/pqvcs-sign/pqvcs-sign.exe, stage/pqvcs-sign/LICENSE, stage/pqvcs-sign/NOTICE -DestinationPath "dist-windows-arm64/pqvcs-sign-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
+
+          Copy-Item sidecars/ord-tui/target/aarch64-pc-windows-msvc/release/ord-tui.exe, LICENSE, NOTICE -Destination stage/ord-tui/
+          Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist-windows-arm64/ord-tui-$($env:TAG)-aarch64-pc-windows-msvc.zip" -Force
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preview-archive-aarch64-pc-windows-msvc
@@ -355,7 +388,7 @@ jobs:
             -PeSummaryOut "record-${{ matrix.env }}.pe.txt" `
             -SignPeSummaryOut "record-${{ matrix.env }}.pqvcs-sign.pe.txt" `
             -Profile release-dist `
-            -Features 'pqvcs-cli/hosted-client' `
+            -Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport' `
             @binArgs
           if ('${{ matrix.env }}' -eq 'a') {
             & .\dist-windows\ord.exe --version
@@ -369,6 +402,10 @@ jobs:
             }
             & .\dist-windows\pqvcs-sign.exe --version
             if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign.exe --version failed' }
+            $signJson = (& .\dist-windows\pqvcs-sign.exe --version --json | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign.exe --version --json failed' }
+            Write-Host $signJson
+            if ($signJson -notlike '*"https_transport":true*') { throw "Expected https_transport:true in pqvcs-sign.exe --version --json, got: $signJson" }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -389,6 +426,71 @@ jobs:
             dist-windows/pqvcs-sign.exe
           retention-days: 1
           if-no-files-found: error
+      - name: Build and package Windows x86_64 ord-tui (env a)
+        if: matrix.env == 'a'
+        shell: pwsh
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup target add x86_64-pc-windows-msvc
+          cargo build --locked --release --manifest-path sidecars/ord-tui/Cargo.toml --target x86_64-pc-windows-msvc --bin ord-tui
+          if ($LASTEXITCODE -ne 0) { throw 'ord-tui build failed' }
+          & .\sidecars\ord-tui\target\x86_64-pc-windows-msvc\release\ord-tui.exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'ord-tui.exe --help failed' }
+          New-Item -ItemType Directory -Force -Path dist-windows-tui, stage/ord-tui | Out-Null
+          Copy-Item sidecars/ord-tui/target/x86_64-pc-windows-msvc/release/ord-tui.exe, LICENSE, NOTICE -Destination stage/ord-tui/
+          Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist-windows-tui/ord-tui-$($env:TAG)-x86_64-pc-windows-msvc.zip" -Force
+      - name: Upload Windows x86_64 ord-tui archive (env a)
+        if: matrix.env == 'a'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-archive-ord-tui-x86_64-pc-windows-msvc
+          path: dist-windows-tui/*.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  build_vscode:
+    name: build preview VS Code extension (.vsix)
+    needs: [resolve]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Package ordinality-vscode .vsix
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (
+            cd editors/vscode
+            npm ci
+            npm run package
+          )
+          shopt -s nullglob
+          vsix_files=(editors/vscode/ordinality-vscode-*.vsix)
+          if [[ "${#vsix_files[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one .vsix package, found ${#vsix_files[@]}" >&2
+            exit 1
+          fi
+          mkdir -p dist-vscode
+          cp "${vsix_files[0]}" "dist-vscode/ordinality-vscode-${TAG}.vsix"
+          python3 -m zipfile -t "dist-vscode/ordinality-vscode-${TAG}.vsix"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-archive-vscode
+          path: dist-vscode/*.vsix
+          retention-days: 1
+          if-no-files-found: error
 
   verify_windows_repro:
     name: verify bit-identical Windows release-dist builds
@@ -406,7 +508,7 @@ jobs:
 
   publish_release:
     name: package, attest, and publish preview prerelease
-    needs: [resolve, build_linux, build_macos, build_windows_arm64, verify_windows_repro]
+    needs: [resolve, build_linux, build_macos, build_windows_arm64, verify_windows_repro, build_vscode]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -473,7 +575,7 @@ jobs:
           (
             cd release-assets
             LC_ALL=C shopt -s nullglob
-            archives=(ord-* pqvcs-sign-*)
+            archives=(ord-* pqvcs-sign-* ordinality-vscode-*.vsix)
             if [[ "${#archives[@]}" -eq 0 ]]; then
               echo "::error::No preview release archives found in release-assets/" >&2
               exit 1
@@ -498,11 +600,12 @@ jobs:
 
           ## Preview binaries
 
-          Each target publishes separate \`ord-${TAG}-<target>\` and \`pqvcs-sign-${TAG}-<target>\` archives verified by \`SHA256SUMS\`:
+          Each target publishes separate \`ord-${TAG}-<target>\`, \`pqvcs-sign-${TAG}-<target>\`, and \`ord-tui-${TAG}-<target>\` archives plus the \`ordinality-vscode-${TAG}.vsix\` VS Code extension package, all verified by \`SHA256SUMS\`:
 
-          - **Linux (\`x86_64-unknown-linux-gnu\`, \`aarch64-unknown-linux-gnu\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\`
-          - **macOS (Apple Silicon \`aarch64-apple-darwin\` and Intel \`x86_64-apple-darwin\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\` (ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
-          - **Windows (\`x86_64-pc-windows-msvc\`, \`aarch64-pc-windows-msvc\`):** \`ord-${TAG}-<target>.zip\`, \`pqvcs-sign-${TAG}-<target>.zip\` (\`x86_64-pc-windows-msvc\` binaries are verified bit-identical across two isolated Windows build environments)
+          - **Linux (\`x86_64-unknown-linux-gnu\`, \`aarch64-unknown-linux-gnu\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\`, \`ord-tui-${TAG}-<target>.tar.gz\`
+          - **macOS (Apple Silicon \`aarch64-apple-darwin\` and Intel \`x86_64-apple-darwin\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\`, \`ord-tui-${TAG}-<target>.tar.gz\` (ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
+          - **Windows (\`x86_64-pc-windows-msvc\`, \`aarch64-pc-windows-msvc\`):** \`ord-${TAG}-<target>.zip\`, \`pqvcs-sign-${TAG}-<target>.zip\`, \`ord-tui-${TAG}-<target>.zip\` (\`x86_64-pc-windows-msvc\` \`ord.exe\` and \`pqvcs-sign.exe\` binaries are verified bit-identical across two isolated Windows build environments)
+          - **VS Code extension (all platforms):** \`ordinality-vscode-${TAG}.vsix\` (install locally via \`code --install-extension ordinality-vscode-${TAG}.vsix\`)
 
           ### Verify checksums
 
@@ -593,6 +696,9 @@ jobs:
             .
           docker run --rm "${image}:${TAG}" ord --version
           docker run --rm "${image}:${TAG}" pqvcs-sign --version
+          container_sign_json="$(docker run --rm "${image}:${TAG}" pqvcs-sign --version --json)"
+          printf '%s\n' "$container_sign_json"
+          grep -Fq '"https_transport":true' <<< "$container_sign_json"
       - name: Push image to GHCR
         id: push
         if: needs.resolve.outputs.publish == 'true'

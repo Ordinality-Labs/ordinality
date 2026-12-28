@@ -9,6 +9,7 @@ pub mod evolog;
 pub mod file;
 pub mod gc;
 pub mod key;
+pub(crate) mod local_metadata;
 pub mod log;
 pub mod log_export;
 pub(crate) mod log_export_html;
@@ -23,6 +24,7 @@ pub mod tag;
 pub mod verify;
 pub mod verify_output;
 pub mod verify_repair;
+pub(crate) mod verify_repair_pack;
 pub mod version;
 pub mod who;
 

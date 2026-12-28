@@ -779,3 +779,70 @@ fn observe_branch_upstream_resolves_in_process_and_falls_back_only_when_needed()
     drop(env_guard);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn collect_stack_branches_orders_stack_above_trunk_and_excludes_unrelated() {
+    use std::fs;
+    use std::process::Command;
+
+    use pqvcs_cli_core::ops::record;
+    use pqvcs_cli_core::ops::test_support::{fixture, init, revision};
+    use pqvcs_cli_git::git::binary::Git;
+    use pqvcs_cli_git::git::remotes::collect_stack_branches;
+    use pqvcs_kernel::history::{ChangeId, View};
+    use pqvcs_kernel::record::op_type;
+
+    let mut f = fixture();
+    let _wc0 = init(&mut f);
+    let root = f.repo.root().to_path_buf();
+
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init", "--initial-branch=main"]);
+    run_git(&["config", "user.name", "Tester"]);
+    run_git(&["config", "user.email", "tester@example.invalid"]);
+    fs::write(root.join("base.txt"), "base\n").unwrap();
+    run_git(&["add", "base.txt"]);
+    run_git(&["commit", "-m", "initial"]);
+
+    let trunk = revision(&f.repo, ChangeId([11; 16]), None, b"trunk");
+    let base = revision(&f.repo, ChangeId([12; 16]), Some(&trunk), b"base");
+    let top = revision(&f.repo, ChangeId([13; 16]), Some(&base), b"top");
+    let unrelated = revision(&f.repo, ChangeId([14; 16]), Some(&trunk), b"unrelated");
+    let wc = revision(&f.repo, ChangeId([15; 16]), Some(&top), b"wc");
+
+    let view = View::new(
+        wc.clone(),
+        vec![
+            (b"main".to_vec(), trunk),
+            (b"feat/top".to_vec(), top),
+            (b"feat/base".to_vec(), base),
+            (b"other/side".to_vec(), unrelated),
+        ],
+    )
+    .unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &view,
+        &[wc],
+        None,
+    )
+    .unwrap();
+
+    let git = Git::find(&root).expect("find git");
+    let stack = collect_stack_branches(&f.repo, &f.idx, &git, "origin", false).unwrap();
+    assert_eq!(stack, vec!["feat/base".to_owned(), "feat/top".to_owned()]);
+}

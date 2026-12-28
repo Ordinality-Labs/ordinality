@@ -987,4 +987,6 @@ fn remove_dir_tree_non_unix(dir: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(test)]
+mod plan_tests;
+#[cfg(test)]
 mod tests;

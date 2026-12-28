@@ -17,10 +17,10 @@ from unittest import mock
 
 try:
     from scripts.automation.ci_runner_container_contract_test import ContainerImagePinContractMixin
-    from scripts.automation.harness_helpers import write_executable
+    from scripts.automation.harness_helpers import parse_kv, write_executable
 except ModuleNotFoundError:
     from ci_runner_container_contract_test import ContainerImagePinContractMixin
-    from harness_helpers import write_executable
+    from harness_helpers import parse_kv, write_executable
 
 ROOT = Path(__file__).resolve().parents[2]
 SCCACHE_PROBE = ROOT / "scripts" / "sccache-probe.sh"
@@ -33,15 +33,6 @@ WARM_CACHE_SH = ROOT / "scripts" / "ci-runner" / "warm-cache.sh"
 
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 FROM_DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
-
-
-def parse_kv(text: str) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    for line in text.splitlines():
-        if "=" in line:
-            key, value = line.split("=", 1)
-            parsed[key] = value
-    return parsed
 
 
 @unittest.skipUnless(shutil.which("bash"), "sccache-probe.sh tests need bash")

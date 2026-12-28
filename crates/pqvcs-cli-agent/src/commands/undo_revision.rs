@@ -31,7 +31,7 @@ use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_change_from_store, load_view};
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
@@ -131,34 +131,45 @@ pub fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> 
         |path| CliError::UndoRevisionExistingConflict { path },
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    checkout::begin(&repo, &prepared.current_change.tree, &target.tree)
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let resolved_signer = signer
-        .resolve()
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let op = record(
-        &repo,
-        &mut idx,
-        resolved_signer,
-        op_type::RESTORE,
-        &target.view,
-        std::slice::from_ref(&target.revision),
-        None,
-    )
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let (checkout_report, wc_state) = checkout::checkout_with_state(
+    let batch = repo.store().batch();
+    batch
+        .put(&target.view.encode()?)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
         &signer,
-        &prepared.current_change.tree,
-        &target.tree,
-        bridge.take_wc_state(),
+        checkout::CheckoutTx {
+            from: &prepared.current_change.tree,
+            to: &target.tree,
+            ops: &[PendingOp {
+                op_type: op_type::RESTORE,
+                view: &target.view,
+                created: std::slice::from_ref(&target.revision),
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: None,
+            skip_checkout: false,
+        },
     )
-    .map_err(|source| CliError::RecordedThenFailed {
-        op: id_prefix(&op),
-        source: Box::new(source),
+    .map_err(|err| {
+        if matches!(err, CliError::RecordedThenFailed { .. }) {
+            err
+        } else {
+            after_snapshot(snapshot_op.as_ref(), err)
+        }
     })?;
-    bridge.set_wc_state(wc_state);
+    let op = tx_result.op;
+    if let Some(wc_state) = tx_result.wc_state {
+        bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_result.cached_trees {
+        bridge.set_cached_trees(cached_trees);
+    }
+    let checkout_report = tx_result.report;
 
     if ctx.is_json() {
         let out = render_plan_json(&PlanJson {

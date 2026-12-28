@@ -503,7 +503,7 @@ function Get-PrebuiltReleaseBinary([string]$Tool, [string]$RequestedVersion) {
     return $binPath
 }
 
-function Invoke-CargoBuild([string[]]$Packages) {
+function Invoke-CargoBuild([string[]]$Packages, [string[]]$Features = @()) {
     $hadBuildJobs = Test-Path Env:CARGO_BUILD_JOBS
     $originalBuildJobs = $env:CARGO_BUILD_JOBS
     Push-Location $repoRoot
@@ -515,6 +515,9 @@ function Invoke-CargoBuild([string[]]$Packages) {
         $cargoArgs = @('build', '--profile', 'release-dist', '--locked')
         foreach ($pkg in $Packages) {
             $cargoArgs += @('-p', $pkg)
+        }
+        if ($Features.Count -gt 0) {
+            $cargoArgs += @('--features', ($Features -join ','))
         }
         $cargoArgs += @('--target-dir', $targetDir)
         & cargo @cargoArgs
@@ -535,10 +538,12 @@ $sourceBin = $Bin
 $sourceSignBin = $SignBin
 if ($FromSource) {
     $buildPkgs = @('pqvcs-cli')
+    $buildFeatures = @()
     if ($installSign -and [string]::IsNullOrWhiteSpace($sourceSignBin)) {
         $buildPkgs += 'pqvcs-sign'
+        $buildFeatures += 'pqvcs-sign/https-transport'
     }
-    Invoke-CargoBuild $buildPkgs
+    Invoke-CargoBuild -Packages $buildPkgs -Features $buildFeatures
 
     $releaseDir = Join-Path (Join-Path $repoRoot 'target') 'release-dist'
     $candidateExe = Join-Path $releaseDir 'ord.exe'

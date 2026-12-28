@@ -722,6 +722,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
                     self.assertEqual(codeql_out[key], "false")
 
+        dockerignore_out = self.run_classify_stdin(".dockerignore\n", mode="check", include_metadata=True)
+        self.assertEqual(dockerignore_out["appliance_container"], "true")
+        for key in ("rust", "linux_rust", "windows_rust", "macos_rust", "deps"):
+            self.assertEqual(dockerignore_out[key], "false")
+
         for trigger_path in (
             "rust-toolchain.toml",
             "Cargo.lock",
@@ -779,21 +784,13 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
         self.assertIn(
             "appliance_container: ${{ steps.scope.outputs.appliance_container }}",
-            job_body("scope"),
+            self._extract_check_workflow_job_body(workflow_text, "scope"),
         )
-        appliance_body = job_body("linux_appliance_container")
+        appliance_body = self._extract_check_workflow_job_body(
+            workflow_text, "linux_appliance_container"
+        )
         for snippet in (
             "name: check (linux appliance container)",
             "runs-on: ubuntu-latest",
@@ -813,7 +810,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         ):
             self.assertIn(snippet, appliance_body)
 
-        linux_body = job_body("linux")
+        linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
         self.assertIsNotNone(needs_match)
         assert needs_match is not None

@@ -434,6 +434,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("verification failed at operation {position}: {reason}"),
             "keep .ord intact; run 'ord verify --repair --dry-run' to check if the operation log prefix can be salvaged, or run 'ord bugreport' to collect sanitized diagnostics",
         ),
+        CliError::VerifyUnrepairable { position, reason } => CliDiagnostic::with_hint(
+            format!("verification failed at operation {position}: {reason}"),
+            "keep .ord intact; restore from a backup or remote clone, or run 'ord bugreport' to collect sanitized diagnostics",
+        ),
         CliError::ProofShowInvalid(msg) => CliDiagnostic::with_hint(
             format!("invalid proof bundle: {msg}"),
             "check that the file is a valid proof bundle created by 'ord proof create'",
@@ -610,6 +614,22 @@ pub(crate) fn format_kernel_diagnostic(error: &KernelError) -> CliDiagnostic {
         KernelError::ContextUnavailable => CliDiagnostic::with_hint(
             "ML-DSA context-string signing is not available in this build",
             "use a full default build of 'ord' or a repository profile supported by this build",
+        ),
+        KernelError::PackIndex { path, reason } => CliDiagnostic::with_hint(
+            format!(
+                "corrupt pack index {}: {}",
+                escape_path(path),
+                escape_controls(reason)
+            ),
+            "run 'ord doctor --fix' or 'ord verify --repair' to verify the packfile and rebuild its index",
+        ),
+        KernelError::PackFile { path, reason } => CliDiagnostic::with_hint(
+            format!(
+                "corrupt pack file {}: {}",
+                escape_path(path),
+                escape_controls(reason)
+            ),
+            "the packfile itself is damaged and cannot be rebuilt automatically; restore it from a known-good backup",
         ),
         KernelError::Io(source) => CliDiagnostic::with_hint(
             format!("repository storage I/O error: {}", format_io_summary(source)),
