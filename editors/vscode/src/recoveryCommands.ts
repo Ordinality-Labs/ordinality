@@ -135,7 +135,7 @@ export interface RecoveryCommandDeps {
   workspaceManager: WorkspaceManager;
   getClient: (repoRoot?: string) => OrdClient | undefined;
   getActiveRoot: () => string | undefined;
-  refreshAll: () => void;
+  refreshAll: (repoRoot?: string) => void;
   showError: (err: unknown) => void;
 }
 
@@ -178,7 +178,7 @@ export function registerRecoveryCommands(
             return;
           }
           const applied = await client.undo();
-          refreshAll();
+          refreshAll(repoRoot);
           void vscode.window.showInformationMessage(
             `Undid ${applied.target_op_type} (${applied.target_op_id?.slice(0, 12) ?? "-"}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
           );
@@ -217,7 +217,7 @@ export function registerRecoveryCommands(
             return;
           }
           const applied = await client.redo();
-          refreshAll();
+          refreshAll(repoRoot);
           void vscode.window.showInformationMessage(
             `Redid ${applied.target_op_type} (${applied.target_op_id.slice(0, 12)}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
           );
@@ -273,7 +273,7 @@ export function registerRecoveryCommands(
             return;
           }
           const applied = await client.restore([relPath]);
-          refreshAll();
+          refreshAll(repoRoot);
           void vscode.window.showInformationMessage(
             `Discarded changes to '${relPath}' from ${applied.from} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
           );
@@ -327,7 +327,7 @@ export function registerRecoveryCommands(
             return;
           }
           const applied = await client.opRestore(opId);
-          refreshAll();
+          refreshAll(repoRoot);
           void vscode.window.showInformationMessage(
             `Restored operation ${applied.target_op_id.slice(0, 12)} (${applied.target_op_type}) as ${applied.op_id?.slice(0, 12) ?? "-"}.`
           );
@@ -479,7 +479,7 @@ export function registerRecoveryCommands(
             picked.mode === "take" && picked.side
               ? await client.resolveTake(picked.side, [relPath])
               : await client.resolveMarkResolved([relPath]);
-          refreshAll();
+          refreshAll(repoRoot);
           void vscode.window.showInformationMessage(
             `Resolved '${relPath}' (${applied.mode}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
           );
