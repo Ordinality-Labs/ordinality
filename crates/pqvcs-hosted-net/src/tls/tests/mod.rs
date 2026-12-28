@@ -11,6 +11,7 @@ use rcgen::{
 mod handshake;
 mod keep_alive;
 mod observations;
+mod reactor;
 
 // ----- fixture certificate machinery (test-only, rcgen with zero features) -----
 
