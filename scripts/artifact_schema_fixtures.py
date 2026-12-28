@@ -844,7 +844,7 @@ def build_oidc_attestation() -> dict[str, Any]:
         "ephemeral_key_id": "a" * 96,
         "ephemeral_algorithm": "id-MLDSA87-ECDSA-P384-SHA512",
         "ephemeral_public_key": "0123456789abcdef" * 8,
-        "oidc_token": "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJodHRwczovL3Rva2VuLmFjdGlvbnMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIn0.c2lnbmF0dXJl",
+        "oidc_token": "header.payload.signature",
         "claims": {
             "issuer": "https://token.actions.githubusercontent.com",
             "subject": "repo:Ordinality-Labs/ordinality:ref:refs/heads/main",
@@ -857,7 +857,7 @@ def build_oidc_attestation() -> dict[str, Any]:
             "iat": 1735689600,
             "exp": 1735689900,
         },
-        "rfc3161_timestamp_token": "MIAGCSqGSIb3DQEHAqCAMIACAQExDzANBglghkgBZQMEAgEFADCABgkqhkiG9w0BBwEAAKCAMII=",
+        "rfc3161_timestamp_token": "AAAAAAAAAAAAAAAA",
         "created_at_ms": 1735689600000,
         "binding_signature": "deadbeef" * 16,
     }
