@@ -7,7 +7,7 @@ use pqvcs_kernel::crypto::{default_composite_algorithm, SigAlgorithm};
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
-use crate::output::OutputMode;
+use crate::output::{OutputFormat, OutputMode};
 
 /// Whether this is a Default_Build, which signs composite keys with the
 /// RFC 10073 algorithm ID. An Interim_Build (`--no-default-features`) uses
@@ -51,17 +51,19 @@ pub fn interim_key_note(alg: SigAlgorithm) -> Option<String> {
 
 /// `pqvcs-sign --version`, formatting output according to `mode`.
 pub fn version_with_mode(mode: OutputMode) -> Result<(), ToolError> {
-    match mode {
-        OutputMode::Human => {
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
             outln!(
-                "pqvcs-sign {} ({})",
+                "{} {} {}",
+                style.bold("pqvcs-sign"),
                 env!("CARGO_PKG_VERSION"),
-                build_description()
+                style.dim(&format!("({})", build_description()))
             );
             Ok(())
         }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
+        OutputFormat::Quiet => Ok(()),
+        OutputFormat::Json => {
             let build_kind = if is_default_build() {
                 "default"
             } else {
