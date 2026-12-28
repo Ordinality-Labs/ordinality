@@ -722,7 +722,14 @@ impl RunContext {
     pub fn key_store(&self) -> Result<KeyStore, CliError> {
         match &self.key_store_dir {
             Some(dir) => Ok(KeyStore::file(dir.clone())),
-            None => Ok(device_key_store()?),
+            None => {
+                let store = device_key_store()?;
+                if store.dir().is_relative() {
+                    Ok(KeyStore::file(self.external_dir.join(store.dir())))
+                } else {
+                    Ok(store)
+                }
+            }
         }
     }
 

@@ -821,6 +821,7 @@ fn execute_interactive_plan(
         wc_override,
         created,
         conflicted_revs,
+        Vec::new(),
     )
 }
 
