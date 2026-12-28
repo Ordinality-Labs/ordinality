@@ -111,5 +111,4 @@ fn is_invalid_usage(lower: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "forge_tests.rs"]
 mod tests;
