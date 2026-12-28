@@ -4,6 +4,7 @@
 pub mod plan;
 pub mod rename;
 pub mod render;
+pub(crate) mod syntax;
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -30,7 +31,8 @@ pub use self::render::{
     collect_matching_paths, render_name_only, render_name_status_styled, render_patches_styled,
     render_patches_styled_with_options, render_patches_with_layout, render_stat_entries_styled,
     render_stat_summary_styled, resolve_changed_filter, write_diff_files, write_diff_summary,
-    write_diff_summary_counts, PatchLayout, PatchRenderMode, DEFAULT_SIDE_BY_SIDE_WIDTH,
+    write_diff_summary_counts, PatchLayout, PatchRenderMode, PatchRenderOptions,
+    DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 
 /// Maximum blob size considered for fuzzy rename/copy similarity scoring.
