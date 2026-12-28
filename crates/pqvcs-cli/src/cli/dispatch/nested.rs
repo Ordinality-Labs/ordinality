@@ -45,7 +45,7 @@ use crate::commands::workspace::{
 };
 use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCheckpointArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs,
-    AgentPolicyArgs, AgentRollbackArgs, AgentShowArgs,
+    AgentPolicyArgs, AgentRollbackArgs, AgentShowArgs, AgentWatchArgs,
 };
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -174,6 +174,7 @@ pub(in crate::cli) enum NestedChild {
     AgentDiff,
     AgentPolicy,
     AgentClose,
+    AgentWatch,
     AgentCheckpoint,
     AgentRollback,
     BranchList,
@@ -302,6 +303,7 @@ impl NestedChild {
             (TopCommand::Agent, "diff") => Some(Self::AgentDiff),
             (TopCommand::Agent, "policy") => Some(Self::AgentPolicy),
             (TopCommand::Agent, "close") => Some(Self::AgentClose),
+            (TopCommand::Agent, "watch") => Some(Self::AgentWatch),
             (TopCommand::Agent, "checkpoint") => Some(Self::AgentCheckpoint),
             (TopCommand::Agent, "rollback") => Some(Self::AgentRollback),
             (TopCommand::Branch, "list") => Some(Self::BranchList),
@@ -443,6 +445,7 @@ impl NestedChild {
             Self::AgentDiff => AgentDiffArgs::augment_args(ClapCommand::new("diff")),
             Self::AgentPolicy => AgentPolicyArgs::augment_args(ClapCommand::new("policy")),
             Self::AgentClose => AgentCloseArgs::augment_args(ClapCommand::new("close")),
+            Self::AgentWatch => AgentWatchArgs::augment_args(ClapCommand::new("watch")),
             Self::AgentCheckpoint => {
                 AgentCheckpointArgs::augment_args(ClapCommand::new("checkpoint"))
             }
@@ -580,6 +583,7 @@ impl NestedChild {
             Self::AgentDiff => "Show unified diffs or file stats for one agent run",
             Self::AgentPolicy => "Show the resolved effective agent guardrails and their source layers",
             Self::AgentClose => "Explicitly close one or all dead agent runs",
+            Self::AgentWatch => "Watch an active agent run and stream live read-only working-copy changes",
             Self::AgentCheckpoint => "Create or list named checkpoints for an agent run",
             Self::AgentRollback => "Roll back an agent run to a named checkpoint or run start",
             Self::BranchList => "List local branches in the current view",
@@ -873,6 +877,9 @@ impl NestedChild {
             )),
             Self::AgentClose => agent_subcommand(AgentCommand::Close(
                 AgentCloseArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentWatch => agent_subcommand(AgentCommand::Watch(
+                AgentWatchArgs::from_arg_matches(matches)?,
             )),
             Self::AgentCheckpoint => agent_subcommand(AgentCommand::Checkpoint(
                 AgentCheckpointArgs::from_arg_matches(matches)?,
