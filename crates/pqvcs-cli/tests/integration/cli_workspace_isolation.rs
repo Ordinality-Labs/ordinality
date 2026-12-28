@@ -4,11 +4,17 @@
 //! conflict guards, and per-worktree `ord sparse` isolation.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
 use pqvcs_cli_test_support::git::{colocated_repo, git_ok, ok, ord_command};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
+
+fn canonical_root(path: &Path) -> PathBuf {
+    let canonical = fs::canonicalize(path).unwrap();
+    strip_windows_verbatim_prefix(&canonical).into_owned()
+}
 
 fn ord_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = ord_command(ord, args);
@@ -229,7 +235,11 @@ fn concurrent_bisect_and_interactive_rebase_are_isolated_per_workspace() {
         use std::os::unix::fs::PermissionsExt;
 
         let editor = ord.dir().join("edit-todo.sh");
-        fs::write(&editor, "#!/bin/sh\nsed -i '1s/^pick /edit /' \"$1\"\n").unwrap();
+        fs::write(
+            &editor,
+            "#!/bin/sh\nsed '1s/^pick /edit /' \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
+        )
+        .unwrap();
         let mut perms = fs::metadata(&editor).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&editor, perms).unwrap();
@@ -294,13 +304,10 @@ fn workspace_root_rename_remove_and_prune_native_and_json() {
 
     // `ord workspace root` (current and named, human and --json).
     let root_default = stdout(&ok(ord_command(&ord, &["workspace", "root"])));
-    assert_eq!(root_default.trim(), ord.work().display().to_string());
+    assert_eq!(Path::new(root_default.trim()), canonical_root(&ord.work()));
 
     let root_alpha = stdout(&ok(ord_command(&ord, &["workspace", "root", "alpha"])));
-    assert_eq!(
-        Path::new(root_alpha.trim()),
-        std::path::absolute(&ws_a).unwrap()
-    );
+    assert_eq!(Path::new(root_alpha.trim()), canonical_root(&ws_a));
 
     let root_json = stdout(&ok(ord_command(
         &ord,
@@ -469,10 +476,7 @@ fn workspace_lifecycle_and_sparse_isolation_in_colocated_repo() {
     // Rename, root, and remove in colocated repo.
     ok(ord_command(&ord, &["workspace", "rename", "wt1", "wt2"]));
     let root_wt2 = stdout(&ok(ord_command(&ord, &["workspace", "root", "wt2"])));
-    assert_eq!(
-        Path::new(root_wt2.trim()),
-        std::path::absolute(&ws_wt).unwrap()
-    );
+    assert_eq!(Path::new(root_wt2.trim()), canonical_root(&ws_wt));
 
     let remove_json = stdout(&ok(ord_command(
         &ord,
