@@ -860,6 +860,7 @@ fn load_index_binary_search_unreachable_and_zero_entry_index() {
     );
 }
 
+mod idx_order;
 mod locality;
 mod parallel;
 mod raw_frame;
