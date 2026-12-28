@@ -23,14 +23,39 @@ use crate::AdapterError;
 /// Result of the streaming export-inventory budget pre-check.
 pub(crate) enum InventoryBudgetPrecheck {
     /// Payload is within budget (or fails an earlier shape check such as
-    /// non-object root, non-array `proofs`/`reports`/`objects`, or excess
-    /// proof count); proceed with full `parse_strict_json`.
+    /// non-object root, non-array `proofs`/`objects`, or excess proof
+    /// count); proceed with full `parse_strict_json`.
     Continue,
     /// Payload is syntactically valid strict JSON whose export descriptor count
     /// exceeds `MAX_EXPORT_OBJECTS`. Carries the parsed root header fields so
     /// the caller can run exact header validation in exact order before
     /// returning the budget refusal.
     Overlimit { header_root: Value },
+    /// Payload is syntactically valid strict JSON with valid `proofs` /
+    /// `objects` arrays whose aggregate proof descriptor count exceeds
+    /// `MAX_EXPORT_OBJECTS`, while `reports` is not a JSON array (or is
+    /// missing). Carries the parsed root header fields so the caller can run
+    /// exact header validation in exact order before returning the
+    /// `missing array field reports` error.
+    NonArrayReports { header_root: Value },
+}
+
+impl InventoryBudgetPrecheck {
+    /// Extracts the parsed root header and fast-reject error, or `None` when
+    /// the caller should proceed with full strict JSON parsing.
+    pub(crate) fn into_header_and_rejection(self) -> Option<(Value, AdapterError)> {
+        match self {
+            Self::Continue => None,
+            Self::Overlimit { header_root } => Some((
+                header_root,
+                shape("proofs", "export inventory exceeds fixture budget"),
+            )),
+            Self::NonArrayReports { header_root } => Some((
+                header_root,
+                shape("inventory contract", "missing array field reports"),
+            )),
+        }
+    }
 }
 
 /// Runs the streaming export-inventory budget pre-check on raw control bytes.
@@ -68,15 +93,20 @@ pub(crate) fn precheck_export_inventory_budget(
     {
         return Ok(InventoryBudgetPrecheck::Continue);
     }
+    if state.proof_objects_overflow {
+        return Err(shape("proofs", "aggregate object count overflows"));
+    }
     let Some(report_count) = state.report_count else {
+        if state.proof_objects_total > MAX_EXPORT_OBJECTS {
+            return Ok(InventoryBudgetPrecheck::NonArrayReports {
+                header_root: Value::Object(state.header_root),
+            });
+        }
         return Ok(InventoryBudgetPrecheck::Continue);
     };
     let Some(total_objects) = report_count.checked_add(state.proof_objects_total) else {
         return Err(shape("proofs", "aggregate object count overflows"));
     };
-    if state.proof_objects_overflow {
-        return Err(shape("proofs", "aggregate object count overflows"));
-    }
     if total_objects > MAX_EXPORT_OBJECTS {
         return Ok(InventoryBudgetPrecheck::Overlimit {
             header_root: Value::Object(state.header_root),
@@ -91,10 +121,9 @@ pub(crate) fn check_export_inventory_value_budget(
     purpose: PortableInventoryPurpose,
     proof_values: &[Value],
 ) -> Result<(), AdapterError> {
-    if purpose == PortableInventoryPurpose::Export
-        && let Some(report_values) = value.get("reports").and_then(Value::as_array)
-    {
-        let mut total_objects = report_values.len();
+    if purpose == PortableInventoryPurpose::Export {
+        let report_values = value.get("reports").and_then(Value::as_array);
+        let mut total_objects = report_values.map_or(0, Vec::len);
         let mut all_object_arrays = true;
         for item in proof_values {
             let Some(objects) = item.get("objects").and_then(Value::as_array) else {
@@ -107,7 +136,11 @@ pub(crate) fn check_export_inventory_value_budget(
             total_objects = next;
         }
         if all_object_arrays && total_objects > MAX_EXPORT_OBJECTS {
-            return Err(shape("proofs", "export inventory exceeds fixture budget"));
+            return if report_values.is_some() {
+                Err(shape("proofs", "export inventory exceeds fixture budget"))
+            } else {
+                Err(shape("inventory contract", "missing array field reports"))
+            };
         }
     }
     Ok(())

@@ -1,0 +1,51 @@
+[package]
+name = "pqvcs-kernel-store"
+description = "Filesystem loose-object and packfile v3 storage for pqvcs-kernel"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+test = false
+bench = false
+doctest = false
+
+[[example]]
+name = "fs_store_bench"
+path = "examples/fs_store_bench.rs"
+test = false
+
+[[example]]
+name = "pack_writer_bench"
+path = "examples/pack_writer_bench.rs"
+test = false
+
+[dependencies]
+# Keep default-features = false so interim (--no-default-features) CLI builds
+# do not pull pqvcs-kernel/mldsa-context back in transitively.
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+aws-lc-rs.workspace = true
+crc32c.workspace = true
+hex.workspace = true
+lz4_flex.workspace = true
+zstd.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+pqvcs-kernel-test-support.workspace = true
+proptest.workspace = true
+
+[[test]]
+name = "unit"
+path = "tests/unit/main.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[lints]
+workspace = true

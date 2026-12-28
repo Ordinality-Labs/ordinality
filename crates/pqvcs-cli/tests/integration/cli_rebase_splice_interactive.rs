@@ -881,7 +881,10 @@ fn interactive_rebase_aborts_cleanly_with_zero_mutations() {
         ("nonzero", "#!/bin/sh\nexit 1\n".to_owned(), "exit status 1"),
         (
             "unknown-action",
-            format!("#!/bin/sh\nprintf 'edit {} A\\n' > \"$1\"\n", rev_hex12(&a)),
+            format!(
+                "#!/bin/sh\nprintf 'bogus {} A\\n' > \"$1\"\n",
+                rev_hex12(&a)
+            ),
             "unknown or unsupported action",
         ),
         (

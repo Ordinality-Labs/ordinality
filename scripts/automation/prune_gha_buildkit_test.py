@@ -191,3 +191,88 @@ class PruneGhaBuildkitMixin:
         self.assertIn("family=buildkit-index: keeping 1 (", proc.stdout)
         self.assertIn("pruning 3 (", proc.stdout)
         self.assertIn("family=buildkit-gha: keeping ", proc.stdout)
+
+    def test_ord_tui_target_classification_and_pruning(self) -> None:
+        mod = _prune_gha_target_caches
+        self.assertIn("ord-tui-target", mod.FAMILY_ORDER)
+        self.assertNotIn("ord-tui-target", mod.AGE_ONLY_FAMILIES)
+
+        for key, expected in (
+            (
+                "ord-tui-target-Linux-X64-tc1-cfg1-lock1-prune1-mf1-2026-12-28",
+                ("ord-tui-target", "ord-tui-target-Linux-X64"),
+            ),
+            (
+                "ord-tui-target-macOS-ARM64-tc1-cfg1-lock1",
+                ("ord-tui-target", "ord-tui-target-macOS-ARM64"),
+            ),
+        ):
+            self.assertEqual(mod.classify_cache_key(key), expected, key)
+
+        for unmanaged in (
+            "ord-tui-target-Linux-X64",
+            "ord-tui-target-UnknownOS-X64-abc",
+            "ord-tui-other-Linux-X64-abc",
+        ):
+            self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
+
+        caches = [
+            self._cache_entry(
+                9951,
+                "refs/heads/main",
+                "ord-tui-target-Linux-X64-tc1-cfg1-lock1-old",
+                "2026-12-27T01:00:00Z",
+                "2026-12-27T01:00:00Z",
+                80_000_000,
+            ),
+            self._cache_entry(
+                9952,
+                "refs/heads/main",
+                "ord-tui-target-Linux-X64-tc1-cfg1-lock1-new",
+                "2026-12-28T01:00:00Z",
+                "2026-12-28T01:00:00Z",
+                82_000_000,
+            ),
+            self._cache_entry(
+                9953,
+                "refs/pull/950/merge",
+                "ord-tui-target-Linux-X64-tc1-cfg1-lock1-pr-old",
+                "2026-12-27T10:00:00Z",
+                "2026-12-27T10:00:00Z",
+                79_000_000,
+            ),
+            self._cache_entry(
+                9954,
+                "refs/pull/950/merge",
+                "ord-tui-target-Linux-X64-tc1-cfg1-lock1-pr-new",
+                "2026-12-28T00:00:00Z",
+                "2026-12-28T00:00:00Z",
+                81_000_000,
+            ),
+        ]
+        plan = mod.plan_cache_pruning(
+            caches,
+            target_ref="refs/heads/main",
+            keep=1,
+            pr_states={950: "open"},
+            now=mod.parse_iso_timestamp("2026-12-28T12:00:00Z"),
+        )
+        self.assertEqual({e["id"] for e in plan.kept}, {9952, 9954})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete}, {9951, 9953})
+        reasons = {a.entry["id"]: a.reason for a in plan.to_delete}
+        self.assertEqual(reasons[9951], "superseded in ord-tui-target-Linux-X64")
+        self.assertIn("superseded on PR #950 in ord-tui-target-Linux-X64", reasons[9953])
+
+        env, deleted_log = self.make_gh_stub(caches, pr_states={950: "open"})
+        live = self.run_script(
+            env,
+            "--ref",
+            "refs/heads/main",
+            "--keep",
+            "1",
+            "--now",
+            "2026-12-28T12:00:00Z",
+        )
+        self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9951", "9953"})
+        self.assertIn("family=ord-tui-target: keeping 1 (", live.stdout)
