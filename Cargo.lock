@@ -1667,6 +1667,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-sign-assets"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "clap_mangen",
+ "pqvcs-sign",
+]
+
+[[package]]
 name = "pqvcs-sign-test-support"
 version = "0.1.0"
 
