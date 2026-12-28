@@ -20,13 +20,10 @@ use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
 use pqvcs_cli_core::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use pqvcs_cli_core::wc::portable::{is_hfs_repository_alias, NameFolding};
-use pqvcs_cli_core::wc::state::WcState;
-use pqvcs_cli_core::wc::tree::{flatten, EmptyDirs};
+use pqvcs_cli_core::wc::state::{FlatEntries, WcState};
+use pqvcs_cli_core::wc::tree::{EmptyDirs, TreeCache};
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
-use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::integrate::load_change;
@@ -149,8 +146,9 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
         .collect::<Result<_, CliError>>()?;
 
-    let protected = load_protected_paths(&repo, &idx, folding)?;
     let git_rules = pqvcs_cli_git::git_wc_rules_read_only(&repo)?;
+    let protected =
+        load_protected_paths(&repo, &idx, &filters, folding, git_rules.sparse.is_empty())?;
     let ignore_case = git_rules.ignore_case || repo.config().case_insensitive;
     let mut rules = IgnoreRules::with_ignore_case(ignore_case);
     let excludes = git_rules
@@ -385,7 +383,9 @@ enum FilterState {
 fn load_protected_paths(
     repo: &Repo,
     idx: &crate::ops::OpIndex,
+    filters: &[Vec<u8>],
     folding: NameFolding,
+    sparse_empty: bool,
 ) -> Result<ProtectedPaths, CliError> {
     let mut protected = ProtectedPaths::new(folding);
     let view_id = idx
@@ -397,15 +397,33 @@ fn load_protected_paths(
     let view = load_view(repo.store(), &view_id)?;
     let wc = repo.workspace_working_copy(&view)?;
     let change = load_change(repo.store(), wc)?;
-    let tree_bytes = repo.store().get(&change.tree)?;
-    let tree = Tree::decode(&tree_bytes).map_err(KernelError::from)?;
-    let mut entries = std::collections::BTreeMap::new();
-    flatten(repo.store(), &tree, &mut entries, None, EmptyDirs::Omit)?;
-    for path in entries.into_keys() {
-        protected.insert(path);
+
+    let wc_state = WcState::load_scoped_optional(repo, filters, folding)?;
+    if sparse_empty
+        && let Some(ref state) = wc_state
+        && state.can_derive_flat_entries(&change.tree)
+    {
+        for (path, _) in state.records.iter() {
+            protected.insert(path.to_vec());
+        }
+        return Ok(protected);
     }
 
-    if let Some(wc_state) = WcState::load_optional(repo)? {
+    let mut tree_cache = TreeCache::new(repo.store());
+    let mut entries = FlatEntries::new();
+    tree_cache.flatten_entries_scoped(
+        &change.tree,
+        filters,
+        folding,
+        &mut entries,
+        None,
+        EmptyDirs::Omit,
+    )?;
+    for path in entries.keys() {
+        protected.insert(path.to_vec());
+    }
+
+    if let Some(wc_state) = wc_state {
         for (path, _) in wc_state.records.iter() {
             protected.insert(path.to_vec());
         }
@@ -424,10 +442,23 @@ fn contains_nested_repo(dir: &Path) -> bool {
         {
             return true;
         }
-        if let Ok(meta) = fs::symlink_metadata(entry.path())
-            && classify_metadata(&meta) == FsEntryKind::RealDir
-            && contains_nested_repo(&entry.path())
-        {
+        let is_real_dir = match entry.file_type() {
+            Ok(ft) if ft.is_symlink() || !ft.is_dir() => false,
+            Ok(_) => {
+                #[cfg(windows)]
+                {
+                    fs::symlink_metadata(entry.path())
+                        .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir)
+                }
+                #[cfg(not(windows))]
+                {
+                    true
+                }
+            }
+            Err(_) => fs::symlink_metadata(entry.path())
+                .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir),
+        };
+        if is_real_dir && contains_nested_repo(&entry.path()) {
             return true;
         }
     }

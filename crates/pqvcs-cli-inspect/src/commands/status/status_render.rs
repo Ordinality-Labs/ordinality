@@ -42,6 +42,9 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
     if let Some(bisect) = &status.bisect {
         super::bisect::render_bisect_banner(&mut out, bisect, style);
     }
+    if let Some(rebase) = &status.rebase {
+        super::rebase::render_rebase_banner(&mut out, rebase, style);
+    }
     let wc_u = change_unique
         .get(&status.working_copy)
         .copied()

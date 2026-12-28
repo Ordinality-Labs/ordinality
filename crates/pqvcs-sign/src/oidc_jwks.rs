@@ -3,7 +3,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use pqvcs_kernel::crypto::jws::sha384_digest;
 use pqvcs_keystore::KeyStore;
@@ -18,6 +18,7 @@ use crate::oidc::{
 };
 use crate::regular_file::open_regular_file;
 use crate::rfc3161::{parse_tsa_certificates, TrustedTsaKeys};
+use crate::verify::cache::{push_len_prefixed, push_opt_len_prefixed};
 
 /// Computes the deterministic local cache path for a pinned OIDC issuer URL:
 /// `<key_store>/oidc-cache/<sha384(issuer)>.jwks.json`.
@@ -69,6 +70,57 @@ impl JwksResolver {
             cache_path: None,
             loaded: RwLock::new(Some(Arc::new(jwks))),
             refresh_lock: Mutex::new(()),
+        }
+    }
+
+    /// Constructs a [`JwksResolver`] with explicit policy fields for cache-key
+    /// unit tests.
+    #[cfg(test)]
+    pub(crate) fn from_policy_for_test(
+        issuer: &str,
+        offline: bool,
+        explicit_only: bool,
+        ca_bundle: Option<PathBuf>,
+        cache_path: Option<PathBuf>,
+        jwks: Option<OfflineJwks>,
+    ) -> Self {
+        Self {
+            issuer: issuer.to_owned(),
+            offline,
+            explicit_only,
+            ca_bundle,
+            cache_path,
+            loaded: RwLock::new(jwks.map(Arc::new)),
+            refresh_lock: Mutex::new(()),
+        }
+    }
+
+    /// Appends canonical, length-prefixed verification policy inputs for this
+    /// resolver (normalized issuer, offline/explicit-only flags, CA bundle
+    /// identity, cache path, and currently loaded JWKS key material).
+    pub(crate) fn append_policy_key_bytes(&self, out: &mut Vec<u8>) {
+        push_len_prefixed(out, self.issuer.trim_end_matches('/').as_bytes());
+        out.push(u8::from(self.offline));
+        out.push(u8::from(self.explicit_only));
+        push_opt_len_prefixed(
+            out,
+            self.ca_bundle
+                .as_deref()
+                .map(|p| p.as_os_str().as_encoded_bytes()),
+        );
+        push_opt_len_prefixed(
+            out,
+            self.cache_path
+                .as_deref()
+                .map(|p| p.as_os_str().as_encoded_bytes()),
+        );
+        let loaded = self.loaded.read().unwrap_or_else(PoisonError::into_inner);
+        match loaded.as_deref() {
+            Some(jwks) => {
+                out.push(1);
+                jwks.append_policy_key_bytes(out);
+            }
+            None => out.push(0),
         }
     }
 
