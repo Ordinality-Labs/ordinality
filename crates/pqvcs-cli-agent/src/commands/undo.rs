@@ -364,8 +364,8 @@ fn plan_head_after_undo(
     if current.is_none() && recorded_before.is_none() {
         return Ok(None);
     }
-    let wc = Change::decode(&repo.store().get(&restored_view.working_copy)?)
-        .map_err(KernelError::from)?;
+    let wc_rev = repo.workspace_working_copy(restored_view)?;
+    let wc = Change::decode(&repo.store().get(wc_rev)?).map_err(KernelError::from)?;
     let wc_parent = wc.parents.first();
     let (candidate, from_history) = match recorded_before {
         Some(before) => (before, true),

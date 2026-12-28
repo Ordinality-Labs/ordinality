@@ -183,7 +183,7 @@ fn status_json_outside_repository_emits_error_envelope_on_stderr() {
     );
 }
 
-pub(super) fn assert_valid_envelope(text: &str, expected_command: &str, expected_ok: bool) {
+pub(crate) fn assert_valid_envelope(text: &str, expected_command: &str, expected_ok: bool) {
     assert!(
         text.ends_with('\n'),
         "envelope must end with newline: {text:?}"
