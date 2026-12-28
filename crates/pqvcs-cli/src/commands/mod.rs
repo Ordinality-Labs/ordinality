@@ -14,8 +14,8 @@ pub use pqvcs_cli_inspect::commands::{
     status, tag, verify, version, who,
 };
 pub use pqvcs_cli_mutate::commands::{
-    abandon, apply, branch, describe, duplicate, git, init, merge, rebase, resolve, restore,
-    shelve, sparse, split, squash, switch, workspace,
+    abandon, apply, branch, bundle, describe, duplicate, git, init, merge, rebase, resolve,
+    restore, shelve, sparse, split, squash, switch, workspace,
 };
 pub(crate) use pqvcs_cli_mutate::commands::{
     absorb,
