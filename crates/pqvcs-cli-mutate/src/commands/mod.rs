@@ -14,6 +14,7 @@ pub mod git;
 pub(crate) mod git_notices;
 pub mod init;
 pub mod merge;
+pub(crate) mod merge_wave;
 pub mod rebase;
 pub(crate) mod rebase_interactive;
 pub(crate) mod rebase_todo;
