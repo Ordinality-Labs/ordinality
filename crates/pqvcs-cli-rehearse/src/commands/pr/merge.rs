@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 
 use pqvcs_cli_engine::commands::{open_index_read_only, RunContext};
 use pqvcs_cli_git::git::remotes::resolve_remote_trunk;
+use pqvcs_cli_runtime::term::ProgressReporter;
 
 use super::stack::{
     collect_ordered_stack, plan_stack_nav_edits, select_best_pr, StackEntry, StackPrEdit,
@@ -18,7 +19,7 @@ use super::stack::{
 };
 use super::PrMergeArgs;
 use crate::error::CliError;
-use crate::forge::parallel::{run_bounded_parallel, DEFAULT_FORGE_CONCURRENCY};
+use crate::forge::parallel::{run_bounded_parallel_with_progress, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
     adapter_for, validate_branch_name, validate_remote_name, ChangeRequestSummary,
@@ -105,6 +106,8 @@ pub(super) fn merge_stack(
 
     // Phase 1: open repo under LockMode::Read, resolve target/remote/trunk and
     // ordered stack, then release all locks before invoking external forge CLIs.
+    let mut progress = ProgressReporter::new(ctx);
+    progress.phase("discovering local stack...");
     let overrides = args.overrides.to_overrides();
     let repo = ctx.open_repo(LockMode::Read)?;
     if !crate::git::colocate::is_colocated(&repo) {
@@ -144,9 +147,14 @@ pub(super) fn merge_stack(
     // (no Ordinality repository lock held).
     let adapter = adapter_for(target.kind);
     let label = target.kind.short_label();
-    let lookup_results = run_bounded_parallel(&stack, DEFAULT_FORGE_CONCURRENCY, |entry| {
-        adapter.find_by_head(&target, &entry.head_ref, "all")
-    })?;
+    let stack_total = u64::try_from(stack.len()).unwrap_or(u64::MAX);
+    progress.phase_with_count("querying forge pull requests...", 0, Some(stack_total));
+    let lookup_results = run_bounded_parallel_with_progress(
+        &stack,
+        DEFAULT_FORGE_CONCURRENCY,
+        |entry| adapter.find_by_head(&target, &entry.head_ref, "all"),
+        |done, total| progress.set_count(done, Some(total)),
+    )?;
     let mut summary_by_head: BTreeMap<String, ChangeRequestSummary> = BTreeMap::new();
     for (entry, matches) in stack.iter().zip(lookup_results) {
         if let Some(best) = select_best_pr(&matches) {
@@ -178,9 +186,16 @@ pub(super) fn merge_stack(
     }
 
     // Fetch full views (for `is_draft`, fresh body, and url) in bounded parallel.
-    let views = run_bounded_parallel(&open_targeted, DEFAULT_FORGE_CONCURRENCY, |(_, number)| {
-        adapter.view(&target, *number)
-    })?;
+    let open_total = u64::try_from(open_targeted.len()).unwrap_or(u64::MAX);
+    if !open_targeted.is_empty() {
+        progress.phase_with_count("inspecting pull requests...", 0, Some(open_total));
+    }
+    let views = run_bounded_parallel_with_progress(
+        &open_targeted,
+        DEFAULT_FORGE_CONCURRENCY,
+        |(_, number)| adapter.view(&target, *number),
+        |done, total| progress.set_count(done, Some(total)),
+    )?;
     let mut view_by_idx: BTreeMap<usize, ChangeRequestView> = BTreeMap::new();
     for ((idx, _), view) in open_targeted.iter().zip(views) {
         if let Some(entry) = targeted_entries.get(*idx) {
@@ -201,10 +216,17 @@ pub(super) fn merge_stack(
 
     // Fetch CI checks in bounded parallel unless `--skip-checks` was passed.
     if !args.skip_checks && !open_targeted.is_empty() {
-        let check_results =
-            run_bounded_parallel(&open_targeted, DEFAULT_FORGE_CONCURRENCY, |(_, number)| {
-                adapter.checks(&target, *number)
-            })?;
+        progress.phase_with_count(
+            "checking pull request status checks...",
+            0,
+            Some(open_total),
+        );
+        let check_results = run_bounded_parallel_with_progress(
+            &open_targeted,
+            DEFAULT_FORGE_CONCURRENCY,
+            |(_, number)| adapter.checks(&target, *number),
+            |done, total| progress.set_count(done, Some(total)),
+        )?;
         for ((idx, number), checks) in open_targeted.iter().zip(check_results) {
             let failed = failing_checks(&checks);
             if !failed.is_empty() {
@@ -321,15 +343,23 @@ pub(super) fn merge_stack(
                 follow_up_edits,
             });
         }
+        progress.finish();
         return render_stack_dry_run(ctx, &target, &trunk, args, method, &steps, &sim_surviving);
     }
 
     // Phase 3: merge validated PRs sequentially bottom to top, retargeting the
     // immediate child PR onto trunk and refreshing surviving stack navigation
     // blocks after each successful merge.
+    let merge_total = u64::try_from(targeted_prs.len()).unwrap_or(u64::MAX);
     let mut merged: Vec<TargetedPr> = Vec::new();
     let mut retargeted: Vec<RetargetRecord> = Vec::new();
     for (pos, pr) in targeted_prs.iter().enumerate() {
+        let done_before = u64::try_from(pos).unwrap_or(u64::MAX);
+        progress.phase_with_count(
+            "merging stacked pull requests...",
+            done_before,
+            Some(merge_total),
+        );
         let options = MergeRequestOptions {
             number: pr.number,
             method,
@@ -346,12 +376,18 @@ pub(super) fn merge_stack(
             ));
         }
         merged.push(pr.clone());
+        progress.set_count(done_before.saturating_add(1), Some(merge_total));
 
         let edits = advance_surviving_after_merge(&mut surviving, &pr.head_ref, &trunk);
         if !edits.is_empty() {
-            let _ = run_bounded_parallel(&edits, DEFAULT_FORGE_CONCURRENCY, |edit| {
-                adapter.edit(&target, &edit.request)
-            })?;
+            let edit_total = u64::try_from(edits.len()).unwrap_or(u64::MAX);
+            progress.phase_with_count("updating pull requests...", 0, Some(edit_total));
+            let _ = run_bounded_parallel_with_progress(
+                &edits,
+                DEFAULT_FORGE_CONCURRENCY,
+                |edit| adapter.edit(&target, &edit.request),
+                |done, total| progress.set_count(done, Some(total)),
+            )?;
             for edit in &edits {
                 if edit.base_changed {
                     retargeted.push(RetargetRecord {
@@ -365,6 +401,7 @@ pub(super) fn merge_stack(
         }
     }
 
+    progress.finish();
     render_stack_live(
         ctx,
         &target,
