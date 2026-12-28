@@ -362,18 +362,12 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
     );
     assert_eq!(
         workspace_kernel,
-        vec!["default,mldsa-context"],
+        vec!["default,mldsa-context,storage"],
         "unexpected workspace pqvcs-kernel feature set: {workspace_kernel:?}"
     );
     for (scope_name, scope_args) in [
         ("pqvcs-cli", &["-p", "pqvcs-cli"][..]),
         ("pqvcs-cli-no-dev", &["-p", "pqvcs-cli", "-e", "no-dev"][..]),
-        ("pqvcs-sign", &["-p", "pqvcs-sign"][..]),
-        ("pqvcs-keystore", &["-p", "pqvcs-keystore"][..]),
-        (
-            "pqvcs-platform-signers",
-            &["-p", "pqvcs-platform-signers", "--features", "pkcs11"][..],
-        ),
         ("pqvcs-proof-verifier", &["-p", "pqvcs-proof-verifier"][..]),
         ("pqvcs-hosted-service", &["-p", "pqvcs-hosted-service"][..]),
     ] {
@@ -387,6 +381,27 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         assert_eq!(
             workspace_kernel, scope_features,
             "pqvcs-kernel feature drift in {scope_name}: workspace={workspace_kernel:?}, {scope_name}={scope_features:?}"
+        );
+    }
+    for (scope_name, scope_args) in [
+        ("pqvcs-sign", &["-p", "pqvcs-sign"][..]),
+        ("pqvcs-keystore", &["-p", "pqvcs-keystore"][..]),
+        (
+            "pqvcs-platform-signers",
+            &["-p", "pqvcs-platform-signers", "--features", "pkcs11"][..],
+        ),
+    ] {
+        let scope_features = resolved_features(
+            &root,
+            precomputed.as_ref(),
+            scope_name,
+            scope_args,
+            "pqvcs-kernel",
+        );
+        assert_eq!(
+            scope_features,
+            vec!["mldsa-context"],
+            "pqvcs-kernel must omit `storage` in {scope_name}: got {scope_features:?}"
         );
     }
 
@@ -554,4 +569,63 @@ fn precomputed_graph_fails_closed_on_mismatched_cargo_lock_digest() {
         missing_err.to_string().contains("failed to read bundle"),
         "unexpected error: {missing_err}"
     );
+}
+
+#[test]
+fn pqvcs_sign_default_features_omit_zstd_sys_and_cryptoki() {
+    let root = workspace_root();
+    if let Some(path) = std::env::var_os(PRECOMPUTED_GRAPH_ENV) {
+        let bundle = PrecomputedGraph::load_for_workspace(Path::new(&path), &root)
+            .unwrap_or_else(|e| panic!("precomputed graph verification failed: {e}"));
+        let kernel_features = bundle
+            .tree_features("pqvcs-sign", "pqvcs-kernel")
+            .unwrap_or_else(|e| panic!("precomputed pqvcs-kernel features error: {e}"));
+        assert_eq!(
+            kernel_features,
+            vec!["mldsa-context"],
+            "pqvcs-sign default features must not enable pqvcs-kernel/storage: {kernel_features:?}"
+        );
+        let platform_features = bundle
+            .tree_features("pqvcs-sign", "pqvcs-platform-signers")
+            .unwrap_or_else(|e| panic!("precomputed pqvcs-platform-signers features error: {e}"));
+        assert_eq!(
+            platform_features,
+            vec!["default,mldsa-context"],
+            "pqvcs-sign default features must not enable pkcs11: {platform_features:?}"
+        );
+        return;
+    }
+
+    let output = std::process::Command::new("cargo")
+        .args([
+            "tree",
+            "--locked",
+            "--offline",
+            "-p",
+            "pqvcs-sign",
+            "--prefix",
+            "none",
+            "-f",
+            "{p}",
+        ])
+        .current_dir(&root)
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run cargo tree -p pqvcs-sign: {e}"));
+    assert!(
+        output.status.success(),
+        "cargo tree -p pqvcs-sign failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)
+        .unwrap_or_else(|e| panic!("cargo tree stdout not UTF-8: {e}"));
+    for forbidden in ["zstd-sys", "cryptoki"] {
+        let hit = stdout
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .any(|pkg| pkg == forbidden);
+        assert!(
+            !hit,
+            "cargo tree -p pqvcs-sign under default features must omit `{forbidden}`"
+        );
+    }
 }
