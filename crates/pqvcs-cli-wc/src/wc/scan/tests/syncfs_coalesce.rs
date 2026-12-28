@@ -7,7 +7,6 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::*;
-use crate::wc::state::WcState;
 use crate::wc::test_support::{setup, write};
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::wc::GitWcRules;
@@ -15,6 +14,7 @@ use pqvcs_cli_core::wc::GitWcRules;
 #[cfg(target_os = "linux")]
 #[test]
 fn dirty_auto_snapshot_coalesces_objects_and_oplog_into_one_syncfs() {
+    use crate::wc::state::WcState;
     use pqvcs_cli_core::oplog_syncfs_hook;
     use pqvcs_kernel::store::fs::{sync_data_hook, syncfs_hook};
 
