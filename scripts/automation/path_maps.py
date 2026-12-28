@@ -16,6 +16,7 @@ CI_SCOPE_MODULES: tuple[str, ...] = (
     "test_ci_scope_treeless_fallback",
     "test_ci_scope_visual_tools",
     "test_ci_scope_workflow_contracts",
+    "test_ci_scope_workflow_diff",
     "test_ci_scope_workflows",
 )
 
@@ -136,6 +137,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_secondary_lanes",
         "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
+        "test_ci_scope_workflow_diff",
         "test_ci_scope_workflows",
         "test_configure_windows_lld_link",
         "test_docs_static_scope",
@@ -172,6 +174,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/ci-scope-graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
     "scripts/ci_scope_graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/ci_scope_workflow_diff.py": CI_SCOPE_MODULES,
     "scripts/ci_runner_staleness.py": ("test_ci_runner",),
     "scripts/sccache-probe.sh": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
     "scripts/sccache-probe.ps1": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
@@ -203,7 +206,6 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_windows_pr_core_sharding",
         "test_windows_secondary_sharding",
     ),
-    "crates/pqvcs-cli/src/cli.rs": ("test_cli_docs_coverage", "test_cli_docs_drift"),
     "crates/pqvcs-server-qualification/src/feature_qualification.rs": ("test_no_default_package_parity",),
     "crates/pqvcs-feature-qualification-adapter/src/commands.rs": ("test_no_default_package_parity",),
     "scripts/generate-firewall-graph.py": ("test_generate_firewall_graph",),
@@ -224,6 +226,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check_cli_docs_coverage.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_parity.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_drift.py": ("test_cli_docs_coverage", "test_cli_docs_drift"),
+    "crates/pqvcs-cli/src/cli.rs": ("test_cli_docs_coverage", "test_cli_docs_drift"),
+    "README.md": ("test_cli_docs_coverage", "test_cli_docs_drift"),
+    "docs/README.md": ("test_cli_docs_coverage", "test_cli_docs_drift"),
+    "docs/reference/cli-commands.md": ("test_cli_docs_coverage", "test_cli_docs_drift"),
     "scripts/check-cli-mldsa-cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check_cli_mldsa_cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check-archive-bin-allowlist.py": ("test_check_archive_bin_allowlist",),
@@ -398,9 +404,14 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("crates/pqvcs-cli/src/cli/", ("test_cli_docs_coverage", "test_cli_docs_drift")),
+    ("crates/pqvcs-cli/src/commands/", ("test_cli_docs_coverage", "test_cli_docs_drift")),
     ("deploy/appliance/", ("test_ci_runner",)),
     ("deploy/helm/", ("test_appliance_helm_chart",)),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("packaging/homebrew/", ("test_release_distribution",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
+)
+
+GLOB_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("crates/pqvcs-cli-*/src/*", ("test_cli_docs_coverage", "test_cli_docs_drift")),
 )

@@ -387,7 +387,7 @@ if test_acw:
             self.work.join(".ord/objects/sha384"),
             artifact.join("source-objects"),
         );
-        let decoded = pqvcs_kernel::store::materialize_decoded_sha384_dir(&src, &dst)
+        let decoded = pqvcs_kernel_store::materialize_decoded_sha384_dir(&src, &dst)
             .map_err(|err| format!("ERR_M8_ADAPTER_CASE: decode objects: {err}"))?;
         let mut cmd = Command::new(self.python_bin);
         cmd.arg(&self.helper_script)
