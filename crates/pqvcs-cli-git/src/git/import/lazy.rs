@@ -242,7 +242,7 @@ fn parked_numbering(
 ) -> Result<ParkedNumbering, CliError> {
     #[cfg(debug_assertions)]
     record_parked_numbering_call();
-    let mut numbering = ParkedNumbering::new(refs::files_ignorecase(cfg));
+    let mut numbering = ParkedNumbering::new(refs::files_name_folding(cfg));
     for (branch, _) in view.branches() {
         numbering.observe_branch(branch);
     }
