@@ -4,6 +4,7 @@ mod cli_absorb;
 mod cli_agent_checkpoint;
 mod cli_agent_inspect;
 mod cli_agent_metadata;
+mod cli_agent_review;
 mod cli_apply;
 mod cli_bisect;
 mod cli_bisect_guard_status;

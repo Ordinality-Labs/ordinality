@@ -103,6 +103,8 @@ pub enum SelectedFile {
 pub struct HunkSelection {
     /// Per-file selection results.
     pub files: Vec<SelectedFile>,
+    /// Whether the user aborted the session with `q` or stdin reached EOF.
+    pub aborted: bool,
 }
 
 impl HunkSelection {
@@ -852,6 +854,7 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
 
     Ok(HunkSelection {
         files: selected_files,
+        aborted: quit,
     })
 }
 
