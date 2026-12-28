@@ -231,11 +231,16 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertIn("MR !412", page.locator("#pr-detail-title").text_content() or "")
                 self.assertIn("ord pr list --forge gitlab", page.locator("#pr-cli-output-cmd").text_content() or "")
 
-                # Select MR !411 and preview merge
+                # Select MR !411 and preview merge (must remain read-only, not marked merged)
                 page.locator('.pr-list-item[data-pr-number="411"]').click()
                 self.assertIn("MR !411", page.locator("#pr-detail-title").text_content() or "")
                 page.locator("#pr-merge-btn").click()
                 self.assertIn("ord pr merge 411", page.locator("#pr-cli-output-cmd").text_content() or "")
+                self.assertIn('"objects_written": 0', page.locator("#pr-cli-output-pre").text_content() or "")
+                self.assertNotIn(
+                    "merged",
+                    (page.locator('.pr-list-item[data-pr-number="411"]').text_content() or "").lower(),
+                )
 
                 # Switch shell repository to my-team/core-sdk@main and verify PR store updates
                 page.locator("#repo-selector").select_option("my-team/core-sdk@main")
@@ -397,6 +402,128 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertEqual(
                     page.locator("#toggle-doctor-btn").get_attribute("aria-expanded"), "false"
                 )
+
+                browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        self.assertEqual(console_errors, [])
+        self.assertEqual(page_errors, [])
+
+    def test_pr_workbench_repo_sync_dry_run_and_cli_replay_playwright(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright not installed")
+
+        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        console_errors: list[str] = []
+        page_errors: list[str] = []
+
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                )
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+                # 1. Hash-route startup with non-default repo initializes PR workbench without drift
+                page.goto(
+                    f"http://127.0.0.1:{port}/index.html#pr-workbench?repo=my-team/core-sdk@main",
+                    wait_until="load",
+                )
+                self.assertTrue(page.locator("#view-pr-workbench.is-active").is_visible())
+                self.assertEqual(page.evaluate("window.OrdAppBridge.getRepoId()"), "my-team/core-sdk@main")
+                self.assertEqual(page.evaluate("window.OrdPrWorkbench.getRepository()"), "my-team/core-sdk@main")
+                self.assertTrue(
+                    page.evaluate(
+                        "Boolean(window.ORD_PR_FIXTURES_BY_REPO && window.ORD_PR_FIXTURES_BY_REPO['my-team/core-sdk@main'])"
+                    )
+                )
+                self.assertIn("PR #204", page.locator("#pr-detail-title").text_content() or "")
+
+                # 2. Draft PR fallback proof path uses active repo fixture instead of app-repo default
+                page.locator('.pr-list-item[data-pr-number="199"]').click()
+                self.assertIn("pcc_3b7e2a19.ocp", page.locator("#pr-cli-preview").text_content() or "")
+                self.assertNotIn("pcc_8f2a9c41.ocp", page.locator("#pr-cli-preview").text_content() or "")
+                self.assertIn("pcc_3b7e2a19.ocp", page.locator("#pr-attach-proof-label").text_content() or "")
+
+                page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+                page.locator('.pr-list-item[data-pr-number="1801"]').click()
+                self.assertIn("pcc_5103f0a1.ocp", page.locator("#pr-cli-preview").text_content() or "")
+                self.assertNotIn("pcc_8f2a9c41.ocp", page.locator("#pr-cli-preview").text_content() or "")
+
+                # 3. Switch back to core-sdk, log PR + rehearse + clone + pull commands, verify dry-run merge stays unmerged
+                page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+                page.locator("#pr-rehearse-btn").click()
+                page.locator("#pr-merge-btn").click()
+                self.assertIn('"action": "merge_dry_run"', page.locator("#pr-cli-output-pre").text_content() or "")
+                self.assertNotIn(
+                    "merged",
+                    (page.locator('.pr-list-item[data-pr-number="204"]').text_content() or "").lower(),
+                )
+
+                page.locator('.nav-tab[data-view="git-bridge"]').click()
+                page.locator("#preview-clone-btn").click()
+                page.locator("#preview-pull-btn").click()
+
+                # 4. Open CLI drawer and Replay logged pr, rehearse, clone, and pull entries
+                page.locator("#toggle-cli-btn").click()
+                self.assertTrue(page.locator("#cli-drawer.is-open").is_visible())
+
+                for cmd_str, expected_out in [
+                    ("ord pr merge 204 --dry-run", '"action": "merge_dry_run"'),
+                    ("ord rehearse pr 204", '"read_only": true'),
+                    (
+                        "ord clone https://github.com/my-team/core-sdk.git",
+                        "Planned colocated clone: https://github.com/my-team/core-sdk.git -> ./core-sdk",
+                    ),
+                    ("ord pull --dry-run", "Dry-run pull from origin/main (my-team/core-sdk)"),
+                ]:
+                    before_count = page.locator("#cli-log-entries .cli-entry").count()
+                    replay_btn = page.locator(f'.cli-replay-btn[data-cli-cmd="{cmd_str}"]').first
+                    self.assertTrue(replay_btn.is_visible(), f"Missing Replay button for {cmd_str}")
+                    replay_btn.click()
+                    self.assertEqual(
+                        page.locator("#cli-log-entries .cli-entry").count(),
+                        before_count + 1,
+                        f"Replay did not append entry for {cmd_str}",
+                    )
+                    latest_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                    self.assertIn(expected_out, latest_out)
+                    self.assertNotIn("Local prototype commands:", latest_out)
+
+                # 5. Unknown PR number returns clean local error without throwing
+                page.locator("#cli-command-input").fill("ord pr view 9999")
+                page.locator("#cli-run-btn").click()
+                err_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                self.assertIn("error: no PR #9999 found", err_out)
+
+                # 6. Fallback help includes active repo proof path and all supported command families
+                page.locator("#cli-command-input").fill("ord help")
+                page.locator("#cli-run-btn").click()
+                help_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+                self.assertIn(".ord/proofs/pcc_2203c9e1.ocp", help_out)
+                for token in [
+                    "ord stash",
+                    "ord shelve",
+                    "ord sparse",
+                    "ord bisect",
+                    "ord workspace",
+                    "ord pr",
+                    "ord rehearse",
+                    "ord clone https://github.com/my-team/core-sdk.git",
+                    "ord pull --dry-run",
+                ]:
+                    self.assertIn(token, help_out)
 
                 browser.close()
         finally:
