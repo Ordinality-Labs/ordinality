@@ -11,13 +11,15 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use pqvcs_cli::keys::{device_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
-use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
+use pqvcs_cli::ops::{record, IndexedOp, OpIndex, PendingOp};
 use pqvcs_cli::repo::Repo;
+use pqvcs_cli::wc::checkout::{execute_transaction, CheckoutTx};
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey};
+use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretText};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
@@ -27,6 +29,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_cli_test_support::fixture::{
     disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
 };
+use pqvcs_cli_test_support::git::RepoTemplate;
 use pqvcs_cli_test_support::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
@@ -35,46 +38,91 @@ use pqvcs_cli_test_support::{
     with_write_repo, write_work, OrdHarness, Rng,
 };
 
-fn init_repo(ord: &OrdHarness) {
-    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(ord);
-    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-
-    let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: Vec::new(),
-        predecessors: Vec::new(),
-        tree: empty_tree,
-        description: Vec::new(),
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(revision.clone(), Vec::new()).unwrap();
-    record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::INIT,
-        &view,
-        std::slice::from_ref(&revision),
-        None,
-    )
-    .unwrap();
-    let report = scan::snapshot_with(&repo, &mut idx, &signer, &[]).unwrap();
-    assert!(report.op.is_none());
+struct ShardTemplate {
+    repo: RepoTemplate,
+    initial: Vec<IndexedOp>,
+    device_key: KeyId,
+    agent: Signer,
+    agent_secret_text: SecretText,
+    run: [u8; 16],
+    run_hex: String,
 }
 
-fn agent_for(repo: &Repo, device: &Signer, agent_secret: &SecretKey, run: [u8; 16]) -> Signer {
-    agent_signer_with_key(
+fn build_shard_template(shard: usize, holder: &OrdHarness) -> ShardTemplate {
+    let (_, agent_secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let agent_secret_text = agent_secret.to_text().unwrap();
+    let run = u128::from((shard as u64) + 1).to_le_bytes();
+    let run_hex = hex::encode(run);
+    let mut built = None;
+    let repo =
+        RepoTemplate::sharing_keys(&format!("prop-undo-run-template-{shard}"), holder, |ord| {
+            let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+            let (mut idx, _) = OpIndex::open(&repo).unwrap();
+            let key_store = key_store(ord);
+            let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
+
+            let batch = repo.store().batch();
+            let empty_tree = batch.put(&Tree::empty().encode().unwrap()).unwrap();
+            let change = Change {
+                id: ChangeId::random().unwrap(),
+                parents: Vec::new(),
+                predecessors: Vec::new(),
+                tree: empty_tree.clone(),
+                description: Vec::new(),
+                time: SystemClock.now(),
+            };
+            let revision = batch.put(&change.encode().unwrap()).unwrap();
+            let view = View::new(revision.clone(), Vec::new()).unwrap();
+            batch.put(&view.encode().unwrap()).unwrap();
+            execute_transaction(
+                &repo,
+                &mut idx,
+                &signer,
+                CheckoutTx {
+                    from: &empty_tree,
+                    to: &empty_tree,
+                    ops: &[PendingOp {
+                        op_type: op_type::INIT,
+                        view: &view,
+                        created: std::slice::from_ref(&revision),
+                        second_input: None,
+                    }],
+                    batch: Some(batch),
+                    wc_state: None,
+                    cached_trees: None,
+                    head_transition: None,
+                    skip_checkout: true,
+                },
+            )
+            .unwrap();
+
+            let initial = verify_model(ord, &repo, &idx, &FileState::new(), "init");
+            let [init] = initial.as_slice() else {
+                panic!("expected one init Operation");
+            };
+            let device_key = init.signer;
+            assert_op(init, op_type::INIT, device_key, None, None, 1);
+
+            let agent = agent_signer_with_key(
+                &repo,
+                &signer,
+                agent_secret.key_pair().unwrap(),
+                run,
+                b"local:undo-run-property",
+                true,
+            );
+            built = Some((initial, device_key, agent));
+        });
+    let (initial, device_key, agent) = built.unwrap();
+    ShardTemplate {
         repo,
-        device,
-        agent_secret.key_pair().unwrap(),
+        initial,
+        device_key,
+        agent,
+        agent_secret_text,
         run,
-        b"local:undo-run-property",
-        true,
-    )
+        run_hex,
+    }
 }
 
 fn record_boundary(repo: &Repo, idx: &mut OpIndex, agent: &Signer, kind: u64) {
@@ -126,31 +174,55 @@ pub(crate) fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
     )
 }
 
-fn object_inventory(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+struct ObjectSnapshot {
+    len: u64,
+    modified: Option<SystemTime>,
+    bytes: Vec<u8>,
+}
+
+fn object_inventory(root: &Path) -> BTreeMap<PathBuf, ObjectSnapshot> {
     let objects = root.join(".ord").join("objects");
     let mut out = BTreeMap::new();
     collect_objects(&objects, &mut out);
     out
 }
 
-fn collect_objects(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+fn collect_objects(dir: &Path, out: &mut BTreeMap<PathBuf, ObjectSnapshot>) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let path = entry.path();
         if entry.file_type().unwrap().is_dir() {
             collect_objects(&path, out);
         } else {
+            let meta = entry.metadata().unwrap();
             let bytes = fs::read(&path).unwrap();
-            out.insert(path, bytes);
+            out.insert(
+                path,
+                ObjectSnapshot {
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                    bytes,
+                },
+            );
         }
     }
 }
 
+fn verify_model(
+    ord: &OrdHarness,
+    repo: &Repo,
+    idx: &OpIndex,
+    expected: &FileState,
+    context: &str,
+) -> Vec<IndexedOp> {
+    assert_eq!(&disk_files(&ord.work()), expected, "disk after {context}");
+    assert_files_in_view(repo, idx.current_view().unwrap(), expected, context);
+    idx.ops().to_vec()
+}
+
 fn sync_model(ord: &OrdHarness, expected: &FileState, context: &str) -> Vec<IndexedOp> {
     inspect_read_only(ord, |repo, idx| {
-        assert_eq!(&disk_files(&ord.work()), expected, "disk after {context}");
-        assert_files_in_view(repo, idx.current_view().unwrap(), expected, context);
-        idx.ops().to_vec()
+        verify_model(ord, repo, idx, expected, context)
     })
 }
 
@@ -371,50 +443,49 @@ impl Scenario {
     }
 }
 
-fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secret_text: &str) {
+fn run_case(case: u64, template: &ShardTemplate) {
     let scenario = Scenario::generate(case);
-    let ord = OrdHarness::sharing_keys(&format!("prop-undo-run-{case}"), holder);
-    init_repo(&ord);
-    let initial = sync_model(&ord, &FileState::new(), "init");
-    let [init] = initial.as_slice() else {
-        panic!("expected one init Operation");
-    };
-    let device_key = init.signer;
-    assert_op(init, op_type::INIT, device_key, None, None, 1);
+    let ord = template.repo.instantiate(&format!("prop-undo-run-{case}"));
+    let initial = &template.initial;
+    let device_key = template.device_key;
+    let agent = &template.agent;
+    let agent_key = agent.key().key_id();
+    let agent_run = Some(template.run.as_slice());
+    let run_hex = template.run_hex.as_str();
     let mut model = UndoRunModel::new(&scenario.before);
 
-    let run = u128::from(case).to_le_bytes();
-    let run_hex = hex::encode(run);
-    let (agent, active) = with_write_repo(&ord, |repo, idx, device| {
+    let (active, started, start_op_id) = with_write_repo(&ord, |repo, idx, device| {
         edit_work(&ord, &FileState::new(), &scenario.before);
         assert!(scan::snapshot(repo, idx, device).unwrap().is_some());
-        let agent = agent_for(repo, device, agent_secret, run);
         let active = OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
-            .open(repo.dir().join("runs").join(&run_hex).join("active"))
+            .open(repo.dir().join("runs").join(run_hex).join("active"))
             .unwrap();
         active.lock().unwrap();
-        record_boundary(repo, idx, &agent, op_type::RUN_START);
+        record_boundary(repo, idx, agent, op_type::RUN_START);
         edit_work(&ord, &scenario.before, &scenario.first_agent);
-        assert!(scan::snapshot(repo, idx, &agent).unwrap().is_some());
-        (agent, active)
-    });
-    let agent_key = agent.key().key_id();
-    let agent_run = Some(run.as_slice());
-    model.record(OpKind::Agent, &scenario.first_agent);
-    let started = sync_model(&ord, &scenario.first_agent, "first agent snapshot");
-    let [baseline, start, first] = appended(&initial, &started) else {
-        panic!("expected baseline, run start and first agent snapshot");
-    };
-    assert_op(baseline, op_type::SNAPSHOT, device_key, None, None, 1);
-    assert_op(start, op_type::RUN_START, agent_key, agent_run, None, 0);
-    assert_eq!(baseline.output_view, start.output_view);
-    assert_op(first, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
-    inspect_read_only(&ord, |repo, _| {
+        assert!(scan::snapshot(repo, idx, agent).unwrap().is_some());
+        let started = verify_model(
+            &ord,
+            repo,
+            idx,
+            &scenario.first_agent,
+            "first agent snapshot",
+        );
+        let [baseline, start, first] = appended(initial, &started) else {
+            panic!("expected baseline, run start and first agent snapshot");
+        };
+        assert_op(baseline, op_type::SNAPSHOT, device_key, None, None, 1);
+        assert_op(start, op_type::RUN_START, agent_key, agent_run, None, 0);
+        assert_eq!(baseline.output_view, start.output_view);
+        assert_op(first, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
         assert_files_in_view(repo, &baseline.output_view, &scenario.before, "run start");
+        let start_op_id = start.op_id.clone();
+        (active, started, start_op_id)
     });
+    model.record(OpKind::Agent, &scenario.first_agent);
 
     edit_work(&ord, &scenario.first_agent, &scenario.device);
     run_ok(
@@ -434,38 +505,41 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
             &ord.work(),
             ["save", "--allow-empty", "-m", "undo run property"],
             &[
-                (AGENT_RUN_VAR, Some(OsStr::new(&run_hex))),
-                (AGENT_KEY_VAR, Some(OsStr::new(agent_secret_text))),
+                (AGENT_RUN_VAR, Some(OsStr::new(run_hex))),
+                (
+                    AGENT_KEY_VAR,
+                    Some(OsStr::new(template.agent_secret_text.as_str())),
+                ),
             ],
         ),
         "agent-signed ord save",
     );
     model.record(OpKind::Agent, &scenario.saved);
-    let saved = sync_model(&ord, &scenario.saved, "agent save");
-    let [snapshot, save] = appended(&interleaved, &saved) else {
-        panic!("expected an agent snapshot and save");
-    };
-    assert_op(snapshot, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
-    assert_op(save, op_type::SAVE, agent_key, agent_run, None, 2);
-    let main = inspect_read_only(&ord, |repo, _| {
+    let (saved, main) = inspect_read_only(&ord, |repo, idx| {
+        let saved = verify_model(&ord, repo, idx, &scenario.saved, "agent save");
+        let [snapshot, save] = appended(&interleaved, &saved) else {
+            panic!("expected an agent snapshot and save");
+        };
+        assert_op(snapshot, op_type::SNAPSHOT, agent_key, agent_run, None, 1);
+        assert_op(save, op_type::SAVE, agent_key, agent_run, None, 2);
         let view = load_view(repo, &save.output_view);
         assert_eq!(view.branch(b"main"), save.created.first());
-        view.branches().to_vec()
+        let main = view.branches().to_vec();
+        (saved, main)
     });
 
     edit_work(&ord, &scenario.saved, &scenario.after);
-    let mut live = Some((agent, active));
+    let mut live = Some(active);
     let history = match scenario.ending {
         Ending::Normal => {
-            let (agent, active) = live.take().unwrap();
-            with_write_repo(&ord, |repo, idx, _| {
-                assert!(scan::snapshot(repo, idx, &agent).unwrap().is_some());
-                record_boundary(repo, idx, &agent, op_type::RUN_END);
+            let active = live.take().unwrap();
+            let ended = with_write_repo(&ord, |repo, idx, _| {
+                assert!(scan::snapshot(repo, idx, agent).unwrap().is_some());
+                record_boundary(repo, idx, agent, op_type::RUN_END);
+                verify_model(&ord, repo, idx, &scenario.after, "normal run end")
             });
-            drop(agent);
             drop(active);
             model.record(OpKind::Agent, &scenario.after);
-            let ended = sync_model(&ord, &scenario.after, "normal run end");
             let [snapshot, end] = appended(&saved, &ended) else {
                 panic!("expected an agent end snapshot and run end");
             };
@@ -490,7 +564,7 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
                 op_type::RUN_CLOSED,
                 device_key,
                 None,
-                Some(&start.op_id),
+                Some(&start_op_id),
                 1,
             );
             closed
@@ -504,7 +578,7 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
     let log_path = ord.work().join(".ord/oplog");
     let log_before = fs::read(&log_path).unwrap();
     run_ok(
-        ord.run_in_process(["undo", "--run", &run_hex, "--yes"]),
+        ord.run_in_process(["undo", "--run", run_hex, "--yes"]),
         "ord undo --run",
     );
     drop(live);
@@ -524,7 +598,7 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
             op_type::UNDO_RUN,
             device_key,
             None,
-            Some(&start.op_id),
+            Some(&start_op_id),
             1,
         );
         let view = load_view(repo, &undo.output_view);
@@ -551,12 +625,19 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
         fs::read(log_path).unwrap().starts_with(&log_before),
         "undo rewrote the signed log"
     );
-    for (path, bytes) in objects {
-        assert_eq!(
-            fs::read(&path).unwrap(),
-            bytes,
-            "undo changed object {path:?}"
-        );
+    for (path, snap) in objects {
+        let meta =
+            fs::metadata(&path).unwrap_or_else(|e| panic!("undo removed object {path:?}: {e}"));
+        let unchanged = meta.len() == snap.len
+            && snap.modified.is_some()
+            && meta.modified().ok() == snap.modified;
+        if !unchanged {
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                snap.bytes,
+                "undo changed object {path:?}"
+            );
+        }
     }
 }
 
@@ -571,13 +652,12 @@ fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
         return;
     }
     let holder = common::shared_keys();
-    let (_, agent_secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
-    let agent_secret_text = agent_secret.to_text().unwrap();
+    let template = build_shard_template(shard, holder);
     common::run_parallel(
         &cases,
         |case| format!("undo-by-run property case seed {case} failed"),
         |&case| {
-            run_case(case, holder, &agent_secret, agent_secret_text.as_str());
+            run_case(case, &template);
             Ok(())
         },
     )

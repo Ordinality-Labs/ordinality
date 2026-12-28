@@ -10,9 +10,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli::keys::Signer;
-use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::ops::{OpIndex, PendingOp};
 use pqvcs_cli::repo::Repo;
-use pqvcs_cli::wc::checkout::{begin, checkout, marker_path, CheckoutReport};
+use pqvcs_cli::wc::checkout::{execute_transaction, marker_path, CheckoutReport, CheckoutTx};
 use pqvcs_cli::wc::portable::windows_name_problem;
 use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_cli::wc::state;
@@ -393,78 +393,80 @@ struct Fixture<'a> {
     empty_tree: ObjectId,
 }
 
-fn store_change(repo: &Repo, tree: &ObjectId, predecessor: Option<&ObjectId>) -> ObjectId {
+fn commit_tx(
+    f: &mut Fixture<'_>,
+    (from, to): (&ObjectId, &ObjectId),
+    init: Option<&[u8]>,
+    skip_checkout: bool,
+) -> CheckoutReport {
+    let batch = f.repo.store().batch();
+    let (op_type, predecessors) = if let Some(bytes) = init {
+        batch.put(bytes).unwrap();
+        (op_type::INIT, vec![])
+    } else {
+        let id = f.idx.current_view().unwrap();
+        let wc = View::decode(&f.repo.store().get(id).unwrap()).unwrap();
+        (op_type::RESTORE, vec![wc.working_copy])
+    };
     let change = Change {
         id: ChangeId::random().unwrap(),
         parents: vec![],
-        predecessors: predecessor.into_iter().cloned().collect(),
-        tree: tree.clone(),
+        predecessors,
+        tree: to.clone(),
         description: b"round-trip fixture".to_vec(),
         time: 0,
     };
-    repo.store().put(&change.encode().unwrap()).unwrap()
-}
-
-fn record_change_op(f: &mut Fixture<'_>, op: u64, rev: &ObjectId) {
+    let rev = batch.put(&change.encode().unwrap()).unwrap();
     let view = View::new(rev.clone(), vec![]).unwrap();
-    record(
-        &f.repo,
-        &mut f.idx,
-        f.device,
-        op,
-        &view,
-        std::slice::from_ref(rev),
-        None,
-    )
-    .unwrap();
-}
-
-fn record_init(f: &mut Fixture<'_>) {
-    let rev = store_change(&f.repo, &f.empty_tree.clone(), None);
-    record_change_op(f, op_type::INIT, &rev);
+    batch.put(&view.encode().unwrap()).unwrap();
+    let op = PendingOp {
+        op_type,
+        view: &view,
+        created: std::slice::from_ref(&rev),
+        second_input: None,
+    };
+    let tx = CheckoutTx {
+        from,
+        to,
+        ops: std::slice::from_ref(&op),
+        batch: Some(batch),
+        wc_state: None,
+        cached_trees: None,
+        head_transition: None,
+        skip_checkout,
+    };
+    execute_transaction(&f.repo, &mut f.idx, f.device, tx)
+        .unwrap()
+        .report
 }
 
 fn fixture<'a>(name: &str, device: &'a Signer) -> Fixture<'a> {
     let dir = TestDir::new(name);
     let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
+    let empty_bytes = Tree::empty().encode().unwrap();
+    let empty_tree = ObjectId::of_encoded(HashAlgorithm::Sha384, &empty_bytes);
     let mut f = Fixture {
         _dir: dir,
         repo,
         idx,
         device,
-        empty_tree,
+        empty_tree: empty_tree.clone(),
     };
-    record_init(&mut f);
+    commit_tx(&mut f, (&empty_tree, &empty_tree), Some(&empty_bytes), true);
     f
 }
 
-fn current_view(f: &Fixture<'_>) -> View {
-    let id = f.idx.current_view().unwrap();
-    View::decode(&f.repo.store().get(id).unwrap()).unwrap()
-}
-
 fn current_tree(f: &Fixture<'_>) -> ObjectId {
-    let view = current_view(f);
+    let id = f.idx.current_view().unwrap();
+    let view = View::decode(&f.repo.store().get(id).unwrap()).unwrap();
     Change::decode(&f.repo.store().get(&view.working_copy).unwrap())
         .unwrap()
         .tree
 }
 
-/// Records a restore-like fixture Operation whose Working_Copy_Change has the
-/// Tree `to`. The caller writes `.ord/checkout-pending` first when a Checkout
-/// will run, exactly as the restore command does.
-fn record_tree_operation(f: &mut Fixture<'_>, to: &ObjectId) {
-    let predecessor = current_view(f).working_copy;
-    let rev = store_change(&f.repo, to, Some(&predecessor));
-    record_change_op(f, op_type::RESTORE, &rev);
-}
-
 fn restore_and_checkout(f: &mut Fixture<'_>, from: &ObjectId, to: &ObjectId) -> CheckoutReport {
-    begin(&f.repo, from, to).unwrap();
-    record_tree_operation(f, to);
-    let report = checkout(&f.repo, &mut f.idx, f.device, from, to).unwrap();
+    let report = commit_tx(f, (from, to), None, false);
     assert!(!marker_path(&f.repo).exists());
     backdate_checked_out_files(&f.repo, &report.written);
     report
@@ -860,7 +862,7 @@ fn run_roundtrip_case(case: RoundtripCase, device: &Signer, coverage: &Coverage)
         Err(e) => panic!("remove wc-state: {e}"),
     }
     let empty_tree = f.empty_tree.clone();
-    record_tree_operation(&mut f, &empty_tree);
+    commit_tx(&mut f, (&target_tree, &empty_tree), None, true);
 
     let report = restore_and_checkout(&mut f, &empty_tree, &target_tree);
     assert_no_checkout_problems(&report);
