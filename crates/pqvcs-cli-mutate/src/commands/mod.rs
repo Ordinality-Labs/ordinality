@@ -6,6 +6,7 @@ pub mod abandon;
 pub mod absorb;
 pub mod apply;
 pub mod branch;
+pub mod bundle;
 pub mod cherry_pick;
 pub mod clean;
 pub mod describe;
