@@ -313,3 +313,170 @@ test("OrdClient everyday write commands (save, describe, branch, switch, squash,
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("OrdClient recovery, oplog, restore, and conflict resolution work over ordinality.cli.v1 JSON", async () => {
+  assert.ok(fs.existsSync(ORD_BIN), `expected built ord binary at ${ORD_BIN}`);
+
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-vscode-recovery-"));
+  const repoDir = path.join(base, "repo");
+  const keyDir = path.join(base, "keys");
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(keyDir, { recursive: true });
+  if (process.platform !== "win32") {
+    fs.chmodSync(keyDir, 0o700);
+  }
+
+  const env = { ...process.env, PQVCS_KEY_DIR: keyDir };
+  const runOrd = (args) =>
+    execFileSync(ORD_BIN, args, { cwd: repoDir, env, encoding: "utf8" });
+
+  try {
+    runOrd(["init", "--no-git", "--non-interactive"]);
+    const client = new OrdClient({
+      executablePath: ORD_BIN,
+      repoDir,
+      lockTimeout: "5s",
+      env,
+    });
+
+    // Save v1 and v2
+    fs.writeFileSync(path.join(repoDir, "file.txt"), "v1\n");
+    await client.save("save v1");
+    fs.writeFileSync(path.join(repoDir, "file.txt"), "v2\n");
+    await client.save("save v2");
+
+    // 1. General undo (dry-run then apply) & redo (dry-run then apply) on an unsaved edit
+    fs.writeFileSync(path.join(repoDir, "file.txt"), "v3-unsaved\n");
+    const undoDry = await client.undo({ dryRun: true });
+    assert.equal(undoDry.dry_run, true);
+    assert.equal(undoDry.target_op_type, "snapshot");
+    assert.equal(fs.readFileSync(path.join(repoDir, "file.txt"), "utf8"), "v3-unsaved\n");
+
+    const undoApplied = await client.undo();
+    assert.equal(undoApplied.dry_run, false);
+    assert.ok(undoApplied.op_id);
+    assert.equal(fs.readFileSync(path.join(repoDir, "file.txt"), "utf8"), "v2\n");
+
+    const redoDry = await client.redo({ dryRun: true });
+    assert.equal(redoDry.dry_run, true);
+    assert.ok(redoDry.target_op_id);
+
+    const redoApplied = await client.redo();
+    assert.equal(redoApplied.dry_run, false);
+    assert.ok(redoApplied.op_id);
+    assert.equal(fs.readFileSync(path.join(repoDir, "file.txt"), "utf8"), "v3-unsaved\n");
+    await client.restore(["file.txt"]);
+    assert.equal(fs.readFileSync(path.join(repoDir, "file.txt"), "utf8"), "v2\n");
+
+    // 2. Single-file restore (dry-run then apply)
+    fs.writeFileSync(path.join(repoDir, "file.txt"), "dirty\n");
+    fs.writeFileSync(path.join(repoDir, "other.txt"), "keep-me\n");
+    const restoreDry = await client.restore(["file.txt"], { dryRun: true });
+    assert.equal(restoreDry.dry_run, true);
+    assert.deepEqual(restoreDry.paths, ["file.txt"]);
+    assert.equal(fs.readFileSync(path.join(repoDir, "file.txt"), "utf8"), "dirty\n");
+
+    const restoreApplied = await client.restore(["file.txt"]);
+    assert.equal(restoreApplied.dry_run, false);
+    assert.ok(restoreApplied.op_id);
+    assert.equal(fs.readFileSync(path.join(repoDir, "file.txt"), "utf8"), "v2\n");
+    assert.equal(fs.readFileSync(path.join(repoDir, "other.txt"), "utf8"), "keep-me\n");
+    fs.unlinkSync(path.join(repoDir, "other.txt"));
+
+    // 3. opLog, opShow, opRestore (dry-run then apply)
+    const opLog = await client.opLog(20);
+    assert.ok(opLog.operations.length >= 3);
+    const saveOps = opLog.operations.filter((o) => o.op_type === "save");
+    const saveV1Op = saveOps[saveOps.length - 1];
+    assert.ok(saveV1Op, "expected earliest save operation");
+
+    const shown = await client.opShow(saveV1Op.op_id, { stat: true });
+    assert.equal(shown.op_id, saveV1Op.op_id);
+    assert.ok(Array.isArray(shown.branches));
+
+    await client.branchCreate("post-v2");
+    const opRestoreDry = await client.opRestore(saveV1Op.op_id, { dryRun: true });
+    assert.equal(opRestoreDry.dry_run, true);
+    assert.equal(opRestoreDry.op_id, null);
+    assert.equal(opRestoreDry.target_op_id, saveV1Op.op_id);
+    assert.ok(opRestoreDry.branches.some((b) => b.name === "post-v2" && b.status === "deleted"));
+    assert.equal(fs.readFileSync(path.join(repoDir, "file.txt"), "utf8"), "v2\n");
+
+    const opRestoreApplied = await client.opRestore(saveV1Op.op_id);
+    assert.equal(opRestoreApplied.dry_run, false);
+    assert.ok(opRestoreApplied.op_id);
+    assert.equal(opRestoreApplied.target_op_id, saveV1Op.op_id);
+    assert.equal(fs.readFileSync(path.join(repoDir, "file.txt"), "utf8"), "v1\n");
+
+    // 4. Conflict resolution: create a conflict via rebase, test resolveTake and resolveMarkResolved
+    await client.branchCreate("base-br");
+    await client.switchTarget("base-br");
+    fs.writeFileSync(path.join(repoDir, "c1.txt"), "base\n");
+    fs.writeFileSync(path.join(repoDir, "c2.txt"), "base\n");
+    await client.save("conflict base");
+
+    // Branch sideA
+    await client.branchCreate("sideA");
+    await client.switchTarget("sideA");
+    fs.writeFileSync(path.join(repoDir, "c1.txt"), "sideA-c1\n");
+    fs.writeFileSync(path.join(repoDir, "c2.txt"), "sideA-c2\n");
+    await client.save("sideA edits");
+
+    // Branch sideB from conflict base
+    const logForBase = await client.log(20);
+    const baseChange = logForBase.revisions.find((r) =>
+      r.description.includes("conflict base")
+    );
+    assert.ok(baseChange);
+    await client.switchTarget(baseChange.revision, { detach: true });
+    await client.branchCreate("sideB");
+    await client.switchTarget("sideB");
+    fs.writeFileSync(path.join(repoDir, "c1.txt"), "sideB-c1\n");
+    fs.writeFileSync(path.join(repoDir, "c2.txt"), "sideB-c2\n");
+    await client.save("sideB edits");
+
+    // Rebase sideB onto sideA -> conflicts on c1.txt and c2.txt
+    const rebased = await client.rebase("sideA", { source: "sideB" });
+    assert.ok(Array.isArray(rebased.conflicts) && rebased.conflicts.length >= 1);
+    await client.switchTarget("sideB");
+
+    const conflictsBefore = await client.conflicts();
+    assert.ok(conflictsBefore.conflicts.some((c) => c.path === "c1.txt"));
+    assert.ok(conflictsBefore.conflicts.some((c) => c.path === "c2.txt"));
+
+    // Resolve c1.txt via --take current (dry-run then apply)
+    const takeDry = await client.resolveTake("current", ["c1.txt"], { dryRun: true });
+    assert.equal(takeDry.dry_run, true);
+    assert.equal(takeDry.mode, "take");
+    assert.equal(takeDry.resolved[0].path, "c1.txt");
+
+    const takeApplied = await client.resolveTake("current", ["c1.txt"]);
+    assert.equal(takeApplied.dry_run, false);
+    assert.ok(takeApplied.op_id);
+
+    // c2.txt still contains conflict markers -> markResolved without --allow-markers MUST reject
+    await assert.rejects(
+      () => client.resolveMarkResolved(["c2.txt"], { dryRun: true }),
+      (err) => {
+        assert.ok(err instanceof OrdClientError);
+        assert.match(err.message, /conflict markers/i);
+        return true;
+      }
+    );
+
+    // Manually edit c2.txt to remove markers, then markResolved (dry-run then apply)
+    fs.writeFileSync(path.join(repoDir, "c2.txt"), "manually-merged\n");
+    const markDry = await client.resolveMarkResolved(["c2.txt"], { dryRun: true });
+    assert.equal(markDry.dry_run, true);
+    assert.equal(markDry.mode, "mark_resolved");
+
+    const markApplied = await client.resolveMarkResolved(["c2.txt"]);
+    assert.equal(markApplied.dry_run, false);
+    assert.ok(markApplied.op_id);
+
+    const conflictsAfter = await client.conflicts();
+    assert.equal(conflictsAfter.conflicts.length, 0);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

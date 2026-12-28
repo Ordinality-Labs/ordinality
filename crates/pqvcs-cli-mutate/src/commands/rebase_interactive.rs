@@ -3,6 +3,7 @@
 //! recording so `ord undo` and `ord verify` work cleanly.
 
 use std::collections::{HashMap, HashSet};
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -12,7 +13,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::editor::{prompt_message_with, prompt_raw_with, resolve_editor_for_repo};
+use super::editor::{prompt_message_with, prompt_raw_with, resolve_interactive_editor_for_repo};
 use super::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
     load_change, load_current_view, parents_tree, reachable_children, resolve_revisions,
@@ -37,6 +38,8 @@ use crate::revset;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+
+const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interactive', or re-run in an interactive terminal without '--non-interactive'";
 
 fn first_line_summary(description: &[u8]) -> String {
     let text = String::from_utf8_lossy(description);
@@ -67,6 +70,17 @@ fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), C
                     .to_owned(),
             ));
         }
+        let editor_spec = if args.interactive {
+            Some(resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                io::stdin().is_terminal(),
+                "ord rebase -i/--interactive",
+                REBASE_INTERACTIVE_HINT,
+            )?)
+        } else {
+            None
+        };
         let mut idx = super::open_index_write(&repo)?;
         let key_store = crate::keys::device_key_store()?;
         let signer =
@@ -111,12 +125,6 @@ fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), C
             ensure_no_existing_conflicts(&mut cache, oid, &change, active_wc, "rebase")?;
             commits_with_summaries.push((oid.clone(), first_line_summary(&change.description)));
         }
-
-        let editor_spec = if args.interactive {
-            Some(resolve_editor_for_repo(&repo)?)
-        } else {
-            None
-        };
 
         (
             editor_spec,
@@ -478,7 +486,13 @@ fn execute_todo_state(
                     })?;
                     let new_change = load_change(repo.store(), &new_id)?;
                     let spec = if is_reword {
-                        Some(resolve_editor_for_repo(&repo)?)
+                        Some(resolve_interactive_editor_for_repo(
+                            &repo,
+                            ctx,
+                            io::stdin().is_terminal(),
+                            "ord rebase -i/--interactive (reword)",
+                            REBASE_INTERACTIVE_HINT,
+                        )?)
                     } else {
                         None
                     };
@@ -566,7 +580,13 @@ fn execute_todo_state(
                     } else {
                         format!("{prev_msg}\n\n{src_msg}")
                     };
-                    let spec = resolve_editor_for_repo(&repo)?;
+                    let spec = resolve_interactive_editor_for_repo(
+                        &repo,
+                        ctx,
+                        io::stdin().is_terminal(),
+                        "ord rebase -i/--interactive (squash)",
+                        REBASE_INTERACTIVE_HINT,
+                    )?;
                     (prev_change, merged_tree, conflicts, combined_template, spec)
                 };
 
