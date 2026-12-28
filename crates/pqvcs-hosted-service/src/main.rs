@@ -86,6 +86,21 @@ fn daemon_config_path(subcommand: &str, args: &[String]) -> Result<PathBuf, Daem
     Ok(PathBuf::from(&args[1]))
 }
 
+fn log_daemon_startup(daemon_name: &str, config: &DaemonConfig, addr: SocketAddr) {
+    if config.deployment_mode.is_local_evaluation() {
+        eprintln!(
+            "WARNING: {daemon_name} {} listening on {} in NON-PRODUCTION LOCAL EVALUATION MODE \
+             (deployment_mode={}) — NOT for production use",
+            config.independence.logical_id, addr, config.deployment_mode
+        );
+    } else {
+        eprintln!(
+            "{daemon_name} {} listening on {} (deployment_mode={})",
+            config.independence.logical_id, addr, config.deployment_mode
+        );
+    }
+}
+
 fn run_backup_custody(args: &[String]) -> Result<(), DaemonError> {
     let path = daemon_config_path("backup-custody", args)?;
     let config = DaemonConfig::load(&path, BACKUP_DAEMON_KIND)?;
@@ -102,11 +117,7 @@ fn run_backup_custody(args: &[String]) -> Result<(), DaemonError> {
         .map_err(DaemonError::from)?;
     let service = BackupCustodyService::new(daemon);
     let listener = TlsServiceListener::bind(config.tls.listener_config(), service)?;
-    eprintln!(
-        "backup_custody {} listening on {} (mTLS loopback only)",
-        config.independence.logical_id,
-        listener.local_addr()?
-    );
+    log_daemon_startup("backup_custody", &config, listener.local_addr()?);
     listener.serve_until(&CancellationToken::new())?;
     Ok(())
 }
@@ -117,11 +128,7 @@ fn run_telemetry_server(args: &[String]) -> Result<(), DaemonError> {
     let daemon = TelemetryDaemon::new(config.storage_dir.clone()).map_err(DaemonError::from)?;
     let service = TelemetryService::new(daemon);
     let listener = TlsServiceListener::bind(config.tls.listener_config(), service)?;
-    eprintln!(
-        "telemetry_server {} listening on {} (mTLS loopback only)",
-        config.independence.logical_id,
-        listener.local_addr()?
-    );
+    log_daemon_startup("telemetry_server", &config, listener.local_addr()?);
     listener.serve_until(&CancellationToken::new())?;
     Ok(())
 }
@@ -138,11 +145,7 @@ fn run_witness_operator(args: &[String]) -> Result<(), DaemonError> {
     )?;
     let service = WitnessOperatorService::new(daemon);
     let listener = TlsServiceListener::bind(config.tls.listener_config(), service)?;
-    eprintln!(
-        "witness_operator {} listening on {} (mTLS loopback only)",
-        config.independence.logical_id,
-        listener.local_addr()?
-    );
+    log_daemon_startup("witness_operator", &config, listener.local_addr()?);
     listener.serve_until(&CancellationToken::new())?;
     Ok(())
 }
