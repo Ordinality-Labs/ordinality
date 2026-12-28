@@ -16,7 +16,9 @@ use pqvcs_cli::commands::restore::{restore_with_terminal_and_input_for_test, Res
 use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::keys::AgentCredentials;
+#[cfg(unix)]
 use pqvcs_cli::ops::OpIndex;
+#[cfg(unix)]
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_cli_mutate::commands::stash::{
@@ -46,6 +48,7 @@ impl BufRead for PanicReader {
     }
 }
 
+#[cfg(unix)]
 fn op_count(ord: &OrdHarness) -> usize {
     let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
