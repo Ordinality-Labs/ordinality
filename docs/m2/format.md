@@ -958,8 +958,8 @@ Published packs live under `.ord/objects/packs/` as sibling pairs:
 
 **Two-phase atomic publication:**
 
-1. Stream the complete `.pack` file (header, entries in strictly ascending unsigned-byte `digest` order, and file CRC32C trailer) to a temporary file in `.ord/objects/packs/`, call `sync_data`, rename to `pack-<32-hex>.pack`, and `sync_dir`.
-2. Build the sorted `.idx` file, write it to a `.tmp*` staging file in `.ord/objects/packs/`, `sync_data`, rename to `pack-<32-hex>.idx`, and `sync_dir`.
+1. Stream the complete `.pack` file (header, unique entries in writer or caller locality order, and file CRC32C trailer) to a temporary file in `.ord/objects/packs/`, call `sync_data`, rename to `pack-<32-hex>.pack`, and `sync_dir`.
+2. Build the `.idx` file with records sorted strictly ascending by unsigned `digest` bytes, write it to a `.tmp*` staging file in `.ord/objects/packs/`, `sync_data`, rename to `pack-<32-hex>.idx`, and `sync_dir`.
 
 A crash before step 2 completes leaves an orphaned `.pack` file ignored by readers while loose objects and all previously published packs remain intact.
 
