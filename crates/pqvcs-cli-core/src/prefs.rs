@@ -36,9 +36,9 @@ use agent::{
 };
 pub use agent::{
     normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
-    validate_agent_pref_value, validate_agent_profile_name, AgentDuration, RemoteActionsPolicy,
-    ScopeViolationAction, AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME,
-    DEFAULT_AGENT_SCOPE,
+    validate_agent_pref_value, validate_agent_profile_name, AgentDuration, AgentProfileField,
+    RemoteActionsPolicy, ScopeViolationAction, AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR,
+    DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
 pub use template::{
     LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
@@ -178,58 +178,6 @@ impl PrefScope {
             Self::Local => "local",
             Self::Repo => "repo",
             Self::Merged => "merged",
-        }
-    }
-}
-
-/// Supported fields under `agent.profile.<name>.<field>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum AgentProfileField {
-    /// Agent workload name (`name`).
-    Name,
-    /// Delegation duration in hours (`hours`).
-    Hours,
-    /// Delegation TTL duration (`ttl`, e.g. `15m`, `2h`).
-    Ttl,
-    /// Wall-clock command timeout (`timeout`, e.g. `30s`, `15m`).
-    Timeout,
-    /// Action on out-of-scope edits (`on_scope_violation`: `revert`, `keep`, or `prompt`).
-    OnScopeViolation,
-    /// Policy for remote push and pull request actions (`remote_actions`: `deny`, `prompt`, or `allow`).
-    RemoteActions,
-    /// Comma-separated allowed repository-relative path globs (`scope`).
-    Scope,
-    /// Comma-separated denied repository-relative path globs (`deny_paths`).
-    DenyPaths,
-}
-
-impl AgentProfileField {
-    /// Parses a profile field suffix.
-    pub fn parse(field: &str) -> Option<Self> {
-        match field {
-            "name" => Some(Self::Name),
-            "hours" => Some(Self::Hours),
-            "ttl" => Some(Self::Ttl),
-            "timeout" => Some(Self::Timeout),
-            "on_scope_violation" => Some(Self::OnScopeViolation),
-            "remote_actions" => Some(Self::RemoteActions),
-            "scope" => Some(Self::Scope),
-            "deny_paths" => Some(Self::DenyPaths),
-            _ => None,
-        }
-    }
-
-    /// Canonical string form of this profile field.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Name => "name",
-            Self::Hours => "hours",
-            Self::Ttl => "ttl",
-            Self::Timeout => "timeout",
-            Self::OnScopeViolation => "on_scope_violation",
-            Self::RemoteActions => "remote_actions",
-            Self::Scope => "scope",
-            Self::DenyPaths => "deny_paths",
         }
     }
 }
