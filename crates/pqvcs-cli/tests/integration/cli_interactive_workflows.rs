@@ -661,11 +661,14 @@ fn completions_command_name_dynamic_protocol_and_man_pages() {
         "ord",
     ]));
     assert!(man_dir.join("ord.1").is_file());
+    assert!(man_dir.join("ord-git.1").is_file());
     assert!(man_dir.join("ord-rebase.1").is_file());
-    assert!(man_dir.join("ord-sparse.1").is_file());
+    assert!(!man_dir.join("ord-sparse.1").exists());
     assert!(man_dir.join("ord-stash.1").is_file());
     let ord_man = fs::read_to_string(man_dir.join("ord.1")).unwrap();
     assert!(ord_man.contains(".TH ORD 1"), "{ord_man}");
+    let ord_git_man = fs::read_to_string(man_dir.join("ord-git.1")).unwrap();
+    assert!(ord_git_man.contains("sparse"), "{ord_git_man}");
 
     ok(ord.run([
         "completions",
