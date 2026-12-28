@@ -288,11 +288,19 @@ pub struct PrMergeArgs {
     #[arg(long, conflicts_with = "number")]
     pub stack: bool,
     /// Stop merging the stack after this branch name or PR/MR number (requires `--stack`).
-    #[arg(long, value_name = "BRANCH|NUMBER", requires = "stack")]
+    #[arg(
+        long,
+        alias = "up-to",
+        value_name = "BRANCH|NUMBER",
+        requires = "stack"
+    )]
     pub upto: Option<String>,
     /// Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`).
     #[arg(long, value_name = "BRANCH", requires = "stack")]
     pub base: Option<String>,
+    /// Skip CI check / pipeline preflight validation during `--stack` merge (requires `--stack`).
+    #[arg(long, requires = "stack")]
+    pub skip_checks: bool,
     /// Create a merge commit (default).
     #[arg(long, conflicts_with_all = ["squash", "rebase"])]
     pub merge: bool,
