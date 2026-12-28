@@ -532,6 +532,7 @@ fn restore_patch_and_stash_patch_with_back_navigation() {
     let temp_home = pqvcs_cli_test_support::TestDir::new("restore-and-stash-home");
     let mut env = pqvcs_cli::test_env::EnvGuard::new();
     env.set("HOME", temp_home.path());
+    env.set("LOCALAPPDATA", temp_home.path());
     env.remove("XDG_DATA_HOME");
     env.remove("ORD_KEY_DIR");
     env.remove("PQVCS_KEY_DIR");
@@ -588,8 +589,9 @@ fn restore_patch_and_stash_patch_with_back_navigation() {
     assert_eq!(after_pop, edited);
     ok(ord.run(["verify"]));
     assert!(
-        !temp_home.path().join(".local/share/pqvcs").exists(),
-        "in-process interactive workflow must not write keys under $HOME/.local/share/pqvcs"
+        !temp_home.path().join(".local/share/pqvcs").exists()
+            && !temp_home.path().join("pqvcs").exists(),
+        "in-process interactive workflow must not write keys under the platform default key dir"
     );
 }
 
@@ -601,23 +603,24 @@ fn unisolated_in_process_run_context_cannot_write_device_keys_to_home() {
     let temp_home = pqvcs_cli_test_support::TestDir::new("unisolated-context-home");
     let mut env = pqvcs_cli::test_env::EnvGuard::new();
     env.set("HOME", temp_home.path());
+    env.set("LOCALAPPDATA", temp_home.path());
     env.remove("XDG_DATA_HOME");
-    env.remove("LOCALAPPDATA");
     env.remove("ORD_KEY_DIR");
     env.remove("PQVCS_KEY_DIR");
 
     let unisolated_ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
     let err = unisolated_ctx
         .key_store()
-        .expect_err("unisolated RunContext must fail fast instead of using $HOME");
+        .expect_err("unisolated RunContext must fail fast instead of using $HOME / %LOCALAPPDATA%");
     assert!(
         err.to_string()
             .contains("platform default device key directory"),
         "{err}"
     );
     assert!(
-        !temp_home.path().join(".local/share/pqvcs").exists(),
-        "guardrail must prevent creating $HOME/.local/share/pqvcs"
+        !temp_home.path().join(".local/share/pqvcs").exists()
+            && !temp_home.path().join("pqvcs").exists(),
+        "guardrail must prevent creating the platform default key dir"
     );
 }
 
