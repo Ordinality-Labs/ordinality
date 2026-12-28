@@ -1,10 +1,12 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
   AgentRunTreeItem,
   AgentsTreeProvider,
   BLAME_SCHEME,
+  CONFLICT_SCHEME,
   ConflictsTreeProvider,
   EvologTreeProvider,
   LogTreeItem,
@@ -14,6 +16,7 @@ import {
   REV_SCHEME,
   StatusTreeProvider,
 } from "./providers";
+import { registerScmCommands } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
 import {
   getWatcherExcludeConfig,
@@ -157,6 +160,11 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   const agentsProvider = new AgentsTreeProvider(() => getClient());
   const proofProvider = new ProofTreeProvider(() => getClient());
+  const inlineBlame = new InlineBlameController(
+    vscode,
+    (uri) => workspaceManager.getRepoRootForUri(uri),
+    getClient
+  );
 
   refreshTreeViews = (): void => {
     statusProvider.refresh();
@@ -170,11 +178,13 @@ export function activate(context: vscode.ExtensionContext): void {
   const refreshAll = (): void => {
     refreshTreeViews();
     contentProvider.refresh();
+    inlineBlame.invalidateAll();
     void workspaceManager.refreshAllScm();
   };
 
   context.subscriptions.push(
     workspaceManager,
+    inlineBlame,
     vscode.workspace.registerTextDocumentContentProvider(
       REV_SCHEME,
       contentProvider
@@ -183,6 +193,17 @@ export function activate(context: vscode.ExtensionContext): void {
       BLAME_SCHEME,
       contentProvider
     ),
+    vscode.workspace.registerTextDocumentContentProvider(
+      CONFLICT_SCHEME,
+      contentProvider
+    ),
+    ...registerScmCommands({
+      workspaceManager,
+      getClient,
+      getActiveRoot,
+      refreshAll,
+      inlineBlame,
+    }),
     vscode.window.registerTreeDataProvider("ordinality.status", statusProvider),
     vscode.window.registerTreeDataProvider("ordinality.log", logProvider),
     vscode.window.registerTreeDataProvider("ordinality.evolog", evologProvider),

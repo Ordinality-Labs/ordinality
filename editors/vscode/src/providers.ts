@@ -6,12 +6,14 @@ import {
   EvologEntry,
   LogRevision,
   ResolveConflict,
+  ShowFileEntry,
   StatusChange,
   VerifyData,
 } from "./types";
 
 export const REV_SCHEME = "ordinality-rev";
 export const BLAME_SCHEME = "ordinality-blame";
+export const CONFLICT_SCHEME = "ordinality-conflict";
 
 function shortId(id: string, len = 8): string {
   const colonIdx = id.indexOf(":");
@@ -49,7 +51,11 @@ export class OrdinalityContentProvider
   public refresh(): void {
     const docs = vscode.workspace.textDocuments ?? [];
     for (const doc of docs) {
-      if (doc.uri.scheme === REV_SCHEME || doc.uri.scheme === BLAME_SCHEME) {
+      if (
+        doc.uri.scheme === REV_SCHEME ||
+        doc.uri.scheme === BLAME_SCHEME ||
+        doc.uri.scheme === CONFLICT_SCHEME
+      ) {
         this.onDidChangeEmitter.fire(doc.uri);
       }
     }
@@ -69,6 +75,11 @@ export class OrdinalityContentProvider
     if (uri.scheme === REV_SCHEME) {
       const rev = params.get("rev") ?? "@-";
       return client.fileShow(relPath, rev);
+    }
+    if (uri.scheme === CONFLICT_SCHEME) {
+      const side = params.get("side") ?? "current";
+      const rev = params.get("rev") ?? undefined;
+      return client.resolveExtractContent(relPath, side, { revision: rev });
     }
     if (uri.scheme === BLAME_SCHEME) {
       try {
@@ -159,23 +170,95 @@ export class StatusTreeProvider
     }
   }
 
-  private changeItem(root: string, change: StatusChange): vscode.TreeItem {
-    const item = new vscode.TreeItem(change.path);
-    item.description = change.kind;
-    item.contextValue = "statusChange";
-    item.iconPath = new vscode.ThemeIcon(
+  private changeItem(root: string, change: StatusChange): StatusChangeTreeItem {
+    return new StatusChangeTreeItem(root, change);
+  }
+}
+
+export class StatusChangeTreeItem extends vscode.TreeItem {
+  public readonly repoRoot: string;
+  public readonly relPath: string;
+  public readonly changeKind: string;
+
+  constructor(repoRoot: string, change: StatusChange) {
+    super(change.path, vscode.TreeItemCollapsibleState.None);
+    this.repoRoot = repoRoot;
+    this.relPath = change.path;
+    this.changeKind = change.kind;
+    this.resourceUri = vscode.Uri.file(path.join(repoRoot, change.path));
+    this.description = change.kind;
+    this.contextValue = "statusChange";
+    this.iconPath = new vscode.ThemeIcon(
       change.kind === "added"
         ? "diff-added"
         : change.kind === "deleted"
           ? "diff-removed"
           : "diff-modified"
     );
-    item.command = {
+    this.command = {
       command: "ordinality.openDiff",
       title: "Open Diff",
-      arguments: [path.join(root, change.path), change.path, root, change.kind],
+      arguments: [
+        path.join(repoRoot, change.path),
+        change.path,
+        repoRoot,
+        change.kind,
+      ],
     };
-    return item;
+  }
+}
+
+export class LogFileTreeItem extends vscode.TreeItem {
+  public readonly repoRoot?: string;
+  public readonly fromRev?: string | null;
+  public readonly toRev: string;
+  public readonly file: ShowFileEntry;
+
+  constructor(
+    file: ShowFileEntry,
+    fromRev: string | null | undefined,
+    toRev: string,
+    repoRoot?: string
+  ) {
+    super(file.path, vscode.TreeItemCollapsibleState.None);
+    this.file = file;
+    this.fromRev = fromRev;
+    this.toRev = toRev;
+    this.repoRoot = repoRoot;
+
+    const stats: string[] = [file.change];
+    if (
+      typeof file.insertions === "number" ||
+      typeof file.deletions === "number"
+    ) {
+      stats.push(`+${file.insertions ?? 0} -${file.deletions ?? 0}`);
+    }
+    this.description = stats.join(" · ");
+    this.tooltip = file.old_path
+      ? `${file.change}: ${file.old_path} -> ${file.path}`
+      : `${file.change}: ${file.path}`;
+    this.contextValue = "logRevisionFile";
+    this.iconPath = new vscode.ThemeIcon(
+      file.change === "added"
+        ? "diff-added"
+        : file.change === "deleted"
+          ? "diff-removed"
+          : file.change === "renamed" || file.change === "copied"
+            ? "diff-renamed"
+            : "diff-modified"
+    );
+    this.command = {
+      command: "ordinality.openRevisionFileDiff",
+      title: "Open Revision File Diff",
+      arguments: [
+        repoRoot,
+        fromRev ?? undefined,
+        toRev,
+        file.path,
+        file.change,
+        file.old_path,
+      ],
+    };
   }
 }
 
@@ -190,7 +273,7 @@ export class LogTreeItem extends vscode.TreeItem {
       revision.description.split(/\r?\n/)[0] || "(no description)";
     super(
       `${marker}${shortId(revision.change_id, 8)} ${firstLine}`,
-      vscode.TreeItemCollapsibleState.None
+      vscode.TreeItemCollapsibleState.Collapsed
     );
     const refs = [...revision.branches, ...revision.tags].join(", ");
     this.description = refs
@@ -239,12 +322,32 @@ export class LogTreeProvider
     return element;
   }
 
-  public async getChildren(): Promise<vscode.TreeItem[]> {
+  public async getChildren(
+    element?: vscode.TreeItem
+  ): Promise<vscode.TreeItem[]> {
     const client = this.getClient();
     if (!client) {
       return [];
     }
     try {
+      if (element instanceof LogTreeItem) {
+        const shown = await client.show(element.revision.revision, {
+          stat: true,
+        });
+        if (!shown.files || shown.files.length === 0) {
+          const empty = new vscode.TreeItem("(no file changes)");
+          empty.iconPath = new vscode.ThemeIcon("dash");
+          return [empty];
+        }
+        const repoRoot =
+          typeof client.getRepoDir === "function"
+            ? client.getRepoDir()
+            : undefined;
+        const fromRev = shown.from ?? element.revision.parents[0] ?? null;
+        return shown.files.map(
+          (f) => new LogFileTreeItem(f, fromRev, shown.to || element.revision.revision, repoRoot)
+        );
+      }
       const log = await client.log(50);
       return log.revisions.map((r) => new LogTreeItem(r));
     } catch (err) {
@@ -331,20 +434,34 @@ export class ConflictsTreeProvider
         clean.iconPath = new vscode.ThemeIcon("check");
         return [clean];
       }
-      return res.conflicts.map((c: ResolveConflict) => {
-        const item = new vscode.TreeItem(c.path);
-        item.description = `${c.kind}${c.modified ? " (modified)" : ""}`;
-        item.iconPath = new vscode.ThemeIcon("error");
-        item.command = {
-          command: "vscode.open",
-          title: "Open Conflicted File",
-          arguments: [vscode.Uri.file(path.join(root, c.path))],
-        };
-        return item;
-      });
+      return res.conflicts.map(
+        (c: ResolveConflict) => new ConflictTreeItem(root, c)
+      );
     } catch (err) {
       return [errorItem(err)];
     }
+  }
+}
+
+export class ConflictTreeItem extends vscode.TreeItem {
+  public readonly repoRoot: string;
+  public readonly conflict: ResolveConflict;
+
+  constructor(repoRoot: string, conflict: ResolveConflict) {
+    super(conflict.path, vscode.TreeItemCollapsibleState.None);
+    this.repoRoot = repoRoot;
+    this.conflict = conflict;
+    const fileUri = vscode.Uri.file(path.join(repoRoot, conflict.path));
+    this.resourceUri = fileUri;
+    const isModified = conflict.modified_on_disk ?? conflict.modified ?? false;
+    this.description = `${conflict.kind}${isModified ? " (modified)" : ""}`;
+    this.contextValue = "conflictFile";
+    this.iconPath = new vscode.ThemeIcon("error");
+    this.command = {
+      command: "vscode.open",
+      title: "Open Conflicted File",
+      arguments: [fileUri],
+    };
   }
 }
 
