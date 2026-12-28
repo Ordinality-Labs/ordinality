@@ -25,6 +25,7 @@ use std::fmt;
 
 use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::storage::{
+    read_bounded_object, verify_bounded_object_equals, BoundedReadError, BoundedReadOptions,
     CreateExclusiveOutcome, FenceToken, PublishMode, PublishReceipt, StorageFs, StoragePath,
 };
 use pqvcs_server_foundation::wire::{WireError, WireErrorKind};
@@ -1590,12 +1591,9 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         path: &StoragePath,
         bytes: &[u8],
     ) -> Result<(), GroupInstallError> {
-        let actual = match read_exact_len(&mut self.storage, path, bytes.len()) {
-            Ok(Some(actual)) => actual,
-            Ok(None) => return Err(GroupInstallError::Storage(StorageFailure::Corrupted)),
-            Err(error) => return Err(GroupInstallError::Storage(error)),
-        };
-        if actual != bytes || self.probe_byte(path, usize_to_u64(bytes.len()))? {
+        let matches =
+            verify_exact_len(&mut self.storage, path, bytes).map_err(GroupInstallError::Storage)?;
+        if !matches || self.probe_byte(path, usize_to_u64(bytes.len()))? {
             return Err(GroupInstallError::Storage(StorageFailure::Corrupted));
         }
         Ok(())
@@ -2142,31 +2140,10 @@ fn read_exact_range(
     start_offset: u64,
     len: usize,
 ) -> Result<Option<Vec<u8>>, StorageFailure> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
-    if len > storage.max_object_bytes() || storage.max_read_bytes() == 0 {
-        return Err(StorageFailure::BoundsExceeded);
-    }
-    let chunk_bytes = len.min(storage.max_read_bytes()).max(1);
-    let mut options = BoundedReadOptions::new(chunk_bytes, Some(len));
+    let mut options = exact_read_options(storage, len)?;
     options.start_offset = start_offset;
-    options.clamp_to_adapter_max = true;
-    options.stop_at_limit = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) if output.bytes.len() < len => Ok(None),
-        Ok(output) => Ok(Some(output.bytes)),
-        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
-            Err(StorageFailure::NotFound)
-        }
-        Err(
-            BoundedReadError::ZeroReadBound
-            | BoundedReadError::SizeLimitExceeded { .. }
-            | BoundedReadError::OffsetOverflow { .. },
-        ) => Err(StorageFailure::BoundsExceeded),
-        Err(BoundedReadError::ProtocolCountViolation { .. }) => Err(StorageFailure::Corrupted),
-        Err(BoundedReadError::Storage(error)) => Err(error),
-    }
+    let output = read_bounded_object(storage, path, options).map_err(map_exact_read_error)?;
+    Ok((output.bytes.len() >= len).then_some(output.bytes))
 }
 
 fn read_frontier_bounded(
@@ -2207,14 +2184,10 @@ fn shard_prefix(root_hex: &[u8]) -> Result<Vec<u8>, GroupInstallError> {
         .ok_or(GroupInstallError::InvalidInput("paths.rootShard"))
 }
 
-fn read_exact_len(
-    storage: &mut impl StorageFs,
-    path: &StoragePath,
+fn exact_read_options(
+    storage: &impl StorageFs,
     len: usize,
-) -> Result<Option<Vec<u8>>, StorageFailure> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
+) -> Result<BoundedReadOptions, StorageFailure> {
     if len > storage.max_object_bytes() || storage.max_read_bytes() == 0 {
         return Err(StorageFailure::BoundsExceeded);
     }
@@ -2222,20 +2195,39 @@ fn read_exact_len(
     let mut options = BoundedReadOptions::new(chunk_bytes, Some(len));
     options.clamp_to_adapter_max = true;
     options.stop_at_limit = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) if output.bytes.len() < len => Ok(None),
-        Ok(output) => Ok(Some(output.bytes)),
-        Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
-            Err(StorageFailure::NotFound)
+    Ok(options)
+}
+
+fn map_exact_read_error(error: BoundedReadError) -> StorageFailure {
+    match error {
+        BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead => {
+            StorageFailure::NotFound
         }
-        Err(
-            BoundedReadError::ZeroReadBound
-            | BoundedReadError::SizeLimitExceeded { .. }
-            | BoundedReadError::OffsetOverflow { .. },
-        ) => Err(StorageFailure::BoundsExceeded),
-        Err(BoundedReadError::ProtocolCountViolation { .. }) => Err(StorageFailure::Corrupted),
-        Err(BoundedReadError::Storage(error)) => Err(error),
+        BoundedReadError::ZeroReadBound
+        | BoundedReadError::SizeLimitExceeded { .. }
+        | BoundedReadError::OffsetOverflow { .. } => StorageFailure::BoundsExceeded,
+        BoundedReadError::ProtocolCountViolation { .. } => StorageFailure::Corrupted,
+        BoundedReadError::Storage(error) => error,
     }
+}
+
+fn read_exact_len(
+    storage: &mut impl StorageFs,
+    path: &StoragePath,
+    len: usize,
+) -> Result<Option<Vec<u8>>, StorageFailure> {
+    let options = exact_read_options(storage, len)?;
+    let output = read_bounded_object(storage, path, options).map_err(map_exact_read_error)?;
+    Ok((output.bytes.len() >= len).then_some(output.bytes))
+}
+
+fn verify_exact_len(
+    storage: &mut impl StorageFs,
+    path: &StoragePath,
+    expected: &[u8],
+) -> Result<bool, StorageFailure> {
+    let options = exact_read_options(storage, expected.len())?;
+    verify_bounded_object_equals(storage, path, options, expected).map_err(map_exact_read_error)
 }
 
 fn read_object_bounded(
