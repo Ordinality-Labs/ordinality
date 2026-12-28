@@ -5,21 +5,6 @@
 [![Reproducible build](https://github.com/Ordinality-Labs/ordinality/actions/workflows/repro.yml/badge.svg?branch=main)](https://github.com/Ordinality-Labs/ordinality/actions/workflows/repro.yml)
 [![License: Apache-2.0](.github/badges/license-apache-2.0.svg)](LICENSE)
 
-> **Early developer preview.** The default `ord` preview is local-first
-> software under active development with zero hosted network calls, no
-> background daemon, and no multi-tenant hosted SaaS or production service. An
-> opt-in self-hosted single-tenant governance appliance is packaged separately
-> in [`deploy/appliance/README.md`](deploy/appliance/README.md) (Docker Compose)
-> and [`deploy/helm/ordinality-appliance/README.md`](deploy/helm/ordinality-appliance/README.md)
-> (Kubernetes Helm) for use with `--features hosted-client` builds. Checksummed
-> `v0.1.0-preview.N` prerelease binaries (Linux `x86_64`/`aarch64`, Windows
-> `x86_64`/`aarch64`, and ad-hoc signed / unsigned macOS Apple Silicon
-> `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`, not Apple Developer
-> notarized) and GHCR evaluation and appliance containers are provided for
-> inspecting and evaluating the implementation; this is not a numbered stable
-> release, a production-readiness claim, a compatibility promise, or a
-> cryptographic certification claim.
-
 Ordinality lets a team turn coding agents loose in parallel without giving up
 control of Git. It sits alongside an ordinary `.git` repository—without
 replacing GitHub, GitLab, or CI—and gives every accepted change a portable,
@@ -33,11 +18,26 @@ and its before/after state as signed operations, a bad agent run can be rolled
 back in one command with `ord undo --run <run-prefix>` instead of making a
 human reconstruct it from pull requests.
 
+> **Early developer preview.** Default `ord` is local-first software with zero
+> hosted network calls, no background daemon, and no hosted multi-tenant SaaS or
+> production service (an opt-in self-hosted single-tenant governance appliance
+> for `--features hosted-client` builds is packaged separately in
+> [`deploy/appliance/README.md`](deploy/appliance/README.md) and
+> [`deploy/helm/ordinality-appliance/README.md`](deploy/helm/ordinality-appliance/README.md)).
+> Prebuilt `v0.1.0-preview.N` binaries (Linux/Windows `x86_64`/`aarch64`, and
+> ad-hoc signed / unsigned macOS Apple Silicon `aarch64-apple-darwin` & Intel
+> `x86_64-apple-darwin`, not Apple Developer notarized) and GHCR evaluation
+> containers are for evaluation only—not a stable release, production-readiness
+> claim, or compatibility promise, with no FIPS-validated build,
+> no CNSA 2.0 compliance claim (for either default or strict profiles), and no
+> cryptographic certification offered. See
+> [Important limitations](#important-limitations).
+
 ## Try it now
 
 - **Runnable local sandbox:** Run [`examples/parallel-agents-demo/`](examples/parallel-agents-demo/) (`bash examples/parallel-agents-demo/run.sh`) to test parallel `ord workspace` runs, reusable `agent.profile.<name>.*` guardrails, out-of-scope refusal with zero Git mutations, offline `.ocp` proof verification, and `ord undo --run` inside a disposable directory.
 - **Hosted docs and interactive walkthrough:** Browse the searchable documentation site at [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/), launch the interactive browser walkthrough at [https://ordinality-labs.github.io/ordinality/prototypes/](https://ordinality-labs.github.io/ordinality/prototypes/) (no install), or open [`docs/prototypes/index.html`](docs/prototypes/index.html) offline (`python3 -m http.server 8765 --directory docs/prototypes`). The prototype is a self-contained static HTML/CSS/JS app backed by simulated local fixtures with zero external requests and no backend or daemon.
-- **Five-minute proof demo:** Run `bash scripts/m5-demo-contract.sh` (Linux) or `pwsh scripts/m5-demo-contract.ps1` (Windows) and follow [`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md).
+- **Five-minute proof demo:** Follow [`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md) to run the automated proof creation, out-of-scope refusal, and zero-network offline verification walkthrough on Linux, macOS, or Windows.
 
 ## How it works
 
@@ -75,6 +75,9 @@ $ printf 'release notes\n' > NOTES.md && "$ORD" proof create -m "add notes" --ou
 proof /tmp/ord-demo.TVKCTB/repo/notes.ocp
 $ "$ORD" proof verify --repo . notes.ocp
 proof accepted
+$ "$ORD" agent list
+RUN       STATUS    STARTED               ENDED                 DURATION  OPS   WORKLOAD  SUMMARY
+f7a21458  finished  2026-04-01T12:00:00Z  2026-04-01T12:00:01Z  1s        1 op  coder     add helper
 $ "$ORD" undo --run f7a21458 --yes
 remove src/lib.rs
 undid agent run f7a2145894f13b81d18e8ab9a4331381
@@ -121,7 +124,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinality
 ```
 
-To build from local source, see [CONTRIBUTING.md](CONTRIBUTING.md).
+To build from local source, install the pinned Rust toolchain (`rustup toolchain install`) plus the native build prerequisites required by `aws-lc-sys`—**Linux:** `cmake` and a C compiler (`gcc` or `clang`), **macOS:** `cmake` and Xcode Command Line Tools, **Windows:** Visual Studio 2022 Build Tools (**Desktop development with C++**)—then see [CONTRIBUTING.md](CONTRIBUTING.md) for full build instructions.
 
 ### Interactive TUI (`ord-tui`)
 
@@ -144,22 +147,22 @@ docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-de
 docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview
 ```
 
-VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devcontainer.json` and run `bash examples/parallel-agents-demo/run.sh` or `bash scripts/m5-demo-contract.sh` immediately (`/usr/local/bin/ord` is on `PATH`).
+VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devcontainer.json` and run `bash examples/parallel-agents-demo/run.sh` or the [five-minute proof demo](docs/guides/five-minute-demo.md) immediately (`/usr/local/bin/ord` is on `PATH`).
 
 ## Command overview
 
-The `ord` CLI ships 53 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
+The `ord` CLI ships 51 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
 | Workflow group | Key commands |
 | --- | --- |
-| **Repository & everyday workflow** | `ord init`, `ord clone`, `ord pull`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord restore`, `ord undo`, `ord redo` |
+| **Repository & everyday workflow** | `ord init`, `ord clone`, `ord pull`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord tag`, `ord restore`, `ord shelve`, `ord apply`, `ord undo`, `ord redo` |
 | **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, `ord resolve` |
-| **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key`, `ord hosted` |
-| **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord sparse`, `ord pr`, `ord rehearse` |
+| **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
+| **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord pr`, `ord rehearse` |
 | **Maintenance & diagnostics** | `ord gc`, `ord clean`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
 
-> **Self-hosted governance controls (visible in default `ord --help`):**
-> `ord hosted` is listed visibly under **Agent control, proofs, and verification** in default `ord --help`. In default builds it operates strictly offline on local enrollment pins, signed policies, and sync gates; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches against the self-hosted single-tenant governance appliance in [`deploy/appliance/README.md`](deploy/appliance/README.md). Run `ord hosted --help` to inspect its subcommands.
+> **Self-hosted governance controls (hidden from default `ord --help`):**
+> `ord hosted` is hidden from default `ord --help` unless built with `--features hosted-client`, and remains accessible via `ord hosted --help` and `ord help --all`. In default builds it operates strictly offline on local enrollment pins, signed policies, and sync gates; opt-in `--features hosted-client` makes it visible in `ord --help` and adds TLS appliance sync and HTTPS bundle fetches against the self-hosted single-tenant governance appliance in [`deploy/appliance/README.md`](deploy/appliance/README.md).
 
 ## Important limitations
 

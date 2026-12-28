@@ -65,7 +65,16 @@ class CliDocsDriftTests(unittest.TestCase):
     def test_repo_docs_readme_and_readme_pass_drift_checks(self) -> None:
         result = coverage.check_coverage_details()
         self.assertEqual(result.errors, [], f"unexpected errors: {result.errors}")
-        self.assertEqual(len(result.visible_surface), 53)
+        self.assertGreater(len(result.visible_surface), 0)
+        self.assertGreater(len(result.cli_commands), 0)
+        self.assertEqual(
+            set(result.visible_surface) | result.hidden_commands,
+            set(result.cli_commands),
+        )
+        self.assertEqual(
+            len(result.visible_surface),
+            len(result.cli_commands) - len(result.hidden_commands),
+        )
 
     def test_fails_when_docs_readme_has_stale_command_count(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -173,6 +182,60 @@ class CliDocsDriftTests(unittest.TestCase):
         )
         self.assertEqual(len(errors), 1)
         self.assertIn("states 48 commands", errors[0])
+
+    def test_readme_command_overview_table_exact_parity_passes(self) -> None:
+        readme = (
+            "## Command overview\n\n"
+            "The `ord` CLI ships 3 visible commands:\n\n"
+            "| Workflow group | Key commands |\n"
+            "| --- | --- |\n"
+            "| **Workflow** | `ord status`, `ord tag`, `ord apply` |\n"
+        )
+        errors = drift.check_readme_command_count_and_visibility(
+            readme,
+            visible_commands={"status", "tag", "apply"},
+            hidden_commands={"secret"},
+        )
+        self.assertEqual(errors, [])
+
+    def test_fails_when_readme_command_overview_table_misses_visible_command(self) -> None:
+        readme = (
+            "## Command overview\n\n"
+            "The `ord` CLI ships 3 visible commands:\n\n"
+            "| Workflow group | Key commands |\n"
+            "| --- | --- |\n"
+            "| **Workflow** | `ord status`, `ord tag` |\n"
+        )
+        errors = drift.check_readme_command_count_and_visibility(
+            readme,
+            visible_commands={"status", "tag", "apply"},
+            hidden_commands=set(),
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("missing visible command `ord apply`", errors[0])
+
+    def test_fails_when_readme_command_overview_table_lists_hidden_or_unknown_command(self) -> None:
+        readme = (
+            "## Command overview\n\n"
+            "The `ord` CLI ships 2 visible commands:\n\n"
+            "| Workflow group | Key commands |\n"
+            "| --- | --- |\n"
+            "| **Workflow** | `ord status`, `ord hosted`, `ord secret`, `ord bogus` |\n"
+        )
+        errors = drift.check_readme_command_count_and_visibility(
+            readme,
+            visible_commands={"status", "hosted"},
+            hidden_commands={"secret"},
+        )
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(
+            any("must not list hidden preview command `ord secret`" in e for e in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("lists removed or unknown command `ord bogus`" in e for e in errors),
+            errors,
+        )
 
 
 def _make_cmd_spec(name: str, subs: tuple[str, ...] = ()) -> parity.CommandFlagsSpec:

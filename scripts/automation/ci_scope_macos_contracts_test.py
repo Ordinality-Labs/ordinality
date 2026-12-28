@@ -14,13 +14,13 @@ class CiScopeMacosContractsMixin:
             ("scripts/check.sh\n", "false"),
             ("scripts/cargo-env.sh\n", "false"),
             ("scripts/agent-workflows-doc-smoke.sh\n", "false"),
-            ("scripts/onramp-action-test.sh\n", "true"),
+            ("scripts/onramp-action-test.sh\n", "false"),
             (".github/workflows/check.yml\n", "true"),
             ("actions/setup-rust-toolchain/action.yml\n", "true"),
             ("actions/cargo-registry-cache/action.yml\n", "true"),
             ("scripts/check.ps1\n", "false"),
             (".config/linux-shard-weights.json\n", "false"),
-            ("scripts/sccache-probe.sh\n", "true"),
+            ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             ("README.md\n", "false"),
             ("docs/onramp/README.md\n", "false"),
@@ -42,19 +42,27 @@ class CiScopeMacosContractsMixin:
                 for k in (
                     "rust",
                     "linux_rust",
+                    "linux_rust_static",
+                    "cli_smoke",
                     "windows_rust",
                     "macos_rust",
                     "macos_specific",
+                    "local_rust",
+                    "local_rust_workspace",
                     "static_scripts",
                     "deps",
                 )
             },
             {
-                "rust": "true",
-                "linux_rust": "true",
+                "rust": "false",
+                "linux_rust": "false",
+                "linux_rust_static": "false",
+                "cli_smoke": "true",
                 "windows_rust": "false",
                 "macos_rust": "false",
                 "macos_specific": "false",
+                "local_rust": "false",
+                "local_rust_workspace": "false",
                 "static_scripts": "false",
                 "deps": "false",
             },
@@ -63,7 +71,7 @@ class CiScopeMacosContractsMixin:
             self.classify_graph_in_process(
                 ["crates/pqvcs-bench/src/lib.rs", "scripts/agent-workflows-doc-smoke.sh"]
             ),
-            {"fault": "true", "no_default": "true", "e5": "true", "doctest": "true"},
+            {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
         )
 
         # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
@@ -96,8 +104,8 @@ class CiScopeMacosContractsMixin:
         for path, exp_specific in (
             ("scripts/check.sh\n", "false"),
             ("scripts/cargo-env.sh\n", "false"),
-            ("scripts/onramp-action-test.sh\n", "true"),
-            ("scripts/sccache-probe.sh\n", "true"),
+            ("scripts/onramp-action-test.sh\n", "false"),
+            ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             (".config/linux-shard-weights.json\n", "false"),
             ("crates/pqvcs-cli/src/main.rs\n", "false"),
@@ -205,6 +213,7 @@ class CiScopeMacosContractsMixin:
             macos_build_body.index("- name: Save target cache"),
         )
 
+        self.assertIn("ORD_BUILD_COMMIT: ci-build", macos_build_body)
         self.assertIn("needs: [scope]", macos_clippy_body)
         self.assertIn("ORD_BUILD_COMMIT: static-check", macos_clippy_body)
         self.assertIn(
@@ -215,6 +224,7 @@ class CiScopeMacosContractsMixin:
 
         for snippet in (
             "needs: [scope]",
+            "ORD_BUILD_COMMIT: ci-build",
             "if: needs.scope.outputs.skip != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true') && (needs.scope.outputs.macos_fault == 'true' || needs.scope.outputs.macos_no_default == 'true')",
             "lane: ${{ fromJSON(needs.scope.outputs.macos_secondary_lanes || '[]') }}",
             "rust-target-macos${{ matrix.lane }}-",

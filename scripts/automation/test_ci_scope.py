@@ -41,7 +41,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         high_risk_crate = self.run_classify_stdin("crates/pqvcs-kernel/src/lib.rs\n", mode="check", include_metadata=True)
         self.assertEqual((high_risk_crate["tier"], high_risk_crate["affected_crates"], high_risk_crate["rust_workspace"]), ("high-risk-core", "pqvcs-kernel", "false"))
 
-        docs = self.run_classify_stdin("README.md\n", mode="check", include_metadata=True)
+        docs = self.run_classify_stdin("docs/architecture.md\n", mode="check", include_metadata=True)
         self.assertEqual((docs["tier"], docs["affected_crates"], docs["rust_workspace"]), ("docs", "", "false"))
 
         onramp_fixture = self.run_classify_stdin("docs/onramp/format.md\n", mode="check", include_metadata=True)
@@ -220,7 +220,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             },
         )
         self.assertEqual(
-            self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="codeql"),
+            self.run_classify_stdin("docs/architecture.md\nSECURITY.md\n", mode="codeql"),
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -235,7 +235,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             },
         )
         self.assertEqual(
-            self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="check"),
+            self.run_classify_stdin("docs/architecture.md\nSECURITY.md\n", mode="check"),
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -698,18 +698,19 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                     },
                 )
 
-        for unix_path, expected_automation in (
-            ("scripts/onramp-action-test.sh", "false"),
-            ("scripts/sccache-probe.sh", "true"),
+        for unix_path, expected_automation, expected_sign_action in (
+            ("scripts/onramp-action-test.sh", "false", "true"),
+            ("scripts/sccache-probe.sh", "true", "false"),
         ):
-            with self.subTest(linux_and_macos=unix_path):
+            with self.subTest(scoped_unix_script=unix_path):
                 unix_out = self.run_classify_stdin(f"{unix_path}\n", mode="check", include_metadata=True)
-                self.assertEqual(unix_out["rust"], "true")
-                self.assertEqual(unix_out["linux_rust"], "true")
+                self.assertEqual(unix_out["rust"], "false")
+                self.assertEqual(unix_out["linux_rust"], "false")
                 self.assertEqual(unix_out["windows_rust"], "false")
-                self.assertEqual(unix_out["macos_rust"], "true")
-                self.assertEqual(unix_out["macos_specific"], "true")
+                self.assertEqual(unix_out["macos_rust"], "false")
+                self.assertEqual(unix_out["macos_specific"], "false")
                 self.assertEqual(unix_out["automation"], expected_automation)
+                self.assertEqual(unix_out["sign_action"], expected_sign_action)
                 self.assertEqual(unix_out["cache_pruning"], "false")
 
         self.assertEqual(
@@ -793,7 +794,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "scripts/independent-acceptance.sh",
             "scripts/public-release-gate.sh", "scripts/repro-record.ps1",
             "scripts/update-third-party-notice.py", "scripts/verifier-admission-checkpoint.sh",
-            ".github/dependabot.yml", ".github/hooks/entire.json", ".gitleaks.toml",
+            ".github/dependabot.yml", ".github/hooks/entire.json", ".gitleaks.toml", ".gitattributes",
             "examples/ci/sign-release.yml", "examples/ci/verify-proofs.yml",
             "examples/parallel-agents-demo/README.md", "examples/parallel-agents-demo/run.sh",
             "examples/parallel-agents-demo/starter/src/lib.rs",
@@ -836,13 +837,11 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "scripts/check.sh",
             "scripts/check.ps1",
             "scripts/cargo-env.sh",
-            "scripts/sccache-probe.sh",
             ".github/workflows/check.yml",
             "actions/setup-rust-toolchain/action.yml",
             "actions/cargo-registry-cache/action.yml",
             ".cargo/config.toml",
             ".config/nextest.toml",
-            ".gitattributes",
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",

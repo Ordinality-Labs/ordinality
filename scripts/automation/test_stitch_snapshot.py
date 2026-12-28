@@ -15,9 +15,11 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 
 try:
     from scripts.automation import stitch_snapshot
+    from scripts.automation.stitch_snapshot_compact_test import StitchSnapshotCompactTest
     from scripts.automation.stitch_workspace_map_test import StitchWorkspaceMapTest
 except ModuleNotFoundError:
     import stitch_snapshot
+    from stitch_snapshot_compact_test import StitchSnapshotCompactTest
     from stitch_workspace_map_test import StitchWorkspaceMapTest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -111,7 +113,8 @@ def _create_mini_repo(base: Path, crates: list[str], doc_crates: list[str]) -> P
 class StitchSnapshotTest(unittest.TestCase):
     def test_live_repo_crates_and_architecture_doc_match(self) -> None:
         crates = stitch_snapshot.parse_workspace_crates(ROOT)
-        self.assertEqual(len(crates), 65)
+        self.assertEqual(len(crates), 66)
+        self.assertIn("pqvcs-kernel-store", crates)
         self.assertIn("pqvcs-hosted-store-test-support", crates)
         self.assertIn("pqvcs-primitive-boundary", crates)
         self.assertIn("pqvcs-path-guard", crates)
@@ -145,6 +148,7 @@ class StitchSnapshotTest(unittest.TestCase):
         self.assertIn("pqvcs-nextest-adapter-common", crates)
         self.assertIn("pqvcs-server-hosted-types", crates)
         self.assertIn("pqvcs-server-proofs", crates)
+        self.assertEqual(stitch_snapshot.parse_workspace_sidecars(ROOT), ["ord-tui", "sentry-telemetry"])
         self.assertEqual(stitch_snapshot.check_context_doc_drift(ROOT), [])
         self.assertEqual(stitch_snapshot.run_offline_check(ROOT), [])
 
@@ -674,22 +678,23 @@ class StitchSnapshotTest(unittest.TestCase):
             )
 
     def test_live_repo_compact_snapshot_is_under_3500_bytes_and_validates(self) -> None:
-        payload = stitch_snapshot.build_snapshot(
-            ROOT,
-            spannercg=_sample_spannercg(),
-            require_clean=False,
-            compact=True,
+        head_full = stitch_snapshot.collect_git_state(ROOT, recent_commits=0)["head_full"]
+        spannercg = {**_sample_spannercg(), "commit_sha": head_full}
+        cases = (
+            ("ord_absent", {"available": False, "binary": None, "version": None, "status": None}),
+            ("ord_present", _sample_ord_cli(status_ok=True)),
         )
-        rendered = json.dumps(payload, separators=(",", ":")) + "\n"
-        self.assertLess(len(rendered.encode("utf-8")), 4000)
-        self.assertLessEqual(len(payload["git"]["recent_commits"]), 5)
-        for index_key, _ in stitch_snapshot.SNAPSHOT_INDEX_DIRS:
-            self.assertIn("count", payload[index_key])
-            self.assertNotIn("sample", payload[index_key])
-        self.assertEqual(
-            stitch_snapshot.validate_snapshot(payload, repo_root=ROOT, require_clean=False),
-            [],
-        )
+        for label, ord_cli in cases:
+            with self.subTest(case=label), mock.patch.object(stitch_snapshot, "collect_ord_cli", return_value=ord_cli):
+                payload = stitch_snapshot.build_snapshot(ROOT, spannercg=spannercg, require_clean=False, compact=True)
+            rendered = json.dumps(payload, separators=(",", ":")) + "\n"
+            self.assertLess(len(rendered.encode("utf-8")), 3500, f"{label} exceeded 3500 B")
+            self.assertIsInstance(payload["crates"], dict)
+            self.assertLessEqual(len(payload["git"]["recent_commits"]), 5)
+            for index_key, _ in stitch_snapshot.SNAPSHOT_INDEX_DIRS:
+                self.assertIn("count", payload[index_key])
+                self.assertNotIn("sample", payload[index_key])
+            self.assertEqual(stitch_snapshot.validate_snapshot(payload, repo_root=ROOT, require_clean=False), [])
 
     def test_live_repo_compact_build_median_latency_under_80ms(self) -> None:
         import os
@@ -986,7 +991,7 @@ class StitchSnapshotTest(unittest.TestCase):
             self.assertNotEqual(ctx.exception.returncode, 0)
 
 
-__all__ = ["StitchSnapshotTest", "StitchWorkspaceMapTest"]
+__all__ = ["StitchSnapshotCompactTest", "StitchSnapshotTest", "StitchWorkspaceMapTest"]
 
 
 if __name__ == "__main__":

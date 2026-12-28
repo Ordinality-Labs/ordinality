@@ -10,8 +10,8 @@ mod tests {
     use std::sync::OnceLock;
 
     use pqvcs_cli_test_support::git::{
-        colocated_repo, git, git_executable, init_git, isolate_git, ok, ok_ord_in_process,
-        ord_command, RepoTemplate,
+        colocated_repo, disable_git_maintenance_at, git, git_executable, init_git, isolate_git, ok,
+        ok_ord_in_process, ord_command, RepoTemplate,
     };
     use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness};
 
@@ -37,7 +37,12 @@ mod tests {
             let template = RepoTemplate::sharing_keys("submodule-template", shared_keys(), |ord| {
                 let source = ord.dir().join("subsrc");
                 fs::create_dir_all(&source).unwrap();
-                git_in(ord, &source, &["init", "--quiet", "-b", "main"]);
+                git_in(
+                    ord,
+                    &source,
+                    &["init", "--quiet", "--template=", "-b", "main"],
+                );
+                disable_git_maintenance_at(&source);
                 fs::write(source.join("f.txt"), b"sub\n").unwrap();
                 git_in(ord, &source, &["add", "f.txt"]);
                 git_in(ord, &source, &["commit", "--quiet", "-m", "sub one"]);
@@ -150,44 +155,69 @@ mod tests {
         assert!(entry.contains(&first), "{entry}");
     }
 
+    static NESTED_SUBMODULE: OnceLock<(RepoTemplate, String)> = OnceLock::new();
+
+    /// A Git repository with a nested submodule (`libs/sub` -> `deep`),
+    /// committed, with Ord initialized on top.
+    fn super_with_nested_submodule(name: &str) -> (OrdHarness, String) {
+        let (template, outer_head) = NESTED_SUBMODULE.get_or_init(|| {
+            let mut outer_head = String::new();
+            let template =
+                RepoTemplate::sharing_keys("submodule-nested-template", shared_keys(), |ord| {
+                    let inner = ord.dir().join("innersrc");
+                    fs::create_dir_all(&inner).unwrap();
+                    git_in(
+                        ord,
+                        &inner,
+                        &["init", "--quiet", "--template=", "-b", "main"],
+                    );
+                    disable_git_maintenance_at(&inner);
+                    fs::write(inner.join("i.txt"), b"inner\n").unwrap();
+                    git_in(ord, &inner, &["add", "i.txt"]);
+                    git_in(ord, &inner, &["commit", "--quiet", "-m", "inner"]);
+                    let outer = ord.dir().join("subsrc");
+                    fs::create_dir_all(&outer).unwrap();
+                    git_in(
+                        ord,
+                        &outer,
+                        &["init", "--quiet", "--template=", "-b", "main"],
+                    );
+                    disable_git_maintenance_at(&outer);
+                    let inner_url = inner.to_string_lossy().into_owned();
+                    git_in(
+                        ord,
+                        &outer,
+                        &["submodule", "add", "--quiet", &inner_url, "deep"],
+                    );
+                    git_in(ord, &outer, &["commit", "--quiet", "-m", "outer"]);
+                    outer_head = git_in(ord, &outer, &["rev-parse", "HEAD"]);
+
+                    init_git(ord, "true");
+                    let url = outer.to_string_lossy().into_owned();
+                    git_in(
+                        ord,
+                        &ord.work(),
+                        &["submodule", "add", "--quiet", &url, "libs/sub"],
+                    );
+                    git_in(
+                        ord,
+                        &ord.work(),
+                        &["submodule", "update", "--init", "--recursive", "--quiet"],
+                    );
+                    git_in(ord, &ord.work(), &["add", "-A"]);
+                    git_in(ord, &ord.work(), &["commit", "--quiet", "-m", "nested"]);
+                    ok_ord_in_process(ord, &["init"]);
+                });
+            (template, outer_head)
+        });
+        (template.instantiate(name), outer_head.clone())
+    }
+
     #[test]
     fn a_nested_submodule_keeps_only_the_outer_pointer() {
-        let ord = OrdHarness::shared("submodule-nested");
-        let inner = ord.dir().join("innersrc");
-        fs::create_dir_all(&inner).unwrap();
-        git_in(&ord, &inner, &["init", "--quiet", "-b", "main"]);
-        fs::write(inner.join("i.txt"), b"inner\n").unwrap();
-        git_in(&ord, &inner, &["add", "i.txt"]);
-        git_in(&ord, &inner, &["commit", "--quiet", "-m", "inner"]);
-        let outer = ord.dir().join("subsrc");
-        fs::create_dir_all(&outer).unwrap();
-        git_in(&ord, &outer, &["init", "--quiet", "-b", "main"]);
-        let inner_url = inner.to_string_lossy().into_owned();
-        git_in(
-            &ord,
-            &outer,
-            &["submodule", "add", "--quiet", &inner_url, "deep"],
-        );
-        git_in(&ord, &outer, &["commit", "--quiet", "-m", "outer"]);
-        let outer_head = git_in(&ord, &outer, &["rev-parse", "HEAD"]);
-
-        init_git(&ord, "true");
-        let url = outer.to_string_lossy().into_owned();
-        git_in(
-            &ord,
-            &ord.work(),
-            &["submodule", "add", "--quiet", &url, "libs/sub"],
-        );
-        git_in(
-            &ord,
-            &ord.work(),
-            &["submodule", "update", "--init", "--recursive", "--quiet"],
-        );
-        git_in(&ord, &ord.work(), &["add", "-A"]);
-        git_in(&ord, &ord.work(), &["commit", "--quiet", "-m", "nested"]);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
+        let (ord, outer_head) = super_with_nested_submodule("submodule-nested");
         fs::write(ord.work().join("top.txt"), b"x\n").unwrap();
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "edit"]);
+        ok_ord_in_process(&ord, &["save", "-m", "edit"]);
 
         let entry = git_in(&ord, &ord.work(), &["ls-tree", "-r", "HEAD", "libs"]);
         assert_eq!(entry.lines().count(), 1, "{entry}");
@@ -382,26 +412,44 @@ mod tests {
         assert!(!status.contains("lfs objects missing"), "{status}");
     }
 
+    static SUBMODULE_AND_LFS_UNINIT: OnceLock<RepoTemplate> = OnceLock::new();
+
+    /// A Git repository with a committed submodule (`libs/sub`) and an LFS
+    /// pointer (`a.bin`), without Ord initialized yet.
+    fn repo_with_submodule_and_lfs_uninit(name: &str) -> OrdHarness {
+        SUBMODULE_AND_LFS_UNINIT
+            .get_or_init(|| {
+                RepoTemplate::sharing_keys("submodule-lfs-uninit-template", shared_keys(), |ord| {
+                    let sub_src = ord.dir().join("subsrc");
+                    fs::create_dir_all(&sub_src).unwrap();
+                    git_in(
+                        ord,
+                        &sub_src,
+                        &["init", "--quiet", "--template=", "-b", "main"],
+                    );
+                    disable_git_maintenance_at(&sub_src);
+                    fs::write(sub_src.join("s.txt"), b"sub\n").unwrap();
+                    git_in(ord, &sub_src, &["add", "s.txt"]);
+                    git_in(ord, &sub_src, &["commit", "--quiet", "-m", "sub"]);
+
+                    init_git(ord, "false");
+                    let url = sub_src.to_string_lossy().into_owned();
+                    git_in(
+                        ord,
+                        &ord.work(),
+                        &["submodule", "add", "--quiet", &url, "libs/sub"],
+                    );
+                    fs::write(ord.work().join("a.bin"), pointer()).unwrap();
+                    git_in(ord, &ord.work(), &["add", "-A"]);
+                    git_in(ord, &ord.work(), &["commit", "--quiet", "-m", "seed"]);
+                })
+            })
+            .instantiate(name)
+    }
+
     #[test]
     fn init_and_colocate_surface_detected_submodules_and_lfs_pointers() {
-        let ord = OrdHarness::shared("init-interop-notices");
-        let sub_src = ord.dir().join("subsrc");
-        fs::create_dir_all(&sub_src).unwrap();
-        git_in(&ord, &sub_src, &["init", "--quiet", "-b", "main"]);
-        fs::write(sub_src.join("s.txt"), b"sub\n").unwrap();
-        git_in(&ord, &sub_src, &["add", "s.txt"]);
-        git_in(&ord, &sub_src, &["commit", "--quiet", "-m", "sub"]);
-
-        init_git(&ord, "false");
-        let url = sub_src.to_string_lossy().into_owned();
-        git_in(
-            &ord,
-            &ord.work(),
-            &["submodule", "add", "--quiet", &url, "libs/sub"],
-        );
-        fs::write(ord.work().join("a.bin"), pointer()).unwrap();
-        git_in(&ord, &ord.work(), &["add", "-A"]);
-        git_in(&ord, &ord.work(), &["commit", "--quiet", "-m", "seed"]);
+        let ord = repo_with_submodule_and_lfs_uninit("init-interop-notices");
 
         let init_out = stdout(&ok_ord_in_process(&ord, &["init"]));
         assert!(

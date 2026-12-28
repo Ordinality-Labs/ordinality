@@ -6,7 +6,7 @@
 //! cleans up `.discarded-*` sidecars.
 
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::{LooseObjectStats, PackSummary};
+use pqvcs_kernel_store::{LooseObjectStats, PackSummary};
 
 use crate::error::CliError;
 use crate::repo::{parse_size, Config, Repo};
