@@ -225,11 +225,22 @@ fn corrupt_export_pending_marker_detected_and_repaired_in_colocated_repo() {
         "expected warning to run ord git sync on stderr, got: {rep_stderr}"
     );
     assert!(!marker.exists(), "corrupt export-pending must be removed");
-    let has_backup = fs::read_dir(ord.work())
+    let has_root_backup = fs::read_dir(ord.work())
         .unwrap()
         .flatten()
         .any(|e| e.file_name().to_string_lossy().starts_with(".ord-backup-"));
-    assert!(has_backup, "expected timestamped .ord-backup-* directory");
+    assert!(
+        !has_root_backup,
+        "repair backup must not be created in working copy root"
+    );
+    let has_backup = fs::read_dir(ord_dir.join("backups"))
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("repair-"));
+    assert!(
+        has_backup,
+        "expected timestamped .ord/backups/repair-* directory"
+    );
 
     assert_ok(&ord.run_in_process(["status"]), "status after repair");
     assert_ok(
@@ -685,13 +696,21 @@ fn corrupt_workspace_root_detected_and_repaired_across_corruption_modes() {
             "{label}: on-disk working directory must not be deleted by verify --repair"
         );
 
-        let has_backup = fs::read_dir(ord.work())
+        let has_root_backup = fs::read_dir(ord.work())
             .unwrap()
             .flatten()
             .any(|e| e.file_name().to_string_lossy().starts_with(".ord-backup-"));
         assert!(
+            !has_root_backup,
+            "{label}: repair backup must not be created in working copy root"
+        );
+        let has_backup = fs::read_dir(ord_dir.join("backups"))
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("repair-"));
+        assert!(
             has_backup,
-            "{label}: expected timestamped .ord-backup-* directory"
+            "{label}: expected timestamped .ord/backups/repair-* directory"
         );
 
         assert_ok(&ord.run_in_process(["verify"]), "verify after repair");
