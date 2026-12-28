@@ -113,6 +113,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          AWS_LC_SYS_SMALL: "1"
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
@@ -154,13 +155,13 @@ jobs:
             fi
           done
           ord_size="$(wc -c < "target/${TARGET}/release-dist/ord")"
-          if [ "$ord_size" -gt 15728640 ]; then
-            echo "::error::ord release-dist binary size regression: ${ord_size} bytes (limit 15728640)" >&2
+          if [ "$ord_size" -gt 14680064 ]; then
+            echo "::error::ord release-dist binary size regression: ${ord_size} bytes (limit 14680064)" >&2
             exit 1
           fi
           sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
-          if [ "$sign_size" -gt 5505024 ]; then
-            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 5505024)" >&2
+          if [ "$sign_size" -gt 4194304 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 4194304)" >&2
             exit 1
           fi
       - name: Package Linux archives
@@ -233,6 +234,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          AWS_LC_SYS_SMALL: "1"
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
@@ -304,6 +306,8 @@ jobs:
         uses: ./actions/cargo-registry-cache
       - name: Build ord and pqvcs-sign (release-dist)
         shell: bash
+        env:
+          AWS_LC_SYS_SMALL: "1"
         run: |
           set -euo pipefail
           rustup target add aarch64-pc-windows-msvc
@@ -412,6 +416,8 @@ jobs:
         uses: ./actions/cargo-registry-cache
       - name: Record deterministic release-dist build
         shell: pwsh
+        env:
+          AWS_LC_SYS_SMALL: "1"
         run: |
           $work = if ('${{ matrix.env }}' -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
           New-Item -ItemType Directory -Force (Split-Path $work) | Out-Null
@@ -688,6 +694,7 @@ jobs:
           - **macOS (Apple Silicon \`aarch64-apple-darwin\` and Intel \`x86_64-apple-darwin\`):** \`ord-${TAG}-<target>.tar.gz\`, \`pqvcs-sign-${TAG}-<target>.tar.gz\`, \`ord-tui-${TAG}-<target>.tar.gz\` (ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
           - **Windows (\`x86_64-pc-windows-msvc\`, \`aarch64-pc-windows-msvc\`):** \`ord-${TAG}-<target>.zip\`, \`pqvcs-sign-${TAG}-<target>.zip\`, \`ord-tui-${TAG}-<target>.zip\` (\`x86_64-pc-windows-msvc\` \`ord.exe\` and \`pqvcs-sign.exe\` binaries are verified bit-identical across two isolated Windows build environments)
           - **VS Code extension (all platforms):** \`ordinality-vscode-${TAG}.vsix\` (install locally via \`code --install-extension ordinality-vscode-${TAG}.vsix\`)
+          - **Native PKCS#11 HSM support:** Prebuilt \`pqvcs-sign\` binaries support the external \`PQVCS_PKCS11_HELPER\` bridge by default; operators requiring direct in-process PKCS#11 shared-library loading via \`cryptoki\` should build from source with \`cargo build --locked --profile release-dist -p pqvcs-sign --features pkcs11\`.
 
           ### Verify checksums
 
@@ -819,8 +826,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build and smoke-test appliance container
         shell: bash
         env:
@@ -829,11 +834,8 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/ordinality-labs/ordinality-appliance"
-          docker buildx build \
-            --load \
+          docker build \
             -f deploy/appliance/Dockerfile \
-            --cache-from "type=gha,scope=appliance-container" \
-            --cache-to "type=gha,mode=max,scope=appliance-container" \
             --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
             --label "org.opencontainers.image.version=${TAG}" \
             -t "${image}:${TAG}" \
