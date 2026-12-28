@@ -45,6 +45,13 @@ impl ActivePeerConfig<'_> {
             Self::Shared(snap) => &snap.framed_config,
         }
     }
+
+    pub(crate) fn peer(&self, identity: &str) -> Option<&PeerCredential> {
+        match self {
+            Self::Static(cfg) => cfg.peers.iter().find(|p| p.identity == identity),
+            Self::Shared(snap) => snap.peer(identity),
+        }
+    }
 }
 
 impl<'a> PeerConfigSource<'a> {
@@ -131,6 +138,7 @@ impl LeafDigestIndex {
 pub(crate) struct TlsPeerSnapshot {
     pub(super) digest_index: LeafDigestIndex,
     pub(crate) framed_config: ServiceConfig,
+    peer_index: HashMap<String, usize>,
 }
 
 impl TlsPeerSnapshot {
@@ -141,16 +149,25 @@ impl TlsPeerSnapshot {
     ) -> Result<Self, TransportError> {
         validate_service_peers(&framed_config.service_identity, &framed_config.peers)?;
         let digest_index = LeafDigestIndex::from_pins(pins, revoked)?;
-        for peer in &framed_config.peers {
+        let mut peer_index = HashMap::with_capacity(framed_config.peers.len());
+        for (idx, peer) in framed_config.peers.iter().enumerate() {
             match pins.get(&peer.identity) {
                 Some(pin) if pin.role == peer.role => {}
                 _ => return Err(TransportError::AuthenticationFailed),
             }
+            peer_index.insert(peer.identity.clone(), idx);
         }
         Ok(Self {
             digest_index,
             framed_config,
+            peer_index,
         })
+    }
+
+    pub(crate) fn peer(&self, identity: &str) -> Option<&PeerCredential> {
+        self.peer_index
+            .get(identity)
+            .and_then(|&idx| self.framed_config.peers.get(idx))
     }
 }
 
