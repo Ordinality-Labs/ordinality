@@ -677,6 +677,46 @@ impl WcState {
     ) -> bool {
         Self::is_fresh_at(self.written_ms, rec, size, mtime_ns, fingerprint)
     }
+
+    /// Path-aware wrapper around [`is_fresh`](Self::is_fresh) that verifies
+    /// persisted [`WcFingerprint::Windows`] records via a zero-access handle
+    /// query on Windows.
+    ///
+    /// On Unix, this reads the fingerprint directly from `meta` with no extra
+    /// syscalls. On Windows, it first runs the size/mtime/margin pre-check
+    /// against `meta`; only when that passes and `rec.fingerprint` is `Some`
+    /// does it query [`crate::windows_file_info::regular_file_info_for_path`]
+    /// and re-check freshness using the handle's size, mtime, and fingerprint.
+    /// Any error or non-regular result from the handle query fails closed
+    /// (`false`).
+    pub fn is_fresh_path(&self, rec: &WcRecord, abs: &Path, meta: &Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            let _ = abs;
+            let fp = fingerprint_of_metadata(meta);
+            self.is_fresh(rec, meta.len(), mtime_ns(meta), fp)
+        }
+        #[cfg(windows)]
+        {
+            if !self.is_fresh(rec, meta.len(), mtime_ns(meta), None) {
+                return false;
+            }
+            if rec.fingerprint.is_none() {
+                return true;
+            }
+            match crate::windows_file_info::regular_file_info_for_path(abs) {
+                Ok(Some(info)) => {
+                    self.is_fresh(rec, info.size, info.mtime_ns, Some(info.wc_fingerprint()))
+                }
+                Ok(None) | Err(_) => false,
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = abs;
+            self.is_fresh(rec, meta.len(), mtime_ns(meta), None)
+        }
+    }
 }
 
 fn invalid(field: &'static str) -> DecodeError {

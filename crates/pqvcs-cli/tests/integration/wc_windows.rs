@@ -891,3 +891,58 @@ fn resolve_rejects_conflict_root_junction_and_skips_nested_junctions() {
     );
     let _ = fs::remove_dir(&nested_junction);
 }
+
+#[test]
+fn verify_wc_matches_state_detects_same_size_same_mtime_replacement() {
+    let mut f = fixture("windows-verify-fingerprint");
+    write(&f, "a.txt", b"aaaa");
+    assert!(snap(&mut f).op.is_some());
+
+    let mut saved = WcState::load(&f.repo).unwrap();
+    let rec = saved
+        .records
+        .get(b"a.txt".as_slice())
+        .expect("a.txt must be recorded in wc-state")
+        .clone();
+    assert!(
+        matches!(
+            rec.fingerprint,
+            Some(pqvcs_cli::wc::state::WcFingerprint::Windows { .. })
+        ),
+        "expected Windows fingerprint in wc-state, got {:?}",
+        rec.fingerprint
+    );
+
+    // Advance written_ms past the 2-second margin so the file is settled.
+    saved.written_ms = (rec.mtime_ns / 1_000_000).saturating_add(5_000);
+    let rules = pqvcs_cli::wc::GitWcRules::default();
+    assert!(
+        pqvcs_cli::wc::scan::verify_wc_matches_state(&f.repo, &saved, &rules).unwrap(),
+        "unmodified settled file should verify as matching wc-state"
+    );
+
+    // Replace the file with a newly created file of identical size and mtime.
+    let target = root(&f).join("a.txt");
+    let orig_mtime = fs::symlink_metadata(&target).unwrap().modified().unwrap();
+    let replacement = root(&f).parent().unwrap().join("a-replacement.tmp");
+    {
+        let mut file = fs::File::create(&replacement).unwrap();
+        std::io::Write::write_all(&mut file, b"bbbb").unwrap();
+        file.set_modified(orig_mtime).unwrap();
+    }
+    pqvcs_kernel::atomic_rename::rename_with_retry(&replacement, &target).unwrap();
+
+    // Confirm size and mtime still match while the Windows file identity changed.
+    let new_meta = fs::symlink_metadata(&target).unwrap();
+    assert_eq!(new_meta.len(), rec.size);
+    assert_eq!(pqvcs_cli::wc::state::mtime_ns(&new_meta), rec.mtime_ns);
+    assert_ne!(
+        pqvcs_cli::wc::state::fingerprint_of_path(&target),
+        rec.fingerprint
+    );
+
+    assert!(
+        !pqvcs_cli::wc::scan::verify_wc_matches_state(&f.repo, &saved, &rules).unwrap(),
+        "verify_wc_matches_state must reject a Windows file replaced with matching size and mtime"
+    );
+}

@@ -1,5 +1,7 @@
-//! Fast stat-only verification that a working copy still matches a prior
-//! [`WcState`] snapshot without opening or re-hashing regular files.
+//! Fast metadata verification that a working copy still matches a prior
+//! [`WcState`] snapshot without reading or re-hashing regular file contents
+//! (stat-only on Unix; on Windows, opens a zero-access metadata handle for
+//! fingerprinted files).
 
 use std::fs;
 use std::io;
@@ -14,7 +16,7 @@ use pqvcs_kernel::history::{check_entry_name, EntryKind};
 use crate::wc::file_kind;
 use crate::wc::ignore::IgnoreRules;
 use crate::wc::portable::is_hfs_repository_alias;
-use crate::wc::state::{fingerprint_of_metadata, mtime_ns, PathState, WcState};
+use crate::wc::state::{PathState, WcState};
 use crate::wc::tree::join;
 
 use super::helpers::{has_nested_repository, list_dir, load_git_excludes};
@@ -25,7 +27,7 @@ use super::helpers::{has_nested_repository, list_dir, load_git_excludes};
 ///
 /// Any ambiguity (non-normal `PathState`, submodules, sparse checkout rules,
 /// symlink-as-file mode, unreadable directories/excludes, nested repositories,
-/// invalid names, or records not yet satisfying [`WcState::is_fresh`])
+/// invalid names, or records not yet satisfying [`WcState::is_fresh_path`])
 /// conservatively returns `Ok(false)` so the caller falls back to a full scan.
 pub fn verify_wc_matches_state(
     repo: &Repo,
@@ -211,8 +213,6 @@ impl Verifier<'_> {
                 return false;
             }
         }
-        let mtime = mtime_ns(&meta);
-        let fp = fingerprint_of_metadata(&meta);
-        self.state.is_fresh(rec, meta.len(), mtime, fp)
+        self.state.is_fresh_path(rec, abs, &meta)
     }
 }
