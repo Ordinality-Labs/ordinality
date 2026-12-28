@@ -934,3 +934,43 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         assert_plain_user_diagnostic(label, &diag, require_hint);
     }
 }
+
+#[test]
+fn config_unknown_key_suggests_closest_pref_and_storage_keys() {
+    for (typo, expected) in [
+        ("user.nmae", "user.name"),
+        ("ui.colr", "ui.color"),
+        ("diff.contxt", "diff.context"),
+        ("agent.default_timout", "agent.default_timeout"),
+        ("mergetol", "mergetool"),
+        ("lock_timout_ms", "lock_timeout_ms"),
+    ] {
+        let diag = CliError::ConfigUnknownKey(typo.to_owned()).diagnostic();
+        assert_eq!(diag.summary, format!("unknown config key '{typo}'"));
+        assert_eq!(
+            diag.hint.as_deref(),
+            Some(
+                format!(
+                    "did you mean '{expected}'? Run 'ord config list' to see supported configuration keys"
+                )
+                .as_str()
+            )
+        );
+        let rendered = diag.render_terminal();
+        assert!(!rendered.as_bytes().contains(&0x1b));
+    }
+
+    for distant in ["completely.unknown.key", "agent.profile.dev.badfield", ""] {
+        let diag = CliError::ConfigUnknownKey(distant.to_owned()).diagnostic();
+        assert_eq!(
+            diag.hint.as_deref(),
+            Some("run 'ord config list' to see supported configuration keys")
+        );
+    }
+
+    for hostile in ["user.name\x1b", "bad\x1b[31m\r\nkey"] {
+        let diag = CliError::ConfigUnknownKey(hostile.to_owned()).diagnostic();
+        assert_plain_user_diagnostic("hostile ConfigUnknownKey", &diag, true);
+        assert!(!diag.render_terminal().as_bytes().contains(&0x1b));
+    }
+}
