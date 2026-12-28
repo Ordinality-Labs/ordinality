@@ -34,6 +34,7 @@ use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::record::op_type;
 
 mod api;
+mod commit;
 mod helpers;
 mod meta;
 mod old_tree;
