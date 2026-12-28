@@ -1,6 +1,6 @@
 # Summary
 
-[Ordinality Documentation](README.md)
+[Ordinality Documentation](index.md)
 
 # Getting Started
 
@@ -16,6 +16,24 @@
 - [Agent Workflows and Parallel Workspaces](guides/agent-workflows.md)
 - [Revision Integration and Conflict Resolution](guides/integration-and-conflicts.md)
 - [Proof Bundles and Hosted Controls](guides/proofs-and-hosted.md)
+- [Signing CLI User Guide](onramp/README.md)
+
+# Format Specifications (Draft)
+
+- [Core File-Format Specification](format-spec/README.md)
+  - [Canonical Encoding](format-spec/01-encoding.md)
+  - [Objects](format-spec/02-objects.md)
+  - [Keys and Signatures](format-spec/03-keys-and-signatures.md)
+  - [Signed Records](format-spec/04-signed-records.md)
+  - [Logs and Checkpoints](format-spec/05-logs.md)
+  - [Offline Verifier Rules](format-spec/06-verifier.md)
+- [Local History Formats](m2/format.md)
+- [Git Bridge Formats](m3/format.md)
+- [Signing Artifact and Key Formats](onramp/format.md)
+
+# Interactive Prototypes
+
+- [Web and Core Workflow Prototypes](prototypes/README.md)
 
 # Reference
 
