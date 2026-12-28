@@ -514,8 +514,9 @@ fn emit_report(
     if let Some(summary) = repair_summary {
         out.push_str(&summary.render_human());
     }
+    let repaired_count = repair_summary.map_or(0, RepairSummary::repaired_count);
     if let Some(report) = orphan_report {
-        out.push_str(&render(report, env_healthy, style));
+        out.push_str(&render(report, env_healthy, repaired_count, style));
     } else if !env_healthy {
         let _ = writeln!(
             out,
@@ -550,9 +551,30 @@ fn emit_report(
     }
 }
 
+fn write_inspection_banner(out: &mut String, repaired_count: usize, style: Style) {
+    if repaired_count == 0 {
+        let _ = writeln!(
+            out,
+            "{} repository inspected read-only; no files or metadata were modified",
+            style.dim("kept:"),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "{} applied {repaired_count} repair(s); follow-up scan ran read-only",
+            style.dim("repaired:"),
+        );
+    }
+}
+
 /// Renders the human-readable `ord doctor` orphan report following R11 guidance
 /// (what happened, what was kept, what to do next).
-pub(crate) fn render(report: &OrphanReport, env_healthy: bool, style: Style) -> String {
+pub(crate) fn render(
+    report: &OrphanReport,
+    env_healthy: bool,
+    repaired_count: usize,
+    style: Style,
+) -> String {
     let mut out = String::new();
     let root_display = escape(report.root.as_os_str().as_encoded_bytes());
     let styled_root = style.path(&root_display);
@@ -570,11 +592,7 @@ pub(crate) fn render(report: &OrphanReport, env_healthy: bool, style: Style) -> 
                 style.conflict("doctor: unhealthy"),
             );
         }
-        let _ = writeln!(
-            out,
-            "{} repository inspected read-only; no files or metadata were modified",
-            style.dim("kept:"),
-        );
+        write_inspection_banner(&mut out, repaired_count, style);
         return out;
     }
 
@@ -593,11 +611,7 @@ pub(crate) fn render(report: &OrphanReport, env_healthy: bool, style: Style) -> 
             style.conflict("doctor: unhealthy"),
         );
     }
-    let _ = writeln!(
-        out,
-        "{} repository inspected read-only; no files or metadata were modified",
-        style.dim("kept:"),
-    );
+    write_inspection_banner(&mut out, repaired_count, style);
 
     for item in &report.items {
         let reachability = if item.reachable_elsewhere {
@@ -699,8 +713,8 @@ mod tests {
             unsaved_paths: Vec::new(),
             metadata_status: WorkingCopyMetadataStatus::Ok,
         };
-        let clean_plain = render(&clean, true, Style::plain());
-        let clean_colored = render(&clean, true, Style::colored());
+        let clean_plain = render(&clean, true, 0, Style::plain());
+        let clean_colored = render(&clean, true, 0, Style::colored());
         assert!(!clean_plain.contains('\x1b'));
         assert!(clean_colored.contains('\x1b'));
         assert_eq!(strip_ansi(&clean_colored), clean_plain);
@@ -732,8 +746,8 @@ mod tests {
             unsaved_paths: Vec::new(),
             metadata_status: WorkingCopyMetadataStatus::Ok,
         };
-        let plain = render(&dirty, false, Style::plain());
-        let colored = render(&dirty, false, Style::colored());
+        let plain = render(&dirty, false, 0, Style::plain());
+        let colored = render(&dirty, false, 0, Style::colored());
         assert!(!plain.contains('\x1b'));
         assert!(colored.contains('\x1b'));
         assert_eq!(strip_ansi(&colored), plain);

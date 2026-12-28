@@ -46,8 +46,20 @@ export class OrdinalityContentProvider
     this.onDidChangeEmitter.fire(uri);
   }
 
+  public refresh(): void {
+    const docs = vscode.workspace.textDocuments ?? [];
+    for (const doc of docs) {
+      if (doc.uri.scheme === REV_SCHEME || doc.uri.scheme === BLAME_SCHEME) {
+        this.onDidChangeEmitter.fire(doc.uri);
+      }
+    }
+  }
+
   public async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
     const params = new URLSearchParams(uri.query);
+    if (uri.scheme === REV_SCHEME && params.get("empty") === "1") {
+      return "";
+    }
     const repoRoot = params.get("repo") ?? undefined;
     const client = this.getClient(repoRoot);
     if (!client) {
@@ -161,7 +173,7 @@ export class StatusTreeProvider
     item.command = {
       command: "ordinality.openDiff",
       title: "Open Diff",
-      arguments: [path.join(root, change.path), change.path, root],
+      arguments: [path.join(root, change.path), change.path, root, change.kind],
     };
     return item;
   }
