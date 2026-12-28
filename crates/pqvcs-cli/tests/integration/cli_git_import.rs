@@ -451,4 +451,157 @@ mod tests {
         assert_eq!(git_ok(&ord, &["show", "refs/tags/v-del:b.txt"]), b"b\n");
         assert_eq!(git_ok(&ord, &["show", "refs/tags/v-anc:b.txt"]), b"b\n");
     }
+
+    #[test]
+    fn coalesced_import_and_snapshot_chains_ops_reconciles_head_and_persists_wc_state() {
+        use pqvcs_cli::head::{self, LocalHead};
+        use pqvcs_cli::wc::state::WcState;
+        use pqvcs_kernel::history::{Change, View};
+        use pqvcs_kernel::record::op_type;
+
+        let ord = colocated_with_save_repo("git-import-coalesced-snapshot");
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["switch", "main"]);
+
+        // Switch Git to a new branch, commit a file, and leave a dirty working-copy edit
+        // so `ord status --json` must run both GIT_IMPORT and SNAPSHOT in one coalesced batch.
+        assert!(git(&ord, ["checkout", "-q", "-b", "feat/coalesce"])
+            .status
+            .success());
+        fs::write(ord.work().join("committed.txt"), "from git\n").unwrap();
+        assert!(git(&ord, ["add", "committed.txt"]).status.success());
+        assert!(git(&ord, ["commit", "-q", "-m", "branch commit"])
+            .status
+            .success());
+        fs::write(ord.work().join("dirty.txt"), "dirty working copy\n").unwrap();
+
+        let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+        let ops = index.ops();
+        assert!(ops.len() >= 2, "expected at least 2 ops, got {}", ops.len());
+        let import_op = &ops[ops.len() - 2];
+        let snap_op = &ops[ops.len() - 1];
+
+        assert_eq!(import_op.op_type, op_type::GIT_IMPORT);
+        assert_eq!(snap_op.op_type, op_type::SNAPSHOT);
+        // SNAPSHOT's input view must chain directly from GIT_IMPORT's output view.
+        assert_eq!(
+            snap_op.input_view.as_ref(),
+            Some(&import_op.output_view),
+            "SNAPSHOT must chain from GIT_IMPORT's output view"
+        );
+        // Signed oplog records must chain previous op IDs in order.
+        let records = index.read_all_records().unwrap();
+        let snap_signed = records[snap_op.position].to_signed().unwrap();
+        let snap_record: pqvcs_kernel::record::LocalOperationRecord =
+            snap_signed.decode_record().unwrap();
+        assert_eq!(
+            snap_record.previous,
+            import_op.op_id.digest(),
+            "SNAPSHOT record.previous must reference GIT_IMPORT op ID"
+        );
+
+        // `.ord/head` must have adopted `feat/coalesce` and recorded the transition
+        // against the GIT_IMPORT op ID (not the SNAPSHOT op ID).
+        assert_eq!(
+            head::read(&repo).unwrap(),
+            Some(LocalHead::Attached(b"feat/coalesce".to_vec()))
+        );
+        let head_contents = fs::read_to_string(repo.workspace_dir().join("head")).unwrap();
+        assert!(
+            head_contents.contains(&import_op.op_id.render()),
+            "expected .ord/head history to contain GIT_IMPORT op ID {}, got: {head_contents}",
+            import_op.op_id.render()
+        );
+        assert!(
+            !head_contents.contains(&snap_op.op_id.render()),
+            "expected .ord/head history not to reference SNAPSHOT op ID {}",
+            snap_op.op_id.render()
+        );
+
+        // Final WcState must be persisted with both the imported and dirty files
+        // and its base_tree must match the SNAPSHOT working-copy tree.
+        let wc_state = WcState::load(&repo).unwrap();
+        assert!(wc_state.records.contains_key(b"committed.txt".as_slice()));
+        assert!(wc_state.records.contains_key(b"dirty.txt".as_slice()));
+        let snap_view = View::decode(&repo.store().get(&snap_op.output_view).unwrap()).unwrap();
+        let snap_wc_id = repo.workspace_working_copy(&snap_view).unwrap();
+        let snap_wc = Change::decode(&repo.store().get(snap_wc_id).unwrap()).unwrap();
+        assert_eq!(wc_state.base_tree.as_ref(), Some(&snap_wc.tree));
+        assert_eq!(repo.read_wc_rev().unwrap().as_ref(), Some(snap_wc_id));
+    }
+
+    #[test]
+    fn scan_error_before_barrier_one_leaves_oplog_and_head_unchanged() {
+        use pqvcs_cli::head::{self, LocalHead};
+
+        let ord = colocated_with_save_repo("git-import-scan-error-rollback");
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["switch", "main"]);
+
+        // Record baseline oplog length, op count, and `.ord/head` before the external Git commit.
+        let (ops_before, oplog_len_before, head_before) = {
+            let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+            let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+            let oplog_len = fs::metadata(repo.dir().join("oplog")).unwrap().len();
+            let current_head = head::read(&repo).unwrap();
+            (index.ops().len(), oplog_len, current_head)
+        };
+        assert_eq!(head_before, Some(LocalHead::Attached(b"main".to_vec())));
+
+        // Create a new Git branch and commit so stage_import_before_snapshot stages a full
+        // GIT_IMPORT (including a `.ord/head` transition to `feat/rollback`).
+        assert!(git(&ord, ["checkout", "-q", "-b", "feat/rollback"])
+            .status
+            .success());
+        fs::write(ord.work().join("rollback.txt"), "should not commit\n").unwrap();
+        assert!(git(&ord, ["add", "rollback.txt"]).status.success());
+        assert!(git(&ord, ["commit", "-q", "-m", "branch commit"])
+            .status
+            .success());
+
+        // Trigger a deterministic failure during the working-copy scan setup after
+        // `stage_import_before_snapshot` has staged objects into the shared batch,
+        // before Barrier 1 (`batch.finish()`) runs: enable sparse-checkout and
+        // corrupt `.git/index` so `git_wc_rules` (`index::sparse_paths`) fails.
+        let git_info = ord.work().join(".git").join("info");
+        fs::create_dir_all(&git_info).unwrap();
+        fs::write(git_info.join("sparse-checkout"), "/*\n").unwrap();
+        assert!(git(&ord, ["config", "core.sparseCheckout", "true"])
+            .status
+            .success());
+        let git_index = ord.work().join(".git").join("index");
+        let saved_index = fs::read(&git_index).unwrap();
+        fs::write(&git_index, b"CORRUPT_INDEX").unwrap();
+
+        let failed = ord_command(&ord, &["status", "--json"]).output().unwrap();
+        assert!(
+            !failed.status.success(),
+            "expected status to fail before Barrier 1, got: {failed:?}"
+        );
+
+        // Verify `.ord/oplog` and `.ord/head` are completely unchanged and no stray temp files
+        // were left behind by the dropped `FsStoreBatch`.
+        {
+            let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+            let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+            assert_eq!(index.ops().len(), ops_before);
+            assert_eq!(
+                fs::metadata(repo.dir().join("oplog")).unwrap().len(),
+                oplog_len_before
+            );
+            assert_eq!(head::read(&repo).unwrap(), head_before);
+        }
+
+        // Restore `.git/index` and confirm a subsequent `ord status --json` succeeds cleanly.
+        fs::write(&git_index, saved_index).unwrap();
+        let recovered = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status", "--json"]);
+        assert!(recovered.status.success(), "{recovered:?}");
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        assert_eq!(
+            head::read(&repo).unwrap(),
+            Some(LocalHead::Attached(b"feat/rollback".to_vec()))
+        );
+    }
 }
