@@ -470,5 +470,4 @@ pub fn prompt_message_with(
 }
 
 #[cfg(test)]
-#[path = "editor_tests.rs"]
 mod tests;

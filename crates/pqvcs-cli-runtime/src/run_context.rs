@@ -929,5 +929,4 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(test)]
-#[path = "run_context_tests.rs"]
 mod tests;
