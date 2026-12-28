@@ -184,7 +184,7 @@ classify_paths() {
                     macos_rust=true
                     path_rust=true
                     ;;
-                docs/m8/test_qualification_cases.py|docs/m7/protected_journey_evidence.py|scripts/m8-check.py|scripts/m8_check.py|scripts/m8_replay.py)
+                docs/m8/test_qualification_cases.py|docs/m7/protected_journey_evidence.py|scripts/m8-check.py|scripts/m8_check.py|scripts/m8_replay.py|docs/m8/qualification-evidence-schema.json|docs/m8/disposable-topology-contract.md|docs/m8/qualification-case-registry.json|docs/m8/case-fragments/*.json)
                     binary_replay=true
                     ;;
                 scripts/onramp-action-test.sh|scripts/sccache-probe.sh)
@@ -193,7 +193,7 @@ classify_paths() {
                     macos_specific=true
                     path_rust=true
                     ;;
-                docs/onramp/format.md|docs/format-spec/*|docs/m2/format.md|docs/m3/format.md|docs/m4/approved-wire-table.json|docs/m4/operations-guide.md|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py|docs/m7/wire-tables.json|docs/m7/wire-vectors/*|docs/m7/roster-transition-vectors/*|docs/m9/schemas/*|scripts/check.sh|scripts/cargo-env.sh|.config/linux-shard-weights.json|scripts/check_fmt.py|scripts/test_check_fmt.py|rustfmt.toml|clippy.toml|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/agent-workflows-doc-smoke.sh)
+                docs/onramp/format.md|docs/onramp/schemas/*|docs/format-spec/*|docs/m2/format.md|docs/m3/format.md|docs/m4/approved-wire-table.json|docs/m4/operations-guide.md|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py|docs/m7/wire-tables.json|docs/m7/wire-vectors/*|docs/m7/roster-transition-vectors/*|docs/m9/schemas/*|scripts/check.sh|scripts/cargo-env.sh|.config/linux-shard-weights.json|scripts/check_fmt.py|scripts/test_check_fmt.py|rustfmt.toml|clippy.toml|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/agent-workflows-doc-smoke.sh)
                     linux_rust=true
                     path_rust=true
                     ;;
@@ -257,7 +257,7 @@ classify_paths() {
             crate_names="${BASH_REMATCH[1]}"
         else
             case "$path" in
-                docs/onramp/format.md) crate_names="pqvcs-sign" ;;
+                docs/onramp/format.md|docs/onramp/schemas/*) crate_names="pqvcs-sign" ;;
                 artifacts/*/*.schema.json) crate_names="pqvcs-evidence-gate-adapter" ;;
                 docs/format-spec/*|docs/m2/format.md|docs/m3/format.md) crate_names="pqvcs-kernel" ;;
                 docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py) crate_names="pqvcs-server-sim" ;;

@@ -118,6 +118,7 @@ FAIL_CLOSED_PATTERNS = (
 # Non-crate fixture paths consumed by one or more crates' tests/.
 CRATE_FIXTURE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("docs/onramp/format.md", ("pqvcs-sign",)),
+    ("docs/onramp/schemas/*", ("pqvcs-sign",)),
     ("artifacts/*/*.schema.json", ("pqvcs-evidence-gate-adapter",)),
     ("docs/format-spec/*", ("pqvcs-kernel",)),
     ("docs/m2/format.md", ("pqvcs-kernel",)),
@@ -147,6 +148,10 @@ E5_BINARY_REPLAY_PATTERNS = (
     "scripts/m8-check.py",
     "scripts/m8_check.py",
     "scripts/m8_replay.py",
+    "docs/m8/qualification-evidence-schema.json",
+    "docs/m8/disposable-topology-contract.md",
+    "docs/m8/qualification-case-registry.json",
+    "docs/m8/case-fragments/*.json",
 )
 
 # Non-Rust documentation/automation paths that do not trigger fail-closed
