@@ -142,13 +142,16 @@ impl StagedSaveExport {
     }
 
     /// Flushes `batch`, staged Git loose objects, and `.ord/git/export-pending`
-    /// so objects and the recovery marker are durable before applying Git refs.
+    /// when `RefStorage::Files` is active.
     ///
-    /// On Linux same-mount batches at or above `LINUX_SYNCFS_THRESHOLD`, all
-    /// three are coalesced into a single `syncfs(2)` barrier; otherwise,
-    /// objects are flushed with targeted syncs and `.ord/git/export-pending` is
-    /// written with `WriteDurability::FULL` afterward so `marker.sync` is
-    /// already durable before the marker becomes visible.
+    /// On Linux same-mount batches at or above `LINUX_SYNCFS_THRESHOLD`, writes
+    /// `.ord/git/export-pending` with `WriteDurability::NONE` inside the single
+    /// `syncfs(2)` barrier so objects and the recovery marker become durable
+    /// together. Below the threshold, on non-Linux targets, on cross-mount
+    /// repositories, or when `syncfs(2)` falls back, writes the marker with
+    /// `WriteDurability::FULL` and sets `defer_barrier = false` so subsequent
+    /// pre-oplog steps use full per-step durability while preserving pre-oplog
+    /// Git rollback parity.
     pub fn flush_with_batch_and_marker(
         &mut self,
         repo: &Repo,
@@ -156,8 +159,8 @@ impl StagedSaveExport {
         operation_cursor: usize,
     ) -> Result<(), CliError> {
         self.marker.operation_cursor = Some(operation_cursor);
-        let can_coalesce = matches!(self.cfg.ref_storage, RefStorage::Files);
-        let write_marker_in_barrier = self.defer_barrier && can_coalesce;
+        let files_ref_storage = matches!(self.cfg.ref_storage, RefStorage::Files);
+        let write_marker_in_barrier = self.defer_barrier && files_ref_storage;
         let marker = &self.marker;
         let used_syncfs = super::super::export::batch::flush_export_batch_and_writer_with_hook(
             repo,
@@ -171,7 +174,7 @@ impl StagedSaveExport {
             self.marker_durable = true;
         } else {
             self.defer_barrier = false;
-            if can_coalesce {
+            if files_ref_storage {
                 write_marker_with_durability(repo, &self.marker, WriteDurability::FULL)?;
                 self.marker_durable = true;
             } else {
@@ -194,10 +197,11 @@ impl StagedSaveExport {
         self.defer_barrier
     }
 
-    /// Applies Git refs, `HEAD`, and the Git index with `defer_barrier = true`
-    /// after Barrier 1 made objects and `.ord/git/export-pending` durable, so
-    /// the caller can record `SNAPSHOT`, `SAVE`, and `GIT_EXPORT` together in
-    /// one `record_batch_coalesced` call.
+    /// Applies Git refs, `HEAD`, and the Git index (with deferred barriers on
+    /// Linux same-mount or full per-step durability otherwise) after Barrier 1
+    /// made objects and `.ord/git/export-pending` durable, so the caller can
+    /// record `SNAPSHOT`, `SAVE`, and `GIT_EXPORT` together in one
+    /// `record_batch_coalesced` call.
     pub fn apply_before_oplog_commit(
         &mut self,
         repo: &Repo,
