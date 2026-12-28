@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::ops::PendingOp;
+use pqvcs_cli_core::wc::tree::TreeCache;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -12,7 +13,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::dir_cache::checkout_probe;
 use super::tests::{current_flat, tree_of, with};
-use super::*;
+use super::{execute_transaction, CheckoutTx};
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::test_support::{
     assert_no_temp_files, current_tree, file, read, root, setup, snap_changed as snap, write,
