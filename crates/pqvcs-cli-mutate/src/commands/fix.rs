@@ -124,7 +124,7 @@ pub(super) struct ToolErrorRecord {
 #[derive(Debug)]
 pub(super) struct FixReport {
     pub(super) dry_run: bool,
-    pub(super) working_copy: ObjectId,
+    pub(super) working_copy_rev: ObjectId,
     pub(super) tools_used: Vec<String>,
     pub(super) cache_hits: u64,
     pub(super) tool_invocations: u64,
@@ -371,7 +371,7 @@ fn compute_fix(
             None,
             FixReport {
                 dry_run,
-                working_copy: active_wc.clone(),
+                working_copy_rev: active_wc.clone(),
                 tools_used: Vec::new(),
                 cache_hits: 0,
                 tool_invocations: 0,
@@ -629,7 +629,7 @@ fn compute_fix(
             None,
             FixReport {
                 dry_run,
-                working_copy: active_wc.clone(),
+                working_copy_rev: active_wc.clone(),
                 tools_used: tools_used.into_iter().collect(),
                 cache_hits: fmt_cache.cache_hits,
                 tool_invocations: fmt_cache.tool_invocations,
@@ -647,7 +647,7 @@ fn compute_fix(
 
     let report = FixReport {
         dry_run,
-        working_copy: next_wc,
+        working_copy_rev: next_wc,
         tools_used: tools_used.into_iter().collect(),
         cache_hits: fmt_cache.cache_hits,
         tool_invocations: fmt_cache.tool_invocations,

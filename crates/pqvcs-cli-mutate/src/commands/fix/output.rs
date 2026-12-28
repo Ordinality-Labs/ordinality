@@ -145,7 +145,7 @@ fn render_fix_human(report: &FixReport, style: Style) -> String {
         } else {
             out.push_str(&format_conflict_summary(
                 &report.conflicted_revs,
-                &report.working_copy,
+                &report.working_copy_rev,
                 style,
             ));
         }
