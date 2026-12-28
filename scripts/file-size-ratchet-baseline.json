@@ -44,7 +44,7 @@
     "crates/pqvcs-server-admission/src/sealed_install.rs": 1254,
     "crates/pqvcs-server-admission/src/trace_oracle.rs": 1183,
     "crates/pqvcs-server-governance/src/client_freshness.rs": 1366,
-    "crates/pqvcs-server-governance/src/detector_engine.rs": 1472,
+    "crates/pqvcs-server-governance/src/detector_engine.rs": 1164,
     "crates/pqvcs-server-governance/src/detector_promotion.rs": 2551,
     "crates/pqvcs-server-governance/src/detector_provider_adapter.rs": 1498,
     "crates/pqvcs-server-governance/src/differential_harness.rs": 2102,

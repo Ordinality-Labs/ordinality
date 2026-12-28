@@ -764,12 +764,12 @@ cat "{caches_file.as_posix()}"
         ]
         env, deleted_log = self.make_gh_stub(caches, pr_states={1885: "closed", 1887: "open"})
         self.assertEqual(self.run_script(env, "--sccache-max-mib", "-1").returncode, 2)
-        self.assertEqual(self.run_script(env, "--sccache-max-mib", "0", "--now", "2026-12-23T12:00:00Z").returncode, 0)
-        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9001", "9005", "9006"})
+        self.assertEqual((self.run_script(env, "--sccache-max-mib", "0", "--now", "2026-12-23T12:00:00Z").returncode, set(deleted_log.read_text(encoding="utf-8").splitlines())), (0, {"9001", "9005", "9006"}))
         deleted_log.write_text("", encoding="utf-8")
         proc = self.run_script(env, "--sccache-max-mib", "5", "--now", "2026-12-23T12:00:00Z")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9001", "9002", "9005", "9006"})
+        self.assertEqual((proc.returncode, set(deleted_log.read_text(encoding="utf-8").splitlines())), (0, {"9001", "9002", "9005", "9006"}), proc.stdout + proc.stderr)
+        default_env, default_deleted = self.make_gh_stub([self._cache_entry(9101, "refs/heads/main", "sccache/old", "2026-12-22T00:00:00Z", "2026-12-22T01:00:00Z", 300 * mib), self._cache_entry(9102, "refs/heads/main", "sccache/new", "2026-12-22T02:00:00Z", "2026-12-23T06:00:00Z", 300 * mib)])
+        self.assertEqual((self.run_script(default_env, "--now", "2026-12-23T12:00:00Z").returncode, set(default_deleted.read_text(encoding="utf-8").splitlines())), (0, {"9101"}))
 
     def test_classify_and_prune_sentry_sidecar_caches(self) -> None:
         mod = _load_prune_gha_module()

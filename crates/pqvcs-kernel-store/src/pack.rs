@@ -41,6 +41,7 @@ pub use rebuild::{inspect_pack_indexes, rebuild_pack_index, PackIndexIssue, Pack
 #[cfg(debug_assertions)]
 pub use window::DeltaWindowProbe;
 pub use writer::write_pack_stream;
+pub(super) use writer::StreamingPackWriter;
 #[cfg(debug_assertions)]
 pub use writer::{
     write_pack, write_pack_stream_with_workers, write_v1_pack, write_v2_pack, write_v2_pack_stream,

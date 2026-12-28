@@ -8,7 +8,8 @@ use serde_json::Value;
 use super::iam::load_service_config_json;
 use super::iam_types::ApplianceIamState;
 use crate::license::{
-    load_and_verify_license, LicenseError, LicenseStatus, VerifiedApplianceLicense,
+    load_and_verify_license, load_and_verify_pinned_license, pinned_vendor_issuer_keys,
+    DeploymentMode, LicenseError, LicenseStatus, VerifiedApplianceLicense,
 };
 
 /// Counts distinct active (non-revoked and non-expired) OIDC subjects at `now_ms`.
@@ -25,16 +26,43 @@ pub(super) fn active_oidc_subjects(state: &ApplianceIamState, now_ms: u64) -> BT
         .collect()
 }
 
+pub(super) fn resolve_appliance_deployment_mode(
+    appliance_dir: &Path,
+) -> Result<DeploymentMode, LicenseError> {
+    let Ok(svc_cfg) = load_service_config_json(appliance_dir) else {
+        return Ok(DeploymentMode::SelfHostedSingleTenant);
+    };
+    match svc_cfg.get("deploymentMode") {
+        None => Ok(DeploymentMode::SelfHostedSingleTenant),
+        Some(value) => value
+            .as_str()
+            .and_then(DeploymentMode::parse)
+            .ok_or(LicenseError::Malformed("deploymentMode")),
+    }
+}
+
 pub(super) fn load_and_authorize_appliance_license(
     appliance_dir: &Path,
     expected_tenant: [u8; 16],
     now_ms: u64,
 ) -> Result<VerifiedApplianceLicense, LicenseError> {
+    let deployment_mode = resolve_appliance_deployment_mode(appliance_dir)?;
     let (license_path, issuer_path) = resolve_appliance_license_paths(appliance_dir);
-    if !license_path.is_file() || !issuer_path.is_file() {
+    if !license_path.is_file() {
         return Err(LicenseError::Missing);
     }
-    let verified = load_and_verify_license(&license_path, &issuer_path)?;
+    let verified = if deployment_mode.requires_pinned_vendor_root() {
+        let issuer_opt = issuer_path.is_file().then_some(issuer_path.as_path());
+        load_and_verify_pinned_license(&license_path, issuer_opt, &pinned_vendor_issuer_keys())?
+    } else if deployment_mode.is_local_evaluation() {
+        if !issuer_path.is_file() {
+            return Err(LicenseError::Missing);
+        }
+        load_and_verify_license(&license_path, &issuer_path)?
+    } else {
+        let issuer_opt = issuer_path.is_file().then_some(issuer_path.as_path());
+        load_and_verify_pinned_license(&license_path, issuer_opt, &pinned_vendor_issuer_keys())?
+    };
     let payload = verified.payload();
     if payload.tenant_id != expected_tenant {
         return Err(LicenseError::TenantMismatch);

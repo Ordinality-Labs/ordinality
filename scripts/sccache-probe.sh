@@ -88,24 +88,26 @@ if command -v sccache >/dev/null 2>&1 &&
         if [[ -n "${SCCACHE_GHA_RW_MODE:-}" ]]; then
             echo "SCCACHE_GHA_RW_MODE=${SCCACHE_GHA_RW_MODE}" >> "$GITHUB_ENV"
         fi
-    elif [[ -z "${CC:-}" ]] && command -v cc >/dev/null 2>&1; then
-        echo "CC=sccache cc" >> "$GITHUB_ENV"
-    fi
-    if [[ -z "${AWS_LC_SYS_CC+x}" ]]; then
-        if [[ -n "${CC:-}" ]]; then
-            cc_cmd="${CC}"
-            cc_cmd="${cc_cmd#"${cc_cmd%%[![:space:]]*}"}"
-            cc_cmd="${cc_cmd%%[[:space:]]*}"
-            case "$cc_cmd" in
-                sccache | */sccache)
-                    echo "AWS_LC_SYS_CC=${CC}" >> "$GITHUB_ENV"
-                    ;;
-                *)
-                    echo "AWS_LC_SYS_CC=sccache ${CC}" >> "$GITHUB_ENV"
-                    ;;
-            esac
-        elif command -v cc >/dev/null 2>&1; then
-            echo "AWS_LC_SYS_CC=sccache cc" >> "$GITHUB_ENV"
+    else
+        if [[ -z "${CC:-}" ]] && command -v cc >/dev/null 2>&1; then
+            echo "CC=sccache cc" >> "$GITHUB_ENV"
+        fi
+        if [[ -z "${AWS_LC_SYS_CC+x}" ]]; then
+            if [[ -n "${CC:-}" ]]; then
+                cc_cmd="${CC}"
+                cc_cmd="${cc_cmd#"${cc_cmd%%[![:space:]]*}"}"
+                cc_cmd="${cc_cmd%%[[:space:]]*}"
+                case "$cc_cmd" in
+                    sccache | */sccache)
+                        echo "AWS_LC_SYS_CC=${CC}" >> "$GITHUB_ENV"
+                        ;;
+                    *)
+                        echo "AWS_LC_SYS_CC=sccache ${CC}" >> "$GITHUB_ENV"
+                        ;;
+                esac
+            elif command -v cc >/dev/null 2>&1; then
+                echo "AWS_LC_SYS_CC=sccache cc" >> "$GITHUB_ENV"
+            fi
         fi
     fi
     echo "enabled=true" >> "$GITHUB_OUTPUT"
