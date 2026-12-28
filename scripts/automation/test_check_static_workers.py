@@ -9,6 +9,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from scripts.automation.check_static_async_metadata_test import CheckShCiStaticAsyncMetadataMixin
 from scripts.automation.check_static_script_only_test import CheckShCiStaticScriptOnlyMixin
 from scripts.automation.check_static_workers_contract_test import CheckStaticWorkersContractMixin
 from scripts.automation.harness_helpers import write_stub_binary as _write_python_stub_binary
@@ -90,7 +91,11 @@ class CheckStaticWorkersContractTest(CheckStaticWorkersContractMixin, unittest.T
     pass
 
 
-class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestCase):
+class CheckShCiStaticBehaviorTest(
+    CheckShCiStaticAsyncMetadataMixin,
+    CheckShCiStaticScriptOnlyMixin,
+    unittest.TestCase,
+):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

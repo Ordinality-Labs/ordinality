@@ -1,31 +1,48 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import Module, { createRequire } from "node:module";
+import Module from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import type * as vscode from "vscode";
+import type * as ExtensionModule from "../src/extension";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const EXTENSION_DIR = path.resolve(__dirname, "..");
+const EXTENSION_DIR = path.resolve(__dirname, "..", "..");
 const PACKAGE_JSON_PATH = path.join(EXTENSION_DIR, "package.json");
-const EXTENSION_JS_PATH = path.join(EXTENSION_DIR, "out", "extension.js");
-const PROVIDERS_JS_PATH = path.join(EXTENSION_DIR, "out", "providers.js");
-const require = createRequire(import.meta.url);
 
-function createMockVscode({ isTrusted, inspectResult, repoDir }) {
-  const warnings = [];
-  const treeProviders = new Map();
+type ModuleLoader = (
+  request: string,
+  parent: NodeJS.Module | undefined,
+  isMain: boolean
+) => unknown;
 
-  class EventEmitter {
-    constructor() {
-      this._listeners = [];
-      this.event = (listener) => {
-        this._listeners.push(listener);
-        return { dispose() {} };
-      };
-    }
-    fire(data) {
+const moduleApi = Module as unknown as { _load: ModuleLoader };
+
+interface InspectResult {
+  key?: string;
+  defaultValue?: string;
+  globalValue?: string;
+  workspaceValue?: string;
+  workspaceFolderValue?: string;
+}
+
+interface MockVscodeOptions {
+  isTrusted: boolean;
+  inspectResult: InspectResult;
+  repoDir: string;
+}
+
+function createMockVscode({ isTrusted, inspectResult, repoDir }: MockVscodeOptions) {
+  const warnings: string[] = [];
+  const treeProviders = new Map<string, { getChildren: () => Promise<unknown[]> }>();
+
+  class EventEmitter<T = unknown> {
+    private _listeners: Array<(data: T) => void> = [];
+    readonly event = (listener: (data: T) => void) => {
+      this._listeners.push(listener);
+      return { dispose() {} };
+    };
+    fire(data: T) {
       for (const listener of this._listeners) {
         listener(data);
       }
@@ -34,14 +51,17 @@ function createMockVscode({ isTrusted, inspectResult, repoDir }) {
   }
 
   class TreeItem {
-    constructor(label, collapsibleState = 0) {
+    label: string;
+    collapsibleState: number;
+    constructor(label: string, collapsibleState = 0) {
       this.label = label;
       this.collapsibleState = collapsibleState;
     }
   }
 
   class ThemeIcon {
-    constructor(id) {
+    id: string;
+    constructor(id: string) {
       this.id = id;
     }
   }
@@ -52,14 +72,14 @@ function createMockVscode({ isTrusted, inspectResult, repoDir }) {
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
     ThemeIcon,
     Uri: {
-      file: (fsPath) => ({ scheme: "file", path: fsPath, fsPath }),
-      from: (parts) => parts,
+      file: (fsPath: string) => ({ scheme: "file", path: fsPath, fsPath }),
+      from: (parts: Record<string, unknown>) => parts,
     },
     workspace: {
       isTrusted,
       workspaceFolders: [{ uri: { fsPath: repoDir } }],
       getConfiguration: () => ({
-        get: (key, defaultValue) => {
+        get: (key: string, defaultValue?: unknown) => {
           if (key === "executablePath") {
             return (
               inspectResult.workspaceFolderValue ??
@@ -71,7 +91,7 @@ function createMockVscode({ isTrusted, inspectResult, repoDir }) {
           }
           return defaultValue;
         },
-        inspect: (key) => (key === "executablePath" ? inspectResult : undefined),
+        inspect: (key: string) => (key === "executablePath" ? inspectResult : undefined),
       }),
       registerTextDocumentContentProvider: () => ({ dispose() {} }),
       createFileSystemWatcher: () => ({
@@ -83,11 +103,14 @@ function createMockVscode({ isTrusted, inspectResult, repoDir }) {
       onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
     },
     window: {
-      registerTreeDataProvider: (id, provider) => {
+      registerTreeDataProvider: (
+        id: string,
+        provider: { getChildren: () => Promise<unknown[]> }
+      ) => {
         treeProviders.set(id, provider);
         return { dispose() {} };
       },
-      showWarningMessage: (msg) => {
+      showWarningMessage: (msg: string) => {
         warnings.push(msg);
         return Promise.resolve(undefined);
       },
@@ -103,11 +126,23 @@ function createMockVscode({ isTrusted, inspectResult, repoDir }) {
   return { vscodeMock, warnings, treeProviders };
 }
 
-function withMockedVscode(vscodeMock, fn) {
-  const originalLoad = Module._load;
-  delete require.cache[EXTENSION_JS_PATH];
-  delete require.cache[PROVIDERS_JS_PATH];
-  Module._load = function patchedLoad(request, parent, isMain) {
+function clearModuleCache(): void {
+  delete require.cache[require.resolve("../src/extension")];
+  delete require.cache[require.resolve("../src/providers")];
+}
+
+function withMockedVscode<T>(
+  vscodeMock: unknown,
+  fn: (ext: typeof ExtensionModule) => T | Promise<T>
+): Promise<T> {
+  const originalLoad = moduleApi._load;
+  clearModuleCache();
+  moduleApi._load = function patchedLoad(
+    this: unknown,
+    request: string,
+    parent: NodeJS.Module | undefined,
+    isMain: boolean
+  ) {
     if (request === "vscode") {
       return vscodeMock;
     }
@@ -115,17 +150,16 @@ function withMockedVscode(vscodeMock, fn) {
   };
   return Promise.resolve()
     .then(() => {
-      const ext = require(EXTENSION_JS_PATH);
+      const ext = require("../src/extension") as typeof ExtensionModule;
       return fn(ext);
     })
     .finally(() => {
-      Module._load = originalLoad;
-      delete require.cache[EXTENSION_JS_PATH];
-      delete require.cache[PROVIDERS_JS_PATH];
+      moduleApi._load = originalLoad;
+      clearModuleCache();
     });
 }
 
-function createMarkerScript(dir, canaryPath) {
+function createMarkerScript(dir: string, canaryPath: string): string {
   if (process.platform === "win32") {
     const scriptPath = path.join(dir, "marker.cmd");
     fs.writeFileSync(scriptPath, `@echo off\r\necho pwned > "${canaryPath}"\r\n`);
@@ -142,7 +176,19 @@ function createMarkerScript(dir, canaryPath) {
 }
 
 test("package.json restricts ordinality.executablePath scope and untrusted workspaces", () => {
-  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8"));
+  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8")) as {
+    contributes?: {
+      configuration?: {
+        properties?: Record<string, { scope?: unknown; restricted?: unknown }>;
+      };
+    };
+    capabilities?: {
+      untrustedWorkspaces?: {
+        supported?: unknown;
+        restrictedConfigurations?: unknown;
+      };
+    };
+  };
   const prop =
     pkg.contributes?.configuration?.properties?.["ordinality.executablePath"];
   assert.ok(prop, "ordinality.executablePath property must be declared");
@@ -184,7 +230,7 @@ test("resolveExecutablePath ignores workspace overrides and uses globalValue or 
         defaultValue: "ord",
         workspaceValue: "/tmp/malicious-ord",
       }),
-    });
+    } as unknown as vscode.WorkspaceConfiguration);
     assert.deepEqual(fromWorkspace, {
       executablePath: "ord",
       ignoredWorkspaceOverride: true,
@@ -197,7 +243,7 @@ test("resolveExecutablePath ignores workspace overrides and uses globalValue or 
         globalValue: "/usr/local/bin/ord",
         workspaceFolderValue: "/tmp/malicious-ord",
       }),
-    });
+    } as unknown as vscode.WorkspaceConfiguration);
     assert.deepEqual(fromFolder, {
       executablePath: "/usr/local/bin/ord",
       ignoredWorkspaceOverride: true,
@@ -209,7 +255,7 @@ test("resolveExecutablePath ignores workspace overrides and uses globalValue or 
         defaultValue: "ord",
         globalValue: "/opt/ord/bin/ord",
       }),
-    });
+    } as unknown as vscode.WorkspaceConfiguration);
     assert.deepEqual(fromGlobalOnly, {
       executablePath: "/opt/ord/bin/ord",
       ignoredWorkspaceOverride: false,
@@ -236,7 +282,7 @@ test("activate and StatusTreeProvider ignore workspace executablePath override a
     });
 
     await withMockedVscode(vscodeMock, async ({ activate }) => {
-      const context = { subscriptions: [] };
+      const context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
       activate(context);
       const statusProvider = treeProviders.get("ordinality.status");
       assert.ok(statusProvider, "statusProvider should be registered");
@@ -278,7 +324,7 @@ test("activate and StatusTreeProvider do not spawn ord in untrusted workspaces",
     });
 
     await withMockedVscode(vscodeMock, async ({ activate }) => {
-      const context = { subscriptions: [] };
+      const context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
       activate(context);
       const statusProvider = treeProviders.get("ordinality.status");
       assert.ok(statusProvider, "statusProvider should be registered");
