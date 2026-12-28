@@ -17,6 +17,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ use std::rc::Rc;
 
 mod check_ignore;
 mod ignore_load;
+mod ignore_revs;
 mod search;
 mod track;
 mod untrack;
@@ -105,6 +107,15 @@ pub struct FileAnnotateArgs {
     /// Restrict output to an inclusive 1-based line range `START,END`.
     #[arg(short = 'L', value_name = "START,END")]
     pub lines: Option<String>,
+    /// Ignore all whitespace when comparing lines across revisions.
+    #[arg(short = 'w', long = "ignore-all-space")]
+    pub ignore_all_space: bool,
+    /// Ignore edits introduced by `<REV>` (repeatable; accepts revsets or Git SHAs).
+    #[arg(long = "ignore-rev", value_name = "REV")]
+    pub ignore_revs: Vec<String>,
+    /// Read revisions to ignore from `<FILE>` (pass `""` to disable `blame.ignoreRevsFile`).
+    #[arg(long = "ignore-revs-file", value_name = "FILE")]
+    pub ignore_revs_file: Option<OsString>,
     /// Do not follow file renames when attributing lines.
     #[arg(long = "no-follow", conflicts_with = "find_renames")]
     pub no_follow: bool,
@@ -230,12 +241,24 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
     )?;
-    let blame_options = if args.no_follow {
-        BlameOptions { find_renames: None }
-    } else {
-        BlameOptions {
-            find_renames: Some(args.find_renames.unwrap_or(DEFAULT_RENAME_THRESHOLD)),
-        }
+    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
+    let ignore_revs = ignore_revs::resolve_ignore_revs(
+        &repo,
+        &idx,
+        &mut listing,
+        &prefs,
+        ctx.work_dir(),
+        &args.ignore_revs,
+        args.ignore_revs_file.as_deref().map(Path::new),
+    )?;
+    let blame_options = BlameOptions {
+        ignore_all_space: args.ignore_all_space,
+        ignore_revs,
+        find_renames: if args.no_follow {
+            None
+        } else {
+            Some(args.find_renames.unwrap_or(DEFAULT_RENAME_THRESHOLD))
+        },
     };
     let prepared = prepare_annotate(
         &repo,
@@ -552,6 +575,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         as_json,
         BlameOptions {
             find_renames: Some(DEFAULT_RENAME_THRESHOLD),
+            ..BlameOptions::default()
         },
     )
 }
