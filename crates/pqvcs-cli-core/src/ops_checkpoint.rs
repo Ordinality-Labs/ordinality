@@ -548,12 +548,13 @@ impl OpIndex {
         if let Some(ckpt) = read_checkpoint(repo)
             && ckpt.oplog_offset > 0
         {
+            let ckpt_op_count = ckpt.index.ops.len();
             let mut index = ckpt.index;
             let expected_last = ckpt.last_op_id;
             let expected_prefix_digest = ckpt.prefix_digest;
             let prefix_matches = std::cell::Cell::new(false);
             let mut streamed_tail = false;
-            if let Some((log, report, replay_err)) =
+            if let Some((mut log, mut report, replay_err)) =
                 OpLogFile::open_from_offset_and_stream_verified(
                     &path,
                     ckpt.oplog_offset,
@@ -583,8 +584,19 @@ impl OpIndex {
                 if let Some(err) = replay_err {
                     return Err(err);
                 }
+                let recovered = if streamed_tail {
+                    crate::ops_recovery::recover_incomplete_trailing_snapshots(
+                        repo,
+                        &mut log,
+                        &mut index,
+                        &mut report,
+                        ckpt_op_count,
+                    )?
+                } else {
+                    false
+                };
                 let log_file_len = log.end_offset();
-                if streamed_tail || report.discarded_tail_bytes > 0 {
+                if streamed_tail || recovered || report.discarded_tail_bytes > 0 {
                     write_checkpoint(repo, &log, &index);
                 }
                 return Ok((
@@ -602,7 +614,7 @@ impl OpIndex {
         }
 
         let mut index = IndexData::default();
-        let (log, report, replay_err) = OpLogFile::open_and_stream_verified(
+        let (mut log, mut report, replay_err) = OpLogFile::open_and_stream_verified(
             &path,
             |file, metadata| repo.verify_opened_oplog_owner(&path, file, metadata),
             |position, payload, op| {
@@ -613,6 +625,13 @@ impl OpIndex {
         if let Some(err) = replay_err {
             return Err(err);
         }
+        crate::ops_recovery::recover_incomplete_trailing_snapshots(
+            repo,
+            &mut log,
+            &mut index,
+            &mut report,
+            0,
+        )?;
         let log_file_len = log.end_offset();
         write_checkpoint(repo, &log, &index);
         Ok((
