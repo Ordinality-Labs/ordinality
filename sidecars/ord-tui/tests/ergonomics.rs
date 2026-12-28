@@ -7,8 +7,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
-use ord_tui::app::{App, PaneFocus, Tab, TabLoadState, UndoPreviewModal};
+use ord_tui::app::{App, PaneFocus, Tab, TabLoadState};
 use ord_tui::client::OrdClient;
+use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::{
     AgentListData, AgentRunSummary, AgentShowData, BlameData, BlameLine, DiffData, DiffFile,
     DiffSummary, EvologData, EvologEntry, FileListData, LogRevision, RehearsePlanData,
@@ -73,10 +74,16 @@ fn ctrl_c_exits_from_every_mode_and_modal() {
 
     // Undo confirmation modal
     let mut app = App::new_offline(dummy_client(), None);
-    app.undo_modal = Some(UndoPreviewModal {
-        run_id: "run-1".to_owned(),
-        plan: UndoPlanData::default(),
-    });
+    app.modal = Some(ActiveModal::Confirm(ConfirmModal {
+        title: " Confirm Selective Agent Run Undo ".to_owned(),
+        header: "Dry-Run Preview: ord undo --run run-1".to_owned(),
+        lines: vec![],
+        confirm_prompt: "Press [y] to execute, or [n]/[Esc] to cancel.".to_owned(),
+        action: ConfirmAction::AgentUndo {
+            run_id: "run-1".to_owned(),
+            plan: UndoPlanData::default(),
+        },
+    }));
     app.handle_key(ctrl('c'));
     assert!(
         app.should_quit,
@@ -419,8 +426,9 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
     ];
 
     for (tab, query) in cases {
+        let filter_key = if tab == Tab::Log { 'f' } else { '/' };
         app.active_tab = tab;
-        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(key(KeyCode::Char(filter_key)));
         assert!(app.filter_editing);
         for ch in query.chars() {
             app.handle_key(key(KeyCode::Char(ch)));
@@ -442,7 +450,7 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
         assert_eq!(filtered_len, 1, "expected 1 filtered match on {tab:?}");
 
         // Esc in filter edit mode clears the filter.
-        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(key(KeyCode::Char(filter_key)));
         app.handle_key(key(KeyCode::Esc));
         assert!(!app.filter_editing);
         assert!(app.active_filter().is_empty());

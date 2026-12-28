@@ -61,7 +61,7 @@ pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         list_state.select(Some(app.status_selected));
     }
     let list_title = format_list_title(
-        "Working Copy Changes (Enter: Diff, b: Blame)",
+        "Working Copy (Enter: Diff, b: Blame, s: Save, x: Restore)",
         filter,
         filtered.len(),
         app.status.changes.len(),
@@ -217,12 +217,17 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if !filtered.is_empty() {
         list_state.select(Some(app.log_selected));
     }
-    let list_title = format_list_title(
-        "Revision Graph (Enter: Diff, e: Evolog)",
-        filter,
-        filtered.len(),
-        app.log.revisions.len(),
-    );
+    let base_title = match &app.log_revset {
+        Some(expr) => format!(
+            "Revision Graph [revset: {}] (/: Revset, f: Filter, d: Describe, S: Squash, R: Rebase)",
+            sanitize_display(expr)
+        ),
+        None => {
+            "Revision Graph (/: Revset, f: Filter, d: Describe, S: Squash, R: Rebase)".to_owned()
+        }
+    };
+    let list_title =
+        format_list_title(&base_title, filter, filtered.len(), app.log.revisions.len());
     let list = List::new(items)
         .block(pane_block(list_title, app.focused_pane == PaneFocus::Left))
         .highlight_style(
@@ -583,7 +588,7 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
         list_state.select(Some(app.conflict_selected));
     }
     let title = format_list_title(
-        "Active Conflicts (use `ord resolve` in terminal to resolve)",
+        "Active Conflicts (t: Take Side, m: Mark Resolved)",
         filter,
         filtered.len(),
         app.conflicts.conflicts.len(),

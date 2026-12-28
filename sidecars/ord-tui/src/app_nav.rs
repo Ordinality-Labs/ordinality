@@ -1,6 +1,8 @@
 //! Filtering, selection navigation, jumping, and pane-scrolling helpers for [`App`].
 
-use crate::app::{App, PaneFocus, Tab};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::{
     AgentRunSummary, DiffFile, EvologEntry, LogRevision, ResolveConflict, StatusChange,
 };
@@ -487,6 +489,94 @@ impl App {
     pub(crate) fn scroll_detail_up(&mut self, lines: u16) {
         if let Some(scroll) = self.detail_scroll_mut() {
             *scroll = scroll.saturating_sub(lines);
+        }
+    }
+
+    pub(crate) fn handle_filter_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter => {
+                self.filter_editing = false;
+            }
+            KeyCode::Esc => {
+                self.tab_filters[self.active_tab.index()].clear();
+                self.filter_editing = false;
+                self.on_filter_changed();
+            }
+            KeyCode::Backspace => {
+                self.tab_filters[self.active_tab.index()].pop();
+                self.on_filter_changed();
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.tab_filters[self.active_tab.index()].push(c);
+                self.on_filter_changed();
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn activate_selected(&mut self) {
+        match self.active_tab {
+            Tab::Status => {
+                if let Some(change) = self.selected_status_change() {
+                    let path = change.path.clone();
+                    let label = format!("working copy: {path}");
+                    self.active_tab = Tab::Diff;
+                    self.focused_pane = PaneFocus::Left;
+                    self.request_diff(None, Some(path), label);
+                }
+            }
+            Tab::Log => {
+                if let Some(rev) = self.selected_log_revision() {
+                    let rev_id = rev.revision.clone();
+                    let label = format!("revision {}", crate::model::short_id(&rev_id, 12));
+                    self.active_tab = Tab::Diff;
+                    self.focused_pane = PaneFocus::Left;
+                    self.request_diff(Some(rev_id), None, label);
+                }
+            }
+            Tab::Agents => self.request_selected_agent_detail(),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn open_blame_for_selected_status(&mut self) {
+        if self.active_tab == Tab::Status
+            && let Some(change) = self.selected_status_change()
+        {
+            let path = change.path.clone();
+            self.active_tab = Tab::Blame;
+            self.focused_pane = PaneFocus::Left;
+            self.request_blame(&path);
+            if matches!(
+                self.tab_states[Tab::Blame.index()],
+                TabLoadState::Unloaded | TabLoadState::Dirty
+            ) {
+                self.blame_override_path = Some(path);
+                self.refresh_tab(Tab::Blame);
+            } else {
+                let filtered = self.filtered_blame_file_indices();
+                if let Some(pos) = filtered
+                    .iter()
+                    .position(|&raw_idx| self.files.files[raw_idx] == path)
+                {
+                    self.blame_file_selected = pos;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn open_evolog_for_selected_log(&mut self) {
+        if self.active_tab == Tab::Log
+            && let Some(rev) = self.selected_log_revision()
+        {
+            let rev_id = rev.revision.clone();
+            self.active_tab = Tab::Evolog;
+            self.focused_pane = PaneFocus::Left;
+            self.request_evolog(&rev_id);
         }
     }
 }

@@ -3,11 +3,12 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{Block, Borders, Paragraph, Tabs};
 use ratatui::Frame;
 
-use crate::app::{App, Tab, UndoPreviewModal};
+use crate::app::{App, Tab};
 use crate::sanitize::sanitize_display;
+use crate::ui_modals::{render_help_modal, render_modal};
 use crate::ui_views;
 
 /// Renders the entire `ord-tui` screen for the current `App` state.
@@ -49,8 +50,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
 
     if app.show_help {
         render_help_modal(frame);
-    } else if let Some(modal) = &app.undo_modal {
-        render_undo_modal(frame, modal);
+    } else if let Some(modal) = &app.modal {
+        render_modal(frame, modal);
     }
 }
 
@@ -194,7 +195,7 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         None => {
             let mut first_line = prefix_spans;
             first_line.push(Span::raw(
-                "1-8/[/]: Tabs | Tab: Focus | /: Filter | j/k/g/G/Ctrl+d/u: Nav | r: Refresh | ?: Help | q/Ctrl+c: Quit",
+                "1-8/[/]: Tabs | Tab: Focus | //f: Filter | s/d/c/u/U: VCS | r: Refresh | ?: Help | q/Ctrl+c: Quit",
             ));
             vec![Line::from(first_line)]
         }
@@ -202,94 +203,4 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     let footer = Paragraph::new(lines).block(block);
     frame.render_widget(footer, area);
-}
-
-fn render_undo_modal(frame: &mut Frame<'_>, modal: &UndoPreviewModal) {
-    let area = centered_rect(70, 60, frame.area());
-    frame.render_widget(Clear, area);
-
-    let mut lines = vec![
-        Line::from(Span::styled(
-            format!(
-                "Dry-Run Preview: ord undo --run {}",
-                sanitize_display(&modal.run_id)
-            ),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-    ];
-    if modal.plan.noop || modal.plan.plans.is_empty() {
-        lines.push(Line::from("Nothing to undo for this run."));
-    } else {
-        lines.push(Line::from("Planned file actions:"));
-        for p in &modal.plan.plans {
-            lines.push(Line::from(format!(
-                "  - [{}] {}",
-                sanitize_display(&p.action),
-                sanitize_display(&p.path)
-            )));
-        }
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Press [y] to execute `ord undo --run --yes --json`, [n]/[Esc] to cancel, or [Ctrl+c] to quit.",
-        Style::default().fg(Color::Cyan),
-    )));
-
-    let paragraph = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Confirm Selective Agent Run Undo "),
-        )
-        .wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, area);
-}
-
-fn render_help_modal(frame: &mut Frame<'_>) {
-    let area = centered_rect(72, 74, frame.area());
-    frame.render_widget(Clear, area);
-    let lines = vec![
-        Line::from("Ordinality TUI Keybindings (all data via `ord --json`)"),
-        Line::from(""),
-        Line::from("  1..8 / [ / ]           : Switch tabs (lazy-loaded on first visit)"),
-        Line::from("  Tab / Shift+Tab        : Toggle focus between left and right panes"),
-        Line::from("  j / k / Up / Down      : Move selection or scroll focused detail pane"),
-        Line::from("  g / G                  : Jump to top / bottom of focused pane"),
-        Line::from("  Ctrl+d / Ctrl+u        : Scroll half-page down / up"),
-        Line::from("  PgUp / PgDn            : Scroll detail pane by 10 lines"),
-        Line::from("  /                      : Filter active list (Enter: keep, Esc: clear)"),
-        Line::from("  Enter                  : Open diff for selected file or revision"),
-        Line::from("  b (on Status)          : Open Blame for selected file"),
-        Line::from("  e (on Log)             : Open Evolution Log for selected revision"),
-        Line::from("  u (on Agents)          : Dry-run preview of `ord undo --run`"),
-        Line::from("  r                      : Refresh active tab (marks other tabs dirty)"),
-        Line::from("  ? / Esc                : Toggle help / Close modal / Clear filter"),
-        Line::from("  q / Ctrl+c             : Quit (Ctrl+c exits from all modes & modals)"),
-    ];
-    let help = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title(" Help "))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(help, area);
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(r);
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1])[1]
 }

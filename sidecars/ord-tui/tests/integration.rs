@@ -10,8 +10,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
-use ord_tui::app::{App, Banner, Tab, UndoPreviewModal};
+use ord_tui::app::{App, Banner, Tab};
 use ord_tui::client::OrdClient;
+use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::{
     AgentFileChange, AgentListData, AgentRunSummary, AgentShowData, BlameData, BlameLine, DiffData,
     DiffFile, DiffSummary, EvologData, EvologEntry, FileListData, LogData, LogRevision, ProofIds,
@@ -202,7 +203,7 @@ fn tui_renders_live_repo_and_handles_dry_run_first_agent_undo() {
     // Press 'u' to open dry-run preview modal (no mutation yet)
     app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
-    assert!(app.undo_modal.is_some());
+    assert!(app.modal.is_some());
     let modal_screen = render_to_string(&app);
     assert!(modal_screen.contains("Dry-Run Preview"));
     assert!(modal_screen.contains("agent_note.txt"));
@@ -210,7 +211,7 @@ fn tui_renders_live_repo_and_handles_dry_run_first_agent_undo() {
 
     // Press 'n' to cancel — file must remain untouched
     app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
-    assert!(app.undo_modal.is_none());
+    assert!(app.modal.is_none());
     assert!(repo.join("agent_note.txt").exists());
 
     // Press 'u' then 'y' to confirm undo
@@ -218,7 +219,7 @@ fn tui_renders_live_repo_and_handles_dry_run_first_agent_undo() {
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
-    assert!(app.undo_modal.is_none());
+    assert!(app.modal.is_none());
     assert!(
         !repo.join("agent_note.txt").exists(),
         "agent_note.txt should be removed after confirmed undo"
@@ -511,6 +512,7 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
         }],
     };
     app.log_graph_prefixes = vec!["@ ".to_owned()];
+    app.log_revset = Some(format!("rv_{payload}"));
     app.diff = DiffData {
         from: None,
         to: String::new(),
@@ -610,22 +612,28 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
             binary: false,
         }],
     });
-    app.undo_modal = Some(UndoPreviewModal {
-        run_id: format!("ur_{payload}"),
-        plan: UndoPlanData {
-            schema: String::new(),
-            mode: String::new(),
-            dry_run: true,
-            noop: false,
-            op_id: None,
-            run_id: None,
-            working_copy: None,
-            plans: vec![UndoFilePlan {
-                path: format!("up_{payload}"),
-                action: format!("ua_{payload}"),
-            }],
+    app.modal = Some(ActiveModal::Confirm(ConfirmModal {
+        title: format!(" Title {payload} "),
+        header: format!("Dry-Run Preview: ord undo --run ur_{payload}"),
+        lines: vec![format!("  - [ua_{payload}] up_{payload}")],
+        confirm_prompt: format!("Confirm {payload}"),
+        action: ConfirmAction::AgentUndo {
+            run_id: format!("ur_{payload}"),
+            plan: UndoPlanData {
+                schema: String::new(),
+                mode: String::new(),
+                dry_run: true,
+                noop: false,
+                op_id: None,
+                run_id: None,
+                working_copy: None,
+                plans: vec![UndoFilePlan {
+                    path: format!("up_{payload}"),
+                    action: format!("ua_{payload}"),
+                }],
+            },
         },
-    });
+    }));
     app.verify = Some(VerifyData {
         operations: 1,
         signers: vec![VerifiedSigner {
@@ -699,7 +707,7 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
         );
     }
 
-    app.undo_modal = None;
+    app.modal = None;
     app.rehearse = None;
     app.banner = Some(Banner {
         is_error: false,

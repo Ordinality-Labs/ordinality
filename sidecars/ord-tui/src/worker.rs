@@ -21,6 +21,7 @@ pub type RequestId = u64;
 pub enum RequestKind {
     Status,
     Log {
+        revset: Option<String>,
         limit: usize,
     },
     Diff {
@@ -199,7 +200,9 @@ fn execute_request(
 ) -> WorkerPayload {
     match &req.kind {
         RequestKind::Status => WorkerPayload::Status(client.status()),
-        RequestKind::Log { limit } => WorkerPayload::Log(client.log(*limit)),
+        RequestKind::Log { revset, limit } => {
+            WorkerPayload::Log(client.log_revset(revset.as_deref(), *limit))
+        }
         RequestKind::Diff { rev, path, label } => WorkerPayload::Diff {
             label: label.clone(),
             result: client.diff(rev.as_deref(), path.as_deref()),

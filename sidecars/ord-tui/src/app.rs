@@ -9,9 +9,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::client::{ClientError, OrdClient};
 use crate::graph::render_graph_prefixes;
+use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
-    ProofShowData, RehearsePlanData, ResolveListData, StatusData, UndoPlanData, VerifyData,
+    ProofShowData, RehearsePlanData, ResolveListData, StatusData, VerifyData,
 };
 use crate::worker::{
     ProofAndWavesPayload, RequestId, RequestKind, WorkerHandle, WorkerPayload, WorkerRequest,
@@ -134,13 +135,6 @@ impl PaneFocus {
     }
 }
 
-/// Active confirmation modal for dry-run-first `ord undo --run`.
-#[derive(Debug, Clone)]
-pub struct UndoPreviewModal {
-    pub run_id: String,
-    pub plan: UndoPlanData,
-}
-
 /// Non-fatal status or structured error banner shown in the footer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Banner {
@@ -176,6 +170,7 @@ pub struct App {
     pub log_graph_prefixes: Vec<String>,
     pub log_selected: usize,
     pub log_scroll: u16,
+    pub log_revset: Option<String>,
 
     pub diff: DiffData,
     pub diff_selected: usize,
@@ -188,7 +183,7 @@ pub struct App {
     pub blame_file_selected: usize,
     pub blame: BlameData,
     pub blame_scroll: u16,
-    blame_override_path: Option<String>,
+    pub(crate) blame_override_path: Option<String>,
 
     pub evolog: EvologData,
     pub evolog_target: String,
@@ -201,7 +196,7 @@ pub struct App {
     pub agent_selected: usize,
     pub agent_detail: Option<AgentShowData>,
     pub agent_scroll: u16,
-    pub undo_modal: Option<UndoPreviewModal>,
+    pub modal: Option<ActiveModal>,
 
     pub verify: Option<VerifyData>,
     pub proof_show: Option<ProofShowData>,
@@ -262,6 +257,7 @@ impl App {
             log_graph_prefixes: Vec::new(),
             log_selected: 0,
             log_scroll: 0,
+            log_revset: None,
             diff: DiffData::default(),
             diff_selected: 0,
             diff_scroll: 0,
@@ -282,7 +278,7 @@ impl App {
             agent_selected: 0,
             agent_detail: None,
             agent_scroll: 0,
-            undo_modal: None,
+            modal: None,
             verify: None,
             proof_show: None,
             rehearse: None,
@@ -341,6 +337,9 @@ impl App {
         self.pane_error_counts.iter().sum()
     }
 
+    pub(crate) fn set_active_error(&mut self, err: &ClientError) {
+        self.set_error(self.active_tab, err);
+    }
     pub(crate) fn set_error(&mut self, tab: Tab, err: &ClientError) {
         self.pane_error_counts[tab.index()] = self.pane_error_counts[tab.index()].saturating_add(1);
         if self.fatal_error_locked {
@@ -412,6 +411,15 @@ impl App {
         self.loaded_tabs = [false; 8];
     }
 
+    /// Marks all tabs dirty and refreshes the currently active tab in the background.
+    pub fn refresh_all(&mut self) {
+        self.banner = None;
+        self.fatal_error_locked = false;
+        self.pane_error_counts = [0; 8];
+        self.mark_all_tabs_dirty();
+        self.refresh_tab(self.active_tab);
+    }
+
     /// Forces a background refresh of `tab`.
     pub fn refresh_tab(&mut self, tab: Tab) {
         self.tab_states[tab.index()] = TabLoadState::Loading;
@@ -422,7 +430,10 @@ impl App {
                 self.latest_tab_req[Tab::Status.index()] = Some(id);
             }
             Tab::Log => {
-                let id = self.dispatch(RequestKind::Log { limit: 100 });
+                let id = self.dispatch(RequestKind::Log {
+                    revset: self.log_revset.clone(),
+                    limit: 100,
+                });
                 self.latest_tab_req[Tab::Log.index()] = Some(id);
             }
             Tab::Diff => {
@@ -696,7 +707,24 @@ impl App {
                 }
                 match result {
                     Ok(plan) => {
-                        self.undo_modal = Some(UndoPreviewModal { run_id, plan });
+                        let mut lines = Vec::new();
+                        if plan.noop || plan.plans.is_empty() {
+                            lines.push("Nothing to undo for this run.".to_owned());
+                        } else {
+                            lines.push("Planned file actions:".to_owned());
+                            for p in &plan.plans {
+                                lines.push(format!("  - [{}] {}", p.action, p.path));
+                            }
+                        }
+                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
+                            title: " Confirm Selective Agent Run Undo ".to_owned(),
+                            header: format!("Dry-Run Preview: ord undo --run {run_id}"),
+                            lines,
+                            confirm_prompt:
+                                "Press [y] to execute `ord undo --run --yes --json`, or [n]/[Esc] to cancel."
+                                    .to_owned(),
+                            action: ConfirmAction::AgentUndo { run_id, plan },
+                        }));
                     }
                     Err(err) => self.set_error(Tab::Agents, &err),
                 }
@@ -753,7 +781,7 @@ impl App {
         }
     }
 
-    /// Triggers a read-only dry-run preview for `ord undo --run <selected>`.
+    /// Triggers a read-only dry-run preview for `ord undo --run <selected>` in the background.
     pub fn preview_undo_selected_run(&mut self) {
         let Some(run) = self.selected_agent_run() else {
             self.set_info("no agent run selected");
@@ -764,21 +792,10 @@ impl App {
         self.latest_undo_dry_run_req = Some(id);
     }
 
-    /// Confirms and executes the previewed `ord undo --run <id> --yes --json` in the background.
-    pub fn confirm_undo_modal(&mut self) {
-        let Some(modal) = self.undo_modal.take() else {
-            return;
-        };
-        if modal.plan.noop {
-            self.set_info(format!("nothing to undo for run {}", modal.run_id));
-            return;
-        }
-        let id = self.dispatch(RequestKind::UndoConfirm {
-            run_id: modal.run_id,
-        });
+    pub(crate) fn dispatch_undo_run_confirm(&mut self, run_id: String) {
+        let id = self.dispatch(RequestKind::UndoConfirm { run_id });
         self.latest_undo_confirm_req = Some(id);
     }
-
     /// Handles a single keyboard event.
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL)
@@ -788,15 +805,8 @@ impl App {
             return;
         }
 
-        if self.undo_modal.is_some() {
-            match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => self.confirm_undo_modal(),
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    self.undo_modal = None;
-                    self.set_info("agent run undo canceled (no repository changes made)");
-                }
-                _ => {}
-            }
+        if self.modal.is_some() {
+            self.handle_modal_key(key);
             return;
         }
 
@@ -833,7 +843,10 @@ impl App {
                     self.on_filter_changed();
                 }
             }
-            KeyCode::Char('/') if self.active_tab.has_list() => {
+            KeyCode::Char('/') if self.active_tab == Tab::Log => {
+                self.open_log_revset_prompt();
+            }
+            KeyCode::Char('/') | KeyCode::Char('f') if self.active_tab.has_list() => {
                 self.filter_editing = true;
                 self.focused_pane = PaneFocus::Left;
             }
@@ -872,95 +885,39 @@ impl App {
             KeyCode::Char('u') if self.active_tab == Tab::Agents => {
                 self.preview_undo_selected_run();
             }
+            KeyCode::Char('u') => self.preview_undo(),
+            KeyCode::Char('U') => self.preview_redo(),
+            KeyCode::Char('s') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_save_prompt();
+            }
+            KeyCode::Char('d') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_describe_prompt();
+            }
+            KeyCode::Char('c') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_branch_switch_picker();
+            }
+            KeyCode::Char('n') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_branch_create_prompt();
+            }
+            KeyCode::Char('D') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_branch_delete_picker();
+            }
+            KeyCode::Char('x') if self.active_tab == Tab::Status => {
+                self.preview_restore_selected_status();
+            }
+            KeyCode::Char('S') if self.active_tab == Tab::Log => {
+                self.open_squash_prompt();
+            }
+            KeyCode::Char('R') if self.active_tab == Tab::Log => {
+                self.open_rebase_prompt();
+            }
+            KeyCode::Char('t') if self.active_tab == Tab::Conflicts => {
+                self.open_resolve_take_picker();
+            }
+            KeyCode::Char('m') if self.active_tab == Tab::Conflicts => {
+                self.preview_resolve_mark_resolved();
+            }
             _ => {}
-        }
-    }
-
-    fn handle_filter_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Enter => {
-                self.filter_editing = false;
-            }
-            KeyCode::Esc => {
-                self.tab_filters[self.active_tab.index()].clear();
-                self.filter_editing = false;
-                self.on_filter_changed();
-            }
-            KeyCode::Backspace => {
-                self.tab_filters[self.active_tab.index()].pop();
-                self.on_filter_changed();
-            }
-            KeyCode::Char(c)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                self.tab_filters[self.active_tab.index()].push(c);
-                self.on_filter_changed();
-            }
-            _ => {}
-        }
-    }
-
-    fn activate_selected(&mut self) {
-        match self.active_tab {
-            Tab::Status => {
-                if let Some(change) = self.selected_status_change() {
-                    let path = change.path.clone();
-                    let label = format!("working copy: {path}");
-                    self.active_tab = Tab::Diff;
-                    self.focused_pane = PaneFocus::Left;
-                    self.request_diff(None, Some(path), label);
-                }
-            }
-            Tab::Log => {
-                if let Some(rev) = self.selected_log_revision() {
-                    let rev_id = rev.revision.clone();
-                    let label = format!("revision {}", crate::model::short_id(&rev_id, 12));
-                    self.active_tab = Tab::Diff;
-                    self.focused_pane = PaneFocus::Left;
-                    self.request_diff(Some(rev_id), None, label);
-                }
-            }
-            Tab::Agents => self.request_selected_agent_detail(),
-            _ => {}
-        }
-    }
-
-    fn open_blame_for_selected_status(&mut self) {
-        if self.active_tab == Tab::Status
-            && let Some(change) = self.selected_status_change()
-        {
-            let path = change.path.clone();
-            self.active_tab = Tab::Blame;
-            self.focused_pane = PaneFocus::Left;
-            self.request_blame(&path);
-            if matches!(
-                self.tab_states[Tab::Blame.index()],
-                TabLoadState::Unloaded | TabLoadState::Dirty
-            ) {
-                self.blame_override_path = Some(path);
-                self.refresh_tab(Tab::Blame);
-            } else {
-                let filtered = self.filtered_blame_file_indices();
-                if let Some(pos) = filtered
-                    .iter()
-                    .position(|&raw_idx| self.files.files[raw_idx] == path)
-                {
-                    self.blame_file_selected = pos;
-                }
-            }
-        }
-    }
-
-    fn open_evolog_for_selected_log(&mut self) {
-        if self.active_tab == Tab::Log
-            && let Some(rev) = self.selected_log_revision()
-        {
-            let rev_id = rev.revision.clone();
-            self.active_tab = Tab::Evolog;
-            self.focused_pane = PaneFocus::Left;
-            self.request_evolog(&rev_id);
         }
     }
 }
