@@ -16,7 +16,7 @@ use clap::Parser;
 use pqvcs_bench::chunking::run_chunking;
 use pqvcs_bench::output::{write_results_with_storage, Environment};
 use pqvcs_bench::runner::{run_all, BenchConfig, BenchError};
-use pqvcs_bench::storage::StorageReports;
+use pqvcs_bench::storage::{StorageReports, StorageScale};
 use pqvcs_bench::suites::{Suite, SuiteArg};
 use pqvcs_bench::workload::CHANGE_SIZES;
 
@@ -44,6 +44,9 @@ struct Args {
     /// (action-log, chunking, read, packfile, fs-batch, crc32c, all).
     #[arg(long, value_delimiter = ',', value_enum, default_value = "all")]
     suites: Vec<SuiteArg>,
+    /// Storage benchmark workload scale (standard or small).
+    #[arg(long, value_enum, default_value_t = StorageScale::Standard)]
+    storage_scale: StorageScale,
     /// The workload seed.
     #[arg(long, default_value_t = 1)]
     seed: u64,
@@ -82,10 +85,13 @@ fn run(args: Args) -> Result<(), BenchError> {
         } else {
             Vec::new()
         };
-        let storage =
-            StorageReports::run_selected(&config.suites, config.seed, &scratch, &mut |line| {
-                eprintln!("running {line}")
-            })?;
+        let storage = StorageReports::run_selected(
+            &config.suites,
+            config.seed,
+            args.storage_scale,
+            &scratch,
+            &mut |line| eprintln!("running {line}"),
+        )?;
         Ok((results, chunking, storage))
     })();
     // Only files this run created are removed.
