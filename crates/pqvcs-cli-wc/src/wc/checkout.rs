@@ -16,8 +16,10 @@
 //! 3. The rescue pre-pass: anything it will replace or remove whose content
 //!    WC_State doesn't record goes into one Rescue_Revision, recorded in a
 //!    rescue Operation before anything is touched.
-//! 4. Per path: parents must be real directories (a link, junction or file
-//!    in the way is removed, never written through); the disk is looked at
+//! 4. Per path: parents must be real directories (a regular file or true
+//!    symlink in the way is removed after rescue, never written through;
+//!    unsupported entries such as Windows junctions stay intact and block
+//!    descendants); the disk is looked at
 //!    again just before the rename or removal, and anything new is rescued in
 //!    its own Operation; files go through a temporary file, `sync_all` and
 //!    `rename`; read-only files and files held by other programs become
@@ -67,7 +69,7 @@ use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState, WcSt
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, CachedTrees, EmptyDirs, TreeCache, TreePatch};
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::os_bytes;
+use pqvcs_cli_core::helpers::{os_bytes, FsEntryKind};
 use pqvcs_cli_core::keys::{Signer, SignerProvider};
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
@@ -1041,7 +1043,7 @@ fn set_exec(_f: &File, _exec: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the link `m` is a Windows directory link (or junction), which
+/// Whether the symlink `m` is a Windows directory symlink, which
 /// `remove_dir` removes; the link itself, never its target.
 #[cfg(windows)]
 pub(crate) fn is_dir_link(m: &Metadata) -> bool {
@@ -1075,16 +1077,12 @@ struct Stat {
 
 impl Stat {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
-    fn of(m: &Metadata) -> Self {
-        let ft = m.file_type();
-        let kind = if ft.is_symlink() {
-            2
-        } else if ft.is_dir() {
-            3
-        } else if ft.is_file() {
-            1
-        } else {
-            4
+    fn of(m: &Metadata, kind: FsEntryKind) -> Self {
+        let kind = match kind {
+            FsEntryKind::RealFile => 1,
+            FsEntryKind::Symlink => 2,
+            FsEntryKind::RealDir => 3,
+            FsEntryKind::ReparsePoint | FsEntryKind::Other => 4,
         };
         Self {
             kind,
@@ -1113,7 +1111,7 @@ enum Disk {
         content: Option<ObjectId>,
         exec: bool,
     },
-    /// A symlink or junction; `content` is its stored target text.
+    /// A true symbolic link; `content` is its stored target text.
     Link {
         stat: Stat,
         content: Option<ObjectId>,
