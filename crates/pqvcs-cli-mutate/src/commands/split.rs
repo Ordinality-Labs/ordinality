@@ -96,10 +96,12 @@ fn split_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !ctx.is_interactive(is_terminal) {
-        return Err(CliError::Editor(
-            "ord split -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive_patch(
+            "ord split",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to split non-interactively",
+        )?;
     }
 
     let interactive = if args.patch {

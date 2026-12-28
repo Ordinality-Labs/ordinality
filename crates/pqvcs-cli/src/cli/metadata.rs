@@ -64,6 +64,7 @@ pub(super) fn command_label(command: &Command) -> &'static str {
         Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
+        Command::Clean(_) => "clean",
         Command::Apply(_) => "apply",
         Command::Undo(_) => "undo",
         Command::Redo(_) => "redo",

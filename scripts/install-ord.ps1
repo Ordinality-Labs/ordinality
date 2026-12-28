@@ -51,6 +51,9 @@
 .PARAMETER TuiBin
   Install this already-built ord-tui binary instead of building (implies -WithTui).
 
+.PARAMETER NoAssets
+  Install binaries only; skip bundled shell completions and man pages.
+
 .PARAMETER SkipAttestation
   Bypass `gh attestation verify` build provenance checks for prebuilt downloads
   (SHA-256 verification still applies).
@@ -70,6 +73,7 @@ param(
     [string]$SignBin = "",
     [switch]$WithTui,
     [string]$TuiBin = "",
+    [switch]$NoAssets,
     [switch]$SkipAttestation,
     [Alias('h')]
     [switch]$Help,
@@ -81,7 +85,7 @@ $ErrorActionPreference = 'Stop'
 
 function Show-Usage {
     @"
-Usage: pwsh scripts/install-ord.ps1 [-Bin PATH | -FromSource] [-Version TAG] [-Prefix DIR] [-AliasOnly] [-Upgrade] [-WithSign] [-SignBin PATH] [-WithTui] [-TuiBin PATH] [-SkipAttestation] [-Help]
+Usage: pwsh scripts/install-ord.ps1 [-Bin PATH | -FromSource] [-Version TAG] [-Prefix DIR] [-AliasOnly] [-Upgrade] [-WithSign] [-SignBin PATH] [-WithTui] [-TuiBin PATH] [-NoAssets] [-SkipAttestation] [-Help]
 
 Options:
   -Bin PATH         Install this already-built ord binary instead of downloading.
@@ -98,6 +102,7 @@ Options:
   -SignBin PATH     Install this already-built pqvcs-sign binary (implies -WithSign).
   -WithTui          Also install ``ord-tui`` alongside ``ord``/``ordinality``.
   -TuiBin PATH      Install this already-built ord-tui binary (implies -WithTui).
+  -NoAssets         Install binaries only; skip bundled shell completions and man pages.
   -SkipAttestation  Bypass ``gh attestation verify`` build provenance checks for
                     prebuilt downloads (SHA-256 verification still applies).
   -Help, -h         Show this help.
@@ -154,7 +159,8 @@ if ($PSBoundParameters.ContainsKey('Version') -and [string]::IsNullOrWhiteSpace(
     Exit-UsageError '-Version needs a release tag'
 }
 
-if ($PSBoundParameters.ContainsKey('Prefix') -and [string]::IsNullOrWhiteSpace($Prefix)) {
+$prefixExplicit = $PSBoundParameters.ContainsKey('Prefix')
+if ($prefixExplicit -and [string]::IsNullOrWhiteSpace($Prefix)) {
     Exit-UsageError '-Prefix needs a directory'
 }
 
@@ -880,6 +886,91 @@ if ($installSign) {
 }
 if ($installTui) {
     Install-TargetBinary $sourceTuiBin $tuiTarget 'ord-tui'
+}
+
+function Resolve-ShareDir {
+    if (-not $prefixExplicit) {
+        if ($IsWindows) {
+            return (Join-Path (Split-Path -Parent $resolvedPrefix) 'share')
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:XDG_DATA_HOME)) {
+            return $env:XDG_DATA_HOME
+        }
+        return (Join-Path $HOME '.local/share')
+    }
+    if ([IO.Path]::GetFileName($resolvedPrefix).Equals('bin', [StringComparison]::OrdinalIgnoreCase)) {
+        return (Join-Path (Split-Path -Parent $resolvedPrefix) 'share')
+    }
+    return (Join-Path $resolvedPrefix 'share')
+}
+
+function Install-AssetFile([string]$Source, [string]$Target) {
+    if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) {
+        return
+    }
+    $targetDir = Split-Path -Parent $Target
+    New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+    $replace = $false
+    if (Test-PathEntryExists $Target) {
+        if (Test-FilesIdentical $Source $Target) {
+            return
+        }
+        if (-not $Upgrade) {
+            [Console]::Error.WriteLine("install-ord: skipping existing asset (pass -Upgrade to replace): $Target")
+            return
+        }
+        $replace = $true
+    }
+    $name = [IO.Path]::GetFileName($Target)
+    $tmp = Join-Path $targetDir (".{0}.new.{1}.{2}" -f $name, $PID, ([Guid]::NewGuid().ToString('N').Substring(0, 8)))
+    try {
+        [IO.File]::Copy($Source, $tmp, $false)
+        if ($replace) {
+            Move-Item -LiteralPath $tmp -Destination $Target -Force
+        } else {
+            [IO.File]::Copy($tmp, $Target, $false)
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        Exit-InstallFailure "could not install asset file: $Target"
+    }
+}
+
+function Install-BundledAssetsForName([string]$AssetsRoot, [string]$CmdName, [string]$ShareDir) {
+    $compDir = Join-Path $AssetsRoot 'completions'
+    if (Test-Path -LiteralPath $compDir -PathType Container) {
+        Install-AssetFile (Join-Path $compDir "$CmdName.bash") (Join-Path $ShareDir "bash-completion/completions/$CmdName")
+        Install-AssetFile (Join-Path $compDir "_$CmdName") (Join-Path $ShareDir "zsh/site-functions/_$CmdName")
+        Install-AssetFile (Join-Path $compDir "$CmdName.fish") (Join-Path $ShareDir "fish/vendor_completions.d/$CmdName.fish")
+        Install-AssetFile (Join-Path $compDir "_$CmdName.ps1") (Join-Path $ShareDir "powershell/completions/_$CmdName.ps1")
+    }
+    $manSrc = Join-Path $AssetsRoot 'share/man/man1'
+    if (Test-Path -LiteralPath $manSrc -PathType Container) {
+        Install-AssetFile (Join-Path $manSrc "$CmdName.1") (Join-Path $ShareDir "man/man1/$CmdName.1")
+        foreach ($page in (Get-ChildItem -LiteralPath $manSrc -Filter "$CmdName-*.1" -File -ErrorAction SilentlyContinue)) {
+            Install-AssetFile $page.FullName (Join-Path $ShareDir ("man/man1/{0}" -f $page.Name))
+        }
+    }
+}
+
+if (-not $NoAssets) {
+    $shareDir = Resolve-ShareDir
+    $ordAssetsDir = Split-Path -Parent $sourceBin
+    if ((Test-Path -LiteralPath (Join-Path $ordAssetsDir 'completions') -PathType Container) -or
+        (Test-Path -LiteralPath (Join-Path $ordAssetsDir 'share/man/man1') -PathType Container)) {
+        if (-not $AliasOnly) {
+            Install-BundledAssetsForName $ordAssetsDir 'ord' $shareDir
+        }
+        Install-BundledAssetsForName $ordAssetsDir 'ordinality' $shareDir
+    }
+    if ($installSign) {
+        $signAssetsDir = Split-Path -Parent $sourceSignBin
+        if ((Test-Path -LiteralPath (Join-Path $signAssetsDir 'completions') -PathType Container) -or
+            (Test-Path -LiteralPath (Join-Path $signAssetsDir 'share/man/man1') -PathType Container)) {
+            Install-BundledAssetsForName $signAssetsDir 'pqvcs-sign' $shareDir
+        }
+    }
 }
 
 Remove-DownloadStage
