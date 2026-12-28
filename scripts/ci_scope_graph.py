@@ -191,6 +191,8 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check_action_pins.py",
     "scripts/diff-pe-summary.py",
     "scripts/diff_pe_summary.py",
+    "scripts/check-pe-imports.py",
+    "scripts/check_pe_imports.py",
     "scripts/install-hooks.*",
     "scripts/install-ord.sh",
     "scripts/prune-gha-target-caches.py",
