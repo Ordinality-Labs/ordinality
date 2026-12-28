@@ -135,7 +135,7 @@ fn ord_key_dir_takes_precedence_and_falls_back_to_pqvcs_key_dir() {
         ("HOME", other.as_path()),
     ];
     assert_eq!(device_dir(&all), Some(ord_keys.clone()));
-    assert_eq!(device_dir(&all[..1]), Some(ord_keys));
+    assert_eq!(device_dir(&all[..1]), Some(ord_keys.clone()));
 
     // Empty ORD_KEY_DIR falls back to PQVCS_KEY_DIR.
     let fallback = [
@@ -145,7 +145,26 @@ fn ord_key_dir_takes_precedence_and_falls_back_to_pqvcs_key_dir() {
         ("XDG_DATA_HOME", other.as_path()),
         ("HOME", other.as_path()),
     ];
-    assert_eq!(device_dir(&fallback), Some(legacy_keys));
+    assert_eq!(device_dir(&fallback), Some(legacy_keys.clone()));
+
+    let (store, source) = KeyStore::locate_device_with_source(env(&all)).unwrap();
+    assert_eq!(store.dir(), all[0].1);
+    assert_eq!(source, pqvcs_keystore::DeviceKeyDirSource::PrimaryEnv);
+
+    let (store, source) = KeyStore::locate_device_with_source(env(&fallback)).unwrap();
+    assert_eq!(store.dir(), legacy_keys.as_path());
+    assert_eq!(source, pqvcs_keystore::DeviceKeyDirSource::LegacyEnv);
+
+    let (_, source) = KeyStore::locate_device_with_source(env(&all[2..])).unwrap();
+    assert_eq!(source, pqvcs_keystore::DeviceKeyDirSource::PlatformDefault);
+
+    let status_both = KeyStore::device_env_status(env(&all));
+    assert!(status_both.ord_key_dir_set);
+    assert!(status_both.pqvcs_key_dir_set);
+
+    let status_fallback = KeyStore::device_env_status(env(&fallback));
+    assert!(!status_fallback.ord_key_dir_set);
+    assert!(status_fallback.pqvcs_key_dir_set);
 }
 
 #[test]

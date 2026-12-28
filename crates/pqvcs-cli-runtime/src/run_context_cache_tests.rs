@@ -157,3 +157,39 @@ fn lazy_loads_caches_and_invalidates_layered_preferences() {
         Some("9")
     );
 }
+
+#[test]
+fn key_store_guardrail_rejects_platform_default_without_override() {
+    RunContext::forbid_platform_default_key_store_for_test();
+
+    let mut env = crate::env::EnvGuard::new();
+    env.remove("ORD_KEY_DIR");
+    env.remove("PQVCS_KEY_DIR");
+    env.set("HOME", "/tmp/ord-fake-home");
+    env.remove("XDG_DATA_HOME");
+    env.set("LOCALAPPDATA", "/tmp/ord-fake-localappdata");
+
+    let unisolated = RunContext::without_directory(crate::term::Presentation::plain());
+    let err = unisolated
+        .key_store()
+        .expect_err("platform default fallback must fail fast under test guardrail");
+    assert!(
+        err.to_string()
+            .contains("platform default device key directory"),
+        "{err}"
+    );
+
+    let isolated = unisolated
+        .clone()
+        .with_key_store_dir("/tmp/ord-explicit-keys");
+    assert_eq!(
+        isolated.key_store().unwrap().dir(),
+        std::path::Path::new("/tmp/ord-explicit-keys")
+    );
+
+    env.set("ORD_KEY_DIR", "/tmp/ord-env-keys");
+    assert_eq!(
+        unisolated.key_store().unwrap().dir(),
+        std::path::Path::new("/tmp/ord-env-keys")
+    );
+}

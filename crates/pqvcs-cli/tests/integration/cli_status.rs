@@ -506,9 +506,7 @@ fn status_within_one_second_after_save_skips_rehash_and_delayed_wc_state_rewrite
 
     // Run `ord status` in-process within 1 second: must not open/re-hash big.bin.
     pqvcs_cli::wc::scan::reset_file_open_count();
-    let ctx = pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
-        .unwrap()
-        .with_key_store_dir(ord.key_dir());
+    let ctx = ord.run_context();
     let status_args = pqvcs_cli::commands::status::StatusArgs::default();
     pqvcs_cli::commands::status::status(&status_args, &ctx).unwrap();
     assert_eq!(
