@@ -1564,7 +1564,7 @@ pub(crate) fn client_framed_exchange_retryable<S: Read + Write>(
 }
 
 /// Operator transport contract.
-pub trait OperatorTransport {
+pub trait OperatorTransport: Sync {
     /// Exchanges an operator request with the operator role enforced.
     fn exchange_operator(
         &self,

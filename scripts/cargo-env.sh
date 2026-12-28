@@ -121,9 +121,9 @@ if [ -z "${CARGO_INCREMENTAL:-}" ]; then
 fi
 
 # Wrap C compilation (cc-rs crates such as zstd-sys and aws-lc-sys) with sccache
-# whenever a live sccache server is active and no explicit CC / AWS_LC_SYS_CC
+# whenever a live non-GHA sccache server is active and no explicit CC / AWS_LC_SYS_CC
 # override (including empty opt-out) is set.
-if [ -z "${CC+x}" ] || [ -z "${AWS_LC_SYS_CC+x}" ]; then
+if { [ -z "${CC+x}" ] || [ -z "${AWS_LC_SYS_CC+x}" ]; } && [ "${SCCACHE_GHA_ENABLED:-}" != "true" ]; then
     _cargo_env_sccache_opt_out=0
     if [ -n "${RUSTC_WRAPPER+x}" ] && [ -z "${RUSTC_WRAPPER}" ]; then
         _cargo_env_sccache_opt_out=1

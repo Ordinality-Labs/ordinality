@@ -362,6 +362,10 @@ class CargoEnvWindowsLinkerTest(unittest.TestCase):
             self._source_cc_vars(bin_dir, extra_env={"RUSTC_WRAPPER": str(spaced_sccache)}),
             ("sccache cc", "sccache cc"),
         )
+        self.assertEqual(
+            self._source_cc_vars(bin_dir, extra_env={"SCCACHE_GHA_ENABLED": "true"}),
+            ("<unset>", "<unset>"),
+        )
 
     def test_skips_cc_and_aws_lc_sys_cc_when_sccache_is_offline(self):
         bin_dir = self.make_stub_bin("bin_sccache_offline", uname_s="Linux")
