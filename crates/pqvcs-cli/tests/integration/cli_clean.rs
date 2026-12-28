@@ -5,7 +5,8 @@ use std::path::Path;
 
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::{Entry, PathState, WcRecord, WcState};
-use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::git::{git_ok, init_git_on_branch, ok_ord_in_process};
+use pqvcs_cli_test_support::{set_case_insensitive, stderr, stdout, OrdHarness};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::object::Blob;
@@ -203,34 +204,6 @@ fn clean_preserves_wc_state_unmaterialized_and_pending_paths() {
     assert!(ord.work().join("pending.log").exists());
 }
 
-fn run_git(dir: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .expect("git command should run");
-    assert!(
-        out.status.success(),
-        "git {args:?} failed in {}: stdout={} stderr={}",
-        dir.display(),
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-fn set_case_insensitive(repo_root: &Path, enabled: bool) {
-    let cfg = repo_root.join(".ord/config");
-    let text = fs::read_to_string(&cfg).expect("read .ord/config");
-    let target = format!("case_insensitive = {}", !enabled);
-    let replacement = format!("case_insensitive = {enabled}");
-    let updated = if text.contains(&target) {
-        text.replace(&target, &replacement)
-    } else {
-        format!("{text}\n{replacement}\n")
-    };
-    fs::write(&cfg, updated).expect("write .ord/config");
-}
-
 #[test]
 fn clean_path_scoped_protects_tracked_files_with_synced_and_missing_wc_state() {
     let ord = init_no_git("clean-scoped-wc-state");
@@ -276,17 +249,15 @@ fn clean_path_scoped_protects_tracked_files_with_synced_and_missing_wc_state() {
 #[test]
 fn clean_preserves_sparse_excluded_tracked_paths() {
     let ord = OrdHarness::new("clean-sparse-excluded");
-    run_git(&ord.work(), &["init", "-b", "main"]);
-    run_git(&ord.work(), &["config", "user.name", "Test"]);
-    run_git(&ord.work(), &["config", "user.email", "test@example.com"]);
+    init_git_on_branch(&ord, "main");
 
     fs::create_dir_all(ord.work().join("in")).unwrap();
     fs::create_dir_all(ord.work().join("sparse")).unwrap();
     fs::write(ord.work().join("in/keep.txt"), "keep\n").unwrap();
     fs::write(ord.work().join("sparse/tracked.log"), "sparse tracked\n").unwrap();
     fs::write(ord.work().join(".gitignore"), "*.log\n").unwrap();
-    run_git(
-        &ord.work(),
+    git_ok(
+        &ord,
         &[
             "add",
             "-f",
@@ -295,26 +266,23 @@ fn clean_preserves_sparse_excluded_tracked_paths() {
             ".gitignore",
         ],
     );
-    run_git(&ord.work(), &["commit", "-m", "initial"]);
+    git_ok(&ord, &["commit", "-m", "initial"]);
 
-    run_git(&ord.work(), &["sparse-checkout", "set", "--cone", "in"]);
+    git_ok(&ord, &["sparse-checkout", "set", "--cone", "in"]);
     assert!(
         !ord.work().join("sparse/tracked.log").exists(),
         "sparse-checkout should omit sparse/tracked.log from disk"
     );
 
-    let init = ord.run_in_process(["init"]);
-    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
-    let status = ord.run_in_process(["status"]);
-    assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
+    ok_ord_in_process(&ord, &["init"]);
+    ok_ord_in_process(&ord, &["status"]);
 
     // Recreate a file at the sparse-excluded tracked path alongside an untracked ignored file.
     fs::create_dir_all(ord.work().join("sparse")).unwrap();
     fs::write(ord.work().join("sparse/tracked.log"), "local copy\n").unwrap();
     fs::write(ord.work().join("sparse/untracked.log"), "junk\n").unwrap();
 
-    let clean = ord.run_in_process(["clean", "--force", "--ignored", "sparse"]);
-    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+    ok_ord_in_process(&ord, &["clean", "--force", "--ignored", "sparse"]);
     assert!(
         ord.work().join("sparse/tracked.log").exists(),
         "sparse-excluded tracked path must remain protected"
@@ -335,7 +303,7 @@ fn clean_case_folded_path_scope_protects_tracked_files() {
     let save2 = ord.run_in_process(["save", "-m", "gitignore"]);
     assert_eq!(save2.status.code(), Some(0), "{}", stderr(&save2));
 
-    set_case_insensitive(&ord.work(), true);
+    set_case_insensitive(&ord, true);
 
     // Synchronized WcState with case-folded filter.
     fs::write(ord.work().join("SubDir/junk.log"), "delete\n").unwrap();
