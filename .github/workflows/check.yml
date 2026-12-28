@@ -4795,6 +4795,7 @@ jobs:
       MACOS_TESTED_PACKAGES: >-
         -p pqvcs-path-guard
         -p pqvcs-kernel
+        -p pqvcs-kernel-store
         -p pqvcs-keystore
         -p pqvcs-sign
         -p pqvcs-cli-core
@@ -5187,6 +5188,7 @@ jobs:
       MACOS_TESTED_PACKAGES: >-
         -p pqvcs-path-guard
         -p pqvcs-kernel
+        -p pqvcs-kernel-store
         -p pqvcs-keystore
         -p pqvcs-sign
         -p pqvcs-cli-core

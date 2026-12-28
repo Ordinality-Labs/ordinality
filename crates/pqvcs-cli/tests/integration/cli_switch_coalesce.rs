@@ -52,10 +52,10 @@ mod linux_syncfs_barriers {
 
         // 1. Equal-tree colocated switch (`ord switch -c b2`): must skip checkout
         //    and emit at most 2 syncfs barriers total (Barrier 1 + Barrier 2).
-        pqvcs_kernel::store::fs::syncfs_hook::reset();
+        pqvcs_kernel_store::fs::syncfs_hook::reset();
         pqvcs_cli_core::oplog_syncfs_hook::reset();
         ok_ord_in_process(&ord, &["switch", "-c", "b2"]);
-        let kernel = pqvcs_kernel::store::fs::syncfs_hook::take_count();
+        let kernel = pqvcs_kernel_store::fs::syncfs_hook::take_count();
         let oplog = pqvcs_cli_core::oplog_syncfs_hook::take_count();
         assert!(
             kernel <= 1 && oplog <= 1,
@@ -91,10 +91,10 @@ mod linux_syncfs_barriers {
                 "file-changing colocated `ord switch main` emitted {count} syncfs barriers (expected <= 3)"
             );
         } else {
-            pqvcs_kernel::store::fs::syncfs_hook::reset();
+            pqvcs_kernel_store::fs::syncfs_hook::reset();
             pqvcs_cli_core::oplog_syncfs_hook::reset();
             ok_ord_in_process(&ord, &["switch", "main"]);
-            let kernel = pqvcs_kernel::store::fs::syncfs_hook::take_count();
+            let kernel = pqvcs_kernel_store::fs::syncfs_hook::take_count();
             let oplog = pqvcs_cli_core::oplog_syncfs_hook::take_count();
             assert!(
                 kernel <= 1 && oplog <= 1,
