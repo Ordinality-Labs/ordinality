@@ -16,6 +16,7 @@ from scripts.automation.workflow_cache_keys_support import (
     assert_release_and_nightly_restore_shared_rust_caches_readonly,
     assert_secondary_jobs_restore_cargo_nextest_cache,
     assert_target_cache_encodes_aws_lc_prefix_state,
+    assert_visual_tools_cache_and_ci_tools_contract,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -951,6 +952,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             strip_yaml_scalar,
             CARGO_REGISTRY_CACHE_ACTION,
         )
+
+    def test_visual_tools_jobs_wire_setup_ci_tools_mold_readonly_target_and_ord_tui_cache(self) -> None:
+        assert_visual_tools_cache_and_ci_tools_contract(self, extract_steps)
 
 
 if __name__ == "__main__":
