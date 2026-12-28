@@ -10,6 +10,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel_store::FsStoreBatch;
 
 use super::dir_cache::checkout_probe;
 use super::tests::{current_flat, tree_of, with};
@@ -24,7 +25,7 @@ fn stage_tx_view<'a>(
     view_id: &ObjectId,
     to: &ObjectId,
     description: &[u8],
-) -> (pqvcs_kernel::store::FsStoreBatch<'a>, ObjectId, View) {
+) -> (FsStoreBatch<'a>, ObjectId, View) {
     let view = pqvcs_cli_core::helpers::load_view(repo.store(), view_id).unwrap();
     let prev_wc = repo.workspace_working_copy(&view).unwrap().clone();
     let new_change = Change {
