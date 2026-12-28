@@ -6,9 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::ErrorKind;
 
-use pqvcs_cli::git::objects::parse_tree;
+use pqvcs_cli::git::objects::{parse_tree, LooseWriter};
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::chunk::read_file;
@@ -21,10 +21,18 @@ use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree,
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use proptest::prelude::*;
 
-use pqvcs_cli_test_support::git::{cat_file_batch_all, git_ok, git_stdin, GitProbe};
-use pqvcs_cli_test_support::{self as common, checked, load, OrdHarness, Rng};
+use pqvcs_cli_test_support::git::{
+    cat_file_batch_all, git_ok, read_loose_objects_in_process, read_refs_in_process_or_git,
+    GitProbe,
+};
+use pqvcs_cli_test_support::{self as common, load, OrdHarness, Rng};
 
+mod fixture_writer;
 mod templates;
+use fixture_writer::{
+    checkout_regular_tree_in_process, insert_build_tree_entry, write_build_tree, write_raw_commit,
+    BuildTreeNode,
+};
 use templates::ShardTemplates;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -52,14 +60,6 @@ enum CommitRef {
 }
 
 impl CommitRef {
-    fn fast_import_token(&self) -> String {
-        match self {
-            Self::Existing(sha) => sha.clone(),
-            Self::Mark(mark) => format!(":{mark}"),
-            Self::Special => panic!("special commit is created after fast-import"),
-        }
-    }
-
     fn resolve(&self, marks: &HashMap<usize, String>, special_sha: Option<&str>) -> String {
         match self {
             Self::Existing(sha) => sha.clone(),
@@ -390,150 +390,113 @@ impl History {
     }
 
     fn finish(self, ord: &OrdHarness) {
-        let anchor_branch = self
-            .branches
-            .keys()
-            .next()
-            .expect("at least one surviving branch")
-            .clone();
-        let mut stream = Vec::new();
+        let dot_git = ord.work().join(".git");
+        let writer = LooseWriter::new(dot_git.join("objects"), FORMAT);
+        let special_base_mark = self.special.as_ref().map(|spec| spec.base_mark);
+        let mut marks = HashMap::new();
+        let mut special_base_tree_bytes = None;
+
         for commit in &self.queued {
-            if commit.parents.is_empty() {
-                writeln!(stream, "reset refs/heads/{anchor_branch}\n").unwrap();
-            }
-            writeln!(stream, "commit refs/heads/{anchor_branch}").unwrap();
-            writeln!(stream, "mark :{}", commit.mark).unwrap();
-            writeln!(
-                stream,
-                "author Ord Test Author <author@ord.invalid> {} +0000",
-                commit.timestamp
-            )
-            .unwrap();
-            writeln!(
-                stream,
-                "committer Ord Test Committer <committer@ord.invalid> {} +0000",
-                commit.timestamp
-            )
-            .unwrap();
-            writeln!(stream, "data {}", commit.message.len()).unwrap();
-            stream.extend_from_slice(commit.message.as_bytes());
-            stream.push(b'\n');
-            if let Some(first) = commit.parents.first() {
-                writeln!(stream, "from {}", first.fast_import_token()).unwrap();
-                for parent in &commit.parents[1..] {
-                    writeln!(stream, "merge {}", parent.fast_import_token()).unwrap();
-                }
-            }
-            writeln!(stream, "deleteall").unwrap();
+            let mut root = BuildTreeNode::default();
             for (path, entry) in &commit.tree {
-                match entry {
+                let (mode, id) = match entry {
                     TreeEntry::Inline { mode, data } => {
-                        writeln!(stream, "M {mode} inline {path}").unwrap();
-                        writeln!(stream, "data {}", data.len()).unwrap();
-                        stream.extend_from_slice(data);
-                        stream.push(b'\n');
+                        let mode = u64::from_str_radix(mode, 8).unwrap();
+                        let id = writer.write(GitObjectType::Blob, data).unwrap();
+                        (mode, id)
                     }
                     TreeEntry::GitLink(target) => {
-                        writeln!(stream, "M 160000 {} {path}", target.fast_import_token()).unwrap();
+                        let sha = target.resolve(&marks, None);
+                        (0o160000, git_id(&sha))
                     }
-                }
+                };
+                insert_build_tree_entry(&mut root, path, mode, id);
             }
-            stream.push(b'\n');
-        }
-        for (branch, target) in &self.branches {
-            if *target != CommitRef::Special {
-                writeln!(
-                    stream,
-                    "reset refs/heads/{branch}\nfrom {}\n",
-                    target.fast_import_token()
-                )
-                .unwrap();
+            let (root_tree_id, root_tree_bytes) = write_build_tree(&writer, &root);
+            if special_base_mark == Some(commit.mark) {
+                special_base_tree_bytes = Some(root_tree_bytes);
             }
-        }
-
-        let need_marks =
-            self.special.is_some() || matches!(self.head, Head::Detached(CommitRef::Mark(_)));
-        let marks_path = ord.dir().join("fast-import-marks");
-        let export_arg = format!("--export-marks={}", marks_path.display());
-        let import_out = if need_marks {
-            git_stdin(
-                ord,
-                ["fast-import", "--quiet", "--force", &export_arg],
-                &stream,
-            )
-        } else {
-            git_stdin(ord, ["fast-import", "--quiet", "--force"], &stream)
-        };
-        checked(import_out, "git", &["fast-import"]);
-
-        let mut marks = HashMap::new();
-        if need_marks {
-            let text = fs::read_to_string(&marks_path).unwrap();
-            for line in text.lines() {
-                if let Some((mark, sha)) = line.split_once(' ') {
-                    let id: usize = mark.strip_prefix(':').unwrap().parse().unwrap();
-                    marks.insert(id, sha.to_owned());
-                }
-            }
+            let parents: Vec<String> = commit
+                .parents
+                .iter()
+                .map(|parent| parent.resolve(&marks, None))
+                .collect();
+            let commit_sha = write_raw_commit(
+                &writer,
+                &hex_id(&root_tree_id),
+                &parents,
+                commit.timestamp,
+                &commit.message,
+            );
+            marks.insert(commit.mark, commit_sha);
         }
 
         let mut special_sha = None;
-        if let Some(spec) = self.special {
-            // `git fast-import` canonicalizes file modes. Build the root tree
-            // bytes directly for one valid name with the unsupported mode
-            // 100600; `zz-` keeps the entry last in Git's sorted tree order.
-            let base_commit = marks.get(&spec.base_mark).unwrap();
-            let base_tree_arg = format!("{base_commit}^{{tree}}");
-            let mut tree_bytes = git_ok(ord, &["cat-file", "tree", &base_tree_arg]);
+        if let Some(ref spec) = self.special {
+            // Append one valid name with the unsupported mode 100600 directly
+            // to the root tree bytes; `zz-` keeps the entry last in Git's
+            // sorted tree order.
+            let mut tree_bytes = special_base_tree_bytes.expect("special base tree bytes");
             let odd_name = format!("zz-odd-{}", spec.n);
-            let blob_id = git_object_id(FORMAT, GitObjectType::Blob, b"foreign bytes\n");
+            let blob_id = writer
+                .write(GitObjectType::Blob, b"foreign bytes\n")
+                .unwrap();
             tree_bytes.extend_from_slice(b"100600 ");
             tree_bytes.extend_from_slice(odd_name.as_bytes());
             tree_bytes.push(0);
             tree_bytes.extend_from_slice(blob_id.bytes());
-            let odd_tree = git_stdin(
-                ord,
-                ["hash-object", "-t", "tree", "-w", "--literally", "--stdin"],
-                &tree_bytes,
-            );
-            let odd_tree = checked(odd_tree, "git", &["hash-object"]);
-            let odd_tree = String::from_utf8(odd_tree.trim_ascii_end().to_vec()).unwrap();
+            let odd_tree = writer.write(GitObjectType::Tree, &tree_bytes).unwrap();
             let parent_sha = spec.parent.resolve(&marks, None);
-            let message = format!("special {}", spec.n);
-            let commit = git_ok(
-                ord,
-                &["commit-tree", &odd_tree, "-p", &parent_sha, "-m", &message],
+            let message = format!("special {}\n", spec.n);
+            let timestamp = 1_700_000_000 + self.next_mark as u64;
+            let commit_sha = write_raw_commit(
+                &writer,
+                &hex_id(&odd_tree),
+                &[parent_sha],
+                timestamp,
+                &message,
             );
-            special_sha = Some(String::from_utf8(commit.trim_ascii_end().to_vec()).unwrap());
+            special_sha = Some(commit_sha);
         }
 
-        let mut ref_updates = Vec::new();
+        writer.flush().unwrap();
+
+        let heads_dir = dot_git.join("refs/heads");
         for (branch, target) in &self.branches {
-            if *target == CommitRef::Special {
-                writeln!(
-                    ref_updates,
-                    "update refs/heads/{branch} {}",
-                    special_sha.as_deref().unwrap()
-                )
-                .unwrap();
+            let sha = target.resolve(&marks, special_sha.as_deref());
+            let ref_path = heads_dir.join(branch);
+            if let Some(parent) = ref_path.parent() {
+                fs::create_dir_all(parent).unwrap();
             }
+            fs::write(ref_path, format!("{sha}\n")).unwrap();
         }
         if !self.branches.contains_key("main") {
-            writeln!(ref_updates, "delete refs/heads/main").unwrap();
-        }
-        if !ref_updates.is_empty() {
-            let out = git_stdin(ord, ["update-ref", "--stdin"], &ref_updates);
-            checked(out, "git", &["update-ref", "--stdin"]);
+            match fs::remove_file(heads_dir.join("main")) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => panic!("remove refs/heads/main: {error}"),
+            }
         }
 
+        let head_ref = self.head_commit();
         let head_content = match &self.head {
             Head::Attached(branch) => format!("ref: refs/heads/{branch}\n"),
             Head::Detached(target) => {
                 format!("{}\n", target.resolve(&marks, special_sha.as_deref()))
             }
         };
-        fs::write(ord.work().join(".git/HEAD"), head_content).unwrap();
-        git_ok(ord, &["reset", "-q", "--hard", "HEAD"]);
+        fs::write(dot_git.join("HEAD"), head_content).unwrap();
+
+        let head_tree = self.trees.get(&head_ref).unwrap();
+        let regular_files_only = head_ref != CommitRef::Special
+            && head_tree
+                .values()
+                .all(|entry| matches!(entry, TreeEntry::Inline { mode: "100644", .. }));
+        if regular_files_only {
+            checkout_regular_tree_in_process(ord, head_tree);
+        } else {
+            git_ok(ord, &["reset", "-q", "--hard", "HEAD"]);
+        }
     }
 }
 
@@ -587,6 +550,12 @@ struct Freeze {
 }
 
 fn object_catalog(ord: &OrdHarness) -> BTreeMap<String, String> {
+    if let Some(objects) = read_loose_objects_in_process(&ord.work().join(".git")) {
+        return objects
+            .into_iter()
+            .map(|(id, (kind, _))| (id, kind))
+            .collect();
+    }
     let out = git_ok(
         ord,
         &[
@@ -606,15 +575,7 @@ fn object_catalog(ord: &OrdHarness) -> BTreeMap<String, String> {
 }
 
 fn freeze_refs_and_head(ord: &OrdHarness) -> (BTreeMap<String, String>, String) {
-    let refs = git_ok(ord, &["for-each-ref", "--format=%(refname) %(objectname)"]);
-    let refs = String::from_utf8(refs)
-        .unwrap()
-        .lines()
-        .filter_map(|line| {
-            line.split_once(' ')
-                .map(|(name, id)| (name.to_owned(), id.to_owned()))
-        })
-        .collect();
+    let refs = read_refs_in_process_or_git(ord);
     let head = fs::read_to_string(ord.work().join(".git/HEAD"))
         .unwrap()
         .trim_end()
@@ -633,7 +594,8 @@ fn freeze(ord: &OrdHarness) -> Freeze {
 
 fn freeze_with_objects(ord: &OrdHarness) -> (Freeze, HashMap<String, (String, Vec<u8>)>) {
     let (refs, head) = freeze_refs_and_head(ord);
-    let full_objects = cat_file_batch_all(ord).unwrap();
+    let full_objects = read_loose_objects_in_process(&ord.work().join(".git"))
+        .unwrap_or_else(|| cat_file_batch_all(ord).unwrap());
     let objects = full_objects
         .iter()
         .map(|(id, (kind, _))| (id.clone(), kind.clone()))
