@@ -337,6 +337,16 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord status' or 'ord log' to inspect repository state before retrying",
         ),
+        CliError::RebaseExecFailed { command, status } => {
+            let exit_status = status.map_or_else(|| "signal".to_owned(), |code| code.to_string());
+            CliDiagnostic::with_hint(
+                format!(
+                    "exec command failed (exit status {exit_status}): {}",
+                    escape(command.as_bytes())
+                ),
+                "fix the issue and run 'ord rebase --continue' or 'ord rebase --abort'",
+            )
+        }
         CliError::Apply(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "check the patch file and working-copy state with 'ord status', then retry",
