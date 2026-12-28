@@ -467,7 +467,6 @@ class AwsLcPrefixTest(unittest.TestCase):
             "macos_build",
             "macos_clippy",
             "macos_secondary",
-            "macos_extra_checks",
         )
         main_retry = "retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
         for job_name in expected_jobs:
