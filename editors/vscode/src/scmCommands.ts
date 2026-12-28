@@ -9,7 +9,7 @@ import {
   REV_SCHEME,
   StatusChangeTreeItem,
 } from "./providers";
-import { DryRunWcSummary, StashEntry } from "./types";
+import { StashEntry } from "./types";
 import { WorkspaceManager } from "./workspaceManager";
 
 export interface ScmCommandsDeps {
@@ -28,13 +28,6 @@ function showError(err: unknown): void {
         ? err.message
         : String(err);
   void vscode.window.showErrorMessage(message);
-}
-
-function formatWcSummary(summary?: DryRunWcSummary): string {
-  if (!summary || summary.total === 0) {
-    return "No working-copy file changes.";
-  }
-  return `Working-copy changes (${summary.total}): ${summary.revert} revert, ${summary.remove} remove, ${summary.restore} restore.`;
 }
 
 function resolveFileTarget(
@@ -94,7 +87,7 @@ function resolveFileTarget(
   return undefined;
 }
 
-function makeConflictSideUri(
+export function makeConflictSideUri(
   repoRoot: string,
   relPath: string,
   side: string
@@ -106,7 +99,7 @@ function makeConflictSideUri(
   });
 }
 
-async function openThreeWayMergeOrDiff(
+export async function openThreeWayMergeOrDiff(
   repoRoot: string,
   relPath: string,
   absPath: string
@@ -168,123 +161,6 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
   } = deps;
 
   return [
-    vscode.commands.registerCommand(
-      "ordinality.discardChanges",
-      async (
-        target?:
-          | StatusChangeTreeItem
-          | vscode.SourceControlResourceState
-          | string,
-        relPathArg?: string,
-        repoRootArg?: string
-      ) => {
-        const resolved = resolveFileTarget(
-          target,
-          relPathArg,
-          repoRootArg,
-          workspaceManager,
-          getActiveRoot
-        );
-        if (!resolved) {
-          void vscode.window.showInformationMessage(
-            "Select a changed file in the Ordinality view to discard edits."
-          );
-          return;
-        }
-        const client = getClient(resolved.repoRoot);
-        if (!client) {
-          return;
-        }
-        try {
-          const preview = await client.restore([resolved.relPath], {
-            dryRun: true,
-          });
-          const confirm = await vscode.window.showWarningMessage(
-            `Discard working-copy changes in '${resolved.relPath}' (restore from ${preview.from})?\n${formatWcSummary(preview.working_copy_summary)}`,
-            { modal: true },
-            "Discard Changes"
-          );
-          if (confirm !== "Discard Changes") {
-            return;
-          }
-          await client.restore([resolved.relPath]);
-          refreshAll();
-          void vscode.window.showInformationMessage(
-            `Discarded changes in '${resolved.relPath}'.`
-          );
-        } catch (err) {
-          showError(err);
-        }
-      }
-    ),
-
-    vscode.commands.registerCommand(
-      "ordinality.undo",
-      async (target?: string | vscode.SourceControl) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
-        if (!repoRoot) {
-          return;
-        }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
-        try {
-          const preview = await client.undoOp({ dryRun: true });
-          const targetLabel = preview.target_op_id
-            ? `${preview.target_op_id.slice(0, 12)} (${preview.target_op_type})`
-            : preview.target_op_type;
-          const confirm = await vscode.window.showWarningMessage(
-            `Dry-run preview for 'ord undo':\nTarget operation: ${targetLabel}\n${formatWcSummary(preview.working_copy_summary)}`,
-            { modal: true },
-            "Execute Undo"
-          );
-          if (confirm !== "Execute Undo") {
-            return;
-          }
-          const applied = await client.undoOp();
-          refreshAll();
-          void vscode.window.showInformationMessage(
-            `Undid ${applied.target_op_type} (${applied.target_op_id?.slice(0, 12) ?? "-"}).`
-          );
-        } catch (err) {
-          showError(err);
-        }
-      }
-    ),
-
-    vscode.commands.registerCommand(
-      "ordinality.redo",
-      async (target?: string | vscode.SourceControl) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
-        if (!repoRoot) {
-          return;
-        }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
-        try {
-          const preview = await client.redo({ dryRun: true });
-          const confirm = await vscode.window.showWarningMessage(
-            `Dry-run preview for 'ord redo':\nTarget operation: ${preview.target_op_id.slice(0, 12)} (${preview.target_op_type})\n${formatWcSummary(preview.working_copy_summary)}`,
-            { modal: true },
-            "Execute Redo"
-          );
-          if (confirm !== "Execute Redo") {
-            return;
-          }
-          const applied = await client.redo();
-          refreshAll();
-          void vscode.window.showInformationMessage(
-            `Redid ${applied.target_op_type} (${applied.target_op_id.slice(0, 12)}).`
-          );
-        } catch (err) {
-          showError(err);
-        }
-      }
-    ),
-
     vscode.commands.registerCommand(
       "ordinality.stash",
       async (target?: string | vscode.SourceControl) => {
@@ -484,107 +360,6 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
           resolved.relPath,
           resolved.absPath
         );
-      }
-    ),
-
-    vscode.commands.registerCommand(
-      "ordinality.resolveConflict",
-      async (
-        target?:
-          | ConflictTreeItem
-          | vscode.SourceControlResourceState
-          | string,
-        relPathArg?: string,
-        repoRootArg?: string
-      ) => {
-        const resolved = resolveFileTarget(
-          target,
-          relPathArg,
-          repoRootArg,
-          workspaceManager,
-          getActiveRoot
-        );
-        if (!resolved) {
-          void vscode.window.showInformationMessage(
-            "Select a conflicted file in the Ordinality Conflicts view to resolve it."
-          );
-          return;
-        }
-        const client = getClient(resolved.repoRoot);
-        if (!client) {
-          return;
-        }
-        const action = await vscode.window.showQuickPick(
-          [
-            { label: "Open 3-Way Merge View", mode: "merge" as const },
-            { label: "Compare Conflict Sides (Diff)", mode: "diff" as const },
-            { label: "Take Current (Ours)", mode: "take" as const, side: "current" },
-            { label: "Take Other (Theirs)", mode: "take" as const, side: "before" },
-            { label: "Take Base", mode: "take" as const, side: "after" },
-            { label: "Mark Resolved (Use On-Disk Content)", mode: "mark" as const },
-          ],
-          { placeHolder: `Resolve conflict in ${resolved.relPath}` }
-        );
-        if (!action) {
-          return;
-        }
-        try {
-          if (action.mode === "merge") {
-            await openThreeWayMergeOrDiff(
-              resolved.repoRoot,
-              resolved.relPath,
-              resolved.absPath
-            );
-            return;
-          }
-          if (action.mode === "diff") {
-            const currentUri = makeConflictSideUri(
-              resolved.repoRoot,
-              resolved.relPath,
-              "current"
-            );
-            const otherUri = makeConflictSideUri(
-              resolved.repoRoot,
-              resolved.relPath,
-              "before"
-            );
-            await vscode.commands.executeCommand(
-              "vscode.diff",
-              currentUri,
-              otherUri,
-              `${resolved.relPath} (Current ↔ Other)`
-            );
-            return;
-          }
-          if (action.mode === "take") {
-            const preview = await client.resolveTake(
-              [resolved.relPath],
-              action.side,
-              { dryRun: true }
-            );
-            const confirm = await vscode.window.showWarningMessage(
-              `Resolve '${resolved.relPath}' by taking '${action.side}'?\n${formatWcSummary(preview.working_copy_summary)}`,
-              { modal: true },
-              "Resolve Conflict"
-            );
-            if (confirm !== "Resolve Conflict") {
-              return;
-            }
-            await client.resolveTake([resolved.relPath], action.side);
-            refreshAll();
-            void vscode.window.showInformationMessage(
-              `Resolved '${resolved.relPath}' (${action.label}).`
-            );
-            return;
-          }
-          await client.resolveMarkResolved([resolved.relPath]);
-          refreshAll();
-          void vscode.window.showInformationMessage(
-            `Marked '${resolved.relPath}' as resolved.`
-          );
-        } catch (err) {
-          showError(err);
-        }
       }
     ),
 

@@ -19,6 +19,7 @@
   "activationEvents": [
     "workspaceContains:.ord/**",
     "onView:ordinality.status",
+    "onView:ordinality.oplog",
     "onCommand:ordinality.refresh",
     "onCommand:ordinality.blameActiveFile",
     "onCommand:ordinality.save",
@@ -29,6 +30,9 @@
     "onCommand:ordinality.rebase",
     "onCommand:ordinality.undo",
     "onCommand:ordinality.redo",
+    "onCommand:ordinality.discardFile",
+    "onCommand:ordinality.restoreOperation",
+    "onCommand:ordinality.resolveConflict",
     "onCommand:ordinality.stash",
     "onCommand:ordinality.abandon",
     "onCommand:ordinality.toggleInlineBlame"
@@ -66,6 +70,10 @@
         {
           "id": "ordinality.evolog",
           "name": "Evolution Log"
+        },
+        {
+          "id": "ordinality.oplog",
+          "name": "Operation Log"
         },
         {
           "id": "ordinality.conflicts",
@@ -144,19 +152,24 @@
         "icon": "$(git-pull-request)"
       },
       {
-        "command": "ordinality.discardChanges",
-        "title": "Ordinality: Discard File Changes",
-        "icon": "$(discard)"
-      },
-      {
         "command": "ordinality.undo",
-        "title": "Ordinality: Undo Last Operation",
+        "title": "Ordinality: Preview & Undo",
         "icon": "$(discard)"
       },
       {
         "command": "ordinality.redo",
-        "title": "Ordinality: Redo Operation",
+        "title": "Ordinality: Preview & Redo",
         "icon": "$(redo)"
+      },
+      {
+        "command": "ordinality.discardFile",
+        "title": "Ordinality: Discard File Changes",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "ordinality.restoreOperation",
+        "title": "Ordinality: Preview & Restore Operation",
+        "icon": "$(history)"
       },
       {
         "command": "ordinality.stash",
@@ -175,8 +188,8 @@
       },
       {
         "command": "ordinality.resolveConflict",
-        "title": "Ordinality: Resolve Conflict...",
-        "icon": "$(git-merge)"
+        "title": "Ordinality: Resolve Conflict",
+        "icon": "$(wrench)"
       },
       {
         "command": "ordinality.markConflictResolved",
@@ -204,15 +217,7 @@
           "when": "false"
         },
         {
-          "command": "ordinality.discardChanges",
-          "when": "false"
-        },
-        {
           "command": "ordinality.openConflictMerge",
-          "when": "false"
-        },
-        {
-          "command": "ordinality.resolveConflict",
           "when": "false"
         },
         {
@@ -288,7 +293,7 @@
           "group": "inline@1"
         },
         {
-          "command": "ordinality.discardChanges",
+          "command": "ordinality.discardFile",
           "when": "scmProvider == ordinality && scmResourceGroup == changes",
           "group": "inline@2"
         },
@@ -315,6 +320,11 @@
           "group": "navigation"
         },
         {
+          "command": "ordinality.refresh",
+          "when": "view == ordinality.oplog",
+          "group": "navigation"
+        },
+        {
           "command": "ordinality.verifyRepo",
           "when": "view == ordinality.proof",
           "group": "navigation"
@@ -322,8 +332,13 @@
       ],
       "view/item/context": [
         {
-          "command": "ordinality.discardChanges",
+          "command": "ordinality.discardFile",
           "when": "view == ordinality.status && viewItem == statusChange",
+          "group": "inline"
+        },
+        {
+          "command": "ordinality.restoreOperation",
+          "when": "view == ordinality.oplog && viewItem == opLogEntry",
           "group": "inline"
         },
         {

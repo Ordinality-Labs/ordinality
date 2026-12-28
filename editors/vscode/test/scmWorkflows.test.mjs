@@ -11,6 +11,11 @@ const EXTENSION_DIR = path.resolve(__dirname, "..");
 const PACKAGE_JSON_PATH = path.join(EXTENSION_DIR, "package.json");
 const EXTENSION_JS_PATH = path.join(EXTENSION_DIR, "out", "extension.js");
 const PROVIDERS_JS_PATH = path.join(EXTENSION_DIR, "out", "providers.js");
+const RECOVERY_COMMANDS_JS_PATH = path.join(
+  EXTENSION_DIR,
+  "out",
+  "recoveryCommands.js"
+);
 const SCM_COMMANDS_JS_PATH = path.join(EXTENSION_DIR, "out", "scmCommands.js");
 const INLINE_BLAME_JS_PATH = path.join(EXTENSION_DIR, "out", "inlineBlame.js");
 const ORD_CLIENT_JS_PATH = path.join(EXTENSION_DIR, "out", "ordClient.js");
@@ -317,6 +322,7 @@ function clearCaches() {
   for (const p of [
     EXTENSION_JS_PATH,
     PROVIDERS_JS_PATH,
+    RECOVERY_COMMANDS_JS_PATH,
     SCM_COMMANDS_JS_PATH,
     INLINE_BLAME_JS_PATH,
     ORD_CLIENT_JS_PATH,
@@ -352,9 +358,10 @@ test("package.json declares discard, undo, redo, stash, abandon, conflict, revis
   const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8"));
   const commands = new Set(pkg.contributes.commands.map((c) => c.command));
   for (const expected of [
-    "ordinality.discardChanges",
+    "ordinality.discardFile",
     "ordinality.undo",
     "ordinality.redo",
+    "ordinality.restoreOperation",
     "ordinality.stash",
     "ordinality.abandon",
     "ordinality.openConflictMerge",
@@ -370,7 +377,7 @@ test("package.json declares discard, undo, redo, stash, abandon, conflict, revis
   assert.ok(
     scmCtx.some(
       (m) =>
-        m.command === "ordinality.discardChanges" &&
+        m.command === "ordinality.discardFile" &&
         m.when.includes("scmResourceGroup == changes")
     )
   );
@@ -393,7 +400,7 @@ test("package.json declares discard, undo, redo, stash, abandon, conflict, revis
   assert.ok(
     viewCtx.some(
       (m) =>
-        m.command === "ordinality.discardChanges" &&
+        m.command === "ordinality.discardFile" &&
         m.when.includes("viewItem == statusChange")
     )
   );
@@ -702,7 +709,7 @@ test("SCM commands guard destructive discard, undo, redo, stash drop, abandon, a
       ext.activate(context);
 
       // 1. Discard cancelled -> does not execute restore
-      const discardCmd = harness.registeredCommands.get("ordinality.discardChanges");
+      const discardCmd = harness.registeredCommands.get("ordinality.discardFile");
       const statusItem = new providers.StatusChangeTreeItem(repoDir, {
         path: "app.ts",
         kind: "modified",
@@ -765,7 +772,7 @@ test("SCM commands guard destructive discard, undo, redo, stash drop, abandon, a
       harness.queueQuickPicks((items) =>
         items.find((i) => i.mode === "take" && i.side === "current")
       );
-      harness.queueWarnings("Resolve Conflict");
+      harness.queueWarnings("Apply Resolution");
       await resolveCmd(conflictItem);
       assert.ok(harness.infoMessages.some((m) => m.includes("Resolved 'conflict.txt'")));
 

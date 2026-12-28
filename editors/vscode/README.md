@@ -10,7 +10,7 @@ Reference Visual Studio Code extension for [Ordinality](https://github.com/Ordin
 - **Inline conflict resolution**: Open a 3-way merge editor (or side-by-side diff), choose a resolution side (`current`, `other`, `base`), or mark files resolved directly from the SCM Conflicts group or Conflicts view via `ord resolve --json`.
 - **Expandable Revision Log & historical diffs**: Expand any revision in the Revision Log to inspect its changed files via `ord show --stat --json` and open `vscode.diff` comparisons against the parent revision.
 - **Toggleable inline blame & hover details**: Displays active-line blame annotations (`TextEditorDecorationType`) with hover metadata (change ID, revision, signer, timestamp) cached per document version, alongside the `Ordinality: Show File Blame` virtual document fallback.
-- **Guarded destructive & history-rewriting operations**: `discardChanges`, `undo`, `redo`, `stash drop`, `abandon`, `squash`, `rebase`, `branch delete`, destructive `switch`, and `undoAgentRun` run dry-run previews and/or require explicit modal confirmation before mutating history.
+- **Guarded destructive & history-rewriting operations**: `discardFile`, `undo`, `redo`, `restoreOperation`, `stash drop`, `abandon`, `squash`, `rebase`, `branch delete`, destructive `switch`, and `undoAgentRun` run dry-run previews and/or require explicit modal confirmation before mutating history.
 
 ## Architecture
 
