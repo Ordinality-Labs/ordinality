@@ -50,6 +50,17 @@ fn child_helper() {
             fs::write(work.join("allowed/ok.txt"), b"agent edit\n").unwrap();
             fs::write(work.join("denied.txt"), b"leaked\n").unwrap();
         }
+        "write-secret-and-save" => {
+            let ord_bin = PathBuf::from(std::env::var("ORD_AGENT_TR_ORD_BIN").unwrap());
+            fs::create_dir_all(work.join("src/secrets")).unwrap();
+            fs::write(work.join("src/secrets/key.txt"), b"top-secret\n").unwrap();
+            let status = Command::new(ord_bin)
+                .current_dir(&work)
+                .args(["save", "-m", "leak secret"])
+                .status()
+                .unwrap();
+            std::process::exit(status.code().unwrap_or(1));
+        }
         other => panic!("unknown child mode {other}"),
     }
 }
@@ -524,4 +535,66 @@ fn agent_policy_reports_layered_ttl_timeout_and_on_scope_violation() {
             && text_out.contains("revert  (profile:ci (local))"),
         "{text_out}"
     );
+}
+
+#[test]
+fn agent_inner_save_scope_violation_prints_reverted_notice_without_kept_hint() {
+    let ord = ord_with_private_key_dir("agent-inner-save-revert-notice");
+    init_repository(&ord);
+
+    // Default policy (revert): inner `ord save` fails on out-of-scope write,
+    // `ord agent` reverts `src/secrets/key.txt`, removes empty `src/secrets/`,
+    // prints a reverted-on-disk notice, and does not print a contradictory
+    // kept-on-disk hint.
+    let mut cmd = child_command(
+        &ord,
+        "write-secret-and-save",
+        &[
+            "--name",
+            "coder",
+            "--scope",
+            "src/**",
+            "--deny-path",
+            "src/secrets/**",
+        ],
+    );
+    cmd.env("ORD_AGENT_TR_ORD_BIN", pqvcs_cli_test_support::binary());
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("src/secrets/key.txt"), "{stderr}");
+    assert!(stderr.contains("automatically reverted"), "{stderr}");
+    assert!(
+        !stderr.contains("kept on disk"),
+        "expected no contradictory kept-on-disk hint when default revert is active: {stderr}"
+    );
+    assert!(!ord.work().join("src/secrets/key.txt").exists());
+    assert!(!ord.work().join("src/secrets").exists());
+
+    // Explicit `--on-scope-violation keep`: inner `ord save` prints kept-on-disk
+    // hint and file remains on disk.
+    let mut keep_cmd = child_command(
+        &ord,
+        "write-secret-and-save",
+        &[
+            "--name",
+            "coder",
+            "--scope",
+            "src/**",
+            "--deny-path",
+            "src/secrets/**",
+            "--on-scope-violation",
+            "keep",
+        ],
+    );
+    keep_cmd.env("ORD_AGENT_TR_ORD_BIN", pqvcs_cli_test_support::binary());
+    let keep_out = keep_cmd.output().unwrap();
+    assert_eq!(keep_out.status.code(), Some(1));
+    let keep_stderr = String::from_utf8_lossy(&keep_out.stderr);
+    assert!(keep_stderr.contains("kept on disk"), "{keep_stderr}");
+    assert!(
+        !keep_stderr.contains("were automatically reverted"),
+        "{keep_stderr}"
+    );
+    assert!(ord.work().join("src/secrets/key.txt").is_file());
 }

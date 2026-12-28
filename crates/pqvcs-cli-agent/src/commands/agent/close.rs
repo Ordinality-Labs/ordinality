@@ -794,11 +794,21 @@ pub(super) fn end_run_with_context(
     };
 
     if child_failed
-        && let (Some(reported), Some(CliError::AgentScopeViolation { paths, .. })) =
-            (&reported_scope_paths, &scope_violation)
+        && let (
+            Some(reported),
+            Some(CliError::AgentScopeViolation {
+                paths, reverted, ..
+            }),
+        ) = (&reported_scope_paths, &scope_violation)
     {
         let current_rejected: BTreeSet<String> = paths.iter().cloned().collect();
         if *reported == current_rejected {
+            if *reverted {
+                crate::helpers::write_warning(&format!(
+                    "rejected path(s) ({}) were automatically reverted on disk to their pre-run state",
+                    paths.join(", ")
+                ));
+            }
             scope_violation = None;
         }
     }

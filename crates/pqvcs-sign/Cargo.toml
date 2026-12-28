@@ -25,6 +25,7 @@ mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context", "
 # default so default pqvcs-sign builds skip compiling cryptoki / libloading
 # while continuing to support the external PQVCS_PKCS11_HELPER bridge.
 pkcs11 = ["pqvcs-keystore/pkcs11", "pqvcs-platform-signers/pkcs11"]
+native-pkcs11 = ["pkcs11", "pqvcs-keystore/native-pkcs11", "pqvcs-platform-signers/native-pkcs11"]
 # Opt-in HTTPS transport over rustls (with aws-lc-rs) for cloud KMS signing,
 # online OIDC JWKS discovery, and transparency log submission. Off by default
 # so default pqvcs-sign builds remain strictly zero-network.
