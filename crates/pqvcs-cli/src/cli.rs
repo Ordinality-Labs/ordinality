@@ -70,6 +70,7 @@ use crate::commands::init::{self, InitArgs};
 use crate::commands::key::{self, KeyCommand};
 use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
+use crate::commands::merge_rehearsal;
 use crate::commands::op::{self, OpCommand};
 use crate::commands::pr::{self, PrCommand};
 use crate::commands::pr_check;
@@ -481,6 +482,9 @@ fn run_with_sinks(
         Command::Split(a) => split::split(a, &ctx),
         Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
+        Command::Merge(a) if a.from_rehearsal.is_some() => {
+            merge_rehearsal::merge_from_rehearsal(a, &ctx)
+        }
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
