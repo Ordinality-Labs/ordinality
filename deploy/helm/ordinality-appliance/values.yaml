@@ -59,9 +59,21 @@ oidc:
     - "engineering=enrolled-reader,evidence-writer"
     - "security-admins=enrolled-reader,policy-publisher,audit-reader"
 
+admin:
+  # Optional Kubernetes Secret containing `admin-token` (for /v1/admin/*) and/or
+  # `scim-token` (for /scim/v2/*). Operator mTLS certificates are always supported.
+  existingTokenSecret: ""
+
 audit:
   # Path inside the appliance state volume for structured SIEM JSONL audit logs.
   jsonlPath: "/var/lib/ordinality/data/audit/events.jsonl"
+  siemPush:
+    # Optional HTTPS webhook or syslog destination (https://..., syslog+tls://..., syslog://...).
+    webhookUrl: ""
+    # Optional Kubernetes Secret containing `auth-header` (e.g. `Splunk <token>` or `Bearer <token>`).
+    existingAuthSecret: ""
+    # Optional path to a custom CA bundle for verifying the SIEM collector TLS certificate.
+    caCertPath: ""
 
 persistence:
   enabled: true
