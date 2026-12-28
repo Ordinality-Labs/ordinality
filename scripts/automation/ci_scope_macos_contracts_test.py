@@ -14,13 +14,13 @@ class CiScopeMacosContractsMixin:
             ("scripts/check.sh\n", "false"),
             ("scripts/cargo-env.sh\n", "false"),
             ("scripts/agent-workflows-doc-smoke.sh\n", "false"),
-            ("scripts/onramp-action-test.sh\n", "true"),
+            ("scripts/onramp-action-test.sh\n", "false"),
             (".github/workflows/check.yml\n", "true"),
             ("actions/setup-rust-toolchain/action.yml\n", "true"),
             ("actions/cargo-registry-cache/action.yml\n", "true"),
             ("scripts/check.ps1\n", "false"),
             (".config/linux-shard-weights.json\n", "false"),
-            ("scripts/sccache-probe.sh\n", "true"),
+            ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             ("README.md\n", "false"),
             ("docs/onramp/README.md\n", "false"),
@@ -42,6 +42,8 @@ class CiScopeMacosContractsMixin:
                 for k in (
                     "rust",
                     "linux_rust",
+                    "linux_rust_static",
+                    "cli_smoke",
                     "windows_rust",
                     "macos_rust",
                     "macos_specific",
@@ -50,8 +52,10 @@ class CiScopeMacosContractsMixin:
                 )
             },
             {
-                "rust": "true",
-                "linux_rust": "true",
+                "rust": "false",
+                "linux_rust": "false",
+                "linux_rust_static": "false",
+                "cli_smoke": "true",
                 "windows_rust": "false",
                 "macos_rust": "false",
                 "macos_specific": "false",
@@ -63,7 +67,7 @@ class CiScopeMacosContractsMixin:
             self.classify_graph_in_process(
                 ["crates/pqvcs-bench/src/lib.rs", "scripts/agent-workflows-doc-smoke.sh"]
             ),
-            {"fault": "true", "no_default": "true", "e5": "true", "doctest": "true"},
+            {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
         )
 
         # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
@@ -96,8 +100,8 @@ class CiScopeMacosContractsMixin:
         for path, exp_specific in (
             ("scripts/check.sh\n", "false"),
             ("scripts/cargo-env.sh\n", "false"),
-            ("scripts/onramp-action-test.sh\n", "true"),
-            ("scripts/sccache-probe.sh\n", "true"),
+            ("scripts/onramp-action-test.sh\n", "false"),
+            ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             (".config/linux-shard-weights.json\n", "false"),
             ("crates/pqvcs-cli/src/main.rs\n", "false"),
