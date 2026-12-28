@@ -74,6 +74,7 @@ fn sample_payload(entitlements: BTreeSet<EnterpriseEntitlement>) -> ApplianceLic
         expires_at_ms: 1_780_000_000_000,
         grace_window_ms: 7 * 24 * 60 * 60 * 1000,
         entitlements,
+        extra_quotas: std::collections::BTreeMap::new(),
     }
 }
 
@@ -718,6 +719,7 @@ fn runtime_quota_enforcement_for_max_repos_max_seats_and_license_status_usage() 
             expires_at_ms: now_ms.saturating_add(3_600_000),
             grace_window_ms: 60_000,
             entitlements: EnterpriseEntitlement::all_set(),
+            extra_quotas: std::collections::BTreeMap::new(),
         };
         let text = SignedApplianceLicense::sign(payload, &issuer_pair)
             .expect("sign quota license")

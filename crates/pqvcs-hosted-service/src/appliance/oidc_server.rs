@@ -9,11 +9,14 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use aws_lc_rs::constant_time;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 
-use super::iam::exchange_oidc_token;
+use super::iam::{exchange_oidc_token, load_service_config_json};
+use super::iam_license::resolve_appliance_license_paths;
+use crate::license::inspect_license_file_with_usage;
 
 const MAX_HTTP_REQUEST_BYTES: usize = 65_536;
 const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -404,6 +407,36 @@ fn handle_http_connection<S: Read + Write>(
     match (method, path) {
         ("GET", "/healthz") => write_http_json(stream, 200, "OK", &json!({"status": "ok"})),
         ("GET", "/readyz") => write_http_json(stream, 200, "OK", &json!({"status": "ready"})),
+        ("GET", "/v1/admin/license-status") => {
+            if !verify_operator_bearer_auth(appliance_dir, head_str) {
+                return write_http_json_with_headers(
+                    stream,
+                    401,
+                    "Unauthorized",
+                    "WWW-Authenticate: Bearer\r\n",
+                    &json!({"error": "operator authentication required"}),
+                );
+            }
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let (license_path, issuer_path) = resolve_appliance_license_paths(appliance_dir);
+            let report = inspect_license_file_with_usage(
+                &license_path,
+                &issuer_path,
+                Some(appliance_dir),
+                now_ms,
+            );
+            write_http_json(stream, 200, "OK", &report.to_json())
+        }
+        (_, "/v1/admin/license-status") => write_http_json_with_headers(
+            stream,
+            405,
+            "Method Not Allowed",
+            "Allow: GET\r\n",
+            &json!({"error": "method not allowed"}),
+        ),
         ("POST", "/v1/oidc/exchange") => {
             let parsed: Value = match serde_json::from_slice(body) {
                 Ok(v) => v,
@@ -467,10 +500,99 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
+fn parse_bearer_token(head: &str) -> Option<&str> {
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("authorization")
+        {
+            let value = v.trim();
+            if let Some(rest) = value
+                .strip_prefix("Bearer ")
+                .or_else(|| value.strip_prefix("bearer "))
+            {
+                let token = rest.trim();
+                if !token.is_empty() {
+                    return Some(token);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn load_operator_secret_paths(appliance_dir: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(cfg) = load_service_config_json(appliance_dir)
+        && let Some(peers) = cfg
+            .get("tls")
+            .and_then(|t| t.get("peers"))
+            .and_then(Value::as_array)
+    {
+        for peer in peers {
+            if peer.get("role").and_then(Value::as_str) == Some("operator")
+                && let Some(rel) = peer.get("secretFile").and_then(Value::as_str)
+                && !rel.is_empty()
+                && !rel.contains('\0')
+            {
+                let p = PathBuf::from(rel);
+                paths.push(if p.is_absolute() {
+                    p
+                } else {
+                    appliance_dir.join(p)
+                });
+            }
+        }
+    }
+    if paths.is_empty() {
+        paths.push(appliance_dir.join("secrets").join("operator.secret"));
+    }
+    paths
+}
+
+fn verify_operator_bearer_auth(appliance_dir: &Path, head: &str) -> bool {
+    let Some(presented) = parse_bearer_token(head) else {
+        return false;
+    };
+    let presented_bytes = presented.as_bytes();
+    for secret_path in load_operator_secret_paths(appliance_dir) {
+        let Ok(secret_bytes) = std::fs::read(&secret_path) else {
+            continue;
+        };
+        if secret_bytes.len() < 32 {
+            continue;
+        }
+        let expected_hex = hex::encode(&secret_bytes);
+        if constant_time::verify_slices_are_equal(presented_bytes, expected_hex.as_bytes()).is_ok()
+        {
+            return true;
+        }
+        if let Ok(secret_utf8) = std::str::from_utf8(&secret_bytes) {
+            let trimmed = secret_utf8.trim();
+            if !trimmed.is_empty()
+                && constant_time::verify_slices_are_equal(presented_bytes, trimmed.as_bytes())
+                    .is_ok()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn write_http_json<S: Write>(
     stream: &mut S,
     status: u16,
     reason: &str,
+    body: &Value,
+) -> Result<(), String> {
+    write_http_json_with_headers(stream, status, reason, "", body)
+}
+
+fn write_http_json_with_headers<S: Write>(
+    stream: &mut S,
+    status: u16,
+    reason: &str,
+    extra_headers: &str,
     body: &Value,
 ) -> Result<(), String> {
     let payload = serde_json::to_vec(body).map_err(|err| format!("encode JSON: {err}"))?;
@@ -478,6 +600,7 @@ fn write_http_json<S: Write>(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: application/json\r\n\
          Content-Length: {}\r\n\
+         {extra_headers}\
          Connection: close\r\n\r\n",
         payload.len()
     );
