@@ -1,5 +1,6 @@
 //! CLI integration tests for `ord save` (Requirements 11.1 to 11.3, 8.11).
 
+use std::ffi::OsStr;
 use std::fs;
 
 use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
@@ -258,10 +259,7 @@ fn include_is_relative_to_the_command_directory() {
     init_repo(&ord);
     write(&ord, "dir/big.bin", &vec![5u8; 2 * 1024 * 1024]);
     let cwd = ord.work().join("dir");
-    ok(ord
-        .command_in(&cwd, ["save", "--include", "big.bin", "-m", "big"])
-        .output()
-        .unwrap());
+    ok(ord.run_in_process_in(&cwd, ["save", "--include", "big.bin", "-m", "big"]));
     assert!(config_path_exists(&ord, "dir/big.bin"));
 }
 
@@ -393,12 +391,14 @@ fn save_non_tty_without_message_records_empty_description_without_editor() {
     init_repo(&ord);
     write(&ord, "a.txt", b"hello");
 
-    let out = ord
-        .command(["save"])
-        .env("VISUAL", "nonexistent-editor-binary")
-        .env("EDITOR", "nonexistent-editor-binary")
-        .output()
-        .unwrap();
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["save"],
+        &[
+            ("VISUAL", Some(OsStr::new("nonexistent-editor-binary"))),
+            ("EDITOR", Some(OsStr::new("nonexistent-editor-binary"))),
+        ],
+    );
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -569,7 +569,7 @@ fn undo_after_save_restores_snapshot_view_with_edits_intact_and_verifies() {
 fn save_tty_abort_and_missing_editor_leave_oplog_unchanged_and_defer_hooks() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("save-tty-abort-hooks");
+    let ord = OrdHarness::shared("save-tty-abort-hooks");
     init_repo(&ord);
     write(&ord, "keep.txt", b"v1\n");
     write(&ord, "remove.txt", b"bye\n");
@@ -714,7 +714,7 @@ fn save_tty_abort_and_missing_editor_leave_oplog_unchanged_and_defer_hooks() {
 fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("save-tty-precedence");
+    let ord = OrdHarness::shared("save-tty-precedence");
     init_repo(&ord);
     let helper_dir = pqvcs_cli_test_support::TestDir::new("save-precedence-helpers");
     let config_home = ord.dir().join("config-home");
@@ -811,10 +811,10 @@ fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
 fn save_tty_reuses_pre_editor_scan_and_falls_back_on_concurrent_edit_or_hook() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("save-tty-scan-reuse");
+    let ord = OrdHarness::shared("save-tty-scan-reuse");
     init_repo(&ord);
     write(&ord, "tracked.txt", b"initial-content\n");
-    ok(ord.run(["save", "-m", "initial"]));
+    ok(ord.run_in_process(["save", "-m", "initial"]));
 
     let helper_dir = pqvcs_cli_test_support::TestDir::new("save-reuse-helpers");
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
@@ -908,7 +908,7 @@ fn save_tty_reuses_pre_editor_scan_and_falls_back_on_concurrent_edit_or_hook() {
         "printf 'hook-formatted!\\n' > '{}'",
         ord.work().join("tracked.txt").display()
     );
-    ok(ord.run(["config", "set", "pre_save_hook", &hook_cmd]));
+    ok(ord.run_in_process(["config", "set", "pre_save_hook", &hook_cmd]));
     write(&ord, "tracked.txt", b"raw-unformatted\n");
     std::thread::sleep(std::time::Duration::from_millis(5));
 
@@ -935,5 +935,5 @@ fn save_tty_reuses_pre_editor_scan_and_falls_back_on_concurrent_edit_or_hook() {
             .unwrap();
     assert_eq!(saved_bytes, b"hook-formatted!\n");
     drop(repo);
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
