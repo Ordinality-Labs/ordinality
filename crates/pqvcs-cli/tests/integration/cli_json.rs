@@ -939,3 +939,62 @@ fn git_bridge_commands_emit_json_envelopes() {
         stdout(&fetch)
     );
 }
+
+#[test]
+fn stash_subcommands_emit_json_envelopes() {
+    let ord = OrdHarness::shared("json-stash-all");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    std::fs::write(ord.work().join("a.txt"), b"base\n").unwrap();
+    assert_eq!(ord.run(["save", "-m", "base"]).status.code(), Some(0));
+
+    let stash_ok = |sub: &str, extra: &str, needle: &str| {
+        let line = format!("stash {sub} {extra} --json");
+        let out = ord.run(line.split_whitespace());
+        assert_eq!(out.status.code(), Some(0), "{line}: {}", stderr(&out));
+        assert!(out.stderr.is_empty(), "{line}: {}", stderr(&out));
+        let text = stdout(&out);
+        assert_valid_envelope(&text, &format!("stash {sub}"), true);
+        assert!(text.contains(needle), "missing {needle} in {text}");
+    };
+
+    std::fs::write(ord.work().join("a.txt"), b"wip\n").unwrap();
+    for (sub, extra, needle) in [
+        ("push", "-m wip --dry-run", "\"dry_run\":true"),
+        ("push", "-m wip", "\"dry_run\":false"),
+        ("apply", "--dry-run", "\"dry_run\":true"),
+        ("apply", "", "\"dropped\":false"),
+    ] {
+        stash_ok(sub, extra, needle);
+    }
+    assert_eq!(ord.run(["restore", "a.txt"]).status.code(), Some(0));
+    for (sub, extra, needle) in [
+        ("pop", "--dry-run", "\"would_drop\":true"),
+        ("pop", "", "\"dropped\":true"),
+        ("clear", "", "\"cleared\":0"),
+    ] {
+        stash_ok(sub, extra, needle);
+    }
+
+    std::fs::write(ord.work().join("a.txt"), b"wip2\n").unwrap();
+    stash_ok("push", "", "\"dry_run\":false");
+    stash_ok("drop", "--dry-run", "\"dropped\":false");
+    stash_ok("drop", "", "\"dropped\":true");
+
+    std::fs::write(ord.work().join("a.txt"), b"wip3\n").unwrap();
+    stash_ok("push", "", "\"dry_run\":false");
+    stash_ok("clear", "--dry-run", "\"cleared\":1");
+    stash_ok("clear", "", "\"cleared\":1");
+
+    for (sub, extra, needle) in [
+        ("drop", "", "\"ok\":false"),
+        ("push", "--patch", "\"kind\":\"interactive_required\""),
+    ] {
+        let line = format!("stash {sub} {extra} --json");
+        let out = ord.run(line.split_whitespace());
+        assert_eq!(out.status.code(), Some(1), "{line}: {}", stderr(&out));
+        assert!(out.stdout.is_empty(), "{line}: {}", stdout(&out));
+        let err = stderr(&out);
+        assert_valid_envelope(&err, &format!("stash {sub}"), false);
+        assert!(err.contains(needle), "missing {needle} in {err}");
+    }
+}
