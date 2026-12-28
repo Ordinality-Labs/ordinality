@@ -48,6 +48,7 @@ PULUMI_ESC_DEV_REL_PATH = "infra/pulumi/esc/ordinality-dev.yaml"
 _RE_PATTERNS: dict[str, str] = {
     "spannercg_repo_id": r"^\s*SPANNERCG_REPO_ID\s*:\s*(.*?)\s*$",
     "arch_crate": r"^\s*-\s+`crates/([A-Za-z0-9_-]+)/`",
+    "arch_sidecar": r"^\s*-\s+`sidecars/([A-Za-z0-9_-]+)/`",
     "md_link": r"\[[^\]]*\]\(([^)]+)\)",
     "inline_code": r"(?<!`)`([^`\n]+)`(?!`)",
     "brace_group": r"\{([^{}]+,[^{}]+)\}",
@@ -168,9 +169,27 @@ def parse_workspace_crates(repo_root: str | os.PathLike[str]) -> list[str]:
     return crates
 
 
+def parse_workspace_sidecars(repo_root: str | os.PathLike[str]) -> list[str]:
+    """Discover standalone sidecar directory names declaring `sidecars/<name>/Cargo.toml`."""
+    sidecars_dir = os.path.join(os.fspath(repo_root), "sidecars")
+    if not os.path.isdir(sidecars_dir):
+        return []
+    sidecars: list[str] = []
+    with os.scandir(sidecars_dir) as entries:
+        for entry in entries:
+            if entry.is_dir() and os.path.isfile(os.path.join(entry.path, "Cargo.toml")):
+                sidecars.append(entry.name)
+    return sorted(sidecars)
+
+
 def parse_architecture_doc_crates(arch_doc: str | os.PathLike[str]) -> list[str]:
     """Extract crate names listed under `## Crates` in `docs/agent-context/architecture.md`."""
     return _import_support().parse_architecture_doc_crates(arch_doc, rx_fn=_rx)
+
+
+def parse_architecture_doc_sidecars(arch_doc: str | os.PathLike[str]) -> list[str]:
+    """Extract sidecar directory names listed under `## Sidecars` in `docs/agent-context/architecture.md`."""
+    return _import_support().parse_architecture_doc_sidecars(arch_doc, rx_fn=_rx)
 
 
 def collect_doc_hashes(repo_root: str | os.PathLike[str]) -> dict[str, dict[str, Any]]:
@@ -201,7 +220,8 @@ def check_context_doc_drift(
     """Verify `docs/agent-context/architecture.md` crate coverage, doc links/paths, and hashes."""
     return _import_support().check_context_doc_drift(
         repo_root, expected_hashes=expected_hashes, workspace_crates=workspace_crates, actual_hashes=actual_hashes,
-        parse_crates_fn=parse_workspace_crates, collect_doc_hashes_fn=collect_doc_hashes, rx_fn=_rx, repo_path_roots=REPO_PATH_ROOTS,
+        parse_crates_fn=parse_workspace_crates, parse_sidecars_fn=parse_workspace_sidecars,
+        collect_doc_hashes_fn=collect_doc_hashes, rx_fn=_rx, repo_path_roots=REPO_PATH_ROOTS,
     )
 
 

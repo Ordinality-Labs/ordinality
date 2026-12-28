@@ -676,6 +676,8 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_file_size_ratchet", "test_githooks_guards"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage", "test_file_size_ratchet"]),
+            (["crates/pqvcs-cli/src/cli.rs"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet"]),
+            (["crates/pqvcs-cli/src/cli/mod.rs"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet"]),
             (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet"]),
             (["scripts/file-size-ratchet-baseline.json"], ["test_file_size_ratchet"]),
             (

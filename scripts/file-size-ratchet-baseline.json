@@ -119,10 +119,10 @@
     "docs/prototypes/walkthrough-chrome.css": 1143,
     "scripts/check.ps1": 2968,
     "scripts/check.sh": 1717,
-    "scripts/experiment-2/lib.sh": 2426,
+    "scripts/experiment-2/lib.sh": 2335,
     "scripts/m7_offline.py": 2661,
     "scripts/m7_qualify.py": 2780,
-    "scripts/m8_check.py": 1943,
+    "scripts/m8_check.py": 1926,
     "scripts/m8_lab/m8_lab.py": 1069
   },
   "test_allowlist": {
