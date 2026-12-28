@@ -168,6 +168,30 @@ body {
     --shell-footer-h: 59px;
     --desktop-view-h: calc(100vh - var(--shell-header-h) - var(--shell-footer-h));
   }
+
+  .wc-shell {
+    height: var(--desktop-view-h);
+    max-height: var(--desktop-view-h);
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .upper-split-pane {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .file-tree-panel,
+  .diff-command-pane {
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+
+  .action-graph-timeline {
+    flex-shrink: 0;
+  }
 }
 
 /* ── Interactive Conflict Resolver Proof Receipt Rows ─────────────────── */
