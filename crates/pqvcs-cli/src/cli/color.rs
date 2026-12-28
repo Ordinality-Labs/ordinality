@@ -104,24 +104,3 @@ pub(super) fn render_clap_error_with_tty(
         styled.to_string()
     }
 }
-
-pub(super) fn exit_clap_error(
-    err: &clap::Error,
-    color: clap::ColorChoice,
-    exit_code_override: Option<u8>,
-) -> std::process::ExitCode {
-    let use_stderr = err.use_stderr();
-    let is_terminal = if use_stderr {
-        std::io::IsTerminal::is_terminal(&std::io::stderr())
-    } else {
-        std::io::IsTerminal::is_terminal(&std::io::stdout())
-    };
-    let rendered = render_clap_error_with_tty(err, color, is_terminal);
-    let _ = if use_stderr {
-        std::io::Write::write_all(&mut std::io::stderr().lock(), rendered.as_bytes())
-    } else {
-        std::io::Write::write_all(&mut std::io::stdout().lock(), rendered.as_bytes())
-    };
-    let code = exit_code_override.unwrap_or_else(|| u8::try_from(err.exit_code()).unwrap_or(2));
-    std::process::ExitCode::from(code)
-}

@@ -307,7 +307,7 @@ dimensions, the primary code belongs to the earliest dimension in this order.
 | ---: | --- | --- |
 | 0 | complete affirmative verification | `ordinality.cli.v1` (`ok: true`) on stdout; or legacy `pqvcs/proof-verify-result/v1` on stdout when `ORD_LEGACY_PROOF_JSON=1` |
 | 1 | input is structurally invalid, proof evidence is refused, or I/O error in `--json` mode | `ordinality.cli.v1` (`ok: false`, `error.kind` = `proof_refused` or `io`) on stderr; or legacy `pqvcs/proof-refusal/v1` on stdout when `ORD_LEGACY_PROOF_JSON=1` (I/O errors still emit `ordinality.cli.v1` `io` on stderr) |
-| 2 / 64 | command usage error (`64` (`EX_USAGE`) for `ord proof verify` argument-parser errors and `verifier_contract.py`; `2` for global CLI flag conflicts such as `--json` with `--quiet` and general `ord` CLI usage errors) | no verdict JSON (usage diagnostic on stderr) |
+| 2 / 64 | command usage error (`64` (`EX_USAGE`) for `ord proof verify` argument-parser errors and `verifier_contract.py`; `2` for global CLI flag conflicts such as `--json` with `--quiet` and general `ord` CLI usage errors) | in `--json` mode, `ordinality.cli.v1` (`ok: false`, `error.kind` = `invalid_usage`) on stderr with stdout empty; in human mode, usage diagnostic on stderr (no verdict JSON) |
 | 3 | verification is incomplete because required evidence, dependency objects, or capsule sections are absent | `ordinality.cli.v1` (`ok: false`, `error.kind` = `proof_incomplete`) on stderr; or legacy `pqvcs/proof-incomplete/v1` on stdout when `ORD_LEGACY_PROOF_JSON=1` |
 | 74 | input path, repository, or object root cannot be opened/read in human (non-`--json`) mode (`EX_IOERR`) | no verdict JSON (error diagnostic on stderr) |
 
