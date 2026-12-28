@@ -8,6 +8,10 @@ use super::{StorageFs, StoragePath};
 /// [`StorageFs::read_object_bounded`].
 const DEFAULT_BOUNDED_READ_INITIAL_CHUNK_BYTES: usize = 8192;
 
+/// Threshold at which a fresh `vec![0u8; n]` uses lazy OS zero pages (`mmap`)
+/// on typical system allocators instead of userspace zero-fill.
+const LAZY_ZERO_ESCALATION_THRESHOLD: usize = 128 * 1024;
+
 /// How [`StorageFailure::OutOfRange`] is treated during [`read_bounded_object`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[doc(hidden)]
@@ -77,7 +81,7 @@ pub struct BoundedReadOutput {
     pub effective_chunk_bytes: usize,
 }
 
-/// Typed failure returned by [`read_bounded_object`].
+/// Typed failure returned by [`read_bounded_object`] and [`verify_bounded_object_equals`].
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundedReadError {
@@ -139,15 +143,288 @@ pub(super) fn read_object_bounded_default<S: StorageFs + ?Sized>(
 }
 
 /// Reads an object (or bounded prefix/tail) from `storage` using chunked
-/// [`StorageFs::read_at`] calls configured by `options`.
+/// [`StorageFs::read_at`] calls configured by `options`, writing directly into
+/// the returned output buffer without a separate scratch copy.
 #[doc(hidden)]
 pub fn read_bounded_object<S: StorageFs + ?Sized>(
     storage: &mut S,
     path: &StoragePath,
     options: BoundedReadOptions,
 ) -> Result<BoundedReadOutput, BoundedReadError> {
-    let mut scratch = Vec::new();
-    read_bounded_object_with_scratch(storage, path, options, &mut scratch)
+    let mut bytes = Vec::new();
+    let mut filled: usize = 0;
+    let mut offset = options.start_offset;
+    let mut chunk_size = options
+        .initial_chunk_bytes
+        .map_or(options.chunk_bytes, |initial| {
+            initial.min(options.chunk_bytes)
+        });
+    let mut pending_escalation = chunk_size < options.chunk_bytes;
+
+    loop {
+        if options.stop_at_limit
+            && let Some(limit) = options.max_bytes
+            && filled >= limit
+        {
+            bytes.truncate(filled);
+            return Ok(BoundedReadOutput {
+                bytes,
+                effective_chunk_bytes: chunk_size,
+            });
+        }
+
+        let mut buf_len = if options.clamp_to_adapter_max {
+            chunk_size.min(storage.max_read_bytes())
+        } else {
+            chunk_size
+        };
+        if options.stop_at_limit
+            && let Some(limit) = options.max_bytes
+        {
+            buf_len = buf_len.min(limit.saturating_sub(filled));
+        }
+        if buf_len == 0 {
+            return Err(BoundedReadError::ZeroReadBound);
+        }
+
+        let target_len = filled
+            .checked_add(buf_len)
+            .ok_or(BoundedReadError::SizeLimitExceeded { bytes_read: filled })?;
+        if bytes.len() < target_len {
+            let desired_len = if filled == 0 && bytes.capacity() == 0 && options.stop_at_limit {
+                options.max_bytes.unwrap_or(target_len)
+            } else {
+                target_len
+            };
+            if bytes.capacity() >= desired_len {
+                bytes.resize(desired_len, 0);
+            } else if filled == 0 {
+                bytes = vec![0u8; desired_len];
+            } else if buf_len >= LAZY_ZERO_ESCALATION_THRESHOLD && buf_len >= filled {
+                let mut next = vec![0u8; target_len];
+                if let (Some(dst), Some(src)) = (next.get_mut(..filled), bytes.get(..filled)) {
+                    dst.copy_from_slice(src);
+                }
+                bytes = next;
+            } else {
+                let additional = target_len.saturating_sub(bytes.len());
+                bytes
+                    .try_reserve(additional)
+                    .map_err(|_| BoundedReadError::Storage(StorageFailure::BoundsExceeded))?;
+                bytes.resize(target_len, 0);
+            }
+        }
+
+        let Some(chunk) = bytes.get_mut(filled..target_len) else {
+            return Err(BoundedReadError::ZeroReadBound);
+        };
+        let count = match storage.read_at(path, offset, chunk) {
+            Ok(count) => count,
+            Err(StorageFailure::BoundsExceeded)
+                if options.halve_on_bounds_exceeded && chunk_size > 1 =>
+            {
+                bytes.truncate(filled);
+                chunk_size = chunk_size.saturating_div(2).max(1);
+                pending_escalation = false;
+                continue;
+            }
+            Err(StorageFailure::NotFound) if offset == options.start_offset && filled == 0 => {
+                return Err(BoundedReadError::NotFoundAtStart);
+            }
+            Err(StorageFailure::NotFound) => return Err(BoundedReadError::NotFoundMidRead),
+            Err(StorageFailure::OutOfRange) => match options.out_of_range {
+                OutOfRangePolicy::EofAlways => {
+                    bytes.truncate(filled);
+                    return Ok(BoundedReadOutput {
+                        bytes,
+                        effective_chunk_bytes: chunk_size,
+                    });
+                }
+                OutOfRangePolicy::EofAfterStart if offset != options.start_offset => {
+                    bytes.truncate(filled);
+                    return Ok(BoundedReadOutput {
+                        bytes,
+                        effective_chunk_bytes: chunk_size,
+                    });
+                }
+                OutOfRangePolicy::Error | OutOfRangePolicy::EofAfterStart => {
+                    return Err(BoundedReadError::Storage(StorageFailure::OutOfRange));
+                }
+            },
+            Err(failure) => return Err(BoundedReadError::Storage(failure)),
+        };
+
+        if count > buf_len {
+            return Err(BoundedReadError::ProtocolCountViolation { bytes_read: filled });
+        }
+        if count == 0 {
+            bytes.truncate(filled);
+            return Ok(BoundedReadOutput {
+                bytes,
+                effective_chunk_bytes: chunk_size,
+            });
+        }
+        let next_filled = filled
+            .checked_add(count)
+            .ok_or(BoundedReadError::SizeLimitExceeded { bytes_read: filled })?;
+        if let Some(limit) = options.max_bytes
+            && next_filled > limit
+        {
+            return Err(BoundedReadError::SizeLimitExceeded { bytes_read: filled });
+        }
+        let count_u64 =
+            u64::try_from(count).map_err(|_| BoundedReadError::OffsetOverflow { offset })?;
+        let next_offset = offset
+            .checked_add(count_u64)
+            .ok_or(BoundedReadError::OffsetOverflow { offset })?;
+
+        filled = next_filled;
+        offset = next_offset;
+
+        if options.stop_on_short_read && count < buf_len {
+            bytes.truncate(filled);
+            return Ok(BoundedReadOutput {
+                bytes,
+                effective_chunk_bytes: chunk_size,
+            });
+        }
+        if pending_escalation && count == buf_len {
+            chunk_size = options.chunk_bytes;
+            pending_escalation = false;
+        }
+    }
+}
+
+/// Streams an object (or bounded prefix/tail) from `storage` using chunked
+/// [`StorageFs::read_at`] calls configured by `options` and verifies whether
+/// the read byte stream equals `expected`, reusing a single chunk buffer
+/// without allocating a full output vector.
+#[doc(hidden)]
+pub fn verify_bounded_object_equals<S: StorageFs + ?Sized>(
+    storage: &mut S,
+    path: &StoragePath,
+    options: BoundedReadOptions,
+    expected: &[u8],
+) -> Result<bool, BoundedReadError> {
+    let mut buf = Vec::new();
+    let mut matched: usize = 0;
+    let mut offset = options.start_offset;
+    let mut chunk_size = options
+        .initial_chunk_bytes
+        .map_or(options.chunk_bytes, |initial| {
+            initial.min(options.chunk_bytes)
+        });
+    let mut pending_escalation = chunk_size < options.chunk_bytes;
+
+    loop {
+        if options.stop_at_limit
+            && let Some(limit) = options.max_bytes
+            && matched >= limit
+        {
+            return Ok(matched == expected.len());
+        }
+
+        let mut buf_len = if options.clamp_to_adapter_max {
+            chunk_size.min(storage.max_read_bytes())
+        } else {
+            chunk_size
+        };
+        if options.stop_at_limit
+            && let Some(limit) = options.max_bytes
+        {
+            buf_len = buf_len.min(limit.saturating_sub(matched));
+        }
+        if buf_len == 0 {
+            return Err(BoundedReadError::ZeroReadBound);
+        }
+
+        if buf.len() < buf_len {
+            if buf.capacity() < buf_len {
+                buf = vec![0u8; buf_len];
+            } else {
+                buf.resize(buf_len, 0);
+            }
+        }
+        let Some(chunk) = buf.get_mut(..buf_len) else {
+            return Err(BoundedReadError::ZeroReadBound);
+        };
+        let count = match storage.read_at(path, offset, chunk) {
+            Ok(count) => count,
+            Err(StorageFailure::BoundsExceeded)
+                if options.halve_on_bounds_exceeded && chunk_size > 1 =>
+            {
+                chunk_size = chunk_size.saturating_div(2).max(1);
+                pending_escalation = false;
+                continue;
+            }
+            Err(StorageFailure::NotFound) if offset == options.start_offset && matched == 0 => {
+                return Err(BoundedReadError::NotFoundAtStart);
+            }
+            Err(StorageFailure::NotFound) => return Err(BoundedReadError::NotFoundMidRead),
+            Err(StorageFailure::OutOfRange) => match options.out_of_range {
+                OutOfRangePolicy::EofAlways => {
+                    return Ok(matched == expected.len());
+                }
+                OutOfRangePolicy::EofAfterStart if offset != options.start_offset => {
+                    return Ok(matched == expected.len());
+                }
+                OutOfRangePolicy::Error | OutOfRangePolicy::EofAfterStart => {
+                    return Err(BoundedReadError::Storage(StorageFailure::OutOfRange));
+                }
+            },
+            Err(failure) => return Err(BoundedReadError::Storage(failure)),
+        };
+
+        if count > buf_len {
+            return Err(BoundedReadError::ProtocolCountViolation {
+                bytes_read: matched,
+            });
+        }
+        if count == 0 {
+            return Ok(matched == expected.len());
+        }
+        let next_matched =
+            matched
+                .checked_add(count)
+                .ok_or(BoundedReadError::SizeLimitExceeded {
+                    bytes_read: matched,
+                })?;
+        if let Some(limit) = options.max_bytes
+            && next_matched > limit
+        {
+            return Err(BoundedReadError::SizeLimitExceeded {
+                bytes_read: matched,
+            });
+        }
+        let Some(source) = buf.get(..count) else {
+            return Err(BoundedReadError::ProtocolCountViolation {
+                bytes_read: matched,
+            });
+        };
+        let count_u64 =
+            u64::try_from(count).map_err(|_| BoundedReadError::OffsetOverflow { offset })?;
+        let next_offset = offset
+            .checked_add(count_u64)
+            .ok_or(BoundedReadError::OffsetOverflow { offset })?;
+
+        let Some(expected_slice) = expected.get(matched..next_matched) else {
+            return Ok(false);
+        };
+        if source != expected_slice {
+            return Ok(false);
+        }
+
+        matched = next_matched;
+        offset = next_offset;
+
+        if options.stop_on_short_read && count < buf_len {
+            return Ok(matched == expected.len());
+        }
+        if pending_escalation && count == buf_len {
+            chunk_size = options.chunk_bytes;
+            pending_escalation = false;
+        }
+    }
 }
 
 /// Reads an object (or bounded prefix/tail) from `storage` using chunked

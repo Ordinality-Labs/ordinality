@@ -13,9 +13,10 @@ use pqvcs_server_error::error::{
 
 mod bounded_read;
 use bounded_read::read_object_bounded_default;
+#[doc(hidden)]
 pub use bounded_read::{
-    read_bounded_object, read_bounded_object_with_scratch, BoundedReadError, BoundedReadOptions,
-    BoundedReadOutput, OutOfRangePolicy,
+    read_bounded_object, read_bounded_object_with_scratch, verify_bounded_object_equals,
+    BoundedReadError, BoundedReadOptions, BoundedReadOutput, OutOfRangePolicy,
 };
 
 /// Maximum number of path segments accepted by [`StoragePath`].
