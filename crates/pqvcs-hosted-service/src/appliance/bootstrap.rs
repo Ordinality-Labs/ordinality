@@ -285,6 +285,7 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
                 expires_at_ms,
                 grace_window_ms: DEFAULT_GRACE_WINDOW_MS,
                 entitlements: EnterpriseEntitlement::all_set(),
+                extra_quotas: std::collections::BTreeMap::new(),
             };
             let signed_license =
                 SignedApplianceLicense::sign(license_payload, &license_issuer_pair)
