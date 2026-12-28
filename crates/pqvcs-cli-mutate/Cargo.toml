@@ -46,6 +46,7 @@ hex.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
+pqvcs-kernel-test-support.workspace = true
 
 [lints]
 workspace = true

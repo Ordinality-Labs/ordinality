@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -280,38 +279,7 @@ fn apfs_and_hfsx_detect_ancestor_normalization_clash() {
     }
 }
 
-struct CountingStore<'a> {
-    inner: &'a dyn ObjectStore,
-    gets: RefCell<Vec<ObjectId>>,
-    puts: RefCell<Vec<ObjectId>>,
-}
-
-impl<'a> CountingStore<'a> {
-    fn new(inner: &'a dyn ObjectStore) -> Self {
-        Self {
-            inner,
-            gets: RefCell::new(Vec::new()),
-            puts: RefCell::new(Vec::new()),
-        }
-    }
-}
-
-impl ObjectStore for CountingStore<'_> {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        let id = self.inner.put(encoded)?;
-        self.puts.borrow_mut().push(id.clone());
-        Ok(id)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        self.gets.borrow_mut().push(id.clone());
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
+use pqvcs_kernel_test_support::CountingStore;
 
 #[test]
 fn single_file_restore_reads_only_ancestors_and_writes_only_modified_ancestors() {
@@ -334,7 +302,7 @@ fn single_file_restore_reads_only_ancestors_and_writes_only_modified_ancestors()
     // Warm TreeStats for current_root (as done by working-copy scan/budget validation).
     pqvcs_cli_core::wc::tree::validate_ord_tree_budget_cached(&mut cache, &current_root, b"")
         .unwrap();
-    counting.gets.borrow_mut().clear();
+    counting.reset();
 
     let resolved = resolve_restore_path(
         &mut cache,
@@ -351,12 +319,12 @@ fn single_file_restore_reads_only_ancestors_and_writes_only_modified_ancestors()
     // Only root, pkg_00, and pkg_00/sub from source (3 tree reads total; current
     // ancestors & sibling stats are already warm), never any of the 19 untouched siblings.
     assert!(
-        counting.gets.borrow().len() <= 6,
+        counting.get_count() <= 6,
         "unexpected full-tree reads: {}",
-        counting.gets.borrow().len()
+        counting.get_count()
     );
     // Only pkg_00/sub, pkg_00, and root are written (3 tree puts).
-    assert_eq!(counting.puts.borrow().len(), 3);
+    assert_eq!(counting.put_ids().len(), 3);
 }
 
 #[test]
@@ -404,7 +372,7 @@ fn apply_restore_paths_reuses_cached_stats_for_dir_emptiness_checks() {
         .unwrap();
     pqvcs_cli_core::wc::tree::validate_ord_tree_budget_cached(&mut cache, &current_root, b"")
         .unwrap();
-    counting.gets.borrow_mut().clear();
+    counting.reset();
 
     let target_root = apply_restore_paths(
         &mut cache,
@@ -414,7 +382,7 @@ fn apply_restore_paths_reuses_cached_stats_for_dir_emptiness_checks() {
     )
     .unwrap();
     assert_eq!(
-        counting.gets.borrow().len(),
+        counting.get_count(),
         0,
         "warm apply_restore_paths should perform zero extra store reads"
     );
