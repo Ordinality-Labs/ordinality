@@ -22,6 +22,8 @@ use crate::json::{parse_json, JsonValue};
 use crate::tlog::VerifiedTlogProof;
 use crate::verify::{BatchVerifyCache, RekorCheckpointCacheKey};
 
+mod pubkey_cache;
+
 /// Schema identifier for Rekor transparency log proof sidecar files.
 pub(crate) const REKOR_PROOF_SCHEMA: &str = "ordinality.rekor-proof.v1";
 /// Environment variable overriding the transparency log protocol (`ordinality` or `rekor`).
@@ -126,23 +128,22 @@ pub(crate) fn submit_statement_to_rekor(
     )
     .map_err(|e| ToolError::TlogVerification(format!("Rekor submission failed: {e}")))?;
 
-    let pubkey_pem = https_get_utf8(&pubkey_endpoint, MAX_REKOR_PUBKEY_BYTES, ca_bundle, None)
-        .map_err(|e| ToolError::TlogVerification(format!("Rekor public key fetch failed: {e}")))?;
-    let pubkey_bytes =
-        parse_rekor_public_key_pem(&pubkey_pem).map_err(ToolError::TlogVerification)?;
-
-    let (proof_json, parsed_proof) =
-        convert_rekor_response_to_proof(&resp_json, &statement_id.to_string(), &pubkey_bytes)?;
-    let verified = verify_rekor_proof_parsed(
-        &parsed_proof,
+    let cache_key = pubkey_cache::RekorPubkeyCacheKey::new(
+        &pubkey_endpoint,
+        pubkey_cache::CaBundleIdentity::resolve(ca_bundle),
+    );
+    pubkey_cache::verify_rekor_submission_with_cache(
+        pubkey_cache::global_rekor_pubkey_cache(),
+        cache_key,
+        &resp_json,
         &sig_file.signed.payload,
         &statement_id,
-        None,
-        None,
-        false,
-        None,
-    )?;
-    Ok((proof_json, verified))
+        || {
+            https_get_utf8(&pubkey_endpoint, MAX_REKOR_PUBKEY_BYTES, ca_bundle, None).map_err(|e| {
+                ToolError::TlogVerification(format!("Rekor public key fetch failed: {e}"))
+            })
+        },
+    )
 }
 
 /// Converts a Rekor v1 log entry response and its fetched checkpoint public key

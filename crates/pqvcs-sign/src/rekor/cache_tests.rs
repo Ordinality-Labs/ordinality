@@ -337,3 +337,403 @@ fn verify_rekor_proof_parsed_caches_ecdsa_p256_and_ed25519_and_enforces_anchors(
         assert_eq!(cache.rekor_checkpoint_verifications(), 4, "{label}");
     }
 }
+
+fn ed25519_rekor_pem(pk_bytes: &[u8]) -> String {
+    let spki = rekor_spki_der(pk_bytes).unwrap();
+    format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        encode_standard(&spki)
+    )
+}
+
+fn build_rekor_entry_response(
+    sf: &SignatureFile,
+    rekor_key: &pqvcs_kernel::crypto::jws::Ed25519SigningKey,
+    origin: &str,
+    corrupt_checkpoint_sig: bool,
+) -> String {
+    let pk_bytes = rekor_key.public_key_bytes();
+    let log_id = rekor_log_id_for_public_key(&pk_bytes).unwrap();
+    let (body_b64, body_bytes) = build_rekor_body_b64(sf);
+    let root = rfc6962_leaf_hash(&body_bytes);
+    let root_hex = hex::encode(root);
+    let note_body = format!("{origin}\n1\n{}\n", encode_standard(&root));
+    let mut sig = rekor_key.sign(note_body.as_bytes()).to_vec();
+    if corrupt_checkpoint_sig && let Some(last) = sig.last_mut() {
+        *last ^= 0xff;
+    }
+    let mut sig_with_hint = vec![0x01, 0x02, 0x03, 0x04];
+    sig_with_hint.extend_from_slice(&sig);
+    let checkpoint = format!(
+        "{note_body}\n\u{2014} rekor.example.test {}\n",
+        encode_standard(&sig_with_hint)
+    );
+    let checkpoint_escaped = checkpoint.replace('\n', "\\n");
+    let integrated_time = 1_750_000_000u64;
+    let set_payload = rekor_set_payload(&body_b64, integrated_time, &log_id, 0);
+    let set_b64 = encode_standard(&rekor_key.sign(&set_payload));
+    format!(
+        r#"{{"uuid-rot":{{"body":"{body_b64}","integratedTime":{integrated_time},"logID":"{log_id}","logIndex":0,"verification":{{"signedEntryTimestamp":"{set_b64}","inclusionProof":{{"checkpoint":"{checkpoint_escaped}","hashes":[],"logIndex":0,"rootHash":"{root_hex}","treeSize":1}}}}}}}}"#
+    )
+}
+
+#[test]
+fn rekor_pubkey_cache_hit_and_url_normalization() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use pqvcs_kernel::crypto::jws::Ed25519SigningKey;
+
+    let kp = Ed25519SigningKey::generate().unwrap();
+    let pk_hex = hex::encode(kp.public_key_bytes());
+    let pem = ed25519_rekor_pem(&kp.public_key_bytes());
+
+    let cache = pubkey_cache::RekorPubkeyCache::default();
+    let fetches = AtomicUsize::new(0);
+    let ca = pubkey_cache::CaBundleIdentity::resolve_with_env(None, None, None);
+
+    let key1 = pubkey_cache::RekorPubkeyCacheKey::new(
+        "https://Rekor.Example.Test:443/api/v1/log/publicKey",
+        ca.clone(),
+    );
+    let key2 = pubkey_cache::RekorPubkeyCacheKey::new(
+        "https://rekor.example.test/api/v1/log/publicKey",
+        ca,
+    );
+    assert_eq!(key1, key2);
+
+    let (hex1, hit1) = cache
+        .get_or_fetch(key1, || {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Ok(pem.clone())
+        })
+        .unwrap();
+    assert_eq!(hex1, pk_hex);
+    assert!(!hit1);
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+    let (hex2, hit2) = cache
+        .get_or_fetch(key2, || {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Ok(pem.clone())
+        })
+        .unwrap();
+    assert_eq!(hex2, pk_hex);
+    assert!(hit2);
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn rekor_pubkey_cache_single_flight_deduplicates_concurrent_misses() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::time::Duration;
+
+    use pqvcs_kernel::crypto::jws::Ed25519SigningKey;
+
+    let kp = Ed25519SigningKey::generate().unwrap();
+    let expected_hex = hex::encode(kp.public_key_bytes());
+    let pem = Arc::new(ed25519_rekor_pem(&kp.public_key_bytes()));
+    let cache = Arc::new(pubkey_cache::RekorPubkeyCache::default());
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let workers = 8usize;
+    let barrier = Arc::new(Barrier::new(workers));
+    let key = pubkey_cache::RekorPubkeyCacheKey::new(
+        "https://rekor.example.test/api/v1/log/publicKey",
+        pubkey_cache::CaBundleIdentity::resolve_with_env(None, None, None),
+    );
+
+    let mut handles = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let cache = Arc::clone(&cache);
+        let fetches = Arc::clone(&fetches);
+        let barrier = Arc::clone(&barrier);
+        let pem = Arc::clone(&pem);
+        let key = key.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            cache
+                .get_or_fetch(key, || {
+                    fetches.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(25));
+                    Ok((*pem).clone())
+                })
+                .unwrap()
+        }));
+    }
+
+    let mut miss_count = 0usize;
+    let mut hit_count = 0usize;
+    for handle in handles {
+        let (hex_key, from_cache) = handle.join().unwrap();
+        assert_eq!(hex_key, expected_hex);
+        if from_cache {
+            hit_count = hit_count.saturating_add(1);
+        } else {
+            miss_count = miss_count.saturating_add(1);
+        }
+    }
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(miss_count, 1);
+    assert_eq!(hit_count, workers.saturating_sub(1));
+}
+
+#[test]
+fn rekor_pubkey_cache_does_not_cache_errors_or_invalid_pem() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use pqvcs_kernel::crypto::jws::Ed25519SigningKey;
+
+    let kp = Ed25519SigningKey::generate().unwrap();
+    let expected_hex = hex::encode(kp.public_key_bytes());
+    let pem = ed25519_rekor_pem(&kp.public_key_bytes());
+
+    let cache = pubkey_cache::RekorPubkeyCache::default();
+    let fetches = AtomicUsize::new(0);
+    let key = pubkey_cache::RekorPubkeyCacheKey::new(
+        "https://rekor.example.test/api/v1/log/publicKey",
+        pubkey_cache::CaBundleIdentity::resolve_with_env(None, None, None),
+    );
+
+    // Fetch failure must not be cached.
+    let err = cache
+        .get_or_fetch(key.clone(), || {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Err(ToolError::TlogVerification(
+                "transient network error".to_owned(),
+            ))
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("transient network error"));
+    assert_eq!(cache.len(), 0);
+
+    // Invalid PEM payload must not be cached.
+    let err = cache
+        .get_or_fetch(key.clone(), || {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Ok("not a valid PEM payload".to_owned())
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("PEM"));
+    assert_eq!(cache.len(), 0);
+
+    // Subsequent valid fetch succeeds and populates the cache.
+    let (hex_key, from_cache) = cache
+        .get_or_fetch(key.clone(), || {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Ok(pem.clone())
+        })
+        .unwrap();
+    assert_eq!(hex_key, expected_hex);
+    assert!(!from_cache);
+    assert_eq!(cache.len(), 1);
+    assert_eq!(fetches.load(Ordering::SeqCst), 3);
+
+    // Next call hits cache without fetching.
+    let (hex_key2, from_cache2) = cache
+        .get_or_fetch(key, || {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Ok(pem.clone())
+        })
+        .unwrap();
+    assert_eq!(hex_key2, expected_hex);
+    assert!(from_cache2);
+    assert_eq!(fetches.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn rekor_pubkey_cache_isolates_ca_bundles() {
+    use std::ffi::OsStr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use pqvcs_kernel::crypto::jws::Ed25519SigningKey;
+
+    let kp_a = Ed25519SigningKey::generate().unwrap();
+    let kp_b = Ed25519SigningKey::generate().unwrap();
+    let kp_env = Ed25519SigningKey::generate().unwrap();
+    let kp_default = Ed25519SigningKey::generate().unwrap();
+
+    let url = "https://rekor.example.test/api/v1/log/publicKey";
+    let ca_a = pubkey_cache::CaBundleIdentity::resolve_with_env(
+        Some(Path::new("/tmp/rekor-ca-a.pem")),
+        None,
+        None,
+    );
+    let ca_b = pubkey_cache::CaBundleIdentity::resolve_with_env(
+        Some(Path::new("/tmp/rekor-ca-b.pem")),
+        None,
+        None,
+    );
+    let ca_env = pubkey_cache::CaBundleIdentity::resolve_with_env(
+        None,
+        Some(OsStr::new("/tmp/rekor-ca-a.pem")),
+        None,
+    );
+    let ca_default = pubkey_cache::CaBundleIdentity::resolve_with_env(None, None, None);
+
+    let cache = pubkey_cache::RekorPubkeyCache::default();
+    let fetches = AtomicUsize::new(0);
+
+    for (ca, kp) in [
+        (ca_a.clone(), &kp_a),
+        (ca_b.clone(), &kp_b),
+        (ca_env.clone(), &kp_env),
+        (ca_default.clone(), &kp_default),
+    ] {
+        let pem = ed25519_rekor_pem(&kp.public_key_bytes());
+        let (got_hex, hit) = cache
+            .get_or_fetch(pubkey_cache::RekorPubkeyCacheKey::new(url, ca), || {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                Ok(pem)
+            })
+            .unwrap();
+        assert!(!hit);
+        assert_eq!(got_hex, hex::encode(kp.public_key_bytes()));
+    }
+    assert_eq!(fetches.load(Ordering::SeqCst), 4);
+    assert_eq!(cache.len(), 4);
+
+    // Re-querying each CA bundle identity hits its own isolated key.
+    for (ca, kp) in [
+        (ca_a, &kp_a),
+        (ca_b, &kp_b),
+        (ca_env, &kp_env),
+        (ca_default, &kp_default),
+    ] {
+        let (got_hex, hit) = cache
+            .get_or_fetch(pubkey_cache::RekorPubkeyCacheKey::new(url, ca), || {
+                panic!("unexpected fetch on isolated CA cache hit")
+            })
+            .unwrap();
+        assert!(hit);
+        assert_eq!(got_hex, hex::encode(kp.public_key_bytes()));
+    }
+}
+
+#[test]
+fn rekor_pubkey_cache_evicts_and_retries_once_on_key_rotation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use pqvcs_kernel::crypto::jws::Ed25519SigningKey;
+
+    let key_old = Ed25519SigningKey::generate().unwrap();
+    let key_new = Ed25519SigningKey::generate().unwrap();
+    let pem_old = ed25519_rekor_pem(&key_old.public_key_bytes());
+    let pem_new = ed25519_rekor_pem(&key_new.public_key_bytes());
+
+    let origin = "rekor.example.test - rotation";
+    let (sf1, _, stmt1_id) = sign_test_pqsig("art1.bin", b"artifact-1");
+    let (sf2, _, stmt2_id) = sign_test_pqsig("art2.bin", b"artifact-2");
+    let (sf3, _, stmt3_id) = sign_test_pqsig("art3.bin", b"artifact-3");
+    let (sf4, _, stmt4_id) = sign_test_pqsig("art4.bin", b"artifact-4");
+
+    let resp_old = build_rekor_entry_response(&sf1, &key_old, origin, false);
+    let resp_new_1 = build_rekor_entry_response(&sf2, &key_new, origin, false);
+    let resp_new_2 = build_rekor_entry_response(&sf3, &key_new, origin, false);
+    let resp_bad_cp = build_rekor_entry_response(&sf4, &key_new, origin, true);
+
+    let cache = pubkey_cache::RekorPubkeyCache::default();
+    let cache_key = pubkey_cache::RekorPubkeyCacheKey::new(
+        "https://rekor.example.test/api/v1/log/publicKey",
+        pubkey_cache::CaBundleIdentity::resolve_with_env(None, None, None),
+    );
+    let fetches = AtomicUsize::new(0);
+
+    // 1. Initial submission populates cache with key_old.
+    let (_, verified1) = pubkey_cache::verify_rekor_submission_with_cache(
+        &cache,
+        cache_key.clone(),
+        &resp_old,
+        &sf1.signed.payload,
+        &stmt1_id,
+        || {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Ok(pem_old.clone())
+        },
+    )
+    .unwrap();
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        verified1.log_key_id,
+        derive_rekor_key_id(REKOR_ALG_ED25519, &key_old.public_key_bytes(), origin)
+    );
+
+    // 2. Server rotates to key_new: cached key_old fails logID check, evicts, fetches key_new once, succeeds.
+    let (_, verified2) = pubkey_cache::verify_rekor_submission_with_cache(
+        &cache,
+        cache_key.clone(),
+        &resp_new_1,
+        &sf2.signed.payload,
+        &stmt2_id,
+        || {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Ok(pem_new.clone())
+        },
+    )
+    .unwrap();
+    assert_eq!(fetches.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        verified2.log_key_id,
+        derive_rekor_key_id(REKOR_ALG_ED25519, &key_new.public_key_bytes(), origin)
+    );
+
+    // 3. Subsequent submission with key_new hits the refreshed cache (no extra fetch).
+    let (_, verified3) = pubkey_cache::verify_rekor_submission_with_cache(
+        &cache,
+        cache_key.clone(),
+        &resp_new_2,
+        &sf3.signed.payload,
+        &stmt3_id,
+        || {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Ok(pem_new.clone())
+        },
+    )
+    .unwrap();
+    assert_eq!(fetches.load(Ordering::SeqCst), 2);
+    assert_eq!(verified3.log_key_id, verified2.log_key_id);
+
+    // 4. Checkpoint signature failure on a cached key evicts and retries exactly once, then returns Err.
+    let err = pubkey_cache::verify_rekor_submission_with_cache(
+        &cache,
+        cache_key,
+        &resp_bad_cp,
+        &sf4.signed.payload,
+        &stmt4_id,
+        || {
+            fetches.fetch_add(1, Ordering::SeqCst);
+            Ok(pem_new.clone())
+        },
+    )
+    .unwrap_err();
+    assert!(err
+        .to_string()
+        .contains("checkpoint signature verification failed"));
+    assert_eq!(fetches.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn rekor_pubkey_cache_caps_entries_at_max() {
+    use pqvcs_kernel::crypto::jws::Ed25519SigningKey;
+
+    let kp = Ed25519SigningKey::generate().unwrap();
+    let pem = ed25519_rekor_pem(&kp.public_key_bytes());
+    let cache = pubkey_cache::RekorPubkeyCache::default();
+    let ca = pubkey_cache::CaBundleIdentity::resolve_with_env(None, None, None);
+
+    for i in 0..pubkey_cache::MAX_REKOR_PUBKEY_CACHE_ENTRIES {
+        let key = pubkey_cache::RekorPubkeyCacheKey::new(
+            &format!("https://rekor-{i}.example.test/api/v1/log/publicKey"),
+            ca.clone(),
+        );
+        cache.get_or_fetch(key, || Ok(pem.clone())).unwrap();
+    }
+    assert_eq!(cache.len(), pubkey_cache::MAX_REKOR_PUBKEY_CACHE_ENTRIES);
+
+    // Inserting one more distinct entry clears and stays within the 64-entry cap.
+    let overflow_key = pubkey_cache::RekorPubkeyCacheKey::new(
+        "https://rekor-overflow.example.test/api/v1/log/publicKey",
+        ca,
+    );
+    cache.get_or_fetch(overflow_key, || Ok(pem)).unwrap();
+    assert_eq!(cache.len(), 1);
+}
