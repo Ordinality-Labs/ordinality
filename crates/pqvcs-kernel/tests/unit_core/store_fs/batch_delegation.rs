@@ -650,10 +650,74 @@ fn fs_store_file_scoped_write_batch_cleans_up_temp_files_on_mid_file_read_error(
     );
     assert_no_temp_files(dir.path());
 
-    // No partial chunk or manifest objects may have been published.
+    // Collect any published object paths under `objects/sha384/<shard>/`.
+    let mut published = Vec::new();
     let alg_dir = dir.path().join("objects").join("sha384");
     if alg_dir.exists() {
         for shard in fs::read_dir(&alg_dir).unwrap() {
+            let shard_path = shard.unwrap().path();
+            if shard_path.is_dir() {
+                let shard_name = shard_path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                for entry in fs::read_dir(&shard_path).unwrap() {
+                    let path = entry.unwrap().path();
+                    let file_name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    published.push((shard_name.clone(), file_name, path));
+                }
+            }
+        }
+    }
+
+    // On Linux, FsStoreBatch defers all publishes until finish(), so dropping
+    // an uncommitted file-scoped batch leaves zero published objects. On
+    // non-Linux platforms, FsStoreBatch flushes every BATCH_CHUNK_SIZE (64)
+    // staged objects to bound open file descriptors, so earlier content-
+    // addressed Chunk blobs may already be published, while uncommitted temp
+    // files are removed on drop and no FileManifest is ever published.
+    #[cfg(target_os = "linux")]
+    assert!(
+        published.is_empty(),
+        "expected no published objects after mid-file error, found {published:?}"
+    );
+    for (shard_name, file_name, path) in &published {
+        let id = ObjectId::parse(&format!("sha384:{shard_name}{file_name}"))
+            .unwrap_or_else(|e| panic!("unexpected file {path:?}: {e}"));
+        let bytes = store.get(&id).unwrap();
+        assert_eq!(
+            pqvcs_kernel::object::check_object(&bytes).unwrap(),
+            pqvcs_kernel::object::ObjectKind::Chunk,
+            "expected only Chunk objects (never a FileManifest) after mid-file error"
+        );
+    }
+
+    // A chunked file (> CHUNK_THRESHOLD) that fails before BATCH_CHUNK_SIZE
+    // chunks are staged publishes zero objects on all platforms.
+    let small_data = deterministic_file_bytes(2 << 20, 78);
+    let small_dir = TestDir::new("fs-file-batch-mid-read-error-small");
+    let small_store = FsStore::new(small_dir.path(), HashAlgorithm::Sha384);
+    let mut small_reader = FailAfterBytes {
+        data: &small_data,
+        pos: 0,
+        fail_at: 1_200_000,
+    };
+    let small_err = store_file_reader(
+        &small_store,
+        HashAlgorithm::Sha384,
+        &mut small_reader,
+        &params,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(small_err, KernelError::Io(ref e) if e.kind() == io::ErrorKind::BrokenPipe),
+        "expected BrokenPipe error, got {small_err:?}"
+    );
+    assert_no_temp_files(small_dir.path());
+    let small_alg_dir = small_dir.path().join("objects").join("sha384");
+    if small_alg_dir.exists() {
+        for shard in fs::read_dir(&small_alg_dir).unwrap() {
             let shard_path = shard.unwrap().path();
             if shard_path.is_dir() {
                 let entries: Vec<_> = fs::read_dir(&shard_path)
@@ -662,7 +726,7 @@ fn fs_store_file_scoped_write_batch_cleans_up_temp_files_on_mid_file_read_error(
                     .collect();
                 assert!(
                     entries.is_empty(),
-                    "expected no published objects after mid-file error, found {entries:?}"
+                    "expected no published objects after small mid-file error, found {entries:?}"
                 );
             }
         }
