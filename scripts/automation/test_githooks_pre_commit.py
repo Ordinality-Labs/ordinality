@@ -472,7 +472,7 @@ class PreCommitHooksTest(
         git(self.repo, "config", "user.name", "Hook Test")
         git(self.repo, "config", "user.email", NOREPLY_EMAIL)
         git(self.repo, "config", "commit.gpgsign", "false")
-        self.copy_hook_support(real_m8_lab=True)
+        self.copy_hook_support()
         write_text(self.repo / "src" / "lib.rs", "pub fn ok() {}\n")
         git(self.repo, "add", ".")
 
@@ -901,7 +901,7 @@ class PreCommitHooksTest(
         self.assertIn("npm ci", res_no_npm.stderr)
 
     def test_pre_commit_mixed_core_only_and_fail_open_standalone_packages(self):
-        self.init_hook_repo(real_m8_lab=True)
+        self.init_hook_repo()
         setup_standalone_packages(self.repo, include_workspace=True)
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
