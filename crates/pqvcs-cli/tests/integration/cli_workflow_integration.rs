@@ -4,6 +4,7 @@ mod cli_absorb;
 mod cli_agent_checkpoint;
 mod cli_agent_inspect;
 mod cli_agent_metadata;
+mod cli_agent_review;
 mod cli_apply;
 mod cli_bisect;
 mod cli_bisect_guard_status;
@@ -30,6 +31,7 @@ mod cli_rehearse_pairs;
 mod cli_rehearse_plan;
 mod cli_rehearse_workspace_merge;
 mod cli_reshape;
+mod cli_resolution_cache;
 mod cli_resolve;
 mod cli_resolve_parity;
 #[cfg(unix)]

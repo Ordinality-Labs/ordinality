@@ -694,6 +694,7 @@ fn run_atomic_interactive_rebase(
         abort: false,
         force: false,
         dry_run: false,
+        no_reuse_resolutions: false,
     };
     rebase_with_terminal_for_test(&args, &ctx, true)?;
     Ok(String::from_utf8(out_buf.take_bytes()).unwrap())

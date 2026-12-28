@@ -289,6 +289,7 @@ fn rebase_interactive_atomic_and_stepwise_fail_fast_without_spawning_editor_or_m
         abort: false,
         force: false,
         dry_run: false,
+        no_reuse_resolutions: false,
     };
     let stepwise_args = RebaseArgs {
         revision: None,
@@ -304,6 +305,7 @@ fn rebase_interactive_atomic_and_stepwise_fail_fast_without_spawning_editor_or_m
         abort: false,
         force: false,
         dry_run: false,
+        no_reuse_resolutions: false,
     };
 
     let ops_before = op_count(&ord);
@@ -401,6 +403,7 @@ LC=$(grep "commit C$" "$FILE" | head -n 1)
             abort: false,
             force: false,
             dry_run: false,
+            no_reuse_resolutions: false,
         };
         rebase_with_terminal_for_test(&start_args, &base_ctx, true)
             .expect("interactive pause at edit step should succeed");
@@ -422,6 +425,7 @@ LC=$(grep "commit C$" "$FILE" | head -n 1)
             abort: false,
             force: false,
             dry_run: false,
+            no_reuse_resolutions: false,
         };
 
         let err =
