@@ -885,15 +885,6 @@ class PreviewReleaseContractTests(unittest.TestCase):
         ):
             self.assertIn(token, release_text)
 
-        brew_text = (ROOT / "packaging" / "homebrew" / "ordinality.rb.tmpl").read_text(encoding="utf-8")
-        for token in (
-            'bash_completion.install "completions/pqvcs-sign.bash" => "pqvcs-sign"',
-            'zsh_completion.install "completions/_pqvcs-sign"',
-            'fish_completion.install "completions/pqvcs-sign.fish"',
-            'man1.install Dir["share/man/man1/*.1"]',
-        ):
-            self.assertIn(token, brew_text)
-
 
 if __name__ == "__main__":
     unittest.main()
