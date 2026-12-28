@@ -798,6 +798,103 @@ fn apply_reports_actionable_crlf_vs_lf_mismatch_diagnostics() {
     assert_eq!(snapshot_tree_bytes(&ord.work()), before);
 }
 
+#[test]
+fn apply_case_insensitive_canonicalizes_paths_blocks_clashes_and_enforces_agent_scope() {
+    let ord = OrdHarness::shared("apply-case-folding");
+    init_repo(&ord);
+    pqvcs_cli_test_support::set_case_insensitive(&ord, true);
+    write(&ord, "readme.md", b"hello\n");
+    write(&ord, "src/lib.rs", b"pub fn a() {}\n");
+    write(&ord, "src/secrets/key.txt", b"top-secret\n");
+    ok(ord.run_in_process(["save", "-m", "base"]));
+
+    // 1. --check, --dry-run, and apply with case-variant README.md update readme.md in place.
+    let mod_patch = b"--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-hello\n+updated\n";
+    let check_out = ok(run_stdin(&ord, &["apply", "--check", "-"], mod_patch));
+    assert!(
+        stdout(&check_out).contains("readme.md"),
+        "{}",
+        stdout(&check_out)
+    );
+    let dry_out = ok(run_stdin(&ord, &["apply", "--dry-run", "-"], mod_patch));
+    assert!(
+        stdout(&dry_out).contains("readme.md"),
+        "{}",
+        stdout(&dry_out)
+    );
+    ok(run_stdin(&ord, &["apply", "-"], mod_patch));
+    assert_eq!(read(&ord, "readme.md"), b"updated\n");
+
+    let list = stdout(&ok(ord.run_in_process(["file", "list"])));
+    assert!(list.lines().any(|l| l == "readme.md"), "{list}");
+    assert!(!list.lines().any(|l| l == "README.md"), "{list}");
+
+    // 2. Creating README.md fails with file already exists and leaves file list clean.
+    let create_clash = b"--- /dev/null\n+++ b/README.md\n@@ -0,0 +1 @@\n+dup\n";
+    let clash_out = run_stdin(&ord, &["apply", "-"], create_clash);
+    assert!(!clash_out.status.success());
+    let clash_err = String::from_utf8_lossy(&clash_out.stderr);
+    assert!(clash_err.contains("file already exists"), "{clash_err}");
+    let list_after = stdout(&ok(ord.run_in_process(["file", "list"])));
+    assert!(
+        !list_after.lines().any(|l| l == "README.md"),
+        "{list_after}"
+    );
+
+    // 3. Creating SRC/new.rs canonicalizes ancestor directory to src/new.rs.
+    let nested_create = b"--- /dev/null\n+++ b/SRC/new.rs\n@@ -0,0 +1 @@\n+pub fn b() {}\n";
+    ok(run_stdin(&ord, &["apply", "-"], nested_create));
+    let list_nested = stdout(&ok(ord.run_in_process(["file", "list"])));
+    assert!(
+        list_nested.lines().any(|l| l == "src/new.rs"),
+        "{list_nested}"
+    );
+    assert!(
+        !list_nested.lines().any(|l| l == "SRC/new.rs"),
+        "{list_nested}"
+    );
+
+    // 4. Case-only rename readme.md -> README.md succeeds cleanly.
+    let case_rename = b"diff --git a/readme.md b/README.md\nsimilarity index 100%\nrename from readme.md\nrename to README.md\n";
+    ok(run_stdin(&ord, &["apply", "-"], case_rename));
+    let list_ren = stdout(&ok(ord.run_in_process(["file", "list"])));
+    assert!(list_ren.lines().any(|l| l == "README.md"), "{list_ren}");
+    assert!(!list_ren.lines().any(|l| l == "readme.md"), "{list_ren}");
+
+    // 5. Agent scope blocks case-variant bypass of --deny-path src/secrets/** (apply and --check).
+    let bypass_patch = ord.dir().join("bypass.patch");
+    fs::write(
+        &bypass_patch,
+        "--- a/src/SECRETS/key.txt\n+++ b/src/SECRETS/key.txt\n@@ -1 +1 @@\n-top-secret\n+leaked\n",
+    )
+    .unwrap();
+    let ord_bin = binary();
+    for extra in [&[][..], &["--check"][..]] {
+        let mut cmd_args = vec![
+            "agent",
+            "--name",
+            "case-bot",
+            "--scope",
+            "src/**",
+            "--deny-path",
+            "src/secrets/**",
+            "--",
+            ord_bin.to_str().unwrap(),
+            "apply",
+        ];
+        cmd_args.extend_from_slice(extra);
+        cmd_args.push(bypass_patch.to_str().unwrap());
+        let out = ord.run(cmd_args);
+        assert!(
+            !out.status.success(),
+            "expected case-variant scope bypass to fail"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("out of delegation scope"), "{err}");
+    }
+    assert_eq!(read(&ord, "src/secrets/key.txt"), b"top-secret\n");
+}
+
 fn extract_json_patch_fields(json: &str) -> String {
     let mut out = String::new();
     let mut rest = json;
