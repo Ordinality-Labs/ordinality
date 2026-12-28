@@ -565,3 +565,42 @@ fn classify_dir_usage_and_remove_tree_do_not_follow_windows_junctions() {
         "junction target must not be deleted by remove_dir_tree_no_follow"
     );
 }
+
+fn strip_sgr(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            let _ = chars.next();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn format_error_line_styles_hint_labels_and_preserves_plain_parity() {
+    let msg = "unknown config key 'ui.colr'\nhint: did you mean 'ui.color'? Run 'ord config list' to see supported configuration keys";
+    let colored = format_error_line(msg, true);
+    let plain = format_error_line(msg, false);
+    assert_eq!(
+        colored,
+        "\x1b[1;31mord:\x1b[0m unknown config key 'ui.colr'\n\x1b[1;36mhint:\x1b[0m did you mean 'ui.color'? Run 'ord config list' to see supported configuration keys"
+    );
+    assert_eq!(strip_sgr(&colored), plain);
+    assert!(!plain.as_bytes().contains(&0x1b));
+
+    let inline = "hint: on first line\nbody mentions hint: inline\nhint:no-space\nhint: styled";
+    let colored_inline = format_error_line(inline, true);
+    assert_eq!(
+        colored_inline,
+        "\x1b[1;31mord:\x1b[0m hint: on first line\nbody mentions hint: inline\nhint:no-space\n\x1b[1;36mhint:\x1b[0m styled"
+    );
+    assert_eq!(strip_sgr(&colored_inline), format_error_line(inline, false));
+}
