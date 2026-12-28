@@ -24,7 +24,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
 use crate::keys::{ensure_key_store_outside_repo, LazySigner, VerifiedKeyStore};
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
@@ -122,7 +122,7 @@ pub(crate) const RESOLVE_JSON_SCHEMA: &str = "pqvcs/resolve/v1";
 #[command(group(
     ArgGroup::new("mode")
         .required(false)
-        .args(["list", "show", "extract", "take", "mark_resolved", "tool"])
+        .args(["list", "show", "extract", "take", "mark_resolved", "tool", "cache_list", "cache_clear"])
 ))]
 pub struct ResolveArgs {
     /// Target revision to inspect or resolve (defaults to the working copy `@`).
@@ -130,11 +130,11 @@ pub struct ResolveArgs {
     pub revision: Option<String>,
 
     /// List all conflicted paths with their conflict kind, hunk counts, and sides.
-    #[arg(long, conflicts_with_all = ["show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths"])]
+    #[arg(long, conflicts_with_all = ["show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths", "cache_list", "cache_clear"])]
     pub list: bool,
 
     /// Show bounded inline diff3 conflict hunks (or non-text summaries) for conflicted paths.
-    #[arg(long, conflicts_with_all = ["list", "extract", "side", "take", "mark_resolved", "tool"])]
+    #[arg(long, conflicts_with_all = ["list", "extract", "side", "take", "mark_resolved", "tool", "cache_list", "cache_clear"])]
     pub show: bool,
 
     /// Write one side of a conflicted path to this destination without changing repository state.
@@ -142,7 +142,7 @@ pub struct ResolveArgs {
         long,
         value_name = "DEST",
         requires = "side",
-        conflicts_with_all = ["list", "show", "take", "mark_resolved", "tool", "all"]
+        conflicts_with_all = ["list", "show", "take", "mark_resolved", "tool", "all", "cache_list", "cache_clear"]
     )]
     pub extract: Option<PathBuf>,
 
@@ -151,11 +151,11 @@ pub struct ResolveArgs {
     pub side: Option<ConflictSideArg>,
 
     /// Resolve the given conflicted paths by taking this side (current/ours, after/base, before/theirs, side-<N>, or base-<N>).
-    #[arg(long, value_name = "SIDE", conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool"])]
+    #[arg(long, value_name = "SIDE", conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool", "cache_list", "cache_clear"])]
     pub take: Option<ConflictSideArg>,
 
     /// Resolve the given conflicted paths using their current on-disk state.
-    #[arg(long, conflicts_with_all = ["list", "show", "extract", "side", "take", "tool"])]
+    #[arg(long, conflicts_with_all = ["list", "show", "extract", "side", "take", "tool", "cache_list", "cache_clear"])]
     pub mark_resolved: bool,
 
     /// Allow --mark-resolved when a text file still contains Ordinality conflict markers.
@@ -168,9 +168,17 @@ pub struct ResolveArgs {
         value_name = "TOOL",
         num_args = 0..=1,
         default_missing_value = "",
-        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved", "json"]
+        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved", "json", "cache_list", "cache_clear"]
     )]
     pub tool: Option<String>,
+
+    /// List locally cached conflict resolutions stored under `.ord/resolution-cache/`.
+    #[arg(long, conflicts_with_all = ["revision", "list", "show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths", "dry_run", "cache_clear"])]
+    pub cache_list: bool,
+
+    /// Clear all locally cached conflict resolutions under `.ord/resolution-cache/`.
+    #[arg(long, conflicts_with_all = ["revision", "list", "show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths", "dry_run", "cache_list"])]
+    pub cache_clear: bool,
 
     /// Target all conflicted paths in the targeted revision.
     #[arg(long, conflicts_with_all = ["list", "extract", "side", "paths"])]
@@ -190,6 +198,12 @@ pub struct ResolveArgs {
 
 /// Inspects or resolves conflicts in the working copy or a targeted revision.
 pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.cache_list {
+        return cache::list_cache(ctx, ctx.is_json());
+    }
+    if args.cache_clear {
+        return cache::clear_cache(ctx, ctx.is_json());
+    }
     let rev_expr = args.revision.as_deref();
     if args.list {
         return list_conflicts(ctx, rev_expr, ctx.is_json());
@@ -370,6 +384,7 @@ struct RewritePlan {
 
 struct PreparedResolution {
     resolved_details: Vec<(Vec<u8>, String)>,
+    cache_entries: Vec<cache::PendingCacheEntry>,
     rewrite: RewritePlan,
 }
 
@@ -731,20 +746,20 @@ fn apply_resolution(
 
         let mut target_flat = target.flat;
         let mut resolved_details = Vec::with_capacity(resolved_paths.len());
+        let mut cache_entries = Vec::with_capacity(resolved_paths.len());
         let rewrite = repo.with_store_batch(|batch| {
             for path in &resolved_paths {
                 let entry = conflicts
                     .get(path)
                     .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
+                let conflict = load_conflict(&repo, &entry.target)?;
                 let how = match mode {
                     ResolutionMode::Take(side_arg) => {
-                        let conflict = load_conflict(&repo, &entry.target)?;
                         let side = select_side(&conflict, side_arg, path)?;
                         apply_conflict_side(batch, &mut target_flat, path, side)?;
                         format!("took {}", side_arg.label_for_origin(conflict.origin))
                     }
                     ResolutionMode::MarkResolved { allow_markers } => {
-                        let conflict = load_conflict(&repo, &entry.target)?;
                         apply_disk_state(
                             &repo,
                             batch,
@@ -757,6 +772,12 @@ fn apply_resolution(
                         "marked resolved".to_owned()
                     }
                 };
+                let cached = cache::extract_cached_resolution(batch, &target_flat, path)?;
+                cache_entries.push(cache::PendingCacheEntry {
+                    conflict,
+                    path: path.clone(),
+                    resolution: cached,
+                });
                 resolved_details.push((path.clone(), how));
             }
 
@@ -772,54 +793,26 @@ fn apply_resolution(
         })?;
         Ok(PreparedResolution {
             resolved_details,
+            cache_entries,
             rewrite,
         })
     })();
 
     let PreparedResolution {
         resolved_details,
+        cache_entries,
         rewrite,
     } = result.map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
 
-    let needs_checkout = rewrite.old_wc_tree != rewrite.new_wc_tree;
-    let op_kind = if rewrite.created.len() == 1 {
-        op_type::RESTORE
-    } else {
-        op_type::REBASE
-    };
-    let op = (|| {
-        if needs_checkout {
-            checkout::begin(&repo, &rewrite.old_wc_tree, &rewrite.new_wc_tree)?;
-        }
-        record(
-            &repo,
-            &mut idx,
-            signer.resolve()?,
-            op_kind,
-            &rewrite.next_view,
-            &rewrite.created,
-            None,
-        )
-    })()
-    .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
-    let checkout_report = if needs_checkout {
-        let (report, wc_state) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
-            &rewrite.old_wc_tree,
-            &rewrite.new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
+    let (op, checkout_report) = execute_rewrite_tx(&repo, &mut idx, &signer, &rewrite, &mut bridge)
+        .map_err(|err| {
+            if matches!(err, CliError::RecordedThenFailed { .. }) {
+                err
+            } else {
+                after_snapshot(snapshot_op.as_ref(), err)
+            }
         })?;
-        bridge.set_wc_state(wc_state);
-        Some(report)
-    } else {
-        None
-    };
+    cache::record_entries_best_effort(&repo, &cache_entries);
 
     if as_json {
         let out = json_output::format_apply_json(
@@ -1142,8 +1135,9 @@ fn commit_tool_resolution(
         }
     }
 
+    let conflict = load_conflict(&repo, expected_conflict_id)?;
     let mut target_flat = target.flat;
-    let rewrite = repo.with_store_batch(|batch| {
+    let (rewrite, file_target) = repo.with_store_batch(|batch| {
         let file_target = store_file(
             batch,
             repo.config().hash,
@@ -1154,57 +1148,35 @@ fn commit_tool_resolution(
             path.to_vec(),
             Entry {
                 kind: resolved_kind,
-                target: file_target,
+                target: file_target.clone(),
             },
         );
 
         let target_tree = build_tree(batch, &target_flat)?;
-        rewrite_and_replay_in(
+        let rewrite = rewrite_and_replay_in(
             &repo,
             batch,
             &target.view,
             &target.rev_id,
             &target.change,
             target_tree,
-        )
+        )?;
+        Ok((rewrite, file_target))
     })?;
 
-    let needs_checkout = rewrite.old_wc_tree != rewrite.new_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &rewrite.old_wc_tree, &rewrite.new_wc_tree)?;
-    }
-    let op_kind = if rewrite.created.len() == 1 {
-        op_type::RESTORE
-    } else {
-        op_type::REBASE
-    };
-    let op = record(
+    let (op, checkout_report) =
+        execute_rewrite_tx(&repo, &mut idx, &signer, &rewrite, &mut bridge)?;
+    cache::record_entries_best_effort(
         &repo,
-        &mut idx,
-        signer.resolve()?,
-        op_kind,
-        &rewrite.next_view,
-        &rewrite.created,
-        None,
-    )?;
-    let checkout_report = if needs_checkout {
-        let (report, wc_state) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
-            &rewrite.old_wc_tree,
-            &rewrite.new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
-        bridge.set_wc_state(wc_state);
-        Some(report)
-    } else {
-        None
-    };
+        &[cache::PendingCacheEntry {
+            conflict,
+            path: path.to_vec(),
+            resolution: pqvcs_cli_wc::wc::resolution_cache::CachedResolution::Entry(Entry {
+                kind: resolved_kind,
+                target: file_target,
+            }),
+        }],
+    );
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(|source| {
         CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -1212,6 +1184,50 @@ fn commit_tool_resolution(
         }
     })?;
     Ok((rewrite.resolved_id, checkout_report))
+}
+
+fn execute_rewrite_tx(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl crate::keys::SignerProvider + ?Sized),
+    rewrite: &RewritePlan,
+    bridge: &mut super::BridgeContext,
+) -> Result<(ObjectId, Option<checkout::CheckoutReport>), CliError> {
+    let needs_checkout = rewrite.old_wc_tree != rewrite.new_wc_tree;
+    let op_kind = if rewrite.created.len() == 1 {
+        op_type::RESTORE
+    } else {
+        op_type::REBASE
+    };
+    let batch = repo.store().batch();
+    batch.put(&rewrite.next_view.encode()?)?;
+    let tx_result = checkout::execute_transaction(
+        repo,
+        idx,
+        signer,
+        checkout::CheckoutTx {
+            from: &rewrite.old_wc_tree,
+            to: &rewrite.new_wc_tree,
+            ops: &[PendingOp {
+                op_type: op_kind,
+                view: &rewrite.next_view,
+                created: &rewrite.created,
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
+    )?;
+    if let Some(wc_state) = tx_result.wc_state {
+        bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_result.cached_trees {
+        bridge.set_cached_trees(cached_trees);
+    }
+    Ok((tx_result.op, needs_checkout.then_some(tx_result.report)))
 }
 
 fn rewrite_and_replay_in(
@@ -1543,45 +1559,7 @@ fn check_disk_markers(repo: &Repo, path: &[u8]) -> Result<(), CliError> {
     Ok(())
 }
 
-#[derive(Default)]
-struct ConflictDirSides {
-    sides: Vec<BTreeMap<Vec<u8>, Entry>>,
-}
-
-impl ConflictDirSides {
-    fn side_kinds(&self, path: &[u8]) -> ConflictSideKinds {
-        ConflictSideKinds::from_kinds(self.sides.iter().map(|tree| tree.get(path).map(|e| e.kind)))
-    }
-}
-
-fn flatten_conflict_dir_side(
-    store: &dyn ObjectStore,
-    prefix: &[u8],
-    side: &pqvcs_kernel::history::ConflictSide,
-) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
-    let mut out = BTreeMap::new();
-    if let (Some(EntryKind::Directory), Some(tree_id)) = (side.kind, &side.target) {
-        let tree = Tree::decode(&store.get(tree_id)?).map_err(KernelError::from)?;
-        let mut rel_map = BTreeMap::new();
-        flatten(store, &tree, &mut rel_map, None, EmptyDirs::Omit)?;
-        for (rel, entry) in rel_map {
-            out.insert(join(prefix, &rel), entry);
-        }
-    }
-    Ok(out)
-}
-
-fn flatten_conflict_dir_sides(
-    store: &dyn ObjectStore,
-    prefix: &[u8],
-    conflict: &MultiConflict,
-) -> Result<ConflictDirSides, CliError> {
-    let mut sides = Vec::with_capacity(conflict.adds.len().saturating_add(conflict.bases.len()));
-    for side in conflict.adds.iter().chain(conflict.bases.iter()) {
-        sides.push(flatten_conflict_dir_side(store, prefix, side)?);
-    }
-    Ok(ConflictDirSides { sides })
-}
+use cache::{flatten_conflict_dir_sides, ConflictDirSides};
 
 fn apply_disk_state(
     repo: &Repo,
@@ -1794,6 +1772,7 @@ fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
     s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
+mod cache;
 mod dry_run;
 mod extract;
 use extract::{

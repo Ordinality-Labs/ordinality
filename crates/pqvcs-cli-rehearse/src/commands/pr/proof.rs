@@ -391,8 +391,10 @@ fn check_proof_file(
                     let candidate = objects_dir.join("sha384").join(shard).join(rest);
                     if let Ok(BoundedFile::Bytes(obj_bytes)) =
                         regular_file::read_bounded(&candidate, PCC_MAX_BYTES as u64)
+                        && let Ok(decoded) =
+                            pqvcs_kernel::store::decode_loose_sha384_hex(&hex_id, obj_bytes)
                     {
-                        objects.insert(object_id, obj_bytes);
+                        objects.insert(object_id, decoded);
                     }
                 }
             }
@@ -470,8 +472,10 @@ fn verify_proof_file(
                     let candidate = objects_dir.join("sha384").join(shard).join(rest);
                     if let Ok(BoundedFile::Bytes(obj_bytes)) =
                         regular_file::read_bounded(&candidate, PCC_MAX_BYTES as u64)
+                        && let Ok(decoded) =
+                            pqvcs_kernel::store::decode_loose_sha384_hex(&hex_id, obj_bytes)
                     {
-                        objects.insert(object_id, obj_bytes);
+                        objects.insert(object_id, decoded);
                     }
                 }
             }

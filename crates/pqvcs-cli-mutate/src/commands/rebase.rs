@@ -26,7 +26,7 @@ use super::RunContext;
 use crate::error::CliError;
 use crate::json;
 use crate::keys::LazySigner;
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
@@ -38,6 +38,7 @@ use pqvcs_cli_engine::commands::integrate::{
     load_change_cached, load_current_view, parents_tree, reachable_children_cached,
     resolve_revisions, resolve_single, rev_prefix, topo_sort_cached,
 };
+use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
 
 /// Stable schema tag for `ord rebase --json` payloads.
 pub(crate) const REBASE_JSON_SCHEMA: &str = "pqvcs/rebase/v1";
@@ -117,6 +118,9 @@ pub struct RebaseArgs {
     /// Show what rebase would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
+    #[arg(long = "no-reuse-resolutions")]
+    pub no_reuse_resolutions: bool,
 }
 
 pub(super) struct RebasePlan {
@@ -126,6 +130,7 @@ pub(super) struct RebasePlan {
     created: Vec<ObjectId>,
     rebased_count: usize,
     conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
+    auto_resolved_paths: Vec<Vec<u8>>,
 }
 
 /// Rebases revisions onto one or more destination revisions, splices them into
@@ -200,6 +205,7 @@ pub(super) fn emit_noop_rebase(
                 obj.field_u64("rebased_count", 0);
                 obj.field_array("created_revisions", |_| {});
                 obj.field_array("conflicts", |_| {});
+                obj.field_array("auto_resolved", |_| {});
             });
         });
         return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op, e));
@@ -217,41 +223,42 @@ pub(super) fn record_and_emit_rebase_plan(
     plan: RebasePlan,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
-    let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
-    if needs_checkout {
-        checkout::begin(repo, &plan.old_wc_tree, &plan.new_wc_tree)
-            .map_err(|e| after_snapshot(snapshot_op, e))?;
-    }
-
-    let resolved_signer = signer
-        .resolve()
-        .map_err(|e| after_snapshot(snapshot_op, e))?;
-    let op = record(
+    let batch = repo.store().batch();
+    let _ = batch
+        .put(&plan.next_view.encode()?)
+        .map_err(|e| after_snapshot(snapshot_op, e.into()))?;
+    let pending_op = PendingOp {
+        op_type: op_type::REBASE,
+        view: &plan.next_view,
+        created: &plan.created,
+        second_input: None,
+    };
+    let tx_res = checkout::execute_transaction(
         repo,
         idx,
-        resolved_signer,
-        op_type::REBASE,
-        &plan.next_view,
-        &plan.created,
-        None,
+        signer,
+        checkout::CheckoutTx {
+            from: &plan.old_wc_tree,
+            to: &plan.new_wc_tree,
+            ops: std::slice::from_ref(&pending_op),
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: None,
+            skip_checkout: plan.old_wc_tree == plan.new_wc_tree,
+        },
     )
-    .map_err(|e| after_snapshot(snapshot_op, e))?;
-
-    if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
-            repo,
-            idx,
-            signer,
-            &plan.old_wc_tree,
-            &plan.new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    .map_err(|error| match error {
+        CliError::RecordedThenFailed { .. } => error,
+        other => after_snapshot(snapshot_op, other),
+    })?;
+    if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
     }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
+    }
+    let op = tx_res.op;
 
     let next_wc = repo
         .workspace_working_copy(&plan.next_view)
@@ -287,6 +294,11 @@ pub(super) fn record_and_emit_rebase_plan(
                         });
                     }
                 });
+                obj.field_array("auto_resolved", |arr| {
+                    for p in &plan.auto_resolved_paths {
+                        arr.str(&String::from_utf8_lossy(p));
+                    }
+                });
             });
         });
         return super::finish_with_context(repo, idx, signer, Some(bridge))
@@ -306,6 +318,12 @@ pub(super) fn record_and_emit_rebase_plan(
             "revisions"
         }
     );
+    for path in &plan.auto_resolved_paths {
+        out.push_str(&format!(
+            "auto-resolved {} from cache\n",
+            crate::display::escape(path)
+        ));
+    }
     if !plan.conflicted_revs.is_empty() {
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
@@ -364,6 +382,11 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                             });
                         }
                     });
+                    obj.field_array("auto_resolved", |arr| {
+                        for p in &plan.auto_resolved_paths {
+                            arr.str(&String::from_utf8_lossy(p));
+                        }
+                    });
                     write_wc_diff_fields(obj, &wc_diff);
                 });
             });
@@ -380,6 +403,12 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         );
         let style = ctx.presentation().style();
+        for path in &plan.auto_resolved_paths {
+            out.push_str(&format!(
+                "would auto-resolve {} from cache\n",
+                crate::display::escape(path)
+            ));
+        }
         out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
@@ -445,9 +474,11 @@ fn compute_rebase(
     }
 
     let now = SystemClock.now();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), args.no_reuse_resolutions);
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
+    let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
 
     if let Some(rev_expr) = args.revision.as_deref() {
         let target = resolve_single(repo, store, idx, view, rev_expr)?;
@@ -479,19 +510,21 @@ fn compute_rebase(
                 }
             }
             let new_parents = dedup_preserving_order(new_parents);
-            let (new_id, conflicts) = replay_revision(
+            let (new_id, conflicts, auto_resolved) = replay_revision_with_cache(
                 &mut cache,
                 hash_alg,
                 &desc_id,
                 desc_change,
                 new_parents,
                 now,
+                res_cache.as_ref(),
             )?;
             rewritten.insert(desc_id, new_id.clone());
             created.push(new_id.clone());
             if !conflicts.is_empty() {
                 conflicted_revs.push((new_id, conflicts));
             }
+            auto_resolved_paths.extend(auto_resolved);
         }
 
         // Phase 2: rebase `target` itself onto the (possibly rewritten) destinations.
@@ -501,19 +534,21 @@ fn compute_rebase(
                 .map(|d| rewritten.get(d).cloned().unwrap_or_else(|| d.clone()))
                 .collect(),
         );
-        let (new_target_id, conflicts) = replay_revision(
+        let (new_target_id, conflicts, auto_resolved) = replay_revision_with_cache(
             &mut cache,
             hash_alg,
             &target,
             &target_change,
             mapped_dests,
             now,
+            res_cache.as_ref(),
         )?;
         rewritten.insert(target, new_target_id.clone());
         created.push(new_target_id.clone());
         if !conflicts.is_empty() {
             conflicted_revs.push((new_target_id, conflicts));
         }
+        auto_resolved_paths.extend(auto_resolved);
     } else if let Some(src_expr) = args.source.as_deref() {
         let source = resolve_single(repo, store, idx, view, src_expr)?;
         let mut to_rebase = descendants_of_target_cached(store, view, &source, &mut changes)?;
@@ -545,9 +580,11 @@ fn compute_rebase(
             &roots,
             &destinations,
             now,
+            res_cache.as_ref(),
             &mut rewritten,
             &mut created,
             &mut conflicted_revs,
+            &mut auto_resolved_paths,
         )?;
     } else {
         let branch_expr = args.branch.as_deref().unwrap_or("@");
@@ -606,13 +643,25 @@ fn compute_rebase(
             &roots,
             &destinations,
             now,
+            res_cache.as_ref(),
             &mut rewritten,
             &mut created,
             &mut conflicted_revs,
+            &mut auto_resolved_paths,
         )?;
     }
 
-    build_rebase_plan(repo, store, view, &rewritten, created, conflicted_revs)
+    auto_resolved_paths.sort();
+    auto_resolved_paths.dedup();
+    build_rebase_plan(
+        repo,
+        store,
+        view,
+        &rewritten,
+        created,
+        conflicted_revs,
+        auto_resolved_paths,
+    )
 }
 
 pub(super) fn build_rebase_plan(
@@ -622,6 +671,7 @@ pub(super) fn build_rebase_plan(
     rewritten: &HashMap<ObjectId, ObjectId>,
     created: Vec<ObjectId>,
     conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
+    auto_resolved_paths: Vec<Vec<u8>>,
 ) -> Result<Option<RebasePlan>, CliError> {
     let empty_fallbacks = HashMap::new();
     build_rebase_plan_with_fallbacks(
@@ -633,6 +683,7 @@ pub(super) fn build_rebase_plan(
         None,
         created,
         conflicted_revs,
+        auto_resolved_paths,
     )
 }
 
@@ -646,6 +697,7 @@ pub(super) fn build_rebase_plan_with_fallbacks(
     wc_override: Option<ObjectId>,
     created: Vec<ObjectId>,
     conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
+    auto_resolved_paths: Vec<Vec<u8>>,
 ) -> Result<Option<RebasePlan>, CliError> {
     if created.is_empty() {
         return Ok(None);
@@ -695,6 +747,7 @@ pub(super) fn build_rebase_plan_with_fallbacks(
         created,
         rebased_count,
         conflicted_revs,
+        auto_resolved_paths,
     }))
 }
 
@@ -707,9 +760,11 @@ fn replay_set(
     roots: &HashSet<ObjectId>,
     destinations: &[ObjectId],
     now: u64,
+    resolution_cache: Option<&ResolutionCache>,
     rewritten: &mut HashMap<ObjectId, ObjectId>,
     created: &mut Vec<ObjectId>,
     conflicted_revs: &mut Vec<(ObjectId, Vec<Vec<u8>>)>,
+    auto_resolved_paths: &mut Vec<Vec<u8>>,
 ) -> Result<(), CliError> {
     for rev_id in order {
         let change = load_change_cached(cache.store(), rev_id, changes)?;
@@ -724,13 +779,21 @@ fn replay_set(
                     .collect(),
             )
         };
-        let (new_id, conflicts) =
-            replay_revision(cache, hash_alg, rev_id, change, new_parents, now)?;
+        let (new_id, conflicts, auto_resolved) = replay_revision_with_cache(
+            cache,
+            hash_alg,
+            rev_id,
+            change,
+            new_parents,
+            now,
+            resolution_cache,
+        )?;
         rewritten.insert(rev_id.clone(), new_id.clone());
         created.push(new_id.clone());
         if !conflicts.is_empty() {
             conflicted_revs.push((new_id, conflicts));
         }
+        auto_resolved_paths.extend(auto_resolved);
     }
     Ok(())
 }
@@ -743,21 +806,41 @@ pub(crate) fn replay_revision(
     new_parents: Vec<ObjectId>,
     now: u64,
 ) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
+    let (new_id, conflicts, _) =
+        replay_revision_with_cache(cache, hash_alg, old_id, old_change, new_parents, now, None)?;
+    Ok((new_id, conflicts))
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn replay_revision_with_cache(
+    cache: &mut TreeCache<'_>,
+    hash_alg: HashAlgorithm,
+    old_id: &ObjectId,
+    old_change: &Change,
+    new_parents: Vec<ObjectId>,
+    now: u64,
+    resolution_cache: Option<&ResolutionCache>,
+) -> Result<(ObjectId, Vec<Vec<u8>>, Vec<Vec<u8>>), CliError> {
     let old_parent_tree =
         parents_tree(cache, hash_alg, &old_change.parents, ConflictOrigin::Rebase)?.tree;
     let new_parent_res = parents_tree(cache, hash_alg, &new_parents, ConflictOrigin::Rebase)?;
-    let (new_tree, conflicts) = if old_parent_tree == new_parent_res.tree {
-        (old_change.tree.clone(), new_parent_res.conflicts)
+    let (new_tree, conflicts, auto_resolved) = if old_parent_tree == new_parent_res.tree {
+        (
+            old_change.tree.clone(),
+            new_parent_res.conflicts,
+            Vec::new(),
+        )
     } else {
-        let merged = tree_merge::merge_trees_with_cache(
+        let merged = tree_merge::merge_trees_with_resolution_cache(
             cache,
             hash_alg,
             &old_parent_tree,
             &new_parent_res.tree,
             &old_change.tree,
             ConflictOrigin::Rebase,
+            resolution_cache,
         )?;
-        (merged.tree, merged.conflicts)
+        (merged.tree, merged.conflicts, merged.auto_resolved)
     };
 
     let new_change = Change {
@@ -769,5 +852,5 @@ pub(crate) fn replay_revision(
         time: now,
     };
     let new_id = cache.store().put(&new_change.encode()?)?;
-    Ok((new_id, conflicts))
+    Ok((new_id, conflicts, auto_resolved))
 }

@@ -11,7 +11,9 @@ use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::{DecodeError, KernelError};
+#[cfg(test)]
+use pqvcs_kernel::DecodeError;
+use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::wc::portable::NameFolding;
@@ -24,17 +26,21 @@ const MAX_PATH_BYTES: usize = 128 << 20;
 const MAX_DEPTH: usize = 256;
 /// Default maximum number of decoded trees (and object-kind probes) retained
 /// in a single [`TreeCache`] instance before least-recently-used eviction.
-const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
+pub(super) const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
 /// Default maximum number of subtree [`TreeStats`] entries retained in a single
 /// [`TreeCache`] instance before least-recently-used eviction.
-const DEFAULT_STATS_CACHE_CAPACITY: usize = 65_536;
+pub(super) const DEFAULT_STATS_CACHE_CAPACITY: usize = 65_536;
 /// Default maximum number of subtree conflict summaries retained in a single
 /// [`TreeCache`] instance before least-recently-used eviction.
-const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
+pub(super) const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 
 mod budget;
 pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
 mod prefetch;
+mod stats_index;
+#[cfg(test)]
+pub(crate) use stats_index::TREE_STATS_CACHE_FILE;
+pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex};
 
 /// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
 /// DAG budget validation before performing per-path I/O.
@@ -43,66 +49,6 @@ pub struct TreeStats {
     pub(crate) entries: usize,
     pub(crate) path_bytes: usize,
     pub(crate) max_depth: usize,
-}
-
-impl TreeStats {
-    /// Merges one entry (and optional child subtree stats) into this node's stats.
-    pub fn add_entry(&mut self, name_len: usize, child: Option<Self>) -> Result<(), CliError> {
-        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
-        if let Some(child) = child {
-            let child_depth = child
-                .max_depth
-                .checked_add(1)
-                .filter(|&d| d < MAX_DEPTH)
-                .ok_or_else(|| exceeded("working-copy tree depth limit"))?;
-            if child_depth > self.max_depth {
-                self.max_depth = child_depth;
-            }
-        }
-        self.entries = self
-            .entries
-            .checked_add(1)
-            .filter(|&n| n <= MAX_ENTRIES)
-            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
-        self.path_bytes = self
-            .path_bytes
-            .checked_add(name_len)
-            .filter(|&n| n <= MAX_PATH_BYTES)
-            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
-        if let Some(child) = child {
-            self.entries = self
-                .entries
-                .checked_add(child.entries)
-                .filter(|&n| n <= MAX_ENTRIES)
-                .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
-            self.path_bytes = child
-                .entries
-                .checked_mul(name_len.saturating_add(1))
-                .and_then(|extra| extra.checked_add(child.path_bytes))
-                .and_then(|total| self.path_bytes.checked_add(total))
-                .filter(|&n| n <= MAX_PATH_BYTES)
-                .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
-        }
-        Ok(())
-    }
-
-    /// Validates these stats when mounted at `depth` and `prefix_len`.
-    pub fn check_at(self, depth: usize, prefix_len: usize) -> Result<(), CliError> {
-        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
-        if depth.saturating_add(self.max_depth) >= MAX_DEPTH {
-            return Err(exceeded("working-copy tree depth limit").into());
-        }
-        if self.entries > MAX_ENTRIES {
-            return Err(exceeded("working-copy tree entry limit").into());
-        }
-        let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
-        self.entries
-            .checked_mul(sep_prefix_len)
-            .and_then(|extra| extra.checked_add(self.path_bytes))
-            .filter(|&n| n <= MAX_PATH_BYTES)
-            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
-        Ok(())
-    }
 }
 
 /// Controls whether empty directories are omitted or kept during tree flattening.
@@ -339,8 +285,9 @@ pub struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
     kinds: BoundedLruMap<Option<ObjectKind>>,
-    stats: BoundedLruMap<Option<TreeStats>>,
-    conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
+    pub(super) stats: BoundedLruMap<Option<TreeStats>>,
+    stats_dirty: bool,
+    pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
     blobs: HashMap<ObjectId, Rc<[u8]>>,
     blob_bytes: usize,
     blob_budget: usize,
@@ -377,6 +324,7 @@ impl<'a> TreeCache<'a> {
             trees: BoundedLruMap::new(max_entries),
             kinds: BoundedLruMap::new(max_entries),
             stats: BoundedLruMap::new(max_entries),
+            stats_dirty: false,
             conflict_summaries: BoundedLruMap::new(max_entries),
             blobs: HashMap::new(),
             blob_bytes: 0,
@@ -398,6 +346,7 @@ impl<'a> TreeCache<'a> {
             trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             kinds: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             stats: BoundedLruMap::new(DEFAULT_STATS_CACHE_CAPACITY),
+            stats_dirty: false,
             conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
             blobs: HashMap::new(),
             blob_bytes: 0,
@@ -408,7 +357,7 @@ impl<'a> TreeCache<'a> {
     }
 
     pub(super) fn insert_stats(&mut self, id: ObjectId, stats: Option<TreeStats>) {
-        self.stats.insert(id, stats);
+        self.record_computed_stats(id, stats);
     }
 
     pub(super) fn conflict_summary(&mut self, id: &ObjectId) -> Option<SubtreeConflictSummary> {
@@ -459,22 +408,6 @@ impl<'a> TreeCache<'a> {
     /// Peak total decoded [`Blob`] bytes observed in the handoff cache.
     pub fn peak_blob_bytes(&self) -> usize {
         self.peak_blob_bytes
-    }
-
-    pub(super) fn from_cached_trees(store: &'a dyn ObjectStore, cached: CachedTrees) -> Self {
-        let mut cache = Self::new(store);
-        cache.trees = cached.trees;
-        cache.stats = cached.stats;
-        cache.conflict_summaries = cached.conflict_summaries;
-        cache
-    }
-
-    pub(super) fn into_cached_trees_inner(self) -> CachedTrees {
-        CachedTrees {
-            trees: self.trees,
-            stats: self.stats,
-            conflict_summaries: self.conflict_summaries,
-        }
     }
 
     /// Returns the underlying object store backing this cache.
@@ -703,6 +636,7 @@ impl<'a> TreeCache<'a> {
             prefix.len(),
             tree.entries().iter().map(|entry| entry.name.len()),
         )?;
+        self.prefetch_dir_entries(tree.entries());
         let child_depth = depth.saturating_add(1);
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
@@ -797,6 +731,7 @@ impl<'a> TreeCache<'a> {
         F: FnMut(Vec<u8>, TreeDiffEntry),
     {
         budget.check_depth(depth)?;
+        self.prefetch_diff_trees(old, new);
         let child_depth = depth.saturating_add(1);
         let mut old_entries = old.entries().iter().peekable();
         let mut new_entries = new.entries().iter().peekable();
@@ -1274,6 +1209,7 @@ impl<'a> TreeCache<'a> {
         budget: &mut TreeBudget,
     ) -> Result<Option<TreeStats>, CliError> {
         budget.enter(tree, prefix)?;
+        self.prefetch_dir_entries(tree.entries());
         let mut stats = Some(TreeStats::default());
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
@@ -1589,6 +1525,7 @@ impl<'a> TreeCache<'a> {
             prefix.len(),
             tree.entries().iter().map(|entry| entry.name.len()),
         )?;
+        self.prefetch_dirs_not_excluded(tree, prefix, excluded_prefixes);
         let child_depth = depth.saturating_add(1);
         let mut has_leaf = false;
         for entry in tree.entries() {
@@ -1651,6 +1588,8 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod budget_memo_tests;
+#[cfg(test)]
+mod delta_budget_tests;
 mod patch;
 mod splice;
 #[cfg(test)]

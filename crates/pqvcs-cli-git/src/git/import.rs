@@ -11,7 +11,6 @@ use pqvcs_kernel::git::{
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, TreeEntry, View};
-use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -33,7 +32,7 @@ use super::{
 use crate::bridge_context::{set_mapping_or_sync_point, BridgeContextGitExt};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
-use pqvcs_cli_core::ops::{record, OpIndex};
+use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::state::{Entry, PathState, WcState};
 use pqvcs_cli_core::wc::tree::{validate_ord_tree_budget_cached, TreeBudget, TreeCache};
@@ -44,6 +43,7 @@ pub mod lazy;
 mod overlay_tree;
 #[doc(hidden)]
 pub mod probe;
+mod staged;
 #[doc(hidden)]
 pub mod tree_budget;
 #[doc(hidden)]
@@ -81,8 +81,8 @@ mod head;
 pub mod ref_state_cache;
 mod stale;
 use fast_files::{
-    copy_state, fast_files_state_with_mapping, load_cached_sync_point_with_bridge,
-    load_mapping_with_bridge, resolve_fast_state, FastFilesRead,
+    copy_state, load_cached_sync_point_with_bridge, load_mapping_with_bridge, resolve_fast_state,
+    try_fast_import, FastImportAttempt,
 };
 #[doc(hidden)]
 pub use stale::has_pending_import_with_mapping;
@@ -1262,21 +1262,21 @@ enum ImportOutcome {
     Synced(GitState, ImportSummary),
 }
 
-fn import_impl(
+fn stage_import_impl(
     repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
+    idx: &OpIndex,
+    object_store: &dyn ObjectStore,
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
     mut ctx: Option<&mut crate::bridge_context::BridgeContext>,
     policy: GitUnavailablePolicy,
-) -> Result<ImportOutcome, CliError> {
+) -> Result<staged::StageImportResult, CliError> {
     let colocated = match ctx.as_deref_mut() {
         Some(ctx) => ctx.is_colocated(repo),
         None => super::colocate::is_colocated(repo),
     };
     if !colocated {
-        return Ok(ImportOutcome::NotColocated);
+        return Ok(staged::StageImportResult::NotColocated);
     }
     let git_dirs = match ctx.as_deref_mut() {
         Some(ctx) => ctx.resolved_git_dirs(repo)?,
@@ -1305,49 +1305,30 @@ fn import_impl(
     let effective_sync = baseline
         .or_else(|| mapping.as_ref().and_then(Mapping::sync_point))
         .or(cached_sync.as_ref());
-    let mut fast_state = None;
-    let mut fast_fallback = None;
-    if baseline.is_none()
+    let (fast_state, fast_fallback) = if baseline.is_none()
         && let Some(bridge) = bridge_config
     {
-        match fast_files_state_with_mapping(
+        match try_fast_import(
             repo,
-            &git_dirs.git_dir,
-            &git_dirs.common_dir,
+            idx,
+            git_dirs,
             bridge.object_format,
+            publish.is_some(),
             mapping.as_ref(),
             effective_sync,
         ) {
-            FastFilesRead::State(state) => {
-                if effective_sync.is_some_and(|sync| same_state(repo, &state, sync)) {
-                    if publish.is_none() {
-                        ref_state_cache::refresh_if_needed(
-                            repo,
-                            idx,
-                            &git_dirs.git_dir,
-                            &git_dirs.common_dir,
-                            bridge.object_format,
-                        );
-                    }
-                    if let Some(ctx) = ctx.as_deref_mut() {
-                        set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
-                        ctx.set_git_state(state.clone());
-                    }
-                    return Ok(ImportOutcome::Synced(state, ImportSummary::default()));
+            FastImportAttempt::Synced(state) => {
+                if let Some(ctx) = ctx.as_deref_mut() {
+                    set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
+                    ctx.set_git_state(state.clone());
                 }
-                let dirs = (git_dirs.git_dir, git_dirs.common_dir);
-                fast_state = Some((dirs.0, dirs.1, bridge.object_format, state));
+                return Ok(staged::StageImportResult::AlreadySynced(state));
             }
-            FastFilesRead::Fallback {
-                git_dir,
-                common_dir,
-                format,
-            } => {
-                fast_fallback = Some((git_dir, common_dir, format));
-            }
-            FastFilesRead::Skipped => {}
+            FastImportAttempt::Continue { state, fallback } => (state, fallback),
         }
-    }
+    } else {
+        (None, None)
+    };
     let found = match (
         ctx.as_deref_mut().and_then(|c| c.take_git()),
         ctx.as_deref_mut().and_then(|c| c.take_config()),
@@ -1372,7 +1353,7 @@ fn import_impl(
                 "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",
                 unavailable.0
             ));
-            return Ok(ImportOutcome::Unavailable);
+            return Ok(staged::StageImportResult::Unavailable);
         }
         Err(CliError::GitOwnershipRefused(message)) => {
             if matches!(policy, GitUnavailablePolicy::Fail) {
@@ -1382,7 +1363,7 @@ fn import_impl(
                 "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
                 escape(message.trim().as_bytes())
             ));
-            return Ok(ImportOutcome::Unavailable);
+            return Ok(staged::StageImportResult::Unavailable);
         }
         Err(error) => return Err(error),
     };
@@ -1412,13 +1393,13 @@ fn import_impl(
             ctx.set_config(cfg);
             ctx.set_git_state(state.clone());
         }
-        return Ok(ImportOutcome::Synced(state, ImportSummary::default()));
+        return Ok(staged::StageImportResult::AlreadySynced(state));
     }
     if effective_sync.is_none()
         && state.refs.is_empty()
         && matches!(state.head, HeadState::Unborn(_))
     {
-        if let Some(ctx) = ctx.as_deref_mut() {
+        if let Some(ctx) = ctx {
             if let Some(mapping) = mapping {
                 ctx.set_mapping(idx, mapping);
             }
@@ -1426,15 +1407,23 @@ fn import_impl(
             ctx.set_config(cfg);
             ctx.set_git_state(state.clone());
         }
-        return Ok(ImportOutcome::Synced(state, ImportSummary::default()));
+        return Ok(staged::StageImportResult::AlreadySynced(state));
     }
     let mapping = match mapping {
         Some(mapping) => mapping,
         None => load_mapping_with_bridge(repo, idx, bridge_config)?,
     };
     let observed = copy_state(&state);
-    let batch = repo.store().batch();
-    let prepared = prepare_import(repo, &batch, idx, &mapping, &git, &cfg, &state, baseline)?;
+    let prepared = prepare_import(
+        repo,
+        object_store,
+        idx,
+        &mapping,
+        &git,
+        &cfg,
+        &state,
+        baseline,
+    )?;
     let summary = ImportSummary {
         commits: prepared.commits.len(),
         parked_refs: prepared
@@ -1469,52 +1458,22 @@ fn import_impl(
             prepared.revisions,
         )?
     };
-    let sync_id = store(&batch, &sync)?;
-    store(&batch, &prepared.view)?;
-    batch.finish()?;
-    let op_id = record(
-        repo,
-        idx,
-        signer.resolve()?,
-        op_type::GIT_IMPORT,
-        &prepared.view,
-        std::slice::from_ref(&sync_id),
-        None,
-    )?;
-    if publish.is_none() && baseline.is_none() {
-        head::reconcile_local_head_after_import(
-            repo,
-            &op_id,
-            &state.head,
-            &prepared.view,
-            prepared.adopted_git_head,
-        )?;
-    }
-    if let Some(wc_state) = prepared.wc_state {
-        wc_state.save(repo)?;
-        if let Some(ctx) = ctx.as_deref_mut() {
-            ctx.set_wc_state(wc_state);
-        }
-    }
-    for parked in &prepared.parked {
-        print_parked(repo, parked)?;
-    }
-    if baseline.is_none() && publish.is_none() {
-        ref_state_cache::refresh_after_write(
-            repo,
-            idx,
-            git.git_dir(),
-            git.common_dir(),
-            cfg.object_format,
-        );
-    }
-    if let Some(ctx) = ctx {
-        ctx.invalidate_mapping();
-        ctx.set_git(git);
-        ctx.set_config(cfg);
-        ctx.set_git_state(observed.clone());
-    }
-    Ok(ImportOutcome::Synced(observed, summary))
+    let sync_id = store(object_store, &sync)?;
+    let view_id = store(object_store, &prepared.view)?;
+    Ok(staged::StageImportResult::Staged(Box::new(
+        staged::StagedImportData {
+            view: prepared.view,
+            view_id,
+            sync_id,
+            wc_state: prepared.wc_state,
+            summary,
+            observed,
+            parked: prepared.parked,
+            adopted_git_head: prepared.adopted_git_head,
+            git,
+            cfg,
+        },
+    )))
 }
 
 fn outcome_to_summary(outcome: ImportOutcome) -> ImportSummary {
@@ -1563,6 +1522,9 @@ pub fn import_with_summary(
         GitUnavailablePolicy::WarnAndContinue,
     )?))
 }
+
+use self::staged::import_impl;
+pub(crate) use self::staged::stage_import_with_context_and_policy;
 
 /// Imports Git-side changes using the command's signer and the requested
 /// unavailability policy, populating `ctx` with any cached Git state.

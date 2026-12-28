@@ -51,8 +51,12 @@ python3 scripts/automation/storefront_sync.py --apply \
 ```
 
 To run the same reconciliation from GitHub Actions with an explicit approval
-gate, trigger **Actions -> Storefront Sync & Hygiene Remediation**
-(`.github/workflows/storefront-sync.yml`, `workflow_dispatch`-only):
+gate, first provision the `storefront-remediation` GitHub Environment once
+(**Settings -> Environments -> New environment -> `storefront-remediation`**)
+with required maintainer reviewers and an environment-scoped
+`STOREFRONT_SYNC_TOKEN` secret (admin/repository-settings + Pages + Discussions
++ branch deletion scope). Then trigger **Actions -> Storefront Sync & Hygiene
+Remediation** (`.github/workflows/storefront-sync.yml`, `workflow_dispatch`-only):
 
 1. The `plan` job always runs read-only (`--dry-run`) first and writes the
    preview to the job summary and dry-run artifact.
@@ -84,7 +88,12 @@ zero-install browser walkthrough deployed from `docs/prototypes/` by
 > **Workflow least-privilege guardrail:** Once GitHub Pages is enabled with
 > GitHub Actions as the build source in repository settings, do **not** add
 > `pages: write` to the `build` job in `.github/workflows/pages.yml`; keep
-> `pages: write` scoped strictly to the `deploy` job.
+> `pages: write` scoped strictly to the `deploy` job. Before calling
+> `actions/configure-pages`, the read-only `build` job runs
+> `scripts/automation/check_pages_enabled.py` (`GET /repos/{owner}/{repo}`) so
+> `push` and `workflow_dispatch` runs fail loudly with a step-summary
+> remediation notice if GitHub Pages is disabled instead of silently skipping
+> deployment with a green check.
 
 ```bash
 # Enable GitHub Pages with GitHub Actions as the build source.
@@ -187,7 +196,7 @@ Expected output confirms:
 - `"has_discussions": true` with `/discussions` returning HTTP 200
 - `"delete_branch_on_merge": true`
 - all curated preview-honest topics above
-- `"health_percentage": 100` with `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE.md` (for GitHub `/community/profile` parity), and the structured YAML/Markdown templates under `.github/ISSUE_TEMPLATE/` detected on `main`
+- `"health_percentage": 100` with `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE.md` (for GitHub `/community/profile` parity), the structured YAML/Markdown templates under `.github/ISSUE_TEMPLATE/` detected on `main`, and reported-content moderation enabled (`content_reports_enabled: true` under **Settings -> Moderation -> Reported content** if GitHub reports `87` with all community files present)
 
 ---
 
@@ -367,12 +376,16 @@ gh run list --repo Ordinality-Labs/ordinality --workflow repro.yml --branch main
 
 ---
 
-## 4. Automated read-only storefront drift audit
+## 4. Automated storefront drift audit and deduplicated issue alerts
 
-To prevent future storefront regressions without granting CI any write scopes,
-`scripts/automation/storefront_audit.py` and
-`.github/workflows/storefront-drift.yml` run a strictly read-only daily check
-(`contents: read`, `GET`/`HEAD` requests only) covering:
+To prevent future storefront regressions without running automatic repository
+mutations from scheduled CI, `scripts/automation/storefront_audit.py` runs as a
+strictly read-only daily check (`contents: read`, `GET`/`HEAD` requests only) in
+`.github/workflows/storefront-drift.yml`, followed by a least-privilege
+`drift-alert` job (`issues: write` only) running
+`scripts/automation/storefront_drift_issue.py` that creates or updates one
+deduplicated tracking issue when live findings are detected and automatically
+closes it when drift returns to zero. The audit covers:
 
 - Curated preview-honest topics and agent-first repository description
 - Homepage URL reachability (empty or HTTP 2xx; flags 404/broken links)

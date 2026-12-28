@@ -16,8 +16,10 @@
 //! 3. The rescue pre-pass: anything it will replace or remove whose content
 //!    WC_State doesn't record goes into one Rescue_Revision, recorded in a
 //!    rescue Operation before anything is touched.
-//! 4. Per path: parents must be real directories (a link, junction or file
-//!    in the way is removed, never written through); the disk is looked at
+//! 4. Per path: parents must be real directories (a regular file or true
+//!    symlink in the way is removed after rescue, never written through;
+//!    unsupported entries such as Windows junctions stay intact and block
+//!    descendants); the disk is looked at
 //!    again just before the rename or removal, and anything new is rescued in
 //!    its own Operation; files go through a temporary file, `sync_all` and
 //!    `rename`; read-only files and files held by other programs become
@@ -65,8 +67,9 @@ use crate::wc::state::WcRecords;
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState, WcStateDelta};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
-use crate::wc::tree::{join, EmptyDirs, TreeCache, TreePatch};
+use crate::wc::tree::{join, CachedTrees, EmptyDirs, TreeCache, TreePatch};
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::helpers::FsEntryKind;
 use pqvcs_cli_core::keys::{Signer, SignerProvider};
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
@@ -350,13 +353,13 @@ pub fn checkout(
     from: &ObjectId,
     to: &ObjectId,
 ) -> Result<CheckoutReport, CliError> {
-    checkout_with_state(repo, idx, signer, from, to, None).map(|(report, _)| report)
+    checkout_with_state(repo, idx, signer, from, to, None, None).map(|(report, _, _)| report)
 }
 
-/// Same as [`checkout`], reusing an optional preloaded [`WcState`] and
-/// returning the updated [`WcState`] alongside [`CheckoutReport`] so callers
-/// can thread working-copy state across `prepare`, checkout, and `finish`
-/// without decoding `.ord/wc-state` more than once.
+/// Same as [`checkout`], reusing optional preloaded [`WcState`] and
+/// [`CachedTrees`] and returning the updated [`WcState`] and [`CachedTrees`]
+/// alongside [`CheckoutReport`] so callers can thread working-copy state and
+/// decoded trees across `prepare`, checkout, and `finish`.
 pub fn checkout_with_state(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -364,10 +367,11 @@ pub fn checkout_with_state(
     from: &ObjectId,
     to: &ObjectId,
     wc_state: Option<WcState>,
-) -> Result<(CheckoutReport, WcState), CliError> {
+    cached_trees: Option<CachedTrees>,
+) -> Result<(CheckoutReport, WcState, CachedTrees), CliError> {
     fault::hit(Point::Started)?;
     let marker = read_marker(repo)?;
-    run(
+    run_with_coalesced(
         repo,
         idx,
         signer.resolve()?,
@@ -376,6 +380,8 @@ pub fn checkout_with_state(
         Mode::Normal,
         marker,
         wc_state,
+        cached_trees,
+        None,
     )
 }
 
@@ -417,7 +423,7 @@ pub fn resume_report(
     let from = marker.from.clone();
     let to = marker.to.clone();
     let signer = signer.resolve()?;
-    run(
+    run_with_coalesced(
         repo,
         idx,
         signer,
@@ -426,8 +432,10 @@ pub fn resume_report(
         Mode::Resume,
         Some(marker),
         None,
+        None,
+        None,
     )
-    .map(|(report, _)| Some(report))
+    .map(|(report, _, _)| Some(report))
 }
 
 /// Tries each Pending_Path once more, before the command's Snapshot
@@ -574,19 +582,11 @@ pub fn retry_pending_with_state(
     }
 
     let bind = (ctx.old.base_tree.as_ref() == Some(&tree)).then_some(&tree);
-    let (report, mut next, delta) = ctx.into_report_and_state(bind, false);
+    let (report, mut next, delta, _) = ctx.into_report_and_state(bind, false);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
     }
     Ok((report, Some(next)))
-}
-
-/// The Tree of the active workspace's Working_Copy_Change in the View `view`.
-fn working_copy_tree(repo: &Repo, view: &ObjectId) -> Result<ObjectId, CliError> {
-    let view = View::decode(&repo.store().get(view)?).map_err(KernelError::from)?;
-    let change = Change::decode(&repo.store().get(repo.workspace_working_copy(&view)?)?)
-        .map_err(KernelError::from)?;
-    Ok(change.tree)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1055,7 +1055,7 @@ fn set_exec(_f: &File, _exec: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the link `m` is a Windows directory link (or junction), which
+/// Whether the symlink `m` is a Windows directory symlink, which
 /// `remove_dir` removes; the link itself, never its target.
 #[cfg(windows)]
 pub(crate) fn is_dir_link(m: &Metadata) -> bool {
@@ -1089,16 +1089,12 @@ struct Stat {
 
 impl Stat {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
-    fn of(m: &Metadata) -> Self {
-        let ft = m.file_type();
-        let kind = if ft.is_symlink() {
-            2
-        } else if ft.is_dir() {
-            3
-        } else if ft.is_file() {
-            1
-        } else {
-            4
+    fn of(m: &Metadata, kind: FsEntryKind) -> Self {
+        let kind = match kind {
+            FsEntryKind::RealFile => 1,
+            FsEntryKind::Symlink => 2,
+            FsEntryKind::RealDir => 3,
+            FsEntryKind::ReparsePoint | FsEntryKind::Other => 4,
         };
         Self {
             kind,
@@ -1127,7 +1123,7 @@ enum Disk {
         content: Option<ObjectId>,
         exec: bool,
     },
-    /// A symlink or junction; `content` is its stored target text.
+    /// A true symbolic link; `content` is its stored target text.
     Link {
         stat: Stat,
         content: Option<ObjectId>,
@@ -1939,10 +1935,10 @@ impl<'a> Ctx<'a> {
         mut self,
         target_tree: Option<&ObjectId>,
         saw_empty_dir: bool,
-    ) -> (CheckoutReport, WcState, Option<WcStateDelta>) {
+    ) -> (CheckoutReport, WcState, Option<WcStateDelta>, CachedTrees) {
         let delta =
             plan::finalize_wc_state(&mut self.old, self.next_delta, target_tree, saw_empty_dir);
-        (self.report, self.old, delta)
+        (self.report, self.old, delta, self.cache.into_cached_trees())
     }
 
     /// Removes the records at, below and (leaf records) above `path`.
@@ -2018,6 +2014,20 @@ impl<'a> Ctx<'a> {
 
     /// Records `state` at `path`, with the disk's size and modification time.
     fn set_record(&mut self, path: &[u8], state: PathState) {
+        self.set_record_with_metadata(
+            path,
+            state,
+            #[cfg(windows)]
+            None,
+        );
+    }
+
+    fn set_record_with_metadata(
+        &mut self,
+        path: &[u8],
+        state: PathState,
+        #[cfg(windows)] captured: Option<WindowsRecordMetadata>,
+    ) {
         let (size, mtime, fingerprint) = if matches!(&state, PathState::Unmaterialized { .. }) {
             (0, 0, None)
         } else {
@@ -2069,11 +2079,17 @@ impl<'a> Ctx<'a> {
             }
             #[cfg(windows)]
             {
-                abs_path(self.root(), path)
-                    .and_then(|a| {
-                        pqvcs_cli_core::windows_file_info::record_metadata_for_path(&a).ok()
-                    })
-                    .unwrap_or((0, 0, None))
+                if let Some(meta) = captured {
+                    dir_cache::note_windows_set_record_captured_hit();
+                    meta
+                } else {
+                    dir_cache::note_windows_set_record_path_open();
+                    abs_path(self.root(), path)
+                        .and_then(|a| {
+                            pqvcs_cli_core::windows_file_info::record_metadata_for_path(&a).ok()
+                        })
+                        .unwrap_or((0, 0, None))
+                }
             }
             #[cfg(not(any(unix, windows)))]
             {
@@ -2753,6 +2769,7 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         e: &Entry,
         prepared: PreparedWrite,
+        #[cfg(windows)] captured_metadata: Option<WindowsRecordMetadata>,
     ) -> Result<(), CliError> {
         let (abs, staged) = match prepared {
             PreparedWrite::Skip => return Ok(()),
@@ -2876,7 +2893,14 @@ impl<'a> Ctx<'a> {
                             Staged::Temp { state, .. } => (state, true),
                             Staged::Absent { state } => (state, false),
                         };
-                        self.set_record(path, st);
+                        #[cfg(windows)]
+                        let captured_metadata = if present { captured_metadata } else { None };
+                        self.set_record_with_metadata(
+                            path,
+                            st,
+                            #[cfg(windows)]
+                            captured_metadata,
+                        );
                         self.note_listing(path, present);
                         self.report.written.push(path.to_vec());
                     }
@@ -2901,27 +2925,6 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-    }
-
-    /// Writes the target entry `e` at `path` (design.md, "CLI: checkout",
-    /// step 4).
-    fn write(&mut self, path: &[u8], e: &Entry) -> Result<(), CliError> {
-        let mut prepared = self.stage_write(path, e)?;
-        if let PreparedWrite::Staged {
-            abs,
-            staged,
-            pending_sync,
-        } = &mut prepared
-            && let PendingSync::File(file) = std::mem::take(pending_sync)
-        {
-            let res = file.sync_all();
-            drop(file);
-            if let Err(err) = res {
-                staged.cleanup();
-                return Err(CliError::io(abs.as_path(), err));
-            }
-        }
-        self.commit_prepared_write(path, e, prepared)
     }
 
     /// Working-copy relative parent directories that Step 4 may modify:
@@ -2981,60 +2984,12 @@ impl<'a> Ctx<'a> {
     }
 }
 
-enum Staged {
-    Temp {
-        temp: PathBuf,
-        dir_link: bool,
-        state: PathState,
-    },
-    Absent {
-        state: PathState,
-    },
-}
-
-impl Staged {
-    fn cleanup(&self) {
-        if let Self::Temp { temp, dir_link, .. } = self {
-            let _ = remove_entry(temp, *dir_link);
-        }
-    }
-}
-
-struct StagedGuard(Option<Staged>);
-
-impl StagedGuard {
-    fn cleanup(&mut self) {
-        if let Some(staged) = self.0.take() {
-            staged.cleanup();
-        }
-    }
-}
-
-impl Drop for StagedGuard {
-    fn drop(&mut self) {
-        self.cleanup();
-    }
-}
-
-use self::staging::{BatchGuard, PreparedWrite};
-
-/// Parent for rescue revisions: active workspace's WC revision before the op.
-fn rescue_parent(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
-    let err = KernelError::InvalidParams("checkout needs the init operation first");
-    let op = idx
-        .ops()
-        .iter()
-        .rev()
-        .find(|op| op.op_type != op_type::RESCUE)
-        .ok_or(err)?;
-    let view_id = op.input_view.as_ref().unwrap_or(&op.output_view);
-    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
-    let wc = repo.workspace_working_copy(&view).cloned();
-    Ok(wc.unwrap_or(view.working_copy))
-}
+#[cfg(windows)]
+use self::staging::WindowsRecordMetadata;
+use self::staging::{BatchGuard, PreparedWrite, Staged, StagedGuard};
 
 #[allow(clippy::too_many_arguments)]
-fn run(
+fn run_with_coalesced(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
@@ -3043,7 +2998,9 @@ fn run(
     mode: Mode,
     mut marker: Option<Marker>,
     preloaded_state: Option<WcState>,
-) -> Result<(CheckoutReport, WcState), CliError> {
+    cached_trees: Option<CachedTrees>,
+    mut coalesced: Option<transaction::CoalescedRun>,
+) -> Result<(CheckoutReport, WcState, CachedTrees), CliError> {
     let marker_nonce = marker.as_ref().and_then(|m| m.nonce.clone());
     let store = repo.store();
     let old = match preloaded_state {
@@ -3058,7 +3015,12 @@ fn run(
         .collect();
     let parent = rescue_parent(repo, idx)?;
     let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();
-    let mut cache = TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes);
+    let mut cache = match cached_trees {
+        Some(cached) => {
+            TreeCache::with_cached_trees_and_blob_budget(store, cached, blob_budget, max_blob_bytes)
+        }
+        None => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
+    };
     let to_root = cache.load(to)?;
     let from_root = cache.load(from)?;
     let mut plan = Plan::default();
@@ -3164,11 +3126,7 @@ fn run(
                 if merged.len() > existing.len() {
                     m.dirty = MarkerDirty::Planned(merged);
                     write_marker(repo, m)?;
-                } else {
-                    // The previous attempt may have renamed the planned marker
-                    // into place and stopped before syncing `.ord`. Flush `.ord`
-                    // before mutating or finalizing on replay so a later power
-                    // loss cannot revert the marker to `dirty = pending`.
+                } else if mode == Mode::Resume {
                     flush_dir(repo.workspace_dir())?;
                 }
             }
@@ -3194,7 +3152,11 @@ fn run(
             ctx.note_listing(dir, false);
         }
     }
-    ctx.write_entries(&writes, &actions)?;
+    if let Some(ref mut c) = coalesced {
+        transaction::write_entries_with_prestaged(&mut ctx, &writes, &actions, &mut c.pre_staged)?;
+    } else {
+        ctx.write_entries(&writes, &actions)?;
+    }
 
     // Step 5: WC_State and the marker.
     for (path, (entry, why)) in &plan.unmat {
@@ -3232,37 +3194,32 @@ fn run(
         }
     }
     if mode == Mode::Resume {
-        match ctx.marker.take().map(|m| m.dirty) {
-            Some(MarkerDirty::Planned(dirs)) => {
-                for dir in &dirs {
-                    ctx.note_surviving_dir(dir)?;
-                }
-            }
-            Some(MarkerDirty::Legacy) => {
-                for path in removals
-                    .iter()
-                    .chain(empty_dirs.iter())
-                    .chain(writes.iter().map(|(p, _)| p))
-                {
-                    ctx.note_surviving_ancestors(path)?;
-                }
-            }
-            Some(MarkerDirty::Pending) | None => {}
-        }
+        transaction::note_resume_dirty_dirs(&mut ctx, &removals, &empty_dirs, &writes)?;
+    }
+    let from_empty = from_root.entries().is_empty();
+    if let Some(c) = coalesced {
+        return transaction::finalize_coalesced(
+            ctx,
+            repo,
+            from,
+            to,
+            from_empty,
+            (plan.to_saw_submodule, plan.to_saw_empty_dir),
+            c,
+        );
     }
     ctx.flush_dirty_dirs()?;
+    // Clear base_tree whenever left paths remain so scans flatten `to`.
     let synced = mode == Mode::Normal
-        && !plan.to_saw_submodule
-        && (ctx.old.base_tree.as_ref() == Some(from)
-            || (from_root.entries().is_empty() && ctx.old.records.is_empty()));
-    let (report, mut next, delta) =
+        && plan::can_bind_base_tree(&ctx, from, from_empty, plan.to_saw_submodule);
+    let (report, mut next, delta, cached_trees) =
         ctx.into_report_and_state(synced.then_some(to), plan.to_saw_empty_dir);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
     }
     repo.sync_wc_rev_from_view_id(idx.current_view());
     remove_marker(repo)?;
-    Ok((report, next))
+    Ok((report, next, cached_trees))
 }
 
 pub(crate) mod dir_cache;
@@ -3272,11 +3229,13 @@ pub(crate) mod plan;
 mod prepass;
 mod staging;
 mod sync;
+mod transaction;
 #[cfg(unix)]
 use self::dir_cache::DirLookup;
 #[cfg(test)]
 use self::plan::name_problem_for_platform;
-use self::plan::{plan_and_diff_trees, Plan};
+use self::plan::{plan_and_diff_trees, rescue_parent, working_copy_tree, Plan};
+pub use self::transaction::{execute_transaction, CheckoutTx};
 #[cfg(test)]
 mod dir_cache_tests;
 #[cfg(test)]

@@ -20,7 +20,7 @@ use pqvcs_hosted_service::appliance::{
     record_witness, register_repository, revoke_user_credential, BootstrapOptions, BootstrapOutput,
     JwkKey, OidcConfig, OidcExchangeServer, OidcGroupBinding, RegisterRepoOptions,
 };
-use pqvcs_hosted_service::license::{current_time_ms, inspect_license_file};
+use pqvcs_hosted_service::license::{current_time_ms, inspect_license_file_with_usage};
 
 fn main() {
     if let Err(err) = run() {
@@ -90,6 +90,7 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
             "--help" | "-h" => {
                 println!(
                     "pqvcs-appliance bootstrap --output-dir <DIR> [--postgres-url <URL>] [--skip-db]\n\
+                     [--license-file <FILE>] [--license-issuer-key <PUBKEY_FILE>] [--local-evaluation-pilot]\n\
                      [--service-bind <ADDR>] [--service-endpoint <HOST:PORT>] [--service-identity <DNS>]\n\
                      [--witness1-bind <ADDR>] [--witness2-bind <ADDR>] [--backup-bind <ADDR>] [--telemetry-bind <ADDR>]\n\
                      [--target <REF>] [--client-identity <DNS>] [--operator-identity <DNS>]"
@@ -171,6 +172,7 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
                     "--license-issuer-key",
                 )?));
             }
+            "--local-evaluation-pilot" => opts.local_evaluation_pilot = true,
             other => return Err(format!("unknown bootstrap flag `{other}`")),
         }
         i += 1;
@@ -460,6 +462,9 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
     let mut groups_claim = "groups".to_owned();
     let mut cert_ttl_secs: u64 = 3600;
     let mut jwks_file: Option<PathBuf> = None;
+    let mut jwks_uri: Option<String> = None;
+    let mut jwks_refresh_secs: u64 = pqvcs_hosted_service::appliance::DEFAULT_JWKS_REFRESH_SECS;
+    let mut jwks_ca_cert_file: Option<String> = None;
     let mut group_bindings: Vec<OidcGroupBinding> = Vec::new();
 
     let mut i = 0;
@@ -468,8 +473,8 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
             "--help" | "-h" => {
                 println!(
                     "pqvcs-appliance oidc-configure --appliance-dir <DIR> --issuer <URL> --audience <AUD>\n\
-                     --jwks-file <JSON> --group-binding <GROUP=GRANT1,GRANT2[:REPO1,REPO2]>...\n\
-                     [--groups-claim <CLAIM>] [--cert-ttl-secs <SECS>]"
+                     (--jwks-file <JSON> | --jwks-uri <HTTPS_URL>) --group-binding <GROUP=GRANT1,GRANT2[:REPO1,REPO2]>...\n\
+                     [--jwks-refresh-secs <SECS>] [--jwks-ca-cert <PATH>] [--groups-claim <CLAIM>] [--cert-ttl-secs <SECS>]"
                 );
                 return Ok(());
             }
@@ -488,6 +493,14 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
             "--jwks-file" => {
                 jwks_file = Some(PathBuf::from(next_arg(args, &mut i, "--jwks-file")?))
             }
+            "--jwks-uri" => jwks_uri = Some(next_arg(args, &mut i, "--jwks-uri")?),
+            "--jwks-refresh-secs" => {
+                let raw = next_arg(args, &mut i, "--jwks-refresh-secs")?;
+                jwks_refresh_secs = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --jwks-refresh-secs `{raw}`"))?;
+            }
+            "--jwks-ca-cert" => jwks_ca_cert_file = Some(next_arg(args, &mut i, "--jwks-ca-cert")?),
             "--group-binding" => {
                 let raw = next_arg(args, &mut i, "--group-binding")?;
                 group_bindings.push(parse_group_binding_spec(&raw)?);
@@ -498,20 +511,26 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
     }
 
     let dir = appliance_dir.ok_or("--appliance-dir is required")?;
-    let jwks_path = jwks_file.ok_or("--jwks-file is required")?;
-    let jwks_bytes = std::fs::read(&jwks_path)
-        .map_err(|err| format!("read JWKS file {}: {err}", jwks_path.display()))?;
-    let jwks_json: serde_json::Value =
-        serde_json::from_slice(&jwks_bytes).map_err(|err| format!("parse JWKS JSON: {err}"))?;
-    let keys_arr = jwks_json
-        .get("keys")
-        .and_then(serde_json::Value::as_array)
-        .or_else(|| jwks_json.as_array())
-        .ok_or_else(|| "JWKS file must be a JSON array or {\"keys\": [...]}".to_owned())?;
-    let jwks: Vec<JwkKey> = keys_arr
-        .iter()
-        .map(JwkKey::from_json)
-        .collect::<Result<Vec<_>, _>>()?;
+    if jwks_file.is_none() && jwks_uri.is_none() {
+        return Err("either --jwks-file or --jwks-uri is required".to_owned());
+    }
+    let jwks = if let Some(jwks_path) = jwks_file {
+        let jwks_bytes = std::fs::read(&jwks_path)
+            .map_err(|err| format!("read JWKS file {}: {err}", jwks_path.display()))?;
+        let jwks_json: serde_json::Value =
+            serde_json::from_slice(&jwks_bytes).map_err(|err| format!("parse JWKS JSON: {err}"))?;
+        let keys_arr = jwks_json
+            .get("keys")
+            .and_then(serde_json::Value::as_array)
+            .or_else(|| jwks_json.as_array())
+            .ok_or_else(|| "JWKS file must be a JSON array or {\"keys\": [...]}".to_owned())?;
+        keys_arr
+            .iter()
+            .map(JwkKey::from_json)
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
 
     let cfg = OidcConfig {
         issuer: issuer.ok_or("--issuer is required")?,
@@ -519,6 +538,9 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
         groups_claim,
         cert_ttl_secs,
         jwks,
+        jwks_uri,
+        jwks_refresh_secs,
+        jwks_ca_cert_file,
         group_bindings,
     };
     configure_oidc(&dir, cfg, current_unix_ms())?;
@@ -629,6 +651,7 @@ fn run_audit_export(args: &[String]) -> Result<(), String> {
 }
 
 fn run_license_status(args: &[String]) -> Result<(), String> {
+    let mut appliance_dir: Option<PathBuf> = None;
     let mut license_path: Option<PathBuf> = None;
     let mut issuer_key_path: Option<PathBuf> = None;
     let mut now_ms: Option<u64> = None;
@@ -639,9 +662,12 @@ fn run_license_status(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "pqvcs-appliance license-status --license <FILE> --issuer-key <PUBKEY_FILE> [--now-ms <EPOCH_MS>] [--json]"
+                    "pqvcs-appliance license-status [--appliance-dir <DIR>] [--license <FILE>] [--issuer-key <PUBKEY_FILE>] [--now-ms <EPOCH_MS>] [--json]"
                 );
                 return Ok(());
+            }
+            "--appliance-dir" => {
+                appliance_dir = Some(PathBuf::from(next_arg(args, &mut i, "--appliance-dir")?));
             }
             "--license" => {
                 license_path = Some(PathBuf::from(next_arg(args, &mut i, "--license")?));
@@ -662,11 +688,21 @@ fn run_license_status(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let license_path = license_path.ok_or("--license is required")?;
-    let issuer_key_path = issuer_key_path.ok_or("--issuer-key is required")?;
-    let report = inspect_license_file(
+    let license_path = match (license_path, &appliance_dir) {
+        (Some(p), _) => p,
+        (None, Some(dir)) => dir.join("license.txt"),
+        (None, None) => return Err("--license or --appliance-dir is required".to_owned()),
+    };
+    let issuer_key_path = match (issuer_key_path, &appliance_dir) {
+        (Some(p), _) => p,
+        (None, Some(dir)) => dir.join("keys").join("license-issuer.pub"),
+        (None, None) => return Err("--issuer-key or --appliance-dir is required".to_owned()),
+    };
+    let usage_dir = appliance_dir.as_deref().or_else(|| license_path.parent());
+    let report = inspect_license_file_with_usage(
         &license_path,
         &issuer_key_path,
+        usage_dir,
         now_ms.unwrap_or_else(current_time_ms),
     );
     if json_output {

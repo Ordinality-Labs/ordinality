@@ -4,7 +4,7 @@ description = "M7/M8 authenticated hosted transport service with production adap
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-license.workspace = true
+license-file = "../../LICENSE-COMMERCIAL"
 autotests = false
 
 [lib]
@@ -27,7 +27,7 @@ aws-lc-rs.workspace = true
 hex.workspace = true
 pqvcs-hosted-net.workspace = true
 pqvcs-hosted-store.workspace = true
-pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false, features = ["storage"] }
 pqvcs-proof-verifier = { path = "../pqvcs-proof-verifier", default-features = false }
 pqvcs-server-error.workspace = true
 pqvcs-server-foundation.workspace = true

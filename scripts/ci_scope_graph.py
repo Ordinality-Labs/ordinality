@@ -118,19 +118,22 @@ FAIL_CLOSED_PATTERNS = (
 # Non-crate fixture paths consumed by one or more crates' tests/.
 CRATE_FIXTURE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("docs/onramp/format.md", ("pqvcs-sign",)),
+    ("docs/onramp/schemas/*", ("pqvcs-sign",)),
     ("artifacts/*/*.schema.json", ("pqvcs-evidence-gate-adapter",)),
     ("docs/format-spec/*", ("pqvcs-kernel",)),
     ("docs/m2/format.md", ("pqvcs-kernel",)),
     ("docs/m3/format.md", ("pqvcs-kernel",)),
     ("docs/m4/approved-wire-table.json", ("pqvcs-server-sim",)),
-    ("docs/m4/operations-guide.md", ("pqvcs-server-hosted",)),
+    ("docs/m4/operations-guide.md", ("pqvcs-server-hosted-lifecycle",)),
     ("docs/m4/standalone-format/*.json", ("pqvcs-server-sim",)),
+    ("docs/m5/demo_contract.py", ("pqvcs-server-sim",)),
+    ("docs/harness_common.py", ("pqvcs-server-sim",)),
     ("docs/m6/local_baseline.py", ("pqvcs-server-sim",)),
     ("docs/m7/wire-tables.json", ("pqvcs-server-proofs",)),
-    ("docs/m7/wire-vectors/*", ("pqvcs-wire-proofs", "pqvcs-server-proofs")),
+    ("docs/m7/wire-vectors/*", ("pqvcs-wire-proofs", "pqvcs-server-proofs-witness")),
     (
         "docs/m7/roster-transition-vectors/*",
-        ("pqvcs-wire", "pqvcs-server-proofs", "pqvcs-hosted-service"),
+        ("pqvcs-wire", "pqvcs-server-proofs-witness", "pqvcs-hosted-service"),
     ),
     ("docs/m9/schemas/*", ("pqvcs-cli",)),
 )
@@ -145,12 +148,17 @@ E5_BINARY_REPLAY_PATTERNS = (
     "scripts/m8-check.py",
     "scripts/m8_check.py",
     "scripts/m8_replay.py",
+    "docs/m8/qualification-evidence-schema.json",
+    "docs/m8/disposable-topology-contract.md",
+    "docs/m8/qualification-case-registry.json",
+    "docs/m8/case-fragments/*.json",
 )
 
 # Non-Rust documentation/automation paths that do not trigger fail-closed
 # secondary-lane expansion when paired with a scoped crate change.
 NON_RUST_ALLOWLIST_PATTERNS = (
     ".github/workflows/*",
+    "book.toml",
     "docs/*",
     "*.md",
     ".kiro/*",
@@ -241,6 +249,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-cli-docs-coverage.py",
     "scripts/check_cli_docs_coverage.py",
     "scripts/cli_docs_parity.py",
+    "scripts/cli_docs_drift.py",
     "scripts/artifact_schema_fixtures.py",
     "scripts/test_artifact_schemas.py",
     "scripts/test_artifact_schemas_batch.py",
@@ -261,12 +270,9 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "packaging/homebrew/*",
     "pyproject.toml",
     "scripts/__init__.py",
-    "scripts/release_workflow_test_support.py",
     "scripts/render-homebrew-formula.py",
     "scripts/render_homebrew_formula.py",
     "scripts/fetch-release-binary.sh",
-    "scripts/test_preview_release.py",
-    "scripts/test_release_distribution.py",
     "sidecars/ord-tui/*",
     "sidecars/sentry-telemetry/*",
 )

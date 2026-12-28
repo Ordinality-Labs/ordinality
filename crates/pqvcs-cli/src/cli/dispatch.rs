@@ -34,6 +34,7 @@ use crate::commands::bisect::BisectCommand;
 use crate::commands::branch::BranchArgs;
 use crate::commands::bugreport::BugreportArgs;
 use crate::commands::cherry_pick::CherryPickArgs;
+use crate::commands::clean::CleanArgs;
 use crate::commands::completions::CompletionsArgs;
 use crate::commands::config::ConfigCommand;
 use crate::commands::describe::DescribeArgs;
@@ -100,6 +101,7 @@ pub(super) enum TopCommand {
     CherryPick,
     Resolve,
     Restore,
+    Clean,
     Shelve,
     Apply,
     Undo,
@@ -133,7 +135,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 51] = [
+    pub(super) const ALL: [Self; 52] = [
         Self::Init,
         Self::Clone,
         Self::Pull,
@@ -156,6 +158,7 @@ impl TopCommand {
         Self::CherryPick,
         Self::Resolve,
         Self::Restore,
+        Self::Clean,
         Self::Shelve,
         Self::Apply,
         Self::Undo,
@@ -211,6 +214,7 @@ impl TopCommand {
             "cherry-pick" | "pick" => Some(Self::CherryPick),
             "resolve" => Some(Self::Resolve),
             "restore" => Some(Self::Restore),
+            "clean" => Some(Self::Clean),
             "shelve" => Some(Self::Shelve),
             "apply" => Some(Self::Apply),
             "undo" => Some(Self::Undo),
@@ -268,6 +272,7 @@ impl TopCommand {
             Self::CherryPick => "cherry-pick",
             Self::Resolve => "resolve",
             Self::Restore => "restore",
+            Self::Clean => "clean",
             Self::Shelve => "shelve",
             Self::Apply => "apply",
             Self::Undo => "undo",
@@ -367,6 +372,9 @@ impl TopCommand {
             Self::CherryPick => "Replay revisions linearly onto the active branch or working copy",
             Self::Resolve => "Inspect and resolve working-copy conflicts",
             Self::Restore => "Take files back from another revision",
+            Self::Clean => {
+                "Preview or remove ignored and oversized untracked artifacts from the working copy"
+            }
             Self::Shelve => {
                 "Park and reapply uncommitted working-copy edits as named local shelves"
             }
@@ -385,7 +393,7 @@ impl TopCommand {
             }
             Self::Gc => "Pack loose objects into compressed packfiles and clean up stale files",
             Self::Doctor => {
-                "Check local environment, repository health, stranded work, and stale locks (read-only)"
+                "Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)"
             }
             Self::Config => "Inspect or update repository configuration in `.ord/config`",
             Self::Proof => "Create, warrant, verify, protect, or show proof bundles",
@@ -729,6 +737,7 @@ fn build_top_subcommand(
             TopCommand::CherryPick => CherryPickArgs::augment_args(base),
             TopCommand::Resolve => ResolveArgs::augment_args(base),
             TopCommand::Restore => RestoreArgs::augment_args(base),
+            TopCommand::Clean => CleanArgs::augment_args(base),
             TopCommand::Apply => ApplyArgs::augment_args(base),
             TopCommand::Undo => UndoArgs::augment_args(base),
             TopCommand::Redo => RedoArgs::augment_args(base),
@@ -764,11 +773,14 @@ fn build_top_subcommand(
 }
 
 pub(super) fn build_shallow_top_level_command() -> ClapCommand {
+    let literal = *clap::builder::Styles::default().get_literal();
+    let usage =
+        clap::builder::StyledStr::from(format!("{literal}ord{literal:#} [OPTIONS] <COMMAND>"));
     let root = GlobalArgs::augment_args(ClapCommand::new("ord"))
         .about(CLI_ABOUT)
         .long_about(CLI_LONG_ABOUT)
         .version(version::CLAP_VERSION)
-        .override_usage("ord [OPTIONS] <COMMAND>")
+        .override_usage(usage)
         .arg_required_else_help(true);
     with_cached_categorized_help(root)
 }
@@ -855,6 +867,7 @@ fn extract_top_command(
         }
         TopCommand::Resolve => Command::Resolve(ResolveArgs::from_arg_matches(sub_matches)?),
         TopCommand::Restore => Command::Restore(RestoreArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Clean => Command::Clean(CleanArgs::from_arg_matches(sub_matches)?),
         TopCommand::Shelve => Command::Shelve(ShelveCommand::from_arg_matches(sub_matches)?),
         TopCommand::Apply => Command::Apply(ApplyArgs::from_arg_matches(sub_matches)?),
         TopCommand::Undo => Command::Undo(UndoArgs::from_arg_matches(sub_matches)?),

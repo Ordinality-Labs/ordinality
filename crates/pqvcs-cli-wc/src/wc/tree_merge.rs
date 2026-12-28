@@ -12,6 +12,7 @@
 use std::rc::Rc;
 
 use pqvcs_kernel::chunk::{read_file, read_file_prefix, store_file, ChunkerParams};
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{
@@ -21,6 +22,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::merge::{self, MergeOutcome};
+use crate::wc::resolution_cache::ResolutionCache;
 use crate::wc::state::Entry;
 use crate::wc::tree::{join, EntryClass, TreeBudget, TreeCache};
 use pqvcs_cli_core::error::CliError;
@@ -36,10 +38,13 @@ pub struct TreeMergeResult {
     pub tree: ObjectId,
     /// Repository-relative paths that ended in [`EntryKind::Conflict`], sorted.
     pub conflicts: Vec<Vec<u8>>,
+    /// Repository-relative paths automatically resolved from the local
+    /// resolution cache, sorted.
+    pub auto_resolved: Vec<Vec<u8>>,
 }
 
 fn collect_entry_conflicts(
-    ctx: &mut MergeCtx<'_, '_>,
+    ctx: &mut MergeCtx<'_, '_, '_>,
     prefix: &[u8],
     depth: usize,
     entry: &TreeEntry,
@@ -82,17 +87,20 @@ pub fn merge_trees(
     )
 }
 
-struct MergeCtx<'a, 'b> {
+struct MergeCtx<'a, 'b, 'c> {
     cache: &'a mut TreeCache<'b>,
     hash_alg: HashAlgorithm,
     origin: ConflictOrigin,
     budget: TreeBudget,
     conflicts: Vec<Vec<u8>>,
+    auto_resolved: Vec<Vec<u8>>,
+    resolution_cache: Option<&'c ResolutionCache>,
+    now: u64,
 }
 
 /// Performs a deterministic recursive 3-way tree merge using a shared
 /// [`TreeCache`], short-circuiting untouched subtrees in O(1) and enforcing
-/// [`TreeBudget`] limits.
+/// [`TreeBudget`] limits, without consulting any local resolution cache.
 pub fn merge_trees_with_cache(
     cache: &mut TreeCache<'_>,
     hash_alg: HashAlgorithm,
@@ -100,6 +108,32 @@ pub fn merge_trees_with_cache(
     ours_tree: &ObjectId,
     theirs_tree: &ObjectId,
     origin: ConflictOrigin,
+) -> Result<TreeMergeResult, CliError> {
+    merge_trees_with_resolution_cache(
+        cache,
+        hash_alg,
+        base_tree,
+        ours_tree,
+        theirs_tree,
+        origin,
+        None,
+    )
+}
+
+/// Performs a deterministic recursive 3-way tree merge using a shared
+/// [`TreeCache`] and optional local [`ResolutionCache`].
+///
+/// When `resolution_cache` is `Some`, unresolved conflicts (after automatic
+/// 3-way text merge fails) are looked up by canonical `(bases, adds)` key and
+/// replayed if a valid cached resolution exists in the local object store.
+pub fn merge_trees_with_resolution_cache(
+    cache: &mut TreeCache<'_>,
+    hash_alg: HashAlgorithm,
+    base_tree: &ObjectId,
+    ours_tree: &ObjectId,
+    theirs_tree: &ObjectId,
+    origin: ConflictOrigin,
+    resolution_cache: Option<&ResolutionCache>,
 ) -> Result<TreeMergeResult, CliError> {
     if ours_tree == theirs_tree {
         let mut budget = TreeBudget::default();
@@ -110,6 +144,7 @@ pub fn merge_trees_with_cache(
         return Ok(TreeMergeResult {
             tree: ours_tree.clone(),
             conflicts,
+            auto_resolved: Vec::new(),
         });
     }
     if ours_tree == base_tree {
@@ -121,6 +156,7 @@ pub fn merge_trees_with_cache(
         return Ok(TreeMergeResult {
             tree: theirs_tree.clone(),
             conflicts,
+            auto_resolved: Vec::new(),
         });
     }
     if theirs_tree == base_tree {
@@ -132,6 +168,7 @@ pub fn merge_trees_with_cache(
         return Ok(TreeMergeResult {
             tree: ours_tree.clone(),
             conflicts,
+            auto_resolved: Vec::new(),
         });
     }
 
@@ -145,11 +182,16 @@ pub fn merge_trees_with_cache(
         origin,
         budget: TreeBudget::default(),
         conflicts: Vec::new(),
+        auto_resolved: Vec::new(),
+        resolution_cache,
+        now: SystemClock.now(),
     };
     let entries = merge_dir_entries(&mut ctx, Some(&base), Some(&ours), Some(&theirs), b"", 0)?;
 
     ctx.conflicts.sort();
     ctx.conflicts.dedup();
+    ctx.auto_resolved.sort();
+    ctx.auto_resolved.dedup();
 
     let tree_id = if entries == ours.entries() {
         ours_tree.clone()
@@ -164,6 +206,7 @@ pub fn merge_trees_with_cache(
     Ok(TreeMergeResult {
         tree: tree_id,
         conflicts: ctx.conflicts,
+        auto_resolved: ctx.auto_resolved,
     })
 }
 
@@ -182,6 +225,7 @@ struct ConflictExpr {
 enum MergedPath {
     Absent,
     Clean(Entry),
+    AutoResolved(Option<Entry>),
     Conflict(Entry),
 }
 
@@ -264,7 +308,7 @@ fn next_union_entry<'a>(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn resolve_entry_step<'a>(
-    ctx: &mut MergeCtx<'_, '_>,
+    ctx: &mut MergeCtx<'_, '_, '_>,
     prefix: &[u8],
     depth: usize,
     name: &'a [u8],
@@ -437,7 +481,7 @@ fn resolve_entry_step<'a>(
                 Classified::Leaf(e) => Some(e),
                 _ => None,
             };
-            let merged_entry = merge_leaf_entries(
+            let (merged_entry, was_auto_resolved) = merge_leaf_entries(
                 ctx.cache.store(),
                 ctx.hash_alg,
                 ctx.origin,
@@ -445,7 +489,12 @@ fn resolve_entry_step<'a>(
                 b_leaf,
                 o_leaf,
                 t_leaf,
+                ctx.resolution_cache,
+                ctx.now,
             )?;
+            if was_auto_resolved {
+                ctx.auto_resolved.push(path.clone());
+            }
             match merged_entry {
                 None => Ok(EntryStep::Done(None)),
                 Some(entry) => {
@@ -487,8 +536,56 @@ fn finish_dir_entry(
     }))
 }
 
+fn prefetch_merge_dir_children(
+    cache: &mut TreeCache<'_>,
+    b_entries: &[TreeEntry],
+    o_entries: &[TreeEntry],
+    t_entries: &[TreeEntry],
+) {
+    let mut candidates: Vec<&ObjectId> = Vec::new();
+    let (mut bi, mut oi, mut ti) = (0usize, 0usize, 0usize);
+    while let Some(UnionEntry { b, o, t, .. }) =
+        next_union_entry(b_entries, o_entries, t_entries, &mut bi, &mut oi, &mut ti)
+    {
+        if o == t {
+            if o != b
+                && let Some(entry) = o
+                && entry.kind == EntryKind::Directory
+                && !cache.is_clean_conflict_summary(&entry.target)
+            {
+                candidates.push(&entry.target);
+            }
+            continue;
+        }
+        if o == b {
+            if let Some(entry) = t
+                && entry.kind == EntryKind::Directory
+                && !cache.is_clean_conflict_summary(&entry.target)
+            {
+                candidates.push(&entry.target);
+            }
+            continue;
+        }
+        if t == b {
+            if let Some(entry) = o
+                && entry.kind == EntryKind::Directory
+                && !cache.is_clean_conflict_summary(&entry.target)
+            {
+                candidates.push(&entry.target);
+            }
+            continue;
+        }
+        for entry in [b, o, t].into_iter().flatten() {
+            if entry.kind == EntryKind::Directory {
+                candidates.push(&entry.target);
+            }
+        }
+    }
+    cache.prefetch_trees(&candidates);
+}
+
 fn merge_dir_entries(
-    ctx: &mut MergeCtx<'_, '_>,
+    ctx: &mut MergeCtx<'_, '_, '_>,
     base: Option<&Tree>,
     ours: Option<&Tree>,
     theirs: Option<&Tree>,
@@ -501,6 +598,7 @@ fn merge_dir_entries(
     let b_entries = base.map_or(&[][..], Tree::entries);
     let o_entries = ours.map_or(&[][..], Tree::entries);
     let t_entries = theirs.map_or(&[][..], Tree::entries);
+    prefetch_merge_dir_children(ctx.cache, b_entries, o_entries, t_entries);
     let (mut bi, mut oi, mut ti) = (0usize, 0usize, 0usize);
     let mut out = Vec::new();
 
@@ -626,7 +724,7 @@ fn compose_with_crisscross_guard(
 }
 
 fn resolve_collision<'a>(
-    ctx: &mut MergeCtx<'_, '_>,
+    ctx: &mut MergeCtx<'_, '_, '_>,
     name: &[u8],
     path: &[u8],
     base: Option<&TreeEntry>,
@@ -635,13 +733,29 @@ fn resolve_collision<'a>(
 ) -> Result<EntryStep<'a>, CliError> {
     let store = ctx.cache.store();
     let composed = compose_with_crisscross_guard(store, base, ours, theirs)?;
-    match resolve_expr(store, ctx.hash_alg, composed, ctx.origin, false)? {
+    match resolve_expr(
+        store,
+        ctx.hash_alg,
+        composed,
+        ctx.origin,
+        false,
+        ctx.resolution_cache,
+        ctx.now,
+    )? {
         MergedPath::Absent => Ok(EntryStep::Done(None)),
         MergedPath::Clean(entry) => Ok(EntryStep::Done(Some(TreeEntry {
             name: name.to_vec(),
             kind: entry.kind,
             target: entry.target,
         }))),
+        MergedPath::AutoResolved(entry_opt) => {
+            ctx.auto_resolved.push(path.to_vec());
+            Ok(EntryStep::Done(entry_opt.map(|entry| TreeEntry {
+                name: name.to_vec(),
+                kind: entry.kind,
+                target: entry.target,
+            })))
+        }
         MergedPath::Conflict(entry) => {
             ctx.conflicts.push(path.to_vec());
             Ok(EntryStep::Done(Some(TreeEntry {
@@ -653,6 +767,7 @@ fn resolve_collision<'a>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn merge_leaf_entries(
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
@@ -661,15 +776,36 @@ fn merge_leaf_entries(
     base: Option<&TreeEntry>,
     ours: Option<&TreeEntry>,
     theirs: Option<&TreeEntry>,
-) -> Result<Option<TreeEntry>, CliError> {
+    resolution_cache: Option<&ResolutionCache>,
+    now: u64,
+) -> Result<(Option<TreeEntry>, bool), CliError> {
     let composed = compose_with_crisscross_guard(store, base, ours, theirs)?;
-    match resolve_expr(store, hash_alg, composed, origin, true)? {
-        MergedPath::Absent => Ok(None),
-        MergedPath::Clean(entry) | MergedPath::Conflict(entry) => Ok(Some(TreeEntry {
-            name: name.to_vec(),
-            kind: entry.kind,
-            target: entry.target,
-        })),
+    match resolve_expr(
+        store,
+        hash_alg,
+        composed,
+        origin,
+        true,
+        resolution_cache,
+        now,
+    )? {
+        MergedPath::Absent => Ok((None, false)),
+        MergedPath::Clean(entry) | MergedPath::Conflict(entry) => Ok((
+            Some(TreeEntry {
+                name: name.to_vec(),
+                kind: entry.kind,
+                target: entry.target,
+            }),
+            false,
+        )),
+        MergedPath::AutoResolved(entry_opt) => Ok((
+            entry_opt.map(|entry| TreeEntry {
+                name: name.to_vec(),
+                kind: entry.kind,
+                target: entry.target,
+            }),
+            true,
+        )),
     }
 }
 
@@ -739,6 +875,8 @@ fn resolve_expr(
     expr: ConflictExpr,
     origin: ConflictOrigin,
     allow_text_merge: bool,
+    resolution_cache: Option<&ResolutionCache>,
+    now: u64,
 ) -> Result<MergedPath, CliError> {
     if expr.bases.is_empty()
         && let [only] = expr.adds.as_slice()
@@ -755,6 +893,12 @@ fn resolve_expr(
         if let Some(merged_entry) = try_merge_text_sides(store, hash_alg, base, ours, theirs)? {
             return Ok(MergedPath::Clean(merged_entry));
         }
+    }
+
+    if let Some(res_cache) = resolution_cache
+        && let Some(cached) = res_cache.lookup(store, &expr.bases, &expr.adds, now)
+    {
+        return Ok(MergedPath::AutoResolved(cached.into_entry()));
     }
 
     let conflict = MultiConflict {
@@ -836,5 +980,7 @@ fn try_merge_text_sides(
 
 #[cfg(test)]
 mod conflict_memo_tests;
+#[cfg(test)]
+mod prefetch_tests;
 #[cfg(test)]
 mod tests;

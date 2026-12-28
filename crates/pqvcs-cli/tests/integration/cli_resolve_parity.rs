@@ -25,18 +25,14 @@ fn resolve_all_without_mergetool_and_revision_notice_flag_parity() {
     // Without a configured merge tool, `ord resolve --all` routes to interactive
     // mode (which off a TTY prints the conflict list and exits 0, matching bare
     // `ord resolve`).
-    let bare = ord
-        .command(["resolve"])
-        .env_remove("ORD_MERGETOOL")
-        .output()
-        .unwrap();
+    let bare = ord.run_in_process_with_env(&ord.work(), ["resolve"], &[("ORD_MERGETOOL", None)]);
     assert_eq!(bare.status.code(), Some(0), "{}", text(&bare.stderr));
 
-    let all_no_tool = ord
-        .command(["resolve", "--all"])
-        .env_remove("ORD_MERGETOOL")
-        .output()
-        .unwrap();
+    let all_no_tool = ord.run_in_process_with_env(
+        &ord.work(),
+        ["resolve", "--all"],
+        &[("ORD_MERGETOOL", None)],
+    );
     assert_eq!(
         all_no_tool.status.code(),
         Some(0),
@@ -47,7 +43,7 @@ fn resolve_all_without_mergetool_and_revision_notice_flag_parity() {
 
     // `ord resolve -r <REV>` without an action flag prints the conflict list
     // plus an explicit notice explaining interactive mode targets `@`.
-    let rev_out = ord.run(["resolve", "-r", "@"]);
+    let rev_out = ord.run_in_process(["resolve", "-r", "@"]);
     assert_eq!(rev_out.status.code(), Some(0), "{}", text(&rev_out.stderr));
     let rev_stdout = text(&rev_out.stdout);
     assert!(rev_stdout.contains("a.txt [text]"), "{rev_stdout}");
@@ -167,11 +163,11 @@ fn resolve_show_styled_and_bounded_multi_sided_parity() {
         .unwrap();
     });
 
-    let plain = ord.run(["--color=never", "resolve", "--show", "--all"]);
+    let plain = ord.run_in_process(["--color=never", "resolve", "--show", "--all"]);
     assert_eq!(plain.status.code(), Some(0), "{}", text(&plain.stderr));
     let plain_out = text(&plain.stdout);
 
-    let colored = ord.run(["--color=always", "resolve", "--show", "--all"]);
+    let colored = ord.run_in_process(["--color=always", "resolve", "--show", "--all"]);
     assert_eq!(colored.status.code(), Some(0), "{}", text(&colored.stderr));
     let colored_out = text(&colored.stdout);
 
@@ -197,7 +193,7 @@ fn resolve_show_styled_and_bounded_multi_sided_parity() {
 
 #[test]
 fn resolve_invalid_tool_fails_fast_without_history_mutation_and_all_unconfigured_falls_back() {
-    let ord = OrdHarness::new("resolve-fast-fail-and-fallback");
+    let ord = OrdHarness::shared("resolve-fast-fail-and-fallback");
     create_two_text_conflicts(&ord);
 
     // Create an unsaved working-copy file so a snapshot would mutate `.ord/oplog`.
@@ -205,11 +201,11 @@ fn resolve_invalid_tool_fails_fast_without_history_mutation_and_all_unconfigured
     let oplog_before = std::fs::read(ord.work().join(".ord").join("oplog")).unwrap();
 
     // Invalid explicit `--tool` must fail fast before snapshotting (zero history mutation).
-    let invalid_tool = ord
-        .command(["resolve", "--tool", "no_such_merge_tool", "--all"])
-        .env_remove("ORD_MERGETOOL")
-        .output()
-        .unwrap();
+    let invalid_tool = ord.run_in_process_with_env(
+        &ord.work(),
+        ["resolve", "--tool", "no_such_merge_tool", "--all"],
+        &[("ORD_MERGETOOL", None)],
+    );
     assert_eq!(
         invalid_tool.status.code(),
         Some(1),
@@ -225,11 +221,11 @@ fn resolve_invalid_tool_fails_fast_without_history_mutation_and_all_unconfigured
 
     // `ord resolve --all -r @` with no merge tool configured must drop the opened
     // repository handle cleanly and fall through to render_conflict_list without deadlocking.
-    let fallback_rev = ord
-        .command(["resolve", "--all", "-r", "@"])
-        .env_remove("ORD_MERGETOOL")
-        .output()
-        .unwrap();
+    let fallback_rev = ord.run_in_process_with_env(
+        &ord.work(),
+        ["resolve", "--all", "-r", "@"],
+        &[("ORD_MERGETOOL", None)],
+    );
     assert_eq!(
         fallback_rev.status.code(),
         Some(0),

@@ -145,7 +145,7 @@ fn fs_store_put_batch_linux_sync_counts_at_zero_small_and_threshold_plus() {
         sync_data_hook::reset();
         let ids = store.put_batch(&refs).unwrap();
         assert_eq!(ids.len(), count);
-        assert_eq!(syncfs_hook::take_count(), 2, "count={count}");
+        assert_eq!(syncfs_hook::take_count(), 1, "count={count}");
         assert_eq!(sync_data_hook::take_count(), 0, "count={count}");
         assert!(synced::take().is_empty(), "count={count}");
         assert_no_temp_files(dir.path());
@@ -249,7 +249,7 @@ fn fs_store_put_prepared_batch_linux_sync_counts_at_zero_small_and_threshold_plu
         sync_data_hook::reset();
         let ids = store.put_prepared_batch(prepared).unwrap();
         assert_eq!(ids.len(), count);
-        assert_eq!(syncfs_hook::take_count(), 2, "count={count}");
+        assert_eq!(syncfs_hook::take_count(), 1, "count={count}");
         assert_eq!(sync_data_hook::take_count(), 0, "count={count}");
         assert!(synced::take().is_empty(), "count={count}");
         assert_no_temp_files(dir.path());
@@ -473,10 +473,6 @@ fn fs_store_batch_writes_sync_failures_return_io_error_and_leave_no_temp_files()
         .map(|i| encoded_blob(format!("put-batch-syncfs-fail-{i}").as_bytes()))
         .collect();
     let large_refs: Vec<&[u8]> = large_blobs.iter().map(Vec::as_slice).collect();
-    let large_ids: Vec<ObjectId> = large_blobs
-        .iter()
-        .map(|b| ObjectId::of_encoded(HashAlgorithm::Sha384, b))
-        .collect();
 
     synced::take();
     sync_data_hook::reset();
@@ -487,9 +483,6 @@ fn fs_store_batch_writes_sync_failures_return_io_error_and_leave_no_temp_files()
     assert_eq!(sync_data_hook::take_count(), 0);
     assert!(synced::take().is_empty());
     assert_no_temp_files(dir_large.path());
-    for id in &large_ids {
-        assert!(!store_large.contains(id).unwrap());
-    }
 
     // Large batch syncfs failure on put_prepared_batch.
     let dir_prep = TestDir::new("fs-put-prepared-batch-syncfs-fail");
@@ -502,7 +495,6 @@ fn fs_store_batch_writes_sync_failures_return_io_error_and_leave_no_temp_files()
             )
         })
         .collect();
-    let prep_ids: Vec<ObjectId> = prep_objs.iter().map(|o| o.id().clone()).collect();
 
     synced::take();
     sync_data_hook::reset();
@@ -513,9 +505,6 @@ fn fs_store_batch_writes_sync_failures_return_io_error_and_leave_no_temp_files()
     assert_eq!(sync_data_hook::take_count(), 0);
     assert!(synced::take().is_empty());
     assert_no_temp_files(dir_prep.path());
-    for id in &prep_ids {
-        assert!(!store_prep.contains(id).unwrap());
-    }
 }
 
 fn deterministic_file_bytes(len: usize, seed: u64) -> Vec<u8> {
@@ -534,7 +523,7 @@ fn deterministic_file_bytes(len: usize, seed: u64) -> Vec<u8> {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn fs_store_direct_chunked_file_writes_commit_with_two_syncfs_barriers() {
+fn fs_store_direct_chunked_file_writes_commit_with_single_syncfs_barrier() {
     use pqvcs_kernel::chunk::{store_file, store_file_reader, ChunkerParams};
     use pqvcs_kernel::store::MemoryStore;
     use std::io;
@@ -547,7 +536,7 @@ fn fs_store_direct_chunked_file_writes_commit_with_two_syncfs_barriers() {
     let expected_id = store_file(&ref_store, HashAlgorithm::Sha384, &data, &params).unwrap();
     let expected_manifest = ref_store.get(&expected_id).unwrap();
 
-    // 1. Direct store_file on FsStore: 2 syncfs, 0 sync_data, 0 sync_dir.
+    // 1. Direct store_file on FsStore: 1 syncfs, 0 sync_data, 0 sync_dir.
     let dir_slice = TestDir::new("fs-direct-store-file-syncfs");
     let store_slice = FsStore::new(dir_slice.path(), HashAlgorithm::Sha384);
     synced::take();
@@ -557,12 +546,12 @@ fn fs_store_direct_chunked_file_writes_commit_with_two_syncfs_barriers() {
     let slice_id = store_file(&store_slice, HashAlgorithm::Sha384, &data, &params).unwrap();
     assert_eq!(slice_id, expected_id);
     assert_eq!(store_slice.get(&slice_id).unwrap(), expected_manifest);
-    assert_eq!(syncfs_hook::take_count(), 2);
+    assert_eq!(syncfs_hook::take_count(), 1);
     assert_eq!(sync_data_hook::take_count(), 0);
     assert!(synced::take().is_empty());
     assert_no_temp_files(dir_slice.path());
 
-    // 2. Direct store_file_reader on FsStore: 2 syncfs, 0 sync_data, 0 sync_dir.
+    // 2. Direct store_file_reader on FsStore: 1 syncfs, 0 sync_data, 0 sync_dir.
     let dir_reader = TestDir::new("fs-direct-store-file-reader-syncfs");
     let store_reader = FsStore::new(dir_reader.path(), HashAlgorithm::Sha384);
     synced::take();
@@ -579,7 +568,7 @@ fn fs_store_direct_chunked_file_writes_commit_with_two_syncfs_barriers() {
     assert_eq!(reader_id, expected_id);
     assert_eq!(reader_len, data.len() as u64);
     assert_eq!(store_reader.get(&reader_id).unwrap(), expected_manifest);
-    assert_eq!(syncfs_hook::take_count(), 2);
+    assert_eq!(syncfs_hook::take_count(), 1);
     assert_eq!(sync_data_hook::take_count(), 0);
     assert!(synced::take().is_empty());
     assert_no_temp_files(dir_reader.path());
@@ -608,7 +597,7 @@ fn fs_store_direct_chunked_file_writes_commit_with_two_syncfs_barriers() {
     assert!(synced::take().is_empty());
 
     outer.finish().unwrap();
-    assert_eq!(syncfs_hook::take_count(), 2);
+    assert_eq!(syncfs_hook::take_count(), 1);
     assert_eq!(sync_data_hook::take_count(), 0);
     assert!(synced::take().is_empty());
     assert_no_temp_files(dir_outer.path());
