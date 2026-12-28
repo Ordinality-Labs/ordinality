@@ -1,12 +1,12 @@
 //! View-delta rebasing for concurrent multi-workspace operation log appends.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::log::OpLogFile;
-use pqvcs_kernel::record::LocalOperationRecord;
+use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -156,6 +156,15 @@ impl OpIndex {
     }
 }
 
+fn whole_view_op_name(op_type: u64) -> Option<&'static [u8]> {
+    match op_type {
+        op_type::UNDO => Some(b"undo"),
+        op_type::OP_RESTORE => Some(b"op restore"),
+        op_type::GIT_IMPORT => Some(b"git import"),
+        _ => None,
+    }
+}
+
 /// Rebases each pending operation's `View` delta from `stale_base_view_id` onto
 /// `latest_view_id` when another workspace appended to the shared oplog while
 /// this workspace was scanning.
@@ -179,6 +188,16 @@ pub(crate) fn rebase_pending_views<S: ObjectStore + ?Sized>(
     for spec in ops {
         let next_latest = if is_same_view(spec.op_type)? {
             cur_latest.clone()
+        } else if let Some(op_name) = whole_view_op_name(spec.op_type) {
+            if prev_old != cur_latest {
+                return Err(CliError::ConcurrentViewConflict {
+                    category: "view",
+                    name: op_name.to_vec(),
+                    reason: "the repository view changed concurrently before this operation could be recorded"
+                        .to_owned(),
+                });
+            }
+            spec.view.clone()
         } else {
             rebase_view_delta(&prev_old, spec.view, &cur_latest)?
         };
@@ -189,27 +208,43 @@ pub(crate) fn rebase_pending_views<S: ObjectStore + ?Sized>(
     Ok(Some(merged))
 }
 
-/// Applies the delta between `old_base` and `proposed` onto `latest` so
-/// concurrent workspace operations compose without losing updates from other
-/// workspaces.
+/// Applies the delta between `old_base` and `proposed` onto `latest` using
+/// strict three-way conflict detection so concurrent workspace operations
+/// compose on disjoint entries without silently dropping overlapping updates.
 pub(crate) fn rebase_view_delta(
     old_base: &View,
     proposed: &View,
     latest: &View,
 ) -> Result<View, CliError> {
-    let working_copy = if proposed.working_copy != old_base.working_copy {
+    let working_copy = if proposed.working_copy == old_base.working_copy {
+        latest.working_copy.clone()
+    } else if latest.working_copy == old_base.working_copy
+        || latest.working_copy == proposed.working_copy
+    {
         proposed.working_copy.clone()
     } else {
-        latest.working_copy.clone()
+        return Err(CliError::ConcurrentViewConflict {
+            category: "working copy",
+            name: b"default".to_vec(),
+            reason: "another workspace updated the working copy concurrently".to_owned(),
+        });
     };
 
-    let branches = merge_named_entries(latest.branches(), old_base.branches(), proposed.branches());
-    let tags = merge_named_entries(latest.tags(), old_base.tags(), proposed.tags());
+    let branches = merge_named_entries(
+        "branch",
+        true,
+        latest.branches(),
+        old_base.branches(),
+        proposed.branches(),
+    )?;
+    let tags = merge_named_entries("tag", true, latest.tags(), old_base.tags(), proposed.tags())?;
     let workspaces = merge_named_entries(
+        "workspace",
+        false,
         latest.workspaces(),
         old_base.workspaces(),
         proposed.workspaces(),
-    );
+    )?;
 
     Ok(View::new_with_workspaces(
         working_copy,
@@ -219,27 +254,107 @@ pub(crate) fn rebase_view_delta(
     )?)
 }
 
+fn ref_path_collides(a: &[u8], b: &[u8]) -> bool {
+    (a.starts_with(b) && a.get(b.len()) == Some(&b'/'))
+        || (b.starts_with(a) && b.get(a.len()) == Some(&b'/'))
+}
+
 fn merge_named_entries(
+    category: &'static str,
+    check_ref_prefix: bool,
     latest: &[(Vec<u8>, ObjectId)],
     old_base: &[(Vec<u8>, ObjectId)],
     proposed: &[(Vec<u8>, ObjectId)],
-) -> Vec<(Vec<u8>, ObjectId)> {
+) -> Result<Vec<(Vec<u8>, ObjectId)>, CliError> {
     let mut merged: BTreeMap<Vec<u8>, ObjectId> = latest.iter().cloned().collect();
     let old_map: BTreeMap<&[u8], &ObjectId> =
         old_base.iter().map(|(k, v)| (k.as_slice(), v)).collect();
     let prop_map: BTreeMap<&[u8], &ObjectId> =
         proposed.iter().map(|(k, v)| (k.as_slice(), v)).collect();
-    for (k, v) in &prop_map {
-        if old_map.get(k) != Some(v) {
-            merged.insert((*k).to_vec(), (*v).clone());
+    let latest_map: BTreeMap<&[u8], &ObjectId> =
+        latest.iter().map(|(k, v)| (k.as_slice(), v)).collect();
+
+    let mut all_keys: BTreeSet<&[u8]> = BTreeSet::new();
+    all_keys.extend(old_map.keys().copied());
+    all_keys.extend(prop_map.keys().copied());
+
+    let mut newly_added: Vec<&[u8]> = Vec::new();
+    for k in all_keys {
+        let old_v = old_map.get(k).copied();
+        let prop_v = prop_map.get(k).copied();
+        let latest_v = latest_map.get(k).copied();
+
+        if prop_v == old_v {
+            continue;
+        }
+
+        match (old_v, prop_v, latest_v) {
+            (None, Some(pv), None) => {
+                newly_added.push(k);
+                merged.insert(k.to_vec(), pv.clone());
+            }
+            (None, Some(_), Some(_)) => {
+                return Err(CliError::ConcurrentViewConflict {
+                    category,
+                    name: k.to_vec(),
+                    reason: format!("another workspace concurrently created this {category}"),
+                });
+            }
+            (Some(ov), Some(pv), Some(lv)) => {
+                if lv != ov && pv != lv {
+                    return Err(CliError::ConcurrentViewConflict {
+                        category,
+                        name: k.to_vec(),
+                        reason: format!(
+                            "another workspace concurrently updated this {category} to a different revision"
+                        ),
+                    });
+                }
+                merged.insert(k.to_vec(), pv.clone());
+            }
+            (Some(_), Some(_), None) => {
+                return Err(CliError::ConcurrentViewConflict {
+                    category,
+                    name: k.to_vec(),
+                    reason: format!("another workspace concurrently deleted this {category}"),
+                });
+            }
+            (Some(ov), None, Some(lv)) => {
+                if lv != ov {
+                    return Err(CliError::ConcurrentViewConflict {
+                        category,
+                        name: k.to_vec(),
+                        reason: format!("another workspace concurrently modified this {category}"),
+                    });
+                }
+                merged.remove(k);
+            }
+            (Some(_), None, None) => {
+                merged.remove(k);
+            }
+            (None, None, _) => {}
         }
     }
-    for k in old_map.keys() {
-        if !prop_map.contains_key(k) {
-            merged.remove(*k);
+
+    if check_ref_prefix {
+        for added in newly_added {
+            if let Some(existing) = merged
+                .keys()
+                .find(|existing| ref_path_collides(existing.as_slice(), added))
+            {
+                return Err(CliError::ConcurrentViewConflict {
+                    category,
+                    name: added.to_vec(),
+                    reason: format!(
+                        "name conflicts with existing {category} '{}'",
+                        crate::display::escape(existing)
+                    ),
+                });
+            }
         }
     }
-    merged.into_iter().collect()
+
+    Ok(merged.into_iter().collect())
 }
 
 /// Pre-sync callback invoked after appending oplog frames and before the
@@ -353,103 +468,4 @@ pub fn record_batch_coalesced(
 }
 
 #[cfg(test)]
-mod batch_tests {
-    use pqvcs_kernel::encoding::Canonical;
-    use pqvcs_kernel::history::ChangeId;
-    use pqvcs_kernel::record::op_type;
-    use pqvcs_kernel::store::ObjectStore;
-    use pqvcs_kernel::KernelError;
-
-    use crate::ops::test_support::{fixture, init, revision, view};
-    use crate::ops::{record_batch, PendingOp};
-    use crate::CliError;
-
-    #[test]
-    fn record_batch_chains_snapshot_and_save_in_single_append() {
-        let mut f = fixture();
-        let init_rev = init(&mut f);
-        let init_op_id = f.idx.ops()[0].op_id.clone();
-
-        let snap_rev = revision(&f.repo, ChangeId::random().unwrap(), Some(&init_rev), b"");
-        let snap_view = view(&snap_rev, None);
-        let described_rev = revision(
-            &f.repo,
-            ChangeId::random().unwrap(),
-            Some(&init_rev),
-            b"saved msg",
-        );
-        let next_rev = revision(
-            &f.repo,
-            ChangeId::random().unwrap(),
-            Some(&described_rev),
-            b"",
-        );
-        let save_view = view(&next_rev, Some(&described_rev));
-
-        let batch = f.repo.store().batch();
-        let snap_view_id = batch.put(&snap_view.encode().unwrap()).unwrap();
-        batch.put(&save_view.encode().unwrap()).unwrap();
-        batch.finish().unwrap();
-
-        let save_created = [described_rev, next_rev];
-        let ids = record_batch(
-            &f.repo,
-            &mut f.idx,
-            &f.device,
-            &[
-                PendingOp {
-                    op_type: op_type::SNAPSHOT,
-                    view: &snap_view,
-                    created: std::slice::from_ref(&snap_rev),
-                    second_input: None,
-                },
-                PendingOp {
-                    op_type: op_type::SAVE,
-                    view: &save_view,
-                    created: &save_created,
-                    second_input: None,
-                },
-            ],
-        )
-        .unwrap();
-        assert_eq!(ids.len(), 2);
-        assert_eq!(f.idx.ops().len(), 3);
-        assert_eq!(f.idx.ops()[1].op_type, op_type::SNAPSHOT);
-        assert_eq!(f.idx.ops()[2].op_type, op_type::SAVE);
-        assert_eq!(f.idx.ops()[2].input_view.as_ref(), Some(&snap_view_id));
-
-        let snap_record = f.idx.operation(1).unwrap();
-        let save_record = f.idx.operation(2).unwrap();
-        assert_eq!(snap_record.previous, init_op_id.digest());
-        assert_eq!(save_record.previous, ids[0].digest());
-
-        let before_len = f.idx.ops().len();
-        let bad_rev = revision(&f.repo, ChangeId::random().unwrap(), None, b"");
-        let bad_view = view(&bad_rev, None);
-        let err = record_batch(
-            &f.repo,
-            &mut f.idx,
-            &f.device,
-            &[
-                PendingOp {
-                    op_type: op_type::SNAPSHOT,
-                    view: &bad_view,
-                    created: std::slice::from_ref(&bad_rev),
-                    second_input: None,
-                },
-                PendingOp {
-                    op_type: op_type::SAVE,
-                    view: &bad_view,
-                    created: &[],
-                    second_input: None,
-                },
-            ],
-        )
-        .unwrap_err();
-        assert!(matches!(
-            err,
-            CliError::Kernel(KernelError::InvalidParams(_))
-        ));
-        assert_eq!(f.idx.ops().len(), before_len);
-    }
-}
+mod tests;

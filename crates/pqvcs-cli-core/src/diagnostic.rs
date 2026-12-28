@@ -339,6 +339,17 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             ),
             "run 'ord workspace list' from another workspace, or recreate it with 'ord workspace add'",
         ),
+        CliError::ConcurrentViewConflict {
+            category,
+            name,
+            reason,
+        } => CliDiagnostic::with_hint(
+            format!(
+                "concurrent update conflict on {category} '{}': {reason}",
+                escape(name)
+            ),
+            "another workspace updated the repository concurrently; inspect the latest state (for example with 'ord status' or 'ord op log') and retry the command",
+        ),
         CliError::Branch(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord branch list' to inspect existing local branches",

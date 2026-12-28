@@ -18,6 +18,7 @@ use pqvcs_cli_test_support::git::{colocated_repo, git_ok, ok, ord_command};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 mod git_sync;
+mod rebase_conflicts;
 
 fn ord_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = ord_command(ord, args);
