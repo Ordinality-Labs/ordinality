@@ -941,26 +941,8 @@ fn finish_targeted_linux(
     // Phase 2: publish all staged files, then sync each unique touched
     // shard directory in parallel and any newly created parent
     // directories deepest-first.
-    let mut published_count: u64 = 0;
-    let mut published_bytes: u64 = 0;
-    let mut iter = staged.into_iter();
-    while let Some(item) = iter.next() {
-        let StagedWrite {
-            temp,
-            target,
-            dir,
-            len,
-            file,
-        } = item;
-        drop(file);
-        if let Err(e) = publish_immutable_object(&temp, &target) {
-            cleanup_staged(iter);
-            return Err(e.into());
-        }
-        published_count = published_count.saturating_add(1);
-        published_bytes = published_bytes.saturating_add(len);
-        touched_dirs.insert(dir);
-    }
+    let (_, published_count, published_bytes) =
+        publish_staged_objects_linux(staged, &mut touched_dirs)?;
     let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
 
     sync_dirs(dirs)?;
