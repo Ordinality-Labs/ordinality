@@ -13,6 +13,7 @@ mod at09_at15_atc19_fenced_sealed_install;
 mod at09_simfs;
 mod at13_atc10_object_transfer;
 mod at15_stop_priority;
+mod at15_stop_priority_perf;
 mod at18_monitor_f3;
 mod at20_budget_races;
 mod at20_persistence_checkpoint;
