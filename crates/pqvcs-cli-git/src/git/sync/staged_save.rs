@@ -252,6 +252,7 @@ impl StagedSaveExport {
             &mut self.marker,
             Some(&self.marks),
             self.defer_barrier,
+            self.report.verified_stats.as_ref(),
             self.reader.take(),
             Some(&self.next_view),
         )? {
@@ -425,6 +426,7 @@ impl StagedSaveExport {
                 &mut self.marker,
                 Some(&self.marks),
                 self.defer_barrier,
+                self.report.verified_stats.as_ref(),
                 self.reader.take(),
                 None,
             )?,

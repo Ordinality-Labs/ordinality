@@ -1,9 +1,102 @@
 //! Output types produced when planning a Git export.
 
-use pqvcs_kernel::git::{GitId, HeadState};
-use pqvcs_kernel::hash::ObjectId;
+use std::collections::HashMap;
 
+use pqvcs_kernel::git::{ForeignEntry, GitId, HeadState};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::EntryKind;
+
+use super::super::index::dirc::StatFields;
+use super::super::index::ResetTarget;
+use super::super::objects::GitTreeEntry;
 use super::super::refs::{GitState, RefUpdate};
+
+pub(super) struct PendingClean {
+    pub(super) path: Vec<u8>,
+    pub(super) mode: u32,
+    pub(super) bytes: Vec<u8>,
+}
+
+pub(super) enum DeferredEntry {
+    Ready(GitTreeEntry),
+    PendingClean {
+        mode: u64,
+        name: Vec<u8>,
+        clean_index: usize,
+    },
+    PendingDir {
+        name: Vec<u8>,
+        tree_index: usize,
+    },
+}
+
+pub(super) enum LeafOutcome {
+    Omit,
+    Ready(GitId),
+    PendingClean(usize),
+}
+
+/// Working-tree stat fingerprint and cleaned blob identity verified during
+/// `direct_clean` export for a single file in the exported `head_commit` tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct VerifiedExportStat {
+    /// Index file mode (`0o100644` or `0o100755`).
+    pub mode: u32,
+    /// Cleaned Git blob object ID written during export.
+    pub oid: GitId,
+    /// Unsmudged working-tree stat fields observed when export verified the file.
+    pub stat: StatFields,
+}
+
+/// Export-verified working-tree stat hints scoped strictly to one exported
+/// `head_commit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct ExportStatHints {
+    /// The exported commit these verified leaf stats belong to.
+    pub commit: GitId,
+    /// Verified leaf stats keyed by repository-relative Git path bytes.
+    pub entries: HashMap<Vec<u8>, VerifiedExportStat>,
+}
+
+impl ExportStatHints {
+    pub(crate) fn entries_for_target(
+        &self,
+        target: &ResetTarget,
+    ) -> Option<&HashMap<Vec<u8>, VerifiedExportStat>> {
+        match target {
+            ResetTarget::Commit(id) if *id == self.commit => Some(&self.entries),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn below<'a>(foreign: &'a [ForeignEntry], prefix: &[u8]) -> &'a [ForeignEntry] {
+    let start = foreign.partition_point(|entry| entry.path.as_slice() < prefix);
+    let tail = foreign.get(start..).unwrap_or_default();
+    let len = tail.partition_point(|entry| entry.path.starts_with(prefix));
+    tail.get(..len).unwrap_or_default()
+}
+
+pub(super) fn join(path: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut out = path.to_vec();
+    if !out.is_empty() {
+        out.push(b'/');
+    }
+    out.extend_from_slice(name);
+    out
+}
+
+pub(super) fn mode(kind: EntryKind) -> u64 {
+    match kind {
+        EntryKind::File | EntryKind::Conflict => 0o100644,
+        EntryKind::Executable => 0o100755,
+        EntryKind::Symlink => 0o120000,
+        EntryKind::Directory => 0o040000,
+        EntryKind::Submodule => 0o160000,
+    }
+}
 
 /// A Git commit and its stored record, ready to be named by the sync step.
 #[derive(Debug)]
@@ -33,4 +126,9 @@ pub struct ExportReport {
     pub commits: Vec<ExportedCommit>,
     /// Targets that could not be exported, with the missing dependency.
     pub warnings: Vec<String>,
+    /// Export-verified working-tree stat hints for leaves of `head_commit`,
+    /// populated only when `direct_clean` verified the working tree matched
+    /// exported bytes.
+    #[doc(hidden)]
+    pub verified_stats: Option<ExportStatHints>,
 }
