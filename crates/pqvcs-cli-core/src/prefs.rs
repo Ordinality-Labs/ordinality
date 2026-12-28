@@ -217,6 +217,8 @@ pub enum PrefKey {
     LogDefaultRevset,
     /// Default row template for `ord log` (`log.template`).
     LogTemplate,
+    /// Default ignore-revs file path for `ord blame` (`blame.ignoreRevsFile`).
+    BlameIgnoreRevsFile,
     /// Custom revset expression for `trunk()` (`revset.trunk`).
     RevsetTrunk,
     /// Custom revset expression for `immutable()` heads (`revset.immutable_heads`).
@@ -307,6 +309,10 @@ impl PrefKey {
             "log.template",
             "preference: default row template for ord log",
         ),
+        (
+            "blame.ignoreRevsFile",
+            "preference: default ignore-revs file for ord blame",
+        ),
         ("revset.trunk", "preference: revset expression for trunk()"),
         (
             "revset.immutable_heads",
@@ -367,6 +373,7 @@ impl PrefKey {
             "merge.reuse_resolutions" => Ok(Self::MergeReuseResolutions),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
             "log.template" => Ok(Self::LogTemplate),
+            "blame.ignoreRevsFile" => Ok(Self::BlameIgnoreRevsFile),
             "revset.trunk" => Ok(Self::RevsetTrunk),
             "revset.immutable_heads" => Ok(Self::RevsetImmutableHeads),
             "agent.default_name" => Ok(Self::AgentDefaultName),
@@ -424,6 +431,7 @@ impl PrefKey {
             Self::MergeReuseResolutions => "merge.reuse_resolutions".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
             Self::LogTemplate => "log.template".to_owned(),
+            Self::BlameIgnoreRevsFile => "blame.ignoreRevsFile".to_owned(),
             Self::RevsetTrunk => "revset.trunk".to_owned(),
             Self::RevsetImmutableHeads => "revset.immutable_heads".to_owned(),
             Self::AgentDefaultName => "agent.default_name".to_owned(),
