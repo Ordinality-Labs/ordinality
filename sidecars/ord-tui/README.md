@@ -7,7 +7,7 @@
 - **Standalone workspace**: `sidecars/ord-tui/Cargo.toml` defines its own `[workspace]`, keeping the default `ord` binary, verifier build graph, and root `Cargo.lock` completely unchanged.
 - **Zero duplicated domain logic**: All repository reads and mutations are delegated to `ord --json` subprocesses with `--lock-timeout`.
 - **Read-only by default**: Inspection panes invoke read-only commands (`ord status --no-snapshot --json`, `ord log --all --json`, `ord diff --json`, `ord blame --json`, `ord evolog --json`, `ord resolve --list --json`, `ord agent list --json`, `ord verify --json`, `ord rehearse plan --json`).
-- **Dry-run-first agent undo**: Pressing `u` on an agent run always runs `ord undo --run <id> --dry-run --json` first and displays the planned file actions in a confirmation modal before executing `ord undo --run <id> --yes --json`.
+- **Dry-run-first mutations**: Destructive or history-rewriting actions (`restore`, `switch`, `squash`, `rebase`, `undo`, `redo`, `resolve --mark-resolved`, and `undo --run`) always run `--dry-run --json` first and display the preview in a confirmation modal before executing. Non-interactive flags (`--non-interactive`) are passed wherever supported (`save`, `switch`), and interactive external editors or prompts are never spawned inside raw mode.
 
 ## Install from GitHub Releases
 
@@ -38,7 +38,19 @@ cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- -C /path/to/repo --ord-
 | `Enter` | Inspect diff for selected file or revision |
 | `b` (Status tab) | Open Blame for selected file |
 | `e` (Log tab) | Open Evolution Log for selected revision |
+| `s` (Status / Log tabs) | Prompt for message and run `ord save -m <msg> --non-interactive --json` |
+| `d` (Status / Log tabs) | Prompt for message and run `ord describe` on `@` or selected revision |
+| `c` (Status / Log tabs) | Open branch picker (`ord branch list --json`) and dry-run preview `ord switch --non-interactive` |
+| `n` (Status / Log tabs) | Prompt for name and create a branch (`ord branch create`) |
+| `D` (Status / Log tabs) | Open branch picker and confirm `ord branch delete` |
+| `x` (Status tab) | Dry-run preview and confirm `ord restore -- <path>` for selected file |
+| `/` (Log tab) | Filter log by revset (`ord log -r <revset> --json`; empty resets to `--all`) |
+| `S` (Log tab) | Prompt for destination and dry-run preview `ord squash` for selected revision |
+| `R` (Log tab) | Prompt for destination and dry-run preview `ord rebase` for selected revision |
+| `t` (Conflicts tab) | Pick conflict side (`current`/`after`/`before`) and run `ord resolve --take <side>` |
+| `m` (Conflicts tab) | Dry-run preview and confirm `ord resolve --mark-resolved` for selected path |
 | `u` (Agents tab) | Dry-run preview of `ord undo --run <id>` |
-| `r` | Refresh all views |
+| `u` (other tabs) / `U` | Dry-run preview of `ord undo` / `ord redo` |
+| `r` | Refresh active view |
 | `?` | Toggle help overlay |
-| `q` | Quit |
+| `q` / `Ctrl+C` | Quit |
