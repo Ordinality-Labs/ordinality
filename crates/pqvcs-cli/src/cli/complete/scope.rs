@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use clap::{Args, Command as ClapCommand};
+use pqvcs_cli_inspect::commands::version;
 
 use super::super::dispatch::{
     build_scoped_command, scan_leading_global_flags, HelpLevel, LeadingScan, NestedChild,
@@ -13,7 +14,6 @@ use super::super::dispatch::{
 use super::super::help::CLI_LONG_ABOUT;
 use super::super::GlobalArgs;
 use super::attach_completers;
-use crate::commands::version;
 
 const HELP_SUBCOMMAND_ABOUT: &str = "Print this message or the help of the given subcommand(s)";
 
