@@ -9,8 +9,8 @@
 #                 tests on every check; checkpoint tasks use the full run.
 #                 Also runs at most 16 cases per property test (PROPTEST_CASES),
 #                 since Linux CI runs the full counts on every PR.
-#   -WithDebugInfo opt back into line-tables-only debuginfo (overrides default
-#                 debug=0)
+#   -WithDebugInfo opt back into line-tables-only debuginfo (overrides CI default
+#                 debug=0; local runs inherit Cargo.toml)
 #   -Worker       local static checks plus targeted nextest runs with
 #                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for Windows CI shards
@@ -381,7 +381,7 @@ try {
     if ($WithDebugInfo) {
         $env:CARGO_PROFILE_DEV_DEBUG = "line-tables-only"
         $env:CARGO_PROFILE_TEST_DEBUG = "line-tables-only"
-    } else {
+    } elseif ($env:CI) {
         if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_DEV_DEBUG)) { $env:CARGO_PROFILE_DEV_DEBUG = "0" }
         if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_TEST_DEBUG)) { $env:CARGO_PROFILE_TEST_DEBUG = "0" }
     }
