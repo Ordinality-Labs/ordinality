@@ -1135,17 +1135,22 @@
           .map(function (line) {
             var rowCls = 'udiff-line udiff-line-ctx';
             var sign = ' ';
-            var statusLabel = '';
+            var statusLabel =
+              window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
+                ? window.OrdAriaState.diffLineStatusLabel(line.type)
+                : line.type === 'add'
+                  ? 'Added line '
+                  : line.type === 'del'
+                    ? 'Removed line '
+                    : '';
             var num = line.newNum !== null && line.newNum !== undefined ? line.newNum : line.oldNum;
             if (line.type === 'del') {
               rowCls = 'udiff-line udiff-line-del';
               sign = '-';
-              statusLabel = 'Removed line ';
               num = line.oldNum;
             } else if (line.type === 'add') {
               rowCls = 'udiff-line udiff-line-add';
               sign = '+';
-              statusLabel = 'Added line ';
               num = line.newNum;
             }
             var srLabelHtml = statusLabel
