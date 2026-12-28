@@ -419,22 +419,16 @@ scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinali
             window.OrdLiveAnnouncer.announceAlert('Unable to copy commands to clipboard.');
           }
         };
-        var tryFallback = function () {
-          if (fallbackCopyText(textToCopy)) {
-            onCopySuccess();
-          } else {
-            onCopyError();
-          }
-        };
-
         if (!textToCopy) {
           onCopyError();
           return;
         }
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          Promise.resolve(navigator.clipboard.writeText(textToCopy)).then(onCopySuccess, tryFallback);
+          Promise.resolve(navigator.clipboard.writeText(textToCopy)).then(onCopySuccess, onCopyError);
+        } else if (fallbackCopyText(textToCopy)) {
+          onCopySuccess();
         } else {
-          tryFallback();
+          onCopyError();
         }
       });
     }
