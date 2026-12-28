@@ -2117,6 +2117,15 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
         uses: ./actions/setup-ci-tools
+      - name: Configure mold
+        if: runner.environment == 'github-hosted'
+        run: |
+          if mold_path="$(command -v mold 2>/dev/null)"; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "using linker: $mold_path"
+          else
+            echo "mold unavailable; using the default linker"
+          fi
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -2128,6 +2137,7 @@ jobs:
           SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
         run: scripts/sccache-probe.sh
       - name: Cache Cargo registry and tools
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
         uses: ./actions/cargo-registry-cache
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
@@ -2137,6 +2147,12 @@ jobs:
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
         shell: bash
         run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Cache sidecar Cargo registry
+        uses: ./actions/cargo-registry-cache
+        with:
+          lockfile: sidecars/ord-tui/Cargo.lock
+          key-prefix: ord-tui-sidecar-cargo-registry-packed
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore ord-tui target cache
         id: ord_tui_target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2215,6 +2231,18 @@ jobs:
       - name: Setup pinned Rust toolchain
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
         uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: ./actions/setup-ci-tools
+      - name: Configure mold
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        run: |
+          if mold_path="$(command -v mold 2>/dev/null)"; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "using linker: $mold_path"
+          else
+            echo "mold unavailable; using the default linker"
+          fi
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
