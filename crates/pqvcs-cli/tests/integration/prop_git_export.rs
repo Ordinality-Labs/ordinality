@@ -28,7 +28,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
-use pqvcs_cli_test_support::git::{cat_file_batch, RepoTemplate};
+use pqvcs_cli_test_support::git::{cat_file_batch, read_refs_in_process_or_git, RepoTemplate};
 use pqvcs_cli_test_support::git::{git_ok, ok_ord_in_process, sync_records};
 use pqvcs_cli_test_support::{self as common, load, OrdHarness};
 
@@ -467,14 +467,9 @@ fn ref_name(name: &[u8]) -> String {
 }
 
 fn actual_refs(ord: &OrdHarness) -> Refs {
-    let lines = git_ok(ord, &["for-each-ref", "--format=%(refname) %(objectname)"]);
-    std::str::from_utf8(&lines)
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let (name, id) = line.split_once(' ').unwrap();
-            (name.to_owned(), oid(id))
-        })
+    read_refs_in_process_or_git(ord)
+        .into_iter()
+        .map(|(name, id)| (name, oid(&id)))
         .collect()
 }
 
