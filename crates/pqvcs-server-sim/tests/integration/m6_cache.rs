@@ -3,10 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::m6_export::{
-    executable_on_path, hex_bytes, ord_binary, workspace_root, ProducedProof,
-    LINUX_READ_ONLY_BOOTSTRAP, LINUX_SHELL_EXECUTABLE,
-};
+use crate::m6_export::{hex_bytes, ord_binary, workspace_root, ProducedProof};
 use pqvcs_server_hosted::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
 use pqvcs_server_proofs::change_proof::{
     decode as decode_change_proof, object_closure_roots, sha384, RecordKind, W_NOT_BEFORE,
@@ -23,7 +20,43 @@ pub(crate) use pqvcs_server_sim_test_support::m6_signed_proof_cache::{
 };
 use pqvcs_wire::hosted_enrollment::EvidenceClass;
 
-pub(crate) type LinuxUnshareCandidate = Option<(Vec<String>, &'static str)>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinuxIsolationMode {
+    UserNetMount,
+    NetMount,
+}
+
+impl LinuxIsolationMode {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::UserNetMount => "linux-unshare-user-net",
+            Self::NetMount => "linux-unshare-net",
+        }
+    }
+
+    pub(crate) fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "linux-unshare-user-net" => Some(Self::UserNetMount),
+            "linux-unshare-net" => Some(Self::NetMount),
+            _ => None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) const fn uses_user_namespace(self) -> bool {
+        matches!(self, Self::UserNetMount)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) const fn display_prefix(self) -> &'static str {
+        match self {
+            Self::UserNetMount => "pre_exec[unshare(USER|NET|NS)+ro-bind]",
+            Self::NetMount => "pre_exec[unshare(NET|NS)+ro-bind]",
+        }
+    }
+}
+
+pub(crate) type LinuxUnshareCandidate = Option<LinuxIsolationMode>;
 
 pub(crate) struct PilotProduction {
     pub(crate) produced: ProducedProof,
@@ -36,7 +69,7 @@ pub(crate) struct PilotProduction {
 }
 
 const PRODUCED_PROOF_CACHE_VERSION: u32 = 2;
-const LINUX_UNSHARE_CACHE_VERSION: u32 = 1;
+const LINUX_UNSHARE_CACHE_VERSION: u32 = 2;
 const PILOT_PRODUCTION_CACHE_VERSION: u32 = 1;
 const LOCAL_BASELINE_CACHE_VERSION: u32 = 1;
 pub(crate) const LOCAL_BASELINE_SUMMARY_FILE: &str = "m6-local-baseline-summary.json";
@@ -734,49 +767,28 @@ pub(crate) fn ord_binary_sha384_hex() -> String {
     ord_binary_sha384_hex_in(&m6_cache_dir(), &binary)
 }
 
-fn resolve_executable_path(program: &str) -> String {
-    let path = Path::new(program);
-    if path.components().count() > 1 || path.is_absolute() {
-        program.to_owned()
-    } else {
-        executable_on_path(program)
-            .map(|resolved| resolved.to_string_lossy().into_owned())
-            .unwrap_or_else(|| program.to_owned())
-    }
-}
-
-pub(crate) fn linux_unshare_cache_key_for(
-    unshare: Option<&Path>,
-    mount: Option<&Path>,
-    shell: &str,
-    shell_resolved: &str,
-    bootstrap_sha384_hex: &str,
-) -> String {
+pub(crate) fn linux_unshare_cache_key_for(euid: u32, egid: u32, os_release: &str) -> String {
     let key_payload = serde_json::to_vec(&serde_json::json!({
         "version": LINUX_UNSHARE_CACHE_VERSION,
-        "unshare": unshare.map(|path| path.to_string_lossy().into_owned()),
-        "mount": mount.map(|path| path.to_string_lossy().into_owned()),
-        "shell": shell,
-        "shell_resolved": shell_resolved,
-        "bootstrap_sha384": bootstrap_sha384_hex,
+        "backend": "linux-pre-exec-syscalls",
+        "euid": euid,
+        "egid": egid,
+        "os_release": os_release,
     }))
     .unwrap();
     hex_bytes(&sha384(&key_payload))
 }
 
 pub(crate) fn current_linux_unshare_cache_key() -> String {
-    let unshare = executable_on_path("unshare");
-    let mount = executable_on_path("mount");
-    let shell = LINUX_SHELL_EXECUTABLE;
-    let shell_resolved = resolve_executable_path(shell);
-    let bootstrap_sha384_hex = hex_bytes(&sha384(LINUX_READ_ONLY_BOOTSTRAP.as_bytes()));
-    linux_unshare_cache_key_for(
-        unshare.as_deref(),
-        mount.as_deref(),
-        shell,
-        &shell_resolved,
-        &bootstrap_sha384_hex,
-    )
+    #[cfg(target_os = "linux")]
+    {
+        let (euid, egid, os_release) = crate::m6_linux_isolation::current_linux_probe_identity();
+        linux_unshare_cache_key_for(euid, egid, &os_release)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        linux_unshare_cache_key_for(0, 0, "non-linux")
+    }
 }
 
 pub(crate) fn linux_unshare_cache_path(cache_dir: &Path, cache_key: &str) -> PathBuf {
@@ -785,26 +797,15 @@ pub(crate) fn linux_unshare_cache_path(cache_dir: &Path, cache_key: &str) -> Pat
     ))
 }
 
-fn static_linux_unshare_label(label: &str) -> Option<&'static str> {
-    match label {
-        "linux-unshare-user-net" => Some("linux-unshare-user-net"),
-        "linux-unshare-net" => Some("linux-unshare-net"),
-        _ => None,
-    }
-}
-
 fn serialize_linux_unshare_cache(cache_key: &str, candidate: &LinuxUnshareCandidate) -> Vec<u8> {
-    let candidate_json = match candidate {
-        Some((prefix, label)) => serde_json::json!({
-            "prefix": prefix,
-            "label": label,
-        }),
+    let mode_json = match candidate {
+        Some(mode) => serde_json::Value::String(mode.label().to_owned()),
         None => serde_json::Value::Null,
     };
     serde_json::to_vec(&serde_json::json!({
         "version": LINUX_UNSHARE_CACHE_VERSION,
         "cache_key": cache_key,
-        "candidate": candidate_json,
+        "mode": mode_json,
     }))
     .unwrap()
 }
@@ -821,21 +822,12 @@ fn deserialize_linux_unshare_cache(
     if value.get("cache_key")?.as_str()? != expected_key {
         return None;
     }
-    let candidate = value.get("candidate")?;
-    if candidate.is_null() {
+    let mode_val = value.get("mode")?;
+    if mode_val.is_null() {
         return Some(None);
     }
-    let prefix = candidate
-        .get("prefix")?
-        .as_array()?
-        .iter()
-        .map(|item| item.as_str().map(str::to_owned))
-        .collect::<Option<Vec<_>>>()?;
-    if prefix.is_empty() {
-        return None;
-    }
-    let label = static_linux_unshare_label(candidate.get("label")?.as_str()?)?;
-    Some(Some((prefix, label)))
+    let mode = LinuxIsolationMode::from_label(mode_val.as_str()?)?;
+    Some(Some(mode))
 }
 
 pub(crate) fn load_or_probe_linux_unshare_candidate_in<F>(
