@@ -509,6 +509,27 @@ fn cross_workspace_abandon_and_squash_remap_secondary_workspace() {
 
 #[test]
 fn mutation_commands_do_not_access_view_working_copy_field_directly() {
+    // Non-View structs (e.g. StatusOutput, WorkingCopySnapshot, LazyRevsetStream,
+    // LogDecorations, FormatInput, TemplateState) legitimately expose a
+    // `.working_copy` field.
+    const NON_VIEW_RECEIVERS: &[&str] = &[
+        "status",
+        "snapshot",
+        "stream",
+        "self",
+        "decorations",
+        "input",
+        "state",
+    ];
+    const CLI_SRC_DIRS: &[&str] = &[
+        "pqvcs-cli-mutate/src",
+        "pqvcs-cli-git/src",
+        "pqvcs-cli-inspect/src",
+        "pqvcs-cli-agent/src",
+        "pqvcs-cli-engine/src",
+        "pqvcs-cli/src",
+    ];
+
     fn visit(dir: &Path, hits: &mut Vec<String>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -517,32 +538,45 @@ fn mutation_commands_do_not_access_view_working_copy_field_directly() {
             } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
                 let text = fs::read_to_string(&path).unwrap();
                 for (i, line) in text.lines().enumerate() {
-                    let has_field_access = line.match_indices(".working_copy").any(|(idx, _)| {
-                        let rest = line
-                            .get(idx..)
-                            .and_then(|s| s.strip_prefix(".working_copy"))
-                            .unwrap_or("");
-                        !rest
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c == '(' || c == '_' || c.is_ascii_alphanumeric())
-                    });
-                    if has_field_access {
+                    if line.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    let has_view_field_access =
+                        line.match_indices(".working_copy").any(|(idx, _)| {
+                            let rest = line
+                                .get(idx..)
+                                .and_then(|s| s.strip_prefix(".working_copy"))
+                                .unwrap_or("");
+                            let is_field = !rest
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c == '(' || c == '_' || c.is_ascii_alphanumeric());
+                            if !is_field {
+                                return false;
+                            }
+                            let receiver = line[..idx]
+                                .rsplit(|c: char| !(c == '_' || c.is_ascii_alphanumeric()))
+                                .next()
+                                .unwrap_or("");
+                            !NON_VIEW_RECEIVERS.contains(&receiver)
+                        });
+                    if has_view_field_access {
                         hits.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
                     }
                 }
             }
         }
     }
-    let mutate_src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("pqvcs-cli-mutate/src");
+    let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut hits = Vec::new();
-    visit(&mutate_src, &mut hits);
+    for rel in CLI_SRC_DIRS {
+        let dir = crates_dir.join(rel);
+        assert!(dir.is_dir(), "expected CLI src directory {}", dir.display());
+        visit(&dir, &mut hits);
+    }
     assert!(
         hits.is_empty(),
-        "direct `.working_copy` access in pqvcs-cli-mutate/src (use repo.workspace_working_copy(&view) or view.default_working_copy()):\n{}",
+        "direct `.working_copy` access in CLI crate src/ trees (use repo.workspace_working_copy(&view), view.all_working_copies(), or view.default_working_copy()):\n{}",
         hits.join("\n")
     );
 }
