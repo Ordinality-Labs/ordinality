@@ -475,6 +475,20 @@ impl RunContext {
         Ok(())
     }
 
+    /// Returns whether an inline operator approval prompt is permitted for this
+    /// run context, even when invoked inside an active agent run.
+    ///
+    /// Returns `false` when `stdin_is_terminal` is `false`, `--non-interactive`
+    /// is set, `--json` output is active, or `ORD_NON_INTERACTIVE` is set to a
+    /// non-empty value.
+    pub fn can_prompt_operator(&self, stdin_is_terminal: bool) -> bool {
+        stdin_is_terminal
+            && !self.non_interactive
+            && !self.is_json()
+            && !pqvcs_cli_core::env::var_os(NON_INTERACTIVE_VAR)
+                .is_some_and(|value| !value.is_empty())
+    }
+
     /// Attaches explicit in-memory capture buffers for stdout and stderr.
     pub fn with_output_buffers(mut self, stdout: OutputBuffer, stderr: OutputBuffer) -> Self {
         self.stdout = OutputSink::Buffer(stdout);
