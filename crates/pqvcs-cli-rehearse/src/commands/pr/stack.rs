@@ -11,6 +11,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
+use crate::forge::{ChangeRequestSummary, EditChangeRequest};
 use crate::git::binary::Git;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
@@ -353,6 +354,144 @@ pub(super) fn upsert_stack_section(body: &mut String, links: &[StackLink], curre
         body.push_str("\n\n");
     }
     body.push_str(&section);
+}
+
+/// Removes the `<!-- ord-stack:begin -->` ... `<!-- ord-stack:end -->` section
+/// from `body` if present, preserving surrounding user text without leaving
+/// dangling blank lines.
+pub(super) fn remove_stack_section(body: &mut String) {
+    let Some(start) = body.find(STACK_BEGIN_MARKER) else {
+        return;
+    };
+    let Some(end_rel) = body.get(start..).and_then(|s| s.find(STACK_END_MARKER)) else {
+        return;
+    };
+    let end = start
+        .saturating_add(end_rel)
+        .saturating_add(STACK_END_MARKER.len());
+    let before = body.get(..start).unwrap_or_default().trim_end();
+    let after = body.get(end..).unwrap_or_default().trim_start();
+    let rebuilt = match (before.is_empty(), after.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => before.to_owned(),
+        (true, false) => after.to_owned(),
+        (false, false) => format!("{before}\n\n{after}"),
+    };
+    *body = rebuilt;
+}
+
+/// Synchronizes the stack navigation block in `body`: upserts when `links.len() > 1`,
+/// or removes any existing stack block when `links.len() <= 1`.
+pub(super) fn sync_stack_section(body: &mut String, links: &[StackLink], current_head: &str) {
+    if links.len() > 1 {
+        upsert_stack_section(body, links, current_head);
+    } else {
+        remove_stack_section(body);
+    }
+}
+
+/// Selects the most relevant PR/MR from `find_by_head` results:
+/// prefers `OPEN`, then `MERGED`, then highest request number.
+pub(super) fn select_best_pr(items: &[ChangeRequestSummary]) -> Option<&ChangeRequestSummary> {
+    items
+        .iter()
+        .filter(|item| item.state.eq_ignore_ascii_case("OPEN"))
+        .max_by_key(|item| item.number)
+        .or_else(|| {
+            items
+                .iter()
+                .filter(|item| item.state.eq_ignore_ascii_case("MERGED"))
+                .max_by_key(|item| item.number)
+        })
+        .or_else(|| items.iter().max_by_key(|item| item.number))
+}
+
+/// Snapshot of one surviving open PR/MR in a stack used to compute combined
+/// base-branch retargeting and stack navigation body edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StackPrSnapshot {
+    pub(super) number: u64,
+    pub(super) head_ref: String,
+    /// Desired target/base branch after reparenting.
+    pub(super) base_ref: String,
+    /// Current target/base branch recorded on the forge.
+    pub(super) current_base_ref: String,
+    pub(super) url: String,
+    /// Current PR/MR body fetched from the forge (`None` if unavailable).
+    pub(super) body: Option<String>,
+}
+
+/// Planned combined `adapter.edit` operation for one surviving stack PR/MR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StackPrEdit {
+    pub(super) number: u64,
+    pub(super) head_ref: String,
+    pub(super) base_ref: String,
+    pub(super) base_changed: bool,
+    pub(super) body_changed: bool,
+    pub(super) nav_removed: bool,
+    pub(super) request: EditChangeRequest,
+}
+
+/// Builds deterministic bottom-to-top [`StackLink`] entries from `(number, head_ref, base_ref, url)` tuples.
+pub(super) fn build_stack_links<'a, I>(items: I) -> Vec<StackLink>
+where
+    I: IntoIterator<Item = (u64, &'a str, &'a str, &'a str)>,
+{
+    items
+        .into_iter()
+        .map(|(number, head_ref, base_ref, url)| StackLink {
+            number,
+            head_ref: head_ref.to_owned(),
+            base_ref: base_ref.to_owned(),
+            url: url.to_owned(),
+        })
+        .collect()
+}
+
+/// Plans combined base-retarget and stack-navigation body edits for surviving
+/// open stack PRs/MRs. Skips any PR whose `base_ref` and rendered body are both unchanged.
+pub(super) fn plan_stack_nav_edits(items: &[StackPrSnapshot]) -> Vec<StackPrEdit> {
+    let links = build_stack_links(items.iter().map(|item| {
+        (
+            item.number,
+            item.head_ref.as_str(),
+            item.base_ref.as_str(),
+            item.url.as_str(),
+        )
+    }));
+    let nav_removed = links.len() <= 1;
+
+    let mut edits = Vec::new();
+    for item in items {
+        if item.number == 0 {
+            continue;
+        }
+        let base_changed = item.current_base_ref != item.base_ref;
+        let updated_body = item.body.as_deref().and_then(|current_body| {
+            let mut desired = current_body.to_owned();
+            sync_stack_section(&mut desired, &links, &item.head_ref);
+            (desired != current_body).then_some(desired)
+        });
+        let body_changed = updated_body.is_some();
+        if base_changed || body_changed {
+            edits.push(StackPrEdit {
+                number: item.number,
+                head_ref: item.head_ref.clone(),
+                base_ref: item.base_ref.clone(),
+                base_changed,
+                body_changed,
+                nav_removed: body_changed && nav_removed,
+                request: EditChangeRequest {
+                    number: item.number,
+                    base_ref: base_changed.then(|| item.base_ref.clone()),
+                    body: updated_body,
+                    ..EditChangeRequest::default()
+                },
+            });
+        }
+    }
+    edits
 }
 
 /// Planned sync disposition for one branch in a local stack.

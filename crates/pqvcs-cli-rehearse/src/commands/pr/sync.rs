@@ -33,7 +33,10 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::stack::{collect_ordered_stack, compute_sync_plan, SyncBranchPlan};
+use super::stack::{
+    collect_ordered_stack, compute_sync_plan, plan_stack_nav_edits, select_best_pr,
+    StackPrSnapshot, SyncBranchPlan,
+};
 use super::ForgeOverrideArgs;
 use crate::error::CliError;
 use crate::forge::parallel::{run_bounded_parallel_with_progress, DEFAULT_FORGE_CONCURRENCY};
@@ -71,6 +74,13 @@ struct RetargetOutcome {
     number: u64,
     head_ref: String,
     base_ref: String,
+}
+
+#[derive(Debug, Clone)]
+struct NavUpdateOutcome {
+    number: u64,
+    head_ref: String,
+    removed: bool,
 }
 
 pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -147,7 +157,8 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
     }
 
     // Query forge PR/MR states for every branch in the local stack in bounded
-    // parallel (no lock held).
+    // parallel (no lock held). Retain full summaries (including `url` and `body`)
+    // so Phase 4 can combine base retargeting with stack navigation updates.
     let adapter = adapter_for(target.kind);
     let stack_total = u64::try_from(stack.len()).unwrap_or(u64::MAX);
     progress.phase_with_count("querying forge pull requests...", 0, Some(stack_total));
@@ -157,15 +168,25 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         |entry| adapter.find_by_head(&target, &entry.head_ref, "all"),
         |done, total| progress.set_count(done, Some(total)),
     )?;
-    let mut forge_state_by_head: BTreeMap<String, (u64, String, String)> = BTreeMap::new();
+    let mut forge_summary_by_head: BTreeMap<String, ChangeRequestSummary> = BTreeMap::new();
     for (entry, matches) in stack.iter().zip(lookup_results) {
         if let Some(best) = select_best_pr(&matches) {
-            forge_state_by_head.insert(
-                entry.head_ref.clone(),
-                (best.number, best.state.clone(), best.base_ref.clone()),
-            );
+            forge_summary_by_head.insert(entry.head_ref.clone(), best.clone());
         }
     }
+    let forge_state_by_head: BTreeMap<String, (u64, String, String)> = forge_summary_by_head
+        .iter()
+        .map(|(head, summary)| {
+            (
+                head.clone(),
+                (
+                    summary.number,
+                    summary.state.clone(),
+                    summary.base_ref.clone(),
+                ),
+            )
+        })
+        .collect();
 
     let plan = compute_sync_plan(&initial_pairs, &forge_state_by_head, &trunk);
 
@@ -211,37 +232,56 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         pushed.extend(surviving_heads.iter().cloned());
     }
 
-    let retargeted: Vec<RetargetOutcome> = plan
+    let surviving_snapshots: Vec<StackPrSnapshot> = plan
         .iter()
         .filter_map(|item| {
             if item.merged {
                 return None;
             }
-            let number = item.pr_number?;
-            if item.pr_base_ref.as_deref() == Some(item.new_base_ref.as_str()) {
+            let summary = forge_summary_by_head.get(&item.head_ref)?;
+            if !summary.state.eq_ignore_ascii_case("OPEN") {
                 return None;
             }
-            Some(RetargetOutcome {
-                number,
+            Some(StackPrSnapshot {
+                number: summary.number,
                 head_ref: item.head_ref.clone(),
                 base_ref: item.new_base_ref.clone(),
+                current_base_ref: summary.base_ref.clone(),
+                url: summary.url.clone(),
+                body: summary.body.clone(),
             })
         })
         .collect();
-    if !retargeted.is_empty() {
-        let retarget_total = u64::try_from(retargeted.len()).unwrap_or(u64::MAX);
-        progress.phase_with_count(
-            "updating pull request base branches...",
-            0,
-            Some(retarget_total),
-        );
+    let planned_edits = plan_stack_nav_edits(&surviving_snapshots);
+    if !planned_edits.is_empty() {
+        let edit_total = u64::try_from(planned_edits.len()).unwrap_or(u64::MAX);
+        progress.phase_with_count("updating pull requests...", 0, Some(edit_total));
         let _ = run_bounded_parallel_with_progress(
-            &retargeted,
+            &planned_edits,
             DEFAULT_FORGE_CONCURRENCY,
-            |item| adapter.update_base(&target, item.number, &item.base_ref),
+            |item| adapter.edit(&target, &item.request),
             |done, total| progress.set_count(done, Some(total)),
         )?;
     }
+
+    let retargeted: Vec<RetargetOutcome> = planned_edits
+        .iter()
+        .filter(|edit| edit.base_changed)
+        .map(|edit| RetargetOutcome {
+            number: edit.number,
+            head_ref: edit.head_ref.clone(),
+            base_ref: edit.base_ref.clone(),
+        })
+        .collect();
+    let nav_updated: Vec<NavUpdateOutcome> = planned_edits
+        .iter()
+        .filter(|edit| edit.body_changed)
+        .map(|edit| NavUpdateOutcome {
+            number: edit.number,
+            head_ref: edit.head_ref.clone(),
+            removed: edit.nav_removed,
+        })
+        .collect();
 
     progress.finish();
     render_sync_output(
@@ -253,25 +293,11 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         &rebased,
         &pushed,
         &retargeted,
+        &nav_updated,
         &conflicts,
         &auto_resolved,
         &warnings,
     )
-}
-
-fn select_best_pr(items: &[ChangeRequestSummary]) -> Option<&ChangeRequestSummary> {
-    // Prefer an OPEN PR if one exists; otherwise prefer MERGED; otherwise highest number.
-    items
-        .iter()
-        .filter(|item| item.state.eq_ignore_ascii_case("OPEN"))
-        .max_by_key(|item| item.number)
-        .or_else(|| {
-            items
-                .iter()
-                .filter(|item| item.state.eq_ignore_ascii_case("MERGED"))
-                .max_by_key(|item| item.number)
-        })
-        .or_else(|| items.iter().max_by_key(|item| item.number))
 }
 
 fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) -> Option<String> {
@@ -845,6 +871,7 @@ fn render_sync_dry_run(
             ("rebased_branches", Json::Array(Vec::new())),
             ("pushed_branches", Json::Array(Vec::new())),
             ("retargeted", Json::Array(Vec::new())),
+            ("navigation_updated", Json::Array(Vec::new())),
         ]);
         ctx.print_stdout(&json::success("pr sync", data))
     } else {
@@ -860,6 +887,11 @@ fn render_sync_dry_run(
             for (head, base) in stack {
                 let _ = writeln!(out, "Would check stack branch {head} (base {base})");
             }
+            let _ = writeln!(
+                out,
+                "Would retarget changed {} base branches and refresh stack navigation links.",
+                target.kind.short_label()
+            );
         }
         ctx.print_human(&out)
     }
@@ -875,6 +907,7 @@ fn render_sync_output(
     rebased: &[String],
     pushed: &[String],
     retargeted: &[RetargetOutcome],
+    nav_updated: &[NavUpdateOutcome],
     conflicts: &[String],
     auto_resolved: &[String],
     warnings: &[String],
@@ -887,6 +920,19 @@ fn render_sync_output(
                     ("number", Json::Number(r.number)),
                     ("head_ref", Json::text(&r.head_ref)),
                     ("base_ref", Json::text(&r.base_ref)),
+                ])
+            })
+            .collect();
+        let nav_json: Vec<Json> = nav_updated
+            .iter()
+            .map(|n| {
+                Json::Object(vec![
+                    ("number", Json::Number(n.number)),
+                    ("head_ref", Json::text(&n.head_ref)),
+                    (
+                        "action",
+                        Json::text(if n.removed { "removed" } else { "updated" }),
+                    ),
                 ])
             })
             .collect();
@@ -909,6 +955,7 @@ fn render_sync_output(
                 Json::Array(pushed.iter().map(Json::text).collect()),
             ),
             ("retargeted", Json::Array(retarget_json)),
+            ("navigation_updated", Json::Array(nav_json)),
             (
                 "conflicts",
                 Json::Array(conflicts.iter().map(Json::text).collect()),
@@ -931,7 +978,11 @@ fn render_sync_output(
         }
         let mut out = String::new();
         let _ = writeln!(out, "Synced stack against {remote}/{trunk}:");
-        if pruned.is_empty() && rebased.is_empty() && retargeted.is_empty() {
+        if pruned.is_empty()
+            && rebased.is_empty()
+            && retargeted.is_empty()
+            && nav_updated.is_empty()
+        {
             let _ = writeln!(out, "  Stack is already up to date.");
         }
         for branch in pruned {
@@ -954,6 +1005,16 @@ fn render_sync_output(
                 item.number,
                 item.head_ref,
                 item.base_ref
+            );
+        }
+        for item in nav_updated {
+            let verb = if item.removed { "removed" } else { "updated" };
+            let _ = writeln!(
+                out,
+                "  {verb} stack navigation on {} #{} ({})",
+                target.kind.short_label(),
+                item.number,
+                item.head_ref
             );
         }
         for branch in conflicts {

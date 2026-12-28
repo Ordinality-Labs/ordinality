@@ -130,7 +130,7 @@ The `ord pr` subcommands run local read-only readiness checks (`check`) and mana
 - `ord pr list [--state <open|closed|merged|all>] [--limit <N>] [--json]`: lists pull or merge requests on the detected forge.
 - `ord pr view <NUMBER> [--no-diff] [--json]`: displays metadata and diff for a pull or merge request.
 - `ord pr create [--base <BRANCH>] [--head <BRANCH>] [--title <TITLE>] [--body <TEXT>] [--draft] [--push] [--stack] [--check] [--attach-proof] [--proof <PATH>] [--dry-run] [--json]`: creates a pull or merge request for the current branch, or creates and retargets a full bottom-to-top stack of requests with `--stack` (maintaining stack navigation links and refreshing `.ocp` proof receipts on re-run). When `--push` is passed, stale Ordinality commits are exported to Git before pushing. Pass `--check` to run the read-only readiness preflight first and abort before pushing or invoking `gh`/`glab` if readiness is `blocked` or `incomplete`. Pass `--attach-proof` (or `--proof <PATH>`) to verify a local `.ocp` change proof bundle offline and embed its verified receipt in the request body; pass `--dry-run` to inspect planned forge commands without invoking `gh` or `glab`.
-- `ord pr sync [--base <BRANCH>] [--no-push] [--dry-run] [--json]`: fetches remote trunk, queries forge states for local stack branches, prunes merged local branches, rebases surviving stack branches in topological order, exports and pushes updated refs, and retargets open PR/MR base branches.
+- `ord pr sync [--base <BRANCH>] [--no-push] [--dry-run] [--json]`: fetches remote trunk, queries forge states for local stack branches, prunes merged local branches, rebases surviving stack branches in topological order, exports and pushes updated refs, retargets open PR/MR base branches, and refreshes surviving stack navigation blocks in a single forge edit per changed PR/MR.
 - `ord pr checkout <NUMBER> [--dry-run] [--json]`: checks out a pull or merge request branch locally.
 - `ord pr checks <NUMBER> [--json]`: displays CI check or pipeline statuses for a pull or merge request.
 - `ord pr edit <NUMBER> [--title <TITLE>] [--body <TEXT>] [--base <BRANCH>] [--add-label <LABEL>] [--remove-label <LABEL>] [--dry-run] [--json]`: edits metadata, base branch, or labels on a pull or merge request.
@@ -140,7 +140,7 @@ The `ord pr` subcommands run local read-only readiness checks (`check`) and mana
 - `ord pr diff <NUMBER> [--json]`: prints the unified diff for a pull or merge request.
 - `ord pr status [--json]`: shows pull or merge request status for the current branch and authenticated user.
 - `ord pr review <NUMBER> <--approve | --request-changes | --comment> [--body <TEXT>] [--path <FILE> --line <N>] [--dry-run] [--json]`: submits a review (or inline file/line review comment) on a pull or merge request.
-- `ord pr merge <NUMBER> [--merge | --squash | --rebase] [--delete-branch] [--auto] [--dry-run] [--json]`: merges a pull or merge request.
+- `ord pr merge [<NUMBER> | --stack [--up-to <BRANCH>] [--base <BRANCH>] [--skip-checks]] [--merge | --squash | --rebase] [--delete-branch] [--auto] [--dry-run] [--json]`: merges a single pull or merge request, or validates and merges a ready stack bottom to top with `--stack` while retargeting child PRs and updating surviving stack navigation blocks.
 
 ```console
 ord pr check --json
