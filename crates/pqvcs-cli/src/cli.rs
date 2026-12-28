@@ -18,6 +18,9 @@ mod complete;
 #[cfg(test)]
 mod complete_tests;
 mod dispatch;
+mod early_error;
+#[cfg(test)]
+mod early_error_tests;
 mod fast_path;
 #[cfg(test)]
 mod fast_path_tests;
