@@ -1,0 +1,291 @@
+//! `ord file track <PATH>... [--dry-run]`: explicitly snapshot untracked or
+//! oversized paths into `@` via `ScanInput::include` without running `ord save`.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::PathBuf;
+
+use crate::wc::scan::scan_revision_with_store;
+use clap::Args;
+use pqvcs_cli_core::display::escape;
+use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::helpers::load_view;
+use pqvcs_cli_core::repo::{LockMode, Repo};
+use pqvcs_cli_core::tree_path;
+use pqvcs_cli_core::wc::portable::NameFolding;
+use pqvcs_cli_core::wc::tree::{flatten, EmptyDirs};
+use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::Tree;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
+
+use super::super::integrate::load_change;
+use super::super::save::{id_prefix, print_snapshot_warnings};
+use super::super::RunContext;
+use super::ignore_load::load_ignore_rules_for_paths;
+use super::{bytes_to_json_str, join_names};
+use crate::json;
+
+/// Arguments of `ord file track`.
+#[derive(Debug, Args)]
+pub struct FileTrackArgs {
+    /// Preview which paths would be tracked into `@` without modifying the repository.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+    /// Paths to snapshot into `@` (bypasses `max_new_file_size`).
+    #[arg(required = true, value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+}
+
+/// Snapshots matching untracked/oversized paths into `@` via `ScanInput::include`.
+pub fn track(args: &FileTrackArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        return track_dry_run(args, ctx);
+    }
+
+    let repo = ctx.open_repo(LockMode::Write)?;
+    pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress(&repo)?;
+    let mut idx = super::super::open_index_write(&repo)?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
+    let folding = repo.config().name_folding();
+    let include = normalize_include_paths(&repo, ctx, &args.paths, folding)?;
+
+    let before_entries = current_tracked_paths(&repo, repo.store(), &idx)?;
+    validate_track_targets(&repo, &before_entries, &include, folding)?;
+
+    let (report, mut bridge) = super::super::prepare(&repo, &mut idx, &signer, &signer, &include)?;
+    print_snapshot_warnings(ctx, &report);
+
+    let after_entries = current_tracked_paths(&repo, repo.store(), &idx)?;
+    let tracked = collect_newly_tracked(&before_entries, &after_entries, &include, folding);
+
+    super::super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
+        |source| match &report.op {
+            Some(op) => CliError::RecordedThenFailed {
+                op: id_prefix(op),
+                source: Box::new(source),
+            },
+            None => source,
+        },
+    )?;
+
+    emit_track_output(ctx, false, report.op.as_ref(), &tracked).map_err(|source| match &report.op {
+        Some(op) => CliError::RecordedThenFailed {
+            op: id_prefix(op),
+            source: Box::new(source),
+        },
+        None => source,
+    })
+}
+
+fn track_dry_run(args: &FileTrackArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Read)?;
+    pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress(&repo)?;
+    let idx = super::super::open_index_read_only(&repo)?;
+    let folding = repo.config().name_folding();
+    let include = normalize_include_paths(&repo, ctx, &args.paths, folding)?;
+
+    let before_entries = current_tracked_paths(&repo, repo.store(), &idx)?;
+    validate_track_targets(&repo, &before_entries, &include, folding)?;
+
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let scan = scan_revision_with_store(&repo, &idx, &include, &overlay)?;
+    let after_entries = match &scan.changed {
+        Some((view, _)) => {
+            let wc = repo.workspace_working_copy(view)?;
+            let change = load_change(&overlay, wc)?;
+            flatten_paths(&overlay, &change.tree)?
+        }
+        None => before_entries.clone(),
+    };
+    let tracked = collect_newly_tracked(&before_entries, &after_entries, &include, folding);
+    emit_track_output(ctx, true, None, &tracked)
+}
+
+fn normalize_include_paths(
+    repo: &Repo,
+    ctx: &RunContext,
+    paths: &[PathBuf],
+    folding: NameFolding,
+) -> Result<Vec<Vec<u8>>, CliError> {
+    paths
+        .iter()
+        .map(|p| {
+            Ok(join_names(&tree_path::repo_names(
+                repo.root(),
+                ctx.work_dir(),
+                p,
+                folding,
+            )?))
+        })
+        .collect()
+}
+
+fn current_tracked_paths(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &crate::ops::OpIndex,
+) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    let view_id = idx
+        .current_view()
+        .cloned()
+        .ok_or(KernelError::InvalidParams(
+            "file track needs the init operation first",
+        ))?;
+    let view = load_view(store, &view_id)?;
+    let wc = repo.workspace_working_copy(&view)?;
+    let change = load_change(store, wc)?;
+    flatten_paths(store, &change.tree)
+}
+
+fn flatten_paths(
+    store: &dyn ObjectStore,
+    tree_id: &ObjectId,
+) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    let bytes = store.get(tree_id)?;
+    let tree = Tree::decode(&bytes).map_err(KernelError::from)?;
+    let mut map = std::collections::BTreeMap::new();
+    flatten(store, &tree, &mut map, None, EmptyDirs::Omit)?;
+    Ok(map.into_keys().collect())
+}
+
+fn validate_track_targets(
+    repo: &Repo,
+    tracked: &BTreeSet<Vec<u8>>,
+    include: &[Vec<u8>],
+    folding: NameFolding,
+) -> Result<(), CliError> {
+    let rules = load_ignore_rules_for_paths(repo, include)?;
+    for rel in include {
+        if rel.is_empty() {
+            continue;
+        }
+        let already_tracked = tracked
+            .iter()
+            .any(|p| tree_path::path_matches_prefix(p, rel, folding));
+        let disk_path = resolve_disk_path(repo.root(), rel, folding);
+        let meta = disk_path
+            .as_ref()
+            .and_then(|p| fs::symlink_metadata(p).ok());
+        if meta.is_none() && !already_tracked {
+            return Err(CliError::PathNotFound(rel.clone()));
+        }
+        if !already_tracked
+            && let Some(m) = meta
+            && rules.is_ignored(rel, m.is_dir())
+        {
+            return Err(CliError::InvalidUsage(format!(
+                "path '{}' is ignored by ignore rules; remove or negate the ignore rule before tracking",
+                escape(rel)
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_disk_path(root: &std::path::Path, rel: &[u8], folding: NameFolding) -> Option<PathBuf> {
+    let rel_str = std::str::from_utf8(rel).ok()?;
+    let direct = root.join(rel_str);
+    if fs::symlink_metadata(&direct).is_ok() {
+        return Some(direct);
+    }
+    if !folding.any() {
+        return None;
+    }
+    let mut cur = root.to_path_buf();
+    for comp in rel_str.split('/') {
+        let exact = cur.join(comp);
+        if fs::symlink_metadata(&exact).is_ok() {
+            cur = exact;
+            continue;
+        }
+        let want_key = folding.key(comp.as_bytes());
+        let mut found = None;
+        if let Ok(entries) = fs::read_dir(&cur) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if let Some(s) = name.to_str()
+                    && folding.key(s.as_bytes()) == want_key
+                {
+                    found = Some(entry.path());
+                    break;
+                }
+            }
+        }
+        cur = found?;
+    }
+    Some(cur)
+}
+
+fn collect_newly_tracked(
+    before: &BTreeSet<Vec<u8>>,
+    after: &BTreeSet<Vec<u8>>,
+    include: &[Vec<u8>],
+    folding: NameFolding,
+) -> Vec<Vec<u8>> {
+    after
+        .iter()
+        .filter(|path| {
+            !before.contains(*path)
+                && include
+                    .iter()
+                    .any(|prefix| tree_path::path_matches_prefix(path, prefix, folding))
+        })
+        .cloned()
+        .collect()
+}
+
+fn emit_track_output(
+    ctx: &RunContext,
+    dry_run: bool,
+    op: Option<&ObjectId>,
+    paths: &[Vec<u8>],
+) -> Result<(), CliError> {
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, "file track", |w| {
+            w.object(|data| {
+                data.field_bool("dry_run", dry_run);
+                if let Some(op_id) = op {
+                    data.field_str("op_id", &op_id.render());
+                } else {
+                    data.field_null("op_id");
+                }
+                data.field_array("paths", |arr| {
+                    for p in paths {
+                        arr.str(&bytes_to_json_str(p));
+                    }
+                });
+            });
+        });
+    }
+
+    let mut out = String::new();
+    if paths.is_empty() {
+        let _ = writeln!(
+            out,
+            "{}",
+            if dry_run {
+                "no new paths would be tracked"
+            } else {
+                "no new paths tracked"
+            }
+        );
+    } else if dry_run {
+        for p in paths {
+            let _ = writeln!(out, "would track {}", escape(p));
+        }
+    } else {
+        for p in paths {
+            let _ = writeln!(out, "tracked {}", escape(p));
+        }
+        if let Some(op_id) = op {
+            let _ = writeln!(out, "operation {}", id_prefix(op_id));
+        }
+    }
+    ctx.print_human(&out)
+}
