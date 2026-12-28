@@ -11,6 +11,7 @@ from pathlib import Path
 try:
     from scripts.automation.githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
     from scripts.automation.githooks_parallel_test import ParallelPrePushHooksMixin
+    from scripts.automation.githooks_visual_tools_test import PrePushVisualToolsHooksMixin
     from scripts.automation.githooks_test_support import (
         BAD_EMAIL,
         BAD_LINUX_HOME,
@@ -32,6 +33,7 @@ try:
 except ModuleNotFoundError:
     from githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
     from githooks_parallel_test import ParallelPrePushHooksMixin
+    from githooks_visual_tools_test import PrePushVisualToolsHooksMixin
     from githooks_test_support import (
         BAD_EMAIL,
         BAD_LINUX_HOME,
@@ -55,6 +57,7 @@ except ModuleNotFoundError:
 class PrePushHooksTest(
     PrePushBinaryReplayHooksMixin,
     ParallelPrePushHooksMixin,
+    PrePushVisualToolsHooksMixin,
     GitHooksTestBase,
 ):
     def test_pre_push_classifies_the_source_path_of_a_rename_for_an_existing_ref(self):
