@@ -762,6 +762,7 @@ fn take_u64(cursor: &mut &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(bytes))
 }
 
+#[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn write_cache_for_test(
     repo: &Repo,
