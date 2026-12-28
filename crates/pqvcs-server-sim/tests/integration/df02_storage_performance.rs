@@ -306,14 +306,17 @@ fn positive_row(topology: StorageWorkloadTopology, group_frames: u32) -> Storage
             let serial = u64::from(group).saturating_add(1);
             let hwm_digest = digest_for(60, group);
             let head_digest = digest_for(80, group);
-            for durable_fact in [&mut attempt.durable, &mut attempt.finality]
-                .into_iter()
-                .flatten()
-            {
+            if let Some(durable_fact) = &mut attempt.durable {
                 durable_fact.serial = serial;
                 durable_fact.group_frames = group_frames;
                 durable_fact.hwm_digest = hwm_digest;
                 durable_fact.head_digest = head_digest;
+            }
+            if let Some(finality_fact) = &mut attempt.finality {
+                finality_fact.serial = serial;
+                finality_fact.group_frames = group_frames;
+                finality_fact.hwm_digest = hwm_digest;
+                finality_fact.head_digest = head_digest;
             }
         }
     }
@@ -335,11 +338,15 @@ fn passing_pass_bar() -> PassBarMeasurement {
 // Feature: m4-server-core, Task 7.1: complete DF-02 Linux SSD hot-main/disjoint group sweep passes as exact measured evidence
 #[test]
 fn df02_complete_linux_ssd_group_sweep_matrix_passes() {
-    let evidence = required_storage_matrix_expectations()
-        .into_iter()
-        .map(|expectation| positive_row(expectation.topology, expectation.group_frames))
-        .collect::<Vec<_>>();
-    assert_eq!(evidence.len(), DF02_GROUP_FRAME_SWEEP.len() * 2);
+    let mut evidence = Vec::with_capacity(DF02_GROUP_FRAME_SWEEP.len() * 2);
+    for group_frames in DF02_GROUP_FRAME_SWEEP {
+        let hot_main = positive_row(StorageWorkloadTopology::HotMain, group_frames);
+        let mut disjoint = hot_main.clone();
+        disjoint.topology = StorageWorkloadTopology::DisjointWriters;
+        evidence.push(hot_main);
+        evidence.push(disjoint);
+    }
+    assert_eq!(evidence.len(), required_storage_matrix_expectations().len());
     let report = evaluate_storage_performance_matrix(&evidence, passing_pass_bar());
     assert!(report.complete);
     assert!(report
@@ -392,26 +399,29 @@ fn df02_missing_and_substituted_rows_are_not_passes() {
 // Feature: m4-server-core, Task 7.1: NH-13 exact span names and censored witness tails are mandatory accounted evidence
 #[test]
 fn df02_nh13_spans_and_censored_witness_tails_are_mandatory() {
-    let mut missing_span = positive_row(StorageWorkloadTopology::HotMain, 1);
-    missing_span
+    let mut row = positive_row(StorageWorkloadTopology::HotMain, 1);
+    let removed_idx = row
         .spans
-        .retain(|span| span.name != "hwm_file_dir_durable");
+        .iter()
+        .position(|span| span.name == "hwm_file_dir_durable")
+        .expect("hwm span present");
+    let removed_span = row.spans.remove(removed_idx);
     assert_eq!(
-        check_storage_performance_row(&missing_span),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::MissingMeasurementSpan(
             "hwm_file_dir_durable"
         ))
     );
+    row.spans.insert(removed_idx, removed_span);
 
-    let mut uncensored = positive_row(StorageWorkloadTopology::HotMain, 1);
-    let coverage = uncensored
+    let coverage = row
         .spans
         .iter_mut()
         .find(|span| span.name == "independent_witnessed_coverage")
         .expect("coverage span");
     *coverage = distribution("independent_witnessed_coverage", 0);
     assert_eq!(
-        check_storage_performance_row(&uncensored),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::WitnessTailMismatch)
     );
 }
@@ -422,38 +432,38 @@ fn df02_exact_retry_converges_and_conflict_is_refused() {
     let positive = cached_hot_main_frame1_row();
     check_storage_performance_row(positive).expect("positive retry/timeout evidence passes");
 
-    let mut divergent = positive.clone();
-    let retry = divergent
+    let mut row = positive.clone();
+    let retry_idx = row
         .attempts
-        .iter_mut()
-        .find(|attempt| attempt.sequence == RETRY_SEQUENCE_BASE.saturating_add(1))
+        .iter()
+        .position(|attempt| attempt.sequence == RETRY_SEQUENCE_BASE.saturating_add(1))
         .expect("writer zero retry");
-    retry
+    let orig_durable = row.attempts[retry_idx].durable;
+    let orig_finality = row.attempts[retry_idx].finality;
+    row.attempts[retry_idx]
         .durable
         .as_mut()
         .expect("retry durable fact")
         .receipt_digest = digest(99);
-    retry
+    row.attempts[retry_idx]
         .finality
         .as_mut()
         .expect("retry finality fact")
         .receipt_digest = digest(99);
     assert_eq!(
-        check_storage_performance_row(&divergent),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::RetryDivergence)
     );
+    row.attempts[retry_idx].durable = orig_durable;
+    row.attempts[retry_idx].finality = orig_finality;
 
-    let mut accepted_conflict = positive.clone();
-    let conflict = accepted_conflict
-        .attempts
-        .last_mut()
-        .expect("conflict record");
+    let conflict = row.attempts.last_mut().expect("conflict record");
     let mut accepted_fact = fact(2, 1);
     accepted_fact.payload_digest = conflict.payload_digest;
     conflict.durable = Some(accepted_fact);
     conflict.finality = Some(accepted_fact);
     assert_eq!(
-        check_storage_performance_row(&accepted_conflict),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::ConflictingTokenAccepted)
     );
 }
@@ -475,16 +485,17 @@ fn df02_incomplete_group_frame_population_fails() {
 #[test]
 fn df02_object_durability_mutants_fail_exactly() {
     let mut row = positive_row(StorageWorkloadTopology::HotMain, 1);
+    let orig_recovered = row.durability_objects[0].recovered_digest;
     row.durability_objects[0].recovered_digest = digest(99);
     assert_eq!(
         check_storage_performance_row(&row),
         Err(StoragePerformanceError::ObjectDurabilityMismatch("object"))
     );
+    row.durability_objects[0].recovered_digest = orig_recovered;
 
-    let mut early = positive_row(StorageWorkloadTopology::HotMain, 1);
-    early.durability_objects[3].crash_boundary = StorageCrashBoundary::AfterHwmFileSync;
+    row.durability_objects[3].crash_boundary = StorageCrashBoundary::AfterHwmFileSync;
     assert_eq!(
-        check_storage_performance_row(&early),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::ObjectDurabilityMismatch(
             "crashBoundary"
         ))
@@ -507,11 +518,11 @@ fn df02_disjoint_writer_path_overlap_fails() {
 // Feature: m4-server-core, Task 7.1: measured-label, reproducibility and count mutants fail with stable errors
 #[test]
 fn df02_label_reproducibility_and_count_mutants_fail_exactly() {
+    let mut row = positive_row(StorageWorkloadTopology::HotMain, 1);
     for label in [
         PerformanceResultLabel::Estimate,
         PerformanceResultLabel::Unrun,
     ] {
-        let mut row = positive_row(StorageWorkloadTopology::HotMain, 1);
         row.measurement_label = label;
         assert_eq!(
             check_storage_performance_row(&row),
@@ -520,29 +531,31 @@ fn df02_label_reproducibility_and_count_mutants_fail_exactly() {
             ))
         );
     }
+    row.measurement_label = PerformanceResultLabel::MeasuredClean;
 
-    let mut missing_output = positive_row(StorageWorkloadTopology::HotMain, 1);
-    missing_output.digests.output = [0; 48];
+    let orig_output = row.digests.output;
+    row.digests.output = [0; 48];
     assert_eq!(
-        check_storage_performance_row(&missing_output),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::InvalidConfiguration(
             "digest.output"
         ))
     );
+    row.digests.output = orig_output;
 
-    let mut retry_count = positive_row(StorageWorkloadTopology::HotMain, 1);
-    retry_count.retry_evidence.exact_retries = 2;
+    let orig_exact_retries = row.retry_evidence.exact_retries;
+    row.retry_evidence.exact_retries = 2;
     assert_eq!(
-        check_storage_performance_row(&retry_count),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::EvidenceCountMismatch(
             "retryEvidence"
         ))
     );
+    row.retry_evidence.exact_retries = orig_exact_retries;
 
-    let mut timeout_count = positive_row(StorageWorkloadTopology::HotMain, 1);
-    timeout_count.timeout_evidence.expired_timer_count = 0;
+    row.timeout_evidence.expired_timer_count = 0;
     assert_eq!(
-        check_storage_performance_row(&timeout_count),
+        check_storage_performance_row(&row),
         Err(StoragePerformanceError::EvidenceCountMismatch(
             "timeoutEvidence"
         ))
