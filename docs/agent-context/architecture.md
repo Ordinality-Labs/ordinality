@@ -70,6 +70,7 @@
 
 ## Sidecars
 
+- `sidecars/license-portal/` (`ordinality-license-portal`) - standalone external self-serve offline licensing portal and isolated ML-DSA-87 signing service (kept out of the offline appliance workspace).
 - `sidecars/ord-tui/` (`ord-tui`) - opt-in standalone Ratatui terminal UI for Ordinality over the `ordinality.cli.v1` JSON contract.
 - `sidecars/sentry-telemetry/` (`ord-sentry-sidecar`) - standalone isolated Sentry telemetry wrapper for the `ord` CLI.
 

@@ -277,6 +277,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/render-homebrew-formula.py",
     "scripts/render_homebrew_formula.py",
     "scripts/fetch-release-binary.sh",
+    "sidecars/license-portal/*",
     "sidecars/ord-tui/*",
     "sidecars/sentry-telemetry/*",
 )

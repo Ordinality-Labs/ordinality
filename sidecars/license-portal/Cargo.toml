@@ -1,6 +1,6 @@
 [package]
 name = "ordinality-license-portal"
-description = "External self-serve licensing web portal, payment processor integration, and isolated ML-DSA-87 signing service for offline Ordinality appliances"
+description = "External self-serve licensing web portal with payment processor integration and isolated ML-DSA-87 signing service for offline Ordinality appliances"
 version = "0.1.0"
 edition = "2024"
 publish = false
