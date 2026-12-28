@@ -4,8 +4,9 @@ use std::sync::LazyLock;
 use pqvcs_hosted_service::{ExpectedArchiveInventory, LifecycleWorker};
 use pqvcs_hosted_store::transaction::ImmutableWriteReceipt;
 use pqvcs_hosted_store::{
-    HostedStateStore, JournalEntry, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
+    HostedStateStore, JournalSnapshot, PendingResolution, StateCommit, StateSnapshot,
 };
+use pqvcs_hosted_store_test_support::{InMemoryHostedStateStore, PendingKey, PendingRecord};
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
 use pqvcs_server_hosted_runtime::hosted_archive::{
@@ -27,19 +28,58 @@ pub(crate) fn produced() -> &'static super::real_proof::ProducedProof {
 pub(crate) const ADMIN: [u8; 16] = [10; 16];
 pub(crate) const CLIENT: [u8; 16] = [11; 16];
 
-pub(crate) type PendingKey = (Vec<u8>, Vec<u8>);
-pub(crate) type PendingValue = (Vec<u8>, [u8; 48], Option<Vec<u8>>);
-
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct TestStore {
     pub(crate) archive: SimArchiveStore,
-    pub(crate) state: Option<StateSnapshot>,
-    pub(crate) time_state: Option<StateSnapshot>,
-    pub(crate) journal: BTreeMap<Vec<u8>, Vec<JournalEntry>>,
-    pub(crate) pending: BTreeMap<PendingKey, PendingValue>,
-    pub(crate) fail_commit_once: bool,
+    pub(crate) state_store: InMemoryHostedStateStore,
     pub(crate) fail_delete_after_apply_once: bool,
-    pub(crate) fail_complete_once: bool,
+}
+
+impl Clone for TestStore {
+    fn clone(&self) -> Self {
+        Self {
+            archive: self.archive.clone(),
+            state_store: self.state_store.deep_clone(),
+            fail_delete_after_apply_once: self.fail_delete_after_apply_once,
+        }
+    }
+}
+
+impl TestStore {
+    fn state_subject(subject: &[u8]) -> &[u8] {
+        if subject == pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT {
+            pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT
+        } else {
+            pqvcs_hosted_service::ARCHIVE_STATE_SUBJECT
+        }
+    }
+
+    pub(crate) fn state(&self) -> Option<StateSnapshot> {
+        self.state_store
+            .state(pqvcs_hosted_service::ARCHIVE_STATE_SUBJECT)
+    }
+
+    pub(crate) fn set_state(&self, snapshot: Option<StateSnapshot>) {
+        self.state_store
+            .set_state(pqvcs_hosted_service::ARCHIVE_STATE_SUBJECT, snapshot);
+    }
+
+    pub(crate) fn pending(&self) -> BTreeMap<PendingKey, PendingRecord> {
+        self.state_store.pending_entries()
+    }
+
+    pub(crate) fn set_pending(&self, pending: BTreeMap<PendingKey, PendingRecord>) {
+        self.state_store.set_pending_entries(pending);
+    }
+
+    pub(crate) fn fail_commit_once(&self) {
+        self.state_store.fail_next_commit_generation_mismatch();
+    }
+
+    pub(crate) fn fail_complete_once(&self) {
+        self.state_store
+            .fail_next_complete_pending(StorageFailure::Timeout);
+    }
 }
 
 impl HostedArchiveStore for TestStore {
@@ -131,11 +171,7 @@ impl HostedArchiveStore for TestStore {
 
 impl HostedStateStore for TestStore {
     fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-        if subject == pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT {
-            Ok(self.time_state.clone())
-        } else {
-            Ok(self.state.clone())
-        }
+        self.state_store.load(Self::state_subject(subject))
     }
 
     fn commit(
@@ -145,70 +181,31 @@ impl HostedStateStore for TestStore {
         expected_fence: FenceToken,
         next_fence: FenceToken,
         state: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
     ) -> Result<StateCommit, StorageFailure> {
-        let time_subject = subject == pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT;
-        if self.fail_commit_once {
-            self.fail_commit_once = false;
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: expected_revision.saturating_add(1),
-            });
-        }
-        let current = if time_subject {
-            self.time_state.as_ref()
-        } else {
-            self.state.as_ref()
-        };
-        if let Some(current) = current {
-            if current.revision != expected_revision {
-                return Err(StorageFailure::GenerationMismatch {
-                    expected: expected_revision,
-                    actual: current.revision,
-                });
-            }
-            if current.fence != expected_fence {
-                return Err(StorageFailure::FenceMismatch {
-                    expected: expected_fence.get(),
-                    actual: current.fence.get(),
-                });
-            }
-        } else if expected_revision != 0 {
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: 0,
-            });
-        }
-        let revision = expected_revision
-            .checked_add(1)
-            .ok_or(StorageFailure::BoundsExceeded)?;
-        let snapshot = StateSnapshot {
-            bytes: state.to_vec(),
-            revision,
-            fence: next_fence,
-        };
-        if time_subject {
-            self.time_state = Some(snapshot);
-        } else {
-            self.state = Some(snapshot);
-        }
-        Ok(StateCommit {
-            revision,
-            fence: next_fence,
-        })
+        self.state_store.commit(
+            Self::state_subject(subject),
+            expected_revision,
+            expected_fence,
+            next_fence,
+            state,
+            audit,
+            outbox,
+        )
     }
 
     fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
-        let entries = self.journal.get(subject).cloned().unwrap_or_default();
-        let Some(head) = self.load(subject)? else {
-            return if entries.is_empty() {
-                Ok(None)
-            } else {
-                Err(StorageFailure::Corrupted)
-            };
-        };
-        Ok(Some(JournalSnapshot { head, entries }))
+        self.state_store.load_journal(Self::state_subject(subject))
+    }
+
+    fn load_journal_from(
+        &mut self,
+        subject: &[u8],
+        min_sequence: u64,
+    ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        self.state_store
+            .load_journal_from(Self::state_subject(subject), min_sequence)
     }
 
     fn append_journal(
@@ -222,23 +219,16 @@ impl HostedStateStore for TestStore {
         audit: &[u8],
         outbox: &[Vec<u8>],
     ) -> Result<StateCommit, StorageFailure> {
-        let commit = self.commit(
-            subject,
+        self.state_store.append_journal(
+            Self::state_subject(subject),
             expected_revision,
             expected_fence,
             next_fence,
             head,
+            event,
             audit,
             outbox,
-        )?;
-        self.journal
-            .entry(subject.to_vec())
-            .or_default()
-            .push(JournalEntry {
-                sequence: commit.revision,
-                payload: event.to_vec(),
-            });
-        Ok(commit)
+        )
     }
 
     fn reserve_pending(
@@ -248,16 +238,8 @@ impl HostedStateStore for TestStore {
         subject: &[u8],
         request_digest: [u8; 48],
     ) -> Result<(), StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        if let Some((prior_subject, prior_digest, _)) = self.pending.get(&key) {
-            if prior_subject != subject || *prior_digest != request_digest {
-                return Err(StorageFailure::AlreadyExists);
-            }
-        } else {
-            self.pending
-                .insert(key, (subject.to_vec(), request_digest, None));
-        }
-        Ok(())
+        self.state_store
+            .reserve_pending(operation, request_id, subject, request_digest)
     }
 
     fn complete_pending(
@@ -266,28 +248,17 @@ impl HostedStateStore for TestStore {
         request_id: &[u8],
         request_digest: [u8; 48],
         result: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
+        audit: &[u8],
+        outbox: &[Vec<u8>],
     ) -> Result<(), StorageFailure> {
-        if self.fail_complete_once {
-            self.fail_complete_once = false;
-            return Err(StorageFailure::Timeout);
-        }
-        let key = (operation.to_vec(), request_id.to_vec());
-        let Some((_, digest, stored)) = self.pending.get_mut(&key) else {
-            return Err(StorageFailure::NotFound);
-        };
-        if *digest != request_digest {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        if let Some(previous) = stored {
-            if previous.as_slice() != result {
-                return Err(StorageFailure::AlreadyExists);
-            }
-        } else {
-            *stored = Some(result.to_vec());
-        }
-        Ok(())
+        self.state_store.complete_pending(
+            operation,
+            request_id,
+            request_digest,
+            result,
+            audit,
+            outbox,
+        )
     }
 
     fn resolve(
@@ -295,17 +266,7 @@ impl HostedStateStore for TestStore {
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<PendingResolution, StorageFailure> {
-        let key = (operation.to_vec(), request_id.to_vec());
-        Ok(match self.pending.get(&key) {
-            None => PendingResolution::Absent,
-            Some((_, request_digest, None)) => PendingResolution::Pending {
-                request_digest: *request_digest,
-            },
-            Some((_, request_digest, Some(result))) => PendingResolution::Completed {
-                request_digest: *request_digest,
-                result: result.clone(),
-            },
-        })
+        self.state_store.resolve(operation, request_id)
     }
 }
 

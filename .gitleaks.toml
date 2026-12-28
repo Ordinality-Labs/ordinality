@@ -186,6 +186,16 @@ commits = ["deb2885a4c82c5d9558a917fd047a26c6da70293"]
 paths = ['''^scripts/automation/test_stitch_loop_sync_hardening\.py$''']
 regexes = ['''^unexpected-crash-secret-777$''']
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic OIDC schema test fixture literals in commit 58fae7de"
+condition = "AND"
+commits = ["58fae7de486e0d6c40cd20797b75c579e8fb527e"]
+paths = ['''^scripts/artifact_schema_fixtures\.py$''']
+regexes = [
+  '''^MIAGCSqGSIb3DQEHAqCAMIACAQExDzANBglghkgBZQMEAgEFADCABgkqhkiG9w0BBwEAAKCAMII=$''',
+  '''^eyJhbGciOiJFUzI1NiJ9\.eyJpc3MiOiJodHRwczovL3Rva2VuLmFjdGlvbnMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIn0\.c2lnbmF0dXJl$''',
+]
+
 [[rules]]
 id = "private-key"
 
@@ -218,6 +228,15 @@ description = "Allowlist synthetic OIDC golden vector JWT in commit f3bb361a"
 condition = "AND"
 commits = ["f3bb361ae9d585d58de03e51da45004b93a6e98d"]
 paths = ['''^crates/pqvcs-kernel/vectors/onramp/oidc-attestation-binding\.txt$''']
+regexes = [
+  '''^eyJhbGciOiJFUzI1NiJ9\.eyJpc3MiOiJodHRwczovL3Rva2VuLmFjdGlvbnMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIn0\.c2lnbmF0dXJl$''',
+]
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic OIDC schema test fixture JWT in commit 58fae7de"
+condition = "AND"
+commits = ["58fae7de486e0d6c40cd20797b75c579e8fb527e"]
+paths = ['''^scripts/artifact_schema_fixtures\.py$''']
 regexes = [
   '''^eyJhbGciOiJFUzI1NiJ9\.eyJpc3MiOiJodHRwczovL3Rva2VuLmFjdGlvbnMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIn0\.c2lnbmF0dXJl$''',
 ]
