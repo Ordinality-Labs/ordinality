@@ -58,17 +58,38 @@ pub(super) fn render_sync_dry_run(
         ]);
         ctx.print_stdout(&json::success("pr sync", data))
     } else {
+        let style = ctx.presentation().style();
         let mut out = String::new();
+        let remote_trunk = format!(
+            "{}/{}",
+            crate::display::escape(remote.as_bytes()),
+            crate::display::escape(trunk.as_bytes())
+        );
         let _ = writeln!(
             out,
-            "Would fetch {remote}/{trunk} for {}.",
-            target.repo_arg()
+            "{} {} for {}.",
+            style.warning("Would fetch"),
+            style.branch_badge(&remote_trunk),
+            crate::display::escape(target.repo_arg().as_bytes())
         );
         if stack.is_empty() {
-            let _ = writeln!(out, "No local stack branches ahead of {trunk}.");
+            let _ = writeln!(
+                out,
+                "{}",
+                style.dim(&format!(
+                    "No local stack branches ahead of {}.",
+                    crate::display::escape(trunk.as_bytes())
+                ))
+            );
         } else {
             for (head, base) in stack {
-                let _ = writeln!(out, "Would check stack branch {head} (base {base})");
+                let _ = writeln!(
+                    out,
+                    "{} stack branch {} (base {})",
+                    style.warning("Would check"),
+                    super::render::style_branch(style, head),
+                    super::render::style_branch(style, base)
+                );
             }
         }
         ctx.print_human(&out)
@@ -156,51 +177,90 @@ pub(super) fn render_sync_output(
                 ctx.write_warning(warning);
             }
         }
+        let style = ctx.presentation().style();
         let mut out = String::new();
-        let _ = writeln!(out, "Synced stack against {remote}/{trunk}:");
+        let _ = writeln!(
+            out,
+            "{}",
+            style.header(&format!(
+                "Synced stack against {}/{}:",
+                crate::display::escape(remote.as_bytes()),
+                crate::display::escape(trunk.as_bytes())
+            ))
+        );
         if pruned.is_empty() && rebased.is_empty() && retargeted.is_empty() && refreshed.is_empty()
         {
-            let _ = writeln!(out, "  Stack is already up to date.");
+            let _ = writeln!(out, "{}", style.ok("  Stack is already up to date."));
         }
         for branch in pruned {
-            let _ = writeln!(out, "  pruned merged branch: {branch}");
+            let _ = writeln!(
+                out,
+                "{} {}",
+                style.dim("  pruned merged branch:"),
+                super::render::style_branch(style, branch)
+            );
         }
         for branch in rebased {
-            let _ = writeln!(out, "  rebased branch: {branch}");
+            let _ = writeln!(
+                out,
+                "{} {}",
+                style.modified("  rebased branch:"),
+                super::render::style_branch(style, branch)
+            );
         }
         for path in auto_resolved {
-            let _ = writeln!(out, "  auto-resolved from cache: {path}");
+            let _ = writeln!(
+                out,
+                "{} {}",
+                style.ok("  auto-resolved from cache:"),
+                style.path(&crate::display::escape(path.as_bytes()))
+            );
         }
         for branch in pushed {
-            let _ = writeln!(out, "  pushed branch: {branch}");
+            let _ = writeln!(
+                out,
+                "{} {}",
+                style.ok("  pushed branch:"),
+                super::render::style_branch(style, branch)
+            );
         }
         for item in retargeted {
             let _ = writeln!(
                 out,
-                "  retargeted {} #{} ({}) -> {}",
-                target.kind.short_label(),
-                item.number,
-                item.head_ref,
-                item.base_ref
+                "{} {} ({}) -> {}",
+                style.ok("  retargeted"),
+                super::render::style_pr_id(style, target.kind.short_label(), item.number),
+                super::render::style_branch(style, &item.head_ref),
+                super::render::style_branch(style, &item.base_ref)
             );
         }
         for item in refreshed {
             let proof_part = match &item.proof_digest {
-                Some(digest) => format!(" [proof: {digest}]"),
+                Some(digest) => format!(
+                    " {}",
+                    style.dim(&format!(
+                        "[proof: {}]",
+                        crate::display::escape(digest.as_bytes())
+                    ))
+                ),
                 None => String::new(),
             };
             let _ = writeln!(
                 out,
-                "  refreshed {} #{} ({}) description{proof_part}",
-                target.kind.short_label(),
-                item.number,
-                item.head_ref
+                "{} {} ({}) description{proof_part}",
+                style.ok("  refreshed"),
+                super::render::style_pr_id(style, target.kind.short_label(), item.number),
+                super::render::style_branch(style, &item.head_ref)
             );
         }
         for branch in conflicts {
             let _ = writeln!(
                 out,
-                "  conflict in branch {branch}; run 'ord resolve --list' before pushing"
+                "{}",
+                style.conflict(&format!(
+                    "  conflict in branch {}; run 'ord resolve --list' before pushing",
+                    crate::display::escape(branch.as_bytes())
+                ))
             );
         }
         ctx.print_human(&out)
