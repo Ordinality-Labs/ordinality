@@ -387,8 +387,8 @@ fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
     assert!(repaired.contains(&last_valid_op_id), "{repaired}");
     assert!(repaired.contains("verified"), "{repaired}");
 
-    // Verify untouched backup exists and holds the original damaged oplog.
-    let backups: Vec<_> = fs::read_dir(ord.work())
+    // Verify untouched backup exists inside `.ord/backups/` and holds the original damaged oplog.
+    let root_backups: Vec<_> = fs::read_dir(ord.work())
         .unwrap()
         .filter_map(Result::ok)
         .filter(|e| {
@@ -397,7 +397,24 @@ fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
                 .is_some_and(|name| name.starts_with(".ord-backup-"))
         })
         .collect();
-    assert_eq!(backups.len(), 1, "expected exactly one .ord-backup-* dir");
+    assert!(
+        root_backups.is_empty(),
+        "must not create .ord-backup-* in working copy root"
+    );
+    let backups: Vec<_> = fs::read_dir(ord.work().join(".ord/backups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("repair-"))
+        })
+        .collect();
+    assert_eq!(
+        backups.len(),
+        1,
+        "expected exactly one .ord/backups/repair-* dir"
+    );
     let backup_oplog = fs::read(backups[0].path().join("oplog")).unwrap();
     assert_eq!(backup_oplog, damaged);
 
@@ -434,7 +451,7 @@ fn verify_repair_refuses_when_reachable_object_is_missing() {
         fs::read(ord.work().join(".ord/oplog")).unwrap(),
         oplog_before
     );
-    let backups: Vec<_> = fs::read_dir(ord.work())
+    let root_backups: Vec<_> = fs::read_dir(ord.work())
         .unwrap()
         .filter_map(Result::ok)
         .filter(|e| {
@@ -444,8 +461,12 @@ fn verify_repair_refuses_when_reachable_object_is_missing() {
         })
         .collect();
     assert!(
-        backups.is_empty(),
-        "must not create backup when refusing repair"
+        root_backups.is_empty(),
+        "must not create backup in working copy root when refusing repair"
+    );
+    assert!(
+        !ord.work().join(".ord/backups").exists(),
+        "must not create .ord/backups when refusing repair"
     );
 }
 
