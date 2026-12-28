@@ -855,6 +855,26 @@ class PreviewReleaseContractTests(unittest.TestCase):
         for hot in expected_hot:
             self.assertEqual(packages[hot], {"opt-level": 3}, hot)
 
+    def test_preview_and_release_workflows_bundle_completions_and_man_pages(self) -> None:
+        preview_text = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
+        for token in (
+            "pqvcs-sign-assets",
+            "completions --man-dir",
+            "share/man/man1",
+            "for cmd_name in ord ordinality;",
+            "preview-windows-assets",
+        ):
+            self.assertIn(token, preview_text)
+
+        release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        for token in (
+            "pqvcs-sign-assets",
+            "completions --man-dir",
+            "share/man/man1",
+            "for cmd_name in ord ordinality;",
+        ):
+            self.assertIn(token, release_text)
+
 
 if __name__ == "__main__":
     unittest.main()

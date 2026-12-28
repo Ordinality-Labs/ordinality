@@ -876,6 +876,10 @@ exit 1
             self.assertEqual(formula.count("on_arm do"), 2)
             self.assertIn('bin.install_symlink "ord" => "ordinality"', formula)
             self.assertIn("ordinality version --json", formula)
+            self.assertIn('bash_completion.install "completions/pqvcs-sign.bash" => "pqvcs-sign"', formula)
+            self.assertIn('zsh_completion.install "completions/_pqvcs-sign"', formula)
+            self.assertIn('fish_completion.install "completions/pqvcs-sign.fish"', formula)
+            self.assertIn('man1.install Dir["share/man/man1/*.1"]', formula)
 
             if shutil.which("ruby"):
                 ruby_check = subprocess.run(
