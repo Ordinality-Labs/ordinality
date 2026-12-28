@@ -16,6 +16,7 @@ mod cli_dsl_diagnostics;
 mod cli_ergonomics;
 mod cli_file;
 mod cli_file_annotate;
+mod cli_file_overlay;
 mod cli_file_search;
 mod cli_gc;
 mod cli_gc_consolidation;

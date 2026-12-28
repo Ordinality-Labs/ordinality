@@ -401,7 +401,7 @@ struct OperationDetails {
 /// loaded per-operation details (Delegation and outputs) fetched on demand.
 pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     repo: &'a Repo,
-    store: &'a S,
+    pub(crate) store: &'a S,
     pub(crate) idx: &'a OpIndex,
     /// This computer's Device_Key, when it has one.
     you: Option<KeyId>,
