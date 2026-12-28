@@ -1,5 +1,7 @@
 use pqvcs_kernel::artifact::{read_signature_file, VerifyOptions};
 use pqvcs_kernel::crypto::KeyPair;
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::error::ArtifactError;
 
 use super::*;
 

@@ -142,7 +142,7 @@
       '</div>' +
       '<section class="card pr-output-strip" aria-label="Pull request CLI output">' +
         '<div class="card-header"><h2 class="section-label">PR CLI OUTPUT</h2><span class="code-chip" id="pr-cli-output-cmd">ord pr view 1786</span></div>' +
-        '<pre class="pr-output-pre" id="pr-cli-output-pre"></pre>' +
+        '<pre class="pr-output-pre wb-2d-scroll" id="pr-cli-output-pre" tabindex="0" role="region" aria-label="Pull request CLI output log"></pre>' +
       '</section>';
   }
 
@@ -407,14 +407,8 @@
           var statusLabel =
             window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
               ? window.OrdAriaState.diffLineStatusLabel(line.type)
-              : line.type === 'add'
-                ? 'Added line '
-                : line.type === 'del'
-                  ? 'Removed line '
-                  : '';
-          var srLabelHtml = statusLabel
-            ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>'
-            : '';
+              : (line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '');
+          var srLabelHtml = statusLabel ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
           var isComposerOpen = state.openComposerIdx === idx;
           var lineComments = comments.filter(function (c) { return c.lineIdx === idx; });
           var html =
