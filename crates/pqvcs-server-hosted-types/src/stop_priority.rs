@@ -42,12 +42,12 @@ use pqvcs_server_identity::lineage_stop::{
 use pqvcs_server_ops_core::envelope_v2::NativeHash;
 use pqvcs_server_ops_core::group_boundary::Tuple;
 use pqvcs_server_proofs_custody::floor_custody::{
-    deny_entry_digest, validate_exact_prefix, verify_empty_floor_read, verify_signed_floor,
-    FloorCustodyError, FloorQuorum, FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome,
-    FloorSignatureVerifier, FloorStorageFs,
+    deny_entry_digest, verify_empty_floor_read, FloorCustodyError, FloorQuorum, FloorRecovery,
+    FloorRecoveryInput, FloorRecoveryOutcome, FloorSignatureVerifier, FloorStorageFs,
+    ValidatedDenyChain,
 };
 use pqvcs_server_proofs_custody::intake_fence::{
-    DenyEntry, DenyPackage, FloorChallenge, FloorReadResponse, Signed,
+    DenyEntry, DenyPackage, FloorChallenge, FloorReadResponse, FloorStatement, Signed,
 };
 
 const STATE_TAG: &[u8] = b"pqvcs/stop-priority/state/v1\0";
@@ -454,7 +454,7 @@ pub struct StopPriorityIntake<S> {
     storage: S,
     quorum: FloorQuorum,
     stops: LineageStops,
-    entries: Vec<DenyEntry>,
+    entries: ValidatedDenyChain,
     head: HeadState,
     ordinary_open: bool,
     recovery_reconciled: bool,
@@ -493,7 +493,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
                     storage,
                     quorum,
                     stops,
-                    entries: Vec::new(),
+                    entries: ValidatedDenyChain::empty(),
                     head: HeadState {
                         state,
                         generation: receipt.generation,
@@ -547,10 +547,8 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
             let entry = DenyEntry::decode(&bytes)?;
             let digest = deny_entry_digest(digester, quorum.native_hash, &entry)?;
             if digest != expected_hash || entry.fence != expected_fence {
-                return Err(FloorCustodyError::ChainConflict {
-                    fence: expected_fence,
-                }
-                .into());
+                let fence = expected_fence;
+                return Err(FloorCustodyError::ChainConflict { fence }.into());
             }
             expected_hash = entry.prev_hash.clone();
             entries.push(entry);
@@ -559,13 +557,13 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
             return Err(FloorCustodyError::IncompleteChain { fence: 0 }.into());
         }
         entries.reverse();
-        if !entries.is_empty() {
-            validate_exact_prefix(&entries, &quorum, digester).map_err(StopPriorityError::Floor)?;
-        }
-        for entry in entries
-            .iter()
-            .skip(usize::try_from(state.journal_next).map_err(|_| StopPriorityError::Internal)?)
-        {
+        let entries = if entries.is_empty() {
+            ValidatedDenyChain::empty()
+        } else {
+            ValidatedDenyChain::from_entries(entries, &quorum, digester)?
+        };
+        let skip = usize::try_from(state.journal_next).map_err(|_| StopPriorityError::Internal)?;
+        for entry in entries.as_slice().iter().skip(skip) {
             let payload_digest = digester
                 .digest(quorum.native_hash.name(), &entry.stop_payload)
                 .filter(|digest| digest.len() == quorum.native_hash.width())
@@ -618,7 +616,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
 
     /// Exact replayed deny entries.
     pub fn entries(&self) -> &[DenyEntry] {
-        &self.entries
+        self.entries.as_slice()
     }
 
     /// Installed deny-entry count, equal to the next zero-based fence.
@@ -744,7 +742,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         payload_digest: &[u8],
         digester: &D,
     ) -> Result<Option<&DenyEntry>, StopPriorityError> {
-        for entry in &self.entries {
+        for entry in self.entries.as_slice() {
             if entry.domain != self.quorum.domain
                 || entry.account != request.target.account
                 || entry.target != request.target.lineage
@@ -853,7 +851,9 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
             .ok_or(StopPriorityError::GenerationOverflow)?;
         state.tip_hash = entry_digest;
         self.publish_state(state)?;
-        self.entries.push(entry.clone());
+        self.entries
+            .push(entry.clone(), &self.quorum, digester)
+            .map_err(|error| self.close_uncertain(error.into()))?;
         self.stops.apply(&plan);
         self.ordinary_open = false;
         Ok(self.receipt_for(&entry, payload_digest))
@@ -865,15 +865,13 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
     /// `Received`.
     pub fn confirm_floor<D, V>(
         &mut self,
-        statements: &[pqvcs_server_proofs_custody::intake_fence::Signed<
-            pqvcs_server_proofs_custody::intake_fence::FloorStatement,
-        >],
+        statements: &[Signed<FloorStatement>],
         digester: &D,
         verifier: &V,
     ) -> Result<StopIntakeReceipt, StopPriorityError>
     where
         D: NativeDigest + ?Sized,
-        V: pqvcs_server_proofs_custody::floor_custody::FloorSignatureVerifier + ?Sized,
+        V: FloorSignatureVerifier + ?Sized,
     {
         self.ensure_usable()?;
         let tip = self
@@ -888,7 +886,8 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
                     "floor confirmation fence",
                 ));
             }
-            verify_signed_floor(signed, &self.entries, &self.quorum, digester, verifier)?;
+            self.entries
+                .verify_signed_floor(signed, &self.quorum, digester, verifier)?;
             operators.insert(signed.payload.operator);
         }
         if u64::try_from(operators.len()).unwrap_or(u64::MAX) < self.quorum.q {
@@ -1055,7 +1054,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         let mut recovery = FloorRecovery::new(self.quorum.clone())?;
         match recovery.recover(input, digester, verifier)? {
             FloorRecoveryOutcome::Open(recovered)
-                if recovered.entries == self.entries
+                if recovered.entries == self.entries.as_slice()
                     && recovered.fence.checked_add(1) == Some(self.head.state.deny_next) =>
             {
                 Ok(VerifiedStopFloor {
@@ -1094,7 +1093,7 @@ impl<S: FloorStorageFs> StopPriorityIntake<S> {
         let exact = evidence.domain == self.quorum.domain
             && evidence.head_generation == self.head.generation
             && evidence.head_fence == self.head.fence
-            && evidence.entries == self.entries
+            && evidence.entries == self.entries.as_slice()
             && enough_operators
             && (self.head.state.deny_next == 0
                 || evidence.entries.len() as u64 == self.head.state.deny_next);
