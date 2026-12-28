@@ -5,16 +5,19 @@ use pqvcs_cli_test_support::{stderr, OrdHarness, TestDir};
 
 #[test]
 fn command_aliases_expand_after_global_flags_and_reject_new_builtins() {
-    let ord = OrdHarness::new("prefs-cmd-aliases-global-flags");
-    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
-    let set = ord.run(["config", "set", "--global", "alias.st", "status"]);
+    let ord = OrdHarness::shared("prefs-cmd-aliases-global-flags");
+    assert_eq!(
+        ord.run_in_process(["init", "--no-git"]).status.code(),
+        Some(0)
+    );
+    let set = ord.run_in_process(["config", "set", "--global", "alias.st", "status"]);
     assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
 
     let assert_alias_matches = |cwd: &std::path::Path, prefix: &[&str]| {
         let alias_args: Vec<&str> = prefix.iter().copied().chain(["st"]).collect();
         let builtin_args: Vec<&str> = prefix.iter().copied().chain(["status"]).collect();
-        let via_alias = ord.command_in(cwd, &alias_args).output().unwrap();
-        let via_builtin = ord.command_in(cwd, &builtin_args).output().unwrap();
+        let via_alias = ord.run_in_process_in(cwd, &alias_args);
+        let via_builtin = ord.run_in_process_in(cwd, &builtin_args);
         assert_eq!(
             via_alias.status.code(),
             Some(0),
@@ -63,14 +66,14 @@ fn command_aliases_expand_after_global_flags_and_reject_new_builtins() {
 
     // Missing value for value-taking global flags delegates to clap (exit code 2).
     for flag in ["--color", "--time"] {
-        let out = ord.run([flag]);
+        let out = ord.run_in_process([flag]);
         assert_eq!(out.status.code(), Some(2), "{flag}: {}", stderr(&out));
     }
 
     // `config set` rejects aliases shadowing `redo`, `provenance`, `gc`, and `key`.
     for builtin in ["redo", "provenance", "gc", "key"] {
         let key = format!("alias.{builtin}");
-        let out = ord.run(["config", "set", "--global", &key, "status"]);
+        let out = ord.run_in_process(["config", "set", "--global", &key, "status"]);
         assert_eq!(out.status.code(), Some(1), "expected rejection for {key}");
         assert!(
             stderr(&out).contains("cannot shadow a built-in command"),
