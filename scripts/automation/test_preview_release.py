@@ -632,12 +632,14 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("readelf -SW", text)
         self.assertIn(r"\.symtab", text)
         self.assertIn(r"\.strtab", text)
-        self.assertIn("15728640", text)
+        self.assertIn("AWS_LC_SYS_SMALL", text)
+        self.assertIn("14680064", text)
         self.assertIn("pqvcs-sign/https-transport", text)
         self.assertIn('"https_transport":true', text)
-        self.assertIn("5505024", text)
+        self.assertIn("4194304", text)
 
         dockerfile_text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("AWS_LC_SYS_SMALL=1", dockerfile_text)
         self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", dockerfile_text)
         self.assertIn("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS", dockerfile_text)
         self.assertIn("-C link-arg=-Wl,-z,pack-relative-relocs", dockerfile_text)
@@ -645,11 +647,11 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("(RELR)", dockerfile_text)
         self.assertIn("(RELRSZ)", dockerfile_text)
         self.assertIn("readelf -SW", dockerfile_text)
-        self.assertIn("15728640", dockerfile_text)
         self.assertIn("14680064", dockerfile_text)
+        self.assertIn("13631488", dockerfile_text)
         self.assertIn("pqvcs-sign/https-transport", dockerfile_text)
-        self.assertIn("4456448", dockerfile_text)
-        self.assertIn("5505024", dockerfile_text)
+        self.assertIn("3145728", dockerfile_text)
+        self.assertIn("4194304", dockerfile_text)
 
     def test_preview_release_enables_hosted_client_and_smoke_tests_on_all_targets(self) -> None:
         text = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
@@ -727,7 +729,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
                 targets.get(linux_target, {}).get("rustflags", []),
             )
 
-        for bin_name, limit in (("ord", 15_728_640), ("pqvcs-sign", 5_505_024)):
+        for bin_name, limit in (("ord", 14_680_064), ("pqvcs-sign", 4_194_304)):
             bin_path = ROOT / "target" / "release-dist" / bin_name
             if sys.platform.startswith("linux") and bin_path.is_file() and shutil.which("readelf"):
                 secs = subprocess.run(
