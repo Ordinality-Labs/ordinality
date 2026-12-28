@@ -101,7 +101,7 @@ docker compose -f deploy/appliance/docker-compose.yml exec hosted-service \
 ```
 
 Add `--json` for machine-readable output. To request an offline Pilot trial or
-Team/Enterprise license, email `enterprise@ordinality-labs.org` with the
+Team/Enterprise license, email `enterprise@ordinality.dev` with the
 structured checklist in [SUPPORT.md](../../SUPPORT.md) (organization name,
 target tier, air-gap environment details, 32-char hex tenant ID from
 `iam-state.json`, and seat/repository counts). To upgrade a local evaluation
