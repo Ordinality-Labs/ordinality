@@ -8,6 +8,8 @@ Reads newline-delimited changed repo-relative paths from stdin and emits:
   doctest=<true|false>
   sign_action=<true|false>
   verify_proof_action=<true|false>
+  ord_tui=<true|false>
+  vscode_extension=<true|false>
 
 With --worker-plan, also emits worker scoping entries:
   FAIL_CLOSED=<0|1>
@@ -97,7 +99,13 @@ E5_STATIC_ROOTS = frozenset(
 )
 SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
 VERIFY_PROOF_ACTION_ROOTS = frozenset({"pqvcs-cli"})
+ORD_TUI_ROOTS = frozenset({"pqvcs-cli"})
+VSCODE_EXTENSION_ROOTS = frozenset({"pqvcs-cli"})
 ACTION_LANES = frozenset({"sign_action", "verify_proof_action"})
+VISUAL_TOOL_LANES = frozenset({"ord_tui", "vscode_extension"})
+ROOT_NON_LIB_EXCLUDED_LANES = frozenset(
+    {"verify_proof_action", "ord_tui", "vscode_extension"}
+)
 
 # Paths that always fail closed and enable all secondary lanes when Rust checks run.
 FAIL_CLOSED_PATTERNS = (
@@ -498,6 +506,8 @@ def load_workspace_closures(
             | E5_STATIC_ROOTS
             | SIGN_ACTION_ROOTS
             | VERIFY_PROOF_ACTION_ROOTS
+            | ORD_TUI_ROOTS
+            | VSCODE_EXTENSION_ROOTS
         )
     )
     missing_roots = sorted(required_roots - set(pkg_to_member_dir))
@@ -563,6 +573,10 @@ def load_workspace_closures(
         "verify_proof_action": compute_closure(
             VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False
         ),
+        "ord_tui": compute_closure(ORD_TUI_ROOTS, with_root_dev=False),
+        "vscode_extension": compute_closure(
+            VSCODE_EXTENSION_ROOTS, with_root_dev=False
+        ),
     }
     return member_dir_to_pkg, closures
 
@@ -614,7 +628,7 @@ def _classify_lanes_for_graph(
                 if pkg is None:
                     return {key: True for key in lane_keys}
                 for lane_name in lane_keys:
-                    if lane_name in ACTION_LANES:
+                    if lane_name in ACTION_LANES or lane_name in VISUAL_TOOL_LANES:
                         continue
                     roots, _non_root_deps = closures[lane_name]
                     if pkg in roots:
@@ -638,7 +652,7 @@ def _classify_lanes_for_graph(
             for lane_name in lane_keys:
                 roots, non_root_deps = closures[lane_name]
                 if pkg in roots:
-                    if lane_name == "verify_proof_action" and is_dep_non_lib:
+                    if lane_name in ROOT_NON_LIB_EXCLUDED_LANES and is_dep_non_lib:
                         continue
                     lanes[lane_name] = True
                 elif pkg in non_root_deps and not is_dep_non_lib:
@@ -686,6 +700,22 @@ def classify_action_lanes(
 ) -> dict[str, bool]:
     resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
     return classify_action_lanes_for_graph(resolved_graph, paths)
+
+
+def classify_visual_tool_lanes_for_graph(
+    graph: WorkspaceGraph, paths: list[str]
+) -> dict[str, bool]:
+    return _classify_lanes_for_graph(graph, paths, ("ord_tui", "vscode_extension"))
+
+
+def classify_visual_tool_lanes(
+    repo_root: Path,
+    paths: list[str],
+    *,
+    graph: WorkspaceGraph | None = None,
+) -> dict[str, bool]:
+    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
+    return classify_visual_tool_lanes_for_graph(resolved_graph, paths)
 
 
 def classify_no_default_clippy(
@@ -867,10 +897,13 @@ def main(argv: list[str] | None = None) -> int:
     graph = load_workspace_graph(repo_root)
     lanes = classify_secondary_lanes_for_graph(graph, raw_paths)
     action_lanes = classify_action_lanes_for_graph(graph, raw_paths)
+    visual_tool_lanes = classify_visual_tool_lanes_for_graph(graph, raw_paths)
     for key in ("fault", "no_default", "e5", "doctest"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
     for key in ("sign_action", "verify_proof_action"):
         print(f"{key}={'true' if action_lanes[key] else 'false'}")
+    for key in ("ord_tui", "vscode_extension"):
+        print(f"{key}={'true' if visual_tool_lanes[key] else 'false'}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths)
         print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")

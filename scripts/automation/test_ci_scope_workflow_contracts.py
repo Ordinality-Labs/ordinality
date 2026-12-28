@@ -377,6 +377,8 @@ class CiScopeWorkflowContractsTest(
                     "doctest": "false",
                     "sign_action": "false",
                     "verify_proof_action": "false",
+                    "ord_tui": "false",
+                    "vscode_extension": "false",
                 },
             )
 
