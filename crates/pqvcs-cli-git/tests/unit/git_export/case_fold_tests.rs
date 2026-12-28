@@ -620,3 +620,198 @@ fn plan_refs_does_not_skip_exact_case_df_collisions_on_ignorecase_files() {
         both_new_report.updates
     );
 }
+
+#[test]
+fn plan_refs_filters_normalization_colliding_branches_and_resolves_head() {
+    use pqvcs_cli_core::wc::portable::Normalization;
+
+    let nfc_branch = "caf\u{00e9}".as_bytes();
+    let nfd_branch = "cafe\u{0301}".as_bytes();
+    let nfc_ref = ref_for_branch(nfc_branch);
+    let nfd_ref = ref_for_branch(nfd_branch);
+
+    let mut scratch = Scratch::new();
+    let repo = &scratch.fixture.repo;
+    let tree1 = tree(
+        repo,
+        vec![entry(b"a.txt", EntryKind::File, blob(repo, b"one\n"))],
+    );
+    let tree2 = tree(
+        repo,
+        vec![entry(b"a.txt", EntryKind::File, blob(repo, b"two\n"))],
+    );
+    let rev1 = scratch.revision(1, &tree1, &[]);
+    let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+    let view = scratch.save(&rev1, &[(nfc_branch, &rev1), (nfd_branch, &rev2)]);
+
+    let mapping = mapping::Mapping::empty();
+    let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
+    let git1 = GitId::new(FORMAT, &[1; 20]).unwrap();
+    let git2 = GitId::new(FORMAT, &[2; 20]).unwrap();
+    let mut resolved = HashMap::new();
+    resolved.insert(rev1.clone(), Ok(git1.clone()));
+    resolved.insert(rev2.clone(), Ok(git2.clone()));
+
+    let mut cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+    cfg.ref_storage = RefStorage::Files;
+
+    for norm in [Normalization::Canonical, Normalization::Hfs] {
+        for ignorecase in [false, true] {
+            cfg.normalization = norm;
+            cfg.ignorecase = ignorecase;
+            let mut report = ExportReport {
+                observed: GitState {
+                    head: HeadState::Unborn(MAIN_REF.to_vec()),
+                    head_commit: None,
+                    refs: BTreeMap::new(),
+                    raw_tag_oids: BTreeMap::new(),
+                },
+                updates: Vec::new(),
+                head: None,
+                head_commit: None,
+                commits: Vec::new(),
+                warnings: Vec::new(),
+                verified_stats: None,
+            };
+            plan_refs(
+                &scratch.fixture.repo,
+                &scratch.fixture.idx,
+                &mapping,
+                &cfg,
+                &view,
+                wc.parents.first(),
+                &resolved,
+                None,
+                &mut report,
+            )
+            .unwrap();
+
+            // Only one of the NFC/NFD pair is exported, with a collision warning.
+            assert_eq!(
+                report.updates.len(),
+                1,
+                "norm={norm:?} ignorecase={ignorecase}: {:?}",
+                report.updates
+            );
+            let expected_label = if ignorecase {
+                "case collision"
+            } else {
+                "normalization collision"
+            };
+            assert!(
+                report.warnings.iter().any(|w| w.contains(expected_label)),
+                "expected '{expected_label}' warning for norm={norm:?} ignorecase={ignorecase}: {:?}",
+                report.warnings
+            );
+        }
+    }
+
+    // Reftable keeps both NFC and NFD branches even when normalization is set.
+    cfg.ref_storage = RefStorage::Reftable;
+    cfg.ignorecase = false;
+    cfg.normalization = Normalization::Canonical;
+    let mut reftable_report = ExportReport {
+        observed: GitState {
+            head: HeadState::Unborn(MAIN_REF.to_vec()),
+            head_commit: None,
+            refs: BTreeMap::new(),
+            raw_tag_oids: BTreeMap::new(),
+        },
+        updates: Vec::new(),
+        head: None,
+        head_commit: None,
+        commits: Vec::new(),
+        warnings: Vec::new(),
+        verified_stats: None,
+    };
+    plan_refs(
+        &scratch.fixture.repo,
+        &scratch.fixture.idx,
+        &mapping,
+        &cfg,
+        &view,
+        wc.parents.first(),
+        &resolved,
+        None,
+        &mut reftable_report,
+    )
+    .unwrap();
+    assert_eq!(reftable_report.updates.len(), 2);
+    assert!(reftable_report.warnings.is_empty());
+
+    // Export HEAD resolution: rename NFD -> NFC branch in Ordinality while sync_point
+    // and observed HEAD point to NFD -> export deletes NFD, creates NFC, and keeps HEAD
+    // attached to NFC.
+    let nfd_view = scratch.save(&rev1, &[(nfd_branch, &rev1)]);
+    let nfd_sync = GitSyncRecord::new(
+        FORMAT,
+        HeadState::Attached(nfd_ref.clone()),
+        vec![(nfd_ref.clone(), git1.clone())],
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+    scratch.record_sync(op_type::GIT_EXPORT, &nfd_view, &nfd_sync);
+
+    let nfc_view = scratch.save(&rev1, &[(nfc_branch, &rev1)]);
+    let nfc_mapping = mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
+    let nfc_wc: Change = load(&scratch.fixture.repo, &nfc_view.working_copy).unwrap();
+    cfg.ref_storage = RefStorage::Files;
+    cfg.ignorecase = false;
+    cfg.normalization = Normalization::Canonical;
+
+    let mut observed_refs = BTreeMap::new();
+    observed_refs.insert(nfd_ref.clone(), git1.clone());
+    let mut head_report = ExportReport {
+        observed: GitState {
+            head: HeadState::Attached(nfd_ref.clone()),
+            head_commit: Some(git1.clone()),
+            refs: observed_refs,
+            raw_tag_oids: BTreeMap::new(),
+        },
+        updates: Vec::new(),
+        head: None,
+        head_commit: None,
+        commits: Vec::new(),
+        warnings: Vec::new(),
+        verified_stats: None,
+    };
+    plan_refs(
+        &scratch.fixture.repo,
+        &scratch.fixture.idx,
+        &nfc_mapping,
+        &cfg,
+        &nfc_view,
+        nfc_wc.parents.first(),
+        &resolved,
+        None,
+        &mut head_report,
+    )
+    .unwrap();
+    assert!(
+        head_report.warnings.is_empty(),
+        "{:?}",
+        head_report.warnings
+    );
+    assert!(
+        head_report
+            .updates
+            .iter()
+            .any(|u| u.name == nfd_ref && u.new.is_none()),
+        "expected delete of NFD ref: {:?}",
+        head_report.updates
+    );
+    assert!(
+        head_report
+            .updates
+            .iter()
+            .any(|u| u.name == nfc_ref && u.new.as_ref() == Some(&git1)),
+        "expected create of NFC ref: {:?}",
+        head_report.updates
+    );
+    assert_eq!(
+        head_report.head,
+        Some(HeadState::Attached(nfc_ref)),
+        "export HEAD should follow the NFC branch matching the NFD observed HEAD"
+    );
+}
