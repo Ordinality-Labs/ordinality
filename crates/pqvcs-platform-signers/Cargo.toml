@@ -18,9 +18,11 @@ required-features = ["pkcs11"]
 default = ["mldsa-context"]
 mldsa-context = ["pqvcs-kernel?/mldsa-context"]
 # Opt-in native PKCS#11 HSM / smart-card module loading via cryptoki.
-# Off by default so CLI crates that never load native PKCS#11 modules skip
-# compiling cryptoki, libloading, and the serial pqvcs-kernel dependency.
+# Off by default so CLI and signing crates that never load native PKCS#11
+# modules skip compiling cryptoki, libloading, and the serial pqvcs-kernel
+# dependency.
 pkcs11 = ["dep:cryptoki", "dep:pqvcs-kernel", "dep:thiserror"]
+native-pkcs11 = ["pkcs11"]
 
 [dependencies]
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false, optional = true }

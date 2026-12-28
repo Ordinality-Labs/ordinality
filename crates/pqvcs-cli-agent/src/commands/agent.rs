@@ -10,17 +10,15 @@
 //! run inside a scoped environment.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
-use std::process::Child;
 
 use clap::{Args, Subcommand, ValueEnum};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyId, SecretKey};
+use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
@@ -41,6 +39,7 @@ mod metadata;
 mod policy;
 mod review;
 mod rollback;
+mod spawn;
 pub use args::AgentArgs;
 use checkpoint::{
     agent_checkpoint, format_timeline_checkpoint_suffix, read_run_checkpoints,
@@ -67,6 +66,7 @@ use rollback::agent_rollback;
 use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
 };
+use spawn::spawn_child;
 pub use {
     checkpoint::{AgentCheckpointArgs, AgentCheckpointCommand},
     close::AgentCloseArgs,
@@ -85,7 +85,7 @@ use crate::helpers::{corrupt, write_warning};
 use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::{
     device_signer_verified, ensure_key_store_outside_repo, publish_delegation, Signer,
-    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
+    VerifiedKeyStore,
 };
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::prefs::LayeredPreferences;
@@ -309,7 +309,14 @@ fn run_agent(
     drop(device);
 
     // shortcut: the Agent_Key sits in the environment of every process the agent starts, readable by the same OS user; upgrade to a local signing socket if agents start sharing machines with other users.
-    let mut child = match spawn_child(&resolved, operands, &run, secret, ctx.child_dir()) {
+    let mut child = match spawn_child(
+        &resolved,
+        operands,
+        &run,
+        secret,
+        ctx.child_dir(),
+        policy.on_scope_violation,
+    ) {
         Ok(child) => child,
         Err(launch) => {
             if SystemClock.now() < expiry {
@@ -468,31 +475,6 @@ fn flush_dir_io(dir: &Path) -> io::Result<()> {
         CliError::Io { source, .. } => source,
         other => io::Error::other(other.to_string()),
     })
-}
-
-/// Spawns the child with the run's two environment variables. `secret`, its text,
-/// and the `Command` copy all drop when this function returns (success or error);
-/// the child's own environment is the only copy that remains (Requirement 13.5).
-fn spawn_child(
-    program: impl AsRef<OsStr>,
-    operands: &[OsString],
-    run: &[u8; 16],
-    secret: SecretKey,
-    child_dir: Option<&Path>,
-) -> Result<Child, CliError> {
-    let program = program.as_ref();
-    let secret_text = secret.to_text()?;
-    let mut cmd = crate::executable::command_for_script(program, child_dir)
-        .map_err(|e| CliError::io(Path::new(program), e))?;
-    cmd.args(operands)
-        .env(AGENT_RUN_VAR, hex::encode(run))
-        .env(AGENT_KEY_VAR, secret_text.as_str());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        cmd.process_group(0);
-    }
-    cmd.spawn().map_err(|e| CliError::io(Path::new(program), e))
 }
 
 /// The current View object named by the index.

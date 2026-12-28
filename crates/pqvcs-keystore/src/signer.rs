@@ -535,7 +535,7 @@ fn pkcs11_feature_disabled_error(module: &Path) -> KeyStoreError {
     KeyStoreError::Backend {
         backend: "pkcs11",
         reason: format!(
-            "native PKCS#11 module loading ('{}') is disabled in this build; rebuild with `--features pkcs11` or configure {PKCS11_HELPER_VAR} / {PKCS11_TOKEN_DIR_VAR}",
+            "native PKCS#11 module loading ('{}') is disabled in this build; rebuild with `--features native-pkcs11` (alias `--features pkcs11`) or configure {PKCS11_HELPER_VAR} / {PKCS11_TOKEN_DIR_VAR}",
             module.display()
         ),
     }
