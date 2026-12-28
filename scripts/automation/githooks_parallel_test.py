@@ -1,4 +1,8 @@
+import os
 import shutil
+import signal
+import subprocess
+import time
 
 try:
     from scripts.automation.githooks_test_support import git, shell_path, write_executable, write_text
@@ -6,6 +10,61 @@ except ModuleNotFoundError:
     from githooks_test_support import git, shell_path, write_executable, write_text
 
 PINNED_SHA = "a" * 40
+
+SLOW_CHILD_AUTOMATION_STUB = (
+    "import os, subprocess, sys\n"
+    "log_path = os.environ.get('HOOK_TEST_AUTOMATION_LOG')\n"
+    "if log_path:\n"
+    "    with open(log_path, 'a', encoding='utf-8') as h:\n"
+    "        h.write('started\\n')\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+    "pids_path = os.environ.get('HOOK_TEST_DESCENDANTS_FILE')\n"
+    "if pids_path:\n"
+    "    with open(pids_path, 'w', encoding='utf-8') as h:\n"
+    "        h.write(f'{os.getpid()}\\n{child.pid}\\n')\n"
+    "ready_path = os.environ.get('HOOK_TEST_READY_FILE')\n"
+    "if ready_path:\n"
+    "    with open(ready_path, 'w', encoding='utf-8') as h:\n"
+    "        h.write('ready\\n')\n"
+    "sys.exit(child.wait())\n"
+)
+
+
+def _wait_for_path(path, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return True
+        time.sleep(0.02)
+    return path.exists()
+
+
+def _is_pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _wait_for_pids_dead(pids, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        alive = [pid for pid in pids if _is_pid_alive(pid)]
+        if not alive:
+            return []
+        time.sleep(0.02)
+    return [pid for pid in pids if _is_pid_alive(pid)]
+
+
+def _force_kill_pids(pids):
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 class ParallelPreCommitHooksMixin:
@@ -176,6 +235,135 @@ class ParallelPreCommitHooksMixin:
         self.assertIn("FAILED [pre-commit]: M8 lab unit tests", failed.stderr)
         self.assertEqual(list(custom_tmp.glob("ord-pre-commit-*")), [])
         self.assertFalse(cargo_log.exists())
+
+    def test_pre_commit_early_hygiene_failure_gates_heavy_jobs_and_exits_fast(self):
+        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_m8_lab=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "pre_commit_gate_cargo.log"
+        custom_tmp = self.tmp_root / "pre_commit_gate_tmp"
+        custom_tmp.mkdir()
+        automation_log = self.tmp_root / "pre_commit_automation_started.log"
+        descendants_file = self.tmp_root / "pre_commit_descendants.pids"
+
+        write_text(
+            self.repo / "scripts" / "privacy-guard.py",
+            "import sys\nprint('privacy-hygiene-violation', file=sys.stderr)\nsys.exit(11)\n",
+        )
+        write_text(self.repo / "scripts" / "automation" / "run_tests.py", SLOW_CHILD_AUTOMATION_STUB)
+        write_text(
+            self.repo / ".github" / "workflows" / "sample.yml",
+            f"name: sample-gate\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        write_text(
+            self.repo / "scripts" / "m8_lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        git(
+            self.repo,
+            "add",
+            ".github/workflows/sample.yml",
+            "scripts/automation/test_sample.py",
+            "scripts/m8_lab/test_sample.py",
+        )
+
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_AUTOMATION_LOG=automation_log,
+            HOOK_TEST_DESCENDANTS_FILE=descendants_file,
+            TMPDIR=custom_tmp,
+            RUNNER_TEMP=custom_tmp,
+        )
+        started = time.monotonic()
+        result = self.run_hook(".githooks/pre-commit", env)
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(result.returncode, 11, result.stdout + result.stderr)
+        self.assertIn("FAILED [pre-commit]: privacy and hygiene guard", result.stderr)
+        self.assertFalse(automation_log.exists(), "heavy automation stub should not run when hygiene fails")
+        self.assertFalse(descendants_file.exists(), "no slow child should be spawned on early hygiene failure")
+        self.assertLess(elapsed, 5.0, f"early hygiene failure took too long: {elapsed:.2f}s")
+        self.assertEqual(list(custom_tmp.glob("ord-pre-commit-*")), [])
+        self.assertFalse(cargo_log.exists())
+
+    def test_pre_commit_sigint_terminates_background_process_trees(self):
+        if os.name == "nt":
+            self.skipTest("POSIX SIGINT process-tree test")
+        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_m8_lab=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "pre_commit_sigint_cargo.log"
+        custom_tmp = self.tmp_root / "pre_commit_sigint_tmp"
+        custom_tmp.mkdir()
+        descendants_file = self.tmp_root / "pre_commit_sigint_descendants.pids"
+        ready_file = self.tmp_root / "pre_commit_sigint_ready"
+
+        write_text(self.repo / "scripts" / "automation" / "run_tests.py", SLOW_CHILD_AUTOMATION_STUB)
+        write_text(
+            self.repo / ".github" / "workflows" / "sample.yml",
+            f"name: sample-sigint\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        write_text(
+            self.repo / "scripts" / "m8_lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        git(
+            self.repo,
+            "add",
+            ".github/workflows/sample.yml",
+            "scripts/automation/test_sample.py",
+            "scripts/m8_lab/test_sample.py",
+        )
+
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_DESCENDANTS_FILE=descendants_file,
+            HOOK_TEST_READY_FILE=ready_file,
+            TMPDIR=custom_tmp,
+            RUNNER_TEMP=custom_tmp,
+        )
+        recorded_pids = []
+        proc = subprocess.Popen(
+            [self.sh, ".githooks/pre-commit"],
+            cwd=self.repo,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            self.assertTrue(_wait_for_path(ready_file, timeout=5.0), "background automation stub did not become ready")
+            recorded_pids = [
+                int(line) for line in descendants_file.read_text(encoding="utf-8").splitlines() if line.strip()
+            ]
+            self.assertEqual(len(recorded_pids), 2)
+            self.assertTrue(any(_is_pid_alive(pid) for pid in recorded_pids))
+
+            sent_at = time.monotonic()
+            proc.send_signal(signal.SIGINT)
+            stdout, stderr = proc.communicate(timeout=5.0)
+            elapsed = time.monotonic() - sent_at
+
+            self.assertNotEqual(proc.returncode, 0, stdout + stderr)
+            self.assertLess(elapsed, 5.0, f"SIGINT teardown hung: {elapsed:.2f}s")
+            survivors = _wait_for_pids_dead(recorded_pids, timeout=2.0)
+            self.assertEqual(survivors, [], f"surviving descendants after SIGINT: {survivors}")
+            self.assertEqual(list(custom_tmp.glob("ord-pre-commit-*")), [])
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5.0)
+            _force_kill_pids(recorded_pids)
 
 
 class ParallelPrePushHooksMixin:
@@ -472,3 +660,152 @@ class ParallelPrePushHooksMixin:
         self.assertIn("==> [pre-commit] locked dependency qualification and build firewall", clippy_fail.stdout)
         self.assertIn("==> [pre-commit] cargo deny check", clippy_fail.stdout)
         self.assertEqual(list(custom_tmp.glob("ord-pre-commit-*")), [])
+
+    def test_pre_push_early_hygiene_failure_gates_heavy_jobs_and_exits_fast(self):
+        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_m8_lab=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "pre_push_gate_cargo.log"
+        custom_tmp = self.tmp_root / "pre_push_gate_tmp"
+        custom_tmp.mkdir()
+        automation_log = self.tmp_root / "pre_push_automation_started.log"
+        descendants_file = self.tmp_root / "pre_push_descendants.pids"
+
+        write_text(
+            self.repo / "scripts" / "privacy-guard.py",
+            "import sys\nprint('privacy-push-hygiene-violation', file=sys.stderr)\nsys.exit(12)\n",
+        )
+        write_text(self.repo / "scripts" / "automation" / "run_tests.py", SLOW_CHILD_AUTOMATION_STUB)
+        git(self.repo, "add", "scripts/privacy-guard.py", "scripts/automation/run_tests.py")
+        git(self.repo, "commit", "-m", "stub hygiene failure and slow automation")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        write_text(self.repo / "docs" / "gate_check.md", "# Gate check\n")
+        write_text(
+            self.repo / ".github" / "workflows" / "sample.yml",
+            f"name: sample-gate\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        write_text(
+            self.repo / "scripts" / "m8_lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        git(
+            self.repo,
+            "add",
+            "docs/gate_check.md",
+            ".github/workflows/sample.yml",
+            "scripts/automation/test_sample.py",
+            "scripts/m8_lab/test_sample.py",
+        )
+        git(self.repo, "commit", "-m", "trigger docs_static + action_pins + automation + m8_lab")
+        head_sha = git(self.repo, "rev-parse", "HEAD")
+        stdin_text = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
+
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_AUTOMATION_LOG=automation_log,
+            HOOK_TEST_DESCENDANTS_FILE=descendants_file,
+            TMPDIR=custom_tmp,
+            RUNNER_TEMP=custom_tmp,
+        )
+        started = time.monotonic()
+        result = self.run_hook(".githooks/pre-push", env, stdin_text, "origin")
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(result.returncode, 12, result.stdout + result.stderr)
+        self.assertIn("FAILED [pre-push]: privacy and hygiene guard", result.stderr)
+        self.assertFalse(automation_log.exists(), "heavy automation stub should not start before hygiene passes")
+        self.assertFalse(descendants_file.exists(), "no slow child should be spawned on early hygiene failure")
+        self.assertLess(elapsed, 5.0, f"early hygiene failure took too long: {elapsed:.2f}s")
+        self.assertEqual(list(custom_tmp.glob("ord-pre-push-*")), [])
+        self.assertFalse(cargo_log.exists())
+
+    def test_pre_push_sigint_terminates_background_process_trees(self):
+        if os.name == "nt":
+            self.skipTest("POSIX SIGINT process-tree test")
+        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_m8_lab=True)
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "pre_push_sigint_cargo.log"
+        custom_tmp = self.tmp_root / "pre_push_sigint_tmp"
+        custom_tmp.mkdir()
+        descendants_file = self.tmp_root / "pre_push_sigint_descendants.pids"
+        ready_file = self.tmp_root / "pre_push_sigint_ready"
+
+        write_text(self.repo / "scripts" / "automation" / "run_tests.py", SLOW_CHILD_AUTOMATION_STUB)
+        git(self.repo, "add", "scripts/automation/run_tests.py")
+        git(self.repo, "commit", "-m", "stub slow automation for pre-push sigint")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        write_text(
+            self.repo / ".github" / "workflows" / "sample.yml",
+            f"name: sample-sigint\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "test_sample.py",
+            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        write_text(
+            self.repo / "scripts" / "m8_lab" / "test_sample.py",
+            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        git(
+            self.repo,
+            "add",
+            ".github/workflows/sample.yml",
+            "scripts/automation/test_sample.py",
+            "scripts/m8_lab/test_sample.py",
+        )
+        git(self.repo, "commit", "-m", "trigger parallel pre-push python batch")
+        head_sha = git(self.repo, "rev-parse", "HEAD")
+        stdin_text = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
+
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_DESCENDANTS_FILE=descendants_file,
+            HOOK_TEST_READY_FILE=ready_file,
+            TMPDIR=custom_tmp,
+            RUNNER_TEMP=custom_tmp,
+        )
+        recorded_pids = []
+        proc = subprocess.Popen(
+            [self.sh, ".githooks/pre-push", "origin"],
+            cwd=self.repo,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(stdin_text)
+            proc.stdin.close()
+            proc.stdin = None
+            self.assertTrue(_wait_for_path(ready_file, timeout=5.0), "background automation stub did not become ready")
+            recorded_pids = [
+                int(line) for line in descendants_file.read_text(encoding="utf-8").splitlines() if line.strip()
+            ]
+            self.assertEqual(len(recorded_pids), 2)
+            self.assertTrue(any(_is_pid_alive(pid) for pid in recorded_pids))
+
+            sent_at = time.monotonic()
+            proc.send_signal(signal.SIGINT)
+            stdout, stderr = proc.communicate(timeout=5.0)
+            elapsed = time.monotonic() - sent_at
+
+            self.assertNotEqual(proc.returncode, 0, stdout + stderr)
+            self.assertLess(elapsed, 5.0, f"SIGINT teardown hung: {elapsed:.2f}s")
+            survivors = _wait_for_pids_dead(recorded_pids, timeout=2.0)
+            self.assertEqual(survivors, [], f"surviving descendants after SIGINT: {survivors}")
+            self.assertEqual(list(custom_tmp.glob("ord-pre-push-*")), [])
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5.0)
+            _force_kill_pids(recorded_pids)
