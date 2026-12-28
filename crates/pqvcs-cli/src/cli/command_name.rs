@@ -39,6 +39,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
         Command::CherryPick(_) => "cherry-pick",
+        Command::Revert(_) => "revert",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Clean(_) => "clean",
