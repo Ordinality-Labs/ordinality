@@ -502,6 +502,8 @@ class AwsLcPrefixTest(unittest.TestCase):
 
                 if job_name == "linux_static":
                     self.assertIn("needs.scope.outputs.linux_rust == 'true'", step_body)
+                elif job_name == "linux_verify_proof_action":
+                    self.assertIn("needs.scope.outputs.linux_rust != 'true'", step_body)
 
         nightly_text = NIGHTLY_YML.read_text(encoding="utf-8")
         tier4_match = re.search(
