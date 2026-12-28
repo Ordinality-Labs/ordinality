@@ -51,6 +51,11 @@ class VisualToolsCiScopeTests(unittest.TestCase):
         self.assertEqual(flags["vscode_extension"], "false")
 
     def test_check_yml_wires_linux_ord_tui_and_linux_vscode_extension(self) -> None:
+        try:
+            from scripts.automation.harness_helpers import extract_workflow_job_body
+        except ModuleNotFoundError:
+            from harness_helpers import extract_workflow_job_body
+
         text = CHECK_YML.read_text(encoding="utf-8")
         self.assertIn("ord_tui: ${{ steps.scope.outputs.ord_tui }}", text)
         self.assertIn(
@@ -67,6 +72,30 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             "SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}",
             text,
         )
+
+        for job_name, scope_flag in (
+            ("linux_ord_tui", "ord_tui"),
+            ("linux_vscode_extension", "vscode_extension"),
+        ):
+            with self.subTest(job=job_name):
+                body = extract_workflow_job_body(text, job_name)
+                self.assertIn("needs: [scope, linux_build]", body)
+                self.assertIn(
+                    f"needs.scope.outputs.{scope_flag} == 'true' && "
+                    "((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') "
+                    "|| needs.scope.outputs.linux_rust != 'true')",
+                    body,
+                )
+                self.assertIn("name: linux-nextest-archive", body)
+                self.assertIn(
+                    'tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C . target/debug/ord',
+                    body,
+                )
+                self.assertIn("uses: ./actions/setup-ci-tools", body)
+                self.assertLess(
+                    body.index("uses: ./actions/setup-ci-tools"),
+                    body.index("run: scripts/sccache-probe.sh"),
+                )
 
     def test_release_yml_packages_ord_tui_and_vscode_vsix(self) -> None:
         release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(

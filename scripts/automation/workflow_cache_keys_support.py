@@ -479,3 +479,144 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "cargo test --workspace",
     ):
         test_case.assertNotIn(forbidden, tier4_body)
+
+
+def assert_visual_tool_jobs_reuse_ord_archive_and_cache_builds(
+    test_case: unittest.TestCase,
+    extract_workflow_job_body,
+    extract_steps,
+    strip_yaml_scalar,
+    cargo_registry_cache_action: str,
+) -> None:
+    check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    main_save = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
+    standalone_miss = (
+        "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
+    )
+    expected_ord_key = (
+        "ord-replay-${{ runner.os }}-${{ runner.arch }}-"
+        "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-"
+        "${{ hashFiles('Cargo.toml', 'crates/**') }}"
+    )
+
+    for job_name in ("linux_ord_tui", "linux_vscode_extension"):
+        with test_case.subTest(job=job_name):
+            body = extract_workflow_job_body(check_text, job_name)
+            steps = extract_steps(body)
+
+            ord_cache_steps = [s for s in steps if s.name == "Cache ord binary (standalone)"]
+            test_case.assertEqual(len(ord_cache_steps), 1)
+            test_case.assertEqual(
+                ord_cache_steps[0].uses_raw,
+                f"actions/cache@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}",
+            )
+            test_case.assertEqual(ord_cache_steps[0].with_inputs.get("path"), "target/debug/ord")
+            test_case.assertEqual(ord_cache_steps[0].with_inputs.get("key"), expected_ord_key)
+
+            prefix_steps = [
+                s
+                for s in steps
+                if s.uses_raw and strip_yaml_scalar(s.uses_raw) == "./actions/restore-aws-lc-prefix"
+            ]
+            test_case.assertEqual(len(prefix_steps), 1)
+            prefix_match = re.search(
+                r"^      - name: Restore AWS-LC static prefix\n(.*?)(?=^      - |\Z)",
+                body,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            test_case.assertIsNotNone(prefix_match)
+            assert prefix_match is not None
+            test_case.assertIn(standalone_miss, prefix_match.group(1))
+
+            test_case.assertLess(
+                body.index("uses: ./actions/setup-ci-tools"),
+                body.index("run: scripts/sccache-probe.sh"),
+            )
+            test_case.assertLess(
+                body.index("uses: ./actions/restore-aws-lc-prefix"),
+                body.index("cargo build --locked -p pqvcs-cli --bin ord"),
+            )
+
+            if job_name == "linux_vscode_extension":
+                for step_name in (
+                    "Setup pinned Rust toolchain",
+                    "Setup CI tools",
+                    "Configure mold",
+                    "Export GitHub Actions cache env",
+                    "Configure sccache",
+                    "Cache Cargo registry and tools",
+                    "Restore AWS-LC static prefix",
+                    "Build ord CLI binary (standalone)",
+                ):
+                    m = re.search(
+                        rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)",
+                        body,
+                        flags=re.MULTILINE | re.DOTALL,
+                    )
+                    test_case.assertTrue(
+                        m is not None and standalone_miss in m.group(1),
+                        f"linux_vscode_extension step {step_name!r} must be gated on standalone cache miss",
+                    )
+            else:
+                sidecar_reg = [
+                    s
+                    for s in steps
+                    if s.name == "Cache sidecar Cargo registry"
+                    and s.uses_raw
+                    and strip_yaml_scalar(s.uses_raw) == cargo_registry_cache_action
+                ]
+                test_case.assertEqual(len(sidecar_reg), 1)
+                test_case.assertEqual(
+                    sidecar_reg[0].with_inputs.get("lockfile"),
+                    "sidecars/ord-tui/Cargo.lock",
+                )
+                test_case.assertEqual(
+                    sidecar_reg[0].with_inputs.get("key-prefix"),
+                    "ord-tui-sidecar-cargo-registry-packed",
+                )
+                test_case.assertEqual(sidecar_reg[0].with_inputs.get("save"), main_save)
+
+                tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
+                tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]
+                test_case.assertEqual(len(tgt_restore), 1)
+                test_case.assertEqual(len(tgt_save), 1)
+                test_case.assertEqual(
+                    tgt_restore[0].with_inputs.get("path"),
+                    "sidecars/ord-tui/target",
+                )
+                tgt_key = tgt_restore[0].with_inputs.get("key", "")
+                for token in (
+                    "ord-tui-sidecar-target-",
+                    "hashFiles('rust-toolchain.toml')",
+                    "hashFiles('.cargo/config.toml')",
+                    "hashFiles('sidecars/ord-tui/Cargo.lock')",
+                    "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')",
+                    "hashFiles('sidecars/ord-tui/Cargo.toml')",
+                    "needs.scope.outputs.cache_bucket",
+                ):
+                    test_case.assertIn(token, tgt_key)
+                test_case.assertNotIn("awslc", tgt_key)
+                test_case.assertEqual(
+                    tgt_save[0].with_inputs.get("key"),
+                    "${{ steps.sidecar_target_cache.outputs.cache-primary-key }}",
+                )
+                test_case.assertIn(
+                    "if: steps.sidecar_target_cache.outputs.cache-matched-key != ''",
+                    body,
+                )
+                test_case.assertIn(
+                    "--restore-mtimes --target sidecars/ord-tui/target --repo .",
+                    body,
+                )
+                test_case.assertIn(
+                    "--prepare --target sidecars/ord-tui/target --marker",
+                    body,
+                )
+                test_case.assertIn(
+                    "--target sidecars/ord-tui/target --repo . --marker",
+                    body,
+                )
+                test_case.assertIn(
+                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'",
+                    body,
+                )
