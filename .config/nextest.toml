@@ -167,7 +167,7 @@ inherits = "ci"
 # Promote late-finishing heavy property modules to top priority on Windows
 # shards so they start immediately instead of queueing behind shorter tests.
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^prop_no_escape::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_no_escape|prop_roundtrip|prop_undo|prop_undo_revision|prop_undo_run|prop_unmaterialized|prop_verify)::/)'
 priority = 100
 
 # Start heavy non-sharded Git import tests early in their assigned shard so
@@ -206,7 +206,7 @@ filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(agent|c
 test-group = "windows-subprocess-heavy"
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_no_escape)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_no_escape|prop_roundtrip|prop_undo|prop_undo_revision|prop_undo_run|prop_unmaterialized|prop_verify)::/)'
 test-group = "windows-ord-property"
 
 [[profile.ci-windows-shard.overrides]]
