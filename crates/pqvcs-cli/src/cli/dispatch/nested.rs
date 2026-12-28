@@ -42,7 +42,7 @@ use crate::commands::workspace::{
 };
 use pqvcs_cli_agent::commands::agent::{
     AgentCheckpointArgs, AgentCloseArgs, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
-    AgentReviewArgs, AgentRollbackArgs, AgentShowArgs,
+    AgentReviewArgs, AgentRollbackArgs, AgentShowArgs, AgentWatchArgs,
 };
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -175,6 +175,7 @@ pub(in crate::cli) enum NestedChild {
     AgentDiff,
     AgentPolicy,
     AgentClose,
+    AgentWatch,
     AgentReview,
     AgentCheckpoint,
     AgentRollback,
@@ -308,6 +309,7 @@ impl NestedChild {
             (TopCommand::Agent, "diff") => Some(Self::AgentDiff),
             (TopCommand::Agent, "policy") => Some(Self::AgentPolicy),
             (TopCommand::Agent, "close") => Some(Self::AgentClose),
+            (TopCommand::Agent, "watch") => Some(Self::AgentWatch),
             (TopCommand::Agent, "review") => Some(Self::AgentReview),
             (TopCommand::Agent, "checkpoint") => Some(Self::AgentCheckpoint),
             (TopCommand::Agent, "rollback") => Some(Self::AgentRollback),
@@ -454,6 +456,7 @@ impl NestedChild {
             Self::AgentDiff => AgentDiffArgs::augment_args(ClapCommand::new("diff")),
             Self::AgentPolicy => AgentPolicyArgs::augment_args(ClapCommand::new("policy")),
             Self::AgentClose => AgentCloseArgs::augment_args(ClapCommand::new("close")),
+            Self::AgentWatch => AgentWatchArgs::augment_args(ClapCommand::new("watch")),
             Self::AgentReview => AgentReviewArgs::augment_args(ClapCommand::new("review")),
             Self::AgentCheckpoint => {
                 AgentCheckpointArgs::augment_args(ClapCommand::new("checkpoint"))
@@ -598,6 +601,9 @@ impl NestedChild {
             Self::AgentDiff => "Show unified diffs or file stats for one agent run",
             Self::AgentPolicy => "Show the resolved effective agent guardrails and their source layers",
             Self::AgentClose => "Explicitly close one or all dead agent runs",
+            Self::AgentWatch => {
+                "Watch an active agent run and stream live read-only working-copy changes"
+            }
             Self::AgentReview => {
                 "Interactively review hunks from a finished agent run and optionally save"
             }

@@ -113,6 +113,21 @@ pub enum CliError {
     /// `--no-verify` was passed during an `ord agent` session.
     #[error("refusing --no-verify during an agent run: repository hooks are mandatory for agents")]
     AgentNoVerify,
+    /// A remote mutation (`ord git push`, `ord pr create`, or `ord pr merge`) was blocked during an `ord agent` session.
+    #[error(
+        "refusing '{}' during an agent run (agent.remote_actions = {}): {}",
+        crate::display::escape(.action.as_bytes()),
+        crate::display::escape(.policy.as_bytes()),
+        crate::display::escape(.reason.as_bytes())
+    )]
+    AgentRemoteActionBlocked {
+        /// The gated command or action label (e.g. `ord git push`).
+        action: String,
+        /// The resolved `agent.remote_actions` policy value (`deny` or `prompt`).
+        policy: String,
+        /// Specific reason the action was blocked (denied by policy, non-interactive, or declined).
+        reason: String,
+    },
     /// `ord gc --force` was passed during an `ord agent` session.
     #[error(
         "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched; run 'ord doctor' or re-run 'ord gc --force' outside the agent run"
@@ -590,6 +605,7 @@ impl CliError {
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
             Self::NothingToSave | Self::ProofNothingToCapture => "nothing_to_save",
             Self::AgentNoVerify => "agent_no_verify",
+            Self::AgentRemoteActionBlocked { .. } => "agent_remote_action_blocked",
             Self::AgentGcForce => "agent_gc_force",
             Self::GcBlocked(_) => "gc_blocked_by_orphans",
             Self::HookFailed { .. } => "hook_failed",

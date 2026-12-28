@@ -48,7 +48,7 @@ use crate::commands::workspace::{
 };
 use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCheckpointArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs,
-    AgentPolicyArgs, AgentReviewArgs, AgentRollbackArgs, AgentShowArgs,
+    AgentPolicyArgs, AgentReviewArgs, AgentRollbackArgs, AgentShowArgs, AgentWatchArgs,
 };
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -356,6 +356,9 @@ impl NestedChild {
             )),
             Self::AgentClose => agent_subcommand(AgentCommand::Close(
                 AgentCloseArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentWatch => agent_subcommand(AgentCommand::Watch(
+                AgentWatchArgs::from_arg_matches(matches)?,
             )),
             Self::AgentReview => agent_subcommand(AgentCommand::Review(
                 AgentReviewArgs::from_arg_matches(matches)?,
