@@ -631,6 +631,7 @@ fn plan_apply(
         (stash_tree.clone(), Vec::new())
     } else {
         let mut cache = TreeCache::new(store);
+        cache.load_local_stats(repo);
         let merged = tree_merge::merge_trees_with_cache(
             &mut cache,
             repo.config().hash,
@@ -639,6 +640,7 @@ fn plan_apply(
             stash_tree,
             ConflictOrigin::Rebase,
         )?;
+        cache.persist_local_stats(repo);
         (merged.tree, merged.conflicts)
     };
 

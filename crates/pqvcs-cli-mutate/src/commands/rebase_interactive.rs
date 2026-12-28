@@ -35,7 +35,7 @@ use crate::ops::PendingOp;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
-use crate::wc::tree::TreeCache;
+use crate::wc::tree::{CachedTrees, TreeCache};
 use crate::wc::tree_merge;
 
 const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interactive', or re-run in an interactive terminal without '--non-interactive'";
@@ -69,7 +69,14 @@ pub(crate) fn start_interactive_rebase_with_terminal(
     }
     // Phase 1: prepare snapshot, collect commits to rebase, and resolve editor
     // while holding the repo lock, then release the lock before `$EDITOR`.
-    let (editor_spec, original_view_id, dest_id, commits_with_summaries, trailing_empty_wc) = {
+    let (
+        editor_spec,
+        original_view_id,
+        dest_id,
+        commits_with_summaries,
+        trailing_empty_wc,
+        precheck_cached,
+    ) = {
         let repo = ctx.open_repo(LockMode::Write)?;
         super::bisect::refuse_bisect_in_progress(&repo)?;
         refuse_git_in_progress(&repo, args.force)?;
@@ -118,12 +125,14 @@ pub(crate) fn start_interactive_rebase_with_terminal(
 
         let active_wc = repo.workspace_working_copy(&view)?;
         let mut cache = TreeCache::new(repo.store());
+        cache.load_local_stats(&repo);
         let dest_change = load_change(repo.store(), &dest_id)?;
         ensure_no_existing_conflicts(&mut cache, &dest_id, &dest_change, active_wc, "rebase onto")?;
 
         let (order, trailing_empty_wc) =
             collect_interactive_order(&repo, repo.store(), &idx, &view, &destinations, args)?;
         if order.is_empty() {
+            cache.persist_local_stats(&repo);
             super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
             return write_stdout(ctx, "nothing to rebase\n");
         }
@@ -134,6 +143,7 @@ pub(crate) fn start_interactive_rebase_with_terminal(
             ensure_no_existing_conflicts(&mut cache, oid, &change, active_wc, "rebase")?;
             commits_with_summaries.push((oid.clone(), first_line_summary(&change.description)));
         }
+        cache.persist_local_stats(&repo);
 
         (
             editor_spec,
@@ -141,6 +151,7 @@ pub(crate) fn start_interactive_rebase_with_terminal(
             dest_id,
             commits_with_summaries,
             trailing_empty_wc,
+            cache.into_cached_trees(),
         )
     };
     // Lock is released here before launching `$EDITOR`.
@@ -179,7 +190,7 @@ pub(crate) fn start_interactive_rebase_with_terminal(
         remaining: steps.into(),
     };
 
-    execute_todo_state(state, args.force, ctx)
+    execute_todo_state(state, args.force, ctx, Some(precheck_cached))
 }
 
 fn collect_interactive_order(
@@ -280,7 +291,7 @@ fn continue_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> 
         }
         state
     };
-    execute_todo_state(state, args.force, ctx)
+    execute_todo_state(state, args.force, ctx, None)
 }
 
 fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -355,11 +366,21 @@ enum BatchConflict {
 fn execute_non_interactive_batch(
     state: &mut RebaseState,
     ctx: &RunContext,
+    cached_trees: &mut Option<CachedTrees>,
 ) -> Result<Option<BatchConflict>, CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let hash_alg = repo.config().hash;
-    repo.with_store_batch(|batch| {
-        let mut cache = TreeCache::new(batch);
+    let incoming = cached_trees.take();
+    let (conflict, exported) = repo.with_store_batch(|batch| {
+        let mut cache = match incoming {
+            Some(cached) => TreeCache::with_cached_trees(batch, cached),
+            None => {
+                let mut c = TreeCache::new(batch);
+                c.load_local_stats(&repo);
+                c
+            }
+        };
+        let mut conflict = None;
         while state.remaining.front().is_some_and(is_non_interactive_step) {
             let Some(step) = state.remaining.pop_front() else {
                 break;
@@ -384,7 +405,8 @@ fn execute_non_interactive_batch(
                     state.rewritten.insert(oid, new_id.clone());
                     state.created.push(new_id.clone());
                     if !conflicts.is_empty() {
-                        return Ok(Some(BatchConflict::Pick(new_id)));
+                        conflict = Some(BatchConflict::Pick(new_id));
+                        break;
                     }
                 }
                 TodoStep::Fixup(oid) => {
@@ -435,24 +457,31 @@ fn execute_non_interactive_batch(
                     state.rewritten.insert(oid, folded_id.clone());
                     state.created.push(folded_id.clone());
                     if !conflicts.is_empty() {
-                        return Ok(Some(BatchConflict::Fixup(folded_id)));
+                        conflict = Some(BatchConflict::Fixup(folded_id));
+                        break;
                     }
                 }
                 _ => unreachable!("guarded by is_non_interactive_step"),
             }
         }
-        Ok(None)
-    })
+        cache.persist_local_stats(&repo);
+        Ok((conflict, cache.into_cached_trees()))
+    })?;
+    *cached_trees = Some(exported);
+    Ok(conflict)
 }
 
 fn execute_todo_state(
     mut state: RebaseState,
     force: bool,
     ctx: &RunContext,
+    mut cached_trees: Option<CachedTrees>,
 ) -> Result<(), CliError> {
     while let Some(next) = state.remaining.front() {
         if is_non_interactive_step(next) {
-            if let Some(conflict) = execute_non_interactive_batch(&mut state, ctx)? {
+            if let Some(conflict) =
+                execute_non_interactive_batch(&mut state, ctx, &mut cached_trees)?
+            {
                 pause_rebase(&state, force, ctx)?;
                 return Err(match conflict {
                     BatchConflict::Pick(final_id) => CliError::Integrate(format!(
@@ -482,17 +511,28 @@ fn execute_todo_state(
                     let hash_alg = repo.config().hash;
                     let old_change = load_change(repo.store(), &oid)?;
                     let now = SystemClock.now();
-                    let (new_id, conflicts) = repo.with_store_batch(|batch| {
-                        let mut cache = TreeCache::new(batch);
-                        replay_revision(
+                    let incoming = cached_trees.take();
+                    let (new_id, conflicts, exported) = repo.with_store_batch(|batch| {
+                        let mut cache = match incoming {
+                            Some(cached) => TreeCache::with_cached_trees(batch, cached),
+                            None => {
+                                let mut c = TreeCache::new(batch);
+                                c.load_local_stats(&repo);
+                                c
+                            }
+                        };
+                        let (new_id, conflicts) = replay_revision(
                             &mut cache,
                             hash_alg,
                             &oid,
                             &old_change,
                             vec![state.current_head.clone()],
                             now,
-                        )
+                        )?;
+                        cache.persist_local_stats(&repo);
+                        Ok((new_id, conflicts, cache.into_cached_trees()))
                     })?;
+                    cached_trees = Some(exported);
                     let new_change = load_change(repo.store(), &new_id)?;
                     let spec = if is_reword {
                         Some(resolve_interactive_editor_for_repo(
@@ -557,8 +597,16 @@ fn execute_todo_state(
                     let hash_alg = repo.config().hash;
                     let prev_change = load_change(repo.store(), &state.current_head)?;
                     let src_change = load_change(repo.store(), &oid)?;
-                    let (merged_tree, conflicts) = repo.with_store_batch(|batch| {
-                        let mut cache = TreeCache::new(batch);
+                    let incoming = cached_trees.take();
+                    let (merged_tree, conflicts, exported) = repo.with_store_batch(|batch| {
+                        let mut cache = match incoming {
+                            Some(cached) => TreeCache::with_cached_trees(batch, cached),
+                            None => {
+                                let mut c = TreeCache::new(batch);
+                                c.load_local_stats(&repo);
+                                c
+                            }
+                        };
                         let src_parent_tree = parents_tree(
                             &mut cache,
                             hash_alg,
@@ -566,8 +614,8 @@ fn execute_todo_state(
                             ConflictOrigin::Rebase,
                         )?
                         .tree;
-                        if src_parent_tree == prev_change.tree {
-                            Ok((src_change.tree.clone(), Vec::new()))
+                        let (merged_tree, conflicts) = if src_parent_tree == prev_change.tree {
+                            (src_change.tree.clone(), Vec::new())
                         } else {
                             let merged = tree_merge::merge_trees_with_cache(
                                 &mut cache,
@@ -577,9 +625,12 @@ fn execute_todo_state(
                                 &src_change.tree,
                                 ConflictOrigin::Rebase,
                             )?;
-                            Ok((merged.tree, merged.conflicts))
-                        }
+                            (merged.tree, merged.conflicts)
+                        };
+                        cache.persist_local_stats(&repo);
+                        Ok((merged_tree, conflicts, cache.into_cached_trees()))
                     })?;
+                    cached_trees = Some(exported);
                     let prev_msg = String::from_utf8_lossy(&prev_change.description).into_owned();
                     let src_msg = String::from_utf8_lossy(&src_change.description).into_owned();
                     let combined_template = if prev_msg.is_empty() {

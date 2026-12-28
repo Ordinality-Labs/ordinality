@@ -53,6 +53,7 @@ pub(super) fn rehearse_with(
     let backing = ScanOverlayStore::new(repo.store(), hash);
     let store = CappedStore::new(&backing, request.pairs.cap_bytes);
     let mut cache = TreeCache::new(&store);
+    cache.load_local_stats(repo);
 
     let session = pairs::run_pairs_in_session(repo, idx, git, &store, &mut cache, &request.pairs)?;
     let mut rehearsal = session.rehearsal;
@@ -100,6 +101,7 @@ pub(super) fn rehearse_with(
         rehearsal.completion = Completion::Incomplete(cap_reason);
     }
 
+    cache.persist_local_stats(repo);
     rehearsal.groups = Some(group_outcome.report);
     rehearsal.graph = Some(conflict_graph);
     rehearsal.waves = Some(wave_plan);
