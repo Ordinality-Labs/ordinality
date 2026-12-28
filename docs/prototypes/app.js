@@ -462,9 +462,9 @@
       });
     }
     var proofRunStatus = document.getElementById('proof-run-status');
-    if (proofRunStatus) {
-      proofRunStatus.textContent = '';
-      proofRunStatus.classList.add('is-hidden');
+    if (proofRunStatus) { proofRunStatus.textContent = ''; proofRunStatus.classList.add('is-hidden'); }
+    if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') {
+      window.OrdPrWorkbench.setRepository(resolvedRepoId, { silent: true });
     }
     renderAll();
     if (!opts.silent) {
