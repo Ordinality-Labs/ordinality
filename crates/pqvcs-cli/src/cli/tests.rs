@@ -1,137 +1,15 @@
 use std::ffi::OsString;
+use std::sync::OnceLock;
 
 use clap::{Command as ClapCommand, CommandFactory, FromArgMatches};
 
 use super::dispatch::{
     build_scoped_command, parse_cli_from, scan_stage_one, NestedChild, TopCommand,
 };
-use super::{build_cli_command, expand_cli_aliases_from, help_topic_text, parse_lock_timeout, Cli};
+use super::{build_cli_command, expand_cli_aliases_from, parse_lock_timeout, Cli};
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
-}
-
-#[test]
-fn help_topics_cover_all_revset_functions_and_template_placeholders() {
-    let revsets = help_topic_text(&os_args(&["help", "revsets"])).unwrap();
-    for func in crate::revset::REVSET_FUNCTIONS {
-        assert!(
-            revsets.contains(&format!("{func}(")),
-            "ord help revsets missing {func}(...)"
-        );
-    }
-    for op in ["A..B", "..B", "A..", "A & B", "A ~ B", "A | B"] {
-        assert!(revsets.contains(op), "ord help revsets missing {op}");
-    }
-    assert!(
-        revsets.contains("crates/pqvcs-cli-engine/src/revset.rs"),
-        "ord help revsets should reference current revset path"
-    );
-    assert!(
-        !revsets.contains("crates/pqvcs-cli/src/revset.rs"),
-        "ord help revsets must not reference stale revset path"
-    );
-
-    let templates = help_topic_text(&os_args(&["help", "templates"])).unwrap();
-    for name in crate::prefs::ALL_LOG_PLACEHOLDER_NAMES {
-        assert!(
-            templates.contains(&format!("{{{name}}}")),
-            "ord help templates missing {{{name}}}"
-        );
-    }
-
-    assert_eq!(help_topic_text(&os_args(&["help"])), None);
-    assert_eq!(help_topic_text(&os_args(&["help", "log"])), None);
-    assert_eq!(help_topic_text(&os_args(&["help", "unknown"])), None);
-}
-
-#[test]
-fn help_topics_honor_presentation_flags_env_and_invalid_flag_fallback() {
-    use pqvcs_cli_core::env::EnvGuard;
-
-    use super::help::{format_help_topic, HelpTopic};
-    use crate::term::{strip_ansi, Style};
-
-    // Plain formatter emits zero ANSI bytes; colored formatter strips back to exact plain text.
-    for topic in [HelpTopic::Revsets, HelpTopic::Templates] {
-        let plain = format_help_topic(topic, Style::plain());
-        assert_eq!(plain, topic.raw_text());
-        assert!(!plain.contains('\x1b'));
-
-        let colored = format_help_topic(topic, Style::colored());
-        assert!(colored.contains('\x1b'));
-        assert_eq!(strip_ansi(&colored), topic.raw_text());
-    }
-
-    let mut env = EnvGuard::new();
-    env.remove("NO_COLOR");
-    env.remove("TERM");
-    env.remove("CLICOLOR");
-    env.remove("CLICOLOR_FORCE");
-
-    let cwd = std::env::temp_dir();
-
-    // Non-TTY default emits plain text with zero ANSI bytes.
-    let plain_out = super::run_in_process(&cwd, ["help", "revsets"]);
-    assert_eq!(plain_out.exit_code, 0);
-    assert!(plain_out.stderr.is_empty());
-    let plain_stdout = String::from_utf8(plain_out.stdout).unwrap();
-    assert!(!plain_stdout.contains('\x1b'));
-    assert!(plain_stdout.contains("crates/pqvcs-cli-engine/src/revset.rs"));
-
-    // Trailing --color=always and --no-pager emit styled output.
-    let always_out =
-        super::run_in_process(&cwd, ["help", "revsets", "--color=always", "--no-pager"]);
-    assert_eq!(always_out.exit_code, 0);
-    assert!(always_out.stderr.is_empty());
-    let always_stdout = String::from_utf8(always_out.stdout).unwrap();
-    assert!(always_stdout.contains("\x1b[1mSYMBOLS\x1b[0m"));
-    assert!(always_stdout.contains("\x1b[1mord\x1b[0m \x1b[1mlog\x1b[0m"));
-    assert_eq!(strip_ansi(&always_stdout), plain_stdout);
-
-    // Trailing --color=never and --json force zero ANSI bytes.
-    let never_out = super::run_in_process(&cwd, ["help", "templates", "--color=never"]);
-    assert_eq!(never_out.exit_code, 0);
-    let never_stdout = String::from_utf8(never_out.stdout).unwrap();
-    assert!(!never_stdout.contains('\x1b'));
-    assert!(never_stdout.contains("Ordinality Log Template Syntax Guide"));
-
-    let json_out = super::run_in_process(&cwd, ["--color=always", "help", "templates", "--json"]);
-    assert_eq!(json_out.exit_code, 0);
-    assert!(!String::from_utf8(json_out.stdout).unwrap().contains('\x1b'));
-
-    // NO_COLOR suppresses color when --color is auto/omitted.
-    env.set("NO_COLOR", "1");
-    let no_color_out = super::run_in_process(&cwd, ["help", "revsets", "--no-pager"]);
-    assert_eq!(no_color_out.exit_code, 0);
-    assert!(!String::from_utf8(no_color_out.stdout)
-        .unwrap()
-        .contains('\x1b'));
-    env.remove("NO_COLOR");
-
-    // -q / --quiet suppresses topic output on stdout.
-    let quiet_out = super::run_in_process(&cwd, ["help", "revsets", "-q"]);
-    assert_eq!(quiet_out.exit_code, 0);
-    assert!(quiet_out.stdout.is_empty());
-
-    // Invalid, duplicate, or conflicting flags fall back to clap with exit code 2.
-    for invalid in [
-        &["help", "revsets", "--unknown"][..],
-        &["help", "revsets", "--color=invalid"],
-        &["-q", "help", "revsets", "-v"],
-        &["help", "templates", "--no-pager", "--no-pager"],
-    ] {
-        let out = super::run_in_process(&cwd, invalid.iter().copied());
-        assert_eq!(out.exit_code, 2, "expected clap error for {invalid:?}");
-        assert!(
-            out.stdout.is_empty(),
-            "expected empty stdout for {invalid:?}"
-        );
-        assert!(
-            !out.stderr.is_empty(),
-            "expected stderr error for {invalid:?}"
-        );
-    }
 }
 
 fn count_subcommands(cmd: &ClapCommand) -> usize {
@@ -273,35 +151,98 @@ fn two_stage_registry_covers_every_top_and_nested_subcommand() {
     );
 }
 
-fn run_differential_top_and_nested_shard(shard: usize, total_shards: usize) {
-    assert!(shard < total_shards);
-    let mut full = build_cli_command();
-    full.build();
+const DIFFERENTIAL_PARSER_SHARDS: usize = 8;
 
-    let subcommands: Vec<(String, Vec<String>, bool, Vec<String>)> = full
-        .get_subcommands()
-        .filter(|sub| sub.get_name() != "help")
-        .map(|sub| {
-            let aliases = sub.get_visible_aliases().map(str::to_owned).collect();
-            let children = sub
-                .get_subcommands()
-                .filter(|child| child.get_name() != "help")
-                .map(|child| child.get_name().to_owned())
-                .collect();
-            (
-                sub.get_name().to_owned(),
-                aliases,
-                sub.has_subcommands(),
-                children,
-            )
-        })
+struct DifferentialSubcommand {
+    top_name: String,
+    aliases: Vec<String>,
+    has_subcommands: bool,
+    children: Vec<String>,
+}
+
+impl DifferentialSubcommand {
+    fn invocation_weight(&self) -> usize {
+        let per_name = if self.has_subcommands {
+            7 + 3 + 6 * self.children.len()
+        } else {
+            7
+        };
+        (1 + self.aliases.len()) * per_name
+    }
+}
+
+struct DifferentialParserFixture {
+    full_cmd: ClapCommand,
+    subcommands: Vec<DifferentialSubcommand>,
+    shard_assignments: Vec<usize>,
+}
+
+fn assign_weighted_shards(
+    subcommands: &[DifferentialSubcommand],
+    total_shards: usize,
+) -> Vec<usize> {
+    assert!(total_shards > 0);
+    let mut order: Vec<(usize, usize)> = subcommands
+        .iter()
+        .enumerate()
+        .map(|(idx, sub)| (idx, sub.invocation_weight()))
         .collect();
+    order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-    for (index, (top_name, aliases, has_subcommands, children)) in subcommands.iter().enumerate() {
-        if index % total_shards != shard {
+    let mut shard_loads = vec![0usize; total_shards];
+    let mut assignments = vec![0usize; subcommands.len()];
+    for (idx, weight) in order {
+        let (best_shard, _) = shard_loads
+            .iter()
+            .enumerate()
+            .min_by_key(|&(shard_idx, &load)| (load, shard_idx))
+            .expect("total_shards > 0");
+        assignments[idx] = best_shard;
+        shard_loads[best_shard] += weight;
+    }
+    assignments
+}
+
+fn differential_parser_fixture() -> &'static DifferentialParserFixture {
+    static FIXTURE: OnceLock<DifferentialParserFixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let mut full_cmd = build_cli_command();
+        full_cmd.build();
+
+        let subcommands: Vec<DifferentialSubcommand> = full_cmd
+            .get_subcommands()
+            .filter(|sub| sub.get_name() != "help")
+            .map(|sub| DifferentialSubcommand {
+                top_name: sub.get_name().to_owned(),
+                aliases: sub.get_visible_aliases().map(str::to_owned).collect(),
+                has_subcommands: sub.has_subcommands(),
+                children: sub
+                    .get_subcommands()
+                    .filter(|child| child.get_name() != "help")
+                    .map(|child| child.get_name().to_owned())
+                    .collect(),
+            })
+            .collect();
+        let shard_assignments = assign_weighted_shards(&subcommands, DIFFERENTIAL_PARSER_SHARDS);
+
+        DifferentialParserFixture {
+            full_cmd,
+            subcommands,
+            shard_assignments,
+        }
+    })
+}
+
+fn run_differential_top_and_nested_shard(shard: usize) {
+    assert!(shard < DIFFERENTIAL_PARSER_SHARDS);
+    let fixture = differential_parser_fixture();
+    let mut full = fixture.full_cmd.clone();
+
+    for (index, sub) in fixture.subcommands.iter().enumerate() {
+        if fixture.shard_assignments[index] != shard {
             continue;
         }
-        for invocation_name in std::iter::once(top_name).chain(aliases.iter()) {
+        for invocation_name in std::iter::once(&sub.top_name).chain(sub.aliases.iter()) {
             assert_parse_matches_full_cli(&mut full, &[invocation_name, "--help"]);
             assert_parse_matches_full_cli(&mut full, &[invocation_name, "-h"]);
             assert_parse_matches_full_cli(&mut full, &["help", invocation_name]);
@@ -310,11 +251,11 @@ fn run_differential_top_and_nested_shard(shard: usize, total_shards: usize) {
             assert_parse_matches_full_cli(&mut full, &["-C", ".", invocation_name, "--help"]);
             assert_parse_matches_full_cli(&mut full, &["-C", ".", "help", invocation_name]);
 
-            if *has_subcommands {
+            if sub.has_subcommands {
                 assert_parse_matches_full_cli(&mut full, &[invocation_name]);
                 assert_parse_matches_full_cli(&mut full, &[invocation_name, "help"]);
                 assert_parse_matches_full_cli(&mut full, &[invocation_name, "no-such-child"]);
-                for child_name in children {
+                for child_name in &sub.children {
                     assert_parse_matches_full_cli(
                         &mut full,
                         &[invocation_name, child_name, "--help"],
@@ -340,23 +281,66 @@ fn run_differential_top_and_nested_shard(shard: usize, total_shards: usize) {
 }
 
 #[test]
+fn differential_parser_shards_cover_every_top_command_exactly_once() {
+    let fixture = differential_parser_fixture();
+    assert_eq!(fixture.shard_assignments.len(), fixture.subcommands.len());
+
+    let mut counts_per_shard = [0usize; DIFFERENTIAL_PARSER_SHARDS];
+    let mut covered = Vec::with_capacity(fixture.subcommands.len());
+    for (idx, &shard) in fixture.shard_assignments.iter().enumerate() {
+        assert!(
+            shard < DIFFERENTIAL_PARSER_SHARDS,
+            "subcommand `{}` assigned to out-of-range shard {shard}",
+            fixture.subcommands[idx].top_name
+        );
+        counts_per_shard[shard] += 1;
+        covered.push(idx);
+    }
+
+    assert_eq!(covered, (0..fixture.subcommands.len()).collect::<Vec<_>>());
+    for (shard, &count) in counts_per_shard.iter().enumerate() {
+        assert!(count > 0, "parser differential shard {shard} is empty");
+    }
+}
+
+#[test]
 fn differential_all_top_and_nested_help_and_errors_shard_0() {
-    run_differential_top_and_nested_shard(0, 4);
+    run_differential_top_and_nested_shard(0);
 }
 
 #[test]
 fn differential_all_top_and_nested_help_and_errors_shard_1() {
-    run_differential_top_and_nested_shard(1, 4);
+    run_differential_top_and_nested_shard(1);
 }
 
 #[test]
 fn differential_all_top_and_nested_help_and_errors_shard_2() {
-    run_differential_top_and_nested_shard(2, 4);
+    run_differential_top_and_nested_shard(2);
 }
 
 #[test]
 fn differential_all_top_and_nested_help_and_errors_shard_3() {
-    run_differential_top_and_nested_shard(3, 4);
+    run_differential_top_and_nested_shard(3);
+}
+
+#[test]
+fn differential_all_top_and_nested_help_and_errors_shard_4() {
+    run_differential_top_and_nested_shard(4);
+}
+
+#[test]
+fn differential_all_top_and_nested_help_and_errors_shard_5() {
+    run_differential_top_and_nested_shard(5);
+}
+
+#[test]
+fn differential_all_top_and_nested_help_and_errors_shard_6() {
+    run_differential_top_and_nested_shard(6);
+}
+
+#[test]
+fn differential_all_top_and_nested_help_and_errors_shard_7() {
+    run_differential_top_and_nested_shard(7);
 }
 
 #[test]

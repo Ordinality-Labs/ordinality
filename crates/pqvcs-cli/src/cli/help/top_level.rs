@@ -439,7 +439,7 @@ Repository and everyday workflow:
 
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
-  doctor       Check local environment, repository health, stranded work, and stale locks (read-only)
+  doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary
   completions  Generate shell completion scripts for bash, zsh, fish, or powershell
@@ -596,7 +596,7 @@ pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
 
 \x1b[1m\x1b[4mSetup, maintenance, and diagnostics:\x1b[0m
   \x1b[1mgc\x1b[0m           Pack loose objects into compressed packfiles and clean up stale files
-  \x1b[1mdoctor\x1b[0m       Check local environment, repository health, stranded work, and stale locks (read-only)
+  \x1b[1mdoctor\x1b[0m       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   \x1b[1mconfig\x1b[0m       Inspect or update repository configuration in `.ord/config`
   \x1b[1mversion\x1b[0m      Identify this Ordinality binary
   \x1b[1mcompletions\x1b[0m  Generate shell completion scripts for bash, zsh, fish, or powershell

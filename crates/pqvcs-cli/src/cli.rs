@@ -22,6 +22,8 @@ mod fast_path;
 #[cfg(test)]
 mod fast_path_tests;
 mod help;
+#[cfg(test)]
+mod help_topic_tests;
 mod in_process;
 mod metadata;
 #[cfg(test)]
@@ -278,7 +280,7 @@ enum Command {
     Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
-    /// Check local environment, repository health, stranded work, and stale locks (read-only).
+    /// Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix).
     Doctor(DoctorArgs),
     /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
