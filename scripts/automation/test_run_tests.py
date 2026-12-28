@@ -79,17 +79,17 @@ class WeightedLptBatchingTest(unittest.TestCase):
 
         # Slow methods and cargo tests are isolated as singletons at the front.
         expected_front_singletons = [
-            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates"],
-            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_root_manifest"],
-            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_handles_deleted_and_mixed_changed_files"],
-            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_unreadable_manifest"],
-            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_empty_manifest"],
-            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_absent_manifest"],
-            ["test_cli_docs_coverage.CliDocsCoverageTests.test_repo_passes_with_full_coverage"],
-            ["test_check_cli_mldsa_cfg.CheckCliMldsaCfgTest.test_clean_workspace_passes"],
-            ["test_githooks_zero_diff.PrePushZeroDiffTest.test_pre_push_fast_paths_zero_diff_empty_commit_multi_ref_and_fail_open"],
             ["test_naming_guard.PrePushNamingGuardHookTest.test_pre_push_scopes_naming_guard_to_rev_range_and_falls_back_when_required"],
+            ["test_githooks_zero_diff.PrePushZeroDiffTest.test_pre_push_fast_paths_zero_diff_empty_commit_multi_ref_and_fail_open"],
+            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates"],
+            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_handles_deleted_and_mixed_changed_files"],
+            ["test_check_cli_mldsa_cfg.CheckCliMldsaCfgTest.test_clean_workspace_passes"],
             ["test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker"],
+            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_empty_manifest"],
+            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_root_manifest"],
+            ["test_cli_docs_coverage.CliDocsCoverageTests.test_repo_passes_with_full_coverage"],
+            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_absent_manifest"],
+            ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_unreadable_manifest"],
         ]
         self.assertEqual(batches[: len(expected_front_singletons)], expected_front_singletons)
 
@@ -346,6 +346,85 @@ class WeightedLptBatchingTest(unittest.TestCase):
             max(idx for idx, _ in ps1_regular_batches),
             min(idx for idx, _ in fast_batches),
         )
+
+    def test_slow_method_weights_exceed_max_module_weight(self) -> None:
+        max_module_weight = max(run_tests._MODULE_TEST_WEIGHTS.values())
+        for method_name, weight in run_tests._SLOW_METHOD_WEIGHTS.items():
+            self.assertGreater(
+                weight,
+                max_module_weight,
+                f"{method_name} weight {weight} must exceed max module weight {max_module_weight}",
+            )
+
+    def test_refreshed_slow_modules_chunk_to_four_and_stragglers_precede_fast_modules(self) -> None:
+        newly_weighted_modules = (
+            "test_preview_release",
+            "test_ci_scope_workflow_contracts",
+            "test_ci_scope_gha_events",
+            "test_file_size_ratchet",
+            "test_worker_overlap",
+            "test_release_distribution",
+            "test_docs_static_scope",
+            "test_ci_scope_automation_runner",
+            "test_check_debuginfo",
+            "test_generate_firewall_graph",
+            "test_ci_scope_push_doctest",
+            "test_ci_scope_secondary_lanes",
+            "test_windows_secondary_sharding",
+            "test_required_checks",
+            "test_prune_target_cache",
+        )
+        for mod in newly_weighted_modules:
+            self.assertIn(mod, run_tests._MODULE_TEST_WEIGHTS)
+            mod_ids = [
+                f"scripts.automation.{mod}.SampleTest.test_case_{idx:02d}" for idx in range(20)
+            ]
+            mod_batches = run_tests._build_batches(mod_ids, workers=4)
+            self.assertTrue(
+                all(len(batch) <= run_tests._MAX_BATCH_CHUNK for batch in mod_batches),
+                f"{mod} produced batches larger than {run_tests._MAX_BATCH_CHUNK}: {[len(b) for b in mod_batches]}",
+            )
+
+        straggler_ids = [
+            "scripts.automation.test_preview_release.PreviewTest.test_downloads_verifies_and_installs_unified_preview_binary_across_targets",
+            "scripts.automation.test_file_size_ratchet.RatchetTest.test_repo_tree_passes_ratchet_with_check_slack",
+            "scripts.automation.test_ci_scope.CiScopeTest.test_worker_plan_and_scope_helm_vscode_ord_tui",
+            "scripts.automation.test_ci_scope_gha_events.GhaEventsTest.test_main_push_job_level_fallback_scopes_only_failed_lane_and_new_diff",
+            "scripts.automation.test_generate_firewall_graph.FirewallTest.test_check_sh_ci_build_runs_firewall_graph_after_archive_and_propagates_failure",
+            "scripts.automation.test_ci_scope_workflow_contracts.ContractsTest.test_tracked_non_crate_files_allowlist_parity",
+            "scripts.automation.test_githooks_pre_push.PrePushTest.test_pre_push_binary_replay_scripts_skip_worker_and_run_unittest_or_py_compile",
+            "scripts.automation.test_ci_scope_workflow_contracts.ContractsTest.test_tracked_scripts_no_unlisted_fallthrough",
+            "scripts.automation.test_ci_scope_automation_runner.RunnerTest.test_automation_runner_maps_every_test_module_referenced_repo_path",
+            "scripts.automation.test_storefront_sync.StorefrontTest.test_pages_workflow_preflight_script_handles_enabled_disabled_and_errors",
+            "scripts.automation.test_worker_overlap.OverlapTest.test_pre_push_overlaps_py_bg_pids_with_worker_and_propagates_failures",
+            "scripts.automation.test_windows_secondary_sharding.WinSecTest.test_ci_scope_emits_windows_secondary_lane_flags",
+            "scripts.automation.test_ci_scope_secondary_lanes.SecLanesTest.test_check_workflow_secondary_lane_gating_and_gate_contracts",
+        ]
+        weighted_regular_ids = [
+            f"scripts.automation.test_ci_scope_workflow_contracts.ContractsTest.test_regular_{idx:02d}"
+            for idx in range(16)
+        ]
+        fast_ids = [
+            f"scripts.automation.test_fast_default.FastDefaultTest.test_fast_{idx:02d}"
+            for idx in range(16)
+        ]
+
+        batches = run_tests._build_batches(
+            [*straggler_ids, *weighted_regular_ids, *fast_ids], workers=4
+        )
+        fast_idx = batches.index(sorted(fast_ids))
+        for tid in straggler_ids:
+            self.assertTrue(run_tests._is_singleton_test(tid), f"{tid} must be a singleton")
+            self.assertIn([tid], batches)
+            self.assertLess(batches.index([tid]), fast_idx)
+
+        weighted_indices = [
+            idx
+            for idx, batch in enumerate(batches)
+            if batch[0] in weighted_regular_ids
+        ]
+        self.assertEqual([len(batches[idx]) for idx in weighted_indices], [4, 4, 4, 4])
+        self.assertLess(max(weighted_indices), fast_idx)
 
     def test_precompute_cargo_metadata_offline_first_fallback_and_failure_tolerance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
