@@ -8,6 +8,20 @@
     return JSON.parse(JSON.stringify(obj));
   }
 
+  function escapeAttrValue(value) {
+    return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  function preserveFocus(container, renderFn, options) {
+    if (global.OrdFocusManager && typeof global.OrdFocusManager.preserveFocus === 'function') {
+      return global.OrdFocusManager.preserveFocus(container, renderFn, options);
+    }
+    if (typeof renderFn === 'function') {
+      renderFn();
+    }
+    return null;
+  }
+
   function escapeRegex(str) {
     return String(str).replace(/[.+?^${}()|[\]\\]/g, '\\$&');
   }
@@ -236,9 +250,10 @@
       }
     }
 
-    function renderWorkspaceSelector() {
+    function renderWorkspaceSelector(renderOpts) {
       var ws = host.getActiveWorkspace();
       if (!ws) return;
+      var opts = renderOpts || {};
       var activeEntry = getActiveWorkspaceEntry(ws);
       if (els.wsLabel) {
         els.wsLabel.textContent = 'ws: ' + activeEntry.name;
@@ -247,70 +262,126 @@
         els.wsRootReadout.textContent = 'root: ' + activeEntry.root;
       }
       if (!els.wsList) return;
-      els.wsList.innerHTML = '';
-      (ws.workspaces || []).forEach(function (item) {
-        var li = document.createElement('li');
-        li.className = 'workspace-item' + (item.name === ws.activeWorkspaceName ? ' is-active' : '');
-        li.dataset.workspaceName = item.name;
-
-        var switchBtn = document.createElement('button');
-        switchBtn.type = 'button';
-        switchBtn.className = 'workspace-switch-btn';
-        switchBtn.textContent = item.name + ' (' + item.rev + ')';
-        switchBtn.setAttribute('aria-pressed', item.name === ws.activeWorkspaceName ? 'true' : 'false');
-        switchBtn.addEventListener('click', function () {
-          ws.activeWorkspaceName = item.name;
-          renderWorkspaceSelector();
-          host.executeCommand('ord workspace root ' + item.name);
-        });
-        li.appendChild(switchBtn);
-
-        if (item.stale) {
-          var badge = document.createElement('span');
-          badge.className = 'workspace-stale-badge';
-          badge.textContent = 'STALE';
-          li.appendChild(badge);
+      var activeEl = document.activeElement;
+      var focusedIndex = -1;
+      if (activeEl && els.wsList.contains(activeEl)) {
+        var activeRow = typeof activeEl.closest === 'function' ? activeEl.closest('.workspace-item') : null;
+        if (activeRow) {
+          var currentRows = Array.prototype.slice.call(els.wsList.querySelectorAll('.workspace-item'));
+          focusedIndex = currentRows.indexOf(activeRow);
         }
+      }
+      preserveFocus(
+        els.wsList,
+        function () {
+          els.wsList.innerHTML = '';
+          (ws.workspaces || []).forEach(function (item) {
+            var li = document.createElement('li');
+            li.className = 'workspace-item' + (item.name === ws.activeWorkspaceName ? ' is-active' : '');
+            li.dataset.workspaceName = item.name;
 
-        if (!item.isDefault) {
-          var actions = document.createElement('div');
-          actions.className = 'workspace-item-actions';
+            var switchBtn = document.createElement('button');
+            switchBtn.type = 'button';
+            switchBtn.className = 'workspace-switch-btn';
+            switchBtn.textContent = item.name + ' (' + item.rev + ')';
+            switchBtn.setAttribute('data-workspace-name', item.name);
+            switchBtn.setAttribute('data-workspace-action', 'switch');
+            switchBtn.setAttribute('aria-pressed', item.name === ws.activeWorkspaceName ? 'true' : 'false');
+            switchBtn.addEventListener('click', function () {
+              ws.activeWorkspaceName = item.name;
+              renderWorkspaceSelector();
+              host.executeCommand('ord workspace root ' + item.name);
+            });
+            li.appendChild(switchBtn);
 
-          var renameBtn = document.createElement('button');
-          renameBtn.type = 'button';
-          renameBtn.className = 'wb-link-btn';
-          renameBtn.textContent = 'Rename';
-          renameBtn.setAttribute('aria-label', 'Rename workspace ' + item.name);
-          renameBtn.addEventListener('click', function () {
-            var nextName = item.name.indexOf('-renamed') === -1 ? item.name + '-renamed' : item.name + '-2';
-            host.executeCommand('ord workspace rename ' + item.name + ' ' + nextName);
+            if (item.stale) {
+              var badge = document.createElement('span');
+              badge.className = 'workspace-stale-badge';
+              badge.textContent = 'STALE';
+              li.appendChild(badge);
+            }
+
+            if (!item.isDefault) {
+              var actions = document.createElement('div');
+              actions.className = 'workspace-item-actions';
+
+              var renameBtn = document.createElement('button');
+              renameBtn.type = 'button';
+              renameBtn.className = 'wb-link-btn';
+              renameBtn.textContent = 'Rename';
+              renameBtn.setAttribute('data-workspace-name', item.name);
+              renameBtn.setAttribute('data-workspace-action', 'rename');
+              renameBtn.setAttribute('aria-label', 'Rename workspace ' + item.name);
+              renameBtn.addEventListener('click', function () {
+                var nextName = item.name.indexOf('-renamed') === -1 ? item.name + '-renamed' : item.name + '-2';
+                host.executeCommand('ord workspace rename ' + item.name + ' ' + nextName);
+              });
+
+              var forgetBtn = document.createElement('button');
+              forgetBtn.type = 'button';
+              forgetBtn.className = 'wb-link-btn';
+              forgetBtn.textContent = 'Forget';
+              forgetBtn.setAttribute('data-workspace-name', item.name);
+              forgetBtn.setAttribute('data-workspace-action', 'forget');
+              forgetBtn.setAttribute('aria-label', 'Forget workspace ' + item.name);
+              forgetBtn.addEventListener('click', function () {
+                host.executeCommand('ord workspace forget ' + item.name);
+              });
+
+              var removeBtn = document.createElement('button');
+              removeBtn.type = 'button';
+              removeBtn.className = 'wb-link-btn';
+              removeBtn.textContent = 'Remove';
+              removeBtn.setAttribute('data-workspace-name', item.name);
+              removeBtn.setAttribute('data-workspace-action', 'remove');
+              removeBtn.setAttribute('aria-label', 'Remove workspace ' + item.name);
+              removeBtn.addEventListener('click', function () {
+                host.executeCommand('ord workspace remove ' + item.name);
+              });
+
+              actions.appendChild(renameBtn);
+              actions.appendChild(forgetBtn);
+              actions.appendChild(removeBtn);
+              li.appendChild(actions);
+            }
+            els.wsList.appendChild(li);
           });
-
-          var forgetBtn = document.createElement('button');
-          forgetBtn.type = 'button';
-          forgetBtn.className = 'wb-link-btn';
-          forgetBtn.textContent = 'Forget';
-          forgetBtn.setAttribute('aria-label', 'Forget workspace ' + item.name);
-          forgetBtn.addEventListener('click', function () {
-            host.executeCommand('ord workspace forget ' + item.name);
-          });
-
-          var removeBtn = document.createElement('button');
-          removeBtn.type = 'button';
-          removeBtn.className = 'wb-link-btn';
-          removeBtn.textContent = 'Remove';
-          removeBtn.setAttribute('aria-label', 'Remove workspace ' + item.name);
-          removeBtn.addEventListener('click', function () {
-            host.executeCommand('ord workspace remove ' + item.name);
-          });
-
-          actions.appendChild(renameBtn);
-          actions.appendChild(forgetBtn);
-          actions.appendChild(removeBtn);
-          li.appendChild(actions);
+        },
+        {
+          resolveFallback: function (container, snapshot) {
+            var candidates = [];
+            var snapAttrs = (snapshot && snapshot.attrs) || {};
+            if (opts.renamedFrom && opts.renamedTo && snapAttrs['data-workspace-name'] === opts.renamedFrom) {
+              var newNameEsc = escapeAttrValue(opts.renamedTo);
+              if (snapAttrs['data-workspace-action']) {
+                candidates.push(
+                  container.querySelector(
+                    '[data-workspace-name="' +
+                      newNameEsc +
+                      '"][data-workspace-action="' +
+                      escapeAttrValue(snapAttrs['data-workspace-action']) +
+                      '"]'
+                  )
+                );
+              }
+              candidates.push(container.querySelector('.workspace-switch-btn[data-workspace-name="' + newNameEsc + '"]'));
+            }
+            var remainingBtns = Array.prototype.slice.call(container.querySelectorAll('.workspace-switch-btn'));
+            if (remainingBtns.length > 0) {
+              var targetIdx = focusedIndex >= 0 ? Math.min(focusedIndex, remainingBtns.length - 1) : 0;
+              candidates.push(remainingBtns[targetIdx]);
+              if (targetIdx > 0) {
+                candidates.push(remainingBtns[targetIdx - 1]);
+              }
+              candidates.push(remainingBtns[0]);
+            }
+            if (els.wsAddInput) {
+              candidates.push(els.wsAddInput);
+            }
+            return candidates;
+          },
         }
-        els.wsList.appendChild(li);
-      });
+      );
     }
 
     function renderSparseStrip() {
@@ -357,93 +428,135 @@
         els.shelfToggle.setAttribute('aria-expanded', String(uiState.shelfExpanded));
       }
       if (!els.shelfList) return;
-      els.shelfList.innerHTML = '';
-
-      if (items.length === 0) {
-        var emptyLi = document.createElement('li');
-        emptyLi.className = 'patch-shelf-empty';
-        emptyLi.textContent = 'No stashed or shelved patches.';
-        els.shelfList.appendChild(emptyLi);
-        return;
+      var activeEl = document.activeElement;
+      var focusedIndex = -1;
+      if (activeEl && els.shelfList.contains(activeEl)) {
+        var activeRow = typeof activeEl.closest === 'function' ? activeEl.closest('.patch-shelf-item') : null;
+        if (activeRow) {
+          var currentRows = Array.prototype.slice.call(els.shelfList.querySelectorAll('.patch-shelf-item'));
+          focusedIndex = currentRows.indexOf(activeRow);
+        }
       }
+      preserveFocus(
+        els.shelfList,
+        function () {
+          els.shelfList.innerHTML = '';
 
-      items.forEach(function (entry) {
-        var li = document.createElement('li');
-        li.className = 'patch-shelf-item';
-        li.dataset.shelfId = entry.id;
-        li.dataset.shelfKind = entry.kind;
+          if (items.length === 0) {
+            var emptyLi = document.createElement('li');
+            emptyLi.className = 'patch-shelf-empty';
+            emptyLi.textContent = 'No stashed or shelved patches.';
+            els.shelfList.appendChild(emptyLi);
+            return;
+          }
 
-        var row = document.createElement('div');
-        row.className = 'patch-shelf-row';
+          items.forEach(function (entry) {
+            var li = document.createElement('li');
+            li.className = 'patch-shelf-item';
+            li.dataset.shelfId = entry.id;
+            li.dataset.shelfKind = entry.kind;
 
-        var labelBtn = document.createElement('button');
-        labelBtn.type = 'button';
-        labelBtn.className = 'patch-shelf-name-btn';
-        labelBtn.textContent = entry.kind === 'stash' ? entry.ref + ' ' + entry.name : entry.ref;
-        labelBtn.setAttribute('aria-expanded', String(expandedShelfId === entry.id));
-        labelBtn.addEventListener('click', function () {
-          expandedShelfId = expandedShelfId === entry.id ? null : entry.id;
-          renderPatchShelf();
-          var showCmd = entry.kind === 'stash' ? 'ord stash show ' + entry.ref : 'ord shelve show ' + entry.name;
-          host.executeCommand(showCmd);
-        });
-        row.appendChild(labelBtn);
+            var row = document.createElement('div');
+            row.className = 'patch-shelf-row';
 
-        var quick = document.createElement('div');
-        quick.className = 'patch-shelf-quick-actions';
-        if (entry.kind === 'stash') {
-          var applyBtn = document.createElement('button');
-          applyBtn.type = 'button';
-          applyBtn.className = 'wb-link-btn';
-          applyBtn.textContent = 'Apply';
-          applyBtn.addEventListener('click', function () {
-            host.executeCommand('ord stash apply ' + entry.ref);
-          });
-          var popBtn = document.createElement('button');
-          popBtn.type = 'button';
-          popBtn.className = 'wb-link-btn';
-          popBtn.textContent = 'Pop';
-          popBtn.addEventListener('click', function () {
-            host.executeCommand('ord stash pop ' + entry.ref);
-          });
-          quick.appendChild(applyBtn);
-          quick.appendChild(popBtn);
-        } else {
-          var showBtn = document.createElement('button');
-          showBtn.type = 'button';
-          showBtn.className = 'wb-link-btn';
-          showBtn.textContent = 'Show';
-          showBtn.addEventListener('click', function () {
-            expandedShelfId = entry.id;
-            renderPatchShelf();
-            host.executeCommand('ord shelve show ' + entry.name);
-          });
-          quick.appendChild(showBtn);
-        }
-        row.appendChild(quick);
-        li.appendChild(row);
-
-        if (expandedShelfId === entry.id) {
-          var detail = document.createElement('div');
-          detail.className = 'patch-shelf-detail-actions';
-          var prefix = entry.kind === 'stash' ? 'ord stash ' : 'ord shelve ';
-          var target = entry.kind === 'stash' ? entry.ref : entry.name;
-          ['apply', 'pop', 'show', 'drop'].forEach(function (verb) {
-            var actBtn = document.createElement('button');
-            actBtn.type = 'button';
-            actBtn.className = 'wb-ctrl-btn';
-            actBtn.textContent = verb.charAt(0).toUpperCase() + verb.slice(1);
-            actBtn.dataset.shelfAction = verb;
-            actBtn.addEventListener('click', function () {
-              host.executeCommand(prefix + verb + ' ' + target);
+            var labelBtn = document.createElement('button');
+            labelBtn.type = 'button';
+            labelBtn.className = 'patch-shelf-name-btn';
+            labelBtn.textContent = entry.kind === 'stash' ? entry.ref + ' ' + entry.name : entry.ref;
+            labelBtn.setAttribute('data-shelf-id', entry.id);
+            labelBtn.setAttribute('data-shelf-control', 'toggle');
+            labelBtn.setAttribute('aria-expanded', String(expandedShelfId === entry.id));
+            labelBtn.addEventListener('click', function () {
+              expandedShelfId = expandedShelfId === entry.id ? null : entry.id;
+              renderPatchShelf();
+              var showCmd = entry.kind === 'stash' ? 'ord stash show ' + entry.ref : 'ord shelve show ' + entry.name;
+              host.executeCommand(showCmd);
             });
-            detail.appendChild(actBtn);
-          });
-          li.appendChild(detail);
-        }
+            row.appendChild(labelBtn);
 
-        els.shelfList.appendChild(li);
-      });
+            var quick = document.createElement('div');
+            quick.className = 'patch-shelf-quick-actions';
+            if (entry.kind === 'stash') {
+              var applyBtn = document.createElement('button');
+              applyBtn.type = 'button';
+              applyBtn.className = 'wb-link-btn';
+              applyBtn.textContent = 'Apply';
+              applyBtn.setAttribute('data-shelf-id', entry.id);
+              applyBtn.setAttribute('data-shelf-control', 'quick-apply');
+              applyBtn.addEventListener('click', function () {
+                host.executeCommand('ord stash apply ' + entry.ref);
+              });
+              var popBtn = document.createElement('button');
+              popBtn.type = 'button';
+              popBtn.className = 'wb-link-btn';
+              popBtn.textContent = 'Pop';
+              popBtn.setAttribute('data-shelf-id', entry.id);
+              popBtn.setAttribute('data-shelf-control', 'quick-pop');
+              popBtn.addEventListener('click', function () {
+                host.executeCommand('ord stash pop ' + entry.ref);
+              });
+              quick.appendChild(applyBtn);
+              quick.appendChild(popBtn);
+            } else {
+              var showBtn = document.createElement('button');
+              showBtn.type = 'button';
+              showBtn.className = 'wb-link-btn';
+              showBtn.textContent = 'Show';
+              showBtn.setAttribute('data-shelf-id', entry.id);
+              showBtn.setAttribute('data-shelf-control', 'quick-show');
+              showBtn.addEventListener('click', function () {
+                expandedShelfId = entry.id;
+                renderPatchShelf();
+                host.executeCommand('ord shelve show ' + entry.name);
+              });
+              quick.appendChild(showBtn);
+            }
+            row.appendChild(quick);
+            li.appendChild(row);
+
+            if (expandedShelfId === entry.id) {
+              var detail = document.createElement('div');
+              detail.className = 'patch-shelf-detail-actions';
+              var prefix = entry.kind === 'stash' ? 'ord stash ' : 'ord shelve ';
+              var target = entry.kind === 'stash' ? entry.ref : entry.name;
+              ['apply', 'pop', 'show', 'drop'].forEach(function (verb) {
+                var actBtn = document.createElement('button');
+                actBtn.type = 'button';
+                actBtn.className = 'wb-ctrl-btn';
+                actBtn.textContent = verb.charAt(0).toUpperCase() + verb.slice(1);
+                actBtn.dataset.shelfAction = verb;
+                actBtn.setAttribute('data-shelf-id', entry.id);
+                actBtn.setAttribute('data-shelf-control', 'detail-' + verb);
+                actBtn.addEventListener('click', function () {
+                  host.executeCommand(prefix + verb + ' ' + target);
+                });
+                detail.appendChild(actBtn);
+              });
+              li.appendChild(detail);
+            }
+
+            els.shelfList.appendChild(li);
+          });
+        },
+        {
+          resolveFallback: function (container) {
+            var remainingBtns = Array.prototype.slice.call(container.querySelectorAll('.patch-shelf-name-btn'));
+            var candidates = [];
+            if (remainingBtns.length > 0) {
+              var targetIdx = focusedIndex >= 0 ? Math.min(focusedIndex, remainingBtns.length - 1) : 0;
+              candidates.push(remainingBtns[targetIdx]);
+              if (targetIdx > 0) {
+                candidates.push(remainingBtns[targetIdx - 1]);
+              }
+              candidates.push(remainingBtns[0]);
+            }
+            if (els.shelfToggle) {
+              candidates.push(els.shelfToggle);
+            }
+            return candidates;
+          },
+        }
+      );
     }
 
     function renderBisectBar() {
@@ -524,8 +637,9 @@
       });
       document.addEventListener('click', function (e) {
         if (!uiState.workspaceOpen) return;
-        if (els.wsPopover && els.wsPopover.contains(e.target)) return;
-        if (els.wsBtn && els.wsBtn.contains(e.target)) return;
+        var path = typeof e.composedPath === 'function' ? e.composedPath() : null;
+        if (els.wsPopover && (els.wsPopover.contains(e.target) || (path && path.indexOf(els.wsPopover) !== -1))) return;
+        if (els.wsBtn && (els.wsBtn.contains(e.target) || (path && path.indexOf(els.wsBtn) !== -1))) return;
         setWorkspacePopoverOpen(false, false);
       });
 
