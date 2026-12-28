@@ -574,7 +574,7 @@
       const nodeX = positions[nodeIdx];
       const isSelected = nodeIdx === idx;
       const bisectState = controls ? controls.getBisectNodeState(ws, nodeRev.id) : null;
-      const ariaLabel = nodeRev.id + ' ' + nodeRev.label + (nodeRev.reverted ? ' (reverted)' : '') + (bisectState ? ' (' + bisectState + ')' : '');
+      const ariaLabel = nodeRev.id + ' ' + nodeRev.label + (nodeRev.reverted ? ' (reverted)' : '') + (bisectState ? ' ' + bisectState : '');
 
       const g = createSvgElement('g', {
         class: 'dag-node' + (isSelected ? ' is-selected' : '') + (nodeRev.reverted ? ' is-reverted' : '') + (bisectState ? ' is-bisect-' + bisectState : ''),
@@ -672,7 +672,7 @@
       });
       labelEl.textContent = nodeRev.id + ' ' + nodeRev.label + (nodeRev.reverted ? ' (reverted)' : '');
       g.appendChild(labelEl);
-      if (controls) controls.appendBisectNodeBadge(g, nodeX, bisectState, createSvgElement);
+      if (controls) { if (bisectState) g.appendChild(document.createTextNode(' ')); controls.appendBisectNodeBadge(g, nodeX, bisectState, createSvgElement); }
 
       g.addEventListener('click', function () {
         selectRevision(nodeIdx);
