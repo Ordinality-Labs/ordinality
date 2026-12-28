@@ -11,7 +11,7 @@
 #   scripts/check.sh --ci-shard <1-2> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
-#   --with-debuginfo opt back into line-tables-only debuginfo (overrides default debug=0)
+#   --with-debuginfo opt back into line-tables-only debuginfo (overrides CI default debug=0; local runs inherit Cargo.toml)
 #   --worker         local static checks plus targeted tests, not full CI
 #   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, and build the qualification and E5 adapters
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
@@ -334,7 +334,7 @@ fi
 if [[ -n "$with_debuginfo" ]]; then
     export CARGO_PROFILE_DEV_DEBUG="line-tables-only"
     export CARGO_PROFILE_TEST_DEBUG="line-tables-only"
-else
+elif [[ -n "${CI:-}" ]]; then
     if [[ -z "${CARGO_PROFILE_DEV_DEBUG:-}" ]]; then
         export CARGO_PROFILE_DEV_DEBUG=0
     fi
@@ -1589,7 +1589,7 @@ if command -v cargo-nextest >/dev/null 2>&1; then
         step "cargo nextest run (compile only)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
         step "cargo nextest run (compile only, no default features, lib)" "${nextest[@]}" "${interim_lib[@]}" --lib -E 'test(backend_)'
         step "cargo nextest run (compile only, no default features, integration)" "${nextest[@]}" "${interim_tests[@]}" --test integration --test unit_backend --test backend_integration -E 'test(backend_)'
-        step "cargo nextest run (compile only, fault-injection)" "${nextest[@]}" -p pqvcs-cli-core -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+        step "cargo nextest run (compile only, fault-injection)" "${nextest[@]}" -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
         step "cargo nextest run (compile only, pqvcs-sign https-transport)" "${nextest[@]}" -p pqvcs-sign --features https-transport --lib --test integration
         step "cargo nextest run (compile only, pqvcs-build-firewall provenance)" "${nextest[@]}" -p pqvcs-build-firewall --features provenance --test integration -E 'test(at_c20_provenance) | test(provenance_bounded_reads)'
     else
@@ -1647,7 +1647,7 @@ elif [[ -n "$compile_only" ]]; then
     step "cargo test --no-run" cargo test --locked --no-run --workspace ${feature_args[@]+"${feature_args[@]}"}
     step "cargo test --no-run (no default features, lib)" cargo test --locked --no-run "${interim_lib[@]}" --lib
     step "cargo test --no-run (no default features, integration)" cargo test --locked --no-run "${interim_tests[@]}" --test integration --test unit_backend --test backend_integration
-    step "cargo test --no-run (fault-injection)" cargo test --locked --no-run -p pqvcs-cli-core -p pqvcs-cli --features fault-injection --lib --test fault_integration
+    step "cargo test --no-run (fault-injection)" cargo test --locked --no-run -p pqvcs-cli --features fault-injection --test fault_integration
     step "cargo test --no-run (pqvcs-sign https-transport)" cargo test --locked --no-run -p pqvcs-sign --features https-transport --lib --test integration
     step "cargo test --no-run (pqvcs-build-firewall provenance)" cargo test --locked --no-run -p pqvcs-build-firewall --features provenance --test integration
 else

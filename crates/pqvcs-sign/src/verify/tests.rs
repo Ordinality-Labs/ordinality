@@ -827,7 +827,8 @@ fn verify_one_enforces_cryptographically_bound_rekor_checkpoint_signatures() {
     use crate::base64::encode_standard;
     use crate::json::Json;
     use crate::rekor::{
-        derive_rekor_key_id, rekor_log_id_for_public_key, rfc6962_leaf_hash, REKOR_PROOF_SCHEMA,
+        derive_rekor_key_id, rekor_log_id_for_public_key, rekor_set_payload, rfc6962_leaf_hash,
+        REKOR_ALG_ED25519, REKOR_PROOF_SCHEMA,
     };
 
     let dir = std::env::temp_dir().join(format!("pqvcs-sign-rekor-bind-{}", std::process::id()));
@@ -856,7 +857,7 @@ fn verify_one_enforces_cryptographically_bound_rekor_checkpoint_signatures() {
     let rekor_pk_hex = hex::encode(rekor_pk);
     let origin = "rekor.sigstore.dev - 1234567890";
     let rekor_log_id = rekor_log_id_for_public_key(&rekor_pk).unwrap();
-    let pinned_tlog_key = derive_rekor_key_id(&rekor_pk, origin);
+    let pinned_tlog_key = derive_rekor_key_id(REKOR_ALG_ED25519, &rekor_pk, origin);
 
     let rekor_body = format!(
         r#"{{"apiVersion":"0.0.1","kind":"hashedrekord","spec":{{"data":{{"hash":{{"algorithm":"sha256","value":"{stmt_sha256_hex}"}}}}}}}}"#
@@ -865,8 +866,18 @@ fn verify_one_enforces_cryptographically_bound_rekor_checkpoint_signatures() {
     let root = rfc6962_leaf_hash(rekor_body.as_bytes());
     let root_hex = hex::encode(root);
     let note_body = format!("{origin}\n1\n{}\n", encode_standard(&root));
+    let valid_set_b64 = encode_standard(&rekor_key.sign(&rekor_set_payload(
+        &body_b64,
+        1_700_000_005,
+        &rekor_log_id,
+        0,
+    )));
 
-    let write_proof = |pk_hex: Option<&str>, log_id: &str, sig_raw: &[u8]| {
+    let write_proof = |pk_hex: Option<&str>,
+                       log_id: &str,
+                       integrated_time: u64,
+                       set_b64: &str,
+                       sig_raw: &[u8]| {
         let checkpoint = format!(
             "{note_body}\n\u{2014} {origin} {}\n",
             encode_standard(sig_raw)
@@ -877,8 +888,10 @@ fn verify_one_enforces_cryptographically_bound_rekor_checkpoint_signatures() {
             ("uuid", Json::text("uuid-1")),
             ("log_id", Json::text(log_id)),
             ("log_index", Json::Number(0)),
-            ("integrated_time", Json::Number(1_700_000_005)),
+            ("integrated_time", Json::Number(integrated_time)),
             ("body", Json::text(&body_b64)),
+            ("signed_entry_timestamp", Json::text(set_b64)),
+            ("checkpoint_key_algorithm", Json::text(REKOR_ALG_ED25519)),
         ];
         if let Some(pk) = pk_hex {
             fields.push(("checkpoint_public_key", Json::text(pk)));
@@ -908,48 +921,46 @@ fn verify_one_enforces_cryptographically_bound_rekor_checkpoint_signatures() {
         require_tlog: true,
         batch_cache: BatchVerifyCache::default(),
     };
-    let args = VerifyArgs {
-        files: vec![artifact.clone()],
-        keys: vec![signer.key_id()],
-        key_files: Vec::new(),
-        oidc_issuer: None,
-        oidc_repo: None,
-        oidc_subject: None,
-        oidc_jwks: None,
-        oidc_attestation: None,
-        offline: true,
-        ca_bundle: None,
-        tlog_proof: None,
-        tlog_key: Some(pinned_tlog_key),
-        tlog_root: None,
-        tsa_cert: None,
-        revocation_file: None,
-        revocation_authorities: Vec::new(),
-        sig: None,
-        sig_dir: None,
-        digest: None,
-        profile: None,
-        name: None,
-        repo: None,
-        revision: None,
-        tag: None,
-        run: None,
-    };
+    let args = make_verify_args(
+        vec![artifact.clone()],
+        vec![signer.key_id()],
+        Some(pinned_tlog_key),
+        None,
+        None,
+    );
 
-    // 1. Valid signed checkpoint with matching pinned --tlog-key passes.
+    // 1. Valid signed checkpoint + SET with matching pinned --tlog-key passes.
     let mut valid_sig = vec![0x01, 0x02, 0x03, 0x04];
     valid_sig.extend_from_slice(&rekor_key.sign(note_body.as_bytes()));
-    write_proof(Some(&rekor_pk_hex), &rekor_log_id, &valid_sig);
+    write_proof(
+        Some(&rekor_pk_hex),
+        &rekor_log_id,
+        1_700_000_005,
+        &valid_set_b64,
+        &valid_sig,
+    );
     let (_, _, _, tlog) = verify_one(&artifact, &make_verify_ctx(), &args).unwrap();
     assert_eq!(tlog.unwrap().log_key_id, pinned_tlog_key);
 
     // 2. Omitting checkpoint_public_key with 5-byte zero signature fails closed.
-    write_proof(None, &rekor_log_id, &[0, 0, 0, 0, 0]);
+    write_proof(
+        None,
+        &rekor_log_id,
+        1_700_000_005,
+        &valid_set_b64,
+        &[0, 0, 0, 0, 0],
+    );
     let err = verify_one(&artifact, &make_verify_ctx(), &args).unwrap_err();
     assert_eq!(err.stable_kind(), "tlog_verification_failed");
 
     // 3. Invalid signature with checkpoint_public_key present fails closed.
-    write_proof(Some(&rekor_pk_hex), &rekor_log_id, &[0, 0, 0, 0, 0]);
+    write_proof(
+        Some(&rekor_pk_hex),
+        &rekor_log_id,
+        1_700_000_005,
+        &valid_set_b64,
+        &[0, 0, 0, 0, 0],
+    );
     let err = verify_one(&artifact, &make_verify_ctx(), &args).unwrap_err();
     assert_eq!(err.stable_kind(), "tlog_verification_failed");
 
@@ -958,7 +969,24 @@ fn verify_one_enforces_cryptographically_bound_rekor_checkpoint_signatures() {
     let attacker_pk_hex = hex::encode(attacker.public_key_bytes());
     let mut attacker_sig = vec![0x01, 0x02, 0x03, 0x04];
     attacker_sig.extend_from_slice(&attacker.sign(note_body.as_bytes()));
-    write_proof(Some(&attacker_pk_hex), &rekor_log_id, &attacker_sig);
+    write_proof(
+        Some(&attacker_pk_hex),
+        &rekor_log_id,
+        1_700_000_005,
+        &valid_set_b64,
+        &attacker_sig,
+    );
+    let err = verify_one(&artifact, &make_verify_ctx(), &args).unwrap_err();
+    assert_eq!(err.stable_kind(), "tlog_verification_failed");
+
+    // 5. Tampered integrated_time fails closed via signed_entry_timestamp verification.
+    write_proof(
+        Some(&rekor_pk_hex),
+        &rekor_log_id,
+        1_700_000_999,
+        &valid_set_b64,
+        &valid_sig,
+    );
     let err = verify_one(&artifact, &make_verify_ctx(), &args).unwrap_err();
     assert_eq!(err.stable_kind(), "tlog_verification_failed");
 

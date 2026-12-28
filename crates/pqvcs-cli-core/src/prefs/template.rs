@@ -1,8 +1,12 @@
 //! Log template placeholder and hybrid expression AST parsing with caret diagnostics.
 
+use std::collections::BTreeMap;
+
 use crate::diag::{closest_match, format_span_diagnostic};
 use crate::display::escape;
 use crate::error::CliError;
+
+use super::template_preset::resolve_template_source;
 
 /// All accepted log template placeholder names (20 canonical + 4 shorthands)
 /// used for Levenshtein typo suggestions.
@@ -309,6 +313,28 @@ impl LogTemplate {
         parse_template_segments(input)
             .map(|segments| Self { segments })
             .map_err(CliError::InvalidTemplate)
+    }
+
+    /// Resolves built-in presets and layered `template-alias.<name>` entries,
+    /// then parses and validates a `log.template` preference value.
+    pub fn resolve_config(
+        input: &str,
+        aliases: &BTreeMap<String, String>,
+    ) -> Result<Self, CliError> {
+        let resolved =
+            resolve_template_source(input, aliases).map_err(|diag| CliError::Config {
+                key: "log.template".to_owned(),
+                value: diag,
+            })?;
+        Self::parse(resolved)
+    }
+
+    /// Resolves built-in presets and layered `template-alias.<name>` entries,
+    /// then parses and validates a CLI `-T` / `--template` argument.
+    pub fn resolve_cli(input: &str, aliases: &BTreeMap<String, String>) -> Result<Self, CliError> {
+        let resolved =
+            resolve_template_source(input, aliases).map_err(CliError::InvalidTemplate)?;
+        Self::parse_cli(resolved)
     }
 
     /// Returns the parsed template segments.

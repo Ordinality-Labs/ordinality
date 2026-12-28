@@ -777,6 +777,62 @@ impl OpLogFile {
         Ok(())
     }
 
+    /// Moves all frames from `keep_frames..` into a durable sidecar file and
+    /// truncates the log to the end of frame `keep_frames - 1` (or byte 0 when
+    /// `keep_frames == 0`), returning an [`OpenReport`] describing the
+    /// discarded tail.
+    #[doc(hidden)]
+    pub fn discard_tail_from(&mut self, keep_frames: usize) -> Result<OpenReport, KernelError> {
+        if !self.writable {
+            return Err(KernelError::InvalidParams(
+                "operation log is open read-only",
+            ));
+        }
+        if keep_frames >= self.frames.len() {
+            return Ok(OpenReport {
+                discarded_tail_bytes: 0,
+                discarded_tail_offset: self.end,
+                sidecar: None,
+            });
+        }
+        let new_end = if keep_frames == 0 {
+            0
+        } else {
+            let last_pos = keep_frames.saturating_sub(1);
+            let last_kept = self
+                .frames
+                .get(last_pos)
+                .copied()
+                .ok_or_else(index_out_of_range)?;
+            last_kept
+                .offset
+                .checked_add(frames::frame_size(last_kept.len))
+                .ok_or(KernelError::Corrupt {
+                    index: u64::try_from(last_pos).unwrap_or(u64::MAX),
+                })?
+        };
+        let file = self.file.as_ref().ok_or(KernelError::InvalidParams(
+            "operation log file handle is unavailable",
+        ))?;
+        let file_len = file.metadata()?.len();
+        let discarded_tail_bytes = file_len.saturating_sub(new_end);
+        let sidecar = if discarded_tail_bytes > 0 {
+            let sidecar = frames::save_tail(file, &self.path, new_end, discarded_tail_bytes)?;
+            file.set_len(new_end)?;
+            file.sync_data()?;
+            Some(sidecar)
+        } else {
+            None
+        };
+        self.frames.truncate(keep_frames);
+        self.end = new_end;
+        Ok(OpenReport {
+            discarded_tail_bytes,
+            discarded_tail_offset: new_end,
+            sidecar,
+        })
+    }
+
     /// The number of acknowledged frames in this log.
     pub fn len(&self) -> usize {
         self.frames.len()

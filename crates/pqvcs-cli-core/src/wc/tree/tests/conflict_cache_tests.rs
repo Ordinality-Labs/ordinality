@@ -240,12 +240,12 @@ fn has_conflict_memoizes_unchanged_subtrees_across_revisions_without_rewalking()
         assert!(!cache.has_conflict(root).unwrap());
     }
     // Re-checking an already-scanned root is a direct O(1) cache hit with zero reads.
-    let reads_after_pass = counting.read_ids().len();
+    let reads_after_pass = counting.get_ids().len();
     assert!(!cache.has_conflict(&revision_roots[0]).unwrap());
-    assert_eq!(counting.read_ids().len(), reads_after_pass);
+    assert_eq!(counting.get_ids().len(), reads_after_pass);
 
     // Every unique tree ObjectId was read at most once across all K revisions.
-    let reads = counting.read_ids();
+    let reads = counting.get_ids();
     let unique_reads: HashSet<ObjectId> = reads.iter().cloned().collect();
     assert_eq!(
         reads.len(),
