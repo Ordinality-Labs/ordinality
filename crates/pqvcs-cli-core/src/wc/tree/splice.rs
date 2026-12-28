@@ -13,6 +13,7 @@ use pqvcs_kernel::store::ObjectStore;
 use crate::error::CliError;
 use crate::wc::state::Entry;
 
+use super::patch::StatsDelta;
 use super::{tree_entry_to_entry, TreeBudget, TreeCache, TreePatch, TreeStats};
 
 type PatchedEntry = (Entry, Option<TreeStats>);
@@ -100,6 +101,38 @@ impl TreeCache<'_> {
             }
             self.insert_patch(&mut root_patch, path, patch)?;
         }
+        if let PatchNode::Dir {
+            base: BaseTree::Inherit,
+            children,
+        } = &root_patch
+            && let Some(base_stats) = self.cached_root_stats(base_root)
+            && let Some(orig_tree) = self.try_load(base_root)?
+        {
+            let (entries, delta, changed) =
+                self.apply_dir_children_delta(write_store, &orig_tree, children, 0, 0)?;
+            if !changed || entries == orig_tree.entries() {
+                return Ok(base_root.clone());
+            }
+            let (new_entries, new_path_bytes, exact_max_depth) = delta.apply_to(base_stats)?;
+            let tree = Tree::new(entries)?;
+            let id = write_store.unwrap_or(self.store).put(&tree.encode()?)?;
+            self.trees.insert(id.clone(), Some(Rc::new(tree)));
+            let new_stats = match exact_max_depth {
+                Some(max_depth) => TreeStats {
+                    entries: new_entries,
+                    path_bytes: new_path_bytes,
+                    max_depth,
+                },
+                None => self.subtree_stats_lenient(&id, 0)?.unwrap_or(TreeStats {
+                    entries: new_entries,
+                    path_bytes: new_path_bytes,
+                    max_depth: base_stats.max_depth,
+                }),
+            };
+            new_stats.check_at(0, 0)?;
+            self.record_computed_stats(id.clone(), Some(new_stats));
+            return Ok(id);
+        }
         let root_entry = TreeEntry {
             name: Vec::new(),
             kind: EntryKind::Directory,
@@ -116,7 +149,7 @@ impl TreeCache<'_> {
                 let empty = Tree::new(Vec::new())?;
                 let id = write_store.unwrap_or(self.store).put(&empty.encode()?)?;
                 self.trees.insert(id.clone(), Some(Rc::new(empty)));
-                self.stats.insert(id.clone(), Some(TreeStats::default()));
+                self.record_computed_stats(id.clone(), Some(TreeStats::default()));
                 Ok(id)
             }
         }
@@ -211,125 +244,423 @@ impl TreeCache<'_> {
                 Ok(Some((entry.clone(), child_stats)))
             }
             PatchNode::Dir { base, children } => {
+                self.apply_dir_full(write_store, existing, base, children, depth, prefix_len)
+            }
+        }
+    }
+
+    fn apply_dir_children_delta(
+        &mut self,
+        write_store: Option<&dyn ObjectStore>,
+        orig_tree: &Tree,
+        children: &BTreeMap<Vec<u8>, PatchNode>,
+        depth: usize,
+        prefix_len: usize,
+    ) -> Result<(Vec<TreeEntry>, StatsDelta, bool), CliError> {
+        TreeBudget::default().check_depth(depth)?;
+        let child_depth = depth.saturating_add(1);
+        let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
+        let mut out = Vec::with_capacity(orig_tree.entries().len().saturating_add(children.len()));
+        let mut delta = StatsDelta::default();
+        let mut changed = false;
+        let mut old_entries = orig_tree.entries().iter().peekable();
+        let mut patch_entries = children.iter().peekable();
+
+        while let (Some(&old_entry), Some(&(patch_name, child_patch))) =
+            (old_entries.peek(), patch_entries.peek())
+        {
+            match old_entry.name.as_slice().cmp(patch_name.as_slice()) {
+                Ordering::Less => {
+                    old_entries.next();
+                    out.push(old_entry.clone());
+                }
+                Ordering::Greater => {
+                    patch_entries.next();
+                    let child_prefix_len = sep_prefix_len.saturating_add(patch_name.len());
+                    if self.apply_patch_delta(
+                        write_store,
+                        patch_name,
+                        None,
+                        child_patch,
+                        child_depth,
+                        child_prefix_len,
+                        &mut delta,
+                        &mut out,
+                    )? {
+                        changed = true;
+                    }
+                }
+                Ordering::Equal => {
+                    old_entries.next();
+                    patch_entries.next();
+                    let child_prefix_len = sep_prefix_len.saturating_add(patch_name.len());
+                    if self.apply_patch_delta(
+                        write_store,
+                        patch_name,
+                        Some(old_entry),
+                        child_patch,
+                        child_depth,
+                        child_prefix_len,
+                        &mut delta,
+                        &mut out,
+                    )? {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for old_entry in old_entries {
+            out.push(old_entry.clone());
+        }
+        for (patch_name, child_patch) in patch_entries {
+            let child_prefix_len = sep_prefix_len.saturating_add(patch_name.len());
+            if self.apply_patch_delta(
+                write_store,
+                patch_name,
+                None,
+                child_patch,
+                child_depth,
+                child_prefix_len,
+                &mut delta,
+                &mut out,
+            )? {
+                changed = true;
+            }
+        }
+        Ok((out, delta, changed))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_patch_delta(
+        &mut self,
+        write_store: Option<&dyn ObjectStore>,
+        name: &[u8],
+        existing: Option<&TreeEntry>,
+        node: &PatchNode,
+        depth: usize,
+        prefix_len: usize,
+        delta: &mut StatsDelta,
+        out: &mut Vec<TreeEntry>,
+    ) -> Result<bool, CliError> {
+        match node {
+            PatchNode::Replace(None) => {
+                if let Some(oe) = existing {
+                    let old_child = if oe.kind == EntryKind::Directory {
+                        self.subtree_stats_lenient(&oe.target, depth)?
+                    } else {
+                        None
+                    };
+                    delta.remove_entry(name.len(), old_child);
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            PatchNode::Replace(Some(entry)) => {
+                if let Some(oe) = existing
+                    && oe.kind == entry.kind
+                    && oe.target == entry.target
+                {
+                    out.push(oe.clone());
+                    return Ok(false);
+                }
+                let new_child = if entry.kind == EntryKind::Directory {
+                    let stats = self.subtree_stats_lenient(&entry.target, depth)?;
+                    if let Some(s) = stats {
+                        s.check_at(depth, prefix_len)?;
+                    }
+                    stats
+                } else {
+                    None
+                };
+                if let Some(oe) = existing {
+                    if oe.kind == EntryKind::Directory || entry.kind == EntryKind::Directory {
+                        let old_child = if oe.kind == EntryKind::Directory {
+                            self.subtree_stats_lenient(&oe.target, depth)?
+                        } else {
+                            None
+                        };
+                        delta.remove_entry(name.len(), old_child);
+                        delta.add_entry(name.len(), new_child);
+                    }
+                } else {
+                    delta.add_entry(name.len(), new_child);
+                }
+                out.push(TreeEntry {
+                    name: name.to_vec(),
+                    kind: entry.kind,
+                    target: entry.target.clone(),
+                });
+                Ok(true)
+            }
+            PatchNode::Dir { base, children } => {
                 TreeBudget::default().check_depth(depth)?;
-                let original_tree: Option<(ObjectId, Rc<Tree>)> = match base {
-                    BaseTree::Empty => None,
-                    BaseTree::Override(id) => Some((id.clone(), self.load(id)?)),
+                match base {
                     BaseTree::Inherit => match existing {
-                        Some(e) if e.kind == EntryKind::Directory => {
-                            if let Some(t) = self.try_load(&e.target)? {
-                                Some((e.target.clone(), t))
+                        Some(oe) if oe.kind == EntryKind::Directory => {
+                            if let Some(orig_tree) = self.try_load(&oe.target)? {
+                                let (sub_entries, sub_delta, sub_changed) = self
+                                    .apply_dir_children_delta(
+                                        write_store,
+                                        &orig_tree,
+                                        children,
+                                        depth,
+                                        prefix_len,
+                                    )?;
+                                if !sub_changed {
+                                    if orig_tree.entries().is_empty() {
+                                        delta.remove_entry(name.len(), Some(TreeStats::default()));
+                                        return Ok(true);
+                                    }
+                                    out.push(oe.clone());
+                                    return Ok(false);
+                                }
+                                if sub_entries.is_empty() {
+                                    delta.lift_child(name.len(), sub_delta, false, true);
+                                    delta.remove_entry(name.len(), None);
+                                    return Ok(true);
+                                }
+                                if sub_entries == orig_tree.entries() {
+                                    out.push(oe.clone());
+                                    return Ok(false);
+                                }
+                                delta.lift_child(name.len(), sub_delta, true, false);
+                                let sub_tree = Tree::new(sub_entries)?;
+                                let target =
+                                    write_store.unwrap_or(self.store).put(&sub_tree.encode()?)?;
+                                self.trees.insert(target.clone(), Some(Rc::new(sub_tree)));
+                                if let Some(old_sub_stats) = self.cached_root_stats(&oe.target)
+                                    && let Ok((ne, npb, Some(md))) =
+                                        sub_delta.apply_to(old_sub_stats)
+                                {
+                                    self.record_computed_stats(
+                                        target.clone(),
+                                        Some(TreeStats {
+                                            entries: ne,
+                                            path_bytes: npb,
+                                            max_depth: md,
+                                        }),
+                                    );
+                                }
+                                out.push(TreeEntry {
+                                    name: name.to_vec(),
+                                    kind: EntryKind::Directory,
+                                    target,
+                                });
+                                Ok(true)
                             } else if node.has_any_set() {
-                                None
+                                let built = self.apply_dir_full(
+                                    write_store,
+                                    None,
+                                    &BaseTree::Empty,
+                                    children,
+                                    depth,
+                                    prefix_len,
+                                )?;
+                                delta.remove_entry(name.len(), None);
+                                if let Some((new_entry, new_stats)) = built {
+                                    delta.add_entry(name.len(), new_stats);
+                                    out.push(TreeEntry {
+                                        name: name.to_vec(),
+                                        kind: new_entry.kind,
+                                        target: new_entry.target,
+                                    });
+                                }
+                                Ok(true)
                             } else {
-                                self.stats.insert(e.target.clone(), None);
-                                return Ok(Some((tree_entry_to_entry(e), None)));
+                                self.stats.insert(oe.target.clone(), None);
+                                out.push(oe.clone());
+                                Ok(false)
                             }
                         }
-                        Some(e) => {
+                        Some(oe) => {
                             if node.has_any_set() {
-                                None
+                                let built = self.apply_dir_full(
+                                    write_store,
+                                    None,
+                                    &BaseTree::Empty,
+                                    children,
+                                    depth,
+                                    prefix_len,
+                                )?;
+                                delta.remove_entry(name.len(), None);
+                                if let Some((new_entry, new_stats)) = built {
+                                    delta.add_entry(name.len(), new_stats);
+                                    out.push(TreeEntry {
+                                        name: name.to_vec(),
+                                        kind: new_entry.kind,
+                                        target: new_entry.target,
+                                    });
+                                }
+                                Ok(true)
                             } else {
-                                return Ok(Some((tree_entry_to_entry(e), None)));
+                                out.push(oe.clone());
+                                Ok(false)
                             }
                         }
                         None => {
                             if node.has_any_set() {
-                                None
-                            } else {
-                                return Ok(None);
+                                let built = self.apply_dir_full(
+                                    write_store,
+                                    None,
+                                    &BaseTree::Empty,
+                                    children,
+                                    depth,
+                                    prefix_len,
+                                )?;
+                                if let Some((new_entry, new_stats)) = built {
+                                    delta.add_entry(name.len(), new_stats);
+                                    out.push(TreeEntry {
+                                        name: name.to_vec(),
+                                        kind: new_entry.kind,
+                                        target: new_entry.target,
+                                    });
+                                    return Ok(true);
+                                }
                             }
+                            Ok(false)
                         }
                     },
-                };
-
-                let orig_entries: &[TreeEntry] =
-                    original_tree.as_ref().map_or(&[][..], |(_, t)| t.entries());
-                let child_depth = depth.saturating_add(1);
-                let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
-                let mut updates: Vec<(&[u8], Option<PatchedEntry>)> =
-                    Vec::with_capacity(children.len());
-                for (name, child_patch) in children {
-                    let child_prefix_len = sep_prefix_len.saturating_add(name.len());
-                    let child_existing = original_tree
-                        .as_ref()
-                        .and_then(|(_, orig_tree)| orig_tree.get(name));
-                    let updated = self.apply_patch(
-                        write_store,
-                        child_existing,
-                        child_patch,
-                        child_depth,
-                        child_prefix_len,
-                    )?;
-                    let changed = match (child_existing, &updated) {
-                        (None, None) => false,
-                        (Some(old), Some((new, _))) => {
-                            old.kind != new.kind || old.target != new.target
+                    BaseTree::Empty | BaseTree::Override(_) => {
+                        let built = self.apply_dir_full(
+                            write_store,
+                            None,
+                            base,
+                            children,
+                            depth,
+                            prefix_len,
+                        )?;
+                        if let (Some(oe), Some((new_entry, _))) = (existing, &built)
+                            && oe.kind == new_entry.kind
+                            && oe.target == new_entry.target
+                        {
+                            out.push(oe.clone());
+                            return Ok(false);
                         }
-                        _ => true,
-                    };
-                    if changed {
-                        updates.push((name.as_slice(), updated));
-                    }
-                }
-
-                if updates.is_empty() {
-                    if let Some((orig_id, orig_tree)) = original_tree {
-                        if orig_tree.entries().is_empty() && depth > 0 {
-                            return Ok(None);
-                        }
-                        let stats = self
-                            .subtree_stats_lenient(&orig_id, depth)?
-                            .unwrap_or_default();
-                        stats.check_at(depth, prefix_len)?;
-                        return Ok(Some((
-                            Entry {
-                                kind: EntryKind::Directory,
-                                target: orig_id,
-                            },
-                            Some(stats),
-                        )));
-                    }
-                    if depth > 0 {
-                        return Ok(None);
-                    }
-                }
-
-                let mut out = Vec::with_capacity(orig_entries.len().saturating_add(updates.len()));
-                let mut stats = TreeStats::default();
-                let mut old_iter = orig_entries.iter().peekable();
-                let mut update_iter = updates.into_iter().peekable();
-
-                while let (Some(&old_entry), Some(&(patch_name, _))) =
-                    (old_iter.peek(), update_iter.peek())
-                {
-                    match old_entry.name.as_slice().cmp(patch_name) {
-                        Ordering::Less => {
-                            old_iter.next();
-                            let child_stats = if old_entry.kind == EntryKind::Directory {
-                                self.subtree_stats_lenient(&old_entry.target, child_depth)?
+                        if let Some(oe) = existing {
+                            let old_child = if oe.kind == EntryKind::Directory {
+                                self.subtree_stats_lenient(&oe.target, depth)?
                             } else {
                                 None
                             };
-                            stats.add_entry(old_entry.name.len(), child_stats)?;
-                            out.push(old_entry.clone());
+                            delta.remove_entry(name.len(), old_child);
                         }
-                        ord => {
-                            if ord == Ordering::Equal {
-                                old_iter.next();
-                            }
-                            if let Some((name, Some((entry, child_stats)))) = update_iter.next() {
-                                stats.add_entry(name.len(), child_stats)?;
-                                out.push(TreeEntry {
-                                    name: name.to_vec(),
-                                    kind: entry.kind,
-                                    target: entry.target,
-                                });
-                            }
+                        if let Some((new_entry, new_stats)) = built {
+                            delta.add_entry(name.len(), new_stats);
+                            out.push(TreeEntry {
+                                name: name.to_vec(),
+                                kind: new_entry.kind,
+                                target: new_entry.target,
+                            });
+                            return Ok(true);
                         }
+                        Ok(existing.is_some())
                     }
                 }
-                for old_entry in old_iter {
+            }
+        }
+    }
+
+    fn apply_dir_full(
+        &mut self,
+        write_store: Option<&dyn ObjectStore>,
+        existing: Option<&TreeEntry>,
+        base: &BaseTree,
+        children: &BTreeMap<Vec<u8>, PatchNode>,
+        depth: usize,
+        prefix_len: usize,
+    ) -> Result<Option<PatchedEntry>, CliError> {
+        TreeBudget::default().check_depth(depth)?;
+        let has_any_set = || children.values().any(PatchNode::has_any_set);
+        let original_tree: Option<(ObjectId, Rc<Tree>)> = match base {
+            BaseTree::Empty => None,
+            BaseTree::Override(id) => Some((id.clone(), self.load(id)?)),
+            BaseTree::Inherit => match existing {
+                Some(e) if e.kind == EntryKind::Directory => {
+                    if let Some(t) = self.try_load(&e.target)? {
+                        Some((e.target.clone(), t))
+                    } else if has_any_set() {
+                        None
+                    } else {
+                        self.stats.insert(e.target.clone(), None);
+                        return Ok(Some((tree_entry_to_entry(e), None)));
+                    }
+                }
+                Some(e) => {
+                    if has_any_set() {
+                        None
+                    } else {
+                        return Ok(Some((tree_entry_to_entry(e), None)));
+                    }
+                }
+                None => {
+                    if has_any_set() {
+                        None
+                    } else {
+                        return Ok(None);
+                    }
+                }
+            },
+        };
+
+        let orig_entries: &[TreeEntry] =
+            original_tree.as_ref().map_or(&[][..], |(_, t)| t.entries());
+        let child_depth = depth.saturating_add(1);
+        let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
+        let mut updates: Vec<(&[u8], Option<PatchedEntry>)> = Vec::with_capacity(children.len());
+        for (name, child_patch) in children {
+            let child_prefix_len = sep_prefix_len.saturating_add(name.len());
+            let child_existing = original_tree
+                .as_ref()
+                .and_then(|(_, orig_tree)| orig_tree.get(name));
+            let updated = self.apply_patch(
+                write_store,
+                child_existing,
+                child_patch,
+                child_depth,
+                child_prefix_len,
+            )?;
+            let changed = match (child_existing, &updated) {
+                (None, None) => false,
+                (Some(old), Some((new, _))) => old.kind != new.kind || old.target != new.target,
+                _ => true,
+            };
+            if changed {
+                updates.push((name.as_slice(), updated));
+            }
+        }
+
+        if updates.is_empty() {
+            if let Some((orig_id, orig_tree)) = original_tree {
+                if orig_tree.entries().is_empty() && depth > 0 {
+                    return Ok(None);
+                }
+                let stats = self
+                    .subtree_stats_lenient(&orig_id, depth)?
+                    .unwrap_or_default();
+                stats.check_at(depth, prefix_len)?;
+                return Ok(Some((
+                    Entry {
+                        kind: EntryKind::Directory,
+                        target: orig_id,
+                    },
+                    Some(stats),
+                )));
+            }
+            if depth > 0 {
+                return Ok(None);
+            }
+        }
+
+        let mut out = Vec::with_capacity(orig_entries.len().saturating_add(updates.len()));
+        let mut stats = TreeStats::default();
+        let mut old_iter = orig_entries.iter().peekable();
+        let mut update_iter = updates.into_iter().peekable();
+
+        while let (Some(&old_entry), Some(&(patch_name, _))) = (old_iter.peek(), update_iter.peek())
+        {
+            match old_entry.name.as_slice().cmp(patch_name) {
+                Ordering::Less => {
+                    old_iter.next();
                     let child_stats = if old_entry.kind == EntryKind::Directory {
                         self.subtree_stats_lenient(&old_entry.target, child_depth)?
                     } else {
@@ -338,8 +669,11 @@ impl TreeCache<'_> {
                     stats.add_entry(old_entry.name.len(), child_stats)?;
                     out.push(old_entry.clone());
                 }
-                for (name, updated) in update_iter {
-                    if let Some((entry, child_stats)) = updated {
+                ord => {
+                    if ord == Ordering::Equal {
+                        old_iter.next();
+                    }
+                    if let Some((name, Some((entry, child_stats)))) = update_iter.next() {
                         stats.add_entry(name.len(), child_stats)?;
                         out.push(TreeEntry {
                             name: name.to_vec(),
@@ -348,24 +682,43 @@ impl TreeCache<'_> {
                         });
                     }
                 }
-
-                if out.is_empty() && depth > 0 {
-                    return Ok(None);
-                }
-
-                stats.check_at(depth, prefix_len)?;
-                let tree = Tree::new(out)?;
-                let new_id = write_store.unwrap_or(self.store).put(&tree.encode()?)?;
-                self.trees.insert(new_id.clone(), Some(Rc::new(tree)));
-                self.stats.insert(new_id.clone(), Some(stats));
-                Ok(Some((
-                    Entry {
-                        kind: EntryKind::Directory,
-                        target: new_id,
-                    },
-                    Some(stats),
-                )))
             }
         }
+        for old_entry in old_iter {
+            let child_stats = if old_entry.kind == EntryKind::Directory {
+                self.subtree_stats_lenient(&old_entry.target, child_depth)?
+            } else {
+                None
+            };
+            stats.add_entry(old_entry.name.len(), child_stats)?;
+            out.push(old_entry.clone());
+        }
+        for (name, updated) in update_iter {
+            if let Some((entry, child_stats)) = updated {
+                stats.add_entry(name.len(), child_stats)?;
+                out.push(TreeEntry {
+                    name: name.to_vec(),
+                    kind: entry.kind,
+                    target: entry.target,
+                });
+            }
+        }
+
+        if out.is_empty() && depth > 0 {
+            return Ok(None);
+        }
+
+        stats.check_at(depth, prefix_len)?;
+        let tree = Tree::new(out)?;
+        let new_id = write_store.unwrap_or(self.store).put(&tree.encode()?)?;
+        self.trees.insert(new_id.clone(), Some(Rc::new(tree)));
+        self.record_computed_stats(new_id.clone(), Some(stats));
+        Ok(Some((
+            Entry {
+                kind: EntryKind::Directory,
+                target: new_id,
+            },
+            Some(stats),
+        )))
     }
 }

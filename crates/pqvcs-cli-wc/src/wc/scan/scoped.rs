@@ -207,6 +207,6 @@ pub(super) fn scan_revision_read_only_scoped(
         state_delta: None,
         report,
         snapshot_tree: None,
-        pending_tree_stats: Vec::new(),
+        pending_tree_stats: tree_cache.take_dirty_stats(),
     })
 }

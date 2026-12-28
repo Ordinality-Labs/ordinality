@@ -170,6 +170,7 @@ fn compute_absorb(
     let parent_change = load_change(store, &parent_id)?;
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     ensure_no_existing_conflicts(&mut cache, &source_id, &source_change, active_wc, "absorb")?;
 
     let mut change_cache: HashMap<ObjectId, Rc<Change>> = HashMap::new();
@@ -401,6 +402,10 @@ fn compute_absorb(
         skipped_hunks: routing.skipped_hunks,
         conflicted_revs: conflicted_revs.clone(),
     };
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     let plan = ReshapePlan {
         old_wc_tree: old_wc_change.tree,

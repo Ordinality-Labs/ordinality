@@ -426,7 +426,6 @@ fn compute_squash(
                 &source_change.tree,
                 selection,
             )?;
-            cache.persist_local_stats(repo);
             let drop_src = remaining == source_parent_tree;
             (squashed, remaining, drop_src)
         } else if repo_paths.is_empty() {
@@ -757,6 +756,10 @@ fn compute_squash(
         dest_change_prefix: change_prefix(&dest_change.id),
         new_dest_rev_prefix: rev_prefix(&new_dest_id),
     };
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

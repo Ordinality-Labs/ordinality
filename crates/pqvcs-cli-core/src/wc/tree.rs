@@ -286,7 +286,7 @@ pub struct TreeCache<'a> {
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
     kinds: BoundedLruMap<Option<ObjectKind>>,
     pub(super) stats: BoundedLruMap<Option<TreeStats>>,
-    stats_dirty: bool,
+    pub(super) stats_dirty: bool,
     pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
     blobs: HashMap<ObjectId, Rc<[u8]>>,
     blob_bytes: usize,

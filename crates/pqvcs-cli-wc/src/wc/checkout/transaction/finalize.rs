@@ -55,6 +55,7 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
     let syncfs_enabled = ctx.syncfs_enabled;
     let current_view = ctx.idx.current_view().cloned();
     let sync_pool = crate::wc::checkout::sync::SyncPool::shared();
+    ctx.cache.persist_local_stats(repo);
     let (report, mut next, delta, cached_trees) =
         ctx.into_report_and_state(synced.then_some(to), to_saw_empty_dir);
 

@@ -125,6 +125,7 @@ impl<V> BoundedLruMap<V> {
 pub struct CachedTrees {
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
     pub(super) stats: BoundedLruMap<Option<TreeStats>>,
+    pub(super) stats_dirty: bool,
     pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
 }
 
@@ -134,6 +135,7 @@ impl CachedTrees {
         Self {
             trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             stats: BoundedLruMap::new(DEFAULT_STATS_CACHE_CAPACITY),
+            stats_dirty: false,
             conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
         }
     }
@@ -160,6 +162,7 @@ impl std::fmt::Debug for CachedTrees {
             .field("len", &self.trees.len())
             .field("max_entries", &self.trees.max_entries)
             .field("stats_len", &self.stats.len())
+            .field("stats_dirty", &self.stats_dirty)
             .field("conflict_summaries_len", &self.conflict_summaries.len())
             .finish()
     }
@@ -179,6 +182,7 @@ impl PartialEq for CachedTrees {
     fn eq(&self, other: &Self) -> bool {
         lru_maps_eq(&self.trees, &other.trees)
             && lru_maps_eq(&self.stats, &other.stats)
+            && self.stats_dirty == other.stats_dirty
             && lru_maps_eq(&self.conflict_summaries, &other.conflict_summaries)
     }
 }
@@ -314,6 +318,7 @@ impl<'a> TreeCache<'a> {
         let mut cache = Self::with_blob_budget(store, blob_budget, max_blob_bytes);
         cache.trees = cached.trees;
         cache.stats = cached.stats;
+        cache.stats_dirty = cached.stats_dirty;
         cache.conflict_summaries = cached.conflict_summaries;
         cache
     }
@@ -324,6 +329,7 @@ impl<'a> TreeCache<'a> {
         CachedTrees {
             trees: self.trees,
             stats: self.stats,
+            stats_dirty: self.stats_dirty,
             conflict_summaries: self.conflict_summaries,
         }
     }

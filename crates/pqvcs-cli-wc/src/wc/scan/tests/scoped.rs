@@ -479,4 +479,11 @@ fn read_only_scoped_scan_matches_unscoped_with_folding_gitignore_submodules_conf
     assert!(!scoped_flat.contains_key(b"Pkg/skip.ignored".as_slice()));
     assert!(!scoped_flat.contains_key(b"Pkg/local.tmp".as_slice()));
     assert!(!scoped_flat.contains_key(b"Pkg/TooBig.bin".as_slice()));
+    assert!(
+        scoped_scan
+            .pending_tree_stats
+            .iter()
+            .any(|(id, _)| *id == scoped_tree),
+        "scoped scan must propagate dirty tree stats for newly spliced root"
+    );
 }

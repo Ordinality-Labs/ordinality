@@ -28,9 +28,10 @@ struct TreePatchNode<'a> {
 }
 
 /// Exact additive entry-count, path-byte, and depth-bound delta computed along
-/// modified ancestor paths during delta-validated [`TreeCache::patch_tree`].
+/// modified ancestor paths during delta-validated [`TreeCache::patch_tree`] and
+/// [`TreeCache::splice`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct StatsDelta {
+pub(super) struct StatsDelta {
     added_entries: u128,
     removed_entries: u128,
     added_path_bytes: u128,
@@ -40,7 +41,7 @@ struct StatsDelta {
 }
 
 impl StatsDelta {
-    fn add_entry(&mut self, name_len: usize, child: Option<TreeStats>) {
+    pub(super) fn add_entry(&mut self, name_len: usize, child: Option<TreeStats>) {
         let l = u128::try_from(name_len).unwrap_or(u128::MAX);
         self.added_entries = self.added_entries.saturating_add(1);
         self.added_path_bytes = self.added_path_bytes.saturating_add(l);
@@ -59,7 +60,7 @@ impl StatsDelta {
         }
     }
 
-    fn remove_entry(&mut self, name_len: usize, child: Option<TreeStats>) {
+    pub(super) fn remove_entry(&mut self, name_len: usize, child: Option<TreeStats>) {
         let l = u128::try_from(name_len).unwrap_or(u128::MAX);
         self.removed_entries = self.removed_entries.saturating_add(1);
         self.removed_path_bytes = self.removed_path_bytes.saturating_add(l);
@@ -78,7 +79,13 @@ impl StatsDelta {
         }
     }
 
-    fn lift_child(&mut self, name_len: usize, child: Self, dir_kept: bool, dir_pruned: bool) {
+    pub(super) fn lift_child(
+        &mut self,
+        name_len: usize,
+        child: Self,
+        dir_kept: bool,
+        dir_pruned: bool,
+    ) {
         let prefix_step = u128::try_from(name_len)
             .unwrap_or(u128::MAX)
             .saturating_add(1);
@@ -111,7 +118,10 @@ impl StatsDelta {
         }
     }
 
-    fn apply_to(self, base: TreeStats) -> Result<(usize, usize, Option<usize>), CliError> {
+    pub(super) fn apply_to(
+        self,
+        base: TreeStats,
+    ) -> Result<(usize, usize, Option<usize>), CliError> {
         let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
         if self.max_added_depth >= MAX_DEPTH {
             return Err(exceeded("working-copy tree depth limit").into());
