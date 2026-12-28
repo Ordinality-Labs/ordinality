@@ -32,6 +32,7 @@ pub mod endorsement;
 pub mod epoch_zero_policy;
 #[doc(hidden)]
 pub mod field_wire;
+#[cfg(debug_assertions)]
 #[doc(hidden)]
 pub mod governance_test_fixtures;
 pub mod hard_authorization;
