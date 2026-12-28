@@ -230,6 +230,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check_no_path_attrs.py": ("test_check_no_path_attrs", "test_check_rust_static_guards"),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
     "scripts/check_wildcard_reexports.py": ("test_check_rust_static_guards",),
+    "scripts/wildcard-ratchet-baseline.json": ("test_check_rust_static_guards",),
     "scripts/rust_lexer.py": (
         "test_check_cli_mldsa_cfg",
         "test_check_rust_static_guards",
