@@ -3,14 +3,14 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::appliance::{
     bootstrap_appliance, configure_oidc, generate_es256_signing_key, load_iam_state,
+    remote_configure_oidc, remote_export_audit, remote_register_repository, remote_revoke_user,
     sign_es256_jwt, AdminAuthConfig, BootstrapOptions, OidcConfig, OidcExchangeServer,
-    OidcGroupBinding,
+    OidcGroupBinding, RegisterRepoOptions, RemoteAdminClientConfig,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
@@ -244,30 +244,31 @@ fn remote_admin_cli_and_https_endpoints_end_to_end_with_mtls_and_tokens() {
     let endpoint = format!("https://{}", server.addr());
     let ca_der = fs::read(&out.ca_cert_der).expect("ca.der");
 
-    let bin = env!("CARGO_BIN_EXE_pqvcs-appliance");
+    let mtls_client = RemoteAdminClientConfig {
+        admin_endpoint: endpoint.clone(),
+        ca_cert_file: Some(out.ca_cert_der.clone()),
+        operator_credentials_file: Some(out.operator_credentials.clone()),
+        admin_token: None,
+        server_name: Some("appliance.ordinality.local".to_owned()),
+    };
+    let token_client = RemoteAdminClientConfig {
+        admin_endpoint: endpoint,
+        ca_cert_file: Some(out.ca_cert_der.clone()),
+        operator_credentials_file: None,
+        admin_token: Some("admin-bearer-secret-42".to_owned()),
+        server_name: Some("appliance.ordinality.local".to_owned()),
+    };
 
     // 1. Remote `repo-add` using operator mTLS credentials.
-    let repo_add = Command::new(bin)
-        .args([
-            "repo-add",
-            "--admin-endpoint",
-            &endpoint,
-            "--server-name",
-            "appliance.ordinality.local",
-            "--credentials",
-            out.operator_credentials.to_str().expect("op creds"),
-            "--ca-cert",
-            out.ca_cert_der.to_str().expect("ca"),
-            "--target",
-            "refs/heads/release",
-        ])
-        .output()
-        .expect("run repo-add");
-    assert!(
-        repo_add.status.success(),
-        "remote repo-add failed: {}",
-        String::from_utf8_lossy(&repo_add.stderr)
-    );
+    let registered = remote_register_repository(
+        &mtls_client,
+        &RegisterRepoOptions {
+            target: "refs/heads/release".to_owned(),
+            ..RegisterRepoOptions::default()
+        },
+    )
+    .expect("remote repo-add");
+    assert_eq!(registered.target, "refs/heads/release");
 
     // 2. Verify GET /v1/admin/repos with admin bearer token lists 2 repositories.
     let (status, body) = tls13_http_request(
@@ -297,39 +298,22 @@ fn remote_admin_cli_and_https_endpoints_end_to_end_with_mtls_and_tokens() {
         }),
     )
     .expect("sign jwt");
-    let jwks_path = dir.join("remote-jwks.json");
-    fs::write(
-        &jwks_path,
-        serde_json::to_vec(&json!({"keys": [jwk.to_json()]})).expect("jwks"),
-    )
-    .expect("write jwks");
-    let oidc_cfg = Command::new(bin)
-        .args([
-            "oidc-configure",
-            "--admin-endpoint",
-            &endpoint,
-            "--server-name",
-            "appliance.ordinality.local",
-            "--credentials",
-            out.operator_credentials.to_str().expect("op creds"),
-            "--ca-cert",
-            out.ca_cert_der.to_str().expect("ca"),
-            "--issuer",
-            "https://idp.remote.example",
-            "--audience",
-            "ordinality-remote",
-            "--jwks-file",
-            jwks_path.to_str().expect("jwks"),
-            "--group-binding",
-            "engineering=enrolled-reader,evidence-writer",
-        ])
-        .output()
-        .expect("run oidc-configure");
-    assert!(
-        oidc_cfg.status.success(),
-        "remote oidc-configure failed: {}",
-        String::from_utf8_lossy(&oidc_cfg.stderr)
-    );
+    let oidc_cfg = OidcConfig {
+        issuer: "https://idp.remote.example".to_owned(),
+        audience: "ordinality-remote".to_owned(),
+        groups_claim: "groups".to_owned(),
+        cert_ttl_secs: 3600,
+        jwks: vec![jwk],
+        jwks_uri: None,
+        jwks_refresh_secs: 300,
+        jwks_ca_cert_file: None,
+        group_bindings: vec![OidcGroupBinding {
+            group: "engineering".to_owned(),
+            grants: vec!["enrolled-reader".to_owned(), "evidence-writer".to_owned()],
+            repository_ids: Vec::new(),
+        }],
+    };
+    remote_configure_oidc(&mtls_client, &oidc_cfg).expect("remote oidc-configure");
 
     // 4. Developer logs in via /v1/oidc/exchange (without client cert).
     let exchange_body = serde_json::to_string(&json!({ "id_token": id_token })).expect("body");
@@ -345,53 +329,16 @@ fn remote_admin_cli_and_https_endpoints_end_to_end_with_mtls_and_tokens() {
     );
     assert_eq!(ex_status, 200);
 
-    // 5. Remote `user-revoke` using scoped admin bearer token env var.
-    let revoke = Command::new(bin)
-        .env("TEST_REMOTE_ADMIN_TOKEN", "admin-bearer-secret-42")
-        .args([
-            "user-revoke",
-            "--admin-endpoint",
-            &endpoint,
-            "--server-name",
-            "appliance.ordinality.local",
-            "--admin-token-env",
-            "TEST_REMOTE_ADMIN_TOKEN",
-            "--ca-cert",
-            out.ca_cert_der.to_str().expect("ca"),
-            "--subject",
-            "alice@example.com",
-        ])
-        .output()
-        .expect("run user-revoke");
-    assert!(
-        revoke.status.success(),
-        "remote user-revoke failed: {}",
-        String::from_utf8_lossy(&revoke.stderr)
-    );
+    // 5. Remote `user-revoke` using scoped admin bearer token.
+    let revoke_res =
+        remote_revoke_user(&token_client, "alice@example.com").expect("remote user-revoke");
+    assert_eq!(revoke_res.revoked_leaf_digests_hex.len(), 1);
 
     // 6. Remote `audit-export` writes chained JSONL to output file.
     let exported_path = dir.join("remote-exported-audit.jsonl");
-    let audit = Command::new(bin)
-        .args([
-            "audit-export",
-            "--admin-endpoint",
-            &endpoint,
-            "--server-name",
-            "appliance.ordinality.local",
-            "--credentials",
-            out.operator_credentials.to_str().expect("op creds"),
-            "--ca-cert",
-            out.ca_cert_der.to_str().expect("ca"),
-            "--output",
-            exported_path.to_str().expect("export path"),
-        ])
-        .output()
-        .expect("run audit-export");
-    assert!(
-        audit.status.success(),
-        "remote audit-export failed: {}",
-        String::from_utf8_lossy(&audit.stderr)
-    );
+    let exported_inline =
+        remote_export_audit(&mtls_client, Some(&exported_path)).expect("remote audit-export");
+    assert!(!exported_inline.trim().is_empty());
 
     let exported = fs::read_to_string(&exported_path).expect("read exported audit");
     assert!(!exported.trim().is_empty());
