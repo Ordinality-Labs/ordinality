@@ -1,22 +1,49 @@
 //! Build script for `pqvcs-cli-inspect`: embeds the build commit SHA at
-//! compile time as `ORD_GIT_SHA`, with a clean `"unknown"` fallback when built
-//! outside a Git checkout.
+//! compile time as `ORD_GIT_SHA`.
+//!
+//! Resolution order:
+//! 1. Explicit `ORD_BUILD_COMMIT`:
+//!    - `"git"` opts into live Git metadata lookup regardless of profile.
+//!    - Any other non-empty trimmed value is emitted directly without Git
+//!      rerun hints.
+//! 2. Cargo `PROFILE`:
+//!    - Non-`"release"` profiles (`dev`, `test`, etc.) emit the stable `"dev"`
+//!      sentinel and skip `.git/` rerun hints so unrelated commits do not
+//!      invalidate Cargo and `sccache` artifacts for the CLI crate closure.
+//!    - `"release"` profiles (`release`, `release-debug`, `release-dist`) emit
+//!      Git rerun hints and embed `git rev-parse --short HEAD`, falling back to
+//!      `"unknown"` outside a Git checkout.
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const DEV_COMMIT_SENTINEL: &str = "dev";
+const GIT_OPT_IN_VALUE: &str = "git";
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=ORD_BUILD_COMMIT");
 
-    if let Ok(explicit) = env::var("ORD_BUILD_COMMIT") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            println!("cargo:rustc-env=ORD_GIT_SHA={trimmed}");
-            return;
+    let force_git = match env::var("ORD_BUILD_COMMIT") {
+        Ok(explicit) => {
+            let trimmed = explicit.trim();
+            if trimmed == GIT_OPT_IN_VALUE {
+                true
+            } else if !trimmed.is_empty() {
+                println!("cargo:rustc-env=ORD_GIT_SHA={trimmed}");
+                return;
+            } else {
+                false
+            }
         }
+        Err(_) => false,
+    };
+
+    if !force_git && env::var("PROFILE").as_deref() != Ok("release") {
+        println!("cargo:rustc-env=ORD_GIT_SHA={DEV_COMMIT_SENTINEL}");
+        return;
     }
 
     let manifest_dir = env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
