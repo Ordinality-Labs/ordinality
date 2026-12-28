@@ -7,6 +7,7 @@ test-file size ratchet while keeping all hook checks in one unittest suite.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,8 @@ except ModuleNotFoundError:
     )
 
 CLAUDE_STOP_HOOK_EVENTS_LOWER = frozenset(event.lower() for event in CLAUDE_STOP_HOOK_EVENTS)
+ENTIRE_TOKEN_RE = re.compile(r"\bentire\b")
+ENTIRE_VERSION_PROBE_RE = re.compile(r"\bentire\s+--version\b")
 
 MAX_TOOL_HOOK_TIMEOUT = 10
 MAX_NON_CLAUDE_HOOK_TIMEOUT = 30
@@ -85,7 +88,7 @@ def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[s
                 continue
             event_lower = event_name.lower()
             is_session_start = event_lower == "sessionstart"
-            is_claude_stop = is_claude and event_lower in CLAUDE_STOP_HOOK_EVENTS_LOWER
+            is_stop_hook = event_lower in CLAUDE_STOP_HOOK_EVENTS_LOWER
             sync_session_start_count = 0
 
             for idx, entry in enumerate(entries):
@@ -153,7 +156,7 @@ def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[s
                             f"(got {hook.get('async')!r})"
                         )
 
-                    if is_claude_stop and hook.get("async") is not True:
+                    if supports_async and is_stop_hook and hook.get("async") is not True:
                         violations.append(
                             f"{source}: {loc} {event_name} hook must set 'async': true "
                             f"(got {hook.get('async')!r})"
@@ -168,6 +171,15 @@ def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[s
                             violations.append(
                                 f"{source}: {loc}.{cmd_key} invokes duplicate 'user-prompt-submit' "
                                 f"under {event_name}; run it only in UserPromptSubmit"
+                            )
+                        if (
+                            is_session_start
+                            and ENTIRE_TOKEN_RE.search(lowered)
+                            and not ENTIRE_VERSION_PROBE_RE.search(lowered)
+                        ):
+                            violations.append(
+                                f"{source}: {loc}.{cmd_key} invokes 'entire' under {event_name} "
+                                f"without an 'entire --version' liveness probe"
                             )
                         matched_markers = [
                             marker for marker in MISSING_CLI_WARNING_MARKERS if marker in lowered
@@ -204,7 +216,7 @@ class AgentHookHygieneMixin:
                 {
                     "entire": {
                         "SessionStart": [
-                            {"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}
+                            {"type": "command", "command": "sh -c 'exit 0'", "timeout": 5}
                         ],
                         "PreToolUse": [
                             {
@@ -230,7 +242,46 @@ class AgentHookHygieneMixin:
                                 ],
                             },
                         ],
-                        "Stop": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 30}],
+                        "Stop": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 30,
+                            }
+                        ],
+                    }
+                },
+            ),
+            (
+                ".factory/settings.json",
+                {
+                    "hooks": {
+                        "SessionStart": [
+                            {
+                                "matcher": "",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "sh -c 'if ! command -v entire >/dev/null 2>&1; then exit 0; fi; if ! entire --version </dev/null >/dev/null 2>&1; then exit 0; fi; exec entire hooks factoryai-droid session-start'",
+                                        "timeout": 5,
+                                    }
+                                ],
+                            }
+                        ],
+                        "Stop": [
+                            {
+                                "matcher": "",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "sh -c 'exit 0'",
+                                        "async": True,
+                                        "timeout": 30,
+                                    }
+                                ],
+                            }
+                        ],
                     }
                 },
             ),
@@ -238,7 +289,7 @@ class AgentHookHygieneMixin:
                 ".cursor/hooks.json",
                 {
                     "hooks": {
-                        "sessionStart": [{"command": "sh -c 'exit 0'", "timeout": 10}],
+                        "sessionStart": [{"command": "sh -c 'exit 0'", "timeout": 5}],
                         "stop": [{"command": "sh -c 'exit 0'", "timeout": 30}],
                     },
                     "version": 1,
@@ -252,7 +303,7 @@ class AgentHookHygieneMixin:
                             {"type": "command", "bash": "sh -c 'exit 0'", "timeoutSec": 30}
                         ],
                         "sessionStart": [
-                            {"type": "command", "bash": "sh -c 'exit 0'", "timeoutSec": 10}
+                            {"type": "command", "bash": "sh -c 'exit 0'", "timeoutSec": 5}
                         ],
                     },
                     "version": 1,
@@ -517,6 +568,93 @@ class AgentHookHygieneMixin:
                     }
                 },
             ),
+            (
+                "synchronous Stop hook in factory config",
+                ".factory/settings.json",
+                {
+                    "hooks": {
+                        "Stop": [
+                            {
+                                "matcher": "",
+                                "hooks": [
+                                    {"type": "command", "command": "sh -c 'exit 0'", "timeout": 30}
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "synchronous Stop hook in agents config",
+                ".agents/hooks.json",
+                {
+                    "entire": {
+                        "Stop": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 30}]
+                    }
+                },
+            ),
+            (
+                "SessionStart timeout above 5s in agents config",
+                ".agents/hooks.json",
+                {
+                    "entire": {
+                        "SessionStart": [
+                            {"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}
+                        ]
+                    }
+                },
+            ),
+            (
+                "SessionStart timeout above 5s in cursor config",
+                ".cursor/hooks.json",
+                {"hooks": {"sessionStart": [{"command": "sh -c 'exit 0'", "timeout": 10}]}},
+            ),
+            (
+                "SessionStart timeoutSec above 5s in copilot config",
+                ".github/hooks/entire.json",
+                {
+                    "hooks": {
+                        "sessionStart": [
+                            {"type": "command", "bash": "sh -c 'exit 0'", "timeoutSec": 10}
+                        ]
+                    }
+                },
+            ),
+            (
+                "missing entire --version probe in factory SessionStart hook",
+                ".factory/settings.json",
+                {
+                    "hooks": {
+                        "SessionStart": [
+                            {
+                                "matcher": "",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "sh -c 'if ! command -v entire >/dev/null 2>&1; then exit 0; fi; exec entire hooks factoryai-droid session-start'",
+                                        "timeout": 5,
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "missing entire --version probe in copilot sessionStart hook",
+                ".github/hooks/entire.json",
+                {
+                    "hooks": {
+                        "sessionStart": [
+                            {
+                                "type": "command",
+                                "bash": "sh -c 'if ! command -v entire >/dev/null 2>&1; then exit 0; fi; exec entire hooks copilot-cli session-start'",
+                                "timeoutSec": 5,
+                            }
+                        ]
+                    }
+                },
+            ),
         )
         for label, source, payload in regressions:
             with self.subTest(regression=label):
@@ -529,6 +667,7 @@ class AgentHookHygieneMixin:
         self.assertEqual(violations, [], "\n".join(violations))
 
     def test_claude_hook_hygiene_detector_catches_regressions(self) -> None:
+        self.assertEqual(MAX_CLAUDE_SESSION_START_TIMEOUT, 5)
         self.assertEqual(MAX_CLAUDE_COMMAND_HOOK_TIMEOUT, 30)
         base_payload: dict[str, Any] = {
             "hooks": {

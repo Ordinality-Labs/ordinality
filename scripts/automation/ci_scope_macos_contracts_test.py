@@ -209,6 +209,7 @@ class CiScopeMacosContractsMixin:
             macos_build_body.index("- name: Save target cache"),
         )
 
+        self.assertIn("ORD_BUILD_COMMIT: ci-build", macos_build_body)
         self.assertIn("needs: [scope]", macos_clippy_body)
         self.assertIn("ORD_BUILD_COMMIT: static-check", macos_clippy_body)
         self.assertIn(
@@ -219,6 +220,7 @@ class CiScopeMacosContractsMixin:
 
         for snippet in (
             "needs: [scope]",
+            "ORD_BUILD_COMMIT: ci-build",
             "if: needs.scope.outputs.skip != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true') && (needs.scope.outputs.macos_fault == 'true' || needs.scope.outputs.macos_no_default == 'true')",
             "lane: ${{ fromJSON(needs.scope.outputs.macos_secondary_lanes || '[]') }}",
             "rust-target-macos${{ matrix.lane }}-",
