@@ -9,6 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use self::feature_graph::FeatureGraph;
+use self::support_crates::{check_dev_only_support_crates, check_server_sim};
 use crate::metadata::{
     parse_metadata, Metadata, NodeDep, Package, PackageDep, KIND_BUILD, KIND_NORMAL,
 };
@@ -18,15 +20,14 @@ use crate::toml_input::{
     inline_value, strip_comment as strip_toml_comment, unquote_key, unquote_string,
 };
 use crate::{FirewallError, QualificationReport};
-
-use self::feature_graph::FeatureGraph;
-use self::support_crates::{check_dev_only_support_crates, check_server_sim};
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
-const DEV_ONLY_SUPPORT_CRATES: [&str; 4] = [
+const DEV_ONLY_SUPPORT_CRATES: [&str; 6] = [
+    "pqvcs-kernel-test-support",
     "pqvcs-wire-test-support",
     "pqvcs-cli-test-support",
     "pqvcs-sign-test-support",
     "pqvcs-server-sim-test-support",
+    "pqvcs-hosted-store-test-support",
 ];
 const TEST_DOUBLE_FEATURES: [&str; 6] = [
     "test-utils",
@@ -379,12 +380,8 @@ fn preload_workspace_crates_sources(root: &Path) -> PreloadedCrateSources {
     if !crates_dir.is_dir() {
         return HashMap::new();
     }
-    let mut src_dirs = Vec::with_capacity(
-        PRODUCTION_SCAN_TARGETS
-            .len()
-            .saturating_add(DEV_ONLY_SUPPORT_CRATES.len())
-            .saturating_add(1),
-    );
+    let cap = PRODUCTION_SCAN_TARGETS.len().saturating_add(1);
+    let mut src_dirs = Vec::with_capacity(cap.saturating_add(DEV_ONLY_SUPPORT_CRATES.len()));
     for name in PRODUCTION_SCAN_TARGETS
         .iter()
         .chain(std::iter::once(&"pqvcs-server-sim"))
