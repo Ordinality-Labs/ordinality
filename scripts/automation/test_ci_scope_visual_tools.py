@@ -133,6 +133,11 @@ class VisualToolsCiScopeTests(unittest.TestCase):
                 self.assertIn("path: target/debug", body)
                 self.assertIn("id: ord_cache", body)
                 self.assertIn("path: target/debug/ord", body)
+                self.assertIn("uses: ./actions/setup-ci-tools", body)
+                self.assertLess(
+                    body.index("uses: ./actions/setup-ci-tools"),
+                    body.index("run: scripts/sccache-probe.sh"),
+                )
                 self.assertIn("uses: ./actions/restore-aws-lc-prefix", body)
                 self.assertIn(
                     "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
@@ -150,6 +155,7 @@ class VisualToolsCiScopeTests(unittest.TestCase):
         vscode_body = extract_job_body(text, "linux_vscode_extension")
         for step_name in (
             "Setup pinned Rust toolchain",
+            "Setup CI tools",
             "Cache Cargo registry and tools",
             "Build ord CLI binary",
         ):
