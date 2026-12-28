@@ -84,12 +84,23 @@ unsafe fn slave_pty_path(master_fd: libc::c_int) -> io::Result<std::ffi::CString
 /// master side, drains all output until EOF/`EIO`, and returns the status and
 /// captured transcript.
 pub(crate) fn run_ord_in_pty(ord: &OrdHarness, args: &[&str], input: &[u8]) -> PtyOutput {
+    run_ord_in_pty_with_env(ord, args, input, &[])
+}
+
+/// Like [`run_ord_in_pty`], with extra environment variable overrides applied to
+/// the spawned `ord` process.
+pub(crate) fn run_ord_in_pty_with_env(
+    ord: &OrdHarness,
+    args: &[&str],
+    input: &[u8],
+    envs: &[(&str, &std::ffi::OsStr)],
+) -> PtyOutput {
     let (mut master, slave) = open_pty_pair().expect("open Unix PTY pair");
     let slave_stdout = slave.try_clone().expect("clone PTY slave for stdout");
     let slave_stderr = slave.try_clone().expect("clone PTY slave for stderr");
 
-    let mut child = Command::new(binary())
-        .current_dir(ord.work())
+    let mut cmd = Command::new(binary());
+    cmd.current_dir(ord.work())
         .args(args)
         .env("PQVCS_KEY_DIR", ord.key_dir())
         .env("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir())
@@ -97,9 +108,12 @@ pub(crate) fn run_ord_in_pty(ord: &OrdHarness, args: &[&str], input: &[u8]) -> P
         .env_remove("ORD_AGENT_KEY")
         .stdin(Stdio::from(slave))
         .stdout(Stdio::from(slave_stdout))
-        .stderr(Stdio::from(slave_stderr))
-        .spawn()
-        .expect("spawn ord on PTY slave");
+        .stderr(Stdio::from(slave_stderr));
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("spawn ord on PTY slave");
+    drop(cmd);
 
     master.write_all(input).expect("write input to PTY master");
     master.flush().expect("flush PTY master");

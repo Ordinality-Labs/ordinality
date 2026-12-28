@@ -321,3 +321,111 @@ fn render_hunk_styled_strips_single_trailing_cr_on_crlf_lines_only() {
     assert!(!plain.contains("inner\\x0d"), "{plain}");
     assert!(!plain.contains("ctl\\x0d"), "{plain}");
 }
+
+#[test]
+fn render_unified_patch_styled_handles_multi_file_git_headers_and_resets_hunk_state() {
+    let patch = "\
+diff --git a/first.rs b/first.rs
+index 1111111..2222222 100644
+--- a/first.rs
++++ b/first.rs
+@@ -1,2 +1,2 @@
+ fn a() {}
+-let old = 1;
++let new = 2;
+diff --git a/second.rs b/second.rs
+index 3333333..4444444 100644
+--- a/second.rs
++++ b/second.rs
+@@ -1 +1 @@
+-alpha
++beta
+";
+    let mut plain = String::new();
+    let mut colored = String::new();
+    render_unified_patch_styled(
+        &mut plain,
+        patch,
+        Style::plain(),
+        PatchRenderMode::TerminalSanitized,
+    );
+    render_unified_patch_styled(
+        &mut colored,
+        patch,
+        Style::colored(),
+        PatchRenderMode::TerminalSanitized,
+    );
+
+    assert!(!plain.as_bytes().contains(&0x1b));
+    assert_eq!(strip_ansi(&colored), plain);
+    // Both files' `diff --git` and `index` headers must be styled as header/dim,
+    // proving hunk state was reset between files.
+    assert!(
+        colored.contains("\x1b[1mdiff --git a/second.rs b/second.rs\x1b[0m"),
+        "{colored}"
+    );
+    assert!(
+        colored.contains("\x1b[2mindex 3333333..4444444 100644\x1b[0m"),
+        "{colored}"
+    );
+    assert!(
+        colored.contains("\x1b[1m--- a/second.rs\x1b[0m"),
+        "{colored}"
+    );
+    assert!(
+        colored.contains("\x1b[1m+++ b/second.rs\x1b[0m"),
+        "{colored}"
+    );
+}
+
+#[test]
+fn render_unified_patch_styled_sanitizes_hostile_bytes_and_preserves_raw_mode() {
+    let hostile = "diff --git a/f\x1b[31m.rs b/f\x1b[31m.rs\n\
+index 111..222 100644\n\
+--- a/f\x1b[31m.rs\n\
++++ b/f\x1b[31m.rs\n\
+@@ -1 +1 @@ fn \u{202e}evil()\n\
+-\x07\x1b[31mold\r\n\
++\t\u{202e}new\\val\r\n";
+
+    let mut raw = String::new();
+    render_unified_patch_styled(&mut raw, hostile, Style::colored(), PatchRenderMode::Raw);
+    assert_eq!(raw, hostile);
+
+    let mut plain_sanitized = String::new();
+    let mut colored_sanitized = String::new();
+    render_unified_patch_styled(
+        &mut plain_sanitized,
+        hostile,
+        Style::plain(),
+        PatchRenderMode::TerminalSanitized,
+    );
+    render_unified_patch_styled(
+        &mut colored_sanitized,
+        hostile,
+        Style::colored(),
+        PatchRenderMode::TerminalSanitized,
+    );
+
+    assert!(!plain_sanitized.as_bytes().contains(&0x1b));
+    assert!(!plain_sanitized.contains('\x07'));
+    assert!(!plain_sanitized.contains('\r'));
+    assert!(!plain_sanitized.contains('\u{202e}'));
+    assert!(
+        plain_sanitized.contains("diff --git a/f\\x1b[31m.rs b/f\\x1b[31m.rs\n"),
+        "{plain_sanitized}"
+    );
+    assert!(
+        plain_sanitized.contains("@@ -1 +1 @@ fn \\xe2\\x80\\xaeevil()\n"),
+        "{plain_sanitized}"
+    );
+    assert!(
+        plain_sanitized.contains("-\\x07\\x1b[31mold\\x0d\n"),
+        "{plain_sanitized}"
+    );
+    assert!(
+        plain_sanitized.contains("+\t\\xe2\\x80\\xaenew\\\\val\\x0d\n"),
+        "{plain_sanitized}"
+    );
+    assert_eq!(strip_ansi(&colored_sanitized), plain_sanitized);
+}
