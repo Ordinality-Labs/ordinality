@@ -913,3 +913,83 @@ fn flatten_entries_scoped_decodes_only_ancestor_and_target_subtrees() {
     // Only ci_root, Src, and Src/Sub opened — Other is never opened.
     assert_eq!(ci_counting.get_ids().len(), 3);
 }
+
+#[test]
+fn cached_trees_preserves_kinds_while_dropping_blobs_and_cached_blobs_preserves_both() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let put_blob = |content: &[u8]| {
+        let obj = pqvcs_kernel::object::Blob {
+            content: content.to_vec(),
+        };
+        store.put(&obj.encode().unwrap()).unwrap()
+    };
+    let (b1, b2) = (put_blob(b"alpha-blob"), put_blob(b"beta-blob!"));
+    let entry = |target: &ObjectId| Entry {
+        kind: EntryKind::File,
+        target: target.clone(),
+    };
+    let flat = BTreeMap::from([
+        (b"dir/a.txt".to_vec(), entry(&b1)),
+        (b"dir/b.txt".to_vec(), entry(&b2)),
+    ]);
+    let root = build_tree(&store, &flat).unwrap();
+
+    let mut warm = TreeCache::with_blob_budget(&store, 64, 32);
+    let _ = warm.load(&root).unwrap();
+    let _ = warm.inspect_object(&b1).unwrap();
+    let _ = warm.inspect_object(&b2).unwrap();
+    assert!(warm.is_inspected(&b1) && warm.is_inspected(&b2));
+
+    // 1. `into_cached_trees_and_blobs` exports both kinds and blobs.
+    let (exported_trees, exported_blobs) = warm.into_cached_trees_and_blobs();
+    assert_eq!(exported_blobs.len(), 2);
+    assert!(!exported_blobs.is_empty());
+    assert_eq!(exported_blobs.blob_bytes(), 20);
+    assert_eq!(exported_blobs.peak_blob_bytes(), 20);
+    assert_eq!(exported_blobs.get(&b1).as_deref(), Some(&b"alpha-blob"[..]));
+    assert_eq!(exported_blobs.get(&b2).as_deref(), Some(&b"beta-blob!"[..]));
+
+    let counting_both = CountingStore::new(&store);
+    let mut restored_both = TreeCache::with_cached_trees_and_blobs(
+        &counting_both,
+        exported_trees,
+        exported_blobs,
+        64,
+        32,
+    );
+    assert!(restored_both.is_inspected(&b1) && restored_both.is_inspected(&b2));
+    assert!(matches!(
+        restored_both.inspect_object(&b1).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert!(matches!(
+        restored_both.inspect_object(&b2).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert_eq!(
+        restored_both.get_blob(&b1).as_deref(),
+        Some(&b"alpha-blob"[..])
+    );
+    assert_eq!(
+        (restored_both.blob_bytes(), restored_both.peak_blob_bytes()),
+        (20, 20)
+    );
+    assert_eq!(counting_both.get_ids().len(), 0);
+
+    // 2. `into_cached_trees` preserves kinds while dropping blobs.
+    let trees_only = restored_both.into_cached_trees();
+    let counting_trees = CountingStore::new(&store);
+    let mut restored_trees = TreeCache::with_cached_trees(&counting_trees, trees_only);
+    assert!(restored_trees.is_inspected(&b1) && restored_trees.is_inspected(&b2));
+    assert!(matches!(
+        restored_trees.inspect_object(&b1).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert!(matches!(
+        restored_trees.inspect_object(&b2).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert_eq!(counting_trees.get_ids().len(), 0);
+    assert!(restored_trees.get_blob(&b1).is_none() && restored_trees.get_blob(&b2).is_none());
+    assert_eq!(restored_trees.blob_bytes(), 0);
+}

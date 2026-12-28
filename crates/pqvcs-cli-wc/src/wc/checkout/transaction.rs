@@ -32,6 +32,7 @@ use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
 
+use super::dir_cache;
 use super::fault::{self, Point};
 use super::plan::{plan_and_diff_trees, Plan};
 use super::staging::PreparedWrite;
@@ -45,7 +46,7 @@ use super::{
 use super::{format_marker, marker_path, Staged};
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{CachedTrees, TreeCache};
+use crate::wc::tree::{CachedBlobs, CachedTrees, TreeCache};
 
 mod finalize;
 pub(super) use self::finalize::{finalize_coalesced, note_resume_dirty_dirs};
@@ -89,6 +90,17 @@ pub struct CheckoutTxResult {
     pub cached_trees: Option<CachedTrees>,
 }
 
+/// Precomputed checkout planning output handed off from
+/// [`compute_upfront_plan`] into [`run_with_coalesced`] so tree planning runs
+/// once per checkout transaction.
+pub(super) struct PrecomputedPlan {
+    pub(super) plan: Plan,
+    pub(super) prior_unmat: BTreeSet<Vec<u8>>,
+    pub(super) from_empty: bool,
+    pub(super) removals: Vec<Vec<u8>>,
+    pub(super) writes: Vec<(Vec<u8>, Entry)>,
+}
+
 /// Internal state threaded from [`execute_transaction`] into `checkout::run`.
 pub(super) struct CoalescedRun {
     /// Pre-staged, already-synced working-copy writes keyed by path.
@@ -101,6 +113,12 @@ pub(super) struct CoalescedRun {
     /// `syncfs(2)` remained enabled through Barrier 2.
     #[cfg(target_os = "linux")]
     pub(super) coalesce_final_syncfs: bool,
+    /// Optional precomputed checkout plan from [`compute_upfront_plan`] so
+    /// [`run_with_coalesced`] skips repeating `plan_and_diff_trees`.
+    pub(super) precomputed_plan: Option<PrecomputedPlan>,
+    /// Optional transaction-scoped decoded blobs from [`compute_upfront_plan`]
+    /// to reattach to `ctx.cache` for Step 4 staging.
+    pub(super) cached_blobs: Option<CachedBlobs>,
 }
 
 /// RAII guard for pre-staged working-copy temporary files so any error or
@@ -248,55 +266,37 @@ fn all_dirs_on_dev(dirs: &[PathBuf], expected_dev: u64) -> bool {
 }
 
 /// Precomputed checkout diff used to populate `dirty = planned` in the initial
-/// `.ord/checkout-pending` marker and identify writes eligible for pre-staging.
+/// `.ord/checkout-pending` marker, identify writes eligible for pre-staging,
+/// and reuse the computed [`Plan`] in [`run_with_coalesced`].
 struct UpfrontPlan {
     planned_dirs: BTreeSet<Vec<u8>>,
-    #[cfg(target_os = "linux")]
-    removals: HashSet<Vec<u8>>,
-    #[cfg(target_os = "linux")]
-    writes: Vec<(Vec<u8>, Entry)>,
+    precomputed: PrecomputedPlan,
 }
 
-/// Computes `planned_dirty_dirs` (and candidate writes on Linux) ahead of
-/// Barrier 1 using the caller's `store` (which may be an `FsStoreBatch` holding
-/// staged target trees).
-fn compute_upfront_plan(
+/// Computes [`PrecomputedPlan`] (prior unmaterialized paths, `plan_and_diff_trees`,
+/// `from_empty`, and sorted `removals`/`writes`) in one pass so both
+/// [`compute_upfront_plan`] and non-transactional [`run_with_coalesced`] share
+/// identical planning logic.
+pub(super) fn build_precomputed_plan(
     repo: &Repo,
-    store: &dyn ObjectStore,
+    cache: &mut TreeCache<'_>,
     from: &ObjectId,
     to: &ObjectId,
     old: &WcState,
-    cached_trees: Option<CachedTrees>,
-) -> Result<(UpfrontPlan, CachedTrees), CliError> {
-    if from == to {
-        return Ok((
-            UpfrontPlan {
-                planned_dirs: BTreeSet::new(),
-                #[cfg(target_os = "linux")]
-                removals: HashSet::new(),
-                #[cfg(target_os = "linux")]
-                writes: Vec::new(),
-            },
-            cached_trees.unwrap_or_else(CachedTrees::empty),
-        ));
-    }
-
+) -> Result<PrecomputedPlan, CliError> {
     let prior_unmat: BTreeSet<Vec<u8>> = old
         .records
         .iter()
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
         .map(|(p, _)| p.to_vec())
         .collect();
-
-    let mut cache = match cached_trees {
-        Some(cached) => TreeCache::with_cached_trees(store, cached),
-        None => TreeCache::new(store),
-    };
     let to_root = cache.load(to)?;
     let from_root = cache.load(from)?;
+    let from_empty = from_root.entries().is_empty();
     let mut plan = Plan::default();
+    dir_cache::note_plan_run();
     plan_and_diff_trees(
-        &mut cache,
+        cache,
         Some(&from_root),
         &to_root,
         b"",
@@ -317,7 +317,7 @@ fn compute_upfront_plan(
     };
 
     let mut removals: Vec<Vec<u8>> = Vec::new();
-    for p in plan.removal_candidates {
+    for p in std::mem::take(&mut plan.removal_candidates) {
         if was_materialized(&p) && !plan.wanted.contains_key(&p) {
             removals.push(p);
         }
@@ -329,13 +329,43 @@ fn compute_upfront_plan(
             writes.push((p.clone(), e.clone()));
         }
     }
+    removals.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
     writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
 
+    Ok(PrecomputedPlan {
+        plan,
+        prior_unmat,
+        from_empty,
+        removals,
+        writes,
+    })
+}
+
+/// Computes `planned_dirty_dirs`, reusable [`PrecomputedPlan`], and warm object
+/// caches ahead of Barrier 1 using the caller's `store` (which may be an
+/// `FsStoreBatch` holding staged target trees).
+fn compute_upfront_plan(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    from: &ObjectId,
+    to: &ObjectId,
+    old: &WcState,
+    cached_trees: Option<CachedTrees>,
+) -> Result<(UpfrontPlan, CachedTrees, CachedBlobs), CliError> {
+    let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();
+    let mut cache = match cached_trees {
+        Some(cached) => {
+            TreeCache::with_cached_trees_and_blob_budget(store, cached, blob_budget, max_blob_bytes)
+        }
+        None => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
+    };
+    let precomputed = build_precomputed_plan(repo, &mut cache, from, to, old)?;
+
     let mut planned_dirs = BTreeSet::new();
-    for path in &removals {
+    for path in &precomputed.removals {
         planned_dirs.insert(split_last(path).0.to_vec());
     }
-    for dir in dirs_of(removals.iter()) {
+    for dir in dirs_of(precomputed.removals.iter()) {
         if let Some(abs) = abs_path(repo.root(), &dir)
             && fs::symlink_metadata(&abs).is_ok_and(|m| is_real_dir(&m))
         {
@@ -343,7 +373,7 @@ fn compute_upfront_plan(
         }
     }
     let mut checked: HashMap<&[u8], bool> = HashMap::new();
-    for (path, _) in &writes {
+    for (path, _) in &precomputed.writes {
         if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
             continue;
         }
@@ -370,15 +400,14 @@ fn compute_upfront_plan(
         }
     }
 
+    let (exported_trees, exported_blobs) = cache.into_cached_trees_and_blobs();
     Ok((
         UpfrontPlan {
             planned_dirs,
-            #[cfg(target_os = "linux")]
-            removals: removals.into_iter().collect(),
-            #[cfg(target_os = "linux")]
-            writes,
+            precomputed,
         },
-        cache.into_cached_trees(),
+        exported_trees,
+        exported_blobs,
     ))
 }
 
@@ -389,23 +418,31 @@ fn compute_upfront_plan(
 fn pre_stage_writes_linux(
     repo: &Repo,
     upfront: &UpfrontPlan,
+    cached_blobs: Option<&CachedBlobs>,
     nonce: &str,
     repo_dev: u64,
     out: &mut PreStagedWrites,
 ) -> Result<(), CliError> {
     use std::os::unix::fs::MetadataExt;
 
-    if upfront.writes.is_empty() || upfront.writes.len() > SYNCFS_WAVE_MAX_FILES {
+    let writes = &upfront.precomputed.writes;
+    if writes.is_empty() || writes.len() > SYNCFS_WAVE_MAX_FILES {
         return Ok(());
     }
 
+    let removals: HashSet<&[u8]> = upfront
+        .precomputed
+        .removals
+        .iter()
+        .map(Vec::as_slice)
+        .collect();
     let folding = repo.config().name_folding();
     let mut seen_paths: HashSet<Vec<u8>> = HashSet::new();
     let mut total_bytes: usize = 0;
     let mut seq: u64 = 1;
     let store = repo.store();
 
-    for (path, entry) in &upfront.writes {
+    for (path, entry) in writes {
         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
             break;
         }
@@ -414,7 +451,7 @@ fn pre_stage_writes_linux(
         }
         // Skip if any ancestor is being removed or written in this checkout.
         let ancestor_conflict = ancestors(path).any(|anc| {
-            upfront.removals.contains(anc)
+            removals.contains(anc)
                 || seen_paths.contains(anc)
                 || (folding.any() && seen_paths.contains(&folding.key(anc)))
         });
@@ -429,15 +466,27 @@ fn pre_stage_writes_linux(
             break;
         }
 
-        // Read target blob and check wave byte budget before creating temp file.
-        let bytes = pqvcs_kernel::chunk::read_file(store, &entry.target)?;
+        // Check cached planning blobs before reading from the object store.
+        let cached = cached_blobs.and_then(|blobs| blobs.get(&entry.target));
+        let owned_bytes;
+        let (bytes, was_hit): (&[u8], bool) = if let Some(ref b) = cached {
+            (b, true)
+        } else {
+            owned_bytes = pqvcs_kernel::chunk::read_file(store, &entry.target)?;
+            (&owned_bytes, false)
+        };
         if total_bytes.saturating_add(bytes.len()) > SYNCFS_WAVE_MAX_BYTES {
             break;
+        }
+        if was_hit {
+            dir_cache::note_blob_handoff_hit();
+        } else {
+            dir_cache::note_blob_handoff_miss();
         }
 
         let temp = create_prestaged_temp(
             &abs,
-            &bytes,
+            bytes,
             entry.kind == EntryKind::Executable,
             nonce,
             &mut seq,
@@ -537,14 +586,13 @@ pub fn execute_transaction(
         Some(state) => state,
         None => WcState::load(repo)?,
     };
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-    let (upfront, marker_dirty, cached_trees) =
+    let (upfront, marker_dirty, cached_trees, cached_blobs) =
         match compute_upfront_plan(repo, &batch, tx.from, tx.to, &wc_state, tx.cached_trees) {
-            Ok((plan, cached)) => {
+            Ok((plan, trees, blobs)) => {
                 let dirty = MarkerDirty::Planned(plan.planned_dirs.clone());
-                (Some(plan), dirty, Some(cached))
+                (Some(plan), dirty, Some(trees), Some(blobs))
             }
-            Err(_) => (None, MarkerDirty::Pending, None),
+            Err(_) => (None, MarkerDirty::Pending, None, None),
         };
     let nonce = random_hex()?;
     let marker = Marker {
@@ -614,7 +662,15 @@ pub fn execute_transaction(
         if syncfs_enabled
             && let Some(dev) = repo_dev
             && let Some(ref upfront) = upfront
-            && pre_stage_writes_linux(repo, upfront, &nonce, dev, &mut pre_staged).is_err()
+            && pre_stage_writes_linux(
+                repo,
+                upfront,
+                cached_blobs.as_ref(),
+                &nonce,
+                dev,
+                &mut pre_staged,
+            )
+            .is_err()
         {
             // Pre-staging is a best-effort latency optimization; defer any
             // blob/filesystem error to checkout after the oplog is recorded
@@ -666,6 +722,8 @@ pub fn execute_transaction(
         head_needs_file_sync: !coalesce_final_syncfs,
         #[cfg(target_os = "linux")]
         coalesce_final_syncfs,
+        precomputed_plan: upfront.map(|plan| plan.precomputed),
+        cached_blobs,
     };
 
     let (report, next_state, cached_trees) = (|| -> Result<_, CliError> {

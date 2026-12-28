@@ -14,6 +14,7 @@ pub(in crate::wc::checkout) struct Counts {
     pub(in crate::wc::checkout) blob_handoff_hits: u64,
     pub(in crate::wc::checkout) blob_handoff_misses: u64,
     pub(in crate::wc::checkout) blob_cache_peak_bytes: usize,
+    pub(in crate::wc::checkout) plan_runs: u64,
     pub(in crate::wc::checkout) staged_file_fstats: u64,
     pub(in crate::wc::checkout) windows_set_record_captured_hits: u64,
     pub(in crate::wc::checkout) windows_set_record_path_opens: u64,
@@ -29,6 +30,7 @@ thread_local! {
     static BLOB_HANDOFF_HITS: Cell<u64> = const { Cell::new(0) };
     static BLOB_HANDOFF_MISSES: Cell<u64> = const { Cell::new(0) };
     static BLOB_CACHE_PEAK_BYTES: Cell<usize> = const { Cell::new(0) };
+    static PLAN_RUNS: Cell<u64> = const { Cell::new(0) };
     static STAGED_FILE_FSTATS: Cell<u64> = const { Cell::new(0) };
     static WINDOWS_SET_RECORD_CAPTURED_HITS: Cell<u64> = const { Cell::new(0) };
     static WINDOWS_SET_RECORD_PATH_OPENS: Cell<u64> = const { Cell::new(0) };
@@ -73,6 +75,7 @@ pub(in crate::wc::checkout) fn reset() {
     BLOB_HANDOFF_HITS.with(|c| c.set(0));
     BLOB_HANDOFF_MISSES.with(|c| c.set(0));
     BLOB_CACHE_PEAK_BYTES.with(|c| c.set(0));
+    PLAN_RUNS.with(|c| c.set(0));
     #[cfg(unix)]
     NEXT_DIR_OPEN_ERRNO.with(|c| c.set(None));
     STAGED_FILE_FSTATS.with(|c| c.set(0));
@@ -117,6 +120,10 @@ pub(in crate::wc::checkout) fn note_blob_handoff_miss() {
 
 pub(in crate::wc::checkout) fn note_blob_cache_peak(bytes: usize) {
     BLOB_CACHE_PEAK_BYTES.with(|c| c.set(c.get().max(bytes)));
+}
+
+pub(in crate::wc::checkout) fn note_plan_run() {
+    PLAN_RUNS.with(|c| c.set(c.get().saturating_add(1)));
 }
 
 #[cfg(target_os = "linux")]
@@ -203,6 +210,7 @@ pub(in crate::wc::checkout) fn counts() -> Counts {
         blob_handoff_hits: BLOB_HANDOFF_HITS.with(Cell::get),
         blob_handoff_misses: BLOB_HANDOFF_MISSES.with(Cell::get),
         blob_cache_peak_bytes: BLOB_CACHE_PEAK_BYTES.with(Cell::get),
+        plan_runs: PLAN_RUNS.with(Cell::get),
         staged_file_fstats: STAGED_FILE_FSTATS.with(Cell::get),
         windows_set_record_captured_hits: WINDOWS_SET_RECORD_CAPTURED_HITS.with(Cell::get),
         windows_set_record_path_opens: WINDOWS_SET_RECORD_PATH_OPENS.with(Cell::get),

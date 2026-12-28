@@ -72,7 +72,7 @@ pub(in crate::wc::checkout) use self::probe::note_staged_file_fstat;
 pub(in crate::wc::checkout) use self::probe::{checkout_probe, note_blob_cache_peak};
 pub(in crate::wc::checkout) use self::probe::{
     configured_blob_cache_budget, note_ancestor_lookup, note_blob_handoff_hit,
-    note_blob_handoff_miss, note_dir_cache_invalidation, note_file_read,
+    note_blob_handoff_miss, note_dir_cache_invalidation, note_file_read, note_plan_run,
 };
 #[cfg(any(unix, windows))]
 pub(in crate::wc::checkout) use self::probe::{note_recheck_hit, note_settled_prepass_hit};
