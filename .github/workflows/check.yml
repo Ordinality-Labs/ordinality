@@ -56,6 +56,12 @@ jobs:
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
       no_default: ${{ steps.scope.outputs.no_default }}
+      linux_fault: ${{ steps.scope.outputs.linux_fault }}
+      linux_no_default: ${{ steps.scope.outputs.linux_no_default }}
+      windows_fault: ${{ steps.scope.outputs.windows_fault }}
+      windows_no_default: ${{ steps.scope.outputs.windows_no_default }}
+      macos_fault: ${{ steps.scope.outputs.macos_fault }}
+      macos_no_default: ${{ steps.scope.outputs.macos_no_default }}
       e5: ${{ steps.scope.outputs.e5 }}
       doctest: ${{ steps.scope.outputs.doctest }}
       linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}
@@ -685,7 +691,7 @@ jobs:
   linux_secondary:
     name: check (linux ${{ matrix.lane }})
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')
+    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_fault == 'true' || needs.scope.outputs.linux_no_default == 'true')
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
@@ -2063,6 +2069,8 @@ jobs:
           SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
+          SCOPE_LINUX_FAULT: ${{ needs.scope.outputs.linux_fault }}
+          SCOPE_LINUX_NO_DEFAULT: ${{ needs.scope.outputs.linux_no_default }}
           SCOPE_E5: ${{ needs.scope.outputs.e5 }}
           SCOPE_DOCTEST: ${{ needs.scope.outputs.doctest }}
           LINUX_SECONDARY_LANES: ${{ needs.scope.outputs.linux_secondary_lanes }}
@@ -2089,6 +2097,12 @@ jobs:
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
           FULL_CI="${FULL_CI:-false}"
+          if [[ -z "${SCOPE_LINUX_FAULT+x}" ]]; then
+            [[ "$SCOPE_LINUX_RUST" == "true" ]] && SCOPE_LINUX_FAULT="$SCOPE_FAULT" || SCOPE_LINUX_FAULT="false"
+          fi
+          if [[ -z "${SCOPE_LINUX_NO_DEFAULT+x}" ]]; then
+            [[ "$SCOPE_LINUX_RUST" == "true" ]] && SCOPE_LINUX_NO_DEFAULT="$SCOPE_NO_DEFAULT" || SCOPE_LINUX_NO_DEFAULT="false"
+          fi
           SCOPE_ACTION_COLD="${SCOPE_ACTION_COLD:-false}"
           SCOPE_ORD_TUI="${SCOPE_ORD_TUI:-false}"
           SCOPE_VSCODE_EXTENSION="${SCOPE_VSCODE_EXTENSION:-false}"
@@ -2372,6 +2386,16 @@ jobs:
             echo "Draft pull request had unexpected Linux job result."
             exit 1
           elif [[ "$SCOPE_LINUX_RUST" != "true" ]]; then
+            for flag_pair in \
+              "linux_fault:$SCOPE_LINUX_FAULT" \
+              "linux_no_default:$SCOPE_LINUX_NO_DEFAULT"; do
+              flag_name="${flag_pair%%:*}"
+              flag_val="${flag_pair#*:}"
+              if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
+                echo "Invalid Linux scope flag $flag_name='$flag_val'."
+                exit 1
+              fi
+            done
             linux_static_ok=false
             if [[ "$SCOPE_STATIC_SCRIPTS" == "true" ]]; then
               if [[ "$LINUX_STATIC_RESULT" == "success" ]]; then
@@ -2380,6 +2404,16 @@ jobs:
             else
               if [[ "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ]]; then
                 linux_static_ok=true
+              fi
+            fi
+            linux_secondary_ok=false
+            if [[ "$SCOPE_LINUX_FAULT" == "true" || "$SCOPE_LINUX_NO_DEFAULT" == "true" ]]; then
+              if [[ "$LINUX_SECONDARY_RESULT" == "success" ]]; then
+                linux_secondary_ok=true
+              fi
+            else
+              if [[ "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ]]; then
+                linux_secondary_ok=true
               fi
             fi
             linux_conformance_static_ok=false
@@ -2420,7 +2454,7 @@ jobs:
                   "$linux_appliance_container_ok" == "true" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   "$linux_static_ok" == "true" &&
-                  ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
+                  "$linux_secondary_ok" == "true" &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
                   ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
                   "$linux_e5_ok" == "true" &&
@@ -2458,6 +2492,9 @@ jobs:
             if [[ "$linux_static_ok" != "true" ]]; then
               echo "linux_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
             fi
+            if [[ "$linux_secondary_ok" != "true" ]]; then
+              echo "linux_secondary failed, was cancelled, or was unexpectedly skipped (result=$LINUX_SECONDARY_RESULT, linux_fault=$SCOPE_LINUX_FAULT, linux_no_default=$SCOPE_LINUX_NO_DEFAULT)."
+            fi
             if [[ "$sign_action_ok" != "true" ]]; then
               echo "linux_sign_action failed, was cancelled, or did not complete (result=$LINUX_SIGN_ACTION_RESULT, required=$need_sign_action)."
             fi
@@ -2478,6 +2515,8 @@ jobs:
           for flag_pair in \
             "fault:$SCOPE_FAULT" \
             "no_default:$SCOPE_NO_DEFAULT" \
+            "linux_fault:$SCOPE_LINUX_FAULT" \
+            "linux_no_default:$SCOPE_LINUX_NO_DEFAULT" \
             "e5:$SCOPE_E5" \
             "doctest:$SCOPE_DOCTEST"; do
             flag_name="${flag_pair%%:*}"
@@ -2545,7 +2584,7 @@ jobs:
             echo "linux_vscode_extension failed, was cancelled, or did not complete (result=$LINUX_VSCODE_EXTENSION_RESULT, required=$need_vscode_extension)."
             failed=1
           fi
-          if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" ]]; then
+          if [[ "$SCOPE_LINUX_FAULT" == "true" || "$SCOPE_LINUX_NO_DEFAULT" == "true" ]]; then
             if [[ "$LINUX_SECONDARY_RESULT" != "success" ]]; then
               echo "linux_secondary failed, was cancelled, or was unexpectedly skipped (result=$LINUX_SECONDARY_RESULT)."
               failed=1
@@ -2570,10 +2609,10 @@ jobs:
           if [[ "$failed" -ne 0 ]]; then
             exit "$failed"
           fi
-          if [[ "$SCOPE_FAULT" == "true" && "$SCOPE_NO_DEFAULT" == "true" ]]; then
+          if [[ "$SCOPE_LINUX_FAULT" == "true" && "$SCOPE_LINUX_NO_DEFAULT" == "true" ]]; then
             echo "verify=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping four-lane feature-qualification merge verification because fault=$SCOPE_FAULT and no_default=$SCOPE_NO_DEFAULT are outside the changed crate closure."
+            echo "Skipping four-lane feature-qualification merge verification because linux_fault=$SCOPE_LINUX_FAULT and linux_no_default=$SCOPE_LINUX_NO_DEFAULT are outside the changed crate closure."
             echo "verify=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Download Linux qualification evidence
@@ -3094,7 +3133,7 @@ jobs:
   windows_secondary_fault_build:
     name: check (windows FaultTests build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -3310,7 +3349,7 @@ jobs:
   windows_secondary_fault_shard:
     name: check (windows FaultTests shard ${{ matrix.shard }}/2)
     needs: [scope, windows_secondary_fault_build]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -3373,7 +3412,7 @@ jobs:
   windows_secondary_no_default_build:
     name: check (windows NoDefaultTests build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -3589,7 +3628,7 @@ jobs:
   windows_secondary_no_default_shard:
     name: check (windows NoDefaultTests shard ${{ matrix.shard }}/2)
     needs: [scope, windows_secondary_no_default_build]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -4090,6 +4129,8 @@ jobs:
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
+          SCOPE_WINDOWS_FAULT: ${{ needs.scope.outputs.windows_fault }}
+          SCOPE_WINDOWS_NO_DEFAULT: ${{ needs.scope.outputs.windows_no_default }}
           SCOPE_E5: ${{ needs.scope.outputs.e5 }}
           SCOPE_DOCTEST: ${{ needs.scope.outputs.doctest }}
           WINDOWS_SECONDARY_LANES: ${{ needs.scope.outputs.windows_secondary_lanes }}
@@ -4105,7 +4146,13 @@ jobs:
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
           WINDOWS_SENTRY_SIDECAR_RESULT: ${{ needs.windows_sentry_sidecar.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, binary_replay=$SCOPE_BINARY_REPLAY, static_scripts=$SCOPE_STATIC_SCRIPTS, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$WINDOWS_SECONDARY_LANES)"
+          if [[ -z "${SCOPE_WINDOWS_FAULT+x}" ]]; then
+            [[ "$SCOPE_WINDOWS_RUST" == "true" ]] && SCOPE_WINDOWS_FAULT="$SCOPE_FAULT" || SCOPE_WINDOWS_FAULT="false"
+          fi
+          if [[ -z "${SCOPE_WINDOWS_NO_DEFAULT+x}" ]]; then
+            [[ "$SCOPE_WINDOWS_RUST" == "true" ]] && SCOPE_WINDOWS_NO_DEFAULT="$SCOPE_NO_DEFAULT" || SCOPE_WINDOWS_NO_DEFAULT="false"
+          fi
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, binary_replay=$SCOPE_BINARY_REPLAY, static_scripts=$SCOPE_STATIC_SCRIPTS, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, windows_fault=$SCOPE_WINDOWS_FAULT, windows_no_default=$SCOPE_WINDOWS_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_e5 result: $WINDOWS_E5_RESULT"
@@ -4234,6 +4281,16 @@ jobs:
             echo "Draft pull request had unexpected Windows job result."
             exit 1
           elif [[ "$SCOPE_WINDOWS_RUST" != "true" ]]; then
+            for flag_pair in \
+              "windows_fault:$SCOPE_WINDOWS_FAULT" \
+              "windows_no_default:$SCOPE_WINDOWS_NO_DEFAULT"; do
+              flag_name="${flag_pair%%:*}"
+              flag_val="${flag_pair#*:}"
+              if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
+                echo "Invalid Windows scope flag $flag_name='$flag_val'."
+                exit 1
+              fi
+            done
             windows_e5_ok=false
             if [[ "${SCOPE_BINARY_REPLAY:-}" == "true" ]]; then
               if [[ "$WINDOWS_E5_RESULT" == "success" ]]; then
@@ -4244,15 +4301,35 @@ jobs:
                 windows_e5_ok=true
               fi
             fi
+            windows_secondary_fault_ok=false
+            if [[ "$SCOPE_WINDOWS_FAULT" == "true" && !( "${EVENT_NAME:-}" == "pull_request" && "${FULL_CI:-}" != "true" ) ]]; then
+              if [[ "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "success" && "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" == "success" ]]; then
+                windows_secondary_fault_ok=true
+              fi
+            else
+              if [[ ( "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "success" ) &&
+                    ( "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" == "success" ) ]]; then
+                windows_secondary_fault_ok=true
+              fi
+            fi
+            windows_secondary_no_default_ok=false
+            if [[ "$SCOPE_WINDOWS_NO_DEFAULT" == "true" && !( "${EVENT_NAME:-}" == "pull_request" && "${FULL_CI:-}" != "true" ) ]]; then
+              if [[ "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "success" && "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "success" ]]; then
+                windows_secondary_no_default_ok=true
+              fi
+            else
+              if [[ ( "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "success" ) &&
+                    ( "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "success" ) ]]; then
+                windows_secondary_no_default_ok=true
+              fi
+            fi
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
                   "$windows_e5_ok" == "true" &&
                   ( "$WINDOWS_PR_CORE_BUILD_RESULT" == "skipped" || "$WINDOWS_PR_CORE_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_PR_CORE_SHARD_RESULT" == "skipped" || "$WINDOWS_PR_CORE_SHARD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_FAULT_SHARD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" == "success" ) &&
-                  ( "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT" == "success" ) &&
+                  "$windows_secondary_fault_ok" == "true" &&
+                  "$windows_secondary_no_default_ok" == "true" &&
                   ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) &&
                   "$sentry_sidecar_ok" == "true" ]]; then
               echo "Windows Rust checks were skipped because this run did not require Windows Rust checks."
@@ -4260,6 +4337,12 @@ jobs:
             fi
             if [[ "$windows_e5_ok" != "true" ]]; then
               echo "windows_e5 failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_E5_RESULT, binary_replay=${SCOPE_BINARY_REPLAY:-})."
+            fi
+            if [[ "$windows_secondary_fault_ok" != "true" ]]; then
+              echo "windows_secondary_fault failed, was cancelled, or was unexpectedly skipped (build=$WINDOWS_SECONDARY_FAULT_BUILD_RESULT, shard=$WINDOWS_SECONDARY_FAULT_SHARD_RESULT, windows_fault=$SCOPE_WINDOWS_FAULT)."
+            fi
+            if [[ "$windows_secondary_no_default_ok" != "true" ]]; then
+              echo "windows_secondary_no_default failed, was cancelled, or was unexpectedly skipped (build=$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT, shard=$WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT, windows_no_default=$SCOPE_WINDOWS_NO_DEFAULT)."
             fi
             if [[ "$sentry_sidecar_ok" != "true" ]]; then
               echo "windows_sentry_sidecar failed, was cancelled, or did not complete (result=$WINDOWS_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
@@ -4270,6 +4353,8 @@ jobs:
           for flag_pair in \
             "fault:$SCOPE_FAULT" \
             "no_default:$SCOPE_NO_DEFAULT" \
+            "windows_fault:$SCOPE_WINDOWS_FAULT" \
+            "windows_no_default:$SCOPE_WINDOWS_NO_DEFAULT" \
             "e5:$SCOPE_E5" \
             "doctest:$SCOPE_DOCTEST"; do
             flag_name="${flag_pair%%:*}"
@@ -4291,7 +4376,7 @@ jobs:
               failed=1
             fi
           fi
-          if [[ "$SCOPE_FAULT" == "true" ]]; then
+          if [[ "$SCOPE_WINDOWS_FAULT" == "true" ]]; then
             if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
               if [[ "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" != "skipped" && "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" != "success" ]]; then
                 echo "windows_secondary_fault_build failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_FAULT_BUILD_RESULT)."
@@ -4322,7 +4407,7 @@ jobs:
               fi
             done
           fi
-          if [[ "$SCOPE_NO_DEFAULT" == "true" ]]; then
+          if [[ "$SCOPE_WINDOWS_NO_DEFAULT" == "true" ]]; then
             if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
               if [[ "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" != "skipped" && "$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT" != "success" ]]; then
                 echo "windows_secondary_no_default_build failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT)."
@@ -4650,7 +4735,7 @@ jobs:
   macos_secondary:
     name: check (macos ${{ matrix.lane }})
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true') && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')
+    if: needs.scope.outputs.skip != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true') && (needs.scope.outputs.macos_fault == 'true' || needs.scope.outputs.macos_no_default == 'true')
     runs-on: macos-15
     timeout-minutes: 60
     strategy:
@@ -5130,6 +5215,8 @@ jobs:
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
+          SCOPE_MACOS_FAULT: ${{ needs.scope.outputs.macos_fault }}
+          SCOPE_MACOS_NO_DEFAULT: ${{ needs.scope.outputs.macos_no_default }}
           MACOS_SECONDARY_LANES: ${{ needs.scope.outputs.macos_secondary_lanes }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
@@ -5148,7 +5235,13 @@ jobs:
           MACOS_EXTRA_CHECKS_RESULT: ${{ needs.macos_extra_checks.result }}
           MACOS_SECONDARY_RESULT: ${{ needs.macos_secondary.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, macos_rust=$SCOPE_MACOS_RUST, macos_specific=$SCOPE_MACOS_SPECIFIC, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, lanes=$MACOS_SECONDARY_LANES, event=$EVENT_NAME, full_ci=$FULL_CI)"
+          if [[ -z "${SCOPE_MACOS_FAULT+x}" ]]; then
+            [[ "$SCOPE_MACOS_RUST" == "true" ]] && SCOPE_MACOS_FAULT="$SCOPE_FAULT" || SCOPE_MACOS_FAULT="false"
+          fi
+          if [[ -z "${SCOPE_MACOS_NO_DEFAULT+x}" ]]; then
+            [[ "$SCOPE_MACOS_RUST" == "true" ]] && SCOPE_MACOS_NO_DEFAULT="$SCOPE_NO_DEFAULT" || SCOPE_MACOS_NO_DEFAULT="false"
+          fi
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, macos_rust=$SCOPE_MACOS_RUST, macos_specific=$SCOPE_MACOS_SPECIFIC, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT, lanes=$MACOS_SECONDARY_LANES, event=$EVENT_NAME, full_ci=$FULL_CI)"
           echo "macos_build result: $MACOS_BUILD_RESULT"
           echo "macos_clippy result: $MACOS_CLIPPY_RESULT"
           echo "macos_shard result: $MACOS_SHARD_RESULT"
@@ -5251,15 +5344,35 @@ jobs:
             echo "Draft pull request had unexpected macOS job result."
             exit 1
           elif [[ "$SCOPE_MACOS_RUST" != "true" ]]; then
+            for flag_pair in \
+              "macos_fault:$SCOPE_MACOS_FAULT" \
+              "macos_no_default:$SCOPE_MACOS_NO_DEFAULT"; do
+              flag_name="${flag_pair%%:*}"
+              flag_val="${flag_pair#*:}"
+              if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
+                echo "Invalid macOS scope flag $flag_name='$flag_val'."
+                exit 1
+              fi
+            done
+            macos_secondary_ok=false
+            if [[ ( "$SCOPE_MACOS_FAULT" == "true" || "$SCOPE_MACOS_NO_DEFAULT" == "true" ) && !( "${EVENT_NAME:-}" == "pull_request" && "${FULL_CI:-}" != "true" && "${SCOPE_MACOS_SPECIFIC:-}" != "true" ) ]]; then
+              if [[ "$MACOS_SECONDARY_RESULT" == "success" ]]; then
+                macos_secondary_ok=true
+              fi
+            else
+              if [[ "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ]]; then
+                macos_secondary_ok=true
+              fi
+            fi
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
-                  ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
+                  "$macos_secondary_ok" == "true" ]]; then
               echo "macOS Rust checks were skipped because this run did not require macOS Rust checks."
               exit 0
             fi
-            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, shard=$MACOS_SHARD_RESULT, extra_checks=$MACOS_EXTRA_CHECKS_RESULT, secondary=$MACOS_SECONDARY_RESULT)."
+            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, shard=$MACOS_SHARD_RESULT, extra_checks=$MACOS_EXTRA_CHECKS_RESULT, secondary=$MACOS_SECONDARY_RESULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT)."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
@@ -5276,7 +5389,9 @@ jobs:
           fi
           for flag_pair in \
             "fault:$SCOPE_FAULT" \
-            "no_default:$SCOPE_NO_DEFAULT"; do
+            "no_default:$SCOPE_NO_DEFAULT" \
+            "macos_fault:$SCOPE_MACOS_FAULT" \
+            "macos_no_default:$SCOPE_MACOS_NO_DEFAULT"; do
             flag_name="${flag_pair%%:*}"
             flag_val="${flag_pair#*:}"
             if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
@@ -5297,7 +5412,7 @@ jobs:
               failed=1
             fi
           done
-          if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" ]]; then
+          if [[ "$SCOPE_MACOS_FAULT" == "true" || "$SCOPE_MACOS_NO_DEFAULT" == "true" ]]; then
             if [[ "$MACOS_SECONDARY_RESULT" != "success" ]]; then
               echo "macos_secondary failed, was cancelled, or was unexpectedly skipped (result=$MACOS_SECONDARY_RESULT)."
               failed=1

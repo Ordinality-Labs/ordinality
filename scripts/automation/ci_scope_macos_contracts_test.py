@@ -90,7 +90,7 @@ class CiScopeMacosContractsMixin:
 
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
-        for output_name in ("macos_rust", "macos_secondary_lanes", "macos_specific"):
+        for output_name in ("macos_rust", "macos_fault", "macos_no_default", "macos_secondary_lanes", "macos_specific"):
             self.assertIn(f"{output_name}: ${{{{ steps.scope.outputs.{output_name} }}}}", scope_body)
 
         for path, exp_specific in (
@@ -194,12 +194,14 @@ class CiScopeMacosContractsMixin:
 
         for snippet in (
             "needs: [scope]",
+            "if: needs.scope.outputs.skip != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true') && (needs.scope.outputs.macos_fault == 'true' || needs.scope.outputs.macos_no_default == 'true')",
             "lane: ${{ fromJSON(needs.scope.outputs.macos_secondary_lanes || '[]') }}",
             "rust-target-macos${{ matrix.lane }}-",
             "--no-default-features",
             "--features fault-injection",
         ):
             self.assertIn(snippet, macos_secondary_body)
+        self.assertNotIn("needs.scope.outputs.macos_rust == 'true'", macos_secondary_body)
 
         for snippet in (
             "needs: [scope, macos_build]",
@@ -301,6 +303,9 @@ class CiScopeMacosContractsMixin:
             ("pr_full_ci_skipped_fails", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "MACOS_SHARD_RESULT": "skipped"}, 1),
             ("pr_full_ci_extra_checks_skipped_fails", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "MACOS_EXTRA_CHECKS_RESULT": "skipped"}, 1),
             ("pr_macos_specific_pass", {"EVENT_NAME": "pull_request", "SCOPE_MACOS_SPECIFIC": "true"}, 0),
+            ("decoupled_macos_fault_only_passes_with_primary_skipped", {"SCOPE_MACOS_RUST": "false", "SCOPE_MACOS_FAULT": "true", "SCOPE_MACOS_NO_DEFAULT": "false", "MACOS_SECONDARY_LANES": '["FaultInjection"]', "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "success"}, 0),
+            ("decoupled_macos_fault_only_fails_when_secondary_skipped", {"SCOPE_MACOS_RUST": "false", "SCOPE_MACOS_FAULT": "true", "SCOPE_MACOS_NO_DEFAULT": "false", "MACOS_SECONDARY_LANES": '["FaultInjection"]', "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("decoupled_macos_fault_only_fails_when_secondary_failed", {"SCOPE_MACOS_RUST": "false", "SCOPE_MACOS_FAULT": "true", "SCOPE_MACOS_NO_DEFAULT": "false", "MACOS_SECONDARY_LANES": '["FaultInjection"]', "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "failure"}, 1),
         ):
             with self.subTest(macos_gate=case_name):
                 res = subprocess.run(
