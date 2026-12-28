@@ -7,8 +7,9 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
 use pqvcs_kernel::object::{inspect_object, ChildExpect, InspectedObject, ObjectKind};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::{BatchWorkerPool, FsStore, ObjectStore};
+use pqvcs_kernel::store::{BatchWorkerPool, ObjectStore};
 use pqvcs_kernel::{DecodeError, KernelError};
+use pqvcs_kernel_store::FsStore;
 
 use super::{Op, Verify};
 use crate::error::CliError;
