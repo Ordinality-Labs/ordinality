@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 80397,
-      "sha384": "sha384:587bf533fb0e2ed751fa3da185ad37ca1c3dd7881424fc5cccebbebca997749644e008176fbb18d3a2ab90fdb03557a2",
+      "bytes": 80446,
+      "sha384": "sha384:b073cf99c46daec1e53ae4d480f83c92c281317c995cbd6538d76fddc1a6fcbf8083a4713587e0398ea89ba546c321dd",
       "notes": "M2 local daily-driver formats"
     },
     {
