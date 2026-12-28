@@ -1138,7 +1138,7 @@
             var statusLabel =
               window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
                 ? window.OrdAriaState.diffLineStatusLabel(line.type)
-                : line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '';
+                : (line.type === 'add' ? 'Added line ' : line.type === 'del' ? 'Removed line ' : '');
             var num = line.newNum !== null && line.newNum !== undefined ? line.newNum : line.oldNum;
             if (line.type === 'del') {
               rowCls = 'udiff-line udiff-line-del';
