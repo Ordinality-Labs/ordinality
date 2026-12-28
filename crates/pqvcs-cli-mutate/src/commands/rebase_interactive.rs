@@ -4,7 +4,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -13,7 +12,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::editor::{prompt_message_with, prompt_raw_with};
+use super::editor::{prompt_message_with, prompt_raw_with, resolve_interactive_editor_for_repo};
 use super::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
     load_change, load_current_view, parents_tree, reachable_children, resolve_revisions,
@@ -32,12 +31,14 @@ use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
 use crate::keys::LazySigner;
-use crate::ops::record;
+use crate::ops::PendingOp;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+
+const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interactive', or re-run in an interactive terminal without '--non-interactive'";
 
 fn first_line_summary(description: &[u8]) -> String {
     let text = String::from_utf8_lossy(description);
@@ -60,10 +61,10 @@ pub(crate) fn start_interactive_rebase_with_terminal(
     ctx: &RunContext,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    if args.interactive && !ctx.is_interactive(true) {
-        return Err(CliError::Editor(
-            "ord rebase -i/--interactive cannot launch an editor in non-interactive mode"
-                .to_owned(),
+    if args.interactive && ctx.is_non_interactive_enforced() {
+        return Err(CliError::interactive_required(
+            "ord rebase -i/--interactive cannot launch an interactive editor in non-interactive mode",
+            REBASE_INTERACTIVE_HINT,
         ));
     }
     // Phase 1: prepare snapshot, collect commits to rebase, and resolve editor
@@ -79,10 +80,12 @@ pub(crate) fn start_interactive_rebase_with_terminal(
             ));
         }
         let editor_spec = if args.interactive {
-            Some(super::rebase::interactive::resolve_interactive_editor(
-                ctx,
+            Some(resolve_interactive_editor_for_repo(
                 &repo,
+                ctx,
                 is_terminal,
+                "ord rebase -i/--interactive",
+                REBASE_INTERACTIVE_HINT,
             )?)
         } else {
             None
@@ -299,32 +302,34 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let original_wc_tree = load_change(repo.store(), &original_wc_rev)?.tree;
 
     let needs_checkout = current_wc_tree != original_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &current_wc_tree, &original_wc_tree)?;
-    }
-    let op = record(
+    let batch = repo.store().batch();
+    batch.put(&original_view.encode()?)?;
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        op_type::RESTORE,
-        &original_view,
-        std::slice::from_ref(&original_wc_rev),
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &current_wc_tree,
+            to: &original_wc_tree,
+            ops: &[PendingOp {
+                op_type: op_type::RESTORE,
+                view: &original_view,
+                created: std::slice::from_ref(&original_wc_rev),
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
     )?;
-    if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
-            &current_wc_tree,
-            &original_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    let op = tx_result.op;
+    if let Some(wc_state) = tx_result.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_result.cached_trees {
+        bridge.set_cached_trees(cached_trees);
     }
     remove_state(&repo)?;
     write_stdout(ctx, "aborted interactive rebase\n")
@@ -490,10 +495,12 @@ fn execute_todo_state(
                     })?;
                     let new_change = load_change(repo.store(), &new_id)?;
                     let spec = if is_reword {
-                        Some(super::rebase::interactive::resolve_interactive_editor(
-                            ctx,
+                        Some(resolve_interactive_editor_for_repo(
                             &repo,
+                            ctx,
                             ctx.stdin_is_interactive(),
+                            "ord rebase -i/--interactive (reword)",
+                            REBASE_INTERACTIVE_HINT,
                         )?)
                     } else {
                         None
@@ -582,10 +589,12 @@ fn execute_todo_state(
                     } else {
                         format!("{prev_msg}\n\n{src_msg}")
                     };
-                    let spec = super::rebase::interactive::resolve_interactive_editor(
-                        ctx,
+                    let spec = resolve_interactive_editor_for_repo(
                         &repo,
+                        ctx,
                         ctx.stdin_is_interactive(),
+                        "ord rebase -i/--interactive (squash)",
+                        REBASE_INTERACTIVE_HINT,
                     )?;
                     (prev_change, merged_tree, conflicts, combined_template, spec)
                 };
@@ -671,19 +680,11 @@ fn materialize_tree_for_exec(
 }
 
 fn run_shell_command(work_root: &Path, cmd: &str) -> Result<std::process::ExitStatus, CliError> {
-    #[cfg(windows)]
-    let mut command = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", cmd]);
-        c
-    };
-    #[cfg(not(windows))]
-    let mut command = {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd]);
-        c
-    };
-    command.current_dir(work_root).status().map_err(|source| {
+    let mut command =
+        pqvcs_cli_core::executable::shell_command(cmd, Some(work_root)).map_err(|source| {
+            CliError::Integrate(format!("failed to run exec command '{cmd}': {source}"))
+        })?;
+    command.status().map_err(|source| {
         CliError::Integrate(format!("failed to run exec command '{cmd}': {source}"))
     })
 }
@@ -702,32 +703,35 @@ fn pause_rebase(state: &RebaseState, force: bool, ctx: &RunContext) -> Result<()
     let next_view =
         view.with_workspace_revision(repo.workspace_name().as_bytes(), state.current_head.clone())?;
 
-    let needs_checkout = old_wc_tree != target_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &old_wc_tree, &target_tree)?;
-    }
     let (pause_op_kind, pause_outputs): (u64, Vec<ObjectId>) = if state.created.is_empty() {
         (op_type::RESTORE, vec![state.current_head.clone()])
     } else {
         (op_type::REBASE, state.created.clone())
     };
-    let op = record(
+    let needs_checkout = old_wc_tree != target_tree;
+    let batch = repo.store().batch();
+    batch.put(&next_view.encode()?)?;
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        pause_op_kind,
-        &next_view,
-        &pause_outputs,
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &old_wc_tree,
+            to: &target_tree,
+            ops: &[PendingOp {
+                op_type: pause_op_kind,
+                view: &next_view,
+                created: &pause_outputs,
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: None,
+            cached_trees: None,
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
     )?;
-    if needs_checkout {
-        checkout::checkout(&repo, &mut idx, &signer, &old_wc_tree, &target_tree).map_err(
-            |source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            },
-        )?;
-    }
+    let op = tx_result.op;
     save_state(&repo, state)?;
     super::finish_with_context(&repo, &mut idx, &signer, None).map_err(|source| {
         CliError::RecordedThenFailed {
@@ -754,6 +758,7 @@ fn finish_interactive_rebase(
     let base_view = load_view(repo.store(), &state.original_view_id)?;
     let head_change = load_change(repo.store(), &state.current_head)?;
 
+    let batch = repo.store().batch();
     let final_wc_rev = if let Some(orig_empty_wc) = state.trailing_empty_wc.take() {
         let new_wc_change = Change {
             id: ChangeId::random()?,
@@ -763,7 +768,7 @@ fn finish_interactive_rebase(
             description: Vec::new(),
             time: SystemClock.now(),
         };
-        let new_wc_id = repo.store().put(&new_wc_change.encode()?)?;
+        let new_wc_id = batch.put(&new_wc_change.encode()?)?;
         state.rewritten.insert(orig_empty_wc, new_wc_id.clone());
         state.created.push(new_wc_id.clone());
         new_wc_id
@@ -780,36 +785,36 @@ fn finish_interactive_rebase(
                 .unwrap_or_else(|| id.clone())
         })
         .with_workspace_revision(repo.workspace_name().as_bytes(), final_wc_rev.clone())?;
+    batch.put(&next_view.encode()?)?;
 
-    let new_wc_tree = load_change(repo.store(), &final_wc_rev)?.tree;
+    let new_wc_tree = head_change.tree;
     let needs_checkout = old_wc_tree != new_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &old_wc_tree, &new_wc_tree)?;
-    }
-
     let (final_op_kind, final_outputs): (u64, Vec<ObjectId>) = if state.created.is_empty() {
         (op_type::RESTORE, vec![final_wc_rev.clone()])
     } else {
         (op_type::REBASE, state.created.clone())
     };
-    let op = record(
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        final_op_kind,
-        &next_view,
-        &final_outputs,
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &old_wc_tree,
+            to: &new_wc_tree,
+            ops: &[PendingOp {
+                op_type: final_op_kind,
+                view: &next_view,
+                created: &final_outputs,
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: None,
+            cached_trees: None,
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
     )?;
-
-    if needs_checkout {
-        checkout::checkout(&repo, &mut idx, &signer, &old_wc_tree, &new_wc_tree).map_err(
-            |source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            },
-        )?;
-    }
+    let op = tx_result.op;
     remove_state(&repo)?;
 
     let rebased_count = state.created.len();

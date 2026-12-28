@@ -17,6 +17,7 @@ mod pager;
 mod time;
 
 use pager::split_pager_command;
+pub use pager::PagedWriter;
 #[cfg(test)]
 use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager};
 
@@ -759,11 +760,34 @@ impl Style {
         self.paint("1;31", text)
     }
 
+    /// Recovery hint label (bold cyan).
+    pub fn hint(self, text: &str) -> String {
+        self.paint("1;36", text)
+    }
+
     /// Formats a standard error `ord: <message>` line using [`Style::conflict`]
-    /// on the `ord:` prefix when enabled.
+    /// on the `ord:` prefix and [`Style::hint`] on any subsequent `hint: `
+    /// label when enabled.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn format_error(self, message: &str) -> String {
-        format!("{} {message}", self.conflict("ord:"))
+        if !self.enabled {
+            return format!("ord: {message}");
+        }
+        let mut lines = message.split('\n');
+        let first = lines.next().unwrap_or("");
+        let mut out = format!("{} {first}", self.conflict("ord:"));
+        let hint_label = self.hint("hint:");
+        for line in lines {
+            out.push('\n');
+            if let Some(rest) = line.strip_prefix("hint: ") {
+                out.push_str(&hint_label);
+                out.push(' ');
+                out.push_str(rest);
+            } else {
+                out.push_str(line);
+            }
+        }
+        out
     }
 
     /// Formats a standard error `ord: warning: <message>` line using
@@ -929,18 +953,6 @@ pub fn print_paged(text: &str, presentation: Presentation) -> Result<(), CliErro
     pager::print_paged_with_cmd_impl(text, presentation, None)
 }
 
-/// Writes `text` through a pager when `presentation.pager` is true, consulting
-/// `ORD_PAGER`, `PAGER`, `configured_pager` (`ui.pager`), and finally the
-/// built-in default pager. Falls back cleanly to direct standard output if
-/// paging is disabled or the pager binary cannot be spawned.
-pub(crate) fn print_paged_with_cmd(
-    text: &str,
-    presentation: Presentation,
-    configured_pager: Option<&str>,
-) -> Result<(), CliError> {
-    pager::print_paged_with_cmd_impl(text, presentation, configured_pager)
-}
-
 /// Validates a `ui.pager` preference value: accepts `auto`, `never`, or a
 /// non-empty single-line pager command with balanced quotes.
 pub fn validate_pager_command(value: &str) -> Result<(), CliError> {
@@ -952,7 +964,6 @@ pub use progress::{format_elapsed, ProgressReporter};
 
 /// Strips ANSI CSI SGR sequences (`\x1b[...m`), preserving standalone `\x1b`
 /// bytes and all non-escape text.
-#[cfg(any(test, debug_assertions))]
 pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();

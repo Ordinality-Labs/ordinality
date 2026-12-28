@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: check-${{ ((github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'full-ci'))) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
+  group: check-${{ (github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'full-ci'))) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -49,6 +49,8 @@ jobs:
       verify_proof_action: ${{ steps.scope.outputs.verify_proof_action }}
       action_cold: ${{ steps.scope.outputs.action_cold }}
       sentry_sidecar: ${{ steps.scope.outputs.sentry_sidecar }}
+      ord_tui: ${{ steps.scope.outputs.ord_tui }}
+      vscode_extension: ${{ steps.scope.outputs.vscode_extension }}
       pulumi: ${{ steps.scope.outputs.pulumi }}
       appliance_container: ${{ steps.scope.outputs.appliance_container }}
       tier: ${{ steps.scope.outputs.tier }}
@@ -357,6 +359,14 @@ jobs:
           fetch-depth: 1
       - name: Validate appliance Compose configuration
         run: docker compose -f deploy/appliance/docker-compose.yml config --quiet
+      - name: Lint and render appliance Helm chart
+        run: |
+          set -euo pipefail
+          helm lint deploy/helm/ordinality-appliance --set postgres.password=ci-lint-placeholder
+          helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set oidc.jwksUri=https://idp.example.com/.well-known/jwks.json \
+            --set oidc.jwksRefreshSecs=300 >/dev/null
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build appliance container image
@@ -432,44 +442,10 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        run: sleep 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        run: sleep 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -481,6 +457,9 @@ jobs:
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
@@ -582,12 +561,14 @@ jobs:
       - name: Save AWS-LC static prefix cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
+          key: ${{ steps.aws_lc_prefix.outputs.key }}
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true' && steps.prune_target_cache.outputs.should_save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -632,44 +613,12 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        run: sleep 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        run: sleep 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
         if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
@@ -681,6 +630,9 @@ jobs:
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
@@ -722,12 +674,14 @@ jobs:
       - name: Save target cache
         if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: Save cargo-deny advisory-db cache
         if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: ~/.cargo/advisory-dbs
           key: ${{ steps.cargo_deny_advisory_db_cache.outputs.cache-primary-key }}
@@ -776,44 +730,12 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        run: sleep 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        run: sleep 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Compute lane target cache hash
         id: lane_cache_key
         if: runner.environment == 'github-hosted'
@@ -831,6 +753,9 @@ jobs:
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
@@ -863,6 +788,7 @@ jobs:
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -1116,44 +1042,12 @@ jobs:
           SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
           SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
         run: scripts/sccache-probe.sh
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        run: sleep 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        run: sleep 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Prepare golden test key and sample fixtures
         id: prepare
         shell: bash
@@ -1435,8 +1329,8 @@ jobs:
 
   linux_verify_proof_action:
     name: check (linux verify-proof action)
-    needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true'
+    needs: [scope, linux_build]
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || needs.scope.outputs.linux_rust != 'true')"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -1447,14 +1341,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: Download Linux nextest archive
+        if: needs.scope.outputs.linux_rust == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-nextest-archive
+          path: ${{ runner.temp }}
+      - name: Extract prebuilt ord from Linux nextest archive
+        id: extract_ord
+        if: needs.scope.outputs.linux_rust == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          extract_dir="${RUNNER_TEMP}/ord-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C "$extract_dir" target/debug/ord
+          ord_bin="${extract_dir}/target/debug/ord"
+          chmod +x "$ord_bin"
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Extracted ord binary not found or not executable: $ord_bin" >&2
+            exit 1
+          fi
+          echo "bin=${ord_bin}" >> "$GITHUB_OUTPUT"
       - name: Setup pinned Rust toolchain
+        if: needs.scope.outputs.linux_rust != 'true'
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
+        if: needs.scope.outputs.linux_rust != 'true'
         uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
+        if: needs.scope.outputs.linux_rust != 'true'
         uses: ./actions/cargo-registry-cache
       - name: Configure mold
-        if: runner.environment == 'github-hosted'
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
         run: |
           if mold_path="$(command -v mold 2>/dev/null)"; then
             echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
@@ -1463,56 +1383,25 @@ jobs:
             echo "mold unavailable; using the default linker"
           fi
       - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
         continue-on-error: true
         uses: ./actions/export-gha-cache-env
       - name: Configure sccache
         id: sccache
+        if: needs.scope.outputs.linux_rust != 'true'
         env:
           SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
           SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
         run: scripts/sccache-probe.sh
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        run: sleep 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        run: sleep 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore verify-proof target cache
         id: verify_proof_target_cache
-        if: runner.environment == 'github-hosted'
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ord-verify-proof-target
@@ -1520,16 +1409,19 @@ jobs:
           restore-keys: |
             ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from verify-proof target cache
-        if: runner.environment == 'github-hosted' && steps.verify_proof_target_cache.outputs.cache-matched-key != ''
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && steps.verify_proof_target_cache.outputs.cache-matched-key != ''
         shell: bash
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo .
       - name: Prepare verify-proof target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/ord-verify-proof-target" --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"
       - name: Prepare bootstrap placeholder for source-build
         id: bootstrap
+        if: needs.scope.outputs.linux_rust != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1540,6 +1432,7 @@ jobs:
           echo "fixture-dir=$fixture_dir" >> "$GITHUB_OUTPUT"
       - name: Build ord via actions/verify-proof (source-build bootstrap)
         id: verify_source_bootstrap
+        if: needs.scope.outputs.linux_rust != 'true'
         continue-on-error: true
         uses: ./actions/verify-proof
         with:
@@ -1552,12 +1445,22 @@ jobs:
         id: prepare
         shell: bash
         env:
+          LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
+          PREBUILT_ORD_BIN: ${{ steps.extract_ord.outputs.bin }}
           FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"
+          if [[ "$LINUX_RUST" == "true" ]]; then
+            ord_bin="$PREBUILT_ORD_BIN"
+            smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/verify-proof-smoke.XXXXXX")"
+            fixture_dir="$(basename "$smoke_dir")"
+          else
+            ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"
+            fixture_dir="$FIXTURE_DIR"
+            smoke_dir="${GITHUB_WORKSPACE}/${fixture_dir}"
+          fi
           if [[ ! -x "$ord_bin" ]]; then
-            echo "Source-build bootstrap did not produce $ord_bin" >&2
+            echo "Expected ord binary at $ord_bin" >&2
             exit 1
           fi
           smoke_home="$RUNNER_TEMP/verify-proof-home"
@@ -1565,7 +1468,6 @@ jobs:
           rm -rf "$smoke_home" "$smoke_repo"
           mkdir -p "$smoke_home" "$smoke_repo"
 
-          smoke_dir="${GITHUB_WORKSPACE}/${FIXTURE_DIR}"
           rm -rf "$smoke_dir/bootstrap.ocp" "$smoke_dir/bootstrap-signers"
           (
             cd "$smoke_repo"
@@ -1585,9 +1487,76 @@ jobs:
           path.write_bytes(data)
           PY
 
-          echo "fixture-dir=$FIXTURE_DIR" >> "$GITHUB_OUTPUT"
+          {
+            echo "fixture-dir=$fixture_dir"
+            echo "ord-bin=$ord_bin"
+          } >> "$GITHUB_OUTPUT"
+      - name: Start local preview archive server
+        id: preview_server
+        if: needs.scope.outputs.linux_rust == 'true'
+        shell: bash
+        env:
+          ORD_BIN: ${{ steps.prepare.outputs.ord-bin }}
+        run: |
+          set -euo pipefail
+          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
+          stage="$RUNNER_TEMP/$pkg"
+          server_dir="$RUNNER_TEMP/verify-proof-preview-server"
+          rm -rf "$stage" "$server_dir" "$RUNNER_TEMP/ord-verify-proof-prebuilt"
+          mkdir -p "$stage" "$server_dir"
+          install -m 0755 "$ORD_BIN" "$stage/ord"
+          tar -C "$RUNNER_TEMP" -czf "$server_dir/${pkg}.tar.gz" "$pkg"
+          (
+            cd "$server_dir"
+            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+          )
+
+          port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
+          server_pid=$!
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 0.2
+          done
+          if [[ "$ready" -ne 1 ]]; then
+            kill "$server_pid" 2>/dev/null || true
+            echo "Local preview archive server failed to start on 127.0.0.1:${port}" >&2
+            exit 1
+          fi
+          {
+            echo "base-url=http://127.0.0.1:${port}"
+            echo "server-pid=$server_pid"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/verify-proof (prebuilt accepted path)
+        id: verify_prebuilt_accept
+        if: needs.scope.outputs.linux_rust == 'true'
+        uses: ./actions/verify-proof
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/valid.ocp
+          trust-anchors: ${{ steps.prepare.outputs.fixture-dir }}/signers
+          verify-attestation: "false"
+      - name: Run actions/verify-proof (prebuilt refused path)
+        id: verify_prebuilt_refuse
+        if: needs.scope.outputs.linux_rust == 'true'
+        continue-on-error: true
+        uses: ./actions/verify-proof
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/refused.ocp
+          trust-anchors: ${{ steps.prepare.outputs.fixture-dir }}/signers
+          verify-attestation: "false"
       - name: Run actions/verify-proof (accepted path)
         id: verify_accept
+        if: needs.scope.outputs.linux_rust != 'true'
         uses: ./actions/verify-proof
         with:
           files: ${{ steps.prepare.outputs.fixture-dir }}/valid.ocp
@@ -1597,6 +1566,7 @@ jobs:
           cache: "false"
       - name: Run actions/verify-proof (refused path)
         id: verify_refuse
+        if: needs.scope.outputs.linux_rust != 'true'
         continue-on-error: true
         uses: ./actions/verify-proof
         with:
@@ -1608,13 +1578,14 @@ jobs:
       - name: Verify accepted and refused action outcomes
         shell: bash
         env:
-          ACCEPT_STATUS: ${{ steps.verify_accept.outputs.status }}
-          ACCEPT_COUNT: ${{ steps.verify_accept.outputs.verified-count }}
-          ACCEPT_RESULTS: ${{ steps.verify_accept.outputs.results-json }}
-          REFUSE_OUTCOME: ${{ steps.verify_refuse.outcome }}
-          REFUSE_STATUS: ${{ steps.verify_refuse.outputs.status }}
-          REFUSE_COUNT: ${{ steps.verify_refuse.outputs.verified-count }}
-          REFUSE_RESULTS: ${{ steps.verify_refuse.outputs.results-json }}
+          LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
+          ACCEPT_STATUS: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_accept.outputs.status || steps.verify_accept.outputs.status }}
+          ACCEPT_COUNT: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_accept.outputs.verified-count || steps.verify_accept.outputs.verified-count }}
+          ACCEPT_RESULTS: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_accept.outputs.results-json || steps.verify_accept.outputs.results-json }}
+          REFUSE_OUTCOME: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_refuse.outcome || steps.verify_refuse.outcome }}
+          REFUSE_STATUS: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_refuse.outputs.status || steps.verify_refuse.outputs.status }}
+          REFUSE_COUNT: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_refuse.outputs.verified-count || steps.verify_refuse.outputs.verified-count }}
+          REFUSE_RESULTS: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_refuse.outputs.results-json || steps.verify_refuse.outputs.results-json }}
         run: |
           set -euo pipefail
           if [[ "$ACCEPT_STATUS" != "accepted" || "$ACCEPT_COUNT" != "1" ]]; then
@@ -1632,13 +1603,22 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$REFUSE_RESULTS" | jq -e 'length == 1 and .[0].status == "refused" and .[0].exit_code == 1 and .[0].result.schema == "pqvcs/proof-refusal/v1"' >/dev/null
+
+          if [[ "$LINUX_RUST" == "true" ]]; then
+            [[ -x "$RUNNER_TEMP/ord-verify-proof-prebuilt/ord" ]]
+            if [[ -e "$RUNNER_TEMP/ord-verify-proof-target" ]]; then
+              echo "Unexpected source build during prebuilt binary path." >&2
+              exit 1
+            fi
+          fi
       - name: Verify workflow-command and step-summary escaping for special filenames
         shell: bash
         env:
           FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
+          ORD_BIN: ${{ steps.prepare.outputs.ord-bin }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"
+          ord_bin="$ORD_BIN"
           special_dir="${FIXTURE_DIR}/special"
           mkdir -p "$special_dir"
           accepted_name=$'-n_ok%25:a,b|c`d`\n::warning::accepted-injected.ocp'
@@ -1752,12 +1732,18 @@ jobs:
           assert by_file[accepted_path]["status"] == "accepted" and by_file[accepted_path]["exit_code"] == 0
           assert by_file[refused_path]["status"] == "refused" and by_file[refused_path]["exit_code"] == 1
           PY
+      - name: Stop local preview archive server
+        if: always() && steps.preview_server.outputs.server-pid != ''
+        shell: bash
+        env:
+          SERVER_PID: ${{ steps.preview_server.outputs.server-pid }}
+        run: kill "$SERVER_PID" 2>/dev/null || true
       - name: Prune stale verify-proof target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo . --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"
       - name: Save verify-proof target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -1980,21 +1966,15 @@ jobs:
           lockfile: sidecars/sentry-telemetry/Cargo.lock
           key-prefix: sentry-sidecar-cargo-registry-packed
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Compute sidecar AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --cargo-lock sidecars/sentry-telemetry/Cargo.lock --cargo-toml sidecars/sentry-telemetry/Cargo.toml --cargo-config .cargo/config.toml --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore sidecar AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix-sidecar
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate sidecar AWS-LC static prefix
+      - name: Restore sidecar AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix-sidecar --cargo-lock sidecars/sentry-telemetry/Cargo.lock --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          prefix-path: ~/.cache/aws-lc-prefix-sidecar
+          cargo-lock: sidecars/sentry-telemetry/Cargo.lock
+          cargo-toml: sidecars/sentry-telemetry/Cargo.toml
+          cargo-config: .cargo/config.toml
       - name: Restore sidecar target cache
         id: sidecar_target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2005,6 +1985,9 @@ jobs:
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
       - name: Restore source mtimes from sidecar target cache
         if: steps.sidecar_target_cache.outputs.cache-matched-key != ''
         shell: bash
@@ -2029,13 +2012,13 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/aws-lc-prefix-sidecar
-          key: ${{ steps.aws_lc_key.outputs.key }}
+          key: ${{ steps.aws_lc_prefix.outputs.key }}
       - name: Prune stale sidecar target artifacts
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 scripts/prune-target-cache.py --target sidecars/sentry-telemetry/target --repo . --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json"
       - name: Save sidecar target cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -2046,9 +2029,126 @@ jobs:
         continue-on-error: true
         run: sccache --show-stats
 
+  linux_ord_tui:
+    name: check (linux ord-tui)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.ord_tui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Build ord CLI binary
+        shell: bash
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Validate ord-tui sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
+          cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
+          cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+          cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  linux_vscode_extension:
+    name: check (linux vscode extension)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.vscode_extension == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Restore npm cache
+        id: npm_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-${{ hashFiles('editors/vscode/package-lock.json') }}
+          restore-keys: |
+            node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-
+      - name: Build ord CLI binary
+        shell: bash
+        run: cargo build --locked -p pqvcs-cli --bin ord
+      - name: Test and package VS Code extension
+        working-directory: editors/vscode
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm test
+          npm run package
+          shopt -s nullglob
+          vsix_files=(ordinality-vscode-*.vsix)
+          if [[ "${#vsix_files[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one .vsix artifact, found ${#vsix_files[@]}" >&2
+            exit 1
+          fi
+          test -s "${vsix_files[0]}"
+          python3 -m zipfile -t "${vsix_files[0]}"
+      - name: Save npm cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.npm_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_vscode_extension, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -2087,6 +2187,8 @@ jobs:
           SCOPE_VERIFY_PROOF_ACTION: ${{ needs.scope.outputs.verify_proof_action }}
           SCOPE_ACTION_COLD: ${{ needs.scope.outputs.action_cold }}
           SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
+          SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}
+          SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}
           SCOPE_PULUMI: ${{ needs.scope.outputs.pulumi }}
           SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
@@ -2112,13 +2214,19 @@ jobs:
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT: ${{ needs.linux_verify_proof_action_cold.result }}
           LINUX_SENTRY_SIDECAR_RESULT: ${{ needs.linux_sentry_sidecar.result }}
+          LINUX_ORD_TUI_RESULT: ${{ needs.linux_ord_tui.result }}
+          LINUX_VSCODE_EXTENSION_RESULT: ${{ needs.linux_vscode_extension.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
           FULL_CI="${FULL_CI:-false}"
           SCOPE_ACTION_COLD="${SCOPE_ACTION_COLD:-false}"
+          SCOPE_ORD_TUI="${SCOPE_ORD_TUI:-false}"
+          SCOPE_VSCODE_EXTENSION="${SCOPE_VSCODE_EXTENSION:-false}"
+          LINUX_ORD_TUI_RESULT="${LINUX_ORD_TUI_RESULT:-skipped}"
+          LINUX_VSCODE_EXTENSION_RESULT="${LINUX_VSCODE_EXTENSION_RESULT:-skipped}"
           LINUX_SIGN_ACTION_COLD_RESULT="${LINUX_SIGN_ACTION_COLD_RESULT:-$LINUX_SIGN_ACTION_RESULT}"
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="${LINUX_VERIFY_PROOF_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROOF_ACTION_RESULT}"
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, pulumi=$SCOPE_PULUMI, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
@@ -2137,6 +2245,8 @@ jobs:
           echo "linux_verify_proof_action result: $LINUX_VERIFY_PROOF_ACTION_RESULT"
           echo "linux_verify_proof_action_cold result: $LINUX_VERIFY_PROOF_ACTION_COLD_RESULT"
           echo "linux_sentry_sidecar result: $LINUX_SENTRY_SIDECAR_RESULT"
+          echo "linux_ord_tui result: $LINUX_ORD_TUI_RESULT"
+          echo "linux_vscode_extension result: $LINUX_VSCODE_EXTENSION_RESULT"
           echo "prune_target_caches_dry_run result: $PRUNE_TARGET_CACHES_DRY_RUN_RESULT"
           if [[ "${EVENT_NAME:-}" == "pull_request" && "${EVENT_ACTION:-}" == "labeled" && !( "${IS_DRAFT:-}" == "false" && "${LABEL_NAME:-}" == "full-ci" ) ]]; then
             echo "verify=false" >> "${GITHUB_OUTPUT:-/dev/null}"
@@ -2308,6 +2418,34 @@ jobs:
               sentry_sidecar_ok=true
             fi
           fi
+          need_ord_tui=false
+          if [[ "$SCOPE_ORD_TUI" == "true" ]]; then
+            need_ord_tui=true
+          fi
+          ord_tui_ok=false
+          if [[ "$need_ord_tui" == "true" ]]; then
+            if [[ "$LINUX_ORD_TUI_RESULT" == "success" ]]; then
+              ord_tui_ok=true
+            fi
+          else
+            if [[ "$LINUX_ORD_TUI_RESULT" == "skipped" || "$LINUX_ORD_TUI_RESULT" == "success" ]]; then
+              ord_tui_ok=true
+            fi
+          fi
+          need_vscode_extension=false
+          if [[ "$SCOPE_VSCODE_EXTENSION" == "true" ]]; then
+            need_vscode_extension=true
+          fi
+          vscode_extension_ok=false
+          if [[ "$need_vscode_extension" == "true" ]]; then
+            if [[ "$LINUX_VSCODE_EXTENSION_RESULT" == "success" ]]; then
+              vscode_extension_ok=true
+            fi
+          else
+            if [[ "$LINUX_VSCODE_EXTENSION_RESULT" == "skipped" || "$LINUX_VSCODE_EXTENSION_RESULT" == "success" ]]; then
+              vscode_extension_ok=true
+            fi
+          fi
           need_linux_pulumi=false
           if [[ "$SCOPE_PULUMI" == "true" ]]; then
             need_linux_pulumi=true
@@ -2354,7 +2492,9 @@ jobs:
                   ( "$LINUX_SIGN_ACTION_COLD_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" ) &&
                   ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) &&
                   ( "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" ) &&
-                  ( "$LINUX_SENTRY_SIDECAR_RESULT" == "skipped" || "$LINUX_SENTRY_SIDECAR_RESULT" == "success" ) ]]; then
+                  ( "$LINUX_SENTRY_SIDECAR_RESULT" == "skipped" || "$LINUX_SENTRY_SIDECAR_RESULT" == "success" ) &&
+                  ( "$LINUX_ORD_TUI_RESULT" == "skipped" || "$LINUX_ORD_TUI_RESULT" == "success" ) &&
+                  ( "$LINUX_VSCODE_EXTENSION_RESULT" == "skipped" || "$LINUX_VSCODE_EXTENSION_RESULT" == "success" ) ]]; then
               echo "Linux checks were skipped for draft pull request."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -2417,7 +2557,9 @@ jobs:
                   ( "$LINUX_CLI_SMOKE_RESULT" == "skipped" || "$LINUX_CLI_SMOKE_RESULT" == "success" ) &&
                   "$sign_action_ok" == "true" &&
                   "$verify_proof_action_ok" == "true" &&
-                  "$sentry_sidecar_ok" == "true" ]]; then
+                  "$sentry_sidecar_ok" == "true" &&
+                  "$ord_tui_ok" == "true" &&
+                  "$vscode_extension_ok" == "true" ]]; then
               echo "Linux Rust checks were skipped because this run did not require Linux Rust checks."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -2454,6 +2596,12 @@ jobs:
             fi
             if [[ "$sentry_sidecar_ok" != "true" ]]; then
               echo "linux_sentry_sidecar failed, was cancelled, or did not complete (result=$LINUX_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
+            fi
+            if [[ "$ord_tui_ok" != "true" ]]; then
+              echo "linux_ord_tui failed, was cancelled, or did not complete (result=$LINUX_ORD_TUI_RESULT, required=$need_ord_tui)."
+            fi
+            if [[ "$vscode_extension_ok" != "true" ]]; then
+              echo "linux_vscode_extension failed, was cancelled, or did not complete (result=$LINUX_VSCODE_EXTENSION_RESULT, required=$need_vscode_extension)."
             fi
             exit 1
           fi
@@ -2517,6 +2665,14 @@ jobs:
           fi
           if [[ "$sentry_sidecar_ok" != "true" ]]; then
             echo "linux_sentry_sidecar failed, was cancelled, or did not complete (result=$LINUX_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
+            failed=1
+          fi
+          if [[ "$ord_tui_ok" != "true" ]]; then
+            echo "linux_ord_tui failed, was cancelled, or did not complete (result=$LINUX_ORD_TUI_RESULT, required=$need_ord_tui)."
+            failed=1
+          fi
+          if [[ "$vscode_extension_ok" != "true" ]]; then
+            echo "linux_vscode_extension failed, was cancelled, or did not complete (result=$LINUX_VSCODE_EXTENSION_RESULT, required=$need_vscode_extension)."
             failed=1
           fi
           if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" ]]; then
@@ -2648,48 +2804,12 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
         uses: ./actions/configure-windows-lld-link
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$env:GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -2701,6 +2821,9 @@ jobs:
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -2808,6 +2931,7 @@ jobs:
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true' && steps.prune_target_cache.outputs.should_save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -2881,48 +3005,10 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
         uses: ./actions/configure-windows-lld-link
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$env:GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -2934,6 +3020,9 @@ jobs:
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -2970,12 +3059,14 @@ jobs:
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: Save packed Cargo registry cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_registry_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: |
             ~/.cargo/registry/cache
@@ -2989,9 +3080,10 @@ jobs:
       - name: Save AWS-LC static prefix cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
+          key: ${{ steps.aws_lc_prefix.outputs.key }}
 
   windows_e5:
     name: check (windows E5)
@@ -3068,48 +3160,12 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
         uses: ./actions/configure-windows-lld-link
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$env:GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Compute lane target cache hash
         id: lane_cache_key
         if: runner.environment == 'github-hosted'
@@ -3128,6 +3184,9 @@ jobs:
             rust-target-E5-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-E5-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-E5-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-E5-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-E5-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-E5-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -3157,6 +3216,7 @@ jobs:
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -3241,48 +3301,12 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
         uses: ./actions/configure-windows-lld-link
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$env:GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Compute lane target cache hash
         id: lane_cache_key
         if: runner.environment == 'github-hosted'
@@ -3301,6 +3325,9 @@ jobs:
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-FaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -3406,6 +3433,7 @@ jobs:
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true' && steps.prune_target_cache.outputs.should_save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -3553,48 +3581,12 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
         uses: ./actions/configure-windows-lld-link
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$env:GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Compute lane target cache hash
         id: lane_cache_key
         if: runner.environment == 'github-hosted'
@@ -3613,6 +3605,9 @@ jobs:
             rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-NoDefaultTests-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -3718,6 +3713,7 @@ jobs:
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true' && steps.prune_target_cache.outputs.should_save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
@@ -3932,23 +3928,15 @@ jobs:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure lld-link
         uses: ./actions/configure-windows-lld-link
-      - name: Compute sidecar AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py cache-key --cargo-lock sidecars/sentry-telemetry/Cargo.lock --cargo-toml sidecars/sentry-telemetry/Cargo.toml --cargo-config .cargo/config.toml --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$env:GITHUB_OUTPUT"
-      - name: Restore sidecar AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix-sidecar
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate sidecar AWS-LC static prefix
+      - name: Restore sidecar AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix-sidecar --cargo-lock sidecars/sentry-telemetry/Cargo.lock --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          prefix-path: ~/.cache/aws-lc-prefix-sidecar
+          cargo-lock: sidecars/sentry-telemetry/Cargo.lock
+          cargo-toml: sidecars/sentry-telemetry/Cargo.toml
+          cargo-config: .cargo/config.toml
       - name: Restore sidecar target cache
         id: sidecar_target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3959,6 +3947,9 @@ jobs:
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
             sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/sentry-telemetry/Cargo.lock') }}-
+            sentry-sidecar-target-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
       - name: Restore source mtimes from sidecar target cache
         if: steps.sidecar_target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -3984,13 +3975,13 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/aws-lc-prefix-sidecar
-          key: ${{ steps.aws_lc_key.outputs.key }}
+          key: ${{ steps.aws_lc_prefix.outputs.key }}
       - name: Prune stale sidecar target artifacts
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: python scripts/prune-target-cache.py --target sidecars/sentry-telemetry/target --repo . --marker "$env:RUNNER_TEMP\sidecar-target-cache-marker.json" --max-age-days 1
       - name: Save sidecar target cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
@@ -4075,48 +4066,12 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
         uses: ./actions/configure-windows-lld-link
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$env:GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: Start-Sleep -Seconds 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        shell: pwsh
-        run: python scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$env:GITHUB_ENV" --github-output "$env:GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -4128,6 +4083,9 @@ jobs:
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
@@ -4640,44 +4598,10 @@ jobs:
           SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
           SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
         run: scripts/sccache-probe.sh
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        run: sleep 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        run: sleep 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
+      - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -4689,6 +4613,9 @@ jobs:
             rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
         if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
@@ -4729,412 +4656,6 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
-      - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            prune_args+=(--dry-run)
-          fi
-          python3 scripts/prune-target-cache.py "${prune_args[@]}"
-      - name: Extract AWS-LC static prefix
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
-        run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
-      - name: Save AWS-LC static prefix cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        run: sccache --show-stats
-
-  macos_clippy:
-    name: check (macos clippy)
-    needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
-      ORD_BUILD_COMMIT: static-check
-      MACOS_TESTED_PACKAGES: >-
-        -p pqvcs-path-guard
-        -p pqvcs-kernel
-        -p pqvcs-keystore
-        -p pqvcs-sign
-        -p pqvcs-cli-core
-        -p pqvcs-cli-wc
-        -p pqvcs-cli-git
-        -p pqvcs-cli-runtime
-        -p pqvcs-cli-hosted
-        -p pqvcs-cli-engine
-        -p pqvcs-cli-proof
-        -p pqvcs-cli-rehearse
-        -p pqvcs-cli-agent
-        -p pqvcs-cli-inspect
-        -p pqvcs-cli-mutate
-        -p pqvcs-cli
-        -p pqvcs-wire
-        -p pqvcs-wire-proofs
-        -p pqvcs-proof-verifier
-        -p pqvcs-hosted-client
-        -p pqvcs-test-git-shim
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        run: sleep 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        run: sleep 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
-      - name: Restore target cache
-        id: target_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
-          restore-keys: |
-            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Restore source mtimes from target cache
-        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
-        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
-      - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        run: |
-          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
-          rm -f "$active_units"
-          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
-          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
-      - name: Lint tested crates with clippy on Apple Silicon macOS
-        run: |
-          read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
-          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
-            cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
-          else
-            cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples -- -D warnings
-            cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
-          fi
-      - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            prune_args+=(--dry-run)
-          fi
-          python3 scripts/prune-target-cache.py "${prune_args[@]}"
-      - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
-
-  macos_secondary:
-    name: check (macos ${{ matrix.lane }})
-    needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true') && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')
-    runs-on: macos-15
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        lane: ${{ fromJSON(needs.scope.outputs.macos_secondary_lanes || '[]') }}
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
-      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
-      - name: Setup CI tools
-        uses: ./actions/setup-ci-tools
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        run: sleep 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        run: sleep 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
-      - name: Compute lane target cache hash
-        id: lane_cache_key
-        if: runner.environment == 'github-hosted'
-        run: |
-          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --lane-cache-hash "${{ matrix.lane }}")"
-          echo "manifest_hash=${hash}" >> "$GITHUB_OUTPUT"
-      - name: Restore target cache
-        id: target_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.lane_cache_key.outputs.manifest_hash }}-${{ needs.scope.outputs.cache_bucket }}
-          restore-keys: |
-            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Restore source mtimes from target cache
-        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
-        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
-      - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        run: |
-          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
-          rm -f "$active_units"
-          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
-          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
-      - name: Test interim backend (--no-default-features)
-        if: matrix.lane == 'NoDefaultBackend'
-        run: |
-          cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)'
-          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration >> "$CARGO_ACTIVE_UNITS_FILE"
-          fi
-      - name: Test fault injection (pqvcs-cli)
-        if: matrix.lane == 'FaultInjection'
-        run: |
-          cargo nextest run --locked --profile ci -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
-          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
-          fi
-      - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
-          if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            prune_args+=(--dry-run)
-          fi
-          python3 scripts/prune-target-cache.py "${prune_args[@]}"
-      - name: Save target cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: ${{ steps.target_cache.outputs.cache-primary-key }}
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        run: sccache --show-stats
-
-  macos_shard:
-    name: check (macos shard ${{ matrix.shard }})
-    needs: [scope, macos_build]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
-    runs-on: macos-15
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    env:
-      CARGO_INCREMENTAL: 0
-      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-      - name: Download macOS nextest archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: macos-nextest-archive
-          path: ${{ runner.temp }}
-      - name: Activate bundled cargo-nextest
-        run: |
-          mkdir -p "${RUNNER_TEMP}/ci-bin"
-          cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
-          chmod +x "${RUNNER_TEMP}/ci-bin/cargo-nextest"
-          echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
-          "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
-      - name: Compute weighted macOS shard filter (shard ${{ matrix.shard }}/4)
-        run: |
-          python3 scripts/automation/macos_weighted_shard.py \
-            --test-list-json "${RUNNER_TEMP}/macos-nextest-list.json" \
-            --weights-file .config/linux-shard-weights.json \
-            --shard "${{ matrix.shard }}" \
-            --shard-count 4 \
-            --base-config .config/nextest.toml \
-            --output-config "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml"
-      - name: Test CLI, colocation, wire, and proof crates (default features, shard ${{ matrix.shard }}/4)
-        run: |
-          cargo-nextest nextest run \
-            --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
-            --workspace-remap . \
-            --config-file "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml" \
-            --profile ci-weighted-shard
-
-  macos_extra_checks:
-    name: check (macos extra checks)
-    needs: [scope, macos_build]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
-      - name: Setup CI tools
-        uses: ./actions/setup-ci-tools
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 2)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        run: sleep 5
-      - name: Restore AWS-LC static prefix cache (retry 1)
-        id: aws_lc_cache_retry_1
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Wait before retrying AWS-LC static prefix cache restore (attempt 3)
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        run: sleep 10
-      - name: Restore AWS-LC static prefix cache (retry 2)
-        id: aws_lc_cache_retry_2
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit != 'true' && steps.aws_lc_cache_retry_1.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
       - name: Restore Homebrew Bash 4+ cache
         id: homebrew_bash_cache
         if: runner.environment == 'github-hosted'
@@ -5179,47 +4700,13 @@ jobs:
             /opt/homebrew/opt/ncurses
             /opt/homebrew/Cellar/ncurses
           key: ${{ steps.homebrew_bash_cache.outputs.cache-primary-key }}
-      - name: Download macOS nextest archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: macos-nextest-archive
-          path: ${{ runner.temp }}
-      - name: Extract prebuilt pqvcs-sign and ord from macOS nextest archive
-        run: |
-          set -euo pipefail
-          extract_dir="${RUNNER_TEMP}/macos-smoke-extract"
-          rm -rf "$extract_dir"
-          mkdir -p "$extract_dir"
-          archive_path="${RUNNER_TEMP}/macos-nextest-archive.tar.zst"
-          extracted=0
-          if command -v zstd >/dev/null 2>&1; then
-            if zstd -dc "$archive_path" | tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord 2>/dev/null; then
-              extracted=1
-            fi
-          elif tar -xf "$archive_path" -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord 2>/dev/null; then
-            extracted=1
-          fi
-          if [[ "$extracted" -ne 1 || ! -x "$extract_dir/target/debug/pqvcs-sign" || ! -x "$extract_dir/target/debug/ord" ]]; then
-            cargo-nextest nextest list \
-              --archive-file "$archive_path" \
-              --extract-to "$extract_dir" \
-              --workspace-remap . >/dev/null
-          fi
-          sign_bin="$extract_dir/target/debug/pqvcs-sign"
-          ord_bin="$extract_dir/target/debug/ord"
-          if [[ ! -x "$sign_bin" ]]; then
-            echo "Expected prebuilt pqvcs-sign binary in macOS nextest archive at $sign_bin" >&2
-            exit 1
-          fi
-          if [[ ! -x "$ord_bin" ]]; then
-            echo "Expected prebuilt ord binary in macOS nextest archive at $ord_bin" >&2
-            exit 1
-          fi
-          echo "MACOS_SMOKE_SIGN_BIN=${sign_bin}" >> "$GITHUB_ENV"
-          echo "MACOS_SMOKE_ORD_BIN=${ord_bin}" >> "$GITHUB_ENV"
       - name: Smoke-test pqvcs-sign locally on macOS
         run: |
-          sign_bin="$MACOS_SMOKE_SIGN_BIN"
+          sign_bin="${PWD}/target/debug/pqvcs-sign"
+          if [[ ! -x "$sign_bin" ]]; then
+            echo "Expected prebuilt pqvcs-sign binary at $sign_bin" >&2
+            exit 1
+          fi
           onramp_bash=""
           for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash "$(command -v bash)"; do
             [[ -n "$candidate" && -x "$candidate" ]] || continue
@@ -5299,7 +4786,11 @@ jobs:
           fi
           command -v jq >/dev/null 2>&1 || { echo "jq is required to smoke-test actions/verify-proof on macOS." >&2; exit 1; }
 
-          ord_bin="$MACOS_SMOKE_ORD_BIN"
+          ord_bin="${PWD}/target/debug/ord"
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Expected prebuilt ord binary at $ord_bin" >&2
+            exit 1
+          fi
           tmp_verify="$(mktemp -d)"
           trap 'rm -rf "$tmp_verify"' EXIT
           smoke_home="$tmp_verify/home"
@@ -5405,14 +4896,296 @@ jobs:
       - name: Test pqvcs-sign (--features https-transport)
         run: |
           cargo nextest run --locked --profile ci -p pqvcs-sign --features https-transport --lib --test integration
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
+      - name: Prune stale target artifacts
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
+      - name: Extract AWS-LC static prefix
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
+      - name: Save AWS-LC static prefix cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ~/.cache/aws-lc-prefix
+          key: ${{ steps.aws_lc_prefix.outputs.key }}
+      - name: Save target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target
+          key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
+  macos_clippy:
+    name: check (macos clippy)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
+      MACOS_TESTED_PACKAGES: >-
+        -p pqvcs-path-guard
+        -p pqvcs-kernel
+        -p pqvcs-keystore
+        -p pqvcs-sign
+        -p pqvcs-cli-core
+        -p pqvcs-cli-wc
+        -p pqvcs-cli-git
+        -p pqvcs-cli-runtime
+        -p pqvcs-cli-hosted
+        -p pqvcs-cli-engine
+        -p pqvcs-cli-proof
+        -p pqvcs-cli-rehearse
+        -p pqvcs-cli-agent
+        -p pqvcs-cli-inspect
+        -p pqvcs-cli-mutate
+        -p pqvcs-cli
+        -p pqvcs-wire
+        -p pqvcs-wire-proofs
+        -p pqvcs-proof-verifier
+        -p pqvcs-hosted-client
+        -p pqvcs-test-git-shim
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosclippy-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
+      - name: Lint tested crates with clippy on Apple Silicon macOS
+        run: |
+          read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
+          else
+            cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples -- -D warnings
+            cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
+          fi
+      - name: Prune stale target artifacts
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
+      - name: Save target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target
+          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+
+  macos_secondary:
+    name: check (macos ${{ matrix.lane }})
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true') && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true')
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(needs.scope.outputs.macos_secondary_lanes || '[]') }}
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted'
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Compute lane target cache hash
+        id: lane_cache_key
+        if: runner.environment == 'github-hosted'
+        run: |
+          hash="$(python3 scripts/ci-scope-graph.py --repo-root . --lane-cache-hash "${{ matrix.lane }}")"
+          echo "manifest_hash=${hash}" >> "$GITHUB_OUTPUT"
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.lane_cache_key.outputs.manifest_hash }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macos${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
+      - name: Test interim backend (--no-default-features)
+        if: matrix.lane == 'NoDefaultBackend'
+        run: |
+          cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)'
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test unit_backend --test backend_integration >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
+      - name: Test fault injection (pqvcs-cli)
+        if: matrix.lane == 'FaultInjection'
+        run: |
+          cargo nextest run --locked --profile ci -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
+      - name: Prune stale target artifacts
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
+      - name: Save target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target
+          key: ${{ steps.target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  macos_shard:
+    name: check (macos shard ${{ matrix.shard }})
+    needs: [scope, macos_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      CARGO_INCREMENTAL: 0
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download macOS nextest archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-nextest-archive
+          path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ci-bin"
+          cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          chmod +x "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
+      - name: Compute weighted macOS shard filter (shard ${{ matrix.shard }}/4)
+        run: |
+          python3 scripts/automation/macos_weighted_shard.py \
+            --test-list-json "${RUNNER_TEMP}/macos-nextest-list.json" \
+            --weights-file .config/linux-shard-weights.json \
+            --shard "${{ matrix.shard }}" \
+            --shard-count 4 \
+            --base-config .config/nextest.toml \
+            --output-config "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml"
+      - name: Test CLI, colocation, wire, and proof crates (default features, shard ${{ matrix.shard }}/4)
+        run: |
+          cargo-nextest nextest run \
+            --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
+            --workspace-remap . \
+            --config-file "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml" \
+            --profile ci-weighted-shard
+
   macos:
     name: check (macos apple silicon)
-    needs: [scope, macos_build, macos_clippy, macos_shard, macos_extra_checks, macos_secondary]
+    needs: [scope, macos_build, macos_clippy, macos_shard, macos_secondary]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -5445,14 +5218,12 @@ jobs:
           MACOS_BUILD_RESULT: ${{ needs.macos_build.result }}
           MACOS_CLIPPY_RESULT: ${{ needs.macos_clippy.result }}
           MACOS_SHARD_RESULT: ${{ needs.macos_shard.result }}
-          MACOS_EXTRA_CHECKS_RESULT: ${{ needs.macos_extra_checks.result }}
           MACOS_SECONDARY_RESULT: ${{ needs.macos_secondary.result }}
         run: |
           echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, macos_rust=$SCOPE_MACOS_RUST, macos_specific=$SCOPE_MACOS_SPECIFIC, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, lanes=$MACOS_SECONDARY_LANES, event=$EVENT_NAME, full_ci=$FULL_CI)"
           echo "macos_build result: $MACOS_BUILD_RESULT"
           echo "macos_clippy result: $MACOS_CLIPPY_RESULT"
           echo "macos_shard result: $MACOS_SHARD_RESULT"
-          echo "macos_extra_checks result: $MACOS_EXTRA_CHECKS_RESULT"
           echo "macos_secondary result: $MACOS_SECONDARY_RESULT"
           if [[ "${EVENT_NAME:-}" == "pull_request" && "${EVENT_ACTION:-}" == "labeled" && !( "${IS_DRAFT:-}" == "false" && "${LABEL_NAME:-}" == "full-ci" ) ]]; then
             if [[ "${IS_DRAFT:-}" == "true" ]]; then
@@ -5543,7 +5314,6 @@ jobs:
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
               echo "macOS checks were skipped for draft pull request."
               exit 0
@@ -5554,21 +5324,19 @@ jobs:
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
               echo "macOS Rust checks were skipped because this run did not require macOS Rust checks."
               exit 0
             fi
-            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, shard=$MACOS_SHARD_RESULT, extra_checks=$MACOS_EXTRA_CHECKS_RESULT, secondary=$MACOS_SECONDARY_RESULT)."
+            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT)."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   "$MACOS_CLIPPY_RESULT" == "success" &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                  ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
-              echo "macOS clippy passed; build, shard, extra_checks, and secondary lanes skipped on non-full-ci pull request."
+              echo "macOS clippy passed; build, shard, and secondary lanes skipped on non-full-ci pull request."
               exit 0
             fi
             echo "Non-full-ci pull request had unexpected macOS job result."
@@ -5588,8 +5356,7 @@ jobs:
           for pair in \
             "macos_build:$MACOS_BUILD_RESULT" \
             "macos_clippy:$MACOS_CLIPPY_RESULT" \
-            "macos_shard:$MACOS_SHARD_RESULT" \
-            "macos_extra_checks:$MACOS_EXTRA_CHECKS_RESULT"; do
+            "macos_shard:$MACOS_SHARD_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then

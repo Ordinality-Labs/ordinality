@@ -9,6 +9,7 @@ on:
       - '.github/ISSUE_TEMPLATE/**'
       - 'docs/github-storefront-and-branch-hygiene.md'
       - 'scripts/automation/storefront_audit.py'
+      - 'scripts/automation/storefront_drift_issue.py'
       - '.github/workflows/storefront-drift.yml'
   schedule:
     - cron: '23 6 * * *'
@@ -51,7 +52,16 @@ jobs:
             --max-branches "${MAX_BRANCHES}" \
             --max-open-bot-prs "${MAX_OPEN_BOT_PRS}" \
             --branch-report-dir storefront-branch-report \
+            --json-report storefront-audit-result/audit-result.json \
             --step-summary "${GITHUB_STEP_SUMMARY}"
+      - name: Upload read-only audit JSON report
+        if: always() && hashFiles('storefront-audit-result/audit-result.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: storefront-drift-audit-result
+          path: storefront-audit-result/audit-result.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload read-only dry-run branch candidate summary
         if: always() && hashFiles('storefront-branch-report/summary.md') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -60,3 +70,33 @@ jobs:
           path: storefront-branch-report/
           if-no-files-found: ignore
           retention-days: 14
+
+  drift-alert:
+    name: Reconcile deduplicated drift tracking issue
+    needs: storefront-drift
+    if: always() && (needs.storefront-drift.result == 'success' || needs.storefront-drift.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download storefront drift audit JSON report
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: storefront-drift-audit-result
+          path: storefront-audit-result
+      - name: Create, update, or close deduplicated tracking issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/automation/storefront_drift_issue.py \
+            --audit-json storefront-audit-result/audit-result.json \
+            --allow-missing \
+            --repo "${GITHUB_REPOSITORY}" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --step-summary "${GITHUB_STEP_SUMMARY}"

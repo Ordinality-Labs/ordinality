@@ -3,7 +3,7 @@ use crate::env::EnvGuard;
 use crate::keys::{AgentCredentials, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use crate::term::Presentation;
 use pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR;
-use std::io::Cursor;
+use std::io::{self, Cursor};
 
 struct PanicReader;
 impl io::Read for PanicReader {

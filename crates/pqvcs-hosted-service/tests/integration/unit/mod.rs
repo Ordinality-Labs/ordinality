@@ -1,6 +1,8 @@
 //! Consolidated unit tests relocated from `src/`.
 
 mod appliance;
+mod appliance_jwks_rotation;
+mod appliance_oidc_concurrency;
 mod appliance_oidc_pruning;
 mod daemon_backup;
 mod daemon_config;

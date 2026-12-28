@@ -17,6 +17,9 @@ use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_kernel::crypto::keys::Profile;
+use pqvcs_kernel::error::KernelError;
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::PackIndexIssue;
 
 use self::repair::RepairSummary;
 use super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
@@ -30,6 +33,7 @@ use crate::keys::ensure_key_store_outside_repo;
 use crate::prefs::{global_preferences_path, LayeredPreferences, PrefKey};
 use crate::repo::{LockProbeStatus, Repo};
 use crate::term::Style;
+use pqvcs_cli_runtime::term::ProgressReporter;
 
 /// Payload schema identifier inside the `ordinality.cli.v1` envelope.
 pub(crate) const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
@@ -97,21 +101,33 @@ pub(crate) struct DoctorSnapshot {
     pub(crate) git_unavailable: Option<&'static str>,
     pub(crate) opened_repo: Option<Repo>,
     pub(crate) repo_open_error: Option<String>,
+    pub(crate) pack_index_issues: Vec<PackIndexIssue>,
 }
 
 /// Collects strictly read-only, non-blocking environment and repository
 /// diagnostics via [`Repo::open_read_only_nonblocking`].
-pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
+pub(crate) fn collect_diagnostics(
+    ctx: &RunContext,
+    mut progress: Option<&mut ProgressReporter<'_>>,
+) -> DoctorSnapshot {
     let presentation = ctx.presentation();
     let work_dir = ctx.repo_dir();
-    presentation.verbose(&format!(
-        "running doctor in {}",
-        escape(work_dir.as_os_str().as_encoded_bytes())
-    ));
+    if presentation.is_verbose() {
+        if let Some(p) = progress.as_deref_mut() {
+            p.clear();
+        }
+        presentation.verbose(&format!(
+            "running doctor in {}",
+            escape(work_dir.as_os_str().as_encoded_bytes())
+        ));
+    }
 
     let mut checks = Vec::with_capacity(4);
 
     // 1. Device key store check.
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("checking device key store...");
+    }
     let key_store = match ctx.key_store() {
         Ok(store) => {
             let dir_display = escape(store.dir().as_os_str().as_encoded_bytes());
@@ -161,7 +177,11 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
     let mut orphan_report: Option<OrphanReport> = None;
     let mut lock_status_out: Option<LockProbeStatus> = None;
     let mut repo_open_error: Option<String> = None;
+    let mut pack_index_issues: Vec<PackIndexIssue> = Vec::new();
 
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("opening repository...");
+    }
     match Repo::open_read_only_nonblocking(work_dir) {
         Err(CliError::NoRepository) => {
             checks.push(DoctorCheck {
@@ -179,7 +199,7 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
                 Some(store) => ensure_key_store_outside_repo(repo.root(), store).map(|_| ()),
                 None => Ok(()),
             };
-            match (key_outside, super::open_index_read_only(&repo)) {
+            match (key_outside, super::open_index_read_only_uncached(&repo)) {
                 (Err(err), _) => {
                     checks.push(DoctorCheck {
                         name: "repository",
@@ -188,62 +208,146 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
                     });
                 }
                 (Ok(()), Err(err)) => {
+                    let message = if matches!(err, CliError::Kernel(KernelError::Corrupt { .. })) {
+                        format!(
+                            "repository at {root_display}: {err}; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                        )
+                    } else {
+                        format!("repository at {root_display}: {err}")
+                    };
                     checks.push(DoctorCheck {
                         name: "repository",
                         status: CheckStatus::Error,
-                        message: format!("repository at {root_display}: {err}"),
+                        message,
                     });
                 }
-                (Ok(()), Ok(idx)) => {
-                    let profile = match repo.config().profile {
-                        Profile::Default => "default",
-                        Profile::Strict => "strict",
-                    };
-                    let hash = repo.config().hash.name();
-                    let ops = idx.ops().len();
-                    checks.push(DoctorCheck {
-                        name: "repository",
-                        status: CheckStatus::Ok,
-                        message: format!(
-                            "healthy at {root_display} (profile={profile}, hash={hash}, ops={ops})"
-                        ),
-                    });
-                    match orphan::scan_repo(&repo, &idx, lock_status) {
-                        Ok(report) => {
-                            match &report.metadata_status {
-                                WorkingCopyMetadataStatus::Ok => {}
-                                WorkingCopyMetadataStatus::Warn(msg) => {
-                                    checks.push(DoctorCheck {
-                                        name: "working_copy_cache",
-                                        status: CheckStatus::Warn,
-                                        message: format!(
-                                            "{msg}; will compact automatically on next save, or run 'ord verify --repair'"
-                                        ),
-                                    });
+                (Ok(()), Ok(idx)) => match idx.ops().first() {
+                    None => {
+                        checks.push(DoctorCheck {
+                            name: "repository",
+                            status: CheckStatus::Error,
+                            message: format!(
+                                "repository at {root_display}: operation log is empty (missing INIT operation); run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                            ),
+                        });
+                    }
+                    Some(first) if first.op_type != op_type::INIT => {
+                        checks.push(DoctorCheck {
+                            name: "repository",
+                            status: CheckStatus::Error,
+                            message: format!(
+                                "repository at {root_display}: first operation in log is not INIT; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                            ),
+                        });
+                    }
+                    Some(_) => {
+                        let profile = match repo.config().profile {
+                            Profile::Default => "default",
+                            Profile::Strict => "strict",
+                        };
+                        let hash = repo.config().hash.name();
+                        let ops = idx.ops().len();
+                        let pack_check_ok = match repo.store().inspect_pack_indexes() {
+                            Ok(issues) if issues.is_empty() => true,
+                            Ok(issues) => {
+                                let details: Vec<String> = issues
+                                    .iter()
+                                    .map(super::verify_repair_pack::format_pack_issue)
+                                    .collect();
+                                checks.push(DoctorCheck {
+                                    name: "repository",
+                                    status: CheckStatus::Error,
+                                    message: format!(
+                                        "pack index issue(s) detected at {root_display} (profile={profile}, hash={hash}, ops={ops})"
+                                    ),
+                                });
+                                checks.push(DoctorCheck {
+                                    name: "pack_indexes",
+                                    status: CheckStatus::Error,
+                                    message: format!(
+                                        "{}; run 'ord doctor --fix --dry-run' or 'ord doctor --fix --yes' (or 'ord verify --repair') to rebuild pack index(es)",
+                                        details.join("; ")
+                                    ),
+                                });
+                                pack_index_issues = issues;
+                                false
+                            }
+                            Err(err) => {
+                                checks.push(DoctorCheck {
+                                    name: "repository",
+                                    status: CheckStatus::Error,
+                                    message: format!(
+                                        "pack index inspection failed at {root_display} (profile={profile}, hash={hash}, ops={ops})"
+                                    ),
+                                });
+                                checks.push(DoctorCheck {
+                                    name: "pack_indexes",
+                                    status: CheckStatus::Error,
+                                    message: err.to_string(),
+                                });
+                                false
+                            }
+                        };
+                        if pack_check_ok {
+                            checks.push(DoctorCheck {
+                                name: "repository",
+                                status: CheckStatus::Ok,
+                                message: format!(
+                                    "healthy at {root_display} (profile={profile}, hash={hash}, ops={ops})"
+                                ),
+                            });
+                        }
+                        match orphan::scan_repo(&repo, &idx, lock_status, progress.as_deref_mut()) {
+                            Ok(report) => {
+                                match &report.metadata_status {
+                                    WorkingCopyMetadataStatus::Ok => {}
+                                    WorkingCopyMetadataStatus::Warn(msg) => {
+                                        checks.push(DoctorCheck {
+                                            name: "working_copy_cache",
+                                            status: CheckStatus::Warn,
+                                            message: format!(
+                                                "{msg}; will compact automatically on next save, or run 'ord verify --repair'"
+                                            ),
+                                        });
+                                    }
+                                    WorkingCopyMetadataStatus::Error(msg) => {
+                                        checks.push(DoctorCheck {
+                                            name: "working_copy_cache",
+                                            status: CheckStatus::Error,
+                                            message: format!(
+                                                "{msg}; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                                            ),
+                                        });
+                                    }
                                 }
-                                WorkingCopyMetadataStatus::Error(msg) => {
+                                orphan_report = Some(report);
+                            }
+                            Err(CliError::Kernel(KernelError::PackIndex { path, reason })) => {
+                                if pack_index_issues.is_empty() {
                                     checks.push(DoctorCheck {
-                                        name: "working_copy_cache",
+                                        name: "pack_indexes",
                                         status: CheckStatus::Error,
                                         message: format!(
-                                            "{msg}; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                                            "corrupt pack index {}: {reason}; run 'ord doctor --fix' or 'ord verify --repair'",
+                                            escape(path.as_os_str().as_encoded_bytes())
                                         ),
                                     });
                                 }
                             }
-                            orphan_report = Some(report);
-                        }
-                        Err(err) => {
-                            checks.push(DoctorCheck {
-                                name: "working_copy_cache",
-                                status: CheckStatus::Error,
-                                message: format!(
-                                    "{err}; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
-                                ),
-                            });
+                            Err(CliError::Kernel(KernelError::NotFound(_)))
+                                if !pack_index_issues.is_empty() => {}
+                            Err(err) => {
+                                checks.push(DoctorCheck {
+                                    name: "working_copy_cache",
+                                    status: CheckStatus::Error,
+                                    message: format!(
+                                        "{err}; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                                    ),
+                                });
+                            }
                         }
                     }
-                }
+                },
             }
             opened_repo = Some(repo);
         }
@@ -263,10 +367,16 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
     if presentation.is_verbose()
         && let Ok(path) = global_preferences_path()
     {
+        if let Some(p) = progress.as_deref_mut() {
+            p.clear();
+        }
         presentation.verbose(&format!(
             "global preferences path: {}",
             escape(path.as_os_str().as_encoded_bytes())
         ));
+    }
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("loading preferences...");
     }
     match LayeredPreferences::load(discovered_repo_dir.as_deref()) {
         Ok(layered) => {
@@ -295,6 +405,9 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
     }
 
     // 4. Git binary and colocation check.
+    if let Some(p) = progress {
+        p.phase("probing git installation...");
+    }
     let git_search_dir = opened_repo.as_ref().map_or(work_dir, |repo| repo.root());
     let mut git_version = None;
     let mut git_unavailable = None;
@@ -341,6 +454,7 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
         git_unavailable,
         opened_repo,
         repo_open_error,
+        pack_index_issues,
     }
 }
 
@@ -350,7 +464,9 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.fix {
         return repair::run_fix(args, ctx);
     }
-    let snapshot = collect_diagnostics(ctx);
+    let mut progress = ProgressReporter::new(ctx);
+    let snapshot = collect_diagnostics(ctx, Some(&mut progress));
+    progress.finish();
     emit_report(ctx, &snapshot, None, args.strict)
 }
 
@@ -424,8 +540,9 @@ fn emit_report(
     if let Some(summary) = repair_summary {
         out.push_str(&summary.render_human());
     }
+    let repaired_count = repair_summary.map_or(0, RepairSummary::repaired_count);
     if let Some(report) = orphan_report {
-        out.push_str(&render(report, env_healthy, style));
+        out.push_str(&render(report, env_healthy, repaired_count, style));
     } else if !env_healthy {
         let _ = writeln!(
             out,
@@ -460,9 +577,30 @@ fn emit_report(
     }
 }
 
+fn write_inspection_banner(out: &mut String, repaired_count: usize, style: Style) {
+    if repaired_count == 0 {
+        let _ = writeln!(
+            out,
+            "{} repository inspected read-only; no files or metadata were modified",
+            style.dim("kept:"),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "{} applied {repaired_count} repair(s); follow-up scan ran read-only",
+            style.dim("repaired:"),
+        );
+    }
+}
+
 /// Renders the human-readable `ord doctor` orphan report following R11 guidance
 /// (what happened, what was kept, what to do next).
-pub(crate) fn render(report: &OrphanReport, env_healthy: bool, style: Style) -> String {
+pub(crate) fn render(
+    report: &OrphanReport,
+    env_healthy: bool,
+    repaired_count: usize,
+    style: Style,
+) -> String {
     let mut out = String::new();
     let root_display = escape(report.root.as_os_str().as_encoded_bytes());
     let styled_root = style.path(&root_display);
@@ -480,11 +618,7 @@ pub(crate) fn render(report: &OrphanReport, env_healthy: bool, style: Style) -> 
                 style.conflict("doctor: unhealthy"),
             );
         }
-        let _ = writeln!(
-            out,
-            "{} repository inspected read-only; no files or metadata were modified",
-            style.dim("kept:"),
-        );
+        write_inspection_banner(&mut out, repaired_count, style);
         return out;
     }
 
@@ -503,11 +637,7 @@ pub(crate) fn render(report: &OrphanReport, env_healthy: bool, style: Style) -> 
             style.conflict("doctor: unhealthy"),
         );
     }
-    let _ = writeln!(
-        out,
-        "{} repository inspected read-only; no files or metadata were modified",
-        style.dim("kept:"),
-    );
+    write_inspection_banner(&mut out, repaired_count, style);
 
     for item in &report.items {
         let reachability = if item.reachable_elsewhere {
@@ -609,8 +739,8 @@ mod tests {
             unsaved_paths: Vec::new(),
             metadata_status: WorkingCopyMetadataStatus::Ok,
         };
-        let clean_plain = render(&clean, true, Style::plain());
-        let clean_colored = render(&clean, true, Style::colored());
+        let clean_plain = render(&clean, true, 0, Style::plain());
+        let clean_colored = render(&clean, true, 0, Style::colored());
         assert!(!clean_plain.contains('\x1b'));
         assert!(clean_colored.contains('\x1b'));
         assert_eq!(strip_ansi(&clean_colored), clean_plain);
@@ -642,8 +772,8 @@ mod tests {
             unsaved_paths: Vec::new(),
             metadata_status: WorkingCopyMetadataStatus::Ok,
         };
-        let plain = render(&dirty, false, Style::plain());
-        let colored = render(&dirty, false, Style::colored());
+        let plain = render(&dirty, false, 0, Style::plain());
+        let colored = render(&dirty, false, 0, Style::colored());
         assert!(!plain.contains('\x1b'));
         assert!(colored.contains('\x1b'));
         assert_eq!(strip_ansi(&colored), plain);

@@ -44,7 +44,7 @@ pub mod bisect {
     }
 
     fn validate_state_file(repo: &Repo) -> Result<bool, CliError> {
-        let path = repo.dir().join(STATE_FILE);
+        let path = repo.workspace_dir().join(STATE_FILE);
         let bytes = match read_bounded(&path, MAX_STATE_BYTES) {
             Ok(BoundedFile::Bytes(bytes)) => bytes,
             Ok(BoundedFile::NotFound) => return Ok(false),
@@ -250,6 +250,22 @@ use crate::error::CliError;
 use crate::keys::{KeyStoreProvider, SignerProvider, VerifiedKeyStore};
 use crate::ops::OpIndex;
 pub use crate::ops::{open_index_read_only, open_index_write};
+
+/// Replays `.ord/oplog` from byte 0 without consulting `.ord/opindex.cache`,
+/// for read-only repository diagnostics such as `ord doctor` that must verify
+/// every frame in `.ord/oplog` without mutating `.ord/oplog` or
+/// `.ord/opindex.cache`.
+pub fn open_index_read_only_uncached(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open_read_only_uncached(repo)?;
+    if report.unrecovered_tail_bytes > 0 {
+        pqvcs_cli_core::helpers::write_warning(&format!(
+            "the operation log ends in {} bytes of an unfinished operation, not shown; \
+             the next command that writes moves them to a sidecar",
+            report.unrecovered_tail_bytes
+        ));
+    }
+    Ok(idx)
+}
 use crate::repo::Repo;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
@@ -326,6 +342,27 @@ pub fn prepare_before_snapshot(
         signer,
         key_store,
         ExportResumePolicy::Strict,
+        GitUnavailablePolicy::WarnAndContinue,
+        close_dead_runs_via_hook,
+    )
+    .map(|(_, ctx)| ctx)
+}
+
+/// Same as [`prepare_before_snapshot`], using recovery export-resume policy
+/// (`AllowRecoverySupersede`) so `ord undo` is not blocked by an unexportable
+/// pending Git export.
+pub fn prepare_before_snapshot_for_recovery(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    key_store: &(impl KeyStoreProvider + ?Sized),
+) -> Result<BridgeContext, CliError> {
+    prepare_before_snapshot_with_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        ExportResumePolicy::AllowRecoverySupersede,
         GitUnavailablePolicy::WarnAndContinue,
         close_dead_runs_via_hook,
     )

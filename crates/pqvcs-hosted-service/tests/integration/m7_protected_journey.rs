@@ -1277,28 +1277,26 @@ fn process_proof(
         mapping_text.contains(&format!("{after_hex} sha384:{}", hex(&facts.ordinal))),
         "mapping lacks {after_hex}: {mapping_text}"
     );
-
     let artifact = artifacts.join(format!("epoch{epoch}-proof{tree_size}"));
     fs::create_dir_all(&artifact).unwrap();
     let git_evidence = artifact.join("git-publication-receipt.bin");
     fs::write(&git_evidence, &facts.receipt).unwrap();
+    let src_dir = ord.work().join(".ord/objects/sha384");
+    let dst_dir = artifact.join("source-objects");
+    let src_objs = pqvcs_kernel::store::materialize_decoded_sha384_dir(&src_dir, &dst_dir).unwrap();
     run_evidence_helper(
         root,
         &proof_path,
         &git_evidence,
-        &ord.work().join(".ord/objects/sha384"),
+        &src_objs,
         &artifact,
         epoch,
         tree_size,
         cut_sizes,
         prior_receipts,
     );
-    let _remote_receipt = submit_witness(
-        witness_addr,
-        &artifact,
-        &facts.receipt,
-        &format!("witness-e{epoch}-s{tree_size}"),
-    );
+    let label = format!("witness-e{epoch}-s{tree_size}");
+    let _remote_receipt = submit_witness(witness_addr, &artifact, &facts.receipt, &label);
     let receipt = artifact.join("receipt.bin");
     copy_dir(&ord.work().join(".ord/signers"), &artifact.join("signers"));
     let verify_stdout = verify_protected(&artifact);

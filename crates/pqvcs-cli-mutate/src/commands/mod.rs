@@ -7,6 +7,7 @@ pub mod absorb;
 pub mod apply;
 pub mod branch;
 pub mod cherry_pick;
+pub mod clean;
 pub mod describe;
 pub mod duplicate;
 pub mod git;
@@ -27,6 +28,7 @@ pub mod stash;
 pub(crate) mod stash_ops;
 pub mod switch;
 pub mod workspace;
+pub(crate) mod workspace_lifecycle;
 
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as agent;
 pub(crate) use pqvcs_cli_engine::commands::diff_core as diff;

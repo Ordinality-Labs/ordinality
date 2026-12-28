@@ -583,4 +583,91 @@ mod git_tests {
         assert_eq!(resumed.creator(&rev2).unwrap().op_id, op2);
         assert_eq!(resumed.created_revisions(2), &[rev2]);
     }
+
+    #[test]
+    fn mid_file_oplog_corruption_fails_open_and_uncached_while_read_only_fast_path_skips_prefix() {
+        let mut f = fixture();
+        init(&mut f);
+        let change = ChangeId([51; 16]);
+        let _ = snapshot(&mut f, change, b"snap-1");
+        let _ = snapshot(&mut f, change, b"snap-2");
+        let _ = snapshot(&mut f, change, b"snap-3");
+
+        let ckpt_path = f.repo.dir().join("opindex.cache");
+        let oplog_path = f.repo.dir().join("oplog");
+        let ckpt_before = std::fs::read(&ckpt_path).unwrap();
+        assert!(
+            ckpt_before.starts_with(b"ORDIDX\x00\x02"),
+            "expected v2 opindex.cache magic"
+        );
+
+        // Corrupt bytes inside frame 1 while keeping the final frame intact.
+        let (ro_log, _) = pqvcs_kernel::log::OpLogFile::open_read_only(&oplog_path).unwrap();
+        let frame1_start = usize::try_from(ro_log.frames()[1].offset).unwrap();
+        drop(ro_log);
+        let mut oplog_bytes = std::fs::read(&oplog_path).unwrap();
+        let corrupt_offset = frame1_start + 16;
+        for byte in &mut oplog_bytes[corrupt_offset..corrupt_offset + 32] {
+            *byte ^= 0xff;
+        }
+        std::fs::write(&oplog_path, &oplog_bytes).unwrap();
+
+        // Write open must detect the prefix mismatch, fall back to byte 0, and
+        // fail with KernelError::Corrupt at frame 1 without mutating the log or cache.
+        let write_err = OpIndex::open(&f.repo).unwrap_err();
+        assert!(
+            matches!(
+                write_err,
+                CliError::Kernel(KernelError::Corrupt { index: 1 })
+            ),
+            "expected Corrupt at index 1 from OpIndex::open, got {write_err:?}"
+        );
+        assert_eq!(std::fs::read(&oplog_path).unwrap(), oplog_bytes);
+        assert_eq!(std::fs::read(&ckpt_path).unwrap(), ckpt_before);
+
+        // Diagnostic uncached read-only open must also detect frame 1 corruption
+        // without mutating the log or cache.
+        let uncached_err = OpIndex::open_read_only_uncached(&f.repo).unwrap_err();
+        assert!(
+            matches!(
+                uncached_err,
+                CliError::Kernel(KernelError::Corrupt { index: 1 })
+            ),
+            "expected Corrupt at index 1 from OpIndex::open_read_only_uncached, got {uncached_err:?}"
+        );
+        assert_eq!(std::fs::read(&oplog_path).unwrap(), oplog_bytes);
+        assert_eq!(std::fs::read(&ckpt_path).unwrap(), ckpt_before);
+
+        // Regular read-only open stays on the boundary-checked checkpoint fast path
+        // without scanning bytes 0..ckpt.oplog_offset.
+        let (ro, _) = OpIndex::open_read_only(&f.repo).unwrap();
+        assert_eq!(ro.ops().len(), 4);
+    }
+
+    #[test]
+    fn legacy_v1_checkpoint_falls_back_once_and_rewrites_v2_on_write_open() {
+        let mut f = fixture();
+        init(&mut f);
+        let _ = snapshot(&mut f, ChangeId([52; 16]), b"snap-1");
+
+        let ckpt_path = f.repo.dir().join("opindex.cache");
+        let mut v1_ckpt = std::fs::read(&ckpt_path).unwrap();
+        assert!(v1_ckpt.starts_with(b"ORDIDX\x00\x02"));
+        v1_ckpt[7] = 1;
+        std::fs::write(&ckpt_path, &v1_ckpt).unwrap();
+
+        // Read-only open falls back to byte 0 cleanly without rewriting the cache.
+        let (ro, _) = OpIndex::open_read_only(&f.repo).unwrap();
+        assert_eq!(ro.ops().len(), 2);
+        assert_eq!(std::fs::read(&ckpt_path).unwrap(), v1_ckpt);
+
+        // Write open falls back to byte 0 once and rewrites the v2 cache format.
+        let (rw, _) = OpIndex::open(&f.repo).unwrap();
+        assert_eq!(rw.ops().len(), 2);
+        let rewritten = std::fs::read(&ckpt_path).unwrap();
+        assert!(
+            rewritten.starts_with(b"ORDIDX\x00\x02"),
+            "expected write open to rewrite v2 opindex.cache"
+        );
+    }
 }

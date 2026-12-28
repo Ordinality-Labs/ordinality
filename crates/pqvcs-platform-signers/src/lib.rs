@@ -22,3 +22,4 @@
 pub mod pkcs11;
 pub mod win_cred;
 pub mod win_fd;
+pub mod win_shell;

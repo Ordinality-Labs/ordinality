@@ -17,7 +17,15 @@ commands, and preview limitations.
 
 ## User guides
 
-- [CLI command reference](reference/cli-commands.md) — complete index of all 48
+- [Five-minute onboarding tutorial](guides/tutorial.md) — step-by-step hands-on
+  walkthrough of `ord init`, `ord save`, `ord undo`, `ord agent`, and
+  `ord proof verify`.
+- [Migrating from Git](guides/git-migration.md) — Git-to-`ord` command
+  equivalence table, auto-snapshots, staging-free saves, and `.git` colocation.
+- [Migrating from Jujutsu (`jj`)](guides/jj-migration.md) — `jj`-to-`ord`
+  command equivalence table, signed operation logs, and portable `.ocp` proof
+  bundles.
+- [CLI command reference](reference/cli-commands.md) — complete index of all 52
   visible `ord` commands and their subcommands.
 - [Parallel agents sandbox demo](../examples/parallel-agents-demo/README.md) —
   self-contained runnable sample exercising `ord workspace`,
@@ -54,6 +62,12 @@ commands, and preview limitations.
   [`examples/ci/verify-proofs.yml`](../examples/ci/verify-proofs.yml)).
 - [Five-minute proof demo guide](guides/five-minute-demo.md) —
   automated demo walkthrough, offline verification steps, and archive options.
+- [Interactive TUI (`ord-tui`)](../sidecars/ord-tui/README.md) —
+  opt-in standalone Ratatui terminal UI backed by `ord --json`, with release
+  download, `SHA256SUMS` verification, and quickstart instructions.
+- [VS Code extension (`ordinality-vscode`)](../editors/vscode/README.md) —
+  native multi-root VS Code Source Control provider, inline gutter diffs, and
+  everyday `ord --json` write commands distributed as a release `.vsix`.
 - [Isolated Sentry telemetry sidecar](../sidecars/sentry-telemetry/README.md) —
   optional standalone outer-process wrapper for capturing CLI traces.
 
@@ -75,6 +89,9 @@ never use them for real signatures).
 
 ## Interactive workflow prototypes
 
+- [Hosted interactive walkthrough](https://ordinality-labs.github.io/ordinality/prototypes/) —
+  browser-based static walkthrough served alongside this documentation site
+  under `/prototypes/`.
 - [Web and core workflow prototypes](prototypes/README.md) — static local HTML
   prototypes illustrating the action log, conflict resolver, offline proof
   inspector, and Git bridge views.

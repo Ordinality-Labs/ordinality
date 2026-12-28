@@ -36,7 +36,7 @@ human reconstruct it from pull requests.
 ## Try it now
 
 - **Runnable local sandbox:** Run [`examples/parallel-agents-demo/`](examples/parallel-agents-demo/) (`bash examples/parallel-agents-demo/run.sh`) to test parallel `ord workspace` runs, reusable `agent.profile.<name>.*` guardrails, out-of-scope refusal with zero Git mutations, offline `.ocp` proof verification, and `ord undo --run` inside a disposable directory.
-- **Launch hosted walkthrough:** [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/) (interactive browser walkthrough, no install) or open [`docs/prototypes/index.html`](docs/prototypes/index.html) offline (`python3 -m http.server 8765 --directory docs/prototypes`). This is a self-contained static HTML/CSS/JS prototype backed by simulated local fixtures with zero external requests and no backend or daemon.
+- **Hosted docs and interactive walkthrough:** Browse the searchable documentation site at [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/), launch the interactive browser walkthrough at [https://ordinality-labs.github.io/ordinality/prototypes/](https://ordinality-labs.github.io/ordinality/prototypes/) (no install), or open [`docs/prototypes/index.html`](docs/prototypes/index.html) offline (`python3 -m http.server 8765 --directory docs/prototypes`). The prototype is a self-contained static HTML/CSS/JS app backed by simulated local fixtures with zero external requests and no backend or daemon.
 - **Five-minute proof demo:** Run `bash scripts/m5-demo-contract.sh` (Linux) or `pwsh scripts/m5-demo-contract.ps1` (Windows) and follow [`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md).
 
 ## How it works
@@ -91,7 +91,7 @@ undid agent run f7a2145894f13b81d18e8ab9a4331381
 
 ## Install prebuilt binaries
 
-Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish `ord-<tag>-<target>` and `pqvcs-sign-<tag>-<target>` archives for all 6 targets with `SHA256SUMS` and GitHub build provenance attestations (`actions/attest-build-provenance`):
+Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, and `ord-tui-<tag>-<target>` archives for all 6 targets alongside the `ordinality-vscode-<tag>.vsix` VS Code extension package, all covered by `SHA256SUMS` and GitHub build provenance attestations (`actions/attest-build-provenance`):
 
 - **Linux:** `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (`.tar.gz`)
 - **macOS:** Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin` (`.tar.gz`; ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
@@ -123,9 +123,20 @@ gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinalit
 
 To build from local source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+### Interactive TUI (`ord-tui`)
+
+Build and run the standalone Ratatui TUI sidecar from source (requires an interactive terminal and `ord` on `PATH` or `--ord-bin`):
+
+```console
+cargo build --manifest-path sidecars/ord-tui/Cargo.toml
+cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- -C /path/to/repo --ord-bin /path/to/ord
+```
+
+See [`sidecars/ord-tui/README.md`](sidecars/ord-tui/README.md) for keybindings, architecture guardrails, and prebuilt release archives.
+
 ## Evaluate in a container
 
-Run the published Linux evaluation container from GHCR without installing Rust locally (built with default features only, so `pqvcs-sign` is offline-only for HTTPS unless rebuilt with `--features https-transport`):
+Run the published Linux evaluation container from GHCR without installing Rust locally (includes `ord` with `hosted-client` and `pqvcs-sign` with `https-transport`; build with `--build-arg ORD_OFFLINE_ONLY=true` for an offline-only image):
 
 ```console
 docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
@@ -137,7 +148,7 @@ VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devco
 
 ## Command overview
 
-The `ord` CLI ships 51 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
+The `ord` CLI ships 52 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
 | Workflow group | Key commands |
 | --- | --- |
@@ -145,16 +156,16 @@ The `ord` CLI ships 51 visible commands across five workflow groups (see the ful
 | **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord resolve` |
 | **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key`, `ord hosted` |
 | **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord sparse`, `ord pr`, `ord rehearse` |
-| **Maintenance & diagnostics** | `ord gc`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
+| **Maintenance & diagnostics** | `ord gc`, `ord clean`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
 
-> **Experimental preview command (hidden from default `ord --help`):**
-> `ord hosted` (offline-only local enrollment pins, signed policies, and sync gates in default builds; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches against the self-hosted single-tenant governance appliance in [`deploy/appliance/README.md`](deploy/appliance/README.md)) remains available for opted-in evaluation and qualification. Run `ord hosted --help` to inspect its subcommands.
+> **Self-hosted governance controls (visible in default `ord --help`):**
+> `ord hosted` is listed visibly under **Agent control, proofs, and verification** in default `ord --help`. In default builds it operates strictly offline on local enrollment pins, signed policies, and sync gates; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches against the self-hosted single-tenant governance appliance in [`deploy/appliance/README.md`](deploy/appliance/README.md). Run `ord hosted --help` to inspect its subcommands.
 
 ## Important limitations
 
 - **Local-first preview only:** The default `ord` preview has no background daemon, no hosted network calls, no multi-user landing service, and no numbered stable release, crates.io package, or GitHub Marketplace listing. An opt-in self-hosted single-tenant governance appliance is packaged separately in [`deploy/appliance/README.md`](deploy/appliance/README.md) (for use with `--features hosted-client` builds); it is an early preview self-hosted deployment, not a hosted multi-tenant SaaS or production-certified service. File formats are drafts and not frozen.
 - **Unverified Git metadata & cooperative local attribution:** Git author/committer identities are unverified claims; Ordinality verifies signed operations and Git bridge mappings. Device keys are software keys protected by OS filesystem permissions and disk encryption, not hardware-backed keys.
-- **Signer backends (`pqvcs-sign`):** Published archives, Homebrew packages, the GHCR container, installers, GitHub Actions, and default source builds compile `pqvcs-sign` with default features only and are offline-only for HTTPS (`--tlog-url`, online OIDC JWKS discovery, and `PQVCS_KMS_ENDPOINT` require rebuilding from source with `--features https-transport`; for offline OIDC verification, pass `--oidc-jwks` or `--offline`). It ships no native PKCS#11 HSM driver, no native cloud KMS SDK, and no native Windows OS keychain integration: PKCS#11 delegates to `PQVCS_PKCS11_HELPER`, cloud KMS delegates to `PQVCS_KMS_HELPER` or a custom `PQVCS_KMS_ENDPOINT` HTTPS proxy (requires `--features https-transport`), and native OS keychain lookup works on macOS and Linux only. No hosted public transparency log service is operated by default.
+- **Signer backends (`pqvcs-sign`):** Standard prebuilt release archives, Homebrew packages, the GHCR evaluation container, `actions/sign`, and `--from-source --with-sign` installers include `https-transport` out of the box (`"https_transport": true` in `pqvcs-sign --version --json`). Air-gapped `pqvcs-sign-offline` release archives, `ORD_OFFLINE_ONLY=true` container builds, and default `cargo build -p pqvcs-sign` builds remain strictly zero-network (`"https_transport": false`; pass `--oidc-jwks` or `--offline` for offline OIDC verification). `pqvcs-sign` supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), native PKCS#11 module loading (`cryptoki`) and external helper bridges (`PQVCS_PKCS11_HELPER`), and native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`). No hosted public transparency log service is operated by default.
 - **No compliance or certification claims:** Neither the default composite profile (ML-DSA-87 + ECDSA P-384, RFC 10073) nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build or cryptographic certification is offered.
 - **CI & release platforms:** Native source builds are validated continuously in CI on Linux (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`). Tagged releases and `v0.1.0-preview.N` prereleases publish archives for all 6 Linux, macOS, and Windows targets; macOS binaries are ad-hoc signed / unsigned and not Apple Developer notarized.
 
@@ -162,14 +173,17 @@ The `ord` CLI ships 51 visible commands across five workflow groups (see the ful
 
 Browse the [documentation hub](docs/README.md) or jump directly to a guide:
 
-- **Core references:** [CLI command reference](docs/reference/cli-commands.md) · [Parallel agents sandbox demo](examples/parallel-agents-demo/) · [Five-minute proof demo guide](docs/guides/five-minute-demo.md) · [Agent workflows and parallel workspaces guide](docs/guides/agent-workflows.md)
+- **Getting started & migration:** [Five-minute onboarding tutorial](docs/guides/tutorial.md) · [Migrating from Git](docs/guides/git-migration.md) · [Migrating from Jujutsu (`jj`)](docs/guides/jj-migration.md) · [Five-minute proof demo guide](docs/guides/five-minute-demo.md)
+- **Core references:** [CLI command reference](docs/reference/cli-commands.md) · [Parallel agents sandbox demo](examples/parallel-agents-demo/) · [Agent workflows and parallel workspaces guide](docs/guides/agent-workflows.md)
 - **User guides:** [Local CLI user guide](docs/m2/README.md) · [Git colocation user guide](docs/m3/README.md) · [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md) · [Proof bundles and hosted controls guide](docs/guides/proofs-and-hosted.md) · [Self-hosted single-tenant governance appliance](deploy/appliance/README.md) · [Kubernetes Helm chart](deploy/helm/ordinality-appliance/README.md) · [Signing CLI user guide](docs/onramp/README.md)
 - **Format specs (draft):** [Core file-format specification](docs/format-spec/README.md) · [Local history formats](docs/m2/format.md) · [Git bridge formats](docs/m3/format.md) · [Signing artifact and key formats](docs/onramp/format.md) (golden vectors under `crates/pqvcs-kernel/vectors/` use published test keys only)
-- **GitHub Actions & sidecars:** [`actions/sign`](actions/sign/README.md) · [`actions/verify-proof`](actions/verify-proof/README.md) · [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
+- **GitHub Actions, visual tools & sidecars:** [`actions/sign`](actions/sign/README.md) · [`actions/verify-proof`](actions/verify-proof/README.md) · [Interactive TUI (`ord-tui`)](sidecars/ord-tui/README.md) · [VS Code extension (`ordinality-vscode`)](editors/vscode/README.md) · [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
 
 ## Repository layout
 
 - `crates/` — Cargo workspace crates (`pqvcs-kernel` trust kernel, `pqvcs-cli` / `ord`, `pqvcs-sign`, Git bridge, proof codecs, and internal test/simulation crates). See [`docs/agent-context/architecture.md`](docs/agent-context/architecture.md) for the complete crate inventory.
+- `sidecars/` — Standalone opt-in companion workspaces (`sidecars/ord-tui/` Ratatui TUI and `sidecars/sentry-telemetry/` isolated telemetry wrapper).
+- `editors/` — Editor integrations (`editors/vscode/` native multi-root VS Code Source Control extension).
 - `examples/` — Runnable sandbox demo (`examples/parallel-agents-demo/`) and starter GitHub Actions workflows (`examples/ci/`).
 - `docs/` — Public user guides, CLI reference, draft format specifications, and interactive prototypes.
 - `actions/` — Source-available composite GitHub Actions (`actions/sign` and `actions/verify-proof`).

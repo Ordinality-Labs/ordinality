@@ -229,6 +229,9 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         filter_required: std::collections::BTreeSet::new(),
         non_deterministic_filters: std::collections::BTreeSet::new(),
         partial_clone_remote: None,
+        branch_remotes: std::collections::BTreeMap::new(),
+        branch_merges: std::collections::BTreeMap::new(),
+        remote_fetches: std::collections::BTreeMap::new(),
     }
 }
 
@@ -365,6 +368,7 @@ fn debug_entry(scratch: &Scratch, path: &str) -> String {
 mod dirc_codec;
 mod dirc_prune;
 mod dirc_single_pass;
+mod dirc_v3_sparse;
 mod part_1;
 mod part_2;
 #[cfg(unix)]

@@ -66,13 +66,13 @@ fn interactive_rebase_entry_points_block_non_interactive_even_with_editor() {
         )
         .unwrap_err();
         assert!(
-            matches!(err, CliError::Editor(_)),
+            matches!(err, CliError::InteractiveRequired { .. }),
             "rebase -i <base> under {label}: {err:?}"
         );
 
         let err = start_interactive_rebase_with_terminal(&dest_args, &ctx, true).unwrap_err();
         assert!(
-            matches!(err, CliError::Editor(_)),
+            matches!(err, CliError::InteractiveRequired { .. }),
             "rebase -i -d <dest> under {label}: {err:?}"
         );
         env.remove(NON_INTERACTIVE_VAR);

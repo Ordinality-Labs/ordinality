@@ -19,11 +19,12 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::dry_run::{render_dry_run_preview, run_dry_run};
+use super::editor::resolve_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
     HunkSelection,
 };
-use super::integrate::{after_snapshot, load_change};
+use super::integrate::load_change;
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::restore::{apply_restore_paths, resolve_restore_path};
 use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
@@ -40,9 +41,10 @@ use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json::{self, Json};
 use crate::keys::LazySigner;
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
-use crate::wc::checkout;
+use crate::wc::checkout::{self, CheckoutTx};
+use crate::wc::scan::scan_revision_with_store_and_context;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
@@ -251,11 +253,15 @@ fn push_with_terminal_and_input(
         validate_shelf_name(name)?;
     }
     if args.patch {
-        ctx.require_interactive(is_terminal, "ord stash push -p/--patch")?;
+        ctx.require_interactive_patch(
+            "ord stash push",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to stash non-interactively",
+        )?;
     }
 
     let interactive: Option<(HunkSelection, ObjectId)> = if args.patch {
-        let (candidates, expected_wc_tree) = {
+        let (candidates, expected_wc_tree, editor) = {
             let repo = ctx.open_repo(LockMode::Read)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
@@ -303,7 +309,8 @@ fn push_with_terminal_and_input(
             if candidates.is_empty() {
                 return Err(CliError::Stash("no local changes to stash".to_owned()));
             }
-            (candidates, current.tree)
+            let editor = resolve_editor_for_repo(&repo);
+            (candidates, current.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
@@ -313,6 +320,7 @@ fn push_with_terminal_and_input(
             input,
             &mut out_writer,
             ctx.presentation().style(),
+            &editor,
         )?;
         if !selection.has_accepted() {
             return Err(CliError::Stash("no hunks selected to stash".to_owned()));
@@ -343,57 +351,61 @@ fn push_with_terminal_and_input(
         )));
     }
 
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
-    let snapshot_op = report.op.clone();
+    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
+    let batch = repo.store().batch();
+    let scan = scan_revision_with_store_and_context(&repo, &idx, &[], &batch, Some(&mut bridge))?;
+    print_snapshot_warnings(ctx, &scan.report);
 
-    let (view, current, stashed_tree, new_wc_tree) = (|| -> Result<_, CliError> {
-        let view_id = idx
-            .current_view()
-            .cloned()
-            .ok_or(KernelError::InvalidParams(
-                "stash requires the init operation first",
-            ))?;
-        let view = load_view(repo.store(), &view_id)?;
-        let active_wc = repo.workspace_working_copy(&view)?;
-        let current = load_change(repo.store(), active_wc)?;
-        let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
-        let parent_tree = match current.parents.first() {
-            Some(parent) => load_change(repo.store(), parent)?.tree,
-            None => empty_tree,
-        };
+    let view = match &scan.changed {
+        Some((snap_view, _)) => snap_view.clone(),
+        None => {
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "stash requires the init operation first",
+                ))?;
+            load_view(&batch, &view_id)?
+        }
+    };
+    let active_wc = repo.workspace_working_copy(&view)?.clone();
+    let current = load_change(&batch, &active_wc)?;
+    let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
+    let parent_tree = match current.parents.first() {
+        Some(parent) => load_change(&batch, parent)?.tree,
+        None => empty_tree,
+    };
 
-        let (stashed_tree, new_wc_tree) = if let Some((selection, expected_wc_tree)) = interactive {
-            if current.tree != expected_wc_tree {
-                return Err(CliError::Integrate(
-                    "working copy changed during interactive hunk selection; please retry"
-                        .to_owned(),
-                ));
-            }
-            let stashed_tree = materialize_selected_tree(
-                repo.store(),
-                repo.config().hash,
-                &parent_tree,
-                &selection,
-            )?;
-            let new_wc_tree = materialize_remaining_tree(
-                repo.store(),
-                repo.config().hash,
-                &current.tree,
-                &selection,
-            )?;
-            (stashed_tree, new_wc_tree)
-        } else {
-            plan_push_trees(&repo, repo.store(), &current, &parent_tree, &paths)?
-        };
-
-        Ok((view, current, stashed_tree, new_wc_tree))
-    })()
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let (stashed_tree, new_wc_tree) = if let Some((selection, expected_wc_tree)) = interactive {
+        if current.tree != expected_wc_tree {
+            return Err(CliError::Integrate(
+                "working copy changed during interactive hunk selection; please retry".to_owned(),
+            ));
+        }
+        let mut cache = TreeCache::new(&batch);
+        cache.load_local_stats(&repo);
+        let stashed_tree = materialize_selected_tree(
+            &mut cache,
+            &batch,
+            repo.config().hash,
+            &parent_tree,
+            &selection,
+        )?;
+        let new_wc_tree = materialize_remaining_tree(
+            &mut cache,
+            &batch,
+            repo.config().hash,
+            &current.tree,
+            &selection,
+        )?;
+        cache.persist_local_stats(&repo);
+        (stashed_tree, new_wc_tree)
+    } else {
+        plan_push_trees(&repo, &batch, &current, &parent_tree, &paths)?
+    };
 
     let now = SystemClock.now();
-    let description = encode_stash_description(args.name.as_deref(), args.message.as_deref())
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let description = encode_stash_description(args.name.as_deref(), args.message.as_deref())?;
     let stashed_change = Change {
         id: ChangeId::random()?,
         parents: current.parents.clone(),
@@ -402,10 +414,6 @@ fn push_with_terminal_and_input(
         description,
         time: now,
     };
-    let active_wc = repo
-        .workspace_working_copy(&view)
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
-        .clone();
     let new_wc_change = Change {
         id: ChangeId::random()?,
         parents: current.parents.clone(),
@@ -415,38 +423,53 @@ fn push_with_terminal_and_input(
         time: now,
     };
 
-    let (stashed_rev, new_wc_rev, next_view) = repo
-        .with_store_batch(|batch| {
-            let stashed_rev = batch.put(&stashed_change.encode()?)?;
-            let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
-            let next_view = repo.with_workspace_revision(&view, new_wc_rev.clone())?;
-            Ok((stashed_rev, new_wc_rev, next_view))
-        })
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let stashed_rev = batch.put(&stashed_change.encode()?)?;
+    let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
+    if let Some((ref snap_view, _)) = scan.changed {
+        let _ = batch.put(&snap_view.encode()?)?;
+    }
+    let next_view = repo.with_workspace_revision(&view, new_wc_rev.clone())?;
+    let _ = batch.put(&next_view.encode()?)?;
 
-    checkout::begin(&repo, &current.tree, &new_wc_tree)
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let stash_created = [stashed_rev.clone(), new_wc_rev];
+    let mut pending_ops = Vec::with_capacity(2);
+    if let Some((ref snap_view, ref snap_rev)) = scan.changed {
+        pending_ops.push(PendingOp {
+            op_type: op_type::SNAPSHOT,
+            view: snap_view,
+            created: std::slice::from_ref(snap_rev),
+            second_input: None,
+        });
+    }
+    pending_ops.push(PendingOp {
+        op_type: op_type::STASH_PUSH,
+        view: &next_view,
+        created: &stash_created,
+        second_input: None,
+    });
 
-    let resolved_signer = signer
-        .resolve()
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let op = record(
+    let tx_res = checkout::execute_transaction(
         &repo,
         &mut idx,
-        resolved_signer,
-        op_type::STASH_PUSH,
-        &next_view,
-        &[stashed_rev.clone(), new_wc_rev],
-        None,
-    )
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-
-    checkout::checkout(&repo, &mut idx, &signer, &current.tree, &new_wc_tree).map_err(
-        |source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
+        &signer,
+        CheckoutTx {
+            from: &current.tree,
+            to: &new_wc_tree,
+            ops: &pending_ops,
+            batch: Some(batch),
+            wc_state: Some(scan.state),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: None,
+            skip_checkout: false,
         },
     )?;
+    if let Some(wc_state) = tx_res.wc_state {
+        bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
+    }
+    let op = tx_res.op;
 
     if ctx.is_json() {
         let mut fields = vec![
@@ -644,28 +667,26 @@ pub(crate) fn apply_or_pop(
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
-    let snapshot_op = report.op.clone();
+    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
+    let batch = repo.store().batch();
+    let scan = scan_revision_with_store_and_context(&repo, &idx, &[], &batch, Some(&mut bridge))?;
+    print_snapshot_warnings(ctx, &scan.report);
 
-    let (view, plan) = (|| -> Result<_, CliError> {
-        let view_id = idx
-            .current_view()
-            .cloned()
-            .ok_or(KernelError::InvalidParams(
-                "stash requires the init operation first",
-            ))?;
-        let view = load_view(repo.store(), &view_id)?;
-        let plan =
-            repo.with_store_batch(|batch| plan_apply(&repo, batch, &idx, &view, selector))?;
-        Ok((view, plan))
-    })()
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let view = match &scan.changed {
+        Some((snap_view, _)) => snap_view.clone(),
+        None => {
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "stash requires the init operation first",
+                ))?;
+            load_view(&batch, &view_id)?
+        }
+    };
+    let plan = plan_apply(&repo, &batch, &idx, &view, selector)?;
 
-    let active_wc = repo
-        .workspace_working_copy(&view)
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
-        .clone();
+    let active_wc = repo.workspace_working_copy(&view)?.clone();
     let new_wc_change = Change {
         id: plan.current_wc.id,
         parents: plan.current_wc.parents.clone(),
@@ -674,52 +695,57 @@ pub(crate) fn apply_or_pop(
         description: plan.current_wc.description.clone(),
         time: SystemClock.now(),
     };
-    let (new_wc_rev, next_view) = repo
-        .with_store_batch(|batch| {
-            let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
-            let next_view = repo.with_workspace_revision(&view, new_wc_rev.clone())?;
-            Ok((new_wc_rev, next_view))
-        })
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
+    if let Some((ref snap_view, _)) = scan.changed {
+        let _ = batch.put(&snap_view.encode()?)?;
+    }
+    let next_view = repo.with_workspace_revision(&view, new_wc_rev.clone())?;
+    let _ = batch.put(&next_view.encode()?)?;
 
     let needs_checkout = plan.current_wc.tree != plan.merged_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &plan.current_wc.tree, &plan.merged_tree)
-            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    }
-
-    let resolved_signer = signer
-        .resolve()
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     let should_drop = drop_after && plan.conflicts.is_empty();
     let (op_kind, second_input) = match (&plan.resolved, should_drop) {
         (ResolvedStash::Signed { entry, .. }, true) => (op_type::STASH_POP, Some(&entry.op_id)),
         _ => (op_type::RESTORE, None),
     };
-    let op = record(
+    let mut pending_ops = Vec::with_capacity(2);
+    if let Some((ref snap_view, ref snap_rev)) = scan.changed {
+        pending_ops.push(PendingOp {
+            op_type: op_type::SNAPSHOT,
+            view: snap_view,
+            created: std::slice::from_ref(snap_rev),
+            second_input: None,
+        });
+    }
+    pending_ops.push(PendingOp {
+        op_type: op_kind,
+        view: &next_view,
+        created: std::slice::from_ref(&new_wc_rev),
+        second_input,
+    });
+
+    let tx_res = checkout::execute_transaction(
         &repo,
         &mut idx,
-        resolved_signer,
-        op_kind,
-        &next_view,
-        std::slice::from_ref(&new_wc_rev),
-        second_input,
-    )
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-
-    if needs_checkout {
-        checkout::checkout(
-            &repo,
-            &mut idx,
-            &signer,
-            &plan.current_wc.tree,
-            &plan.merged_tree,
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+        &signer,
+        CheckoutTx {
+            from: &plan.current_wc.tree,
+            to: &plan.merged_tree,
+            ops: &pending_ops,
+            batch: Some(batch),
+            wc_state: Some(scan.state),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
+    )?;
+    if let Some(wc_state) = tx_res.wc_state {
+        bridge.set_wc_state(wc_state);
     }
+    if let Some(cached_trees) = tx_res.cached_trees {
+        bridge.set_cached_trees(cached_trees);
+    }
+    let op = tx_res.op;
 
     if let ResolvedStash::Legacy(manifest) = &plan.resolved
         && drop_after

@@ -573,6 +573,37 @@ fn try_run_pager_spawns_extensionless_cmd_and_bat_shims_via_pathext() {
 
 #[cfg(windows)]
 #[test]
+fn try_run_pager_executes_ps1_script_and_falls_back_when_powershell_missing() {
+    let dir = crate::ops::test_support::TestDir::new();
+    let empty_bin = dir.0.join("empty-bin");
+    std::fs::create_dir_all(&empty_bin).unwrap();
+
+    let out_file = dir.0.join("ps1-out.txt");
+    let ps1 = dir.0.join("mypager.ps1");
+    std::fs::write(
+        &ps1,
+        format!(
+            "$input | Out-File -Encoding utf8 -FilePath '{}'\r\n",
+            out_file.display()
+        ),
+    )
+    .unwrap();
+
+    // With PowerShell available on PATH, the `.ps1` pager runs and captures stdin.
+    assert!(try_run_pager(&ps1.to_string_lossy(), &[], "hello-ps1\n").unwrap());
+    assert!(std::fs::read_to_string(&out_file)
+        .unwrap()
+        .contains("hello-ps1"));
+
+    // Without PowerShell on PATH, `command_for_script` returns Err and `try_run_pager`
+    // falls back cleanly to `Ok(false)` for unpaged stdout.
+    let mut env = EnvGuard::new();
+    env.set("PATH", &empty_bin);
+    assert!(!try_run_pager(&ps1.to_string_lossy(), &[], "fallback\n").unwrap());
+}
+
+#[cfg(windows)]
+#[test]
 fn resolve_pager_command_discovers_git_for_windows_less_when_unset() {
     let dir = crate::ops::test_support::TestDir::new();
     let empty_path = dir.0.join("empty-path");
@@ -865,4 +896,56 @@ fn style_search_match_wraps_non_empty_text_only_when_colored() {
         .search_match("needle")
         .as_bytes()
         .contains(&0x1b));
+}
+
+#[test]
+fn paged_writer_streams_to_buffer_and_respects_quiet_mode() {
+    use crate::run_context::{OutputBuffer, RunContext};
+
+    let stdout_buf = OutputBuffer::new();
+    let stderr_buf = OutputBuffer::new();
+    let ctx = RunContext::without_directory(Presentation::plain())
+        .with_output_buffers(stdout_buf.clone(), stderr_buf.clone());
+    let mut writer = ctx.paged_writer();
+    assert!(!writer.is_closed());
+    writer.write_str("chunk-1\n").unwrap();
+    writer.write_str("").unwrap();
+    writer.write_str("chunk-2\n").unwrap();
+    writer.finish().unwrap();
+    assert_eq!(stdout_buf.take_bytes(), b"chunk-1\nchunk-2\n");
+
+    // Quiet mode suppresses all writes immediately.
+    let quiet_buf = OutputBuffer::new();
+    let quiet_ctx = RunContext::without_directory(Presentation::plain().with_quiet(true))
+        .with_output_buffers(quiet_buf.clone(), OutputBuffer::new());
+    let mut quiet_writer = quiet_ctx.paged_writer();
+    assert!(quiet_writer.is_closed());
+    quiet_writer.write_str("ignored\n").unwrap();
+    quiet_writer.finish().unwrap();
+    assert!(quiet_buf.take_bytes().is_empty());
+}
+
+#[test]
+fn style_hint_and_format_error_style_hint_lines_with_plain_and_json_parity() {
+    assert_eq!(Style::colored().hint("hint:"), "\x1b[1;36mhint:\x1b[0m");
+    assert_eq!(Style::plain().hint("hint:"), "hint:");
+
+    let msg = "invalid revset: unknown revset function 'ancestrs'\n  ancestrs(@)\n  ^~~~~~~~\nhint: did you mean 'ancestors'?\nbody with hint: inline\nhint:no-space\nhint: run 'ord log' to inspect revisions";
+    let colored = Style::colored().format_error(msg);
+    let plain = Style::plain().format_error(msg);
+    assert_eq!(
+        colored,
+        "\x1b[1;31mord:\x1b[0m invalid revset: unknown revset function 'ancestrs'\n  ancestrs(@)\n  ^~~~~~~~\n\x1b[1;36mhint:\x1b[0m did you mean 'ancestors'?\nbody with hint: inline\nhint:no-space\n\x1b[1;36mhint:\x1b[0m run 'ord log' to inspect revisions"
+    );
+    assert_eq!(strip_ansi(&colored), plain);
+    assert!(!plain.as_bytes().contains(&0x1b));
+
+    let err = pqvcs_cli_core::CliError::ConfigUnknownKey("ui.colr".to_owned());
+    let json_line = crate::json::error("config get", &err);
+    assert!(!json_line.as_bytes().contains(&0x1b));
+    assert!(json_line.ends_with('\n'));
+    assert_eq!(json_line.lines().count(), 1);
+    assert!(json_line.contains("\"schema\":\"ordinality.cli.v1\""));
+    assert!(json_line.contains("\"kind\":\"unknown_config_key\""));
+    assert!(json_line.contains("did you mean 'ui.color'?"));
 }

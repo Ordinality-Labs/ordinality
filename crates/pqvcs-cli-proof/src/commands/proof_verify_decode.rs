@@ -525,3 +525,49 @@ pub(crate) fn map_bundle_decode_error(
         }
     }
 }
+
+pub(super) fn decode_object_root_bytes(
+    path: &std::path::Path,
+    expected_id: &[u8; 48],
+    raw_bytes: Vec<u8>,
+    max_file_bytes: u64,
+    max_total_bytes: u64,
+    total_bytes: &mut u64,
+) -> Result<Option<Vec<u8>>, CliError> {
+    let raw_len = u64::try_from(raw_bytes.len()).unwrap_or(u64::MAX);
+    if pqvcs_wire_proofs::change_proof::sha384(&raw_bytes) == *expected_id {
+        *total_bytes = total_bytes.saturating_add(raw_len);
+        return Ok(Some(raw_bytes));
+    }
+    let Ok(object_bytes) = pqvcs_kernel::store::decode_loose_sha384_bytes(expected_id, raw_bytes)
+    else {
+        *total_bytes = total_bytes.saturating_add(raw_len);
+        return Ok(None);
+    };
+    let decoded_len = u64::try_from(object_bytes.len()).unwrap_or(u64::MAX);
+    if decoded_len > max_file_bytes {
+        return Err(CliError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("object root file exceeds budget of {max_file_bytes} bytes"),
+            ),
+        });
+    }
+    let next_total = total_bytes.saturating_add(decoded_len.max(raw_len));
+    if next_total > max_total_bytes {
+        return Err(CliError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("object root total bytes exceed budget of {max_total_bytes} bytes"),
+            ),
+        });
+    }
+    *total_bytes = next_total;
+    if pqvcs_wire_proofs::change_proof::sha384(&object_bytes) == *expected_id {
+        Ok(Some(object_bytes))
+    } else {
+        Ok(None)
+    }
+}

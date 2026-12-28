@@ -2,11 +2,14 @@
 //! `.ord/lock` recovery in primary and secondary workspaces.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli_test_support::OrdHarness;
+
+const BRIDGE_INDEX_LOCK_CONTENT: &[u8] = b"ord-index-lock/v1\npid = 999999\nsequence = 1\n";
 
 fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
@@ -232,9 +235,9 @@ fn doctor_fix_dry_run_requires_yes_repairs_safe_classes_and_skips_foreign_paths(
     let stale_run_active = stale_run_dir.join("active");
     fs::write(&stale_run_active, b"").unwrap();
 
-    // 3. Stale colocated Git lock file.
+    // 3. Stale Bridge-owned colocated Git lock file.
     let git_lock = dot_git.join("index.lock");
-    fs::write(&git_lock, b"stale").unwrap();
+    fs::write(&git_lock, BRIDGE_INDEX_LOCK_CONTENT).unwrap();
 
     // 4. Missing native-path linked workspace entry.
     let missing_ws_dir = ord_dir.join("workspaces").join("missingws");
@@ -260,6 +263,18 @@ fn doctor_fix_dry_run_requires_yes_repairs_safe_classes_and_skips_foreign_paths(
 
     let ord_before = snapshot_tree(&ord_dir);
     let git_before = snapshot_tree(&dot_git);
+
+    // Read-only `ord doctor` recommends `ord doctor --fix` for Bridge-owned `.git/index.lock`.
+    let scan_json = ord.run(["doctor", "--json"]);
+    assert_ok(&scan_json, "doctor --json with bridge-owned git lock");
+    let scan_json_stdout = String::from_utf8(scan_json.stdout).unwrap();
+    assert!(
+        scan_json_stdout.contains("\".git/index.lock\"")
+            && scan_json_stdout.contains("\"recovery_command\":\"ord doctor --fix\""),
+        "expected ord doctor --fix recovery command for Bridge-owned .git/index.lock:\n{scan_json_stdout}"
+    );
+    assert_eq!(ord_before, snapshot_tree(&ord_dir));
+    assert_eq!(git_before, snapshot_tree(&dot_git));
 
     // Dry-run human + JSON: lists all 4 planned repairs and the skipped foreign path, mutates nothing.
     let dry_human = ord.run(["doctor", "--fix", "--dry-run"]);
@@ -360,7 +375,7 @@ fn doctor_fix_refuses_active_writer_and_git_lock_under_contention() {
     assert_ok(&ord.run(["save", "-m", "initial"]), "save");
 
     let git_lock = ord.work().join(".git/index.lock");
-    fs::write(&git_lock, b"in-flight").unwrap();
+    fs::write(&git_lock, BRIDGE_INDEX_LOCK_CONTENT).unwrap();
 
     let _write_lock = Repo::open(&ord.work(), LockMode::Write).unwrap();
 
@@ -374,10 +389,377 @@ fn doctor_fix_refuses_active_writer_and_git_lock_under_contention() {
     assert!(
         stdout.contains("repository lock is actively held by another writer")
             && stdout.contains("active ord writer holds .ord/lock"),
-        "expected refusal reasons for active writer and git lock:\n{stdout}"
+        "expected refusal reasons for active writer and bridge-owned git lock:\n{stdout}"
     );
     assert!(
         git_lock.is_file(),
-        ".git/index.lock must not be deleted while an active ord writer holds .ord/lock"
+        "Bridge-owned .git/index.lock must not be deleted while an active ord writer holds .ord/lock"
+    );
+}
+
+#[test]
+fn doctor_fix_preserves_foreign_git_locks_even_when_open_without_flock() {
+    let ord = OrdHarness::new("doctor-fix-foreign-git-locks");
+    pqvcs_cli_test_support::git::init_git_on_branch(&ord, "main");
+    pqvcs_cli_test_support::git::append_git_config(
+        &ord,
+        "\n[user]\n\tname = Test User\n\temail = test@example.com\n",
+    );
+    assert_ok(&ord.run(["init"]), "init colocated");
+    fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+
+    let dot_git = ord.work().join(".git");
+    let foreign_locks: [(&str, &[u8]); 3] = [
+        ("index.lock", b"DIRC\x00\x00\x00\x02in-flight"),
+        ("HEAD.lock", b"ref: refs/heads/main\n"),
+        ("packed-refs.lock", b"# pack-refs with: peeled\n"),
+    ];
+
+    // Simulate Git's `O_CREAT | O_EXCL` dotlocks held open without OS advisory locks.
+    let mut open_handles = Vec::new();
+    for (name, bytes) in foreign_locks {
+        let path = dot_git.join(name);
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(bytes).unwrap();
+        open_handles.push(f);
+    }
+
+    let dry_human = ord.run(["doctor", "--fix", "--dry-run"]);
+    assert_ok(&dry_human, "doctor --fix --dry-run with foreign git locks");
+    let dry_stdout = String::from_utf8(dry_human.stdout).unwrap();
+    assert!(
+        dry_stdout.contains("no auto-repairable items found"),
+        "foreign Git locks must never be planned for auto-repair:\n{dry_stdout}"
+    );
+    for (name, _) in foreign_locks {
+        assert!(
+            dry_stdout.contains(&format!("[skip] .git/{name}"))
+                && dry_stdout.contains(&format!(
+                    "confirm no Git process is running, then delete '.git/{name}'"
+                )),
+            "expected skipped manual guidance for .git/{name}:\n{dry_stdout}"
+        );
+    }
+
+    let fix_human = ord.run(["doctor", "--fix", "--yes"]);
+    assert_ok(&fix_human, "doctor --fix --yes with foreign git locks");
+    let fix_human_stdout = String::from_utf8(fix_human.stdout).unwrap();
+    assert!(
+        fix_human_stdout.contains("doctor --fix: nothing auto-repaired"),
+        "expected nothing auto-repaired in human output:\n{fix_human_stdout}"
+    );
+    assert!(
+        fix_human_stdout.contains("repository inspected read-only"),
+        "expected read-only banner when zero repairs ran:\n{fix_human_stdout}"
+    );
+    for (name, _) in foreign_locks {
+        assert!(
+            fix_human_stdout.contains(&format!("[skip] .git/{name}"))
+                && fix_human_stdout.contains(&format!(
+                    "confirm no Git process is running, then delete '.git/{name}'"
+                )),
+            "expected skipped human entry for .git/{name}:\n{fix_human_stdout}"
+        );
+    }
+
+    let fix_json = ord.run(["doctor", "--fix", "--yes", "--json"]);
+    assert_ok(
+        &fix_json,
+        "doctor --fix --yes --json with foreign git locks",
+    );
+    let fix_stdout = String::from_utf8(fix_json.stdout).unwrap();
+    assert!(
+        fix_stdout.contains("\"planned\":[]") && fix_stdout.contains("\"repaired\":[]"),
+        "foreign Git locks must not be planned or repaired:\n{fix_stdout}"
+    );
+    for (name, expected_bytes) in foreign_locks {
+        assert!(
+            fix_stdout.contains(&format!("\".git/{name}\""))
+                && fix_stdout.contains(&format!(
+                    "confirm no Git process is running, then delete '.git/{name}'"
+                )),
+            "expected skipped JSON entry for .git/{name}:\n{fix_stdout}"
+        );
+        let path = dot_git.join(name);
+        assert!(
+            path.is_file(),
+            "foreign .git/{name} must remain intact after ord doctor --fix --yes"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            expected_bytes,
+            "foreign .git/{name} contents must not be modified"
+        );
+    }
+    drop(open_handles);
+}
+
+#[test]
+fn doctor_fix_repairs_lock_and_guides_verify_when_oplog_index_fails() {
+    let ord = OrdHarness::new("doctor-fix-degraded-oplog");
+    pqvcs_cli_test_support::git::init_git_on_branch(&ord, "main");
+    pqvcs_cli_test_support::git::append_git_config(
+        &ord,
+        "\n[user]\n\tname = Test User\n\temail = test@example.com\n",
+    );
+    assert_ok(&ord.run(["init"]), "init colocated");
+    fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+
+    let ord_dir = ord.work().join(".ord");
+    let dot_git = ord.work().join(".git");
+    let lock_path = ord_dir.join("lock");
+    let bridge_git_lock = dot_git.join("index.lock");
+
+    // Corrupt a byte inside the first op frame of `.ord/oplog` and clear the
+    // derived `.ord/opindex.cache` so `Repo::open_read_only_nonblocking` still
+    // opens the repo while `open_index_read_only` fails, delete `.ord/lock`,
+    // and plant a stale Bridge-owned `.git/index.lock`.
+    let oplog_path = ord_dir.join("oplog");
+    let mut oplog_bytes = fs::read(&oplog_path).unwrap();
+    assert!(oplog_bytes.len() > 32, "expected non-empty oplog");
+    oplog_bytes[24] ^= 0xff;
+    fs::write(&oplog_path, &oplog_bytes).unwrap();
+    let _ = fs::remove_file(ord_dir.join("opindex.cache"));
+    fs::remove_file(&lock_path).unwrap();
+    fs::write(&bridge_git_lock, BRIDGE_INDEX_LOCK_CONTENT).unwrap();
+
+    let ord_before = snapshot_tree(&ord_dir);
+    let git_before = snapshot_tree(&dot_git);
+
+    let dry_human = ord.run(["doctor", "--fix", "--dry-run"]);
+    assert_eq!(
+        dry_human.status.code(),
+        Some(1),
+        "degraded oplog must still report unhealthy exit code:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&dry_human.stdout),
+        String::from_utf8_lossy(&dry_human.stderr),
+    );
+    let dry_stdout = String::from_utf8(dry_human.stdout).unwrap();
+    assert!(
+        dry_stdout.contains("[plan] .ord/lock")
+            && dry_stdout.contains("[plan] .git/index.lock")
+            && dry_stdout.contains("[skip] oplog_index")
+            && dry_stdout.contains("ord verify --repair"),
+        "expected planned lock repairs and verify --repair guidance:\n{dry_stdout}"
+    );
+    assert_eq!(ord_before, snapshot_tree(&ord_dir));
+    assert_eq!(git_before, snapshot_tree(&dot_git));
+
+    let fix_json = ord.run(["doctor", "--fix", "--yes", "--json"]);
+    assert_eq!(
+        fix_json.status.code(),
+        Some(1),
+        "degraded oplog remains unhealthy after lock repairs:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&fix_json.stdout),
+        String::from_utf8_lossy(&fix_json.stderr),
+    );
+    let fix_stdout = String::from_utf8(fix_json.stdout).unwrap();
+    assert!(
+        fix_stdout.contains("\"kind\":\"missing_repo_lock\"")
+            && fix_stdout.contains("\"kind\":\"stale_git_lock\"")
+            && fix_stdout.contains("\"id\":\"oplog_index\"")
+            && fix_stdout.contains("ord verify --repair"),
+        "expected repaired locks and oplog_index skip guidance:\n{fix_stdout}"
+    );
+    assert!(
+        lock_path.is_file(),
+        ".ord/lock must be recreated even when oplog index fails to open"
+    );
+    assert!(
+        !bridge_git_lock.exists(),
+        "stale Bridge-owned .git/index.lock must be removed even when oplog index fails to open"
+    );
+}
+
+#[test]
+fn doctor_fix_skips_registered_missing_workspace_and_prunes_unregistered_with_truthful_banner() {
+    let ord = OrdHarness::new("doctor-fix-workspace-registration");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+
+    let ord_dir = ord.work().join(".ord");
+
+    // 1. Registered linked workspace whose root directory is removed from disk.
+    let reg_ws_root = ord.work().parent().unwrap().join("regws-root");
+    assert_ok(
+        &ord.run([
+            "workspace",
+            "add",
+            reg_ws_root.to_str().unwrap(),
+            "--name",
+            "regws",
+        ]),
+        "workspace add regws",
+    );
+    fs::remove_dir_all(&reg_ws_root).unwrap();
+    let reg_ws_meta = ord_dir.join("workspaces").join("regws");
+    assert!(
+        reg_ws_meta.is_dir(),
+        "registered workspace metadata should exist"
+    );
+
+    // 2. Unregistered linked workspace metadata whose root directory is missing.
+    let unreg_ws_meta = ord_dir.join("workspaces").join("unregws");
+    fs::create_dir_all(&unreg_ws_meta).unwrap();
+    fs::write(
+        unreg_ws_meta.join("root"),
+        ord.work()
+            .join("missing-unreg-ws")
+            .to_string_lossy()
+            .as_bytes(),
+    )
+    .unwrap();
+
+    // Dry-run plans only the unregistered workspace, skips the registered one, and retains read-only banner.
+    let dry_out = ord.run(["doctor", "--fix", "--dry-run"]);
+    assert_ok(&dry_out, "doctor --fix --dry-run");
+    let dry_stdout = String::from_utf8(dry_out.stdout).unwrap();
+    assert!(dry_stdout.contains("1 planned repair(s)"), "{dry_stdout}");
+    assert!(
+        dry_stdout.contains("[plan] workspace:unregws"),
+        "{dry_stdout}"
+    );
+    assert!(
+        dry_stdout.contains("[skip] workspace:regws")
+            && dry_stdout.contains("ord workspace forget regws"),
+        "expected registered workspace skip with forget guidance:\n{dry_stdout}"
+    );
+    assert!(
+        dry_stdout.contains("repository inspected read-only"),
+        "dry-run must retain read-only banner:\n{dry_stdout}"
+    );
+
+    // Mutating `--fix --yes` prunes unregistered metadata, keeps registered metadata,
+    // and replaces the read-only banner with a post-repair banner.
+    let fix_out = ord.run(["doctor", "--fix", "--yes"]);
+    assert_ok(&fix_out, "doctor --fix --yes");
+    let fix_stdout = String::from_utf8(fix_out.stdout).unwrap();
+    assert!(
+        fix_stdout.contains("[repaired] workspace:unregws"),
+        "{fix_stdout}"
+    );
+    assert!(
+        fix_stdout.contains("[skip] workspace:regws")
+            && fix_stdout.contains("ord workspace forget regws"),
+        "expected registered workspace skip with forget guidance:\n{fix_stdout}"
+    );
+    assert!(
+        !fix_stdout.contains("repository inspected read-only"),
+        "mutating doctor --fix must not claim repository inspected read-only:\n{fix_stdout}"
+    );
+    assert!(
+        fix_stdout.contains("applied 1 repair(s); follow-up scan ran read-only"),
+        "expected post-repair banner in human output:\n{fix_stdout}"
+    );
+    assert!(
+        reg_ws_meta.is_dir(),
+        "registered workspace metadata must remain intact after doctor --fix --yes"
+    );
+    assert!(
+        !unreg_ws_meta.exists(),
+        "unregistered missing workspace metadata must be pruned when current_view loads cleanly"
+    );
+
+    // Re-running `--fix --yes --json` reports zero planned/repaired and keeps regws skipped.
+    let fix_json = ord.run(["doctor", "--fix", "--yes", "--json"]);
+    assert_ok(&fix_json, "doctor --fix --yes --json");
+    let fix_json_stdout = String::from_utf8(fix_json.stdout).unwrap();
+    assert!(
+        fix_json_stdout.contains("\"planned\":[]")
+            && fix_json_stdout.contains("\"repaired\":[]")
+            && fix_json_stdout.contains("\"id\":\"workspace:regws\"")
+            && fix_json_stdout.contains("ord workspace forget regws"),
+        "{fix_json_stdout}"
+    );
+    assert!(reg_ws_meta.is_dir());
+
+    // Plain read-only `ord doctor` still prints the read-only banner.
+    let ro_out = ord.run(["doctor"]);
+    assert_ok(&ro_out, "doctor read-only");
+    let ro_stdout = String::from_utf8(ro_out.stdout).unwrap();
+    assert!(
+        ro_stdout.contains("repository inspected read-only"),
+        "read-only doctor must retain read-only banner:\n{ro_stdout}"
+    );
+}
+
+#[test]
+fn doctor_fix_skips_missing_workspace_when_current_view_cannot_be_loaded() {
+    let ord = OrdHarness::new("doctor-fix-unreadable-view");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+
+    let ord_dir = ord.work().join(".ord");
+    let unreg_ws_meta = ord_dir.join("workspaces").join("orphanws");
+    fs::create_dir_all(&unreg_ws_meta).unwrap();
+    fs::write(
+        unreg_ws_meta.join("root"),
+        ord.work()
+            .join("missing-orphan-ws")
+            .to_string_lossy()
+            .as_bytes(),
+    )
+    .unwrap();
+
+    // Remove loose objects so `open_index_read_only` still succeeds from `.ord/oplog`
+    // while `load_view(repo.store(), view_id)` fails.
+    let objects_dir = ord_dir.join("objects");
+    for entry in fs::read_dir(&objects_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            fs::remove_dir_all(&path).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+    }
+
+    let fix_json = ord.run(["doctor", "--fix", "--yes", "--json"]);
+    let fix_stdout = String::from_utf8(fix_json.stdout).unwrap();
+    assert!(
+        fix_stdout.contains("\"repaired\":[]")
+            && fix_stdout.contains("\"id\":\"workspace:orphanws\"")
+            && fix_stdout.contains("could not load current repository view"),
+        "missing workspace must be skipped when current_view cannot be loaded:\n{fix_stdout}"
+    );
+    assert!(
+        unreg_ws_meta.is_dir(),
+        ".ord/workspaces/orphanws must remain intact when current_view cannot be loaded"
+    );
+}
+
+#[test]
+fn doctor_help_describes_read_only_default_with_fix_flag() {
+    let ord = OrdHarness::shared("doctor-help-text");
+    let top_help = ord.run_in_process(["--help"]);
+    assert_ok(&top_help, "ord --help");
+    let top_stdout = String::from_utf8(top_help.stdout).unwrap();
+    assert!(
+        !top_stdout.contains("stale locks (read-only)"),
+        "ord --help must not label doctor as unconditionally (read-only):\n{top_stdout}"
+    );
+    assert!(
+        top_stdout.contains("read-only by default; supports --fix"),
+        "ord --help must state doctor is read-only by default and supports --fix:\n{top_stdout}"
+    );
+
+    let sub_help = ord.run_in_process(["doctor", "--help"]);
+    assert_ok(&sub_help, "ord doctor --help");
+    let sub_stdout = String::from_utf8(sub_help.stdout).unwrap();
+    assert!(
+        !sub_stdout.contains("stale locks (read-only)"),
+        "ord doctor --help must not label doctor as unconditionally (read-only):\n{sub_stdout}"
+    );
+    assert!(
+        sub_stdout.contains("read-only by default; supports --fix"),
+        "ord doctor --help must state doctor is read-only by default and supports --fix:\n{sub_stdout}"
     );
 }

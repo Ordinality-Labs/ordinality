@@ -31,9 +31,10 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_API_URL = "https://api.github.com"
@@ -103,7 +104,7 @@ GIT_WORKFLOW_DESCRIPTION_RE = re.compile(
 )
 NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 README_WALKTHROUGH_URL_RE = re.compile(
-    r"Launch hosted walkthrough:\*\*\s*\[[^\]]+\]\((https?://[^)\s]+)\)",
+    r"(?:Launch hosted walkthrough|Hosted docs and interactive walkthrough):\*\*[^\n]*?\[[^\]]+\]\((https?://[^)\s]+)\)",
     re.IGNORECASE,
 )
 
@@ -739,6 +740,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional Markdown file (e.g. $GITHUB_STEP_SUMMARY) to append audit summary to.",
     )
+    parser.add_argument(
+        "--json-report",
+        type=Path,
+        default=None,
+        help="Optional JSON file path to write structured audit findings for downstream alerting.",
+    )
     return parser.parse_args(argv)
 
 
@@ -841,6 +848,22 @@ def main(argv: list[str] | None = None) -> int:
             summary_md.append(branch_summary_path.read_text(encoding="utf-8"))
         with args.step_summary.open("a", encoding="utf-8") as fh:
             fh.write("\n".join(summary_md) + "\n")
+
+    if args.json_report is not None:
+        args.json_report.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "repo": args.repo,
+            "passed": not drift,
+            "drift": drift,
+            "branch_count": len(branches),
+            "max_branches": args.max_branches,
+            "open_bot_pr_count": open_bot_pr_count,
+            "max_open_bot_prs": args.max_open_bot_prs,
+        }
+        args.json_report.write_text(
+            json.dumps(payload, indent=2) + "\n",
+            encoding="utf-8",
+        )
 
     if drift:
         print(report, file=sys.stderr)

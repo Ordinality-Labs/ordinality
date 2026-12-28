@@ -41,6 +41,66 @@ pub enum LocalHead {
     Detached,
 }
 
+/// Planned `.ord/head` transition to commit as part of a coalesced checkout
+/// transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadTransition {
+    /// Previous `.ord/head` value before the operation (`None` if absent).
+    pub before: Option<LocalHead>,
+    /// Desired `.ord/head` value after the operation.
+    pub next: LocalHead,
+}
+
+/// A staged temporary `.ord/head` file ready to be synced (or covered by a
+/// coalesced `syncfs(2)` barrier) and atomically renamed into `.ord/head`.
+///
+/// Dropping a [`StagedHead`] without calling [`commit_nosync`](Self::commit_nosync)
+/// removes the temporary file.
+#[derive(Debug)]
+pub struct StagedHead {
+    temp: PathBuf,
+    target: PathBuf,
+    committed: bool,
+}
+
+impl StagedHead {
+    /// Flushes the staged temporary file's contents via `sync_all()` on
+    /// non-Linux platforms or the Linux `syncfs` fallback path.
+    pub fn sync_file(&self) -> Result<(), CliError> {
+        // Windows' `FlushFileBuffers` requires write access (`GENERIC_WRITE`),
+        // whereas `File::open` opens read-only and fails with `ERROR_ACCESS_DENIED`.
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.temp)
+            .map_err(|source| io_err(&self.temp, source))?;
+        file.sync_all().map_err(|source| io_err(&self.temp, source))
+    }
+
+    /// Atomically renames the staged temporary file to `.ord/head` without
+    /// flushing the parent directory (caller handles directory durability via
+    /// coalesced `syncfs(2)` or a deduplicated `flush_dir`).
+    pub fn commit_nosync(mut self) -> Result<(), CliError> {
+        if let Err(source) =
+            pqvcs_kernel::atomic_rename::rename_with_retry(&self.temp, &self.target)
+        {
+            let _ = fs::remove_file(&self.temp);
+            self.committed = true;
+            return Err(io_err(&self.target, source));
+        }
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for StagedHead {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(&self.temp);
+        }
+    }
+}
+
 /// One recorded local HEAD transition keyed by the operation ID that caused it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HeadHistoryEntry {
@@ -57,16 +117,23 @@ struct HeadFile {
     history: Vec<HeadHistoryEntry>,
 }
 
-/// Path to `.ord/head` for `repo`.
+/// Path to `<workspace>/.ord/head` for `repo`.
 fn head_path(repo: &Repo) -> PathBuf {
-    repo.dir().join(HEAD_FILE)
+    repo.workspace_dir().join(HEAD_FILE)
 }
 
-/// Reads the current [`LocalHead`] from `.ord/head`.
+/// Reads the current [`LocalHead`] from `<workspace>/.ord/head`.
 ///
 /// Returns `Ok(None)` when `.ord/head` does not exist yet.
 pub fn read(repo: &Repo) -> Result<Option<LocalHead>, CliError> {
     Ok(read_file(repo)?.map(|file| file.current))
+}
+
+/// Reads the current [`LocalHead`] directly from a workspace's `.ord` directory.
+///
+/// Returns `Ok(None)` when `<workspace_dir>/head` does not exist yet.
+pub fn read_at_workspace_dir(workspace_dir: &Path) -> Result<Option<LocalHead>, CliError> {
+    Ok(read_file_at(&workspace_dir.join(HEAD_FILE))?.map(|file| file.current))
 }
 
 /// Looks up the recorded `.ord/head` state immediately prior to `op_id`.
@@ -134,6 +201,21 @@ pub fn write_transition(
     before: Option<LocalHead>,
     next: &LocalHead,
 ) -> Result<(), CliError> {
+    let staged = stage_transition(repo, op_id, before, next)?;
+    staged.sync_file()?;
+    staged.commit_nosync()?;
+    flush_dir(repo.workspace_dir())
+}
+
+/// Stages a temporary `.ord/head` transition file without syncing or renaming
+/// it yet, so a caller can coalesce its file sync and directory flush with a
+/// surrounding checkout durability barrier.
+pub fn stage_transition(
+    repo: &Repo,
+    op_id: &ObjectId,
+    before: Option<LocalHead>,
+    next: &LocalHead,
+) -> Result<StagedHead, CliError> {
     require_write_lock(repo)?;
     let mut history = read_file(repo)?.map_or_else(Vec::new, |file| file.history);
     let rendered = op_id.render();
@@ -146,7 +228,7 @@ pub fn write_transition(
         let excess = history.len().saturating_sub(MAX_HISTORY_ENTRIES);
         history.drain(..excess);
     }
-    write_file(
+    stage_file(
         repo,
         &HeadFile {
             current: next.clone(),
@@ -214,51 +296,61 @@ fn require_write_lock(repo: &Repo) -> Result<(), CliError> {
 }
 
 fn read_file(repo: &Repo) -> Result<Option<HeadFile>, CliError> {
-    let path = head_path(repo);
-    let bytes = match read_bounded(&path, MAX_HEAD_BYTES) {
+    read_file_at(&head_path(repo))
+}
+
+fn read_file_at(path: &Path) -> Result<Option<HeadFile>, CliError> {
+    let bytes = match read_bounded(path, MAX_HEAD_BYTES) {
         Ok(BoundedFile::Bytes(bytes)) => bytes,
         Ok(BoundedFile::NotFound) => return Ok(None),
         Ok(BoundedFile::NotRegular) => {
             return Err(CliError::corrupt_local_metadata(
-                &path,
+                path,
                 ".ord/head must be a regular file",
             ));
         }
         Ok(BoundedFile::TooLarge) => {
             return Err(CliError::corrupt_local_metadata(
-                &path,
+                path,
                 ".ord/head exceeds maximum allowed size",
             ));
         }
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(io_err(path, source)),
     };
-    parse_head_file(&path, &bytes).map(Some)
+    parse_head_file(path, &bytes).map(Some)
 }
 
-fn write_file(repo: &Repo, file: &HeadFile) -> Result<(), CliError> {
+fn stage_file(repo: &Repo, file: &HeadFile) -> Result<StagedHead, CliError> {
     let bytes = render_head_file(file);
     if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_HEAD_BYTES) {
         return Err(CliError::Branch(
             ".ord/head exceeds maximum allowed size".to_owned(),
         ));
     }
+    let workspace_dir = repo.workspace_dir();
     let (temp, mut handle) =
-        temp_name::create_temp_file(repo.dir(), |suffix| format!("{HEAD_FILE}.tmp-{suffix}"))
+        temp_name::create_temp_file(workspace_dir, |suffix| format!("{HEAD_FILE}.tmp-{suffix}"))
             .map_err(|(path, source)| io_err(&path, source))?;
 
-    if let Err(source) = handle.write_all(&bytes).and_then(|()| handle.sync_all()) {
+    if let Err(source) = handle.write_all(&bytes) {
         drop(handle);
         let _ = fs::remove_file(&temp);
         return Err(io_err(&temp, source));
     }
     drop(handle);
 
-    let target = head_path(repo);
-    if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {
-        let _ = fs::remove_file(&temp);
-        return Err(io_err(&target, source));
-    }
-    flush_dir(repo.dir())
+    Ok(StagedHead {
+        temp,
+        target: head_path(repo),
+        committed: false,
+    })
+}
+
+fn write_file(repo: &Repo, file: &HeadFile) -> Result<(), CliError> {
+    let staged = stage_file(repo, file)?;
+    staged.sync_file()?;
+    staged.commit_nosync()?;
+    flush_dir(repo.workspace_dir())
 }
 
 fn render_head_value(head: &LocalHead) -> Vec<u8> {
@@ -547,3 +639,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod staged_tests;

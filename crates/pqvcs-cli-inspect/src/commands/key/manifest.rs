@@ -377,6 +377,26 @@ fn confirm_key_import(
 }
 
 #[cfg(test)]
+fn confirm_key_import_with_terminal(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    change_count: usize,
+    scope_name: &str,
+) -> Result<bool, CliError> {
+    ctx.require_interactive_confirmation(yes, is_terminal)?;
+    if yes {
+        return Ok(true);
+    }
+    let prompt =
+        format!("Apply {change_count} trust change(s) to the {scope_name} trust store? [y/N] ");
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut output = ctx.stdout_writer();
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, &mut input, &mut output)
+}
+
+#[cfg(test)]
 fn confirm_key_import_in(
     ctx: &RunContext,
     yes: bool,
@@ -394,5 +414,7 @@ fn confirm_key_import_in(
     ctx.confirm_prompt_in(yes, is_terminal, &prompt, input, output)
 }
 
+#[cfg(test)]
+mod confirm_tests;
 #[cfg(test)]
 mod tests;
