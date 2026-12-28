@@ -6,9 +6,10 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::client::{ClientError, OrdClient};
 use crate::graph::render_graph_prefixes;
+use crate::modal::ActiveModal;
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
-    ProofShowData, RehearsePlanData, ResolveListData, StatusData, UndoPlanData, VerifyData,
+    ProofShowData, RehearsePlanData, ResolveListData, StatusData, VerifyData,
 };
 
 /// Top-level navigation tabs in `ord-tui`.
@@ -78,13 +79,6 @@ impl Tab {
     }
 }
 
-/// Active confirmation modal for dry-run-first `ord undo --run`.
-#[derive(Debug, Clone)]
-pub struct UndoPreviewModal {
-    pub run_id: String,
-    pub plan: UndoPlanData,
-}
-
 /// Non-fatal status or structured error banner shown in the footer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Banner {
@@ -109,6 +103,7 @@ pub struct App {
     pub log: LogData,
     pub log_graph_prefixes: Vec<String>,
     pub log_selected: usize,
+    pub log_revset: Option<String>,
 
     pub diff: DiffData,
     pub diff_selected: usize,
@@ -130,7 +125,7 @@ pub struct App {
     pub agents: AgentListData,
     pub agent_selected: usize,
     pub agent_detail: Option<AgentShowData>,
-    pub undo_modal: Option<UndoPreviewModal>,
+    pub modal: Option<ActiveModal>,
 
     pub verify: Option<VerifyData>,
     pub proof_show: Option<ProofShowData>,
@@ -154,6 +149,7 @@ impl App {
             log: LogData::default(),
             log_graph_prefixes: Vec::new(),
             log_selected: 0,
+            log_revset: None,
             diff: DiffData::default(),
             diff_selected: 0,
             diff_scroll: 0,
@@ -170,7 +166,7 @@ impl App {
             agents: AgentListData::default(),
             agent_selected: 0,
             agent_detail: None,
-            undo_modal: None,
+            modal: None,
             verify: None,
             proof_show: None,
             rehearse: None,
@@ -181,7 +177,7 @@ impl App {
         app
     }
 
-    fn set_error(&mut self, err: &ClientError) {
+    pub(crate) fn set_error(&mut self, err: &ClientError) {
         self.banner = Some(Banner {
             is_error: true,
             message: err.to_string(),
@@ -189,7 +185,7 @@ impl App {
         });
     }
 
-    fn set_info(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_info(&mut self, message: impl Into<String>) {
         self.banner = Some(Banner {
             is_error: false,
             message: message.into(),
@@ -223,7 +219,7 @@ impl App {
     }
 
     pub fn refresh_log(&mut self) {
-        match self.client.log(100) {
+        match self.client.log_revset(self.log_revset.as_deref(), 100) {
             Ok(data) => {
                 self.log_graph_prefixes = render_graph_prefixes(&data.revisions);
                 self.log = data;
@@ -348,55 +344,10 @@ impl App {
         }
     }
 
-    /// Triggers a read-only dry-run preview for `ord undo --run <selected>`.
-    pub fn preview_undo_selected_run(&mut self) {
-        let Some(run) = self.agents.runs.get(self.agent_selected) else {
-            self.set_info("no agent run selected");
-            return;
-        };
-        let run_id = run.run_id.clone();
-        match self.client.undo_run_dry_run(&run_id) {
-            Ok(plan) => {
-                self.undo_modal = Some(UndoPreviewModal { run_id, plan });
-            }
-            Err(err) => self.set_error(&err),
-        }
-    }
-
-    /// Confirms and executes the previewed `ord undo --run <id> --yes --json`.
-    pub fn confirm_undo_modal(&mut self) {
-        let Some(modal) = self.undo_modal.take() else {
-            return;
-        };
-        if modal.plan.noop {
-            self.set_info(format!("nothing to undo for run {}", modal.run_id));
-            return;
-        }
-        match self.client.undo_run_confirm(&modal.run_id) {
-            Ok(result) => {
-                let op = result.op_id.as_deref().unwrap_or("-");
-                self.refresh_all();
-                self.set_info(format!(
-                    "undid agent run {} (op {})",
-                    modal.run_id,
-                    crate::model::short_id(op, 12)
-                ));
-            }
-            Err(err) => self.set_error(&err),
-        }
-    }
-
     /// Handles a single keyboard event.
     pub fn handle_key(&mut self, key: KeyEvent) {
-        if self.undo_modal.is_some() {
-            match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => self.confirm_undo_modal(),
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                    self.undo_modal = None;
-                    self.set_info("agent run undo canceled (no repository changes made)");
-                }
-                _ => {}
-            }
+        if self.modal.is_some() {
+            self.handle_modal_key(key);
             return;
         }
 
@@ -438,6 +389,41 @@ impl App {
             KeyCode::Char('e') => self.open_evolog_for_selected_log(),
             KeyCode::Char('u') if self.active_tab == Tab::Agents => {
                 self.preview_undo_selected_run();
+            }
+            KeyCode::Char('u') => self.preview_undo(),
+            KeyCode::Char('U') => self.preview_redo(),
+            KeyCode::Char('s') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_save_prompt();
+            }
+            KeyCode::Char('d') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_describe_prompt();
+            }
+            KeyCode::Char('c') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_branch_switch_picker();
+            }
+            KeyCode::Char('n') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_branch_create_prompt();
+            }
+            KeyCode::Char('D') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_branch_delete_picker();
+            }
+            KeyCode::Char('x') if self.active_tab == Tab::Status => {
+                self.preview_restore_selected_status();
+            }
+            KeyCode::Char('/') if self.active_tab == Tab::Log => {
+                self.open_log_revset_prompt();
+            }
+            KeyCode::Char('S') if self.active_tab == Tab::Log => {
+                self.open_squash_prompt();
+            }
+            KeyCode::Char('R') if self.active_tab == Tab::Log => {
+                self.open_rebase_prompt();
+            }
+            KeyCode::Char('t') if self.active_tab == Tab::Conflicts => {
+                self.open_resolve_take_picker();
+            }
+            KeyCode::Char('m') if self.active_tab == Tab::Conflicts => {
+                self.preview_resolve_mark_resolved();
             }
             _ => {}
         }
