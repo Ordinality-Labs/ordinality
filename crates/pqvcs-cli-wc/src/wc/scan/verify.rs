@@ -211,8 +211,13 @@ impl Verifier<'_> {
                 return false;
             }
         }
-        let mtime = mtime_ns(&meta);
-        let fp = fingerprint_of_metadata(&meta);
-        self.state.is_fresh(rec, meta.len(), mtime, fp)
+        match kind {
+            FsEntryKind::RealFile => self.state.is_fresh_regular_file(rec, abs, &meta),
+            _ => {
+                let mtime = mtime_ns(&meta);
+                self.state
+                    .is_fresh(rec, meta.len(), mtime, fingerprint_of_metadata(&meta))
+            }
+        }
     }
 }

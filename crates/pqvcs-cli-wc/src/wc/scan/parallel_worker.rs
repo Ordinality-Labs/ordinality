@@ -747,14 +747,15 @@ fn classify_file(
         events.push(WalkEvent::TooLarge(path.to_vec(), meta.len()));
         return;
     }
-    if let Some((rec, id)) = known {
-        let current_fp = meta.fingerprint();
-        if input.old_state.is_fresh(rec, meta.len(), mtime, current_fp) {
-            let lazy_abs = LazyPath::Child {
-                dir: dir_abs,
-                name: name_os,
-            };
-            let fp = meta.file_fingerprint(&lazy_abs, meta.len(), mtime);
+    if let Some((rec, id)) = known
+        && input.old_state.may_be_fresh(rec, meta.len(), mtime)
+    {
+        let lazy_abs = LazyPath::Child {
+            dir: dir_abs,
+            name: name_os,
+        };
+        let fp = meta.file_fingerprint(&lazy_abs, meta.len(), mtime);
+        if input.old_state.is_fresh(rec, meta.len(), mtime, fp) {
             if git_link_target.is_none()
                 && let (Some(oi), Some((ok, ot)), Some(ri)) =
                     (lookup.old_idx, lookup.old_entry, lookup.rec_idx)

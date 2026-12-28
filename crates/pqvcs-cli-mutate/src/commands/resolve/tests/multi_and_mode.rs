@@ -283,3 +283,84 @@ fn resolve_configured_tool_reuses_open_repo_and_preloaded_prefs_with_precedence(
     drop(repo);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn conflict_edit_check_detects_same_size_same_mtime_replacement() {
+    use std::io::Write as _;
+
+    use crate::wc::state::{fingerprint_of_path, mtime_ns, WcFingerprint, FAST_PATH_MARGIN_NS};
+
+    let (work, _keys, _env, _ctx, _rev) =
+        setup_repo_with_multi_conflicts("conflict-same-size-mtime", |repo| {
+            let mc = MultiConflict {
+                origin: ConflictOrigin::Merge,
+                bases: vec![side(EntryKind::File, store_bytes(repo, b"base-line\n"))],
+                adds: vec![
+                    side(EntryKind::File, store_bytes(repo, b"ours-line\n")),
+                    side(EntryKind::File, store_bytes(repo, b"theirs-ln\n")),
+                ],
+            };
+            vec![(b"conflict.txt", mc)]
+        });
+
+    let repo = Repo::open(&work.path, LockMode::Write).unwrap();
+    let abs = repo.root().join("conflict.txt");
+    let orig_bytes = fs::read(&abs).unwrap();
+    let orig_meta = fs::symlink_metadata(&abs).unwrap();
+    let orig_mtime = orig_meta.modified().unwrap();
+    let orig_mtime_ns = mtime_ns(&orig_meta);
+
+    let mut wc_state = WcState::load(&repo).unwrap();
+    let rec = wc_state.records.get(&b"conflict.txt"[..]).unwrap().clone();
+    assert!(matches!(
+        rec.state,
+        PathState::ConflictWritten {
+            written: Some(_),
+            ..
+        }
+    ));
+    let orig_fp = rec
+        .fingerprint
+        .expect("ConflictWritten regular file must have a platform fingerprint");
+    #[cfg(windows)]
+    assert!(matches!(orig_fp, WcFingerprint::Windows { .. }));
+    #[cfg(unix)]
+    assert!(matches!(orig_fp, WcFingerprint::Unix { .. }));
+
+    let settled_ms = orig_mtime_ns.saturating_add(FAST_PATH_MARGIN_NS) / 1_000_000 + 5_000;
+    wc_state.written_ms = wc_state.written_ms.max(settled_ms);
+    assert!(wc_state.is_fresh(&rec, rec.size, rec.mtime_ns, Some(orig_fp)));
+
+    let dummy_conflict = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![],
+        adds: vec![],
+    };
+    assert!(
+        !is_conflict_modified_on_disk(&repo, &wc_state, b"conflict.txt", &dummy_conflict).unwrap(),
+        "unchanged settled conflict file must not report as modified"
+    );
+
+    // Replace conflict.txt with different bytes of the exact same size and mtime.
+    let mut replaced = orig_bytes.clone();
+    replaced[0] ^= 0x01;
+    assert_eq!(replaced.len(), orig_bytes.len());
+    assert_ne!(replaced, orig_bytes);
+
+    let tmp = repo.root().join(".conflict-replacement.tmp");
+    let mut tmp_file = fs::File::create(&tmp).unwrap();
+    tmp_file.write_all(&replaced).unwrap();
+    tmp_file.set_modified(orig_mtime).unwrap();
+    drop(tmp_file);
+    pqvcs_kernel::atomic_rename::rename_with_retry(&tmp, &abs).unwrap();
+
+    let new_meta = fs::symlink_metadata(&abs).unwrap();
+    assert_eq!(new_meta.len(), orig_meta.len());
+    assert_eq!(mtime_ns(&new_meta), orig_mtime_ns);
+    assert_ne!(fingerprint_of_path(&abs), Some(orig_fp));
+
+    assert!(
+        is_conflict_modified_on_disk(&repo, &wc_state, b"conflict.txt", &dummy_conflict).unwrap(),
+        "same-size, same-mtime replacement of ConflictWritten file must be detected as edited"
+    );
+}

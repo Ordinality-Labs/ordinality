@@ -587,14 +587,11 @@ impl<'a> Scan<'a> {
             return Ok(());
         }
         // Fast path: unchanged file matching its WC_State record (Requirement 8.7).
-        if let Some((rec, id)) = known {
-            let current_fp = meta.fingerprint();
-            if self
-                .input
-                .old_state
-                .is_fresh(rec, meta.len(), mtime, current_fp)
-            {
-                let fp = meta.file_fingerprint(&abs, meta.len(), mtime);
+        if let Some((rec, id)) = known
+            && self.input.old_state.may_be_fresh(rec, meta.len(), mtime)
+        {
+            let fp = meta.file_fingerprint(&abs, meta.len(), mtime);
+            if self.input.old_state.is_fresh(rec, meta.len(), mtime, fp) {
                 if git_link_target.is_none()
                     && let (Some(oi), Some((ok, ot)), Some(ri)) =
                         (lookup.old_idx, lookup.old_entry, lookup.rec_idx)

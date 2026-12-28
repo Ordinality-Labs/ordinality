@@ -421,9 +421,10 @@ fn fast_path_uses_unix_fingerprint_with_subsecond_timestamps_and_falls_back_when
         assert!(!at(20_000).is_fresh(&rec, 4, rec.mtime_ns, Some(altered)));
     }
 
-    // Missing current fingerprint falls back to FAST_PATH_MARGIN_NS (2s).
+    // Missing current fingerprint fails closed even past FAST_PATH_MARGIN_NS (2s).
     assert!(!at(10_002).is_fresh(&rec, 4, rec.mtime_ns, None));
-    assert!(at(12_001).is_fresh(&rec, 4, rec.mtime_ns, None));
+    assert!(!at(12_001).is_fresh(&rec, 4, rec.mtime_ns, None));
+    assert!(!at(100_000).is_fresh(&rec, 4, rec.mtime_ns, None));
 
     // Coarse whole-second timestamps fall back to FAST_PATH_MARGIN_NS (2s).
     let coarse_fp = WcFingerprint::Unix {
@@ -440,6 +441,7 @@ fn fast_path_uses_unix_fingerprint_with_subsecond_timestamps_and_falls_back_when
     };
     assert!(!at(11_999).is_fresh(&coarse, 4, coarse.mtime_ns, Some(coarse_fp)));
     assert!(at(12_000).is_fresh(&coarse, 4, coarse.mtime_ns, Some(coarse_fp)));
+    assert!(!at(20_000).is_fresh(&coarse, 4, coarse.mtime_ns, None));
 }
 
 #[test]

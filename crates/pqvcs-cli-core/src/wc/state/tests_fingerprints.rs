@@ -115,3 +115,118 @@ fn windows_and_mixed_fingerprint_tags_round_trip_and_validate() {
         "wc-state fingerprint file_attributes"
     );
 }
+
+#[test]
+fn is_fresh_at_fails_closed_for_windows_fingerprint_and_preserves_legacy_fallback() {
+    let win_fp = WcFingerprint::Windows {
+        volume_serial: 0x1234_5678,
+        file_index: 42,
+        creation_time_ns: 9_000_000_000,
+        file_attributes: 0x20,
+    };
+    let rec = WcRecord {
+        state: PathState::Normal(entry(EntryKind::File, 1)),
+        size: 4,
+        mtime_ns: 10_000_000_000,
+        fingerprint: Some(win_fp),
+    };
+    let at = |ms| WcState::new(ms);
+
+    // Matching Windows fingerprint requires FAST_PATH_MARGIN_NS (2s).
+    assert!(!at(11_999).is_fresh(&rec, 4, rec.mtime_ns, Some(win_fp)));
+    assert!(at(12_000).is_fresh(&rec, 4, rec.mtime_ns, Some(win_fp)));
+
+    // Missing current fingerprint fails closed even well past FAST_PATH_MARGIN_NS.
+    assert!(!at(12_000).is_fresh(&rec, 4, rec.mtime_ns, None));
+    assert!(!at(100_000).is_fresh(&rec, 4, rec.mtime_ns, None));
+
+    // Any Windows fingerprint field change or variant mismatch must fail.
+    for altered in [
+        WcFingerprint::Windows {
+            volume_serial: 0x1234_5679,
+            file_index: 42,
+            creation_time_ns: 9_000_000_000,
+            file_attributes: 0x20,
+        },
+        WcFingerprint::Windows {
+            volume_serial: 0x1234_5678,
+            file_index: 43,
+            creation_time_ns: 9_000_000_000,
+            file_attributes: 0x20,
+        },
+        WcFingerprint::Windows {
+            volume_serial: 0x1234_5678,
+            file_index: 42,
+            creation_time_ns: 9_000_000_001,
+            file_attributes: 0x20,
+        },
+        WcFingerprint::Windows {
+            volume_serial: 0x1234_5678,
+            file_index: 42,
+            creation_time_ns: 9_000_000_000,
+            file_attributes: 0x21,
+        },
+        WcFingerprint::Unix {
+            dev: 1,
+            ino: 2,
+            ctime_ns: 10_000_000_000,
+            mode: 0o100644,
+        },
+    ] {
+        assert!(!at(100_000).is_fresh(&rec, 4, rec.mtime_ns, Some(altered)));
+    }
+
+    // Records with no stored fingerprint (symlinks and legacy records) keep
+    // FAST_PATH_MARGIN_NS fallback regardless of caller-supplied fingerprint.
+    let legacy = WcRecord {
+        fingerprint: None,
+        ..rec
+    };
+    assert!(!at(11_999).is_fresh(&legacy, 4, legacy.mtime_ns, None));
+    assert!(at(12_000).is_fresh(&legacy, 4, legacy.mtime_ns, None));
+    assert!(!at(11_999).is_fresh(&legacy, 4, legacy.mtime_ns, Some(win_fp)));
+    assert!(at(12_000).is_fresh(&legacy, 4, legacy.mtime_ns, Some(win_fp)));
+}
+
+#[test]
+fn may_be_fresh_prechecks_size_mtime_and_settled_margin() {
+    let win_fp = WcFingerprint::Windows {
+        volume_serial: 7,
+        file_index: 99,
+        creation_time_ns: 9_000_000_000,
+        file_attributes: 0x20,
+    };
+    let win_rec = WcRecord {
+        state: PathState::Normal(entry(EntryKind::File, 1)),
+        size: 10,
+        mtime_ns: 10_000_000_000,
+        fingerprint: Some(win_fp),
+    };
+    let at = |ms| WcState::new(ms);
+
+    assert!(!at(12_000).may_be_fresh(&win_rec, 11, win_rec.mtime_ns));
+    assert!(!at(12_000).may_be_fresh(&win_rec, 10, win_rec.mtime_ns + 1));
+    assert!(!at(11_999).may_be_fresh(&win_rec, 10, win_rec.mtime_ns));
+    assert!(at(12_000).may_be_fresh(&win_rec, 10, win_rec.mtime_ns));
+    assert!(!at(u64::MAX).may_be_fresh(&win_rec, 10, win_rec.mtime_ns));
+
+    let zero_mtime = WcRecord {
+        mtime_ns: 0,
+        ..win_rec
+    };
+    assert!(!at(20_000).may_be_fresh(&zero_mtime, 10, 0));
+
+    let unix_subsec = WcRecord {
+        state: PathState::Normal(entry(EntryKind::File, 1)),
+        size: 10,
+        mtime_ns: 10_000_250_000,
+        fingerprint: Some(WcFingerprint::Unix {
+            dev: 1,
+            ino: 2,
+            ctime_ns: 10_000_500_000,
+            mode: 0o100644,
+        }),
+    };
+    assert!(!at(10_001).may_be_fresh(&unix_subsec, 10, unix_subsec.mtime_ns));
+    assert!(at(10_002).may_be_fresh(&unix_subsec, 10, unix_subsec.mtime_ns));
+}

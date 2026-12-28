@@ -32,7 +32,7 @@ use crate::wc::conflict;
 use crate::wc::file_kind::{self, ConflictSideKinds};
 use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
 use crate::wc::scan;
-use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
+use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
 
 use super::integrate::{
@@ -487,12 +487,7 @@ fn is_conflict_modified_on_disk(
                 if !meta.file_type().is_file() {
                     return Ok(true);
                 }
-                if wc_state.is_fresh(
-                    rec,
-                    meta.len(),
-                    mtime_ns(&meta),
-                    crate::wc::state::fingerprint_of_metadata(&meta),
-                ) {
+                if wc_state.is_fresh_regular_file(rec, &abs, &meta) {
                     return Ok(false);
                 }
                 let disk_bytes = fs::read(&abs).map_err(|source| CliError::Io {
