@@ -1,4 +1,10 @@
 Ordinality single-tenant self-hosted appliance deployed!
+{{- if .Values.license.localEvaluationPilot }}
+
+WARNING: NON-PRODUCTION LOCAL EVALUATION MODE (self-hosted-local-evaluation)
+This release was installed with license.localEvaluationPilot=true and uses a
+self-minted 30-day evaluation license. Do NOT use this mode in production.
+{{- end }}
 
 Components:
   - hosted-service:    {{ include "ordinality-appliance.fullname" . }}-hosted-service:{{ .Values.service.port }} (mTLS 1.3)
