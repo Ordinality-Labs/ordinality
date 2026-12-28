@@ -6,6 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::client::{ClientError, OrdClient};
 use crate::graph::render_graph_prefixes;
+use crate::modal::WriteModal;
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
     ProofShowData, RehearsePlanData, ResolveListData, StatusData, UndoPlanData, VerifyData,
@@ -148,6 +149,7 @@ pub struct App {
     pub agent_selected: usize,
     pub agent_detail: Option<AgentShowData>,
     pub undo_modal: Option<UndoPreviewModal>,
+    pub write_modal: Option<WriteModal>,
 
     pub verify: Option<VerifyData>,
     pub proof_show: Option<ProofShowData>,
@@ -191,6 +193,7 @@ impl App {
             agent_selected: 0,
             agent_detail: None,
             undo_modal: None,
+            write_modal: None,
             verify: None,
             proof_show: None,
             rehearse: None,
@@ -222,7 +225,7 @@ impl App {
         self.pane_error_counts.iter().sum()
     }
 
-    fn set_error(&mut self, tab: Tab, err: &ClientError) {
+    pub(crate) fn set_error(&mut self, tab: Tab, err: &ClientError) {
         self.pane_error_counts[tab.index()] = self.pane_error_counts[tab.index()].saturating_add(1);
         if self.fatal_error_locked {
             return;
@@ -237,7 +240,7 @@ impl App {
         }
     }
 
-    fn set_info(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_info(&mut self, message: impl Into<String>) {
         self.banner = Some(Banner {
             is_error: false,
             message: message.into(),
@@ -498,6 +501,11 @@ impl App {
             return;
         }
 
+        if self.write_modal.is_some() {
+            self.handle_write_modal_key(key);
+            return;
+        }
+
         if self.show_help {
             if matches!(
                 key.code,
@@ -540,6 +548,33 @@ impl App {
             KeyCode::Enter => self.activate_selected(),
             KeyCode::Char('b') => self.open_blame_for_selected_status(),
             KeyCode::Char('e') => self.open_evolog_for_selected_log(),
+            KeyCode::Char('s') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_save_modal();
+            }
+            KeyCode::Char('d') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_describe_modal();
+            }
+            KeyCode::Char('B') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_branch_create_modal();
+            }
+            KeyCode::Char('D') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_branch_delete_picker();
+            }
+            KeyCode::Char('w') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_switch_picker();
+            }
+            KeyCode::Char('x') if self.active_tab == Tab::Status => {
+                self.preview_restore_selected();
+            }
+            KeyCode::Char('S') if self.active_tab == Tab::Log => {
+                self.open_squash_modal();
+            }
+            KeyCode::Char('R') if self.active_tab == Tab::Log => {
+                self.open_rebase_picker();
+            }
+            KeyCode::Char('A') if self.active_tab == Tab::Log => {
+                self.preview_abandon_selected();
+            }
             KeyCode::Char('u') if self.active_tab == Tab::Agents => {
                 self.preview_undo_selected_run();
             }
