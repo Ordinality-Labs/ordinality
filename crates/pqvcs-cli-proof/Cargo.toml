@@ -50,6 +50,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 aws-lc-rs.workspace = true
+pqvcs-kernel-test-support.workspace = true
 
 [lints]
 workspace = true

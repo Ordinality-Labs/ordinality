@@ -251,6 +251,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/cli_docs_parity.py",
     "scripts/cli_docs_drift.py",
     "scripts/artifact_schema_fixtures.py",
+    "scripts/onramp_schema_fixtures.py",
     "scripts/test_artifact_schemas.py",
     "scripts/test_artifact_schemas_batch.py",
     "scripts/validate_artifact_schemas.py",
