@@ -23,6 +23,10 @@ compile_error!(
     "pqvcs-server-sim-test-support is dev-only and must never be compiled into a release build"
 );
 
+// Keep `serde` referenced so `pqvcs-server-sim-test-support` unifies `serde_core`
+// features (`result,std`) with `--workspace` without triggering `cargo::unused_dependencies`.
+use serde as _;
+
 use pqvcs_server_foundation::config::{
     AuthorityEra, ExternalLogPin, LogConfig, LogKind, ProfileSet, ValidatedLogConfig,
 };
