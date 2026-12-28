@@ -277,6 +277,13 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/render-homebrew-formula.py",
     "scripts/render_homebrew_formula.py",
     "scripts/fetch-release-binary.sh",
+    "scripts/onramp-action-test.sh",
+    "scripts/sccache-probe.sh",
+    "rustfmt.toml",
+    "clippy.toml",
+    "scripts/check_fmt.py",
+    "scripts/test_check_fmt.py",
+    "scripts/agent-workflows-doc-smoke.sh",
     "sidecars/ord-tui/*",
     "sidecars/sentry-telemetry/*",
 )
@@ -291,19 +298,13 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     ".config/nextest.toml",
     ".config/nextest-archive-bins.txt",
     "actions/configure-windows-lld-link/action.yml",
-    "scripts/check_fmt.py",
-    "scripts/test_check_fmt.py",
     "scripts/prune-target-cache.py",
     "scripts/prune_target_cache.py",
     "scripts/prune_target_cache_units.py",
     "scripts/cargo-env.sh",
-    "scripts/sccache-probe.sh",
     "scripts/sccache-probe.ps1",
     "scripts/aws-lc-prefix.py",
     "scripts/aws_lc_prefix.py",
-    "scripts/onramp-action-test.sh",
-    "rustfmt.toml",
-    "clippy.toml",
     "scripts/generate-firewall-graph.py",
     "scripts/generate_firewall_graph.py",
     "actions/cargo-registry-cache/*",
@@ -312,8 +313,8 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "actions/setup-ci-tools/*",
 )
 
-# Subset of NON_SECONDARY_CI_CONFIG_PATTERNS that change workspace-wide rustfmt
-# or clippy lint rules and therefore must still fail closed in compute_worker_plan.
+# Non-Rust lint config paths that change workspace-wide rustfmt or clippy lint
+# rules and therefore must still fail closed in compute_worker_plan.
 WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS = (
     "rustfmt.toml",
     "clippy.toml",
@@ -867,7 +868,9 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
     wildcard_files: list[str] = []
 
     for path in cleaned:
-        if _matches_any(path, FAIL_CLOSED_PATTERNS):
+        if _matches_any(path, FAIL_CLOSED_PATTERNS) or _matches_any(
+            path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS
+        ):
             fail_closed = True
             break
         fixture_crates = _match_fixture_crates(path)
@@ -882,9 +885,7 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
                 break
         elif _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
             pass
-        elif _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS) and not _matches_any(
-            path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS
-        ):
+        elif _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS):
             pass
         else:
             parts = path.split("/")
