@@ -1047,10 +1047,7 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
         mode: ProjectionPublishMode,
         hasher: &dyn NativeHasher,
     ) -> Result<ProjectionPublishOutcome, ProjectionError> {
-        let rebuilt = rebuild_verified_tiles(records, cut, self.native, hasher)?;
-        let head_bytes = rebuilt.head.encode()?;
         let current = self.read_current_head()?;
-
         if let ProjectionPublishMode::ReplaceExpected { generation, fence } = mode {
             let Some(existing) = &current else {
                 return Err(ProjectionError::MissingHead);
@@ -1068,6 +1065,9 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
                 });
             }
         }
+
+        let rebuilt = rebuild_verified_tiles(records, cut, self.native, hasher)?;
+        let head_bytes = rebuilt.head.encode()?;
 
         if let Some(current) = &current
             && current.bytes == head_bytes

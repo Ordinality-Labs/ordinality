@@ -4,10 +4,11 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Child;
 
+use pqvcs_cli_core::keys::AGENT_ON_SCOPE_VIOLATION_VAR;
 use pqvcs_kernel::crypto::SecretKey;
 
 use crate::error::CliError;
-use crate::keys::{AGENT_KEY_VAR, AGENT_ON_SCOPE_VIOLATION_VAR, AGENT_RUN_VAR};
+use crate::keys::{AGENT_KEY_VAR, AGENT_RUN_VAR};
 use crate::prefs::ScopeViolationAction;
 
 /// Spawns the wrapped agent child process with its run ID, ephemeral agent key,

@@ -104,7 +104,7 @@ impl StatFields {
     }
 
     #[cfg(unix)]
-    pub(super) fn from_metadata(meta: &fs::Metadata) -> Option<Self> {
+    pub(crate) fn from_metadata(meta: &fs::Metadata) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
         Some(Self {
             ctime_sec: u32::try_from(meta.ctime()).ok()?,
@@ -120,7 +120,7 @@ impl StatFields {
     }
 
     #[cfg(not(unix))]
-    pub(super) fn from_metadata(meta: &fs::Metadata) -> Option<Self> {
+    pub(crate) fn from_metadata(meta: &fs::Metadata) -> Option<Self> {
         stat_fields_from_mtime(meta.modified().ok()?, meta.len())
     }
 
