@@ -575,7 +575,7 @@ mod tests {
         let saved_index = fs::read(&git_index).unwrap();
         fs::write(&git_index, b"CORRUPT_INDEX").unwrap();
 
-        let failed = ord_command(&ord, &["status", "--json"]).output().unwrap();
+        let failed = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["status", "--json"]);
         assert!(
             !failed.status.success(),
             "expected status to fail before Barrier 1, got: {failed:?}"
