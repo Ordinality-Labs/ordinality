@@ -468,8 +468,8 @@ map_failed_job_to_flags() {
         "check (linux)"|linux) saw_linux_gate_failure=true ;;
         "check (windows static)"|windows_static) force_rust=true; force_windows_rust=true; force_doctest=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows E5)"|windows_e5) force_rust=true; force_windows_rust=true; force_e5=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (windows FaultTests build)"|"check (windows FaultTests shard "*) force_windows_fault=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (windows NoDefaultTests)"|windows_secondary_no_default|"check (windows NoDefaultTests build)"|"check (windows NoDefaultTests shard "*) force_windows_no_default=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (windows FaultTests build)"|windows_secondary_fault_build|"check (windows FaultTests shard "*|windows_secondary_fault_shard) force_windows_fault=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (windows NoDefaultTests)"|windows_secondary_no_default|"check (windows NoDefaultTests build)"|windows_secondary_no_default_build|"check (windows NoDefaultTests shard "*|windows_secondary_no_default_shard) force_windows_no_default=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows build)"|windows_build|"check (windows shard "*|windows_shard|"check (windows pr core build)"|windows_pr_core_build|"check (windows pr core shard "*|windows_pr_core_shard|windows_pr_core) force_rust=true; force_windows_rust=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows sentry sidecar)"|windows_sentry_sidecar) force_sentry_sidecar=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows)"|windows) saw_windows_gate_failure=true ;;
@@ -484,43 +484,41 @@ map_failed_job_to_flags() {
 }
 
 inspect_failed_run_jobs() {
-    local repo="$1"
-    local failed_run_id="$2"
-    local jobs_jq
-    jobs_jq='if ((.jobs // []) | length) == 0 or ((.jobs // []) | length) < (.total_count // 0) then "__TRUNCATED_OR_EMPTY__" else (.jobs // [])[] | select((.status // "") != "completed" or (.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")) | .name // "" end'
+    local repo="$1" failed_run_id="$2"
+    local jobs_jq='"__META__|\((.jobs // []) | length)|\(.total_count // 0)", ((.jobs // [])[] | select((.status // "") != "completed" or (.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")) | .name // "")'
+    local page=1 seen_jobs=0 expected_total=0 max_pages=20 job_lines="" job_name="" header="" page_count="" page_total=""
 
-    local job_lines=""
-    if ! job_lines="$(gh api "repos/${repo}/actions/runs/${failed_run_id}/jobs?per_page=100" --jq "$jobs_jq" 2>/dev/null)"; then
-        return 2
-    fi
-
-    local job_name=""
-    while IFS= read -r job_name; do
-        job_name="${job_name%$'\r'}"
-        [[ -z "$job_name" ]] && continue
-        if [[ "$job_name" == "__TRUNCATED_OR_EMPTY__" ]]; then
-            return 1
+    while (( page <= max_pages )); do
+        if ! job_lines="$(gh api "repos/${repo}/actions/runs/${failed_run_id}/jobs?per_page=100&page=${page}" --jq "$jobs_jq" 2>/dev/null)"; then
+            return 2
         fi
-        if ! map_failed_job_to_flags "$job_name"; then
-            return 1
-        fi
-    done <<< "$job_lines"
+        header="${job_lines%%$'\n'*}"; header="${header%$'\r'}"
+        [[ "$header" == __META__\|* ]] || return 1
+        IFS='|' read -r _ page_count page_total <<< "$header"
+        [[ "$page_count" =~ ^[0-9]+$ && "$page_total" =~ ^[0-9]+$ && "$page_count" -gt 0 ]] || return 1
+        (( page == 1 || page_total > expected_total )) && expected_total="$page_total"
+        (( expected_total > 0 )) || return 1
+        seen_jobs=$((seen_jobs + page_count))
 
-    if [[ "$saw_linux_gate_failure" == true && "$saw_linux_leaf_failure" != true ]]; then
-        return 1
-    fi
-    if [[ "$saw_windows_gate_failure" == true && "$saw_windows_leaf_failure" != true ]]; then
-        return 1
-    fi
-    if [[ "$saw_macos_gate_failure" == true && "$saw_macos_leaf_failure" != true ]]; then
-        return 1
-    fi
-    if [[ "$saw_codeql_gate_failure" == true && "$saw_codeql_leaf_failure" != true ]]; then
-        return 1
-    fi
-    if [[ "$saw_mapped_leaf_failure" != true ]]; then
-        return 1
-    fi
+        if [[ "$job_lines" == *$'\n'* ]]; then
+            while IFS= read -r job_name; do
+                job_name="${job_name%$'\r'}"
+                [[ -z "$job_name" ]] && continue
+                map_failed_job_to_flags "$job_name" || return 1
+            done <<< "${job_lines#*$'\n'}"
+        fi
+
+        (( seen_jobs >= expected_total )) && break
+        (( page_count < 100 )) && return 1
+        page=$((page + 1))
+    done
+    (( seen_jobs >= expected_total && expected_total > 0 )) || return 1
+
+    [[ "$saw_linux_gate_failure" == true && "$saw_linux_leaf_failure" != true ]] && return 1
+    [[ "$saw_windows_gate_failure" == true && "$saw_windows_leaf_failure" != true ]] && return 1
+    [[ "$saw_macos_gate_failure" == true && "$saw_macos_leaf_failure" != true ]] && return 1
+    [[ "$saw_codeql_gate_failure" == true && "$saw_codeql_leaf_failure" != true ]] && return 1
+    [[ "$saw_mapped_leaf_failure" != true ]] && return 1
     return 0
 }
 
