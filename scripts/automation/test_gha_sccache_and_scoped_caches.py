@@ -346,8 +346,8 @@ cat "{caches_file.as_posix()}"
                 "run: sccache --show-stats",
             ):
                 self.assertNotIn(forbidden, job_body, f"{static_job} must not run {forbidden!r}")
-        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
-        self.assertEqual(text.count("steps.lane_cache_key.outputs.manifest_hash"), 5)
+        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 4)
+        self.assertEqual(text.count("steps.lane_cache_key.outputs.manifest_hash"), 4)
 
         tools_action_text = (ROOT / "actions" / "setup-ci-tools" / "action.yml").read_text(encoding="utf-8")
         self.assertGreaterEqual(
