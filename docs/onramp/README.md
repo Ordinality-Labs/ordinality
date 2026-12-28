@@ -9,7 +9,7 @@ Two signature profiles are available:
 | `default` | Composite ML-DSA-87 + ECDSA P-384 ([RFC 10073](https://www.rfc-editor.org/rfc/rfc10073)), `id-MLDSA87-ECDSA-P384-SHA512` | Most projects. It stays secure if either algorithm is broken. |
 | `strict` | ML-DSA-87 only | Projects that want a post-quantum algorithm only. |
 
-The byte formats and sidecar verification contracts are in [format.md](format.md), with published JSON Schemas in [schemas/](schemas/). The GitHub Action is described in [actions/sign/README.md](../../actions/sign/README.md), with a copy-pasteable starter workflow in [examples/ci/sign-release.yml](../../examples/ci/sign-release.yml).
+The byte formats and sidecar verification contracts are in [format.md](format.md), with published JSON Schemas in [schemas/](https://github.com/Ordinality-Labs/ordinality/tree/main/docs/onramp/schemas). The GitHub Action is described in [actions/sign/README.md](https://github.com/Ordinality-Labs/ordinality/blob/main/actions/sign/README.md), with a copy-pasteable starter workflow in [examples/ci/sign-release.yml](https://github.com/Ordinality-Labs/ordinality/blob/main/examples/ci/sign-release.yml).
 
 ## Install
 
