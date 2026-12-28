@@ -39,6 +39,6 @@ cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- -C /path/to/repo --ord-
 | `b` (Status tab) | Open Blame for selected file |
 | `e` (Log tab) | Open Evolution Log for selected revision |
 | `u` (Agents tab) | Dry-run preview of `ord undo --run <id>` |
-| `r` | Refresh all views |
+| `r` | Refresh active view |
 | `?` | Toggle help overlay |
-| `q` | Quit |
+| `q` / `Ctrl+C` | Quit |
