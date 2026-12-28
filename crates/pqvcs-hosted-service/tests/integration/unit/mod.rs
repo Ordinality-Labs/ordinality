@@ -1,9 +1,11 @@
 //! Consolidated unit tests relocated from `src/`.
 
 mod appliance;
+mod appliance_admin_scim;
 mod appliance_jwks_rotation;
 mod appliance_oidc_concurrency;
 mod appliance_oidc_pruning;
+mod appliance_siem_forwarder;
 mod daemon_backup;
 mod daemon_config;
 mod daemon_telemetry;
