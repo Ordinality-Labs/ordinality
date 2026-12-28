@@ -11,7 +11,9 @@ use super::super::pack::StreamingPackWriter;
 use super::super::pack_cache::PackIndexSnapshot;
 #[cfg(debug_assertions)]
 use super::super::StoreBatchPool;
-use super::super::{try_map_parallel, try_map_parallel_with_bytes, ObjectStore, PreparedObject};
+use super::super::{
+    try_map_parallel, try_map_parallel_with_bytes, ObjectStore, ObjectWriteBatch, PreparedObject,
+};
 #[cfg(target_os = "linux")]
 pub(super) use super::batch_linux::sync_staged_file;
 #[cfg(target_os = "linux")]
@@ -805,6 +807,12 @@ impl Drop for FsStoreBatch<'_> {
             drop(item.file);
             let _ = fs::remove_file(&item.temp);
         }
+    }
+}
+
+impl ObjectWriteBatch for FsStoreBatch<'_> {
+    fn finish(self: Box<Self>) -> Result<(), KernelError> {
+        (*self).finish()
     }
 }
 
