@@ -26,8 +26,8 @@ from scripts.cli_docs_drift import (
 from scripts.cli_docs_parity import (
     ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
     build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
-    check_extra_cli_docs, check_guide_subcommands_and_flags, check_pqvcs_sign_docs,
-    extract_action_readme_io, extract_action_yaml_io,
+    check_extra_cli_docs, check_guide_detail_parity, check_guide_subcommands_and_flags,
+    check_pqvcs_sign_docs, extract_action_readme_io, extract_action_yaml_io,
     extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
     load_clap_cli_schema, load_clap_cli_schema_details,
 )
@@ -919,6 +919,7 @@ def check_coverage_details(
     )
     if run_onramp_checks:
         errors.extend(check_onramp_and_actions_parity(root=root, sign_surface=parsed_sign_surface))
+        errors.extend(check_guide_detail_parity(root=root, commands=ord_commands))
 
     return CoverageResult(
         cli_commands=cli_commands,

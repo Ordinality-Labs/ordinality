@@ -947,6 +947,20 @@ class PrototypeAuditTest(unittest.TestCase):
                 self.assertEqual(fail_json_rc, 1)
                 self.assertFalse(json.loads(json_buf.getvalue())["passed"])
 
+    def test_desktop_height_budget_tokens_and_interactive_receipt_controls(self) -> None:
+        layout_css = (PROTOTYPES_DIR / "workbench-layout.css").read_text(encoding="utf-8")
+        self.assertIn("@media (min-width: 961px)", layout_css)
+        for token in ("--shell-header-h: 85px;", "--shell-footer-h: 59px;", "--desktop-view-h:"):
+            self.assertIn(token, layout_css)
+        index_html = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
+        for control_id in (
+            'id="resolver-proof-id"', 'id="resolver-copy-bundle-btn"',
+            'id="resolver-proof-sig-btn"', 'id="resolver-proof-sig"', 'id="resolver-proof-sig-detail"',
+            'id="resolver-proof-hash-btn"', 'id="resolver-proof-hash"', 'id="resolver-proof-hash-detail"',
+            'id="resolver-proof-scope-btn"', 'id="resolver-proof-scope"',
+        ):
+            self.assertIn(control_id, index_html)
+
 
     def test_walkthrough_interactive_controls_and_source_copy_button(self) -> None:
         how_html = (PROTOTYPES_DIR / "HowItWorks.html").read_text(encoding="utf-8")

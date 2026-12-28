@@ -42,6 +42,7 @@ pub use checkpoint::{
 };
 pub use envelope::ServerEnvelope;
 pub use file::FileLogStorage;
+#[cfg(feature = "storage")]
 pub(crate) use frames::combine_prefix_crc;
 pub use frames::{OpenReport, ReadReport};
 pub use memory::MemoryLogStorage;
