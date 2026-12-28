@@ -1,11 +1,13 @@
 import json
 import re
 import shutil
+import tomllib
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
+NEXTEST_CONFIG = ROOT / ".config" / "nextest.toml"
 
 
 class CheckPs1PartitionerModelingMixin:
@@ -166,3 +168,117 @@ class CheckPs1PartitionerModelingMixin:
 
         # Both M7 tests co-locate onto one shard so the 10s probe is only paid once.
         self.assertEqual(len(m7_shards), 1, f"expected M7 tests to co-locate on 1 shard, got {m7_shards}")
+
+    def test_check_ps1_fallback_windows_ord_property_regex_matches_nextest_config(self) -> None:
+        parsed = tomllib.loads(NEXTEST_CONFIG.read_text(encoding="utf-8"))
+        overrides = parsed["profile"]["ci-windows-shard"]["overrides"]
+        filter_re = re.compile(r"^package\(=([^)]+)\)\s*&\s*test\(/(.+)/\)$")
+
+        nextest_ord_prop_regexes: list[str] = []
+        for ov in overrides:
+            if ov.get("test-group") == "windows-ord-property":
+                match = filter_re.match(ov["filter"])
+                self.assertIsNotNone(match, f"unexpected windows-ord-property filter: {ov}")
+                assert match is not None
+                self.assertEqual(match.group(1), "pqvcs-cli")
+                nextest_ord_prop_regexes.append(match.group(2))
+        self.assertEqual(len(nextest_ord_prop_regexes), 1, nextest_ord_prop_regexes)
+        nextest_regex = nextest_ord_prop_regexes[0]
+
+        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        fallback_match = re.search(
+            r"Package\s*=\s*\"pqvcs-cli\"\s*\n\s*TestRegex\s*=\s*'([^']+)'\s*\n\s*Group\s*=\s*\"windows-ord-property\"",
+            ps1_text,
+        )
+        self.assertIsNotNone(
+            fallback_match,
+            "expected fallback windows-ord-property rule in Get-WindowsShardTestGroupConfig",
+        )
+        assert fallback_match is not None
+        self.assertEqual(fallback_match.group(1), nextest_regex)
+
+        for mod in (
+            "backend_prop_no_panic",
+            "prop_no_escape",
+            "prop_roundtrip",
+            "prop_undo",
+            "prop_undo_revision",
+            "prop_undo_run",
+            "prop_unmaterialized",
+            "prop_verify",
+        ):
+            self.assertRegex(f"{mod}::case", nextest_regex)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
+    def test_windows_ord_property_group_balances_work_across_eight_shards(self) -> None:
+        # 24 heavy windows-ord-property tests (30s each, max-threads=3) across the 8 grouped
+        # modules + 8 ungrouped 30s tests across 8 shards: every shard receives exactly 3
+        # windows-ord-property tests (90s group work) and 1 ungrouped test (30s makespan, 0s spread).
+        m = {"ignored": False, "filter-match": {"status": "matches"}}
+        ord_prop_modules = (
+            "backend_prop_no_panic",
+            "prop_no_escape",
+            "prop_roundtrip",
+            "prop_undo",
+            "prop_undo_revision",
+            "prop_undo_run",
+            "prop_unmaterialized",
+            "prop_verify",
+        )
+        ord_prop_cases = {
+            f"{mod}::case_{i}": m for mod in ord_prop_modules for i in range(3)
+        }
+        ungrouped_cases = {f"cli_daily_vcs::case_{i}": m for i in range(8)}
+        payload = {
+            "rust-suites": {
+                "pqvcs-cli::cli_verify_prop_integration": {
+                    "package-name": "pqvcs-cli",
+                    "binary-id": "pqvcs-cli::cli_verify_prop_integration",
+                    "status": "listed",
+                    "testcases": {**ord_prop_cases, **ungrouped_cases},
+                }
+            }
+        }
+        weights_path = self.tmp_root / "ord-prop-weights.json"
+        weights_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "default_weight_secs": 0.25,
+                    "m7_probe_overhead_secs": 0.0,
+                    "shard_overhead_secs": {"1": 0.0},
+                    "module_weights_secs": {
+                        **{f"pqvcs-cli::{mod}": 30.0 for mod in ord_prop_modules},
+                        "pqvcs-cli::cli_daily_vcs": 30.0,
+                    },
+                    "test_weights_secs": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        bin_dir, _log_path, capture_dir = self._install_shard_stubs(payload)
+        archive_path = self.tmp_root / "ord-prop-archive.tar.zst"
+        archive_path.write_bytes(b"stub-archive")
+
+        for shard in range(1, 9):
+            cfg_out = capture_dir / f"ord-prop-shard-{shard}.toml"
+            proc = self._run_shard(
+                bin_dir,
+                self.tmp_root / f"ord-prop-shard-{shard}.jsonl",
+                cfg_out,
+                shard,
+                archive_path=archive_path,
+                weights_file=weights_path,
+                runner_threads=4,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("est. 30s; spread est. 0s across 8 shards", proc.stdout)
+            cfg_text = cfg_out.read_text(encoding="utf-8")
+            ord_prop_count = sum(
+                1 for mod in ord_prop_modules for i in range(3) if f"{mod}::case_{i}" in cfg_text
+            )
+            ungrouped_count = sum(
+                1 for i in range(8) if f"cli_daily_vcs::case_{i}" in cfg_text
+            )
+            self.assertEqual(ord_prop_count, 3, f"shard {shard} ord-prop count: {ord_prop_count}")
+            self.assertEqual(ungrouped_count, 1, f"shard {shard} ungrouped count: {ungrouped_count}")
