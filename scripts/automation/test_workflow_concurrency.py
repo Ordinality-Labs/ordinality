@@ -512,7 +512,6 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
 
     def test_opt_in_labeled_workflows_isolate_unrelated_and_draft_label_events(self) -> None:
         cases = (
-            ("check.yml", "check", "full-ci"),
             ("repro.yml", "repro", "run-repro"),
             ("bencher.yml", "bencher", "run-bench"),
         )
@@ -566,6 +565,32 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                 self.assertNotEqual(eval_group(config.group, unrelated_labeled), sync_group)
                 self.assertEqual(eval_group(config.group, draft_target_labeled), f"{prefix}-4004")
                 self.assertNotEqual(eval_group(config.group, draft_target_labeled), sync_group)
+
+        full_ci_text = (WORKFLOWS_DIR / "full-ci.yml").read_text(encoding="utf-8")
+        full_ci_configs = [
+            c for c in extract_concurrency_configs(full_ci_text) if c.scope == "workflow"
+        ]
+        self.assertEqual(len(full_ci_configs), 1)
+        full_ci_cfg = full_ci_configs[0]
+        full_ci_labeled_a = {
+            "github.event_name": "pull_request",
+            "github.ref": "refs/pull/42/merge",
+            "github.run_id": "4101",
+            "github.event.action": "labeled",
+            "github.event.pull_request.draft": False,
+            "github.event.label.name": "full-ci",
+        }
+        full_ci_labeled_b = {**full_ci_labeled_a, "github.run_id": "4102"}
+        full_ci_other_pr = {**full_ci_labeled_a, "github.ref": "refs/pull/99/merge", "github.run_id": "4103"}
+        full_ci_unrelated = {**full_ci_labeled_a, "github.run_id": "4104", "github.event.label.name": "hold"}
+        full_ci_draft = {**full_ci_labeled_a, "github.run_id": "4105", "github.event.pull_request.draft": True}
+
+        self.assertTrue(eval_cancel_in_progress(full_ci_cfg.cancel_in_progress, full_ci_labeled_a))
+        self.assertEqual(eval_group(full_ci_cfg.group, full_ci_labeled_a), "full-ci-refs/pull/42/merge")
+        self.assertEqual(eval_group(full_ci_cfg.group, full_ci_labeled_b), "full-ci-refs/pull/42/merge")
+        self.assertEqual(eval_group(full_ci_cfg.group, full_ci_other_pr), "full-ci-refs/pull/99/merge")
+        self.assertEqual(eval_group(full_ci_cfg.group, full_ci_unrelated), "full-ci-4104")
+        self.assertEqual(eval_group(full_ci_cfg.group, full_ci_draft), "full-ci-4105")
 
     def test_check_workflow_coalesces_main_pushes_and_serializes_prune_target_caches(self) -> None:
         text = (WORKFLOWS_DIR / "check.yml").read_text(encoding="utf-8")
