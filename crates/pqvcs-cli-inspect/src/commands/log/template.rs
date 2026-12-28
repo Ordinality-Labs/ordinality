@@ -131,7 +131,7 @@ impl<S: ObjectStore> Listing<'_, S> {
         {
             state
                 .workspace_map
-                .entry(view.working_copy.clone())
+                .entry(view.default_working_copy().clone())
                 .or_default()
                 .push("default@".to_owned());
             for (name, rev) in view.workspaces() {

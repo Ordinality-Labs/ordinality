@@ -11,6 +11,7 @@ This document defines the binary records, signed JSON sidecar formats, and verif
 | Secret_Key | `pqvcs/secretkey/v1` | No (a container) | No | A CI secret or a key file, as Secret_Key_Text |
 | Tlog_Leaf | `pqvcs/tlog-leaf/v1` | No (Merkle leaf input) | No | Hashed per RFC 9162 for `<file>.pqsig.tlog.json` |
 | Tlog_Checkpoint | `pqvcs/tlog-checkpoint/v1` | Yes (raw tagged bytes) | No | Signed in `<file>.pqsig.tlog.json` (`checkpoint.checkpoint_signature`) |
+| Rekor_Key_ID | `pqvcs/rekor-key-id/v1` | No (SHA-384 `Key_ID` input) | No | Hashed with SHA-384 to derive `--tlog-key` for `ordinality.rekor-proof.v1` |
 | OIDC_Binding | `pqvcs/oidc-attestation/v1` | Yes (raw tagged bytes) | No | Signed in `<file>.pqsig.oidc.json` or `oidc-attestation.json` (`binding_signature`) |
 | Revocation_Entry | `pqvcs/revocation/v1` | Yes (raw tagged bytes) | No | Signed in a revocation manifest (`entries[].signature`) |
 
@@ -19,10 +20,11 @@ JSON sidecar documents:
 | Schema identifier | Default filename / flag | Size cap | JSON Schema |
 | --- | --- | --- | --- |
 | `ordinality.tlog-proof.v1` | `<file>.pqsig.tlog.json` (`--tlog-proof`) | 128 KiB (131,072 bytes) | [tlog-proof-v1.schema.json](schemas/tlog-proof-v1.schema.json) |
+| `ordinality.rekor-proof.v1` | `<file>.pqsig.tlog.json` (`--tlog-proof`) | 128 KiB (131,072 bytes) | [rekor-proof-v1.schema.json](schemas/rekor-proof-v1.schema.json) |
 | `ordinality.oidc-attestation.v1` | `<file>.pqsig.oidc.json` or `oidc-attestation.json` (`--oidc-attestation`) | 128 KiB (131,072 bytes) | [oidc-attestation-v1.schema.json](schemas/oidc-attestation-v1.schema.json) |
 | `ordinality.revocation.v1` | `--revocation-file <PATH>` | 256 KiB (262,144 bytes) | [revocation-v1.schema.json](schemas/revocation-v1.schema.json) |
 
-Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/artifact.rs`, `crates/pqvcs-kernel/src/crypto/secret.rs`), the `pqvcs-sign` sidecar modules (`crates/pqvcs-sign/src/tlog.rs`, `crates/pqvcs-sign/src/oidc.rs`, `crates/pqvcs-sign/src/rfc3161.rs`, `crates/pqvcs-sign/src/revocation.rs`, `crates/pqvcs-sign/src/verify.rs`), the JSON Schemas under `docs/onramp/schemas/`, and the golden vectors in `crates/pqvcs-kernel/vectors/onramp/`. Every worked example below is checked against those vector files byte for byte, and live sidecar outputs are validated against the published JSON Schemas, by `crates/pqvcs-sign/tests/integration/format_doc.rs`.
+Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/artifact.rs`, `crates/pqvcs-kernel/src/crypto/secret.rs`), the `pqvcs-sign` sidecar modules (`crates/pqvcs-sign/src/tlog.rs`, `crates/pqvcs-sign/src/rekor.rs`, `crates/pqvcs-sign/src/oidc.rs`, `crates/pqvcs-sign/src/rfc3161.rs`, `crates/pqvcs-sign/src/revocation.rs`, `crates/pqvcs-sign/src/verify.rs`), the JSON Schemas under `docs/onramp/schemas/`, and the golden vectors in `crates/pqvcs-kernel/vectors/onramp/`. Every worked example below is checked against those vector files byte for byte, and live sidecar outputs are validated against the published JSON Schemas, by `crates/pqvcs-sign/tests/integration/format_doc.rs`.
 
 ## 1. Conventions
 
@@ -241,14 +243,14 @@ a00706052b81040022                                                              
 A verifier is given the Signature_File bytes, the artifact, and a trust policy consisting of:
 
 - **Pinned-key mode**: one or more pinned `Key_ID` values (`--key` and/or `--key-file`).
-- **Keyless OIDC mode**: `--oidc-repo` and/or `--oidc-issuer` (default issuer: `https://token.actions.githubusercontent.com`), which allows zero pinned `Key_ID` values. If `Key_ID` pins are also provided alongside OIDC mode, the attested ephemeral `Key_ID` MUST appear in that pin set as well.
+- **Keyless OIDC mode**: `--oidc-repo`, `--oidc-issuer` (default issuer: `https://token.actions.githubusercontent.com`), and/or `--oidc-subject` (matching the JWT `sub` or `email` claim), which allows zero pinned `Key_ID` values. If `Key_ID` pins are also provided alongside OIDC mode, the attested ephemeral `Key_ID` MUST appear in that pin set as well.
 - Optional policy inputs: a profile (`--profile`), an exact digest pin (`--digest`), expected artifact name (`--name`, defaulting to the artifact's basename without directories), expected source repository / source revision / release tag / CI run claims, transparency log trust anchors (`--tlog-key` and/or `--tlog-root`, plus optional `--tlog-proof`), an offline revocation manifest (`--revocation-file` and optional `--revocation-authority` pins), OIDC JWKS / offline / TSA certificate options (`--oidc-jwks`, `--oidc-attestation`, `--offline`, `--ca-bundle`, `--tsa-cert`).
 
 ### 6.1 Pre-verification setup checks
 
 Before inspecting any artifact file, the verifier MUST validate its setup inputs and fail fast on error:
 
-1. **Pin requirement.** Unless OIDC mode (`--oidc-repo` or `--oidc-issuer`) is enabled, at least one `Key_ID` MUST be pinned. (*no pins*)
+1. **Pin requirement.** Unless OIDC mode (`--oidc-repo`, `--oidc-issuer`, or `--oidc-subject`) is enabled, at least one `Key_ID` MUST be pinned. (*no pins*)
 2. **Signature directory.** If `--sig-dir` is given, it MUST exist and be a readable directory.
 3. **Revocation manifest.** If `--revocation-file` is given, read (regular file, UTF-8, at most 256 KiB) and cryptographically verify every entry (section 9). Any read, parse, schema, authorization, or signature failure stops immediately with `revocation_manifest_error`.
 4. **OIDC JWKS and TSA certificate.** If OIDC mode is enabled, initialize the JWKS resolver for the expected issuer (using `--oidc-jwks` / `PQVCS_OIDC_JWKS_FILE`, cached JWKS, or bounded HTTPS discovery unless `--offline`). If `--tsa-cert` (or `PQVCS_TSA_CERT_FILE`) is given, load the trusted TSA certificate bytes. Any failure stops with `oidc_verification_failed`.
@@ -259,8 +261,8 @@ Before inspecting any artifact file, the verifier MUST validate its setup inputs
 For each artifact, the verifier MUST execute the following steps in order and stop at the first failure (`crates/pqvcs-sign/src/verify.rs`, `verify_one`):
 
 1. **Read Signature_File.** Read `<file>.pqsig` (or `--sig` / `--sig-dir`), enforcing the 65,536-byte limit.
-2. **Pre-artifact OIDC attestation check (OIDC mode only).** Locate `<sig>.oidc.json` or shared `oidc-attestation.json` (or `--oidc-attestation`) and verify the `ordinality.oidc-attestation.v1` sidecar (section 8), including the ephemeral key's `binding_signature`, the JWT signature via JWKS, audience `pqvcs-sign:<ephemeral_key_id>`, issuer, optional repository, `exp >= nbf/iat`, and optional RFC 3161 timestamp bound to `oidc_token.as_bytes()` (required when `--tsa-cert` is given). Any failure returns `oidc_verification_failed`. If explicit `Key_ID` pins were also supplied, require the attested ephemeral `Key_ID` to be in the pin set (*key not pinned*). If a revocation manifest is loaded, require the attested ephemeral `Key_ID` not to be revoked (`key_revoked`).
-3. **Pre-artifact transparency log check (when `--tlog-key` or `--tlog-root` is pinned).** Locate `<sig>.tlog.json` (or `--tlog-proof`); if absent, fail with `tlog_verification_failed`. Verify the `ordinality.tlog-proof.v1` sidecar (section 7) against the `.pqsig` statement bytes, pinned log key and/or root hash, checkpoint signature, and RFC 9162 Merkle inclusion proof (`tlog_verification_failed`).
+2. **Pre-artifact OIDC attestation check (OIDC mode only).** Locate `<sig>.oidc.json` or shared `oidc-attestation.json` (or `--oidc-attestation`) and verify the `ordinality.oidc-attestation.v1` sidecar (section 8), including the ephemeral key's `binding_signature`, the JWT signature via JWKS, ephemeral key binding `"pqvcs-sign:<ephemeral_key_id>"` in `aud` or `nonce` (the `nonce` fallback supports interactive PKCE login), issuer, optional repository (`--oidc-repo`), optional subject (`--oidc-subject`, matching `sub` or `email`), `exp >= nbf/iat`, and optional RFC 3161 timestamp bound to `oidc_token.as_bytes()` (required when `--tsa-cert` is given). Any failure returns `oidc_verification_failed`. If explicit `Key_ID` pins were also supplied, require the attested ephemeral `Key_ID` to be in the pin set (*key not pinned*). If a revocation manifest is loaded, require the attested ephemeral `Key_ID` not to be revoked (`key_revoked`).
+3. **Pre-artifact transparency log check (when `--tlog-key` or `--tlog-root` is pinned).** Locate `<sig>.tlog.json` (or `--tlog-proof`); if absent, fail with `tlog_verification_failed`. Verify the `ordinality.tlog-proof.v1` or `ordinality.rekor-proof.v1` sidecar (section 7) against the `.pqsig` statement bytes, pinned log key and/or root hash, checkpoint signature, Merkle inclusion proof, and (for Rekor) Signed Entry Timestamp (`tlog_verification_failed`).
 4. **Core artifact verification (`verify_artifact`).** Let the effective pin set be `[attested.key_id]` in OIDC mode, or the explicit `Key_ID` pins otherwise. Check in order:
    1. At least one effective `Key_ID` is pinned. (*no pins*)
    2. The Signature_File is at most 65,536 bytes (*signature too large*) and decodes as a Signature_File, statement and header checks included (*malformed signature file*).
@@ -290,7 +292,7 @@ In addition to the core `verify_artifact` failure reasons in italics above, `pqv
 
 Each failure has exactly one reason. A successful result reports the `Key_ID`, profile, algorithm, `Artifact_Digest`, length, `Statement_ID`, Claims, and any verified OIDC or transparency log metadata; a verifier SHOULD show the Claims as the signer's statements. Text taken from a Signature_File is untrusted: `pqvcs-sign` shows printable ASCII other than `\` as is, `\` as `\\`, and every other byte as `\xHH`.
 
-**What a pin means.** Success in pinned-key mode proves that the holder of a pinned key signed a statement naming exactly this artifact's digest, length and name. Without a verified transparency log proof (`integrated_time_ms`) or verified RFC 3161 timestamp (`TSTInfo.genTime`), a signature proves nothing about when it was signed, and signatures never expire unless revoked via a signed revocation manifest (`--revocation-file`). In keyless OIDC mode, success proves that an ephemeral key attested by the pinned OIDC issuer (and optional repository) signed the artifact, and that the artifact's `signing_time` — plus any witnessed transparency log or RFC 3161 timestamp — fell within the OIDC token's `[nbf - 300s, exp + 300s]` window. Users pin the `Key_ID` (or OIDC issuer/repository) and, for exact bytes, the `Artifact_Digest`; never a Signature_File.
+**What a pin means.** Success in pinned-key mode proves that the holder of a pinned key signed a statement naming exactly this artifact's digest, length and name. Without a verified transparency log proof (`integrated_time_ms`) or verified RFC 3161 timestamp (`TSTInfo.genTime`), a signature proves nothing about when it was signed, and signatures never expire unless revoked via a signed revocation manifest (`--revocation-file`). In keyless OIDC mode, success proves that an ephemeral key attested by the pinned OIDC issuer (and optional repository or subject) signed the artifact, and that the artifact's `signing_time` — plus any witnessed transparency log or RFC 3161 timestamp — fell within the OIDC token's `[nbf - 300s, exp + 300s]` window. Users pin the `Key_ID` (or OIDC issuer/repository/subject) and, for exact bytes, the `Artifact_Digest`; never a Signature_File.
 
 ## 7. Transparency log proof (`ordinality.tlog-proof.v1`)
 
@@ -370,6 +372,96 @@ Vector `tlog-checkpoint.txt`: single-leaf tree containing `tlog-leaf.txt`, origi
 000001941f297fe8                                    ; 5 u64 checkpoint_time_ms: 1735689601000
 ```
 
+### 7.3 Sigstore Rekor v1 transparency log proof (`ordinality.rekor-proof.v1`)
+
+When `pqvcs-sign sign --tlog-url` targets a Sigstore Rekor v1 server (when `PQVCS_TLOG_PROTOCOL=rekor`, or when the URL contains `rekor` or ends with `/api/v1/log/entries`), it submits the `.pqsig` statement's SHA-256 digest as a Rekor `hashedrekord` (v0.0.1) entry (`POST <base>/api/v1/log/entries`), fetches the log's PEM `PUBLIC KEY` from `GET <base>/api/v1/log/publicKey`, verifies the entry immediately, and writes an `ordinality.rekor-proof.v1` sidecar to `<file>.pqsig.tlog.json`.
+
+- **Size cap:** at most 128 KiB (131,072 bytes; read cap 131,073 bytes), regular UTF-8 file.
+- **JSON Schema:** [docs/onramp/schemas/rekor-proof-v1.schema.json](schemas/rekor-proof-v1.schema.json).
+
+| JSON field | Type | Meaning & verifier checks |
+| --- | --- | --- |
+| `schema` | string | MUST equal `"ordinality.rekor-proof.v1"`. |
+| `statement_id` | string | MUST equal the `.pqsig` file's rendered `Statement_ID` (`sha384:<96 hex>` or `sha512:<128 hex>`). |
+| `uuid` | string | Rekor entry UUID returned by `/api/v1/log/entries` (non-empty). |
+| `log_id` | 64-hex string | Rekor v1 `logID`; MUST equal `hex(SHA-256(DER_SPKI(checkpoint_public_key)))` (compared case-insensitively). |
+| `log_index` | u64 | Zero-based leaf index in the Rekor log; MUST equal `inclusion_proof.log_index`. |
+| `integrated_time` | u64 | Witnessed integration time in whole seconds since Unix epoch, UTC (authenticated by `signed_entry_timestamp`, converted to `integrated_time * 1000` ms for OIDC validity window checks). |
+| `body` | base64 string | Standard base64 of the raw Rekor `hashedrekord` entry JSON bytes. After decoding, `spec.data.hash.value` MUST equal `hex(SHA-256(statement_bytes))` (case-insensitive). |
+| `signed_entry_timestamp` | base64 string | Required standard base64 signature over the canonical Rekor SET JSON payload (section 7.3.2), verified with `(checkpoint_key_algorithm, checkpoint_public_key)`. |
+| `checkpoint_key_algorithm` | string | Required log public key algorithm: `"ed25519"` or `"ecdsa-p256"`. |
+| `checkpoint_public_key` | hex string | Required raw Rekor log public key bytes in hex: 32 bytes (64 hex digits) for `"ed25519"`, or 65-byte uncompressed SEC1 point starting with `0x04` (130 hex digits) for `"ecdsa-p256"`. Proofs omitting this field or `checkpoint_key_algorithm` MUST be rejected even in `--tlog-root` mode. |
+| `inclusion_proof.log_index` | u64 | Leaf index; MUST equal top-level `log_index` and be `< tree_size`. |
+| `inclusion_proof.tree_size` | u64 | Tree size (`>= 1`); MUST equal the parsed checkpoint note's `tree_size`. |
+| `inclusion_proof.root_hash` | 64-hex string | Expected RFC 6962 SHA-256 Merkle root hash; MUST equal the parsed checkpoint note's `root_hash` and match `--tlog-root` (case-insensitively) if pinned. |
+| `inclusion_proof.hashes` | array of 64-hex strings | RFC 6962 audit-path sibling SHA-256 hashes, bottom-up. |
+| `inclusion_proof.checkpoint` | string | C2SP / Sigstore signed note (`<origin>\n<tree_size>\n<base64(root_hash)>\n\n— <name> <base64(4-byte hint || sig)>\n`). |
+
+#### 7.3.1 Rekor leaf hash, SPKI `log_id`, and `Key_ID` derivation (`pqvcs/rekor-key-id/v1`)
+
+1. **RFC 6962 SHA-256 leaf & node hashes.** Let `body_bytes = base64_decode(body)`. The Merkle leaf hash is `SHA-256(0x00 || body_bytes)` and interior nodes are `SHA-256(0x01 || left || right)`. The verifier runs RFC 6962 inclusion verification for `(leaf_hash, log_index, tree_size, inclusion_proof.hashes, inclusion_proof.root_hash)`.
+2. **SPKI `log_id` binding.** Reconstruct the DER SubjectPublicKeyInfo (`DER_SPKI`) by prepending the fixed ASN.1 header to `checkpoint_public_key`:
+   - `"ed25519"` (32 bytes): `30 2a 30 05 06 03 2b 65 70 03 21 00 || checkpoint_public_key` (RFC 8410).
+   - `"ecdsa-p256"` (65 bytes, `0x04 || X || Y`): `30 59 30 13 06 07 2a 86 48 ce 3d 02 01 06 08 2a 86 48 ce 3d 03 01 07 03 42 00 || checkpoint_public_key` (RFC 5480).
+   Verify `SHA-256(DER_SPKI)` equals `log_id`.
+3. **Key-bound `--tlog-key` derivation (`pqvcs/rekor-key-id/v1`).** To pin a Rekor log with `--tlog-key <96-hex>`, compute the 48-byte `Key_ID` as `SHA-384` of:
+
+| # | Field | Encoding | Notes |
+| --- | --- | --- | --- |
+| — | domain tag | `"pqvcs/rekor-key-id/v1"` then `0x00` | `70717663732f72656b6f722d6b65792d69642f763100` |
+| 1 | checkpoint_key_algorithm | `bytes` | ASCII bytes of `checkpoint_key_algorithm` (`"ed25519"` or `"ecdsa-p256"`). |
+| 2 | checkpoint_public_key | `bytes` | Raw decoded bytes of `checkpoint_public_key` (32 or 65 bytes). |
+| 3 | origin | `bytes` | UTF-8 bytes of the parsed checkpoint note's `origin` line. |
+
+#### 7.3.2 Checkpoint note and Signed Entry Timestamp (SET) verification
+
+1. **C2SP / Sigstore signed note checkpoint.** Normalize `\r\n` to `\n` and split at the first `\n\n` into `body` and `sig_section`. Parse the first three lines of `body` as `origin` (non-empty), `tree_size` (`u64`), and `base64(root_hash)`. Parse every non-empty line of `sig_section` as `— <name> <base64(4-byte hint || sig)>` (accepting U+2014 `—` or `--` prefix, requiring more than 4 decoded bytes). A checkpoint with zero signature lines MUST be rejected. At least one signature (after stripping its 4-byte key hint) MUST verify over `body || "\n"` under `(checkpoint_key_algorithm, checkpoint_public_key)` — raw Ed25519 for `"ed25519"`, or ASN.1 DER ECDSA-P256-SHA256 for `"ecdsa-p256"`.
+2. **Signed Entry Timestamp (SET).** Construct the canonical minified JSON object with keys in exact lexicographical order:
+   `{"body":"<body_b64>","integratedTime":<integrated_time>,"logID":"<log_id>","logIndex":<log_index>}`
+   Decode `signed_entry_timestamp` from standard base64 and verify the signature over those UTF-8 bytes using `(checkpoint_key_algorithm, checkpoint_public_key)`. Only after both the checkpoint signature and SET verify may `integrated_time * 1000` be trusted as the witnessed integration timestamp.
+
+#### Worked examples: Rekor leaf hash, key ID derivation, and SET / checkpoint payloads
+
+Vector `rekor-leaf.txt`: `hashedrekord` entry referencing `statement-strict-no-claims.txt`, and its RFC 6962 SHA-256 leaf hash `SHA-256(0x00 || body)`:
+
+```hex rekor-leaf.txt leaf_hash_sha256
+aa947191832a3994fb3a5a4f2495f7328df3e523345a3e35e0d8240fc5e48e59
+```
+
+Vector `rekor-key-id.txt`: RFC 8032 test vector 1 Ed25519 key with origin `"rekor.example/tlog/v1"`:
+
+```hex rekor-key-id.txt spki_der
+302a300506032b6570032100  ; RFC 8410 Ed25519 DER SPKI prefix (12 bytes)
+{checkpoint_public_key}   ; 32-byte Ed25519 public key
+```
+
+```hex rekor-key-id.txt encoding
+70717663732f72656b6f722d6b65792d69642f763100  ; domain tag "pqvcs/rekor-key-id/v1", then 0x00
+00000007 65643235353139                       ; 1 enc("ed25519"), 7 bytes
+00000020 {checkpoint_public_key}              ; 2 enc(32-byte Ed25519 public key)
+00000015 {origin}                             ; 3 enc("rekor.example/tlog/v1"), 21 bytes
+```
+
+Its `log_key_id` (`SHA-384(encoding)`):
+
+```hex rekor-key-id.txt log_key_id
+70e32bd999eba67da5c8b4bf9cfa7839913406cc166be644da30ca7ccc293e91f31385082919f17880e2bb8896239c1d
+```
+
+Vector `rekor-set-payload.txt`: canonical SET JSON payload for `rekor-leaf.txt` under `rekor-key-id.txt` at `integrated_time = 1735689600`, `log_index = 0`:
+
+```text rekor-set-payload.txt set_payload
+{"body":"eyJhcGlWZXJzaW9uIjoiMC4wLjEiLCJraW5kIjoiaGFzaGVkcmVrb3JkIiwic3BlYyI6eyJkYXRhIjp7Imhhc2giOnsiYWxnb3JpdGhtIjoic2hhMjU2IiwidmFsdWUiOiJjZGQ0ZTZhNmE1OGM1NjQ1M2QyNGE0NGFkYWNlMGZlN2M4NWRlNWI5OWMzMmZlNTJlZThjOTlkZmRiNGMzMjRlIn19fX0=","integratedTime":1735689600,"logID":"06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9","logIndex":0}
+```
+
+And the signed C2SP checkpoint note body (`<origin>\n1\n<base64(leaf_hash_sha256)>\n`):
+
+```hex rekor-set-payload.txt checkpoint_note_body
+72656b6f722e6578616d706c652f746c6f672f7631 0a  ; "rekor.example/tlog/v1\n"
+31 0a                                          ; "1\n"
+717052786b594d714f5a54374f6c70504a4a58334d6f337a35534d30576a3431344e676b4438586b6a6c6b3d 0a  ; base64(leaf_hash_sha256) + "\n"
+```
+
 ## 8. OIDC ephemeral-key attestation (`ordinality.oidc-attestation.v1`)
 
 An OIDC attestation sidecar binds an ephemeral post-quantum signing key to an OIDC JWT (for example from GitHub Actions) and an optional DER-encoded RFC 3161 timestamp token.
@@ -384,8 +476,8 @@ An OIDC attestation sidecar binds an ephemeral post-quantum signing key to an OI
 | `ephemeral_key_id` | 96-hex string | Ephemeral signer `Key_ID`; MUST equal the `Key_ID` derived from `(ephemeral_algorithm, ephemeral_public_key)`. |
 | `ephemeral_algorithm` | string | Known signature algorithm ID (`id-MLDSA87-ECDSA-P384-SHA512`, `pqvcs-interim-MLDSA87-ECDSA-P384-SHA512`, or `ML-DSA-87`). |
 | `ephemeral_public_key` | hex string | Encoded public key bytes of the ephemeral signer. |
-| `oidc_token` | string | Compact JWS (`<header>.<payload>.<sig>`). Verified against the issuer's JWKS (RS256, ES256, or ES384). MUST contain `"pqvcs-sign:<lowercase ephemeral_key_id>"` in `aud`, match the expected `iss` (trailing `/` trimmed), match `--oidc-repo` against `repository` when configured, and satisfy `exp >= nbf` (where `nbf = jwt.nbf.or(jwt.iat)`) if both are present. |
-| `claims` | object (informational) | Convenience summary written by `pqvcs-sign key attest-oidc` (`issuer`, `subject`, `audience`, `repository`, `workflow`, `sha`, `ref`, `iat`, `exp`). Verifiers MUST parse and verify claims from `oidc_token`, never trusting `claims` alone. |
+| `oidc_token` | string | Compact JWS (`<header>.<payload>.<sig>`). Verified against the issuer's JWKS (RS256, ES256, or ES384). MUST bind the ephemeral key via `"pqvcs-sign:<lowercase ephemeral_key_id>"` in either `aud` or `nonce` (the `nonce` fallback supports interactive PKCE login), match the expected `iss` (trailing `/` trimmed), match `--oidc-repo` against the resolved repository claim when configured (checking `repository`, `project_path`, `pipeline_slug`, then `repository_slug` for multi-CI compatibility), match `--oidc-subject` against `sub` or `email` when configured, and satisfy `exp >= nbf` (where `nbf = jwt.nbf.or(jwt.iat)`) if both are present. |
+| `claims` | object (informational) | Convenience summary written by `pqvcs-sign key attest-oidc` (`issuer`, `subject`, `email`, `audience`, `repository`, `workflow`, `sha`, `ref`, `iat`, `exp`), using multi-CI claim fallbacks (`repository`: `repository` / `project_path` / `pipeline_slug` / `repository_slug`; `workflow`: `job_workflow_ref` / `workflow` / `ci_config_ref_uri` / `pipeline_slug`; `sha`: `sha` / `commit_sha` / `commit`; `ref`: `ref` / `ref_path` / `branch`). Verifiers MUST parse and verify claims from `oidc_token`, never trusting `claims` alone. |
 | `rfc3161_timestamp_token` | base64 string or `null` | Optional standard base64 of a DER-encoded RFC 3161 `TimeStampResp` or CMS `ContentInfo` (`SignedData` containing `TSTInfo`). When present, its ASN.1 DER structure is validated. When `--tsa-cert` is supplied, this field MUST be present, the CMS signature MUST verify against a trusted TSA certificate, and `TSTInfo.messageImprint` MUST equal the digest of `oidc_token.as_bytes()` (`crates/pqvcs-sign/src/oidc.rs`, `crates/pqvcs-sign/src/rfc3161.rs`). |
 | `created_at_ms` | u64 | Attestation creation time in milliseconds since Unix epoch, UTC. |
 | `binding_signature` | hex string | Signature over the raw `OIDC_Binding` payload (section 8.1), verified directly via `verify_signature` without `SignedHeader`. |

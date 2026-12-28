@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -79,6 +79,14 @@ struct PreparedInteractive {
 
 /// Runs `ord rebase -i` / `--interactive` atomically.
 pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    rebase_interactive_with_terminal(args, ctx, ctx.stdin_is_interactive())
+}
+
+pub(in crate::commands) fn rebase_interactive_with_terminal(
+    args: &RebaseArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+) -> Result<(), CliError> {
     if args.dry_run {
         return Err(CliError::Integrate(
             "cannot combine --interactive with --dry-run".to_owned(),
@@ -94,8 +102,12 @@ pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<
             "cannot combine --interactive with -r/--revision; pass <base> or -s <rev>".to_owned(),
         ));
     }
-
-    let is_terminal = io::stdin().is_terminal();
+    if ctx.is_non_interactive_enforced() {
+        return Err(CliError::interactive_required(
+            "ord rebase -i/--interactive cannot launch an interactive editor in non-interactive mode",
+            REBASE_INTERACTIVE_HINT,
+        ));
+    }
 
     // Phase 1: Inspect the repository under `LockMode::Read`, validate range
     // and editor availability, then drop the lock before spawning any editor.
@@ -809,6 +821,7 @@ fn execute_interactive_plan(
         wc_override,
         created,
         conflicted_revs,
+        Vec::new(),
     )
 }
 

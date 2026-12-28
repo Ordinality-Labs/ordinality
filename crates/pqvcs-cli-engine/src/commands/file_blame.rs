@@ -12,12 +12,14 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 
+use crate::commands::diff_core::rename::resolve_rename_source;
 use crate::commands::file_search::is_binary_content;
 use crate::commands::integrate::load_change;
 use crate::error::CliError;
 use crate::tree_path::{self, TreeEntry};
 use crate::wc::myers::collect_matches;
 use crate::wc::portable::NameFolding;
+use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
 
 pub use blob_cache::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
@@ -74,6 +76,7 @@ pub struct BlameRun {
 pub struct BlameRuns {
     total_len: usize,
     revs: Vec<ObjectId>,
+    origin_paths: Vec<Vec<u8>>,
     runs: Vec<BlameRun>,
 }
 
@@ -81,6 +84,12 @@ impl BlameRuns {
     /// Returns the deduplicated list of originating revisions referenced by [`Self::runs`].
     pub fn revs(&self) -> &[ObjectId] {
         &self.revs
+    }
+
+    /// Returns the repository-relative path at which lines attributed to
+    /// `rev_idx` originated, if `rev_idx` is in bounds.
+    pub fn origin_path(&self, rev_idx: usize) -> Option<&[u8]> {
+        self.origin_paths.get(rev_idx).map(Vec::as_slice)
     }
 
     /// Returns sorted, non-overlapping, coalesced attribution runs covering `0..total_len`.
@@ -406,8 +415,10 @@ fn push_match_run(out: &mut Vec<(usize, usize, usize)>, a: usize, b: usize, len:
     out.push((a, b, len));
 }
 
+type BlameKey = (ObjectId, Vec<u8>);
+
 struct BlameNode {
-    parents: Vec<ObjectId>,
+    parents: Vec<BlameKey>,
     blob_id: ObjectId,
 }
 
@@ -415,6 +426,7 @@ struct BlameNode {
 struct QueueItem {
     time: u64,
     rev_id: ObjectId,
+    path: Vec<u8>,
 }
 
 impl Ord for QueueItem {
@@ -423,6 +435,7 @@ impl Ord for QueueItem {
             .cmp(&other.time)
             .then_with(|| self.rev_id.digest().cmp(other.rev_id.digest()))
             .then_with(|| self.rev_id.alg().name().cmp(other.rev_id.alg().name()))
+            .then_with(|| self.path.cmp(&other.path))
     }
 }
 
@@ -441,6 +454,17 @@ pub struct BlamePath<'a> {
     pub folding: NameFolding,
 }
 
+/// Options controlling rename following during [`blame_dag_runs_with_options`]
+/// and [`blame_dag_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BlameOptions {
+    /// Optional rename similarity threshold (`0..=100`). When `Some`, parent
+    /// trees missing the active path are queried via the shared rename resolver.
+    /// Defaults to `None` (static-path blame) so non-annotate callers such as
+    /// `ord absorb` preserve existing behavior.
+    pub find_renames: Option<u8>,
+}
+
 /// Walks the revision DAG lazily in descending `(change.time, rev_id)` order
 /// to attribute every line in `target_range` of `path` at `target_rev` to the
 /// revision that introduced it, returning a compact run-length-encoded
@@ -454,107 +478,151 @@ pub fn blame_dag_runs(
     path: BlamePath<'_>,
     target_range: Range<usize>,
 ) -> Result<BlameRuns, CliError> {
+    blame_dag_runs_with_options(
+        store,
+        change_cache,
+        tree_cache,
+        blob_cache,
+        target_rev,
+        path,
+        target_range,
+        BlameOptions::default(),
+    )
+}
+
+/// Like [`blame_dag_runs`], with explicit [`BlameOptions`] controlling whether
+/// file renames are followed across parent edges.
+#[allow(clippy::too_many_arguments)]
+pub fn blame_dag_runs_with_options(
+    store: &dyn ObjectStore,
+    change_cache: &mut HashMap<ObjectId, Rc<Change>>,
+    tree_cache: &mut TreeCache<'_>,
+    blob_cache: &mut BlobCache,
+    target_rev: &ObjectId,
+    path: BlamePath<'_>,
+    target_range: Range<usize>,
+    options: BlameOptions,
+) -> Result<BlameRuns, CliError> {
     let blame_len = target_range.end.saturating_sub(target_range.start);
     if blame_len == 0 {
         return Ok(BlameRuns {
             total_len: 0,
             revs: Vec::new(),
+            origin_paths: Vec::new(),
             runs: Vec::new(),
         });
     }
 
     let target_change = get_or_load_change(store, change_cache, target_rev)?;
+    let target_path = join_path_segments(path.names);
+    let target_key: BlameKey = (target_rev.clone(), target_path);
 
-    let mut entry_cache: HashMap<ObjectId, TreeEntry> = HashMap::new();
-    let mut nodes: HashMap<ObjectId, BlameNode> = HashMap::new();
-    let mut popped: HashSet<ObjectId> = HashSet::new();
+    let mut entry_cache: HashMap<BlameKey, TreeEntry> = HashMap::new();
+    let mut nodes: HashMap<BlameKey, BlameNode> = HashMap::new();
+    let mut popped: HashSet<BlameKey> = HashSet::new();
 
-    let mut active: HashMap<ObjectId, PendingLines> = HashMap::new();
+    let mut active: HashMap<BlameKey, PendingLines> = HashMap::new();
     let mut initial_lines = PendingLines::default();
     initial_lines.push_run(target_range.start, 0, blame_len);
-    active.insert(target_rev.clone(), initial_lines);
+    active.insert(target_key.clone(), initial_lines);
 
-    let mut rev_indices: HashMap<ObjectId, usize> = HashMap::new();
+    let mut rev_indices: HashMap<BlameKey, usize> = HashMap::new();
     let mut revs: Vec<ObjectId> = Vec::new();
+    let mut origin_paths: Vec<Vec<u8>> = Vec::new();
     let mut raw_runs: Vec<BlameRun> = Vec::new();
 
-    let intern_rev = |rev_indices: &mut HashMap<ObjectId, usize>,
-                      revs: &mut Vec<ObjectId>,
-                      rev_id: &ObjectId|
+    let intern_origin = |rev_indices: &mut HashMap<BlameKey, usize>,
+                         revs: &mut Vec<ObjectId>,
+                         origin_paths: &mut Vec<Vec<u8>>,
+                         key: &BlameKey|
      -> usize {
-        if let Some(&idx) = rev_indices.get(rev_id) {
+        if let Some(&idx) = rev_indices.get(key) {
             return idx;
         }
         let idx = revs.len();
-        revs.push(rev_id.clone());
-        rev_indices.insert(rev_id.clone(), idx);
+        revs.push(key.0.clone());
+        origin_paths.push(key.1.clone());
+        rev_indices.insert(key.clone(), idx);
         idx
     };
 
     let mut heap: BinaryHeap<QueueItem> = BinaryHeap::new();
-    let mut in_heap: HashSet<ObjectId> = HashSet::new();
-    in_heap.insert(target_rev.clone());
+    let mut in_heap: HashSet<BlameKey> = HashSet::new();
+    in_heap.insert(target_key.clone());
     heap.push(QueueItem {
         time: target_change.time,
-        rev_id: target_rev.clone(),
+        rev_id: target_key.0.clone(),
+        path: target_key.1.clone(),
     });
 
     while let Some(item) = heap.pop() {
-        let rev_id = item.rev_id;
-        in_heap.remove(&rev_id);
+        let key: BlameKey = (item.rev_id, item.path);
+        in_heap.remove(&key);
         if active.is_empty() {
             break;
         }
 
-        let Some(mut pending) = active.remove(&rev_id) else {
+        let Some(mut pending) = active.remove(&key) else {
             continue;
         };
         if pending.is_empty() {
             continue;
         }
 
-        if !nodes.contains_key(&rev_id) {
-            let change = get_or_load_change(store, change_cache, &rev_id)?;
-            let Some((kind, blob_id)) =
-                get_or_lookup_entry(tree_cache, &mut entry_cache, &rev_id, &change.tree, path)?
+        if !nodes.contains_key(&key) {
+            let change = get_or_load_change(store, change_cache, &key.0)?;
+            let Some((kind, blob_id)) = get_or_lookup_entry(
+                tree_cache,
+                &mut entry_cache,
+                &key,
+                &change.tree,
+                path.folding,
+            )?
             else {
                 continue;
             };
             if !matches!(kind, EntryKind::File | EntryKind::Executable) {
                 continue;
             }
+            let child_entry = Entry {
+                kind,
+                target: blob_id.clone(),
+            };
             let valid_parents = resolve_file_parents(
                 store,
                 change_cache,
                 tree_cache,
                 &mut entry_cache,
-                &rev_id,
+                &key,
+                &change.tree,
+                &child_entry,
                 &change.parents,
-                path,
+                path.folding,
+                options.find_renames,
             )?;
             nodes.insert(
-                rev_id.clone(),
+                key.clone(),
                 BlameNode {
                     parents: valid_parents,
                     blob_id,
                 },
             );
         }
-        popped.insert(rev_id.clone());
+        popped.insert(key.clone());
 
-        let Some(node) = nodes.get(&rev_id) else {
+        let Some(node) = nodes.get(&key) else {
             continue;
         };
 
         // Fast path: if any parent has the exact same blob ObjectId, this revision
-        // did not touch the file relative to that parent; forward all runs directly.
-        if let Some(same_parent) = node.parents.iter().find(|parent_id| {
+        // did not touch the file content relative to that parent; forward all runs directly.
+        if let Some(same_parent) = node.parents.iter().find(|parent_key| {
             entry_cache
-                .get(*parent_id)
+                .get(*parent_key)
                 .and_then(|entry| entry.as_ref())
                 .is_some_and(|(_, p_blob_id)| *p_blob_id == node.blob_id)
         }) {
-            if !is_cycle_edge(&nodes, &popped, &rev_id, same_parent) {
+            if !is_cycle_edge(&nodes, &popped, &key, same_parent) {
                 active
                     .entry(same_parent.clone())
                     .or_default()
@@ -568,11 +636,11 @@ pub fn blame_dag_runs(
         if !node.parents.is_empty() {
             let child_bytes = blob_cache.get_or_load(store, &node.blob_id)?;
             if !is_binary_content(&child_bytes) {
-                for parent_id in &node.parents {
+                for parent_key in &node.parents {
                     if pending.is_empty() {
                         break;
                     }
-                    let Some(Some((_, p_blob_id))) = entry_cache.get(parent_id) else {
+                    let Some(Some((_, p_blob_id))) = entry_cache.get(parent_key) else {
                         continue;
                     };
                     let parent_bytes = blob_cache.get_or_load(store, p_blob_id)?;
@@ -580,7 +648,7 @@ pub fn blame_dag_runs(
                         continue;
                     }
                     let matched_runs = match_blame_runs(&parent_bytes, &child_bytes);
-                    let parent_is_cycle = is_cycle_edge(&nodes, &popped, &rev_id, parent_id);
+                    let parent_is_cycle = is_cycle_edge(&nodes, &popped, &key, parent_key);
                     let forwarded = if parent_is_cycle {
                         pending.split_by_matches(&matched_runs, None)
                     } else {
@@ -588,7 +656,7 @@ pub fn blame_dag_runs(
                         let did_forward = pending.split_by_matches(&matched_runs, Some(&mut dest));
                         if did_forward {
                             active
-                                .entry(parent_id.clone())
+                                .entry(parent_key.clone())
                                 .or_default()
                                 .extend_from(dest);
                         }
@@ -596,15 +664,15 @@ pub fn blame_dag_runs(
                     };
 
                     if forwarded {
-                        enqueue_if_needed(&mut heap, &mut in_heap, change_cache, parent_id);
+                        enqueue_if_needed(&mut heap, &mut in_heap, change_cache, parent_key);
                     }
                 }
             }
         }
 
-        // Any lines still pending after checking all parents were introduced by `rev_id`.
+        // Any lines still pending after checking all parents were introduced by `key`.
         if !pending.is_empty() {
-            let rev_idx = intern_rev(&mut rev_indices, &mut revs, &rev_id);
+            let rev_idx = intern_origin(&mut rev_indices, &mut revs, &mut origin_paths, &key);
             for run in pending.runs {
                 raw_runs.push(BlameRun {
                     start: run.target_start,
@@ -616,7 +684,7 @@ pub fn blame_dag_runs(
     }
 
     // Sort attributed runs by target start and fill any unattributed gaps
-    // (defensive fallback for damaged repositories with cycles) with `target_rev`.
+    // (defensive fallback for damaged repositories with cycles) with `target_key`.
     raw_runs.sort_unstable_by_key(|r| r.start);
     let mut final_runs: Vec<BlameRun> = Vec::with_capacity(raw_runs.len());
     let mut cursor = 0usize;
@@ -646,8 +714,9 @@ pub fn blame_dag_runs(
         }
         let end = run.start.saturating_add(run.len).min(blame_len);
         if run.start > cursor {
-            let fb = *fallback_idx
-                .get_or_insert_with(|| intern_rev(&mut rev_indices, &mut revs, target_rev));
+            let fb = *fallback_idx.get_or_insert_with(|| {
+                intern_origin(&mut rev_indices, &mut revs, &mut origin_paths, &target_key)
+            });
             push_blame_run(
                 &mut final_runs,
                 cursor,
@@ -667,8 +736,9 @@ pub fn blame_dag_runs(
         }
     }
     if cursor < blame_len {
-        let fb = *fallback_idx
-            .get_or_insert_with(|| intern_rev(&mut rev_indices, &mut revs, target_rev));
+        let fb = *fallback_idx.get_or_insert_with(|| {
+            intern_origin(&mut rev_indices, &mut revs, &mut origin_paths, &target_key)
+        });
         push_blame_run(
             &mut final_runs,
             cursor,
@@ -680,6 +750,7 @@ pub fn blame_dag_runs(
     Ok(BlameRuns {
         total_len: blame_len,
         revs,
+        origin_paths,
         runs: final_runs,
     })
 }
@@ -697,7 +768,7 @@ pub fn blame_dag(
     path: BlamePath<'_>,
     target_range: Range<usize>,
 ) -> Result<Vec<Option<ObjectId>>, CliError> {
-    blame_dag_runs(
+    blame_dag_with_options(
         store,
         change_cache,
         tree_cache,
@@ -705,8 +776,46 @@ pub fn blame_dag(
         target_rev,
         path,
         target_range,
+        BlameOptions::default(),
+    )
+}
+
+/// Like [`blame_dag`], with explicit [`BlameOptions`] controlling whether
+/// file renames are followed across parent edges.
+#[allow(clippy::too_many_arguments)]
+pub fn blame_dag_with_options(
+    store: &dyn ObjectStore,
+    change_cache: &mut HashMap<ObjectId, Rc<Change>>,
+    tree_cache: &mut TreeCache<'_>,
+    blob_cache: &mut BlobCache,
+    target_rev: &ObjectId,
+    path: BlamePath<'_>,
+    target_range: Range<usize>,
+    options: BlameOptions,
+) -> Result<Vec<Option<ObjectId>>, CliError> {
+    blame_dag_runs_with_options(
+        store,
+        change_cache,
+        tree_cache,
+        blob_cache,
+        target_rev,
+        path,
+        target_range,
+        options,
     )
     .map(BlameRuns::into_vec)
+}
+
+fn join_path_segments(names: &[Vec<u8>]) -> Vec<u8> {
+    names.join(&b'/')
+}
+
+fn split_path_segments(path: &[u8]) -> Vec<Vec<u8>> {
+    if path.is_empty() {
+        Vec::new()
+    } else {
+        path.split(|&b| b == b'/').map(|s| s.to_vec()).collect()
+    }
 }
 
 fn get_or_load_change(
@@ -724,51 +833,53 @@ fn get_or_load_change(
 
 fn get_or_lookup_entry(
     tree_cache: &mut TreeCache<'_>,
-    entry_cache: &mut HashMap<ObjectId, TreeEntry>,
-    rev_id: &ObjectId,
+    entry_cache: &mut HashMap<BlameKey, TreeEntry>,
+    key: &BlameKey,
     tree_id: &ObjectId,
-    path: BlamePath<'_>,
+    folding: NameFolding,
 ) -> Result<TreeEntry, CliError> {
-    if let Some(cached) = entry_cache.get(rev_id) {
+    if let Some(cached) = entry_cache.get(key) {
         return Ok(cached.clone());
     }
-    let entry = tree_path::lookup_cached(tree_cache, tree_id, path.names, path.folding)?;
-    entry_cache.insert(rev_id.clone(), entry.clone());
+    let segments = split_path_segments(&key.1);
+    let entry = tree_path::lookup_cached(tree_cache, tree_id, &segments, folding)?;
+    entry_cache.insert(key.clone(), entry.clone());
     Ok(entry)
 }
 
 fn enqueue_if_needed(
     heap: &mut BinaryHeap<QueueItem>,
-    in_heap: &mut HashSet<ObjectId>,
+    in_heap: &mut HashSet<BlameKey>,
     change_cache: &HashMap<ObjectId, Rc<Change>>,
-    rev_id: &ObjectId,
+    key: &BlameKey,
 ) {
-    if in_heap.insert(rev_id.clone()) {
-        let time = change_cache.get(rev_id).map_or(0, |c| c.time);
+    if in_heap.insert(key.clone()) {
+        let time = change_cache.get(&key.0).map_or(0, |c| c.time);
         heap.push(QueueItem {
             time,
-            rev_id: rev_id.clone(),
+            rev_id: key.0.clone(),
+            path: key.1.clone(),
         });
     }
 }
 
-/// Returns `true` when forwarding from `child_rev` to `parent_rev` would close
-/// a revision cycle in the already-expanded subgraph. Legitimate diamond merges
-/// with skewed commit timestamps return `false` because `child_rev` is never
-/// reachable from `parent_rev` in an acyclic DAG.
+/// Returns `true` when forwarding from `child_key` to `parent_key` would close
+/// a revision/path cycle in the already-expanded subgraph. Legitimate diamond
+/// merges with skewed commit timestamps or diverging paths return `false`
+/// because `child_key` is never reachable from `parent_key` in an acyclic DAG.
 fn is_cycle_edge(
-    nodes: &HashMap<ObjectId, BlameNode>,
-    popped: &HashSet<ObjectId>,
-    child_rev: &ObjectId,
-    parent_rev: &ObjectId,
+    nodes: &HashMap<BlameKey, BlameNode>,
+    popped: &HashSet<BlameKey>,
+    child_key: &BlameKey,
+    parent_key: &BlameKey,
 ) -> bool {
-    if !popped.contains(parent_rev) {
+    if !popped.contains(parent_key) {
         return false;
     }
-    let mut visited: HashSet<&ObjectId> = HashSet::new();
-    let mut stack: Vec<&ObjectId> = vec![parent_rev];
+    let mut visited: HashSet<&BlameKey> = HashSet::new();
+    let mut stack: Vec<&BlameKey> = vec![parent_key];
     while let Some(curr) = stack.pop() {
-        if curr == child_rev {
+        if curr == child_key {
             return true;
         }
         if !visited.insert(curr) {
@@ -783,43 +894,77 @@ fn is_cycle_edge(
     false
 }
 
-/// Resolves the nearest ancestor revisions where `names` is a regular or
-/// executable file, bridging transparently through `EntryKind::Conflict`
-/// ancestors while deduplicating parent edges.
+/// Resolves the nearest ancestor `(revision, path)` pairs where the tracked
+/// file is a regular or executable file, bridging transparently through
+/// `EntryKind::Conflict` ancestors and optionally following renames on demand
+/// when a parent tree lacks the active path.
+#[allow(clippy::too_many_arguments)]
 fn resolve_file_parents(
     store: &dyn ObjectStore,
     change_cache: &mut HashMap<ObjectId, Rc<Change>>,
     tree_cache: &mut TreeCache<'_>,
-    entry_cache: &mut HashMap<ObjectId, TreeEntry>,
-    child_rev: &ObjectId,
+    entry_cache: &mut HashMap<BlameKey, TreeEntry>,
+    child_key: &BlameKey,
+    child_tree: &ObjectId,
+    child_entry: &Entry,
     direct_parents: &[ObjectId],
-    path: BlamePath<'_>,
-) -> Result<Vec<ObjectId>, CliError> {
+    folding: NameFolding,
+    find_renames: Option<u8>,
+) -> Result<Vec<BlameKey>, CliError> {
     let mut valid_parents = Vec::new();
-    let mut added_parents: HashSet<ObjectId> = HashSet::new();
-    let mut visited_conflicts: HashSet<ObjectId> = HashSet::new();
-    let mut queue: VecDeque<ObjectId> = direct_parents.iter().cloned().collect();
+    let mut added_parents: HashSet<BlameKey> = HashSet::new();
+    let mut visited_conflicts: HashSet<BlameKey> = HashSet::new();
+    let mut queue: VecDeque<BlameKey> = direct_parents
+        .iter()
+        .map(|p| (p.clone(), child_key.1.clone()))
+        .collect();
 
-    while let Some(cand_id) = queue.pop_front() {
-        if &cand_id == child_rev {
+    while let Some(cand_key) = queue.pop_front() {
+        if &cand_key == child_key {
             continue;
         }
-        let cand_change = get_or_load_change(store, change_cache, &cand_id)?;
-        let Some((p_kind, _)) =
-            get_or_lookup_entry(tree_cache, entry_cache, &cand_id, &cand_change.tree, path)?
+        let cand_change = get_or_load_change(store, change_cache, &cand_key.0)?;
+        let Some((p_kind, _)) = get_or_lookup_entry(
+            tree_cache,
+            entry_cache,
+            &cand_key,
+            &cand_change.tree,
+            folding,
+        )?
         else {
+            if let Some(threshold) = find_renames
+                && let Some(matched) = resolve_rename_source(
+                    store,
+                    tree_cache,
+                    &cand_change.tree,
+                    child_tree,
+                    child_entry,
+                    threshold,
+                )?
+            {
+                let renamed_key: BlameKey = (cand_key.0, matched.old_path);
+                if &renamed_key != child_key {
+                    entry_cache.insert(
+                        renamed_key.clone(),
+                        Some((matched.old_entry.kind, matched.old_entry.target)),
+                    );
+                    if added_parents.insert(renamed_key.clone()) {
+                        valid_parents.push(renamed_key);
+                    }
+                }
+            }
             continue;
         };
         match p_kind {
             EntryKind::File | EntryKind::Executable => {
-                if added_parents.insert(cand_id.clone()) {
-                    valid_parents.push(cand_id);
+                if added_parents.insert(cand_key.clone()) {
+                    valid_parents.push(cand_key);
                 }
             }
             EntryKind::Conflict => {
-                if visited_conflicts.insert(cand_id) {
+                if visited_conflicts.insert(cand_key.clone()) {
                     for gp in &cand_change.parents {
-                        queue.push_back(gp.clone());
+                        queue.push_back((gp.clone(), cand_key.1.clone()));
                     }
                 }
             }
