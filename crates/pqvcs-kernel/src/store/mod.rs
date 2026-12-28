@@ -27,8 +27,8 @@ pub use fs::PublishedLooseBatch;
 #[cfg(feature = "storage")]
 pub use fs::{
     decode_loose_object_bytes, decode_loose_sha384_bytes, decode_loose_sha384_hex,
-    materialize_decoded_sha384_dir, CleanupStats, FsStore, FsStoreBatch, LooseObjectStats,
-    PackConsolidationSummary,
+    materialize_decoded_sha384_dir, BatchPackConfig, CleanupStats, FsStore, FsStoreBatch,
+    LooseObjectStats, PackConsolidationSummary,
 };
 pub use memory::MemoryStore;
 #[cfg(feature = "storage")]
