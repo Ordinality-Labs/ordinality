@@ -394,6 +394,7 @@ class PrePushLauncherTest(unittest.TestCase):
         sh_bin = shutil.which("sh")
         self.assertIsNotNone(sh_bin, "sh is required to test hook tempfile helpers")
         mk_fn = self.extract_shell_function("make_pre_push_tmp_file", hook_name="pre-push")
+        terminate_fn = self.extract_shell_function("terminate_bg_pids", hook_name="pre-push")
         clean_push_fn = self.extract_shell_function("cleanup_pre_push_tmp", hook_name="pre-push")
         clean_commit_fn = self.extract_shell_function("cleanup_pre_commit_tmp", hook_name="pre-commit")
 
@@ -413,7 +414,7 @@ class PrePushLauncherTest(unittest.TestCase):
                 "set -eu\n"
                 f'python_bin="{shell_path(fail_py)}"\n'
                 'pre_push_bg_pids="" pre_push_tmp="" pre_commit_bg_pids="" pre_commit_tmp=""\n'
-                f"{mk_fn}\n{clean_push_fn}\n{clean_commit_fn}\n"
+                f"{mk_fn}\n{terminate_fn}\n{clean_push_fn}\n{clean_commit_fn}\n"
                 'deps_metadata_json="$(make_pre_push_tmp_file "ord-pre-push-metadata-")"\n'
                 'worker_changed_files_file="$(make_pre_push_tmp_file "ord-pre-push-changed-")"\n'
                 'printf "META=%s\\nCHANGED=%s\\n" "$deps_metadata_json" "$worker_changed_files_file"\n'
@@ -448,7 +449,7 @@ class PrePushLauncherTest(unittest.TestCase):
                 "set -eu\n"
                 f'python_bin="{shell_path(sys.executable)}"\n'
                 'pre_push_bg_pids="" pre_push_tmp="" pre_commit_bg_pids="" pre_commit_tmp=""\n'
-                f"{mk_fn}\n{clean_push_fn}\n{clean_commit_fn}\n"
+                f"{mk_fn}\n{terminate_fn}\n{clean_push_fn}\n{clean_commit_fn}\n"
                 'deps_metadata_json="$(make_pre_push_tmp_file "ord-pre-push-metadata-")"\n'
                 'worker_changed_files_file="$(make_pre_push_tmp_file "ord-pre-push-changed-")"\n'
                 'printf "META=%s\\nCHANGED=%s\\n" "$deps_metadata_json" "$worker_changed_files_file"\n'
