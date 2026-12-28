@@ -53,6 +53,7 @@
 - `crates/pqvcs-server-sim-test-support/` - dev-only shared test helpers for `pqvcs-server-sim` integration tests.
 - `crates/pqvcs-hosted-net/` - mTLS 1.3 hosted transport layer.
 - `crates/pqvcs-hosted-store/` - fenced PostgreSQL hosted store and custody adapters.
+- `crates/pqvcs-hosted-store-test-support/` - dev-only shared in-memory `HostedStateStore` test double and delegation helpers for `pqvcs-hosted-service` and `pqvcs-m8-production-service` tests.
 - `crates/pqvcs-hosted-service/` - hosted service dispatch, admission, and standalone daemon binaries.
 - `crates/pqvcs-m8-production-adapter/` - standalone M8 production qualification adapter executable.
 - `crates/pqvcs-m8-production-service/` - standalone M8 production TLS hosted-service executable.
