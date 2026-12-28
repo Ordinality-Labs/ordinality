@@ -42,7 +42,7 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{
     op_type, LocalOperationRecord, PublicKeyFile, SignedRecord, StoredRecord,
 };
-use pqvcs_kernel::store::FsStore;
+use pqvcs_kernel_store::FsStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 

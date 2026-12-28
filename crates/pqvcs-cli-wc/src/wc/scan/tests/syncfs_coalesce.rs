@@ -16,7 +16,7 @@ use pqvcs_cli_core::wc::GitWcRules;
 fn dirty_auto_snapshot_coalesces_objects_and_oplog_into_one_syncfs() {
     use crate::wc::state::WcState;
     use pqvcs_cli_core::oplog_syncfs_hook;
-    use pqvcs_kernel::store::fs::{sync_data_hook, syncfs_hook};
+    use pqvcs_kernel_store::fs::{sync_data_hook, syncfs_hook};
 
     let mut f = setup();
     write(&f, "hello.txt", b"initial");
@@ -64,7 +64,7 @@ fn dirty_auto_snapshot_coalesces_objects_and_oplog_into_one_syncfs() {
 #[test]
 fn dirty_auto_snapshot_falls_back_to_targeted_sync_on_enosys_and_eperm() {
     use pqvcs_cli_core::oplog_syncfs_hook;
-    use pqvcs_kernel::store::fs::{sync_data_hook, syncfs_hook};
+    use pqvcs_kernel_store::fs::{sync_data_hook, syncfs_hook};
 
     let mut f = setup();
     write(&f, "base.txt", b"base");
