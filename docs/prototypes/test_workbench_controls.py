@@ -42,6 +42,167 @@ def _run_palette(page, cmd: str) -> str:
     return page.locator("#command-output-pre").text_content() or ""
 
 
+def _verify_mobile_workspace_disclosure(
+    browser,
+    port: int,
+    width: int,
+    height: int,
+    screenshots_dir: Path | None,
+    console_errors: list[str],
+    page_errors: list[str],
+) -> None:
+    label = f"mobile-{width}x{height}"
+    page = browser.new_page(viewport={"width": width, "height": height})
+    page.on(
+        "console",
+        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+    )
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+    # Verify WAI-ARIA disclosure attributes on trigger & region panel
+    aria_attrs = page.evaluate(
+        """() => {
+            const btn = document.getElementById('workspace-selector');
+            const pop = document.getElementById('workspace-popover');
+            return {
+                haspopup: btn.getAttribute('aria-haspopup'),
+                expanded: btn.getAttribute('aria-expanded'),
+                controls: btn.getAttribute('aria-controls'),
+                role: pop.getAttribute('role'),
+                label: pop.getAttribute('aria-label'),
+            };
+        }"""
+    )
+    assert aria_attrs["haspopup"] is None, f"{label}: unexpected aria-haspopup={aria_attrs['haspopup']!r}"
+    assert aria_attrs["expanded"] == "false", f"{label}: expected aria-expanded='false', got {aria_attrs}"
+    assert aria_attrs["controls"] == "workspace-popover", f"{label}: wrong aria-controls: {aria_attrs}"
+    assert aria_attrs["role"] == "region", f"{label}: wrong role: {aria_attrs}"
+    assert aria_attrs["label"] == "Workspace manager", f"{label}: wrong aria-label: {aria_attrs}"
+
+    # Open mobile navigation drawer, then expand workspace disclosure
+    page.locator("#toggle-mobile-nav-btn").click()
+    assert page.locator("#mobile-nav-drawer.is-open").count() == 1, f"{label}: mobile drawer did not open"
+    page.locator("#workspace-selector").click()
+    assert page.locator("#workspace-popover").is_visible(), f"{label}: workspace popover did not open"
+    assert page.locator("#workspace-selector").get_attribute("aria-expanded") == "true"
+
+    if screenshots_dir is not None:
+        screenshots_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(
+            path=str(screenshots_dir / f"workbench-workspace-mobile-{width}x{height}.png"),
+            full_page=False,
+        )
+
+    # Reflow, inline positioning, non-overlap with nav tabs, and >= 24x24px target sizes
+    metrics = page.evaluate(
+        """() => {
+            const vw = window.innerWidth;
+            const sw = document.documentElement.scrollWidth;
+            const pop = document.getElementById('workspace-popover');
+            const popStyle = getComputedStyle(pop);
+            const popRect = pop.getBoundingClientRect();
+            const navTabs = Array.from(document.querySelectorAll('#mobile-nav-drawer .nav-tab'))
+                .filter((el) => el.getClientRects().length > 0);
+            const overlappingTabs = navTabs
+                .filter((tab) => {
+                    const r = tab.getBoundingClientRect();
+                    return !(r.right <= popRect.left || r.left >= popRect.right || r.bottom <= popRect.top || r.top >= popRect.bottom);
+                })
+                .map((tab) => tab.textContent.trim());
+            const buttons = Array.from(
+                document.querySelectorAll(
+                    '#mobile-nav-drawer button, #mobile-nav-drawer summary, #workspace-popover button'
+                )
+            ).filter((el) => el.getClientRects().length > 0 && !el.closest('[hidden]'));
+            const smallTargets = [];
+            const clippedTargets = [];
+            for (const btn of buttons) {
+                const r = btn.getBoundingClientRect();
+                if (r.width < 24 || r.height < 24) {
+                    smallTargets.push({
+                        text: (btn.textContent || '').trim(),
+                        cls: btn.className,
+                        w: Math.round(r.width * 10) / 10,
+                        h: Math.round(r.height * 10) / 10,
+                    });
+                }
+                if (r.left < -0.5 || r.right > vw + 0.5) {
+                    clippedTargets.push({
+                        text: (btn.textContent || '').trim(),
+                        cls: btn.className,
+                        left: Math.round(r.left * 10) / 10,
+                        right: Math.round(r.right * 10) / 10,
+                        vw,
+                    });
+                }
+            }
+            return {
+                vw,
+                sw,
+                position: popStyle.position,
+                overlappingTabs,
+                smallTargets,
+                clippedTargets,
+            };
+        }"""
+    )
+    assert metrics["sw"] <= metrics["vw"], f"{label}: horizontal overflow scrollWidth={metrics['sw']} > vw={metrics['vw']}"
+    assert metrics["position"] == "static", f"{label}: expected static popover, got {metrics['position']!r}"
+    assert not metrics["overlappingTabs"], f"{label}: popover overlaps nav tabs: {metrics['overlappingTabs']}"
+    assert not metrics["smallTargets"], f"{label}: targets smaller than 24x24px: {metrics['smallTargets']}"
+    assert not metrics["clippedTargets"], f"{label}: clipped targets outside viewport: {metrics['clippedTargets']}"
+
+    # Keyboard focus preservation when switching and renaming workspaces
+    switch_btn = page.locator("#workspace-list .workspace-switch-btn").nth(1)
+    switch_btn.focus()
+    page.keyboard.press("Enter")
+    active_after_switch = page.evaluate(
+        "() => ({ action: document.activeElement?.getAttribute('data-workspace-action'), name: document.activeElement?.getAttribute('data-workspace-name') })"
+    )
+    assert active_after_switch == {"action": "switch", "name": "review-wt"}, (
+        f"{label}: expected focus preserved on review-wt switch button, got {active_after_switch}"
+    )
+
+    rename_btn = page.locator("#workspace-list [data-workspace-action='rename']").first
+    rename_btn.focus()
+    page.keyboard.press("Enter")
+    active_after_rename = page.evaluate(
+        "() => ({ action: document.activeElement?.getAttribute('data-workspace-action'), name: document.activeElement?.getAttribute('data-workspace-name') })"
+    )
+    assert active_after_rename == {"action": "rename", "name": "review-wt-renamed"}, (
+        f"{label}: expected focus preserved on renamed workspace Rename button, got {active_after_rename}"
+    )
+
+    # Journey J18: LIFO Escape closes only #workspace-popover first, then #mobile-nav-drawer
+    page.keyboard.press("Escape")
+    assert page.locator("#workspace-popover").is_hidden(), f"{label}: first Escape should close #workspace-popover"
+    assert page.locator("#workspace-selector").get_attribute("aria-expanded") == "false"
+    assert page.locator("#mobile-nav-drawer.is-open").count() == 1, f"{label}: first Escape must leave #mobile-nav-drawer open"
+    assert page.evaluate("document.activeElement?.id") == "workspace-selector", (
+        f"{label}: first Escape must return focus to #workspace-selector"
+    )
+
+    page.keyboard.press("Escape")
+    assert page.locator("#mobile-nav-drawer.is-open").count() == 0, f"{label}: second Escape should close #mobile-nav-drawer"
+    assert page.evaluate("document.activeElement?.id") == "toggle-mobile-nav-btn", (
+        f"{label}: second Escape must return focus to #toggle-mobile-nav-btn"
+    )
+
+    # Auto-close #workspace-popover if #mobile-nav-drawer closes
+    page.locator("#toggle-mobile-nav-btn").click()
+    page.locator("#workspace-selector").click()
+    assert page.locator("#workspace-popover").is_visible()
+    page.locator("#toggle-mobile-nav-btn").click()
+    assert page.locator("#mobile-nav-drawer.is-open").count() == 0
+    assert page.locator("#workspace-popover").is_hidden(), (
+        f"{label}: closing #mobile-nav-drawer must automatically close #workspace-popover"
+    )
+
+    page.close()
+
+
 def _assert_bisect_node_label_in_name(page, selector: str) -> str:
     node = page.locator(selector).first
     assert node.count() == 1, f"Expected bisect DAG node matching {selector!r}"
@@ -228,6 +389,14 @@ def run_verification(screenshots_dir: Path | None) -> None:
             )
 
             _assert_no_overflow(page, "final")
+            page.close()
+
+            _verify_mobile_workspace_disclosure(
+                browser, port, 320, 640, screenshots_dir, console_errors, page_errors
+            )
+            _verify_mobile_workspace_disclosure(
+                browser, port, 375, 812, screenshots_dir, console_errors, page_errors
+            )
             browser.close()
     finally:
         server.shutdown()
