@@ -35,7 +35,7 @@
     "crates/pqvcs-m8-production-adapter/src/m8_adapter/witness.rs": 1978,
     "crates/pqvcs-m8-production-service/src/lib.rs": 2332,
     "crates/pqvcs-server-admission/src/closure_checkpoint.rs": 1522,
-    "crates/pqvcs-server-admission/src/group_install.rs": 2341,
+    "crates/pqvcs-server-admission/src/group_install.rs": 2333,
     "crates/pqvcs-server-admission/src/history_checker.rs": 1303,
     "crates/pqvcs-server-admission/src/landing_status_routing.rs": 1180,
     "crates/pqvcs-server-admission/src/measurement_checkpoint.rs": 1360,
