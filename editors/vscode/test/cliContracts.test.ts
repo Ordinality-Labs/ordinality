@@ -4,7 +4,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import {
   collectConflictPaths,
@@ -16,17 +15,16 @@ import {
   formatSquashDryRunMessage,
   formatSwitchAppliedMessage,
   formatSwitchDryRunMessage,
-} from "../out/dialogFormatting.js";
-import { OrdClient, OrdClientError } from "../out/ordClient.js";
+} from "../src/dialogFormatting";
+import { OrdClient, OrdClientError } from "../src/ordClient";
 import {
   validateDescribeData,
   validateRebaseData,
   validateSquashData,
   validateSwitchData,
-} from "../out/payloadValidation.js";
+} from "../src/payloadValidation";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
+const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const ORD_BIN = path.join(
   REPO_ROOT,
   "target",
@@ -34,7 +32,10 @@ const ORD_BIN = path.join(
   process.platform === "win32" ? "ord.exe" : "ord"
 );
 
-function createMockOrdScript(dir, responses) {
+function createMockOrdScript(
+  dir: string,
+  responses: Record<string, { command?: string; data: unknown }>
+): string {
   const scriptPath = path.join(dir, "mock-ord.mjs");
   const respFile = path.join(dir, "responses.json");
   fs.writeFileSync(respFile, JSON.stringify(responses, null, 2));
@@ -80,7 +81,7 @@ test("live CLI JSON contracts for switch, rebase, squash, and describe match Ord
   }
 
   const env = { ...process.env, PQVCS_KEY_DIR: keyDir };
-  const runOrd = (args) =>
+  const runOrd = (args: string[]): string =>
     execFileSync(ORD_BIN, args, { cwd: repoDir, env, encoding: "utf8" });
 
   try {
@@ -247,7 +248,8 @@ test("live CLI JSON contracts for switch, rebase, squash, and describe match Ord
 });
 
 test("OrdClient runtime payload validation rejects unexpected field types with protocol_error", async () => {
-  const makeErr = (cmd, msg) => new OrdClientError(cmd, "protocol_error", msg);
+  const makeErr = (cmd: string, msg: string): OrdClientError =>
+    new OrdClientError(cmd, "protocol_error", msg);
 
   // Numeric conflicts (the old mismatched shape) must throw
   assert.throws(
@@ -264,7 +266,7 @@ test("OrdClient runtime payload validation rejects unexpected field types with p
         },
         makeErr
       ),
-    (err) =>
+    (err: unknown) =>
       err instanceof OrdClientError &&
       err.kind === "protocol_error" &&
       /expected 'conflicts' to be an array of strings, got number/.test(
@@ -286,7 +288,7 @@ test("OrdClient runtime payload validation rejects unexpected field types with p
         },
         makeErr
       ),
-    (err) =>
+    (err: unknown) =>
       err instanceof OrdClientError &&
       err.kind === "protocol_error" &&
       /expected 'conflicts' to be an array of conflict objects, got number/.test(
@@ -307,7 +309,7 @@ test("OrdClient runtime payload validation rejects unexpected field types with p
         },
         makeErr
       ),
-    (err) =>
+    (err: unknown) =>
       err instanceof OrdClientError &&
       err.kind === "protocol_error" &&
       /expected 'conflicts\[0\]\.paths\[0\]' to be a string, got number/.test(
@@ -327,7 +329,7 @@ test("OrdClient runtime payload validation rejects unexpected field types with p
         },
         makeErr
       ),
-    (err) =>
+    (err: unknown) =>
       err instanceof OrdClientError &&
       err.kind === "protocol_error" &&
       /expected 'conflicts' to be an array of conflict objects, got string/.test(
@@ -365,11 +367,11 @@ test("OrdClient runtime payload validation rejects unexpected field types with p
     const client = new OrdClient({ executablePath: mockOrd, repoDir: base });
     await assert.rejects(
       () => client.switchTarget("main", { dryRun: true }),
-      (err) => err instanceof OrdClientError && err.kind === "protocol_error"
+      (err: unknown) => err instanceof OrdClientError && err.kind === "protocol_error"
     );
     await assert.rejects(
       () => client.rebase("main", { source: "@", dryRun: true }),
-      (err) => err instanceof OrdClientError && err.kind === "protocol_error"
+      (err: unknown) => err instanceof OrdClientError && err.kind === "protocol_error"
     );
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
