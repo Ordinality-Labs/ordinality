@@ -53,6 +53,14 @@
     }
   }
 
+  function preserveFocus(container, renderFn, options) {
+    if (global.OrdFocusManager && typeof global.OrdFocusManager.preserveFocus === 'function') {
+      return global.OrdFocusManager.preserveFocus(container, renderFn, options);
+    }
+    if (typeof renderFn === 'function') renderFn();
+    return null;
+  }
+
   function mountPrWorkbenchShell() {
     var root = document.getElementById('pr-workbench-root');
     if (!root || root.children.length > 0) return;
@@ -285,50 +293,34 @@
       var listEl = document.getElementById('pr-list-container');
       if (!listEl) return;
       var forge = getForge();
-      listEl.innerHTML = forge.items
-        .map(function (item) {
+      preserveFocus(listEl, function () {
+        listEl.innerHTML = forge.items.map(function (item) {
           var isSelected = item.number === state.selectedNumber;
-          var pillClass =
-            item.stackKind === 'primary'
-              ? 'pr-stack-pill is-primary'
-              : item.stackKind === 'draft'
-                ? 'pr-stack-pill is-draft'
-                : 'pr-stack-pill';
+          var pillClass = item.stackKind === 'primary' ? 'pr-stack-pill is-primary' : item.stackKind === 'draft' ? 'pr-stack-pill is-draft' : 'pr-stack-pill';
           var proofClass = item.proofVerified ? 'pr-proof-tag is-verified' : 'pr-proof-tag';
           var proofText = item.proofVerified ? '.ocp verified' : 'No proof';
-          var statusSuffix =
-            item.state === 'merged'
-              ? ' · merged'
-              : item.state === 'closed'
-                ? ' · closed'
-                : item.reviewState === 'approved'
-                  ? ' · approved'
-                  : item.reviewState === 'changes_requested'
-                    ? ' · changes'
-                    : '';
+          var statusSuffix = item.state === 'merged' ? ' · merged' : item.state === 'closed' ? ' · closed' : item.reviewState === 'approved' ? ' · approved' : item.reviewState === 'changes_requested' ? ' · changes' : '';
           return (
-            '<button type="button" class="pr-list-item" data-pr-number="' +
-            item.number +
-            '" aria-pressed="' +
-            (isSelected ? 'true' : 'false') +
-            '">' +
-            '<span class="pr-list-item-head">' +
-            escapeHtml(forge.itemPrefix + item.number + ' · ' + item.branch + statusSuffix) +
-            '</span>' +
-            '<span class="pr-list-item-meta">' +
-            '<span class="' + pillClass + '">' + escapeHtml(item.stackLabel) + '</span>' +
-            '<span class="' + proofClass + '">' + escapeHtml(proofText) + '</span>' +
-            '</span>' +
-            '</button>'
+            '<button type="button" class="pr-list-item" data-pr-number="' + item.number + '" aria-pressed="' + (isSelected ? 'true' : 'false') + '">' +
+            '<span class="pr-list-item-head">' + escapeHtml(forge.itemPrefix + item.number + ' · ' + item.branch + statusSuffix) + '</span>' +
+            '<span class="pr-list-item-meta"><span class="' + pillClass + '">' + escapeHtml(item.stackLabel) + '</span>' +
+            '<span class="' + proofClass + '">' + escapeHtml(proofText) + '</span></span></button>'
           );
-        })
-        .join('');
-
-      listEl.querySelectorAll('.pr-list-item').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var num = parseInt(btn.getAttribute('data-pr-number'), 10);
-          selectPr(num, true);
+        }).join('');
+        listEl.querySelectorAll('.pr-list-item').forEach(function (btn) {
+          btn.addEventListener('click', function () { selectPr(parseInt(btn.getAttribute('data-pr-number'), 10), true); });
         });
+      }, {
+        getKey: function (el) { return el && el.getAttribute ? el.getAttribute('data-pr-number') : null; },
+        resolveFallback: function (container) {
+          return [
+            container.querySelector('.pr-list-item[data-pr-number][aria-pressed="true"]'),
+            container.querySelector('.pr-list-item'),
+            document.getElementById(state.forge === 'gitlab' ? 'pr-forge-gitlab-btn' : 'pr-forge-github-btn'),
+            document.getElementById('pr-forge-github-btn'),
+            document.getElementById('pr-forge-gitlab-btn')
+          ];
+        }
       });
     }
 
