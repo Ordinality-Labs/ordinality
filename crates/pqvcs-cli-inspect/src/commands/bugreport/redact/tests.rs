@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::*;
+use super::redact_text;
 
 #[test]
 fn redact_text_scrubs_home_and_repo_paths() {
