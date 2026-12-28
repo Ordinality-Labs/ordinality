@@ -948,6 +948,28 @@ class PrototypeAuditTest(unittest.TestCase):
                 self.assertFalse(json.loads(json_buf.getvalue())["passed"])
 
 
+    def test_walkthrough_interactive_controls_and_source_copy_button(self) -> None:
+        how_html = (PROTOTYPES_DIR / "HowItWorks.html").read_text(encoding="utf-8")
+        tree_block = how_html.split('<div class="ord-delegation-tree">', 1)[1].split("</aside>", 1)[0]
+        for filt in ("all", "human", "agent"):
+            self.assertIn(f'data-filter="{filt}"', tree_block)
+            self.assertIn("<button ", tree_block)
+        self.assertEqual(tree_block.count("<button "), 3)
+        self.assertNotIn('<span class="ord-badge-chip ord-text-cobalt">ord undo', how_html)
+        self.assertIn('<a class="ord-btn ord-btn-sm ord-text-cobalt" href="index.html#action-log">', how_html)
+
+        try_html = (PROTOTYPES_DIR / "TryIt.html").read_text(encoding="utf-8")
+        chrome_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
+        self.assertNotIn("ord-btn-static", try_html)
+        self.assertNotIn(".ord-btn-static", chrome_css)
+        self.assertIn('<a class="ord-btn ord-btn-block" href="index.html#offline-proofs">Inspect Offline Proofs</a>', try_html)
+
+        parser = StructuralA11yParser()
+        parser.feed(try_html)
+        self.assertIn("source-copy-btn", parser.buttons_by_id)
+        self.assertNotIn("aria-label", parser.buttons_by_id["source-copy-btn"])
+
+
 try:
     from docs.prototypes.test_prototype_audit_parity import PrototypeAuditParityTest
 except ModuleNotFoundError:
