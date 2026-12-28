@@ -837,3 +837,40 @@ fn log_template_parses_new_placeholders_and_hybrid_combinators() {
         "{bad_sep}"
     );
 }
+
+#[test]
+fn merge_reuse_resolutions_pref_defaults_true_and_layers_local_over_global() {
+    let dir = TestDir::new("merge-reuse");
+    let config_home = dir.0.join("cfg");
+    let repo_dir = dir.0.join("repo");
+    fs::create_dir_all(&config_home).unwrap();
+    fs::create_dir_all(&repo_dir).unwrap();
+    let mut env = EnvGuard::new();
+    env.set(CONFIG_HOME_ENV, &config_home);
+    let global = config_home.join("preferences");
+    let local = local_preferences_path(&repo_dir);
+
+    // Default is true when unset.
+    let layered_default = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(layered_default.merge_reuse_resolutions());
+    assert_eq!(
+        PrefKey::MergeReuseResolutions.builtin_default(),
+        Some("true")
+    );
+
+    // Global false disables replay.
+    let mut g = Preferences::new();
+    g.set(PrefKey::MergeReuseResolutions, "false".to_owned())
+        .unwrap();
+    write_preferences(&global, &g).unwrap();
+    let layered_global = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(!layered_global.merge_reuse_resolutions());
+
+    // Local true overrides global false.
+    let mut l = Preferences::new();
+    l.set(PrefKey::MergeReuseResolutions, "true".to_owned())
+        .unwrap();
+    write_preferences(&local, &l).unwrap();
+    let layered_local = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert!(layered_local.merge_reuse_resolutions());
+}
