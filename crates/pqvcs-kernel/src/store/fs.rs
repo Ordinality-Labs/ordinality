@@ -57,7 +57,8 @@ use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
 #[doc(hidden)]
 pub use super::MAX_OBJECT_LEN;
 use super::{
-    check_object_len, object_too_large, try_map_parallel, verified, ObjectStore, PreparedObject,
+    check_object_len, object_too_large, try_map_parallel, verified, ObjectStore, ObjectWriteBatch,
+    PreparedObject,
 };
 use crate::atomic_rename;
 use crate::error::KernelError;
@@ -944,6 +945,10 @@ impl ObjectStore for FsStore {
         Ok(self.pack_cache.contains_cached(id)?
             || self.loose_object_exists(id)?
             || self.pack_contains(id)?)
+    }
+
+    fn begin_write_batch(&self) -> Option<Box<dyn ObjectWriteBatch + '_>> {
+        Some(Box::new(self.batch()))
     }
 
     fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
