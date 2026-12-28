@@ -1,6 +1,8 @@
 //! Self-hosted single-tenant appliance bootstrap, policy publication, witness
 //! recording, and offline-verifiable evidence export workflows.
 
+mod admin_api;
+mod admin_client;
 mod bootstrap;
 mod iam;
 mod iam_license;
@@ -9,7 +11,14 @@ mod jwks_cache;
 mod oidc;
 mod oidc_server;
 mod ops;
+mod scim_api;
+mod siem_forwarder;
 
+pub use admin_api::AdminAuthConfig;
+pub use admin_client::{
+    remote_configure_oidc, remote_export_audit, remote_register_repository, remote_revoke_user,
+    RemoteAdminClientConfig,
+};
 pub use bootstrap::bootstrap_appliance;
 pub use iam::{
     configure_oidc, exchange_oidc_token, export_audit_jsonl, load_iam_state, register_repository,
@@ -23,6 +32,7 @@ pub use oidc::{
 };
 pub use oidc_server::OidcExchangeServer;
 pub use ops::{export_evidence, publish_policy, record_witness};
+pub use siem_forwarder::{SiemPushConfig, SiemPushForwarder};
 
 use std::fs;
 use std::net::SocketAddr;

@@ -237,16 +237,22 @@ stack runs `oidc-serve` alongside `hosted-service` on port `8448`
 (`${APPLIANCE_OIDC_PORT:-8448}:8448`).
 
 ```sh
-# 1. Register an additional repository under the same single-tenant appliance
-#    (hot-reloaded by hosted-service without restart)
+# 1. Register an additional repository remotely over TLS 1.3 HTTPS
+#    (hot-reloaded by hosted-service without restart or container shell access)
 pqvcs-appliance repo-add \
-  --appliance-dir /var/lib/ordinality \
+  --admin-endpoint https://127.0.0.1:8448 \
+  --server-name appliance.ordinality.local \
+  --credentials ./operator-credentials.conf \
+  --ca-cert ./ca.der \
   --target refs/heads/main
 
-# 2a. Configure OIDC JWT verification with cached TLS 1.3 JWKS discovery
+# 2a. Configure OIDC JWT verification remotely with cached TLS 1.3 JWKS discovery
 #     (automatically refreshes on key rotation with a 30s kid-miss cooldown):
 pqvcs-appliance oidc-configure \
-  --appliance-dir /var/lib/ordinality \
+  --admin-endpoint https://127.0.0.1:8448 \
+  --server-name appliance.ordinality.local \
+  --credentials ./operator-credentials.conf \
+  --ca-cert ./ca.der \
   --issuer https://idp.example.com \
   --audience ordinality-appliance \
   --jwks-uri https://idp.example.com/.well-known/jwks.json \
@@ -257,17 +263,24 @@ pqvcs-appliance oidc-configure \
 
 # 2b. Or for air-gapped deployments (zero outbound network calls), pin a static JWKS file:
 pqvcs-appliance oidc-configure \
-  --appliance-dir /var/lib/ordinality \
+  --admin-endpoint https://127.0.0.1:8448 \
+  --server-name appliance.ordinality.local \
+  --credentials ./operator-credentials.conf \
+  --ca-cert ./ca.der \
   --issuer https://idp.example.com \
   --audience ordinality-appliance \
   --jwks-file /etc/ordinality/jwks.json \
   --cert-ttl-secs 3600 \
   --group-binding "engineering=enrolled-reader,evidence-writer"
 
-# 3. Serve the TLS 1.3 OIDC token-exchange endpoint (started automatically by docker compose on port 8448)
+# 3. Serve the TLS 1.3 OIDC, Admin API, SCIM 2.0, and SIEM push forwarder endpoint
+#    (started automatically by docker compose on port 8448; set PQVCS_ADMIN_TOKEN,
+#    PQVCS_SCIM_TOKEN, PQVCS_SIEM_WEBHOOK_URL, and PQVCS_SIEM_AUTH_HEADER in env)
 pqvcs-appliance oidc-serve \
   --appliance-dir /var/lib/ordinality \
-  --bind 0.0.0.0:8448
+  --bind 0.0.0.0:8448 \
+  --siem-webhook-url https://siem.example.com/services/collector/event \
+  --siem-auth-header-env PQVCS_SIEM_AUTH_HEADER
 
 # 4. Developer obtains short-lived per-user mTLS credentials via OIDC
 #    (admitted immediately via hot reload without restarting hosted-service)
@@ -278,17 +291,28 @@ ord hosted login \
   --token-endpoint https://idp.example.com/oauth/token \
   --client-id ordinality-cli
 
-# 5. Revoke an individual user's mTLS credentials immediately
-#    (terminates active keep-alive sessions and rejects new handshakes without restart)
+# 5. Revoke an individual user's mTLS credentials remotely (or automatically via SCIM 2.0
+#    PATCH /scim/v2/Users/{id} with active=false or DELETE /scim/v2/Users/{id})
 pqvcs-appliance user-revoke \
-  --appliance-dir /var/lib/ordinality \
+  --admin-endpoint https://127.0.0.1:8448 \
+  --server-name appliance.ordinality.local \
+  --credentials ./operator-credentials.conf \
+  --ca-cert ./ca.der \
   --subject alice@example.com
 
-# 6. Export structured, tamper-evident SIEM JSONL audit logs
+# 6. Export structured, tamper-evident SIEM JSONL audit logs remotely
+#    (in addition to real-time push via PQVCS_SIEM_WEBHOOK_URL)
 pqvcs-appliance audit-export \
-  --appliance-dir /var/lib/ordinality \
+  --admin-endpoint https://127.0.0.1:8448 \
+  --server-name appliance.ordinality.local \
+  --credentials ./operator-credentials.conf \
+  --ca-cert ./ca.der \
   --output /var/log/ordinality/siem-events.jsonl
 ```
+
+For local offline recovery when the HTTPS endpoint is unreachable, all four
+management subcommands (`repo-add`, `oidc-configure`, `user-revoke`, and
+`audit-export`) continue to accept `--appliance-dir /var/lib/ordinality`.
 
 ## Published Container Image & Kubernetes Helm Chart
 

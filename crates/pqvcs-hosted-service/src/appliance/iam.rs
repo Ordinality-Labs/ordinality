@@ -51,7 +51,7 @@ fn iam_dir_mutex(appliance_dir: &Path) -> Result<Arc<Mutex<()>>, String> {
 /// Serializes IAM state read-modify-write operations both across threads in
 /// this process and across separate `pqvcs-appliance` processes via an
 /// exclusive lock file in `appliance_dir`.
-fn with_iam_state_lock<T>(
+pub(super) fn with_iam_state_lock<T>(
     appliance_dir: &Path,
     f: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
@@ -99,14 +99,23 @@ pub fn register_repository(
     appliance_dir: &Path,
     opts: &RegisterRepoOptions,
 ) -> Result<RegisteredRepository, String> {
+    register_repository_with_actor(appliance_dir, opts, "appliance-operator")
+}
+
+pub(super) fn register_repository_with_actor(
+    appliance_dir: &Path,
+    opts: &RegisterRepoOptions,
+    actor: &str,
+) -> Result<RegisteredRepository, String> {
     with_iam_state_lock(appliance_dir, || {
-        register_repository_locked(appliance_dir, opts)
+        register_repository_locked(appliance_dir, opts, actor)
     })
 }
 
 fn register_repository_locked(
     appliance_dir: &Path,
     opts: &RegisterRepoOptions,
+    actor: &str,
 ) -> Result<RegisteredRepository, String> {
     let mut state = load_iam_state(appliance_dir)?;
     let team_id = decode_fixed_hex::<16>(&state.team_id_hex, "team_id_hex")?;
@@ -363,7 +372,7 @@ fn register_repository_locked(
     let exporter = iam_audit_exporter(appliance_dir, &state.audit_jsonl_file);
     exporter.append_governance_event(
         opts.now_ms,
-        "appliance-operator",
+        actor,
         &scope_digest,
         "repo-register",
         "host-accepted",
@@ -374,6 +383,15 @@ fn register_repository_locked(
 /// Configures OIDC identity provider verification and group-to-`HostedGrant` RBAC
 /// mappings on the appliance.
 pub fn configure_oidc(appliance_dir: &Path, config: OidcConfig, now_ms: u64) -> Result<(), String> {
+    configure_oidc_with_actor(appliance_dir, config, now_ms, "appliance-operator")
+}
+
+pub(super) fn configure_oidc_with_actor(
+    appliance_dir: &Path,
+    config: OidcConfig,
+    now_ms: u64,
+    actor: &str,
+) -> Result<(), String> {
     config.validate()?;
     with_iam_state_lock(appliance_dir, || {
         let mut state = load_iam_state(appliance_dir)?;
@@ -384,7 +402,7 @@ pub fn configure_oidc(appliance_dir: &Path, config: OidcConfig, now_ms: u64) -> 
         let exporter = iam_audit_exporter(appliance_dir, &state.audit_jsonl_file);
         exporter.append_governance_event(
             now_ms,
-            "appliance-operator",
+            actor,
             &scope_digest,
             "oidc-configure",
             "host-accepted",
@@ -694,8 +712,17 @@ pub fn revoke_user_credential(
     subject_or_identity: &str,
     now_ms: u64,
 ) -> Result<RevokeUserResult, String> {
+    revoke_user_credential_with_actor(appliance_dir, subject_or_identity, now_ms, None)
+}
+
+pub(super) fn revoke_user_credential_with_actor(
+    appliance_dir: &Path,
+    subject_or_identity: &str,
+    now_ms: u64,
+    actor: Option<&str>,
+) -> Result<RevokeUserResult, String> {
     with_iam_state_lock(appliance_dir, || {
-        revoke_user_credential_locked(appliance_dir, subject_or_identity, now_ms)
+        revoke_user_credential_locked(appliance_dir, subject_or_identity, now_ms, actor)
     })
 }
 
@@ -703,6 +730,7 @@ fn revoke_user_credential_locked(
     appliance_dir: &Path,
     subject_or_identity: &str,
     now_ms: u64,
+    actor: Option<&str>,
 ) -> Result<RevokeUserResult, String> {
     let mut state = load_iam_state(appliance_dir)?;
     let mut revoked_identities = Vec::new();
@@ -712,6 +740,10 @@ fn revoke_user_credential_locked(
         if !cred.revoked
             && cred.expires_at_ms > now_ms
             && (cred.subject == subject_or_identity
+                || cred
+                    .email
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(subject_or_identity))
                 || cred.peer_identity == subject_or_identity
                 || cred
                     .leaf_digest_hex
@@ -758,10 +790,14 @@ fn revoke_user_credential_locked(
     delete_expired_secret_files(appliance_dir, &expired_secret_files);
 
     let scope_digest = primary_scope_digest(&state)?;
+    let principal = match actor {
+        Some(a) => format!("{a}:{subject_or_identity}"),
+        None => subject_or_identity.to_owned(),
+    };
     let exporter = iam_audit_exporter(appliance_dir, &state.audit_jsonl_file);
     exporter.append_governance_event(
         now_ms,
-        subject_or_identity,
+        &principal,
         &scope_digest,
         "grant-revoke",
         "host-accepted",
@@ -893,7 +929,7 @@ fn is_user_secret_rel_path(rel: &str) -> bool {
     )
 }
 
-fn primary_scope_digest(state: &ApplianceIamState) -> Result<[u8; 48], String> {
+pub(super) fn primary_scope_digest(state: &ApplianceIamState) -> Result<[u8; 48], String> {
     let first = state
         .repositories
         .first()
@@ -901,7 +937,10 @@ fn primary_scope_digest(state: &ApplianceIamState) -> Result<[u8; 48], String> {
     decode_fixed_hex::<48>(&first.scope_digest_hex, "scope_digest_hex")
 }
 
-fn iam_audit_exporter(appliance_dir: &Path, audit_jsonl_rel: &str) -> JsonlAuditExporter {
+pub(super) fn iam_audit_exporter(
+    appliance_dir: &Path,
+    audit_jsonl_rel: &str,
+) -> JsonlAuditExporter {
     let exporter = JsonlAuditExporter::new(appliance_dir.join(audit_jsonl_rel));
     match resolve_appliance_deployment_mode(appliance_dir) {
         Ok(mode) => exporter.with_deployment_mode(mode),
