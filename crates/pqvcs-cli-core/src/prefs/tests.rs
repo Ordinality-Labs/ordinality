@@ -490,6 +490,60 @@ fn agent_duration_and_scope_violation_action_parsing_and_prefs() {
         );
     }
 
+    // Test-only sub-second floor override helper (`resolve_min_duration`).
+    assert_eq!(agent::resolve_min_duration(None), AgentDuration::MIN);
+    assert_eq!(agent::resolve_min_duration(Some("")), AgentDuration::MIN);
+    assert_eq!(agent::resolve_min_duration(Some("0")), AgentDuration::MIN);
+    assert_eq!(agent::resolve_min_duration(Some("-10")), AgentDuration::MIN);
+    assert_eq!(
+        agent::resolve_min_duration(Some("invalid")),
+        AgentDuration::MIN
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("1001")),
+        AgentDuration::MIN
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("5000")),
+        AgentDuration::MIN
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("1")),
+        std::time::Duration::from_millis(1)
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("100")),
+        std::time::Duration::from_millis(100)
+    );
+    assert_eq!(
+        agent::resolve_min_duration(Some("1000")),
+        AgentDuration::MIN
+    );
+
+    // EnvGuard-scoped override lowers parse_ttl_arg / parse_timeout_arg floor on this thread only.
+    {
+        let mut guard = EnvGuard::new();
+        guard.set(AGENT_MIN_DURATION_ENV, "100");
+        assert_eq!(
+            AgentDuration::effective_min(),
+            std::time::Duration::from_millis(100)
+        );
+        assert_eq!(
+            AgentDuration::parse_ttl_arg("200ms").unwrap().as_millis(),
+            200
+        );
+        assert_eq!(
+            AgentDuration::parse_timeout_arg("200ms")
+                .unwrap()
+                .as_millis(),
+            200
+        );
+        assert!(AgentDuration::parse_ttl_arg("50ms").is_err());
+        assert!(AgentDuration::parse_timeout_arg("50ms").is_err());
+    }
+    assert_eq!(AgentDuration::effective_min(), AgentDuration::MIN);
+    assert!(AgentDuration::parse_ttl_arg("500ms").is_err());
+
     assert_eq!(
         ScopeViolationAction::parse("revert").unwrap(),
         ScopeViolationAction::Revert
