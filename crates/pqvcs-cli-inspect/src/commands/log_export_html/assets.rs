@@ -278,9 +278,15 @@ pub(super) const JS: &str = r#"
   var detailBody = document.getElementById('detail-body');
   if (!svg || !canvas || !viewport) return;
 
-  var vb = svg.viewBox.baseVal;
-  var naturalW = vb && vb.width ? vb.width : 800;
-  var naturalH = vb && vb.height ? vb.height : 600;
+  var vb = svg.viewBox && svg.viewBox.baseVal;
+  var naturalW = (vb && vb.width) ? vb.width : (Number(svg.getAttribute('width')) || 800);
+  var naturalH = (vb && vb.height) ? vb.height : (Number(svg.getAttribute('height')) || 600);
+  svg.removeAttribute('viewBox');
+
+  var VIEW_PAD = 16;
+  var MAX_SCALE = 3;
+  var BASE_MIN_SCALE = 0.2;
+  var ABS_MIN_SCALE = 0.01;
   var scale = 1;
   var tx = 0;
   var ty = 0;
@@ -312,36 +318,66 @@ pub(super) const JS: &str = r#"
     if (zoomLabel) zoomLabel.textContent = Math.round(scale * 100) + '%';
   }
 
+  function computeFitScale(rect) {
+    if (!rect || !rect.width || !rect.height) return 1;
+    var availW = Math.max(1, rect.width - VIEW_PAD * 2);
+    var availH = Math.max(1, rect.height - VIEW_PAD * 2);
+    var sx = availW / naturalW;
+    var sy = availH / naturalH;
+    return Math.min(1, Math.max(ABS_MIN_SCALE, Math.min(sx, sy)));
+  }
+
+  function minScale(rect) {
+    var fit = computeFitScale(rect || viewport.getBoundingClientRect());
+    return Math.min(BASE_MIN_SCALE, fit);
+  }
+
   function fitView() {
     var rect = viewport.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    var sx = rect.width / naturalW;
-    var sy = rect.height / naturalH;
-    scale = Math.min(1.15, Math.max(0.25, Math.min(sx, sy) * 0.94));
-    tx = Math.max(0, (naturalW - naturalW * scale) / 2);
-    ty = 8;
+    scale = computeFitScale(rect);
+    tx = Math.max(VIEW_PAD, (rect.width - naturalW * scale) / 2);
+    ty = Math.max(VIEW_PAD, (rect.height - naturalH * scale) / 2);
+    applyTransform();
+  }
+
+  function zoomAt(factor, anchorX, anchorY) {
+    var rect = viewport.getBoundingClientRect();
+    var floor = minScale(rect);
+    var nextScale = Math.min(MAX_SCALE, Math.max(floor, scale * factor));
+    if (rect.width && rect.height) {
+      var ax = typeof anchorX === 'number' ? anchorX : rect.width / 2;
+      var ay = typeof anchorY === 'number' ? anchorY : rect.height / 2;
+      var ratio = nextScale / scale;
+      tx = ax - (ax - tx) * ratio;
+      ty = ay - (ay - ty) * ratio;
+    }
+    scale = nextScale;
     applyTransform();
   }
 
   function zoomBy(factor) {
-    scale = Math.min(3, Math.max(0.2, scale * factor));
-    applyTransform();
+    zoomAt(factor);
   }
 
   function resetView() {
+    var rect = viewport.getBoundingClientRect();
     scale = 1;
-    tx = 0;
-    ty = 0;
+    tx = rect.width ? Math.max(VIEW_PAD, (rect.width - naturalW) / 2) : 0;
+    ty = VIEW_PAD;
     applyTransform();
   }
 
   function centerNode(idx) {
     var node = nodes[idx];
     if (!node) return;
+    var rect = viewport.getBoundingClientRect();
+    var viewW = rect.width || naturalW;
+    var viewH = rect.height || naturalH;
     var nx = typeof node.x === 'number' ? node.x : naturalW / 2;
     var ny = typeof node.y === 'number' ? node.y : naturalH / 2;
-    tx = naturalW / 2 - nx * scale;
-    ty = naturalH / 2 - ny * scale;
+    tx = viewW / 2 - nx * scale;
+    ty = viewH / 2 - ny * scale;
     applyTransform();
   }
 
@@ -356,7 +392,8 @@ pub(super) const JS: &str = r#"
 
   viewport.addEventListener('wheel', function (e) {
     e.preventDefault();
-    zoomBy(e.deltaY < 0 ? 1.1 : 1 / 1.1);
+    var rect = viewport.getBoundingClientRect();
+    zoomAt(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX - rect.left, e.clientY - rect.top);
   }, { passive: false });
 
   var dragging = false;
@@ -375,10 +412,8 @@ pub(super) const JS: &str = r#"
   });
   window.addEventListener('mousemove', function (e) {
     if (!dragging) return;
-    var rect = viewport.getBoundingClientRect();
-    var ratio = rect.width ? (naturalW / rect.width) : 1;
-    tx = startTx + (e.clientX - startX) * ratio;
-    ty = startTy + (e.clientY - startY) * ratio;
+    tx = startTx + (e.clientX - startX);
+    ty = startTy + (e.clientY - startY);
     applyTransform();
   });
   window.addEventListener('mouseup', function () {
@@ -696,6 +731,6 @@ pub(super) const JS: &str = r#"
   if (nodes.length > 0) {
     selectNode(0);
   }
-  applyTransform();
+  resetView();
 })();
 "#;

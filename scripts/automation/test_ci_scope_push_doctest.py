@@ -9,6 +9,11 @@ from pathlib import Path
 
 import ci_scope_test_support
 
+try:
+    from scripts.automation.harness_helpers import extract_workflow_job_body
+except ModuleNotFoundError:
+    from harness_helpers import extract_workflow_job_body
+
 BASH = ci_scope_test_support.BASH
 CHECK_WORKFLOW = ci_scope_test_support.CHECK_WORKFLOW
 ROOT = ci_scope_test_support.ROOT
@@ -262,24 +267,14 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
     def test_check_sh_and_workflow_decouple_doctests_from_e5(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
-        linux_static = job_body("linux_static")
+        linux_static = extract_workflow_job_body(workflow_text, "linux_static")
         self.assertIn(
             "if: needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.doctest == 'true'",
             linux_static,
         )
         self.assertIn("run: scripts/check.sh --ci-doctests", linux_static)
 
-        windows_static = job_body("windows_static")
+        windows_static = extract_workflow_job_body(workflow_text, "windows_static")
         self.assertIn(
             "if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.doctest == 'true'",
             windows_static,

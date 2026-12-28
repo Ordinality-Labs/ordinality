@@ -21,6 +21,7 @@ use pqvcs_cli_engine::commands::{
 use pqvcs_cli_engine::revset::{ancestors_of_bounded_cached, ancestors_of_cached};
 use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_remote_trunk};
 use pqvcs_cli_git::git::GitUnavailablePolicy;
+use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_cli_wc::wc::checkout;
 use pqvcs_cli_wc::wc::tree::TreeCache;
 use pqvcs_cli_wc::wc::tree_merge;
@@ -34,7 +35,7 @@ use pqvcs_kernel::store::ObjectStore;
 use super::stack::{collect_ordered_stack, compute_sync_plan, SyncBranchPlan};
 use super::ForgeOverrideArgs;
 use crate::error::CliError;
-use crate::forge::parallel::{run_bounded_parallel, DEFAULT_FORGE_CONCURRENCY};
+use crate::forge::parallel::{run_bounded_parallel_with_progress, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
     adapter_for, validate_branch_name, validate_remote_name, ChangeRequestSummary, ForgeTarget,
@@ -70,9 +71,11 @@ struct RetargetOutcome {
 
 pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     let overrides = args.overrides.to_overrides();
+    let mut progress = ProgressReporter::new(ctx);
 
     // Phase 1: open repo under LockMode::Read, gather target, remote, trunk,
     // and ordered local stack, then release the lock before any network call.
+    progress.phase("discovering local stack...");
     let repo = ctx.open_repo(LockMode::Read)?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
@@ -105,10 +108,12 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
     drop(repo);
 
     if args.dry_run {
+        progress.finish();
         return render_sync_dry_run(ctx, &target, &remote, &trunk, &initial_pairs, !args.no_push);
     }
 
     // Phase 2: fetch remote trunk and fast-forward local trunk ref (no lock held).
+    progress.phase("fetching remote trunk...");
     let fetch_args = [
         OsStr::new("fetch"),
         OsStr::new("--prune"),
@@ -116,18 +121,37 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         OsStr::new(trunk.as_str()),
     ];
     let _ = git.run(&fetch_args, b"")?;
-    fast_forward_local_trunk(&git, &remote, &trunk);
+    let warnings: Vec<String> = fast_forward_local_trunk(&git, &remote, &trunk)
+        .into_iter()
+        .collect();
 
     if stack.is_empty() {
-        return render_sync_output(ctx, &target, &remote, &trunk, &[], &[], &[], &[], &[]);
+        progress.finish();
+        return render_sync_output(
+            ctx,
+            &target,
+            &remote,
+            &trunk,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &warnings,
+        );
     }
 
     // Query forge PR/MR states for every branch in the local stack in bounded
     // parallel (no lock held).
     let adapter = adapter_for(target.kind);
-    let lookup_results = run_bounded_parallel(&stack, DEFAULT_FORGE_CONCURRENCY, |entry| {
-        adapter.find_by_head(&target, &entry.head_ref, "all")
-    })?;
+    let stack_total = u64::try_from(stack.len()).unwrap_or(u64::MAX);
+    progress.phase_with_count("querying forge pull requests...", 0, Some(stack_total));
+    let lookup_results = run_bounded_parallel_with_progress(
+        &stack,
+        DEFAULT_FORGE_CONCURRENCY,
+        |entry| adapter.find_by_head(&target, &entry.head_ref, "all"),
+        |done, total| progress.set_count(done, Some(total)),
+    )?;
     let mut forge_state_by_head: BTreeMap<String, (u64, String, String)> = BTreeMap::new();
     for (entry, matches) in stack.iter().zip(lookup_results) {
         if let Some(best) = select_best_pr(&matches) {
@@ -147,7 +171,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         pruned,
         rebased,
         conflicts,
-    } = apply_local_sync(ctx, &trunk, &plan)?;
+    } = apply_local_sync(ctx, &trunk, &plan, &mut progress)?;
 
     // Phase 4: push updated surviving branches and retarget open PR base branches.
     let surviving_heads: Vec<String> = plan
@@ -157,6 +181,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         .collect();
     let mut pushed = Vec::new();
     if !args.no_push && !rebased.is_empty() && conflicts.is_empty() {
+        progress.phase("pushing updated branches...");
         let mut git_args: Vec<&OsStr> = vec![OsStr::new("push"), OsStr::new("--force-with-lease")];
         git_args.push(OsStr::new(remote.as_str()));
         for branch in &rebased {
@@ -170,6 +195,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         && conflicts.is_empty()
     {
         // Even if commits were unchanged, ensure surviving branches exist on remote.
+        progress.phase("pushing updated branches...");
         let mut git_args: Vec<&OsStr> = vec![OsStr::new("push"), OsStr::new("--force-with-lease")];
         git_args.push(OsStr::new(remote.as_str()));
         for branch in &surviving_heads {
@@ -196,10 +222,22 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
             })
         })
         .collect();
-    let _ = run_bounded_parallel(&retargeted, DEFAULT_FORGE_CONCURRENCY, |item| {
-        adapter.update_base(&target, item.number, &item.base_ref)
-    })?;
+    if !retargeted.is_empty() {
+        let retarget_total = u64::try_from(retargeted.len()).unwrap_or(u64::MAX);
+        progress.phase_with_count(
+            "updating pull request base branches...",
+            0,
+            Some(retarget_total),
+        );
+        let _ = run_bounded_parallel_with_progress(
+            &retargeted,
+            DEFAULT_FORGE_CONCURRENCY,
+            |item| adapter.update_base(&target, item.number, &item.base_ref),
+            |done, total| progress.set_count(done, Some(total)),
+        )?;
+    }
 
+    progress.finish();
     render_sync_output(
         ctx,
         &target,
@@ -210,6 +248,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         &pushed,
         &retargeted,
         &conflicts,
+        &warnings,
     )
 }
 
@@ -228,10 +267,10 @@ fn select_best_pr(items: &[ChangeRequestSummary]) -> Option<&ChangeRequestSummar
         .or_else(|| items.iter().max_by_key(|item| item.number))
 }
 
-fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
+fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) -> Option<String> {
     let remote_ref = format!("refs/remotes/{remote}/{trunk}");
     let local_ref = format!("refs/heads/{trunk}");
-    let Ok(remote_out) = git.run(
+    let remote_out = match git.run(
         &[
             OsStr::new("rev-parse"),
             OsStr::new("--verify"),
@@ -239,23 +278,27 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
             OsStr::new(remote_ref.as_str()),
         ],
         b"",
-    ) else {
-        return;
+    ) {
+        Ok(out) => out,
+        Err(_) => {
+            return Some(format!(
+                "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' was not found"
+            ));
+        }
     };
     let Ok(remote_oid) = std::str::from_utf8(&remote_out) else {
-        return;
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' returned non-UTF-8 OID"
+        ));
     };
     let remote_oid = remote_oid.trim();
     if remote_oid.is_empty() {
-        return;
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' resolved to an empty OID"
+        ));
     }
 
-    let current = current_attached_branch(git);
-    if current.as_deref() == Some(trunk) {
-        return;
-    }
-
-    let local_exists = git
+    let local_oid = git
         .run(
             &[
                 OsStr::new("rev-parse"),
@@ -265,8 +308,23 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
             ],
             b"",
         )
-        .is_ok();
-    let can_ff = !local_exists
+        .ok()
+        .and_then(|out| String::from_utf8(out).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    if local_oid.as_deref() == Some(remote_oid) {
+        return None;
+    }
+
+    let current = current_attached_branch(git);
+    if current.as_deref() == Some(trunk) {
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}' to '{remote}/{trunk}' because '{trunk}' is currently checked out"
+        ));
+    }
+
+    let can_ff = local_oid.is_none()
         || git
             .run(
                 &[
@@ -278,16 +336,26 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
                 b"",
             )
             .is_ok();
-    if can_ff {
-        let _ = git.run(
-            &[
-                OsStr::new("update-ref"),
-                OsStr::new(local_ref.as_str()),
-                OsStr::new(remote_oid),
-            ],
-            b"",
-        );
+    if !can_ff {
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': local '{trunk}' has diverged from '{remote}/{trunk}'"
+        ));
     }
+
+    if let Err(err) = git.run(
+        &[
+            OsStr::new("update-ref"),
+            OsStr::new(local_ref.as_str()),
+            OsStr::new(remote_oid),
+        ],
+        b"",
+    ) {
+        return Some(format!(
+            "failed to fast-forward local trunk '{trunk}' to '{remote}/{trunk}': {err}"
+        ));
+    }
+
+    None
 }
 
 struct LocalSyncOutcome {
@@ -300,7 +368,9 @@ fn apply_local_sync(
     ctx: &RunContext,
     trunk: &str,
     plan: &[SyncBranchPlan],
+    progress: &mut ProgressReporter<'_>,
 ) -> Result<LocalSyncOutcome, CliError> {
+    progress.phase("pruning and rebasing local stack...");
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
@@ -348,12 +418,25 @@ fn apply_local_sync(
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
 
+    let surviving_total =
+        u64::try_from(plan.iter().filter(|item| !item.merged).count()).unwrap_or(u64::MAX);
+    if surviving_total > 0 {
+        progress.phase_with_count(
+            "pruning and rebasing local stack...",
+            0,
+            Some(surviving_total),
+        );
+    }
+    let mut processed_surviving: u64 = 0;
+
     repo.with_store_batch(|batch| -> Result<(), CliError> {
         let mut cache = TreeCache::new(batch);
         for item in plan {
             if item.merged {
                 continue;
             }
+            processed_surviving = processed_surviving.saturating_add(1);
+            progress.set_count(processed_surviving, Some(surviving_total));
             let Some(old_tip) = branch_tips.get(&item.head_ref).cloned() else {
                 continue;
             };
@@ -757,6 +840,7 @@ fn render_sync_output(
     pushed: &[String],
     retargeted: &[RetargetOutcome],
     conflicts: &[String],
+    warnings: &[String],
 ) -> Result<(), CliError> {
     if ctx.is_json() {
         let retarget_json: Vec<Json> = retargeted
@@ -792,9 +876,18 @@ fn render_sync_output(
                 "conflicts",
                 Json::Array(conflicts.iter().map(Json::text).collect()),
             ),
+            (
+                "warnings",
+                Json::Array(warnings.iter().map(Json::text).collect()),
+            ),
         ]);
         ctx.print_stdout(&json::success("pr sync", data))
     } else {
+        if !ctx.presentation().is_quiet() {
+            for warning in warnings {
+                ctx.write_warning(warning);
+            }
+        }
         let mut out = String::new();
         let _ = writeln!(out, "Synced stack against {remote}/{trunk}:");
         if pruned.is_empty() && rebased.is_empty() && retargeted.is_empty() {

@@ -437,6 +437,7 @@ pub fn git_wc_rules(repo: &Repo, ctx: Option<&mut BridgeContext>) -> Result<GitW
     }
     if !fallback_is_colocated(repo) {
         return Ok(GitWcRules {
+            ignore_case: repo.config().case_insensitive,
             excludes: Some(Vec::new()),
             ..GitWcRules::default()
         });
@@ -451,6 +452,7 @@ pub fn git_wc_rules_read_only(repo: &Repo) -> Result<GitWcRules, CliError> {
     }
     if !fallback_is_colocated(repo) {
         return Ok(GitWcRules {
+            ignore_case: repo.config().case_insensitive,
             excludes: Some(Vec::new()),
             ..GitWcRules::default()
         });
