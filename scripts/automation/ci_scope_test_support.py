@@ -99,16 +99,16 @@ def expected_check_outputs(
     linux_lanes = [
         lane
         for lane, enabled in (
-            ("NoDefaultBackend", no_default),
-            ("FaultInjection", fault),
+            ("NoDefaultBackend", no_default and linux_rust),
+            ("FaultInjection", fault and linux_rust),
         )
         if enabled
     ]
     windows_lanes = [
         lane
         for lane, enabled in (
-            ("NoDefaultTests", no_default),
-            ("FaultTests", fault),
+            ("NoDefaultTests", no_default and windows_rust),
+            ("FaultTests", fault and windows_rust),
         )
         if enabled
     ]
@@ -452,6 +452,7 @@ if "workflow_runs" in payload:
         if run.get("event") != "pull_request"
         and str(run.get("id", "")) != run_id
         and run.get("head_sha")
+        and run.get("conclusion") != "cancelled"
     ]
     latest = eligible[0] if eligible else {}
     green = next((r["head_sha"] for r in eligible if r.get("conclusion") == "success"), "")

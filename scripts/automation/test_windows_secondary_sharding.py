@@ -298,7 +298,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertIn("name: check (windows FaultTests build)", fault_build)
         self.assertIn("needs: [scope]", fault_build)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             fault_build,
         )
         self.assertIn("name: windows-FaultTests-archive", fault_build)
@@ -330,7 +330,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertIn("needs: [scope, windows_secondary_fault_build]", fault_shard)
         self.assertNotIn("windows_secondary_no_default", fault_shard)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             fault_shard,
         )
         self.assertIn("shard: [1, 2]", fault_shard)
@@ -346,7 +346,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertIn("name: check (windows NoDefaultTests build)", no_default_build)
         self.assertIn("needs: [scope]", no_default_build)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             no_default_build,
         )
         self.assertIn("name: windows-NoDefaultTests-archive", no_default_build)
@@ -381,7 +381,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertIn("needs: [scope, windows_secondary_no_default_build]", no_default_shard)
         self.assertNotIn("windows_secondary_fault_build", no_default_shard)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             no_default_shard,
         )
         self.assertIn("shard: [1, 2]", no_default_shard)

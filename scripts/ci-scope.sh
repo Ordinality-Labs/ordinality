@@ -386,7 +386,10 @@ reset_forced_scope_flags() {
     force_prototype_browser=false; force_actions=false; force_automation=false; force_m8_lab=false
     force_cache_pruning=false; force_sign_action=false; force_verify_proof_action=false; force_action_cold=false
     force_sentry_sidecar=false; force_ord_tui=false; force_vscode_extension=false; force_pulumi=false; force_appliance_container=false
-    force_fault=false; force_no_default=false; force_e5=false; force_doctest=false
+    force_linux_fault=false; force_linux_no_default=false
+    force_windows_fault=false; force_windows_no_default=false
+    force_macos_fault=false; force_macos_no_default=false
+    force_e5=false; force_doctest=false
     saw_linux_leaf_failure=false; saw_linux_gate_failure=false
     saw_windows_leaf_failure=false; saw_windows_gate_failure=false
     saw_macos_leaf_failure=false; saw_macos_gate_failure=false
@@ -436,8 +439,8 @@ map_failed_job_to_flags() {
         "check (linux pulumi)"|linux_pulumi) force_pulumi=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux appliance container)"|linux_appliance_container) force_appliance_container=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux static)"|linux_static) force_rust=true; force_linux_rust=true; force_static_scripts=true; force_doctest=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (linux FaultInjection)") force_rust=true; force_linux_rust=true; force_fault=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (linux NoDefaultBackend)") force_rust=true; force_linux_rust=true; force_no_default=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux FaultInjection)") force_linux_fault=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux NoDefaultBackend)") force_linux_no_default=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux E5)"|linux_e5) force_rust=true; force_linux_rust=true; force_e5=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux build)"|linux_build|"check (linux refusals)"|linux_refusals|"check (linux shard "*|linux_shard|"check (linux cli smoke)"|linux_cli_smoke) force_rust=true; force_linux_rust=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux sign action)"|linux_sign_action) force_sign_action=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
@@ -465,19 +468,9 @@ map_failed_job_to_flags() {
             saw_mapped_leaf_failure=true
             ;;
         "check (windows FaultTests build)"|"check (windows FaultTests shard "*)
-            force_rust=true
-            force_windows_rust=true
-            force_fault=true
-            saw_windows_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
+            force_windows_fault=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows NoDefaultTests)"|windows_secondary_no_default|"check (windows NoDefaultTests build)"|"check (windows NoDefaultTests shard "*)
-            force_rust=true
-            force_windows_rust=true
-            force_no_default=true
-            saw_windows_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
+            force_windows_no_default=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows build)"|windows_build|"check (windows shard "*|windows_shard|"check (windows pr core build)"|windows_pr_core_build|"check (windows pr core shard "*|windows_pr_core_shard|windows_pr_core)
             force_rust=true
             force_windows_rust=true
@@ -493,13 +486,9 @@ map_failed_job_to_flags() {
             saw_windows_gate_failure=true
             ;;
         "check (macos FaultInjection)")
-            force_rust=true; force_macos_rust=true; force_fault=true
-            saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true
-            ;;
+            force_macos_fault=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos NoDefaultBackend)")
-            force_rust=true; force_macos_rust=true; force_no_default=true
-            saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true
-            ;;
+            force_macos_no_default=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard|"check (macos extra checks)"|macos_extra_checks)
             force_rust=true; force_macos_rust=true
             saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true
@@ -866,21 +855,38 @@ if [[ "$mode" == "check" ]]; then
         if [[ "$graph_scoped" != true ]]; then
             sign_action=true; verify_proof_action=true; action_cold=true
         fi
-        [[ "$force_fault" == true ]] && fault=true
-        [[ "$force_no_default" == true ]] && no_default=true
         [[ "$force_e5" == true ]] && e5=true
         [[ "$force_doctest" == true ]] && doctest=true
     fi
 
+    linux_fault=false; linux_no_default=false
+    windows_fault=false; windows_no_default=false
+    macos_fault=false; macos_no_default=false
+    [[ "$gha_linux_rust" == "true" ]] && { linux_fault="$fault"; linux_no_default="$no_default"; }
+    [[ "$gha_windows_rust" == "true" ]] && { windows_fault="$fault"; windows_no_default="$no_default"; }
+    [[ "$gha_macos_rust" == "true" ]] && { macos_fault="$fault"; macos_no_default="$no_default"; }
+    [[ "$force_linux_fault" == true ]] && linux_fault=true
+    [[ "$force_linux_no_default" == true ]] && linux_no_default=true
+    [[ "$force_windows_fault" == true ]] && windows_fault=true
+    [[ "$force_windows_no_default" == true ]] && windows_no_default=true
+    [[ "$force_macos_fault" == true ]] && macos_fault=true
+    [[ "$force_macos_no_default" == true ]] && macos_no_default=true
+    [[ "$linux_fault" == "true" || "$windows_fault" == "true" || "$macos_fault" == "true" ]] && fault=true
+    [[ "$linux_no_default" == "true" || "$windows_no_default" == "true" || "$macos_no_default" == "true" ]] && no_default=true
+
     linux_lanes=()
-    [[ "$no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend")
-    [[ "$fault" == "true" ]] && linux_lanes+=("FaultInjection")
+    [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend")
+    [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection")
     linux_secondary_lanes="$(build_json_array "${linux_lanes[@]}")"
-    macos_secondary_lanes="$linux_secondary_lanes"
+
+    macos_lanes=()
+    [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend")
+    [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection")
+    macos_secondary_lanes="$(build_json_array "${macos_lanes[@]}")"
 
     windows_lanes=()
-    [[ "$no_default" == "true" ]] && windows_lanes+=("NoDefaultTests")
-    [[ "$fault" == "true" ]] && windows_lanes+=("FaultTests")
+    [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests")
+    [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 fi
 
@@ -897,7 +903,7 @@ if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
     echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
@@ -933,6 +939,12 @@ if [[ "$mode" == "check" ]]; then
 automation_modules=$automation_modules
 fault=$fault
 no_default=$no_default
+linux_fault=$linux_fault
+linux_no_default=$linux_no_default
+windows_fault=$windows_fault
+windows_no_default=$windows_no_default
+macos_fault=$macos_fault
+macos_no_default=$macos_no_default
 e5=$e5
 doctest=$doctest
 linux_secondary_lanes=$linux_secondary_lanes
