@@ -15,7 +15,8 @@ use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
 use crate::commands::file::{
-    FileAnnotateArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
+    FileAnnotateArgs, FileCheckIgnoreArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
+    FileTrackArgs, FileUntrackArgs,
 };
 use crate::commands::git::{
     CloneArgs, ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PullArgs, PushArgs,
@@ -127,6 +128,9 @@ pub(in crate::cli) enum NestedChild {
     FileShow,
     FileList,
     FileSearch,
+    FileUntrack,
+    FileTrack,
+    FileCheckIgnore,
     TagList,
     TagSet,
     TagDelete,
@@ -250,6 +254,9 @@ impl NestedChild {
             (TopCommand::File, "show") => Some(Self::FileShow),
             (TopCommand::File, "list") => Some(Self::FileList),
             (TopCommand::File, "search") => Some(Self::FileSearch),
+            (TopCommand::File, "untrack") => Some(Self::FileUntrack),
+            (TopCommand::File, "track") => Some(Self::FileTrack),
+            (TopCommand::File, "check-ignore") => Some(Self::FileCheckIgnore),
             (TopCommand::Tag, "list") => Some(Self::TagList),
             (TopCommand::Tag, "set") => Some(Self::TagSet),
             (TopCommand::Tag, "delete") => Some(Self::TagDelete),
@@ -380,6 +387,11 @@ impl NestedChild {
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
             Self::FileList => FileListArgs::augment_args(ClapCommand::new("list")),
             Self::FileSearch => FileSearchArgs::augment_args(ClapCommand::new("search")),
+            Self::FileUntrack => FileUntrackArgs::augment_args(ClapCommand::new("untrack")),
+            Self::FileTrack => FileTrackArgs::augment_args(ClapCommand::new("track")),
+            Self::FileCheckIgnore => {
+                FileCheckIgnoreArgs::augment_args(ClapCommand::new("check-ignore"))
+            }
             Self::TagList => TagListArgs::augment_args(ClapCommand::new("list")),
             Self::TagSet => TagSetArgs::augment_args(ClapCommand::new("set")),
             Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
@@ -512,6 +524,11 @@ impl NestedChild {
             Self::FileShow => "Print the raw contents of a file at a revision without modifying the working copy",
             Self::FileList => "List tracked files in a revision tree in sorted order",
             Self::FileSearch => "Search tracked text files in a revision tree for a pattern",
+            Self::FileUntrack => "Stop tracking ignored files in `@` while keeping them on disk",
+            Self::FileTrack => "Snapshot untracked or oversized files into `@` without running `ord save`",
+            Self::FileCheckIgnore => {
+                "Check which ignore rule matches a path and whether it is tracked (read-only)"
+            }
             Self::TagList => "List lightweight tags in the current view",
             Self::TagSet => "Create or move a lightweight tag pointing to a saved revision",
             Self::TagDelete => "Delete a lightweight tag from the current view",
@@ -710,6 +727,15 @@ impl NestedChild {
             }
             Self::FileSearch => Command::File(FileCommand::Search(
                 FileSearchArgs::from_arg_matches(matches)?,
+            )),
+            Self::FileUntrack => Command::File(FileCommand::Untrack(
+                FileUntrackArgs::from_arg_matches(matches)?,
+            )),
+            Self::FileTrack => Command::File(FileCommand::Track(FileTrackArgs::from_arg_matches(
+                matches,
+            )?)),
+            Self::FileCheckIgnore => Command::File(FileCommand::CheckIgnore(
+                FileCheckIgnoreArgs::from_arg_matches(matches)?,
             )),
             Self::TagList => {
                 Command::Tag(TagCommand::List(TagListArgs::from_arg_matches(matches)?))
