@@ -63,6 +63,12 @@ pub(super) fn validate_pref_value(
             let _ = LogTemplate::parse(value)?;
             Ok(())
         }
+        PrefKey::BlameIgnoreRevsFile => {
+            if value.trim().is_empty() {
+                return Err(bad(&key_str, "path cannot be empty or whitespace-only"));
+            }
+            Ok(())
+        }
         PrefKey::AgentDefaultName
         | PrefKey::AgentDefaultHours
         | PrefKey::AgentDefaultTtl

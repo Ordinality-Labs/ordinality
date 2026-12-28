@@ -606,6 +606,7 @@ mod dag_tests {
             0..7,
             BlameOptions {
                 find_renames: Some(50),
+                ..BlameOptions::default()
             },
         )
         .unwrap();
@@ -641,7 +642,10 @@ mod dag_tests {
                 folding,
             },
             0..7,
-            BlameOptions { find_renames: None },
+            BlameOptions {
+                find_renames: None,
+                ..BlameOptions::default()
+            },
         )
         .unwrap();
         assert_eq!(static_runs.runs().len(), 1);
@@ -664,6 +668,7 @@ mod dag_tests {
             0..7,
             BlameOptions {
                 find_renames: Some(99),
+                ..BlameOptions::default()
             },
         )
         .unwrap();
@@ -714,6 +719,7 @@ mod dag_tests {
             0..6,
             BlameOptions {
                 find_renames: Some(50),
+                ..BlameOptions::default()
             },
         )
         .unwrap();
@@ -813,6 +819,7 @@ mod dag_tests {
             true,
             BlameOptions {
                 find_renames: Some(50),
+                ..BlameOptions::default()
             },
         )
         .unwrap();
@@ -850,7 +857,10 @@ mod dag_tests {
             None,
             None,
             true,
-            BlameOptions { find_renames: None },
+            BlameOptions {
+                find_renames: None,
+                ..BlameOptions::default()
+            },
         )
         .unwrap();
         let parsed_nf = parse_with_options(&no_follow_json, json_opts).unwrap();
@@ -864,4 +874,6 @@ mod dag_tests {
             assert!(obj.get("origin_path").is_none());
         }
     }
+
+    mod options;
 }
