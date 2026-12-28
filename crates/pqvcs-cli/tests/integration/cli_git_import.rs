@@ -11,10 +11,10 @@ mod tests {
     use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, Origin};
     use pqvcs_kernel::store::ObjectStore;
 
-    use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command};
-    use pqvcs_cli_test_support::git::git;
+    use crate::cli_git_colocate::{git_ok, git_sync_ids};
     use pqvcs_cli_test_support::git::{
-        colocated_repo, colocated_with_save_repo, init_git, RepoTemplate,
+        colocated_repo, colocated_with_save_repo, git, init_git, ok_ord_in_process,
+        run_ord_in_process_with_env, RepoTemplate,
     };
     use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
 
@@ -25,9 +25,14 @@ mod tests {
 
     fn make_drift(ord: &OrdHarness, git_message: &str) -> Output {
         fs::write(ord.work().join("ord-side.txt"), "ord side\n").unwrap();
-        let mut save = ord_command(ord, &["save", "-m", "ord side"]);
-        save.env("ORD_GIT", ord.dir().join("missing-git"));
-        let saved = ok(save);
+        let missing_git = ord.dir().join("missing-git");
+        let saved = run_ord_in_process_with_env(
+            ord,
+            &ord.work(),
+            ["save", "-m", "ord side"],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
+        );
+        assert!(saved.status.success(), "{saved:?}");
         assert!(stderr(&saved).contains("git not found"), "{saved:?}");
 
         fs::write(ord.work().join("git-side.txt"), "git side\n").unwrap();
@@ -36,7 +41,7 @@ mod tests {
         let commit = git(ord, ["commit", "-q", "-m", git_message]);
         assert!(commit.status.success(), "{commit:?}");
 
-        pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"])
+        ok_ord_in_process(ord, &["git", "sync"])
     }
 
     #[test]
@@ -293,8 +298,8 @@ mod tests {
         // Create both a branch `v1` and a tag `v1` at the same synced base commit.
         let checkout = git(&ord, ["checkout", "-q", "-b", "v1"]);
         assert!(checkout.status.success(), "{checkout:?}");
-        ok(ord_command(&ord, &["tag", "set", "v1"]));
-        ok(ord_command(&ord, &["git", "sync"]));
+        ok_ord_in_process(&ord, &["tag", "set", "v1"]);
+        ok_ord_in_process(&ord, &["git", "sync"]);
         let base_oid = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
             .unwrap()
             .trim()
@@ -302,12 +307,18 @@ mod tests {
 
         // Advance branch `v1` and tag `v1` in Ordinality without exporting to Git.
         fs::write(ord.work().join("ord-v1.txt"), "ord v1\n").unwrap();
-        let mut ord_save = ord_command(&ord, &["save", "-m", "ord v1"]);
-        ord_save.env("ORD_GIT", ord.dir().join("missing-git"));
-        ok(ord_save);
-        let mut ord_tag = ord_command(&ord, &["tag", "set", "--force", "v1"]);
-        ord_tag.env("ORD_GIT", ord.dir().join("missing-git"));
-        ok(ord_tag);
+        let missing_git = ord.dir().join("missing-git");
+        let missing_env = [("ORD_GIT", Some(missing_git.as_os_str()))];
+        let ord_save =
+            run_ord_in_process_with_env(&ord, &ord.work(), ["save", "-m", "ord v1"], &missing_env);
+        assert!(ord_save.status.success(), "{ord_save:?}");
+        let ord_tag = run_ord_in_process_with_env(
+            &ord,
+            &ord.work(),
+            ["tag", "set", "--force", "v1"],
+            &missing_env,
+        );
+        assert!(ord_tag.status.success(), "{ord_tag:?}");
 
         // On the Git side, create a diverging commit for tag `v1` and another for branch `v1`.
         assert!(git(&ord, ["checkout", "-q", "--detach", &base_oid])
@@ -337,7 +348,7 @@ mod tests {
             .trim()
             .to_owned();
 
-        let sync = ok(ord_command(&ord, &["git", "sync"]));
+        let sync = ok_ord_in_process(&ord, &["git", "sync"]);
         let out = stdout(&sync);
         let err = stderr(&sync);
 
@@ -390,9 +401,9 @@ mod tests {
         let ord = colocated_with_save_repo("git-import-tag-drift-edge-cases");
 
         // Create two synced tags `v-del` and `v-anc` at the base commit.
-        ok(ord_command(&ord, &["tag", "set", "v-del"]));
-        ok(ord_command(&ord, &["tag", "set", "v-anc"]));
-        ok(ord_command(&ord, &["git", "sync"]));
+        ok_ord_in_process(&ord, &["tag", "set", "v-del"]);
+        ok_ord_in_process(&ord, &["tag", "set", "v-anc"]);
+        ok_ord_in_process(&ord, &["git", "sync"]);
 
         // Create a synced commit A on main so it's in the mapping, then advance Ordinality
         // to commit B (a child of A) without exporting to Git.
@@ -403,15 +414,25 @@ mod tests {
             .to_owned();
 
         fs::write(ord.work().join("b.txt"), "b\n").unwrap();
-        let mut ord_save = ord_command(&ord, &["save", "-m", "commit B"]);
-        ord_save.env("ORD_GIT", ord.dir().join("missing-git"));
-        ok(ord_save);
+        let missing_git = ord.dir().join("missing-git");
+        let missing_env = [("ORD_GIT", Some(missing_git.as_os_str()))];
+        let ord_save = run_ord_in_process_with_env(
+            &ord,
+            &ord.work(),
+            ["save", "-m", "commit B"],
+            &missing_env,
+        );
+        assert!(ord_save.status.success(), "{ord_save:?}");
 
         // In Ordinality (without Git), move both tags to commit B.
         for tag_name in ["v-del", "v-anc"] {
-            let mut ord_tag = ord_command(&ord, &["tag", "set", "--force", tag_name]);
-            ord_tag.env("ORD_GIT", ord.dir().join("missing-git"));
-            ok(ord_tag);
+            let ord_tag = run_ord_in_process_with_env(
+                &ord,
+                &ord.work(),
+                ["tag", "set", "--force", tag_name],
+                &missing_env,
+            );
+            assert!(ord_tag.status.success(), "{ord_tag:?}");
         }
 
         // In Git, delete `v-del` and move `v-anc` to commit A (an ancestor of commit B).
@@ -420,7 +441,7 @@ mod tests {
             .status
             .success());
 
-        let sync = ok(ord_command(&ord, &["git", "sync"]));
+        let sync = ok_ord_in_process(&ord, &["git", "sync"]);
         let out = stdout(&sync);
         let err = stderr(&sync);
         assert!(!out.contains("Parked refs:"), "{out}");
@@ -554,7 +575,7 @@ mod tests {
         let saved_index = fs::read(&git_index).unwrap();
         fs::write(&git_index, b"CORRUPT_INDEX").unwrap();
 
-        let failed = ord_command(&ord, &["status", "--json"]).output().unwrap();
+        let failed = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["status", "--json"]);
         assert!(
             !failed.status.success(),
             "expected status to fail before Barrier 1, got: {failed:?}"
