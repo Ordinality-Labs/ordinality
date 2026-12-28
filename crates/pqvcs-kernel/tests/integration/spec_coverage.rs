@@ -551,3 +551,276 @@ fn op_type_spec_coverage_rejects_missing_code() {
         "expected stale upper-bound error in 04-signed-records.md, got: {err:?}"
     );
 }
+
+/// Parsed loose-object framing constants from
+/// `crates/pqvcs-kernel-store/src/fs/loose.rs` and
+/// `crates/pqvcs-kernel/src/store/mod.rs`.
+#[derive(Debug, Clone)]
+struct LooseFramingConsts {
+    magic_literal: String,
+    magic_bytes: Vec<u8>,
+    header_len: usize,
+    comp_lz4: u8,
+    comp_zstd: u8,
+    max_object_len: u64,
+}
+
+fn unescape_rust_byte_string(lit: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let bytes = lit.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            let next = *bytes
+                .get(i.saturating_add(1))
+                .expect("incomplete escape in byte literal");
+            match next {
+                b'0' => {
+                    out.push(0);
+                    i = i.saturating_add(2);
+                }
+                b'x' => {
+                    let hex_slice = lit
+                        .get(i.saturating_add(2)..i.saturating_add(4))
+                        .expect("incomplete \\x escape");
+                    let val = u8::from_str_radix(hex_slice, 16).expect("valid \\x hex byte");
+                    out.push(val);
+                    i = i.saturating_add(4);
+                }
+                b'\\' => {
+                    out.push(b'\\');
+                    i = i.saturating_add(2);
+                }
+                other => panic!(
+                    "unsupported escape \\{} in byte literal `{lit}`",
+                    other as char
+                ),
+            }
+        } else {
+            out.push(bytes[i]);
+            i = i.saturating_add(1);
+        }
+    }
+    out
+}
+
+fn parse_const_rhs<'a>(src: &'a str, decl_prefix: &str) -> &'a str {
+    for line in src.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix(decl_prefix)
+            && let Some((rhs, _)) = rest.split_once(';')
+        {
+            return rhs.trim();
+        }
+    }
+    panic!("could not find `{decl_prefix}...;` in source");
+}
+
+fn parse_u64_const_expr(expr: &str) -> u64 {
+    if let Some((lhs, rhs)) = expr.split_once("<<") {
+        let base: u64 = lhs.trim().replace('_', "").parse().expect("shift base");
+        let shift: u32 = rhs.trim().replace('_', "").parse().expect("shift amount");
+        return base.checked_shl(shift).expect("shift overflow");
+    }
+    expr.trim().replace('_', "").parse().expect("u64 literal")
+}
+
+fn parse_loose_framing_consts(loose_rs: &str, store_mod_rs: &str) -> LooseFramingConsts {
+    let magic_rhs = parse_const_rhs(loose_rs, "pub(crate) const LOOSE_MAGIC: &[u8; 7] = ");
+    let magic_literal = magic_rhs
+        .strip_prefix("b\"")
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or_else(|| panic!("unexpected LOOSE_MAGIC literal `{magic_rhs}`"))
+        .to_string();
+    let magic_bytes = unescape_rust_byte_string(&magic_literal);
+    assert_eq!(magic_bytes.len(), 7, "LOOSE_MAGIC must be 7 bytes");
+
+    let header_len: usize =
+        parse_const_rhs(loose_rs, "pub(crate) const LOOSE_HEADER_LEN: usize = ")
+            .parse()
+            .expect("valid LOOSE_HEADER_LEN");
+    let comp_lz4: u8 = parse_const_rhs(loose_rs, "pub(crate) const LOOSE_COMP_LZ4: u8 = ")
+        .parse()
+        .expect("valid LOOSE_COMP_LZ4");
+    let comp_zstd: u8 = parse_const_rhs(loose_rs, "pub(crate) const LOOSE_COMP_ZSTD: u8 = ")
+        .parse()
+        .expect("valid LOOSE_COMP_ZSTD");
+    let max_object_len = parse_u64_const_expr(parse_const_rhs(
+        store_mod_rs,
+        "pub const MAX_OBJECT_LEN: u64 = ",
+    ));
+
+    LooseFramingConsts {
+        magic_literal,
+        magic_bytes,
+        header_len,
+        comp_lz4,
+        comp_zstd,
+        max_object_len,
+    }
+}
+
+fn format_spaced_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Validates that `LOOSE_MAGIC`, `LOOSE_HEADER_LEN`, `LOOSE_COMP_LZ4`,
+/// `LOOSE_COMP_ZSTD`, and `MAX_OBJECT_LEN` are accurately documented in
+/// `docs/format-spec/02-objects.md` Section 2.8, and that
+/// `objects/loose-framing.txt` is listed in `docs/format-spec/01-encoding.md`
+/// Section 1.5.
+fn verify_loose_framing_spec_coverage(
+    consts: &LooseFramingConsts,
+    objects_md: &str,
+    encoding_md: &str,
+) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    let sec_2_8 = markdown_section(objects_md, "## 2.8 Object store layout (informative)");
+
+    let expected_magic_tok = format!("`{}`", consts.magic_literal);
+    let expected_magic_hex = format_spaced_hex(&consts.magic_bytes);
+    if !sec_2_8.contains("LOOSE_MAGIC")
+        || !sec_2_8.contains(&expected_magic_tok)
+        || !sec_2_8.contains(&expected_magic_hex)
+    {
+        errors.push(format!(
+            "docs/format-spec/02-objects.md section 2.8 must document LOOSE_MAGIC as {expected_magic_tok} (hex `{expected_magic_hex}`)"
+        ));
+    }
+
+    let expected_header_len = format!("LOOSE_HEADER_LEN = {}", consts.header_len);
+    if !sec_2_8.contains(&expected_header_len) {
+        errors.push(format!(
+            "docs/format-spec/02-objects.md section 2.8 does not state `{expected_header_len}`"
+        ));
+    }
+
+    let expected_lz4_row = format!("| `{}` | `LOOSE_COMP_LZ4` |", consts.comp_lz4);
+    if !sec_2_8.contains(&expected_lz4_row) {
+        errors.push(format!(
+            "docs/format-spec/02-objects.md section 2.8 does not document `{expected_lz4_row}`"
+        ));
+    }
+
+    let expected_zstd_row = format!("| `{}` | `LOOSE_COMP_ZSTD` |", consts.comp_zstd);
+    if !sec_2_8.contains(&expected_zstd_row) {
+        errors.push(format!(
+            "docs/format-spec/02-objects.md section 2.8 does not document `{expected_zstd_row}`"
+        ));
+    }
+
+    let max_mib = consts.max_object_len / (1024 * 1024);
+    let expected_max_mib = format!("{max_mib} MiB");
+    let expected_max_shift = format!("{max_mib} << 20");
+    if !sec_2_8.contains("MAX_OBJECT_LEN")
+        || !sec_2_8.contains(&expected_max_mib)
+        || !sec_2_8.contains(&expected_max_shift)
+    {
+        errors.push(format!(
+            "docs/format-spec/02-objects.md section 2.8 must document MAX_OBJECT_LEN as `{expected_max_shift}` ({expected_max_mib})"
+        ));
+    }
+
+    let sec_1_5 = markdown_section(encoding_md, "## 1.5 Golden vector files");
+    if !sec_1_5.contains("| `objects/loose-framing.txt` |") {
+        errors.push(
+            "docs/format-spec/01-encoding.md section 1.5 does not list `objects/loose-framing.txt` in the golden vector table"
+                .to_string(),
+        );
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+#[test]
+fn loose_framing_constants_are_documented_in_format_specs() {
+    let root = repo_root();
+    let loose_rs =
+        fs::read_to_string(root.join("crates/pqvcs-kernel-store/src/fs/loose.rs")).unwrap();
+    let store_mod_rs =
+        fs::read_to_string(root.join("crates/pqvcs-kernel/src/store/mod.rs")).unwrap();
+    let objects_md = fs::read_to_string(root.join("docs/format-spec/02-objects.md")).unwrap();
+    let encoding_md = fs::read_to_string(root.join("docs/format-spec/01-encoding.md")).unwrap();
+
+    let consts = parse_loose_framing_consts(&loose_rs, &store_mod_rs);
+    if let Err(errors) = verify_loose_framing_spec_coverage(&consts, &objects_md, &encoding_md) {
+        panic!(
+            "format spec coverage check failed for loose framing:\n- {}",
+            errors.join("\n- ")
+        );
+    }
+}
+
+#[test]
+fn loose_framing_spec_coverage_rejects_drift() {
+    let root = repo_root();
+    let loose_rs =
+        fs::read_to_string(root.join("crates/pqvcs-kernel-store/src/fs/loose.rs")).unwrap();
+    let store_mod_rs =
+        fs::read_to_string(root.join("crates/pqvcs-kernel/src/store/mod.rs")).unwrap();
+    let objects_md = fs::read_to_string(root.join("docs/format-spec/02-objects.md")).unwrap();
+    let encoding_md = fs::read_to_string(root.join("docs/format-spec/01-encoding.md")).unwrap();
+
+    let base = parse_loose_framing_consts(&loose_rs, &store_mod_rs);
+
+    let mut bad_magic = base.clone();
+    bad_magic.magic_literal = "\\0ORDLO\\x02".to_string();
+    bad_magic.magic_bytes = b"\0ORDLO\x02".to_vec();
+    let err =
+        verify_loose_framing_spec_coverage(&bad_magic, &objects_md, &encoding_md).unwrap_err();
+    assert!(
+        err.iter().any(|msg| msg.contains("LOOSE_MAGIC")),
+        "expected LOOSE_MAGIC drift error, got: {err:?}"
+    );
+
+    let mut bad_header_len = base.clone();
+    bad_header_len.header_len = 16;
+    let err =
+        verify_loose_framing_spec_coverage(&bad_header_len, &objects_md, &encoding_md).unwrap_err();
+    assert!(
+        err.iter().any(|msg| msg.contains("LOOSE_HEADER_LEN = 16")),
+        "expected LOOSE_HEADER_LEN drift error, got: {err:?}"
+    );
+
+    let mut bad_lz4 = base.clone();
+    bad_lz4.comp_lz4 = 9;
+    let err = verify_loose_framing_spec_coverage(&bad_lz4, &objects_md, &encoding_md).unwrap_err();
+    assert!(
+        err.iter().any(|msg| msg.contains("LOOSE_COMP_LZ4")),
+        "expected LOOSE_COMP_LZ4 drift error, got: {err:?}"
+    );
+
+    let mut bad_zstd = base.clone();
+    bad_zstd.comp_zstd = 3;
+    let err = verify_loose_framing_spec_coverage(&bad_zstd, &objects_md, &encoding_md).unwrap_err();
+    assert!(
+        err.iter().any(|msg| msg.contains("LOOSE_COMP_ZSTD")),
+        "expected LOOSE_COMP_ZSTD drift error, got: {err:?}"
+    );
+
+    let mut bad_max = base.clone();
+    bad_max.max_object_len = 512 << 20;
+    let err = verify_loose_framing_spec_coverage(&bad_max, &objects_md, &encoding_md).unwrap_err();
+    assert!(
+        err.iter()
+            .any(|msg| msg.contains("MAX_OBJECT_LEN") && msg.contains("512 MiB")),
+        "expected MAX_OBJECT_LEN drift error, got: {err:?}"
+    );
+
+    let encoding_without_loose =
+        encoding_md.replace("objects/loose-framing.txt", "objects/removed.txt");
+    let err = verify_loose_framing_spec_coverage(&base, &objects_md, &encoding_without_loose)
+        .unwrap_err();
+    assert!(
+        err.iter()
+            .any(|msg| msg.contains("objects/loose-framing.txt")),
+        "expected missing vector table entry error, got: {err:?}"
+    );
+}
