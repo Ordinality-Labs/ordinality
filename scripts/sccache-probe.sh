@@ -88,7 +88,8 @@ if command -v sccache >/dev/null 2>&1 &&
         if [[ -n "${SCCACHE_GHA_RW_MODE:-}" ]]; then
             echo "SCCACHE_GHA_RW_MODE=${SCCACHE_GHA_RW_MODE}" >> "$GITHUB_ENV"
         fi
-    elif [[ -z "${CC:-}" ]] && command -v cc >/dev/null 2>&1; then
+    fi
+    if [[ -z "${CC+x}" ]] && command -v cc >/dev/null 2>&1; then
         echo "CC=sccache cc" >> "$GITHUB_ENV"
     fi
     if [[ -z "${AWS_LC_SYS_CC+x}" ]]; then
