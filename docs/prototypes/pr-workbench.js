@@ -407,13 +407,25 @@
               : line.type === 'del'
                 ? 'pr-diff-line is-del'
                 : 'pr-diff-line';
+          var statusLabel =
+            window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
+              ? window.OrdAriaState.diffLineStatusLabel(line.type)
+              : line.type === 'add'
+                ? 'Added line '
+                : line.type === 'del'
+                  ? 'Removed line '
+                  : '';
+          var srLabelHtml = statusLabel
+            ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>'
+            : '';
           var isComposerOpen = state.openComposerIdx === idx;
           var lineComments = comments.filter(function (c) { return c.lineIdx === idx; });
           var html =
             '<div class="' + cls + '" data-line-idx="' + idx + '" data-line-num="' + line.num + '">' +
               '<div class="pr-diff-line-main">' +
                 '<span class="pr-diff-num">' + line.num + '</span>' +
-                '<span class="pr-diff-sign">' + escapeHtml(line.sign) + '</span>' +
+                srLabelHtml +
+                '<span class="pr-diff-sign" aria-hidden="true">' + escapeHtml(line.sign) + '</span>' +
                 '<span class="pr-diff-code">' + escapeHtml(line.text) + '</span>' +
               '</div>' +
               '<button type="button" class="pr-line-comment-btn" data-comment-idx="' + idx +
