@@ -195,7 +195,7 @@
     "crates/pqvcs-cli-agent/src/commands/agent/close.rs": 87,
     "crates/pqvcs-cli-agent/src/commands/agent/diff.rs": 76,
     "crates/pqvcs-cli-agent/src/commands/agent/metadata.rs": 136,
-    "crates/pqvcs-cli-agent/src/commands/undo_revision.rs": 77,
+    "crates/pqvcs-cli-agent/src/commands/undo_revision.rs": 72,
     "crates/pqvcs-cli-core/src/diag.rs": 60,
     "crates/pqvcs-cli-core/src/display.rs": 122,
     "crates/pqvcs-cli-core/src/env.rs": 33,
