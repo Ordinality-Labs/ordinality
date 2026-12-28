@@ -618,7 +618,7 @@ cat "{caches_file.as_posix()}"
         expected_pairs = [
             ("linux_prototype_browser", "Restore Playwright Chromium browser binaries cache", "Save Playwright Chromium browser binaries cache", "playwright_cache"),
             ("linux_pulumi", "Restore npm cache", "Save npm cache", "npm_cache"),
-            ("macos_build", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),
+            ("macos_shard", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),
             ("linux_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
@@ -691,6 +691,9 @@ cat "{caches_file.as_posix()}"
                 save_body = save_match.group(1)
                 self.assertIn(f"uses: actions/cache/save@{cache_sha}", save_body)
                 self.assertIn(main_guard, save_body)
+                if job_name == "macos_shard":
+                    self.assertIn("matrix.shard == 4", restore_match.group(1))
+                    self.assertIn("matrix.shard == 4", save_body)
                 self.assertIn(f"steps.{step_id}.outputs.cache-hit != 'true'", save_body)
                 self.assertIn("continue-on-error: true", save_body)
                 self.assertIn(f"key: ${{{{ steps.{step_id}.outputs.cache-primary-key }}}}", save_body)
