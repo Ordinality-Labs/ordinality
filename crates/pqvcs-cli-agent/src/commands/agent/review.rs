@@ -179,8 +179,8 @@ fn agent_review_with_terminal_and_input(
             .input_view
             .as_ref()
             .ok_or_else(|| corrupt(start.position))?;
-        let before_tree = view_root_tree(repo.store(), before_view)?;
-        let after_tree = view_root_tree(repo.store(), &end.output_view)?;
+        let before_tree = view_root_tree(&repo, repo.store(), before_view)?;
+        let after_tree = view_root_tree(&repo, repo.store(), &end.output_view)?;
 
         let candidates = if selected_paths.is_empty() {
             Vec::new()

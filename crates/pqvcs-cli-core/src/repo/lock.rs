@@ -79,6 +79,19 @@ impl Repo {
     }
 }
 
+/// Truncates `lock_info` while `lock` is held, then explicitly calls `unlock()`
+/// on `lock` before closing it so a concurrently forked child that has not yet
+/// reached `execve` (closing `O_CLOEXEC` descriptors) cannot momentarily retain
+/// the OS `flock` after `Repo` is dropped.
+pub(super) fn release_repo_locks(lock_info: Option<File>, lock: Option<File>) {
+    if let Some(lock_info) = lock_info {
+        let _ = lock_info.set_len(0);
+    }
+    if let Some(lock) = lock {
+        let _ = lock.unlock();
+    }
+}
+
 /// Opens `lock_path` without following symlinks, recreating it safely via
 /// `File::create_new` when missing, and verifies ownership via `check_owner`.
 pub(crate) fn open_or_create_lock_file(

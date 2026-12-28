@@ -5,8 +5,6 @@
 
 #![forbid(unsafe_code)]
 #![allow(
-    dead_code,
-    unused_imports,
     unused_macros,
     missing_docs,
     missing_debug_implementations,
