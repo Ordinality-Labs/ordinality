@@ -141,7 +141,7 @@ p + .textlink { margin-top: 1rem }
 @media (forced-colors: active) {
   .intro h1 em { background: none; color: CanvasText }
   button, .btn { border: 1px solid ButtonText }
-  [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -4px }
+  [aria-pressed="true"], [aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -4px }
 }
 
 .ruled { border-top: 1px solid var(--line) }
@@ -153,6 +153,13 @@ p + .textlink { margin-top: 1rem }
 .hero h1 { font-size: clamp(5rem, 9.4vw, 10.2rem); margin-block: .22em .06em }
 .hero p { font-size: clamp(1.05rem, 1.4vw, 1.3rem); color: #d2d8e4 }
 .hero .actions { gap: 1.7rem; margin-top: 1.55rem }
+.preview-note {
+  margin: 1.35rem auto 0; max-width: 58ch; font-size: .92rem; line-height: 1.55;
+  color: var(--muted); padding: .65rem 1rem; border: 1px solid var(--line);
+  border-radius: .7rem; background: #0c1424c8;
+}
+.preview-note strong { color: var(--gold); font-weight: 600 }
+.preview-note a { color: var(--ink) }
 .convergence { position: relative; aspect-ratio: 260/93; margin-top: -7vw }
 .convergence canvas { position: absolute; inset: 0; width: 100%; height: 100% }
 .omega {
@@ -224,12 +231,26 @@ p + .textlink { margin-top: 1rem }
 .switch { display: inline-flex; padding: .22rem; border: 1px solid #938a79; border-radius: 3rem; max-width: 100% }
 .switch button { border-radius: inherit; padding: .65rem 1.2rem; font: 500 .95rem/1.35 var(--text); min-height: 2.8rem }
 .switch button:hover { background: #f5ce9521 }
-.switch button[aria-pressed=true] { background: var(--gold); color: var(--night) }
+.switch button[aria-pressed=true], .switch button[aria-selected=true] { background: var(--gold); color: var(--night) }
 /* Source build, independent samples and command explorer */
 .build { margin-bottom: var(--space); padding: clamp(1.4rem, 4vw, 3.5rem) }
 .build h2 { font-size: clamp(2.35rem, 1.8rem + 2.5vw, 4.35rem) }
+.build h3 { font-size: clamp(1.35rem, 1.1rem + .75vw, 1.8rem); margin-top: 1.35rem }
 .build p { max-width: 72ch; font-size: 1.035rem }
-.build .snippet { margin-block: 1.65rem; border: 1px solid var(--line); background: #060d1b; border-radius: .8rem }
+.build .snippet { margin-block: 1.35rem; border: 1px solid var(--line); background: #060d1b; border-radius: .8rem }
+.setup-tabs { margin-top: 1.5rem; flex-wrap: wrap }
+.setup-panel { margin-top: .5rem }
+.setup-panel + .setup-panel { margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid var(--line) }
+.setup-panel[hidden] + .setup-panel { margin-top: .5rem; padding-top: 0; border-top: 0 }
+.prereq-list {
+  margin: .9rem 0 1.4rem; padding-left: 1.25rem; max-width: 72ch;
+  color: var(--muted); font-size: .98rem; line-height: 1.65;
+}
+.prereq-list li + li { margin-top: .45rem }
+.prereq-list strong { color: var(--ink) }
+.prereq-list code { font-size: .9em; color: var(--gold) }
+.prereq-list a { text-decoration: underline; text-underline-offset: .22em }
+.prereq-list a:hover { color: var(--gold) }
 .snippet { --pad: clamp(1.15rem, 2.2vw, 2rem); padding: 0 var(--pad) var(--pad) }
 .snippet .row { padding-block: .65rem; border-bottom: 1px solid var(--line); gap: .4rem }
 .snippet pre { font-size: clamp(.855rem, .74rem + .2vw, .97rem); line-height: 1.72; padding-top: 1.15rem; color: #f7f2e4 }
@@ -281,6 +302,8 @@ p + .textlink { margin-top: 1rem }
 @media (max-width: 38rem) {
   .build, .explorer { padding: 1.25rem }
   .build p { font-size: .98rem }
+  .setup-tabs { display: flex; width: 100%; border-radius: .9rem; gap: .25rem }
+  .setup-tabs button { flex: 1 1 auto; border-radius: .7rem; padding: .55rem .85rem; font-size: .88rem }
   .snippet { --pad: .95rem; border-radius: .8rem }
   .snippet pre { font-size: .835rem; line-height: 1.62; padding-top: .95rem }
   .snippet .micro { font-size: .67rem; letter-spacing: .07em; flex: 1; min-width: 8rem }
@@ -327,6 +350,21 @@ p + .textlink { margin-top: 1rem }
 .availability td::before {
   position: absolute; content: ""; left: .55rem; top: calc(50% - .25rem); width: .5rem; height: .5rem;
   border-radius: 50%; background: #8bdbb7;
+}
+.limitations { margin-top: 2.5rem; padding: clamp(1.35rem, 3.5vw, 2.6rem) }
+.limitations h2 { font-size: clamp(2rem, 1.5rem + 1.8vw, 3.1rem) }
+.limitations dl { margin-top: 1.5rem; border-bottom: 1px solid var(--line) }
+.limitations dl div {
+  display: grid; grid-template-columns: minmax(0, .38fr) minmax(0, .62fr);
+  gap: .5rem 1.75rem; padding-block: 1.05rem; border-top: 1px solid var(--line);
+}
+.limitations dt { font-weight: 600; color: var(--ink); font-size: .98rem }
+.limitations dd { color: var(--muted); font-size: .95rem; line-height: 1.6; overflow-wrap: anywhere }
+.limitations dd code { font-size: .9em; color: var(--gold) }
+.limitations dd a { text-decoration: underline; text-underline-offset: .22em }
+.limitations dd a:hover { color: var(--gold) }
+@media (max-width: 44rem) {
+  .limitations dl div { grid-template-columns: 1fr; gap: .35rem }
 }
 @media (max-width: 38rem) {
   .directory li a { min-height: 3.65rem; padding-block: .8rem; line-height: 1.4 }

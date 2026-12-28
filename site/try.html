@@ -1,19 +1,61 @@
 <section class="wrap intro">
-  <div class="micro">Windows &amp; Linux</div>
+  <div class="micro">Linux, Windows &amp; macOS (container or Apple Silicon source)</div>
   <h1>Try <em>Ordinality.</em></h1>
-  <p>Build the command-line tools, sign your first save and check a change someone else made.</p>
+  <p>Evaluate the <code>0.1.0</code> early developer preview in a container or build the command-line tools from source, sign your first save, and check a proof offline.</p>
 </section>
 <section class="wrap narrow panel build" id="build">
   <div class="micro kicker">01 / Setup</div>
-  <h2>Build from <em>source.</em></h2>
-  <p>Download the source from GitHub and install <a href="https://rustup.rs/">rustup</a>. On Windows, install the Visual Studio 2022 Build Tools with Desktop development with C++.</p>
+  <h2>Clone and <em>choose a path.</em></h2>
+  <p>Clone the canonical repository at <a href="{{repo}}">Ordinality-Labs/ordinality</a>. This is local-first <code>0.1.0</code> early developer preview software with no published prebuilt binaries, Homebrew formulae, or Intel macOS native builds assumed here—use the container fast path on macOS, Linux, or Windows, or build from source natively.</p>
   <div class="snippet">
-    <div class="row"><span class="micro">From the repository root</span><button class="copy" id="copy" aria-label="Copy build commands" hidden>Copy</button></div>
-    <pre><code id="build-command">rustup toolchain install
-cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
-    <p role="status" id="copy-note"></p>
+    <div class="row"><span class="micro">Clone the repository</span><button class="copy" aria-label="Copy git clone commands" hidden>Copy</button></div>
+    <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
+cd ordinality</code></pre>
+    <p role="status"></p>
   </div>
-  <p>Start each example from the repository root. The commands use the copy of <code>ord</code> you just built in <code>target/release</code>.</p>
+  <div class="setup-tabs switch" role="tablist" aria-label="Setup path" hidden>
+    <button type="button" role="tab" id="tab-container" aria-selected="true" aria-controls="panel-container" tabindex="0">Container / 5-minute demo</button>
+    <button type="button" role="tab" id="tab-source" aria-selected="false" aria-controls="panel-source" tabindex="-1">Build from source</button>
+  </div>
+  <div class="setup-panel" role="tabpanel" id="panel-container" aria-labelledby="tab-container">
+    <h3>Container &amp; 5-minute demo fast path</h3>
+    <p>Works on <strong>macOS, Linux, and Windows</strong> hosts without installing Rust or native C toolchains locally. Build and run the evaluation container from <code>Dockerfile</code>, or open <a href="{{repo}}/blob/main/.devcontainer/devcontainer.json"><code>.devcontainer/devcontainer.json</code></a> in GitHub Codespaces or VS Code Dev Containers (with <code>ord</code> on <code>PATH</code>).</p>
+    <div class="snippet">
+      <div class="row"><span class="micro">Docker (macOS, Linux &amp; Windows)</span><button class="copy" aria-label="Copy Docker commands" hidden>Copy</button></div>
+      <pre><code>docker build -t ordinality-eval .
+docker run --rm ordinality-eval ord version --json
+docker run --rm -it ordinality-eval</code></pre>
+      <p role="status"></p>
+    </div>
+    <p>Run the automated one-command five-minute agent-proof demo (or run <code>ord-demo</code> inside the container):</p>
+    <div class="snippet">
+      <div class="row"><span class="micro">5-minute demo &middot; Linux / Bash</span><button class="copy" aria-label="Copy Linux five-minute demo command" hidden>Copy</button></div>
+      <pre><code>bash scripts/m5-demo-contract.sh</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet">
+      <div class="row"><span class="micro">5-minute demo &middot; Windows / PowerShell 7</span><button class="copy" aria-label="Copy Windows five-minute demo command" hidden>Copy</button></div>
+      <pre><code>pwsh scripts/m5-demo-contract.ps1</code></pre>
+      <p role="status"></p>
+    </div>
+  </div>
+  <div class="setup-panel" role="tabpanel" id="panel-source" aria-labelledby="tab-source">
+    <h3>Build natively from source</h3>
+    <p>Native source prerequisites before compiling <code>ord</code> and <code>pqvcs-sign</code>:</p>
+    <ul class="prereq-list">
+      <li><strong>All platforms:</strong> Git 2.34+, Python 3, and <a href="https://rustup.rs/">rustup</a> (installs the pinned Rust <code>1.100.1</code> toolchain from <code>rust-toolchain.toml</code>).</li>
+      <li><strong>Linux:</strong> <code>cmake</code> and a C compiler and linker (<code>gcc</code> or <code>clang</code>) required by <code>aws-lc-sys</code>.</li>
+      <li><strong>Windows:</strong> Visual Studio 2022 Build Tools with <strong>Desktop development with C++</strong>.</li>
+      <li><strong>macOS (Apple Silicon):</strong> <code>cmake</code> and Xcode Command Line Tools (Intel macOS native builds are not supported; use the container tab instead).</li>
+    </ul>
+    <div class="snippet">
+      <div class="row"><span class="micro">From the repository root</span><button class="copy" id="copy" aria-label="Copy build commands" hidden>Copy</button></div>
+      <pre><code id="build-command">rustup toolchain install
+cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
+      <p role="status" id="copy-note"></p>
+    </div>
+    <p>Start each example below from the repository root. The commands use the copy of <code>ord</code> you just built in <code>target/release</code>. You can also run <code>bash scripts/m5-demo-contract.sh</code> (Linux) or <code>pwsh scripts/m5-demo-contract.ps1</code> (Windows) from the repository root.</p>
+  </div>
 </section>
 <section class="paper" id="quickstart">
   <div class="wrap chapter split lab">

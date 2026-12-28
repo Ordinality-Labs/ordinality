@@ -30,6 +30,36 @@ function selector(container, select) {
   return choose;
 }
 
+for (const tablist of document.querySelectorAll('[role="tablist"]')) {
+  const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+  const panels = tabs.map(tab => byId(tab.getAttribute('aria-controls')));
+  function activate(index, moveFocus = false) {
+    tabs.forEach((tab, i) => {
+      const selected = i === index;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      if (panels[i]) panels[i].hidden = !selected;
+    });
+    if (moveFocus) tabs[index].focus();
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => activate(i));
+    tab.addEventListener('keydown', event => {
+      let next = null;
+      if (event.key === 'ArrowRight') next = (i + 1) % tabs.length;
+      else if (event.key === 'ArrowLeft') next = (i - 1 + tabs.length) % tabs.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = tabs.length - 1;
+      if (next !== null) {
+        event.preventDefault();
+        activate(next, true);
+      }
+    });
+  });
+  activate(0);
+  tablist.hidden = false;
+}
+
 if (byId('commands')) {
   const systems = document.querySelectorAll('.system-picker button');
   function selectSystem(system) {
