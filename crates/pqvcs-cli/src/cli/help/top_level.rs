@@ -382,13 +382,17 @@ pub(in crate::cli) fn resolve_top_level_help(
 #[cfg(not(feature = "hosted-client"))]
 macro_rules! short_after_help {
     () => {
-        "Run `ord --help` for all 50 commands, or `ord help --all` for hidden commands and additional help topics."
+        "\
+Run `ord --help` for all 50 commands, or `ord help --all` for hidden commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary."
     };
 }
 #[cfg(feature = "hosted-client")]
 macro_rules! short_after_help {
     () => {
-        "Run `ord --help` for all 51 commands, or `ord help --all` for hidden commands and additional help topics."
+        "\
+Run `ord --help` for all 51 commands, or `ord help --all` for hidden commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary."
     };
 }
 
@@ -567,7 +571,10 @@ macro_rules! long_options_plain {
 
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 24 functions
-  ord help templates   Complete log template placeholders, combinators, and styling rules\n"
+  ord help templates   Complete log template placeholders, combinators, and styling rules
+
+Interactive terminal UI:
+  ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"
     };
 }
 
@@ -746,7 +753,10 @@ macro_rules! long_options_ansi {
 
 \x1b[1m\x1b[4mAdditional help topics:\x1b[0m
   \x1b[1mord help revsets\x1b[0m     Complete revset syntax, operators, and all 24 functions
-  \x1b[1mord help templates\x1b[0m   Complete log template placeholders, combinators, and styling rules\n"
+  \x1b[1mord help templates\x1b[0m   Complete log template placeholders, combinators, and styling rules
+
+\x1b[1m\x1b[4mInteractive terminal UI:\x1b[0m
+  \x1b[1mord-tui\x1b[0m              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"
     };
 }
 

@@ -978,13 +978,12 @@ def extract_action_yaml_io(action_yml_text: str) -> tuple[list[str], list[str]]:
 
 def extract_action_readme_io(readme_text: str) -> tuple[list[str], list[str]]:
     """Extract documented input and output names from an Action README.md."""
-    inputs_section = extract_markdown_section_by_heading(
-        readme_text, re.compile(r"^##\s+Inputs\s*$", re.MULTILINE), level=2
-    ) or ""
-    outputs_section = extract_markdown_section_by_heading(
-        readme_text, re.compile(r"^##\s+Outputs\s*$", re.MULTILINE), level=2
-    ) or ""
-    return (
-        ACTION_TABLE_ROW_RE.findall(inputs_section),
-        ACTION_TABLE_ROW_RE.findall(outputs_section),
-    )
+    inputs_section = extract_markdown_section_by_heading(readme_text, re.compile(r"^##\s+Inputs\s*$", re.MULTILINE), level=2) or ""
+    outputs_section = extract_markdown_section_by_heading(readme_text, re.compile(r"^##\s+Outputs\s*$", re.MULTILINE), level=2) or ""
+    return ACTION_TABLE_ROW_RE.findall(inputs_section), ACTION_TABLE_ROW_RE.findall(outputs_section)
+
+
+try:
+    from scripts.cli_docs_drift import check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_revsets_help_paths
+except ModuleNotFoundError:
+    from cli_docs_drift import check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_revsets_help_paths  # type: ignore[import-not-found,no-redef]
