@@ -904,6 +904,7 @@ dependencies = [
  "pqvcs-cli-test-support",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "pqvcs-proof-verifier",
  "pqvcs-wire",
@@ -928,6 +929,7 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "windows-sys 0.61.2",
 ]
@@ -948,6 +950,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "pqvcs-path-guard",
  "pqvcs-wire-proofs",
@@ -971,6 +974,7 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "rustix",
  "thiserror",
@@ -984,6 +988,7 @@ dependencies = [
  "pqvcs-cli-bridge-api",
  "pqvcs-cli-core",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "rustix",
 ]
 
@@ -1015,6 +1020,7 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
 ]
 
@@ -1030,6 +1036,7 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "rustix",
 ]
@@ -1047,6 +1054,7 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "pqvcs-proof-verifier",
  "pqvcs-wire",
@@ -1066,6 +1074,7 @@ dependencies = [
  "pqvcs-cli-runtime",
  "pqvcs-cli-wc",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "pqvcs-wire-proofs",
 ]
 
@@ -1100,6 +1109,7 @@ dependencies = [
  "hex",
  "pqvcs-cli-core",
  "pqvcs-kernel",
+ "pqvcs-kernel-test-support",
  "rustix",
 ]
 
@@ -1222,6 +1232,7 @@ dependencies = [
  "hex",
  "libc",
  "lz4_flex",
+ "pqvcs-kernel-test-support",
  "pqvcs-path-guard",
  "proptest",
  "rustix",
@@ -1229,6 +1240,13 @@ dependencies = [
  "thiserror",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "pqvcs-kernel-test-support"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-kernel",
 ]
 
 [[package]]
