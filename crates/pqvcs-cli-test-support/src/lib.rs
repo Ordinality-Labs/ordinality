@@ -23,7 +23,6 @@ pub mod reference;
 pub mod rng;
 mod test_dir;
 
-#[allow(unused_imports)]
 pub use rng::Rng;
 pub use test_dir::TestDir;
 
@@ -55,7 +54,6 @@ pub fn shared_keys() -> &'static OrdHarness {
     &SHARED_KEYS
 }
 
-#[allow(unused_imports)]
 pub use pqvcs_cli::test_tmp::{disk_tmp_disabled, disk_tmp_requested};
 
 /// The `ord` binary Cargo built for this test run.
