@@ -59,16 +59,21 @@ def read_staged_blob(repo_root: Path, rel_path: str) -> bytes | None:
     return proc.stdout
 
 
-def list_tracked_files(repo_root: Path) -> list[str]:
+def list_commit_files(repo_root: Path, rev: str) -> list[str] | None:
     proc = git_run(
-        ["ls-tree", "-r", "-z", "--name-only", "HEAD"],
+        ["ls-tree", "-r", "-z", "--name-only", rev],
         cwd=repo_root,
         check=False,
     )
     if proc.returncode != 0:
-        return []
+        return None
     raw = proc.stdout.decode("utf-8", errors="surrogateescape")
     return [normalize_rel_path(entry) for entry in raw.split("\x00") if entry]
+
+
+def list_tracked_files(repo_root: Path) -> list[str]:
+    files = list_commit_files(repo_root, "HEAD")
+    return files if files is not None else []
 
 
 def resolve_range_tip(repo_root: Path, rev_range: str) -> str | None:
@@ -125,15 +130,18 @@ def collect_diff_targets(
     return targets
 
 
-def collect_deleted_paths(
+def collect_deleted_targets(
     repo_root: Path,
     rev_ranges: list[str],
-) -> list[str] | None:
+) -> list[tuple[str, str]] | None:
     if not rev_ranges:
         return None
-    deleted: list[str] = []
-    seen: set[str] = set()
+    deleted: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
     for rev_range in rev_ranges:
+        tip_sha = resolve_range_tip(repo_root, rev_range)
+        if tip_sha is None:
+            return None
         proc = git_run(
             ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", rev_range, "--"],
             cwd=repo_root,
@@ -146,10 +154,21 @@ def collect_deleted_paths(
             if not entry:
                 continue
             rel_path = normalize_rel_path(entry)
-            if rel_path not in seen:
-                seen.add(rel_path)
-                deleted.append(rel_path)
+            key = (tip_sha, rel_path)
+            if key not in seen:
+                seen.add(key)
+                deleted.append(key)
     return deleted
+
+
+def collect_deleted_paths(
+    repo_root: Path,
+    rev_ranges: list[str],
+) -> list[str] | None:
+    targets = collect_deleted_targets(repo_root, rev_ranges)
+    if targets is None:
+        return None
+    return list(dict.fromkeys(rel_path for _, rel_path in targets))
 
 
 def read_commit_blob(repo_root: Path, rev: str, rel_path: str) -> bytes | None:

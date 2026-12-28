@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 
 use clap::Args;
 use pqvcs_cli_git::git::remotes::current_attached_branch;
+use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 
 use super::{resolve_target_releasing_lock, summary_to_json, ForgeOverrideArgs, RunContext};
@@ -158,22 +159,17 @@ pub(super) fn checkout(args: &PrCheckoutArgs, ctx: &RunContext) -> Result<(), Cl
         },
     );
 
+    let mut colocated_synced = false;
+    let mut warnings: Vec<String> = Vec::new();
     if !args.dry_run {
         adapter.checkout(&target, args.number)?;
-        // Best-effort sync of checked-out Git state back into colocated Ordinality.
-        if let Ok(repo) = ctx.open_repo(LockMode::Write)
-            && crate::git::colocate::is_colocated(&repo)
-            && let Ok(mut idx) = pqvcs_cli_engine::commands::open_index_write(&repo)
-            && let Ok(key_store) = ctx.key_store()
-            && let Ok(signer) = ctx.lazy_signer(&repo, &key_store, SystemClock.now())
-        {
-            let mut bridge = pqvcs_cli_engine::commands::BridgeContext::default();
-            let _ = crate::git::sync::import_before_snapshot_with_context(
-                &repo,
-                &mut idx,
-                &signer,
-                &mut bridge,
-            );
+        match sync_colocated_after_checkout(ctx) {
+            Ok(synced) => colocated_synced = synced,
+            Err(err) => {
+                warnings.push(format!(
+                    "colocated Ordinality sync failed after checkout ({err}); run 'ord git sync' to synchronize"
+                ));
+            }
         }
     }
 
@@ -183,6 +179,11 @@ pub(super) fn checkout(args: &PrCheckoutArgs, ctx: &RunContext) -> Result<(), Cl
             ("repo", Json::text(target.repo_arg())),
             ("number", Json::Number(args.number)),
             ("dry_run", Json::Bool(args.dry_run)),
+            ("colocated_synced", Json::Bool(colocated_synced)),
+            (
+                "warnings",
+                Json::Array(warnings.iter().map(Json::text).collect()),
+            ),
         ];
         if args.dry_run {
             fields.push((
@@ -203,6 +204,11 @@ pub(super) fn checkout(args: &PrCheckoutArgs, ctx: &RunContext) -> Result<(), Cl
         let _ = writeln!(out, "  command: {}", planned_cmd.join(" "));
         ctx.print_human(&out)
     } else {
+        if !ctx.presentation().is_quiet() {
+            for warning in &warnings {
+                ctx.write_warning(warning);
+            }
+        }
         ctx.print_human(&format!(
             "Checked out {} #{} in {}.\n",
             target.kind.short_label(),
@@ -210,6 +216,33 @@ pub(super) fn checkout(args: &PrCheckoutArgs, ctx: &RunContext) -> Result<(), Cl
             target.repo_arg()
         ))
     }
+}
+
+/// Attempts to import checked-out Git state back into a colocated Ordinality
+/// repository. Returns `Ok(true)` when a colocated repository was synced,
+/// `Ok(false)` when outside an Ordinality repository or not colocated, and
+/// `Err(err)` when opening or synchronizing failed.
+fn sync_colocated_after_checkout(ctx: &RunContext) -> Result<bool, CliError> {
+    let repo = match ctx.open_repo(LockMode::Write) {
+        Ok(repo) => repo,
+        Err(CliError::NoRepository) => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    if !crate::git::colocate::is_colocated(&repo) {
+        return Ok(false);
+    }
+    let mut idx = pqvcs_cli_engine::commands::open_index_write(&repo)?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
+    let mut bridge = pqvcs_cli_engine::commands::BridgeContext::default();
+    let _ = crate::git::sync::import_before_snapshot_with_context_and_policy(
+        &repo,
+        &mut idx,
+        &signer,
+        &mut bridge,
+        GitUnavailablePolicy::Fail,
+    )?;
+    Ok(true)
 }
 
 pub(super) fn checks(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -516,19 +549,8 @@ pub(super) fn status(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), CliErr
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
 
     // Read current branch (if in a colocated repo) under a brief read lock, then release.
-    let current_branch = if let Ok(repo) = ctx.open_repo(LockMode::Read) {
-        let branch = if crate::git::colocate::is_colocated(&repo) {
-            Git::find(repo.root())
-                .ok()
-                .and_then(|git| current_attached_branch(&git))
-        } else {
-            None
-        };
-        drop(repo);
-        branch
-    } else {
-        None
-    };
+    let (current_branch, branch_warning) = detect_status_branch(ctx);
+    let warnings: Vec<String> = branch_warning.into_iter().collect();
 
     let adapter = adapter_for(target.kind);
     let forge_status = adapter.status(&target, current_branch.as_deref())?;
@@ -568,9 +590,18 @@ pub(super) fn status(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), CliErr
                         .collect(),
                 ),
             ),
+            (
+                "warnings",
+                Json::Array(warnings.iter().map(Json::text).collect()),
+            ),
         ]);
         ctx.print_stdout(&json::success("pr status", data))
     } else {
+        if !ctx.presentation().is_quiet() {
+            for warning in &warnings {
+                ctx.write_warning(warning);
+            }
+        }
         let label = target.kind.short_label();
         let mut out = String::new();
         let _ = writeln!(
@@ -623,6 +654,37 @@ pub(super) fn status(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), CliErr
         }
         ctx.print_human(&out)
     }
+}
+
+fn detect_status_branch(ctx: &RunContext) -> (Option<String>, Option<String>) {
+    let repo = match ctx.open_repo(LockMode::Read) {
+        Ok(repo) => repo,
+        Err(CliError::NoRepository) => return (None, None),
+        Err(err) => {
+            return (
+                None,
+                Some(format!(
+                    "could not detect current branch from local Ordinality repository ({err}); showing status without current branch"
+                )),
+            );
+        }
+    };
+    let result = if crate::git::colocate::is_colocated(&repo) {
+        match Git::find(repo.root()) {
+            Ok(git) => (current_attached_branch(&git), None),
+            Err(reason) => (
+                None,
+                Some(format!(
+                    "could not detect current branch because Git is unavailable ({}); showing status without current branch",
+                    reason.0
+                )),
+            ),
+        }
+    } else {
+        (None, None)
+    };
+    drop(repo);
+    result
 }
 
 fn check_to_json(check: &CheckStatus) -> Json {

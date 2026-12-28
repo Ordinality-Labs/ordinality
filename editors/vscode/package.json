@@ -140,6 +140,16 @@
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "ordinality.openDiff",
+          "when": "false"
+        },
+        {
+          "command": "ordinality.inspectRevision",
+          "when": "false"
+        }
+      ],
       "scm/title": [
         {
           "command": "ordinality.save",
@@ -230,7 +240,7 @@
   "scripts": {
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile && node --test test/ordClient.test.mjs test/executablePathScope.test.mjs test/multiRootScm.test.mjs",
+    "test": "npm run compile && node --test test/ordClient.test.mjs test/executablePathScope.test.mjs test/multiRootScm.test.mjs test/extensionRuntime.test.mjs",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {
