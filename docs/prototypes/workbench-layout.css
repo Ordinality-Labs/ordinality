@@ -671,6 +671,9 @@ body {
   .opdiff-grid,
   .keytrust-grid,
   .hosted-grid,
+  .lifecycle-split,
+  .lifecycle-inputs-row,
+  .hosted-sync-split,
   .diff-grid {
     grid-template-columns: minmax(0, 1fr);
   }
