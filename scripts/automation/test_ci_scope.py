@@ -41,7 +41,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         high_risk_crate = self.run_classify_stdin("crates/pqvcs-kernel/src/lib.rs\n", mode="check", include_metadata=True)
         self.assertEqual((high_risk_crate["tier"], high_risk_crate["affected_crates"], high_risk_crate["rust_workspace"]), ("high-risk-core", "pqvcs-kernel", "false"))
 
-        docs = self.run_classify_stdin("README.md\n", mode="check", include_metadata=True)
+        docs = self.run_classify_stdin("docs/architecture.md\n", mode="check", include_metadata=True)
         self.assertEqual((docs["tier"], docs["affected_crates"], docs["rust_workspace"]), ("docs", "", "false"))
 
         onramp_fixture = self.run_classify_stdin("docs/onramp/format.md\n", mode="check", include_metadata=True)
@@ -220,7 +220,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             },
         )
         self.assertEqual(
-            self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="codeql"),
+            self.run_classify_stdin("docs/architecture.md\nSECURITY.md\n", mode="codeql"),
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -235,7 +235,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             },
         )
         self.assertEqual(
-            self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="check"),
+            self.run_classify_stdin("docs/architecture.md\nSECURITY.md\n", mode="check"),
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -794,7 +794,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "scripts/independent-acceptance.sh",
             "scripts/public-release-gate.sh", "scripts/repro-record.ps1",
             "scripts/update-third-party-notice.py", "scripts/verifier-admission-checkpoint.sh",
-            ".github/dependabot.yml", ".github/hooks/entire.json", ".gitleaks.toml",
+            ".github/dependabot.yml", ".github/hooks/entire.json", ".gitleaks.toml", ".gitattributes",
             "examples/ci/sign-release.yml", "examples/ci/verify-proofs.yml",
             "examples/parallel-agents-demo/README.md", "examples/parallel-agents-demo/run.sh",
             "examples/parallel-agents-demo/starter/src/lib.rs",
@@ -842,7 +842,6 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "actions/cargo-registry-cache/action.yml",
             ".cargo/config.toml",
             ".config/nextest.toml",
-            ".gitattributes",
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",

@@ -162,6 +162,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".github/workflows/*",
     "book.toml",
     "docs/*",
+    "site/*",
     "*.md",
     ".kiro/*",
     ".agents/*",
@@ -179,6 +180,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "LICENSE*",
     "NOTICE",
     ".gitignore",
+    ".gitattributes",
     ".ignore",
     ".spannercgignore",
     ".mergify.yml",
@@ -311,6 +313,7 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "actions/export-gha-cache-env/*",
     "actions/restore-aws-lc-prefix/*",
     "actions/setup-ci-tools/*",
+    "actions/setup-rust-toolchain/*",
 )
 
 # Non-Rust lint config paths that change workspace-wide rustfmt or clippy lint

@@ -47,6 +47,8 @@ class CiScopeMacosContractsMixin:
                     "windows_rust",
                     "macos_rust",
                     "macos_specific",
+                    "local_rust",
+                    "local_rust_workspace",
                     "static_scripts",
                     "deps",
                 )
@@ -59,6 +61,8 @@ class CiScopeMacosContractsMixin:
                 "windows_rust": "false",
                 "macos_rust": "false",
                 "macos_specific": "false",
+                "local_rust": "false",
+                "local_rust_workspace": "false",
                 "static_scripts": "false",
                 "deps": "false",
             },

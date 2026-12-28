@@ -692,6 +692,7 @@ class CiScopeWorkflowContractsTest(
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
             "actions/setup-ci-tools/*",
+            "actions/setup-rust-toolchain/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
         for ci_cfg_path in expected_ci_config_paths:
@@ -783,7 +784,6 @@ class CiScopeWorkflowContractsTest(
         intentional_all_os_fallthrough = {
             ".cargo/config.toml",
             ".config/nextest.toml",
-            ".gitattributes",
             ".github/workflows/check.yml",
             "Cargo.lock",
             "Cargo.toml",
