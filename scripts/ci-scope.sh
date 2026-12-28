@@ -578,7 +578,7 @@ resolve_main_push_base() {
     fi
 
     local jq_filter
-    jq_filter="((.workflow_runs // []) | map(select(.event != \"pull_request\" and ((.id | tostring) != \"${run_id}\") and ((.head_sha // \"\") != \"\")))) as \$runs | (\$runs[0] // {}) as \$latest | ((\$runs | map(select(.conclusion == \"success\")) | .[0].head_sha) // \"\") as \$green | [(\$latest.id // \"\" | tostring), (\$latest.conclusion // \"\"), (\$latest.head_sha // \"\"), \$green] | join(\"|\")"
+    jq_filter="((.workflow_runs // []) | map(select(.event != \"pull_request\" and ((.id | tostring) != \"${run_id}\") and ((.head_sha // \"\") != \"\") and (.conclusion != \"cancelled\")))) as \$runs | (\$runs[0] // {}) as \$latest | ((\$runs | map(select(.conclusion == \"success\")) | .[0].head_sha) // \"\") as \$green | [(\$latest.id // \"\" | tostring), (\$latest.conclusion // \"\"), (\$latest.head_sha // \"\"), \$green] | join(\"|\")"
 
     local runs_meta=""
     if ! runs_meta="$(gh api "repos/${repo}/actions/workflows/${workflow_file}/runs?branch=${ref_name}&status=completed&per_page=100" --jq "$jq_filter" 2>/dev/null)"; then
