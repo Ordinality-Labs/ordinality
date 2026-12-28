@@ -30,6 +30,7 @@ use crate::repo::{bad, flush_dir};
 mod agent;
 mod alias;
 mod template;
+mod template_preset;
 use agent::{
     merge_additive_deny, DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR,
     DEFAULT_AGENT_TTL_STR,
@@ -44,6 +45,7 @@ pub use template::{
     LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
     ALL_LOG_PLACEHOLDER_NAMES,
 };
+pub use template_preset::{BuiltinLogTemplate, BUILTIN_LOG_TEMPLATES};
 
 /// Largest preference file read (64 KiB). Files larger than this are refused
 /// unread to keep parsing bounded.
@@ -248,6 +250,8 @@ pub enum PrefKey {
     Alias(String),
     /// Revset alias (`revset-alias.<name>`).
     RevsetAlias(String),
+    /// Log template alias (`template-alias.<name>`).
+    TemplateAlias(String),
 }
 
 /// Repository storage configuration key names accepted by `ord config`.
@@ -401,6 +405,10 @@ impl PrefKey {
                     validate_revset_alias_name(name)?;
                     return Ok(Self::RevsetAlias(name.to_owned()));
                 }
+                if let Some(name) = key.strip_prefix("template-alias.") {
+                    template_preset::validate_template_alias_name(name)?;
+                    return Ok(Self::TemplateAlias(name.to_owned()));
+                }
                 Err(CliError::ConfigUnknownKey(key.to_owned()))
             }
         }
@@ -439,6 +447,7 @@ impl PrefKey {
             }
             Self::Alias(name) => format!("alias.{name}"),
             Self::RevsetAlias(name) => format!("revset-alias.{name}"),
+            Self::TemplateAlias(name) => format!("template-alias.{name}"),
         }
     }
 
@@ -510,7 +519,7 @@ pub fn validate_revset_alias_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn is_valid_alias_ident(name: &str) -> bool {
+pub(super) fn is_valid_alias_ident(name: &str) -> bool {
     if name.is_empty() || name.len() > MAX_ALIAS_NAME_LEN {
         return false;
     }

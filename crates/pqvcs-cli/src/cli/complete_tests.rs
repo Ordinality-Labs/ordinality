@@ -12,7 +12,8 @@ use super::build_cli_command;
 use super::complete::{
     build_completion_command, build_shallow_completion_command, classify_completion_scope,
     complete_branches_in_dir, complete_config_keys, complete_revisions_in_dir,
-    complete_runs_in_dir, complete_tags_in_dir, complete_workspaces_in_dir, CompletionScope,
+    complete_runs_in_dir, complete_tags_in_dir, complete_templates_in_dir,
+    complete_workspaces_in_dir, CompletionScope,
 };
 use super::dispatch::{HelpLevel, NestedChild, StageOneMatch, TopCommand};
 use crate::run_in_process;
@@ -61,6 +62,7 @@ fn build_cli_command_attaches_all_required_completers() {
     assert_has_completer(&cmd, &["tag", "set"], "revision");
     assert_has_completer(&cmd, &["show"], "revision");
     assert_has_completer(&cmd, &["log"], "revision");
+    assert_has_completer(&cmd, &["log"], "template");
     assert_has_completer(&cmd, &["diff"], "revision");
     assert_has_completer(&cmd, &["diff"], "from");
     assert_has_completer(&cmd, &["diff"], "to");
@@ -263,6 +265,90 @@ fn repo_completers_return_live_branches_tags_revisions_and_workspaces() {
     fs::remove_file(&lock_path).unwrap();
     assert!(complete_branches_in_dir(&repo_dir, OsStr::new("")).is_empty());
     assert!(!lock_path.exists());
+}
+
+#[test]
+fn template_completer_suggests_presets_and_layered_aliases() {
+    let dir = TempDir::new("complete-log-templates");
+    let keys_dir = dir.path().join("keys");
+    let home_dir = dir.path().join("home");
+    let config_dir = dir.path().join("config");
+    let outside_dir = dir.path().join("outside");
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&home_dir).unwrap();
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::create_dir_all(&repo_dir).unwrap();
+
+    let mut env = EnvGuard::new();
+    env.set("PQVCS_KEY_DIR", &keys_dir);
+    env.set("HOME", &home_dir);
+    env.set("ORD_CONFIG_HOME", &config_dir);
+
+    // Outside a repository, built-in presets are still suggested without mutating.
+    let outside = complete_templates_in_dir(&outside_dir, OsStr::new(""));
+    let outside_vals: Vec<String> = outside
+        .iter()
+        .map(|c| c.get_value().to_string_lossy().into_owned())
+        .collect();
+    assert!(outside_vals.contains(&"oneline".to_owned()));
+    assert!(outside_vals.contains(&"compact".to_owned()));
+    assert!(outside_vals.contains(&"detailed".to_owned()));
+    assert!(outside_vals.contains(&"full".to_owned()));
+    assert_eq!(fs::read_dir(&outside_dir).unwrap().count(), 0);
+
+    // Inside a repository with global and local template aliases.
+    run_ok(&repo_dir, &["init", "--no-git"]);
+    run_ok(
+        &repo_dir,
+        &[
+            "config",
+            "set",
+            "--global",
+            "template-alias.team",
+            "{change_id_short} {desc}",
+        ],
+    );
+    run_ok(
+        &repo_dir,
+        &[
+            "config",
+            "set",
+            "--global",
+            "template-alias.shared",
+            "oneline",
+        ],
+    );
+    run_ok(
+        &repo_dir,
+        &[
+            "config",
+            "set",
+            "--local",
+            "template-alias.shared",
+            "detailed",
+        ],
+    );
+
+    let all = complete_templates_in_dir(&repo_dir, OsStr::new(""));
+    let shared = all
+        .iter()
+        .find(|c| c.get_value() == OsStr::new("shared"))
+        .expect("expected 'shared' template alias candidate");
+    assert!(shared
+        .get_help()
+        .is_some_and(|h| h.to_string().contains("detailed")));
+
+    let filtered = complete_templates_in_dir(&repo_dir, OsStr::new("on"));
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].get_value(), OsStr::new("oneline"));
+    assert!(filtered[0]
+        .get_help()
+        .is_some_and(|h| h.to_string().contains("preset:")));
+
+    let alias_filtered = complete_templates_in_dir(&repo_dir, OsStr::new("te"));
+    assert_eq!(alias_filtered.len(), 1);
+    assert_eq!(alias_filtered[0].get_value(), OsStr::new("team"));
 }
 
 fn os_vec(items: &[&str]) -> Vec<OsString> {
