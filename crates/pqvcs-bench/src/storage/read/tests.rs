@@ -3,15 +3,7 @@ use std::fs;
 use super::*;
 
 fn small_config(seed: u64) -> ReadSuiteConfig {
-    ReadSuiteConfig {
-        seed,
-        warmup_trials: 0,
-        trials: 1,
-        loose_count: 8,
-        packed_base_count: 4,
-        packed_delta_variants: 4,
-        chunked_file_len: 2 << 20,
-    }
+    ReadSuiteConfig::small(seed)
 }
 
 #[test]
