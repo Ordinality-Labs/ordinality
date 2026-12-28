@@ -52,7 +52,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
             )
             if job_name == "linux_static":
                 expected_mtime_if = (
-                    "if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
+                    "if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
             elif job_name == "windows_e5":
                 expected_mtime_if = (

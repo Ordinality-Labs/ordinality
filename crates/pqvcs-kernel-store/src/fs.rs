@@ -13,12 +13,11 @@
 //! syncs do nothing (the M1 gap the M2 design names).
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 #[cfg(debug_assertions)]
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 mod batch;
@@ -26,9 +25,11 @@ mod batch;
 mod batch_hooks;
 #[cfg(target_os = "linux")]
 mod batch_linux;
+mod batch_pack;
 mod loose;
 mod loose_counter;
 mod sync_pool;
+mod temp;
 
 pub use batch::FsStoreBatch;
 #[cfg(any(debug_assertions, not(target_os = "linux")))]
@@ -43,6 +44,7 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[doc(hidden)]
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
+pub use batch_pack::BatchPackConfig;
 use loose::read_object;
 #[doc(hidden)]
 pub use loose::read_object_from;
@@ -56,6 +58,9 @@ use sync_pool::MAX_SYNC_WORKERS;
 use sync_pool::{run_fs_sync_tasks, FsSyncTask};
 #[doc(hidden)]
 pub use sync_pool::{run_sync_batch, SYNC_INLINE_THRESHOLD};
+use temp::cached_pid;
+#[doc(hidden)]
+pub use temp::{create_temp, create_temp_with};
 
 use super::pack::{self, PackFileInfo, PackSummary};
 use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
@@ -73,9 +78,6 @@ use pqvcs_kernel::store::{
 /// Temporary file names start with this; object file names are pure hex, so they never collide.
 #[doc(hidden)]
 pub const TEMP_PREFIX: &str = ".tmp-";
-
-/// Distinguishes temporary files made by one process.
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Counts of files and bytes removed by a filesystem maintenance operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -566,6 +568,10 @@ impl FsStore {
         Ok(stats)
     }
 
+    pub(super) fn notify_pack_published(&self) {
+        self.pack_cache.notify_pack_published();
+    }
+
     /// Starts a write batch that defers directory flushes until
     /// [`FsStoreBatch::finish`].
     ///
@@ -574,7 +580,13 @@ impl FsStore {
     /// objects and then call [`FsStoreBatch::finish`] once before the commit
     /// point (for example `OpLogFile::append`).
     pub fn batch(&self) -> FsStoreBatch<'_> {
-        FsStoreBatch::new(self)
+        FsStoreBatch::new(self, BatchPackConfig::from_env_default())
+    }
+
+    /// Starts a write batch with an explicit direct-to-pack promotion
+    /// configuration.
+    pub fn batch_with_pack_config(&self, pack_config: BatchPackConfig) -> FsStoreBatch<'_> {
+        FsStoreBatch::new(self, pack_config)
     }
 }
 
@@ -674,36 +686,6 @@ fn sync_dirs(_dirs: Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-/// Creates a new, uniquely named temporary file in `dir`.
-#[doc(hidden)]
-pub fn create_temp(dir: &Path) -> io::Result<(PathBuf, File)> {
-    create_temp_with(dir, |path| {
-        OpenOptions::new().write(true).create_new(true).open(path)
-    })
-}
-
-#[doc(hidden)]
-pub fn create_temp_with(
-    dir: &Path,
-    open: impl Fn(&Path) -> io::Result<File>,
-) -> io::Result<(PathBuf, File)> {
-    let pid = std::process::id();
-    let mut attempts: u32 = 0;
-    loop {
-        let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = dir.join(format!("{TEMP_PREFIX}{pid}-{n}"));
-        attempts = attempts.saturating_add(1);
-        match open(&path) {
-            // Left over from an earlier process with the same pid: try the next name.
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempts < MAX_TEMP_ATTEMPTS => {}
-            Ok(f) => return Ok((path, f)),
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-const MAX_TEMP_ATTEMPTS: u32 = 1_000;
-
 /// Publishes a staged temporary file `temp` to its immutable content-addressed
 /// `target`, retrying transient busy errors. If publication still fails but
 /// `target` already exists as a regular file (published concurrently by another
@@ -796,7 +778,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(debug_assertions)]
     synced::record(dir);
     #[cfg(unix)]
-    return File::open(dir)?.sync_all();
+    return fs::File::open(dir)?.sync_all();
     #[cfg(not(unix))]
     {
         let _ = dir;

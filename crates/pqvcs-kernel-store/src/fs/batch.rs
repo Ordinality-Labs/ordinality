@@ -4,21 +4,25 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
-use super::super::pack_cache::{PackIndexSnapshot, PackReadSnapshot};
+use super::super::pack::StreamingPackWriter;
+use super::super::pack_cache::PackIndexSnapshot;
 #[cfg(target_os = "linux")]
-use super::batch_linux::{
-    cleanup_staged, finish_targeted_linux, is_syncfs_unsupported, publish_staged_writes,
-    sync_published_targeted_linux, syncfs_dir,
+pub(super) use super::batch_linux::sync_staged_file;
+#[cfg(target_os = "linux")]
+pub use super::batch_linux::PublishedLooseBatch;
+#[cfg(not(target_os = "linux"))]
+use super::batch_pack::publish_pack_writer;
+use super::batch_pack::{
+    lookup_in_state, read_staged_or_store_lookup, stage_direct_pack_slice,
+    try_stage_single_direct_pack, BatchPackConfig, StagedLookup,
 };
-#[cfg(all(debug_assertions, target_os = "linux"))]
-use super::sync_data_hook;
 #[cfg(debug_assertions)]
-use super::{batch_get_hook, stage_write_hook};
+use super::stage_write_hook;
 use super::{
-    check_object_len, create_temp, existing_loose_object_is_valid, object_too_large, read_object,
+    check_object_len, create_temp, existing_loose_object_is_valid, object_too_large,
     record_missing_parents, FsStore,
 };
 #[cfg(not(target_os = "linux"))]
@@ -29,8 +33,7 @@ use pqvcs_kernel::object::check_object;
 #[cfg(debug_assertions)]
 use pqvcs_kernel::store::StoreBatchPool;
 use pqvcs_kernel::store::{
-    try_map_parallel, try_map_parallel_with_bytes, verified, ObjectStore, ObjectWriteBatch,
-    PreparedObject,
+    try_map_parallel, try_map_parallel_with_bytes, ObjectStore, ObjectWriteBatch, PreparedObject,
 };
 
 /// Maximum number of temporary files held open per staging chunk on non-Linux
@@ -59,7 +62,6 @@ pub const LINUX_SYNCFS_THRESHOLD: usize = 32;
 #[derive(Debug)]
 #[doc(hidden)]
 pub struct StagedWrite {
-    #[cfg(not(target_os = "linux"))]
     pub(super) id: ObjectId,
     /// Temporary file path before rename.
     pub temp: PathBuf,
@@ -70,6 +72,8 @@ pub struct StagedWrite {
     pub(super) len: u64,
     /// Retained open file handle for small batches.
     pub file: Option<File>,
+    /// Keep this object as a loose file even if the batch promotes to a packfile.
+    pub(super) preserve_loose: bool,
 }
 
 /// Internal staging state for [`FsStoreBatch`].
@@ -79,43 +83,18 @@ pub struct BatchState {
     /// Staged writes awaiting durability flush and rename.
     pub staged: Vec<StagedWrite>,
     pub(super) staged_paths: HashMap<ObjectId, PathBuf>,
-    known_dirs: HashSet<PathBuf>,
-    touched_dirs: HashSet<PathBuf>,
-    created_parents: HashSet<PathBuf>,
-    pack_snapshot: Option<PackIndexSnapshot>,
+    pub(super) known_dirs: HashSet<PathBuf>,
+    pub(super) missing_dirs: HashSet<PathBuf>,
+    pub(super) touched_dirs: HashSet<PathBuf>,
+    pub(super) created_parents: HashSet<PathBuf>,
+    pub(super) pack_snapshot: Option<PackIndexSnapshot>,
+    pub(super) pack_config: BatchPackConfig,
+    pub(super) pack_writer: Option<StreamingPackWriter>,
+    pub(super) staged_raw_bytes: u64,
     #[cfg(not(target_os = "linux"))]
     published_loose_count: u64,
     #[cfg(not(target_os = "linux"))]
     published_loose_bytes: u64,
-}
-
-/// Loose objects already renamed into `.ord/objects` on Linux whose durability
-/// barrier is deferred to a caller's immediately following coalesced
-/// `syncfs(2)` (for example, `record_batch_coalesced_with_op_ids`).
-///
-/// If the caller's `syncfs(2)` succeeds, call [`mark_synced`](Self::mark_synced).
-/// If `syncfs(2)` returns `ENOSYS` or `EPERM`, call
-/// [`sync_targeted`](Self::sync_targeted) to flush each published file and
-/// directory via targeted `sync_data` + `sync_dir`.
-#[cfg(target_os = "linux")]
-#[derive(Debug)]
-#[must_use = "call mark_synced() after syncfs succeeds or sync_targeted() on ENOSYS/EPERM"]
-pub struct PublishedLooseBatch {
-    published_targets: Vec<PathBuf>,
-    touched_dirs: HashSet<PathBuf>,
-    parents: Vec<PathBuf>,
-}
-
-#[cfg(target_os = "linux")]
-impl PublishedLooseBatch {
-    /// Marks this published batch as durable after a same-filesystem `syncfs(2)`.
-    pub fn mark_synced(self) {}
-
-    /// Flushes every published loose object file, touched shard directory, and
-    /// lazily created parent directory via targeted `sync_data` + `sync_dir`.
-    pub fn sync_targeted(self) -> Result<(), KernelError> {
-        sync_published_targeted_linux(self.published_targets, self.touched_dirs, self.parents)
-    }
 }
 
 /// A batched writer for [`FsStore`] that defers durability barriers until
@@ -141,7 +120,7 @@ impl PublishedLooseBatch {
 /// uncommitted temporary files still in the staging buffer.
 #[must_use = "call finish() to flush staged objects before the commit point"]
 pub struct FsStoreBatch<'a> {
-    store: &'a FsStore,
+    pub(super) store: &'a FsStore,
     /// Mutex-protected staging state (test seam).
     #[doc(hidden)]
     pub state: Mutex<BatchState>,
@@ -159,11 +138,24 @@ impl fmt::Debug for FsStoreBatch<'_> {
 }
 
 impl<'a> FsStoreBatch<'a> {
-    pub(super) fn new(store: &'a FsStore) -> Self {
+    pub(super) fn new(store: &'a FsStore, pack_config: BatchPackConfig) -> Self {
         Self {
             store,
-            state: Mutex::new(BatchState::default()),
+            state: Mutex::new(BatchState {
+                pack_config,
+                ..BatchState::default()
+            }),
         }
+    }
+
+    /// Stages canonical object bytes explicitly as a loose file on disk,
+    /// keeping it loose even if the batch promotes to direct packfile streaming.
+    pub fn put_loose(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        check_object_len(u64::try_from(encoded.len()).map_err(|_| object_too_large())?)?;
+        check_object(encoded)?;
+        let id = ObjectId::of_encoded(self.store.alg, encoded);
+        let target = self.store.object_path(&id);
+        self.stage_prepared_with_options(id, target, encoded, true)
     }
 
     /// Test seam returning the number of background worker threads spawned by
@@ -182,273 +174,6 @@ impl<'a> FsStoreBatch<'a> {
         (state.staged.len(), state.staged_paths.len())
     }
 
-    /// Returns `true` when the number of staged objects is strictly below
-    /// [`LINUX_SYNCFS_THRESHOLD`], so [`finish`](Self::finish) will use
-    /// targeted per-file `sync_data` and `sync_dir` instead of `syncfs(2)`.
-    #[cfg(target_os = "linux")]
-    pub fn below_syncfs_threshold(&self) -> bool {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.staged.len() < LINUX_SYNCFS_THRESHOLD
-    }
-
-    /// Publishes staged objects without per-file or per-directory durability
-    /// barriers, for callers (such as `ord init` staging) that flush the
-    /// entire staging directory in one pass before publishing via atomic
-    /// rename.
-    #[cfg(target_os = "linux")]
-    #[doc(hidden)]
-    pub fn finish_without_sync(self) -> Result<(), KernelError> {
-        let (staged, _, _) = self.take_staged_linux();
-        if staged.is_empty() {
-            return Ok(());
-        }
-        let (published_count, published_bytes) = publish_staged_writes(staged, None, None)?;
-        self.store
-            .record_loose_objects_added(published_count, published_bytes);
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn take_staged_linux(&self) -> (Vec<StagedWrite>, HashSet<PathBuf>, Vec<PathBuf>) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.staged.is_empty() {
-            return (Vec::new(), HashSet::new(), Vec::new());
-        }
-        state.staged_paths.clear();
-        (
-            std::mem::take(&mut state.staged),
-            std::mem::take(&mut state.touched_dirs),
-            state.created_parents.drain().collect::<Vec<_>>(),
-        )
-    }
-
-    /// Flushes any remaining staged objects and makes all renamed entries and
-    /// lazily created parent directories durable.
-    ///
-    /// Call this before appending the commit-point operation that references
-    /// the stored objects.
-    #[cfg(target_os = "linux")]
-    pub fn finish(self) -> Result<(), KernelError> {
-        let (staged, mut touched_dirs, parents) = self.take_staged_linux();
-        if staged.is_empty() {
-            return Ok(());
-        }
-
-        if staged.len() < LINUX_SYNCFS_THRESHOLD {
-            let (published_count, published_bytes) =
-                finish_targeted_linux(staged, touched_dirs, parents)?;
-            self.store
-                .record_loose_objects_added(published_count, published_bytes);
-            return Ok(());
-        }
-
-        let objects_dir = match File::open(self.store.root.join("objects")) {
-            Ok(dir) => dir,
-            Err(e) => {
-                cleanup_staged(staged);
-                return Err(e.into());
-            }
-        };
-
-        // Publish all staged files and flush their payloads, directory entries,
-        // and lazily created parent directories in a single syncfs barrier.
-        let mut published_targets = Vec::with_capacity(staged.len());
-        let (published_count, published_bytes) = publish_staged_writes(
-            staged,
-            Some(&mut published_targets),
-            Some(&mut touched_dirs),
-        )?;
-
-        match syncfs_dir(&objects_dir) {
-            Ok(()) => {
-                self.store
-                    .record_loose_objects_added(published_count, published_bytes);
-                Ok(())
-            }
-            Err(e) if is_syncfs_unsupported(&e) => {
-                sync_published_targeted_linux(published_targets, touched_dirs, parents)?;
-                self.store
-                    .record_loose_objects_added(published_count, published_bytes);
-                Ok(())
-            }
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    /// Renames all staged loose objects into `.ord/objects` on Linux without
-    /// issuing any `syncfs(2)`, `sync_data`, or `sync_dir` barrier, deferring
-    /// durability to the caller's immediately following same-filesystem
-    /// `syncfs(2)` (for example, `record_batch_coalesced_with_op_ids`).
-    ///
-    /// Call [`PublishedLooseBatch::mark_synced`] if that `syncfs(2)` succeeds,
-    /// or [`PublishedLooseBatch::sync_targeted`] if it returns `ENOSYS`/`EPERM`.
-    #[cfg(target_os = "linux")]
-    pub fn publish_without_sync(self) -> Result<PublishedLooseBatch, KernelError> {
-        let (staged, mut touched_dirs, parents) = self.take_staged_linux();
-        if staged.is_empty() {
-            return Ok(PublishedLooseBatch {
-                published_targets: Vec::new(),
-                touched_dirs,
-                parents,
-            });
-        }
-        let mut published_targets = Vec::with_capacity(staged.len());
-        let (published_count, published_bytes) = publish_staged_writes(
-            staged,
-            Some(&mut published_targets),
-            Some(&mut touched_dirs),
-        )?;
-        self.store
-            .record_loose_objects_added(published_count, published_bytes);
-        Ok(PublishedLooseBatch {
-            published_targets,
-            touched_dirs,
-            parents,
-        })
-    }
-
-    /// Flushes this batch together with an external same-filesystem staging
-    /// publisher (such as Git loose objects on the same mount) using a single
-    /// `syncfs(2)` barrier on Linux when this batch reaches
-    /// [`LINUX_SYNCFS_THRESHOLD`].
-    ///
-    /// Returns `Ok(true)` if both this batch and `publish_extra` were flushed
-    /// via `syncfs(2)` (or both were empty), or `Ok(false)` if this batch is
-    /// below [`LINUX_SYNCFS_THRESHOLD`] (in which case `publish_extra` was not
-    /// called and only this batch was flushed via targeted `sync_data` +
-    /// `sync_dir`) or `syncfs(2)` is unsupported (`ENOSYS`/`EPERM`, in which
-    /// case `publish_extra` has already run and this batch's published objects
-    /// and directories have been flushed via targeted `sync_data` + `sync_dir`
-    /// and the caller must flush its own published items independently).
-    #[cfg(target_os = "linux")]
-    pub fn finish_with_same_mount_publish<E, F>(
-        self,
-        has_extra: bool,
-        publish_extra: F,
-    ) -> Result<bool, E>
-    where
-        E: From<KernelError>,
-        F: FnOnce() -> Result<(), E>,
-    {
-        let (staged, mut touched_dirs, parents) = self.take_staged_linux();
-        if staged.is_empty() && !has_extra {
-            return Ok(true);
-        }
-
-        if staged.len() < LINUX_SYNCFS_THRESHOLD {
-            if !staged.is_empty() {
-                let (published_count, published_bytes) =
-                    finish_targeted_linux(staged, touched_dirs, parents)?;
-                self.store
-                    .record_loose_objects_added(published_count, published_bytes);
-            }
-            return Ok(false);
-        }
-
-        let objects_path = self.store.root.join("objects");
-        let sync_dir_handle = File::open(&objects_path).or_else(|_| File::open(&self.store.root));
-        let objects_dir = match sync_dir_handle {
-            Ok(dir) => dir,
-            Err(e) => {
-                cleanup_staged(staged);
-                return Err(KernelError::from(e).into());
-            }
-        };
-
-        // Publish all staged native objects and external same-mount items,
-        // then issue one syncfs barrier to make all payloads, directory
-        // entries, and created parent directories durable together.
-        let mut published_targets = Vec::with_capacity(staged.len());
-        let (published_count, published_bytes) = publish_staged_writes(
-            staged,
-            Some(&mut published_targets),
-            Some(&mut touched_dirs),
-        )?;
-
-        if has_extra {
-            publish_extra()?;
-        }
-
-        match syncfs_dir(&objects_dir) {
-            Ok(()) => {
-                self.store
-                    .record_loose_objects_added(published_count, published_bytes);
-                Ok(true)
-            }
-            Err(e) if is_syncfs_unsupported(&e) => {
-                sync_published_targeted_linux(published_targets, touched_dirs, parents)?;
-                self.store
-                    .record_loose_objects_added(published_count, published_bytes);
-                Ok(false)
-            }
-            Err(e) => Err(KernelError::from(e).into()),
-        }
-    }
-
-    /// Runs Phase 1 `syncfs(2)` on Linux, publishes all staged objects and
-    /// calls `publish_extra` (such as renaming a same-mount marker), and
-    /// defers the Phase 2 directory-entry barrier to the caller's immediately
-    /// following coalesced `syncfs(2)` (e.g. `record_batch_coalesced`).
-    ///
-    /// Returns `Ok(true)` if Phase 1 `syncfs(2)` succeeded and both staged
-    /// objects and `publish_extra` were published, or `Ok(false)` if
-    /// `syncfs(2)` returned `ENOSYS`/`EPERM` (in which case staged objects
-    /// were flushed via targeted `sync_data` + `sync_dir` and `publish_extra`
-    /// was not called).
-    #[cfg(target_os = "linux")]
-    pub fn finish_phase1_with_same_mount_publish<E, F>(
-        self,
-        has_extra: bool,
-        publish_extra: F,
-    ) -> Result<bool, E>
-    where
-        E: From<KernelError>,
-        F: FnOnce() -> Result<(), E>,
-    {
-        let (staged, touched_dirs, parents) = self.take_staged_linux();
-        if staged.is_empty() && !has_extra {
-            return Ok(true);
-        }
-
-        let objects_path = self.store.root.join("objects");
-        let sync_dir_handle = File::open(&objects_path).or_else(|_| File::open(&self.store.root));
-        let objects_dir = match sync_dir_handle {
-            Ok(dir) => dir,
-            Err(e) => {
-                cleanup_staged(staged);
-                return Err(KernelError::from(e).into());
-            }
-        };
-
-        // Phase 1: make all staged object payloads and any same-mount staged
-        // temp files durable before renaming any entry into place.
-        match syncfs_dir(&objects_dir) {
-            Ok(()) => {}
-            Err(e) if is_syncfs_unsupported(&e) => {
-                if !staged.is_empty() {
-                    let (published_count, published_bytes) =
-                        finish_targeted_linux(staged, touched_dirs, parents)?;
-                    self.store
-                        .record_loose_objects_added(published_count, published_bytes);
-                }
-                return Ok(false);
-            }
-            Err(e) => {
-                cleanup_staged(staged);
-                return Err(KernelError::from(e).into());
-            }
-        }
-
-        let (published_count, published_bytes) = publish_staged_writes(staged, None, None)?;
-
-        if has_extra {
-            publish_extra()?;
-        }
-        self.store
-            .record_loose_objects_added(published_count, published_bytes);
-        Ok(true)
-    }
-
     /// Flushes any remaining staged objects (`sync_data` + `rename`) and syncs
     /// each touched 2-hex shard directory once, along with any parent
     /// directories whose entries were lazily created during the batch.
@@ -457,6 +182,11 @@ impl<'a> FsStoreBatch<'a> {
     /// the stored objects.
     #[cfg(not(target_os = "linux"))]
     pub fn finish(self) -> Result<(), KernelError> {
+        let pack_writer = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.pack_writer.take()
+        };
+        publish_pack_writer(self.store, pack_writer)?;
         self.flush_staged()?;
         let (dirs, mut parents, published_count, published_bytes) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -480,31 +210,51 @@ impl<'a> FsStoreBatch<'a> {
         Ok(())
     }
 
-    fn stage_prepared(
+    pub(super) fn stage_prepared_with_options(
         &self,
         id: ObjectId,
         target: PathBuf,
         encoded: &[u8],
+        force_loose: bool,
     ) -> Result<ObjectId, KernelError> {
         let dir = target
             .parent()
             .ok_or_else(|| io::Error::other("object path has no parent directory"))?
             .to_path_buf();
 
-        let (known_dir, cached_snapshot) = {
+        let (known_dir, missing_dir, cached_snapshot) = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.staged_paths.contains_key(&id) {
                 return Ok(id);
             }
-            (state.known_dirs.contains(&dir), state.pack_snapshot.clone())
+            if !force_loose
+                && state
+                    .pack_writer
+                    .as_ref()
+                    .is_some_and(|pw| pw.contains(&id))
+            {
+                return Ok(id);
+            }
+            (
+                state.known_dirs.contains(&dir),
+                !force_loose && state.missing_dirs.contains(&dir),
+                state.pack_snapshot.clone(),
+            )
         };
 
-        let dir_existed = if known_dir { true } else { dir.try_exists()? };
+        let dir_existed = if known_dir {
+            true
+        } else if missing_dir {
+            false
+        } else {
+            dir.try_exists()?
+        };
         let mut replacing_corrupt_loose = false;
         if dir_existed && target.try_exists()? {
             if existing_loose_object_is_valid(&target, &id)? {
                 if !known_dir {
                     let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.missing_dirs.remove(&dir);
                     state.known_dirs.insert(dir);
                 }
                 return Ok(id);
@@ -516,16 +266,35 @@ impl<'a> FsStoreBatch<'a> {
             Some(snapshot) => (snapshot, false),
             None => (self.store.pack_index_snapshot()?, true),
         };
-        if !replacing_corrupt_loose && pack_snapshot.contains(&id)? {
-            if loaded_snapshot || (dir_existed && !known_dir) {
+        if !replacing_corrupt_loose && !force_loose && pack_snapshot.contains(&id)? {
+            if loaded_snapshot || (dir_existed && !known_dir) || (!dir_existed && !missing_dir) {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if state.pack_snapshot.is_none() {
                     state.pack_snapshot = Some(pack_snapshot);
                 }
                 if dir_existed {
+                    state.missing_dirs.remove(&dir);
                     state.known_dirs.insert(dir);
+                } else {
+                    state.missing_dirs.insert(dir);
                 }
             }
+            return Ok(id);
+        }
+
+        let raw_len = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
+        if !force_loose
+            && !replacing_corrupt_loose
+            && try_stage_single_direct_pack(
+                self,
+                self.store,
+                &id,
+                &dir,
+                dir_existed,
+                loaded_snapshot.then_some(&pack_snapshot),
+                encoded,
+            )?
+        {
             return Ok(id);
         }
 
@@ -555,6 +324,7 @@ impl<'a> FsStoreBatch<'a> {
                 if loaded_snapshot && state.pack_snapshot.is_none() {
                     state.pack_snapshot = Some(pack_snapshot);
                 }
+                state.missing_dirs.remove(&dir);
                 state.known_dirs.insert(dir.clone());
                 state.created_parents.extend(created_parents);
                 if state.staged_paths.contains_key(&id) {
@@ -576,12 +346,17 @@ impl<'a> FsStoreBatch<'a> {
                         None
                     };
                     state.staged_paths.insert(id.clone(), temp.clone());
+                    if !force_loose {
+                        state.staged_raw_bytes = state.staged_raw_bytes.saturating_add(raw_len);
+                    }
                     state.staged.push(StagedWrite {
+                        id: id.clone(),
                         temp,
                         target,
                         dir,
                         len: encoded_len,
                         file: retained_file,
+                        preserve_loose: force_loose,
                     });
                 }
             }
@@ -598,6 +373,7 @@ impl<'a> FsStoreBatch<'a> {
                 if loaded_snapshot && state.pack_snapshot.is_none() {
                     state.pack_snapshot = Some(pack_snapshot);
                 }
+                state.missing_dirs.remove(&dir);
                 state.known_dirs.insert(dir.clone());
                 state.created_parents.extend(created_parents);
                 if state.staged_paths.contains_key(&id) {
@@ -605,6 +381,9 @@ impl<'a> FsStoreBatch<'a> {
                     false
                 } else {
                     state.staged_paths.insert(id.clone(), temp.clone());
+                    if !force_loose {
+                        state.staged_raw_bytes = state.staged_raw_bytes.saturating_add(raw_len);
+                    }
                     state.staged.push(StagedWrite {
                         id: id.clone(),
                         temp,
@@ -612,6 +391,7 @@ impl<'a> FsStoreBatch<'a> {
                         dir,
                         len: encoded_len,
                         file: Some(file),
+                        preserve_loose: force_loose,
                     });
                     state.staged.len() >= BATCH_CHUNK_SIZE
                 }
@@ -671,6 +451,7 @@ impl<'a> FsStoreBatch<'a> {
                 dir,
                 len,
                 file,
+                preserve_loose: _,
             } = item;
             drop(file);
             if let Err(e) = publish_immutable_object(&temp, &target) {
@@ -717,43 +498,35 @@ impl<'a> FsStoreBatch<'a> {
         Ok(())
     }
 
-    fn read_staged_or_store(
+    fn should_use_direct_pack_for_batch(
         &self,
-        id: &ObjectId,
-        staged_path: Option<&Path>,
-        snapshot: Option<&PackReadSnapshot<'_>>,
-    ) -> Result<Vec<u8>, KernelError> {
-        read_staged_or_store_with(self.store, id, staged_path, snapshot)
+        incoming_count: usize,
+        incoming_bytes: usize,
+    ) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.pack_writer.is_some() {
+            return true;
+        }
+        let loose_non_preserved = state
+            .staged
+            .iter()
+            .filter(|item| !item.preserve_loose)
+            .count();
+        let next_count =
+            u64::try_from(loose_non_preserved.saturating_add(incoming_count)).unwrap_or(u64::MAX);
+        let next_bytes = state
+            .staged_raw_bytes
+            .saturating_add(u64::try_from(incoming_bytes).unwrap_or(u64::MAX));
+        state.pack_config.should_promote(next_count, next_bytes)
     }
-}
-
-fn read_staged_or_store_with(
-    store: &FsStore,
-    id: &ObjectId,
-    staged_path: Option<&Path>,
-    snapshot: Option<&PackReadSnapshot<'_>>,
-) -> Result<Vec<u8>, KernelError> {
-    let read_store = || match snapshot {
-        Some(snap) => store.get_with_snapshot(id, snap),
-        None => store.get(id),
-    };
-    if let Some(temp) = staged_path {
-        #[cfg(debug_assertions)]
-        batch_get_hook::run();
-        let bytes = match read_object(temp) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return read_store(),
-            Err(e) => return Err(e.into()),
-        };
-        let canonical = super::loose::decode_loose_bytes(id, bytes)?;
-        return verified(id, canonical);
-    }
-    read_store()
 }
 
 impl Drop for FsStoreBatch<'_> {
     fn drop(&mut self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(pw) = state.pack_writer.take() {
+            pw.abort();
+        }
         state.staged_paths.clear();
         for item in state.staged.drain(..) {
             drop(item.file);
@@ -777,6 +550,7 @@ impl FsStoreBatch<'_> {
         if objects.is_empty() {
             return Ok(Vec::new());
         }
+        let mut total_bytes: usize = 0;
         for obj in &objects {
             if obj.id().alg() != self.store.alg {
                 return Err(KernelError::InvalidParams(
@@ -784,15 +558,33 @@ impl FsStoreBatch<'_> {
                 ));
             }
             check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
+            total_bytes = total_bytes.saturating_add(obj.as_bytes().len());
         }
         if let Some(bufs) = reclaim.as_deref_mut() {
             bufs.reserve(objects.len());
+        }
+        if self.should_use_direct_pack_for_batch(objects.len(), total_bytes) {
+            let items: Vec<(ObjectId, &[u8])> = objects
+                .iter()
+                .map(|obj| (obj.id().clone(), obj.as_bytes()))
+                .collect();
+            stage_direct_pack_slice(self, self.store, &items)?;
+            let mut ids = Vec::with_capacity(objects.len());
+            for obj in objects {
+                let (id, mut bytes) = obj.into_parts();
+                ids.push(id);
+                if let Some(bufs) = reclaim.as_deref_mut() {
+                    bytes.clear();
+                    bufs.push(bytes);
+                }
+            }
+            return Ok(ids);
         }
         let mut ids = Vec::with_capacity(objects.len());
         for obj in objects {
             let (id, mut bytes) = obj.into_parts();
             let target = self.store.object_path(&id);
-            ids.push(self.stage_prepared(id, target, &bytes)?);
+            ids.push(self.stage_prepared_with_options(id, target, &bytes, false)?);
             if let Some(bufs) = reclaim.as_deref_mut() {
                 bytes.clear();
                 bufs.push(bytes);
@@ -809,29 +601,25 @@ impl ObjectStore for FsStoreBatch<'_> {
         let id = ObjectId::of_encoded(self.store.alg, encoded);
         let target = self.store.object_path(&id);
 
-        self.stage_prepared(id, target, encoded)
+        self.stage_prepared_with_options(id, target, encoded, false)
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        let staged_path = self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .staged_paths
-            .get(id)
-            .cloned();
-        self.read_staged_or_store(id, staged_path.as_deref(), None)
+        let lookup = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            lookup_in_state(&mut state, id)?
+        };
+        read_staged_or_store_lookup(self.store, id, lookup, None)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        if self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .staged_paths
-            .contains_key(id)
         {
-            return Ok(true);
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.staged_paths.contains_key(id)
+                || state.pack_writer.as_ref().is_some_and(|pw| pw.contains(id))
+            {
+                return Ok(true);
+            }
         }
         self.store.contains(id)
     }
@@ -848,6 +636,20 @@ impl ObjectStore for FsStoreBatch<'_> {
             total_bytes = total_bytes.saturating_add(bytes.len());
         }
 
+        if self.should_use_direct_pack_for_batch(encoded.len(), total_bytes) {
+            let prepared = try_map_parallel_with_bytes(encoded, total_bytes, |bytes| {
+                check_object(bytes)?;
+                Ok(ObjectId::of_encoded(self.store.alg, bytes))
+            })?;
+            let items: Vec<(ObjectId, &[u8])> = prepared
+                .iter()
+                .cloned()
+                .zip(encoded.iter().copied())
+                .collect();
+            stage_direct_pack_slice(self, self.store, &items)?;
+            return Ok(prepared);
+        }
+
         let prepared = try_map_parallel_with_bytes(encoded, total_bytes, |bytes| {
             check_object(bytes)?;
             let id = ObjectId::of_encoded(self.store.alg, bytes);
@@ -857,7 +659,7 @@ impl ObjectStore for FsStoreBatch<'_> {
 
         let mut ids = Vec::with_capacity(prepared.len());
         for ((id, target), bytes) in prepared.into_iter().zip(encoded.iter()) {
-            ids.push(self.stage_prepared(id, target, bytes)?);
+            ids.push(self.stage_prepared_with_options(id, target, bytes, false)?);
         }
         Ok(ids)
     }
@@ -884,22 +686,24 @@ impl ObjectStore for FsStoreBatch<'_> {
             [single] => return Ok(vec![self.get(single)?]),
             _ => {}
         }
-        let lookups: Vec<(&ObjectId, Option<PathBuf>)> = {
-            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            ids.iter()
-                .map(|id| (*id, state.staged_paths.get(*id).cloned()))
-                .collect()
+        let lookups: Vec<(&ObjectId, StagedLookup)> = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut out = Vec::with_capacity(ids.len());
+            for &id in ids {
+                out.push((id, lookup_in_state(&mut state, id)?));
+            }
+            out
         };
         let pack_snapshot = self.store.pack_cache.read_snapshot()?;
-        try_map_parallel(&lookups, |(id, staged_path)| {
-            self.read_staged_or_store(id, staged_path.as_deref(), Some(&pack_snapshot))
+        try_map_parallel(&lookups, |(id, lookup)| {
+            let owned_lookup = match lookup {
+                StagedLookup::Loose(p) => StagedLookup::Loose(p.clone()),
+                StagedLookup::Packed(pack, hit) => {
+                    StagedLookup::Packed(std::sync::Arc::clone(pack), *hit)
+                }
+                StagedLookup::None => StagedLookup::None,
+            };
+            read_staged_or_store_lookup(self.store, id, owned_lookup, Some(&pack_snapshot))
         })
     }
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn sync_staged_file(file: &File) -> io::Result<()> {
-    #[cfg(debug_assertions)]
-    sync_data_hook::before_call()?;
-    file.sync_data()
 }

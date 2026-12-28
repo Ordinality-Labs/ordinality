@@ -54,6 +54,7 @@ use rcgen::{
 
 use crate::admission::g1_signature_message;
 use crate::daemon_config::DAEMON_CONFIG_SCHEMA;
+use crate::license::DeploymentMode;
 
 pub(super) const DEFAULT_TRUSTED_TIME_LO_MS: u64 = 1_750_000_000_000;
 pub(super) const DEFAULT_TRUSTED_TIME_HI_MS: u64 = 1_750_000_005_000;
@@ -118,6 +119,10 @@ pub struct BootstrapOptions {
     /// Explicit non-production evaluation mode allowing bootstrap to self-mint a
     /// local 30-day pilot license when `license_file` is omitted.
     pub local_evaluation_pilot: bool,
+    /// Optional explicit deployment mode override (`self-hosted-single-tenant`
+    /// or `self-hosted-local-evaluation`). Combining `self-hosted-single-tenant`
+    /// with `local_evaluation_pilot` is rejected fail-closed.
+    pub deployment_mode: Option<DeploymentMode>,
 }
 
 impl Default for BootstrapOptions {
@@ -147,6 +152,7 @@ impl Default for BootstrapOptions {
             license_file: None,
             license_issuer_public_key: None,
             local_evaluation_pilot: false,
+            deployment_mode: None,
         }
     }
 }
@@ -156,6 +162,8 @@ impl Default for BootstrapOptions {
 pub struct BootstrapOutput {
     /// Root output directory.
     pub output_dir: PathBuf,
+    /// Resolved deployment mode written into `service-config.json` and daemon configs.
+    pub deployment_mode: DeploymentMode,
     /// Path to `service-config.json`.
     pub service_config: PathBuf,
     /// Path to `daemons/witness-1.conf`.
@@ -494,6 +502,7 @@ pub(super) fn format_scope_colon(scope: &CoreScope) -> Result<String, String> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_daemon_common(
     daemon_kind: &str,
+    deployment_mode: DeploymentMode,
     bind: SocketAddr,
     tls_identity: &str,
     logical_id: &str,
@@ -511,10 +520,11 @@ pub(super) fn build_daemon_common(
     operator_leaf_digest: &[u8; 48],
     scope_colon: &str,
 ) -> String {
+    let mode_str = deployment_mode.as_str();
     format!(
         "schema = {DAEMON_CONFIG_SCHEMA}\n\
 daemon = {daemon_kind}\n\
-deployment_mode = self-hosted-single-tenant\n\
+deployment_mode = {mode_str}\n\
 license.file = ../license.txt\n\
 license.issuer_public_key_file = ../keys/license-issuer.pub\n\
 bind = {bind}\n\
