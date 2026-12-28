@@ -59,3 +59,23 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s-state" (include "ordinality-appliance.fullname" .) -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "ordinality-appliance.licenseSecretName" -}}
+{{- if .Values.license.existingSecret -}}
+{{- .Values.license.existingSecret -}}
+{{- else -}}
+{{- printf "%s-license" (include "ordinality-appliance.fullname" .) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "ordinality-appliance.validateLicense" -}}
+{{- $hasExisting := ne (trim (.Values.license.existingSecret | default "" | toString)) "" -}}
+{{- $hasInline := ne (trim (.Values.license.inlineText | default "" | toString)) "" -}}
+{{- $isPilot := .Values.license.localEvaluationPilot -}}
+{{- if and $isPilot (or $hasExisting $hasInline) -}}
+{{- fail "license configuration conflict: license.localEvaluationPilot=true cannot be combined with license.existingSecret or license.inlineText" -}}
+{{- end -}}
+{{- if not (or $hasExisting $hasInline $isPilot) -}}
+{{- fail "license configuration required: set license.existingSecret, license.inlineText, or (for non-production local evaluation only) license.localEvaluationPilot=true" -}}
+{{- end -}}
+{{- end -}}
