@@ -129,8 +129,10 @@ pub struct VerifiedOidcAttestation {
     pub repository: Option<String>,
     /// Verified `sub` claim (if present).
     pub subject: Option<String>,
-    /// Verified `email` claim (if present, e.g. interactive developer OIDC).
+    /// Verified `email` claim (populated only when `email_verified` is boolean `true`).
     pub email: Option<String>,
+    /// True when the JWT carried an `email` claim without `email_verified: true`.
+    pub(crate) unverified_email_ignored: bool,
     /// Verified `workflow`, `job_workflow_ref`, or `ci_config_ref_uri` claim (if present).
     pub workflow: Option<String>,
     /// Verified `sha` claim (if present).
@@ -157,6 +159,7 @@ pub(crate) struct ParsedJwt {
     issuer: String,
     subject: Option<String>,
     email: Option<String>,
+    unverified_email_ignored: bool,
     nonce: Option<String>,
     audiences: Vec<String>,
     repository: Option<String>,
@@ -394,10 +397,13 @@ pub(crate) fn parse_jwt_compact(token: &str) -> Result<ParsedJwt, String> {
             .collect(),
         _ => Vec::new(),
     };
-    let email = payload_obj
+    let email_verified = payload_obj.get("email_verified") == Some(&JsonValue::Bool(true));
+    let raw_email = payload_obj
         .get("email")
         .and_then(JsonValue::as_str)
         .map(str::to_owned);
+    let unverified_email_ignored = raw_email.is_some() && !email_verified;
+    let email = if email_verified { raw_email } else { None };
     let nonce = payload_obj
         .get("nonce")
         .and_then(JsonValue::as_str)
@@ -450,6 +456,7 @@ pub(crate) fn parse_jwt_compact(token: &str) -> Result<ParsedJwt, String> {
         issuer,
         subject,
         email,
+        unverified_email_ignored,
         nonce,
         audiences,
         repository,
@@ -853,6 +860,7 @@ fn verify_oidc_attestation_text_with_tsa_keys_on_pool(
         repository: jwt.repository,
         subject: jwt.subject,
         email: jwt.email,
+        unverified_email_ignored: jwt.unverified_email_ignored,
         workflow: jwt.workflow,
         sha: jwt.sha,
         git_ref: jwt.git_ref,

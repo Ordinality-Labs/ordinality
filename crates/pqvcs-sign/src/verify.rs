@@ -88,7 +88,7 @@ pub struct VerifyArgs {
     /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
     #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
     pub oidc_repo: Option<String>,
-    /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or `email` claim).
+    /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or verified `email` claim).
     #[arg(long = "oidc-subject", value_name = "SUBJECT")]
     pub oidc_subject: Option<String>,
     /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
@@ -385,8 +385,13 @@ fn verify_oidc_for_sig(
                 .as_deref()
                 .or(att.email.as_deref())
                 .unwrap_or("(missing)");
+            let note = if att.unverified_email_ignored {
+                " (unverified email claim ignored; requires email_verified=true)"
+            } else {
+                ""
+            };
             return Err(ToolError::OidcVerification(format!(
-                "OIDC subject mismatch: expected '{want_sub}', got '{actual}'"
+                "OIDC subject mismatch: expected '{want_sub}', got '{actual}'{note}"
             )));
         }
     }
