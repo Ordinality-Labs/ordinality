@@ -54,27 +54,16 @@ pub use sync_pool::{run_sync_batch, SYNC_INLINE_THRESHOLD};
 
 use super::pack::{self, PackFileInfo, PackSummary};
 use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
-use super::{try_map_parallel, verified, ObjectStore, PreparedObject};
+#[doc(hidden)]
+pub use super::MAX_OBJECT_LEN;
+use super::{
+    check_object_len, object_too_large, try_map_parallel, verified, ObjectStore, PreparedObject,
+};
 use crate::atomic_rename;
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::check_object;
 use crate::regular_file;
-
-// Store chunks are at most 16 MiB; metadata can describe much larger trees.
-#[doc(hidden)]
-pub const MAX_OBJECT_LEN: u64 = 256 << 20;
-
-pub(super) fn object_too_large() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
-}
-
-pub(super) fn check_object_len(len: u64) -> io::Result<()> {
-    if len > MAX_OBJECT_LEN {
-        return Err(object_too_large());
-    }
-    Ok(())
-}
 
 fn read_object(path: &Path) -> io::Result<Vec<u8>> {
     let (file, metadata) = regular_file::open_with_metadata(path, false)?;
