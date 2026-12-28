@@ -99,9 +99,9 @@ use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
 
-use self::help::{
-    help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
-};
+#[cfg(test)]
+use self::help::help_topic_text;
+use self::help::{CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT};
 
 /// Global options accepted before or after any `ord` subcommand.
 #[derive(Debug, Default, PartialEq, Eq, Args)]
