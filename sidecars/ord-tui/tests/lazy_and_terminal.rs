@@ -101,6 +101,7 @@ fn ctrl_c_quits_from_main_screen_help_overlay_and_undo_modal() {
         header: "Dry-Run Preview: ord undo --run run-123".to_owned(),
         lines: vec![],
         confirm_prompt: "Press [y] to execute, or [n]/[Esc] to cancel.".to_owned(),
+        scroll: 0,
         action: ConfirmAction::AgentUndo {
             run_id: "run-123".to_owned(),
             plan: UndoPlanData {
