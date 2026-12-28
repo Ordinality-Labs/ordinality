@@ -323,6 +323,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             with self.subTest(fail_open=label):
                 out = self.run_gha_mode(repo, env_overrides, mode="check", include_metadata=True)
                 self.assertEqual(out["automation"], "true")
+                self.assertEqual(out["automation_modules"], "all")
                 self.assertEqual(out["m8_lab"], "true")
                 self.assertEqual(out["linux_rust"], "true")
 
@@ -338,6 +339,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         for omitted_step in ("Test worker helpers", "Test M8 lab harness", "Check M4 review risks"):
             self.assertNotIn(omitted_step, scope_body, f"scope must not run {omitted_step!r}")
         self.assertIn("automation: ${{ steps.scope.outputs.automation }}", scope_body)
+        self.assertIn("automation_modules: ${{ steps.scope.outputs.automation_modules }}", scope_body)
         self.assertIn("m8_lab: ${{ steps.scope.outputs.m8_lab }}", scope_body)
         self.assertIn("fetch-depth: 0", scope_body)
         self.assertIn("filter: blob:none", scope_body)
@@ -374,13 +376,16 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         worker_lines = auto_step_lines("Test worker helpers")
         self.assertIn("if: needs.scope.outputs.automation == 'true'", worker_lines)
-        self.assertIn("AUTOMATION_EVENT_NAME: ${{ github.event_name }}", worker_lines)
-        self.assertIn('if [[ "$AUTOMATION_EVENT_NAME" == "pull_request" ]]; then', worker_lines)
+        self.assertIn("AUTOMATION_MODULES: ${{ needs.scope.outputs.automation_modules }}", worker_lines)
+        self.assertIn('if [[ -n "${AUTOMATION_MODULES:-}" && "$AUTOMATION_MODULES" != "all" ]]; then', worker_lines)
         self.assertIn(
-            "git diff --name-only HEAD^1 HEAD | python3 scripts/automation/run_tests.py --paths-stdin",
+            'python3 scripts/automation/run_tests.py --modules "$AUTOMATION_MODULES"',
             worker_lines,
         )
         self.assertIn("python3 scripts/automation/run_tests.py", worker_lines)
+
+        nightly_text = CHECK_WORKFLOW.with_name("nightly.yml").read_text(encoding="utf-8")
+        self.assertIn("python3 scripts/automation/run_tests.py", nightly_text)
 
         m8_lab_lines = auto_step_lines("Test M8 lab harness")
         self.assertIn("if: needs.scope.outputs.m8_lab == 'true'", m8_lab_lines)
@@ -589,8 +594,18 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         verify_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action")
         verify_lines = {line.strip() for line in verify_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", verify_lines)
-        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true'", verify_lines)
+        self.assertIn("needs: [scope, linux_build]", verify_lines)
+        self.assertIn(
+            'if: "!cancelled() && needs.scope.result == \'success\' && needs.scope.outputs.skip != \'true\' && needs.scope.outputs.verify_proof_action == \'true\' && ((needs.scope.outputs.linux_rust == \'true\' && needs.linux_build.result == \'success\') || needs.scope.outputs.linux_rust != \'true\')"',
+            verify_lines,
+        )
         self.assertNotIn("contents: write", verify_body)
+        self.assertIn("name: linux-nextest-archive", verify_lines)
+        self.assertIn('tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C "$extract_dir" target/debug/ord', verify_body)
+        self.assertIn("ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}", verify_lines)
+        self.assertIn("ORDINALITY_RELEASE_TAG: v0.1.0-preview.0", verify_lines)
+        self.assertIn('verify-attestation: "false"', verify_lines)
+        self.assertIn("if: always() && steps.preview_server.outputs.server-pid != ''", verify_lines)
         self.assertIn("uses: ./actions/setup-rust-toolchain", verify_lines)
         self.assertIn("uses: ./actions/verify-proof", verify_lines)
         self.assertIn("pqvcs/proof-verify-result/v1", verify_body)
@@ -800,19 +815,24 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
             "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
-            "uses: docker/setup-buildx-action@",
-            "uses: docker/build-push-action@",
-            "file: deploy/appliance/Dockerfile",
-            "load: true",
-            "tags: ordinality-appliance:ci-smoke",
-            "cache-from: type=gha,scope=appliance-container",
-            "type=gha,mode=max,scope=appliance-container",
-            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            "docker build -f deploy/appliance/Dockerfile -t ordinality-appliance:ci-smoke .",
             "/usr/local/bin/pqvcs-m8-production-service",
             "/usr/local/bin/pqvcs-hosted-service",
             "/usr/local/bin/pqvcs-appliance",
+            "LicenseRef-Ordinality-Commercial",
+            "org.opencontainers.image.licenses",
+            "license.existingSecret=ci-vendor-license",
+            "license.localEvaluationPilot=true",
+            "ERR_LICENSE_MISSING",
+            "--local-evaluation-pilot",
         ):
             self.assertIn(snippet, appliance_body)
+        for forbidden in (
+            "docker/setup-buildx-action",
+            "docker/build-push-action",
+            "type=gha",
+        ):
+            self.assertNotIn(forbidden, appliance_body)
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)

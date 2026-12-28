@@ -647,6 +647,7 @@ fn packed_sibling_export_checks_packs_first_and_caches_verified_types() {
         written: HashMap::new(),
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats_by_commit: HashMap::new(),
     };
 
     let _ = take_pack_read_stats();

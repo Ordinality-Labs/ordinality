@@ -76,7 +76,7 @@ fn absorb_folds_multi_commit_hunks_replays_descendants_and_undoes_in_one_step() 
     // Commit A: introduces section A in app.txt and base in other.txt.
     write(&ord, "app.txt", b"alpha-1\nalpha-2\nalpha-3\n");
     write(&ord, "other.txt", b"other-a1\nother-a2\nother-a3\n");
-    ok(ord.run(["save", "-m", "commit A"]));
+    ok(ord.run_in_process(["save", "-m", "commit A"]));
 
     // Commit B: appends section B to app.txt.
     write(
@@ -84,7 +84,7 @@ fn absorb_folds_multi_commit_hunks_replays_descendants_and_undoes_in_one_step() 
         "app.txt",
         b"alpha-1\nalpha-2\nalpha-3\nbeta-1\nbeta-2\nbeta-3\n",
     );
-    ok(ord.run(["save", "-m", "commit B"]));
+    ok(ord.run_in_process(["save", "-m", "commit B"]));
 
     // Commit C: appends section C to app.txt and section C to other.txt.
     write(
@@ -97,7 +97,7 @@ fn absorb_folds_multi_commit_hunks_replays_descendants_and_undoes_in_one_step() 
         "other.txt",
         b"other-a1\nother-a2\nother-a3\nother-c1\nother-c2\nother-c3\n",
     );
-    ok(ord.run(["save", "-m", "commit C"]));
+    ok(ord.run_in_process(["save", "-m", "commit C"]));
 
     // Edit lines originating from A, B, and C in working copy (@).
     let edited_app = b"alpha-1\nalpha-2-fixed\nalpha-3\nbeta-1\nbeta-2-fixed\nbeta-3\ngamma-1\ngamma-2-fixed\ngamma-3\n";
@@ -110,7 +110,7 @@ fn absorb_folds_multi_commit_hunks_replays_descendants_and_undoes_in_one_step() 
     let objects_before_dry = count_files_recursively(&ord.work().join(".ord/objects"));
     let wc_state_before = fs::read(ord.work().join(".ord/wc-state")).unwrap();
 
-    let dry = ok(ord.run(["absorb", "--dry-run"]));
+    let dry = ok(ord.run_in_process(["absorb", "--dry-run"]));
     let dry_out = stdout(&dry);
     assert!(
         dry_out.contains("would absorb 4 hunks into 3 revisions"),
@@ -129,12 +129,12 @@ fn absorb_folds_multi_commit_hunks_replays_descendants_and_undoes_in_one_step() 
     assert_eq!(read_work(&ord, "other.txt"), edited_other);
 
     // Capture pre-absorb view (after snapshotting via status) for undo verification.
-    ok(ord.run(["status"]));
+    ok(ord.run_in_process(["status"]));
     let pre_absorb_view = inspect(&ord, current_view);
     let ops_before_write = op_count(&ord);
 
     // Run ord absorb.
-    let res = ok(ord.run(["absorb"]));
+    let res = ok(ord.run_in_process(["absorb"]));
     let out = stdout(&res);
     assert!(
         out.contains("absorbed 4 hunks into 3 revisions (4 revisions rewritten)"),
@@ -149,7 +149,7 @@ fn absorb_folds_multi_commit_hunks_replays_descendants_and_undoes_in_one_step() 
     // Working copy is clean and still holds the final edited contents.
     assert_eq!(read_work(&ord, "app.txt"), edited_app);
     assert_eq!(read_work(&ord, "other.txt"), edited_other);
-    let diff_after = ok(ord.run(["diff"]));
+    let diff_after = ok(ord.run_in_process(["diff"]));
     assert!(
         stdout(&diff_after).trim().is_empty(),
         "expected clean @ after full absorb, got:\n{}",
@@ -180,15 +180,15 @@ fn absorb_folds_multi_commit_hunks_replays_descendants_and_undoes_in_one_step() 
         assert_eq!(read_tree_file(repo, &c.tree, "other.txt"), edited_other);
     });
 
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 
     // Single `ord undo` restores exact pre-absorb view and working copy.
-    ok(ord.run(["undo"]));
+    ok(ord.run_in_process(["undo"]));
     let post_undo_view = inspect(&ord, current_view);
     assert_eq!(post_undo_view.working_copy, pre_absorb_view.working_copy);
     assert_eq!(read_work(&ord, "app.txt"), edited_app);
     assert_eq!(read_work(&ord, "other.txt"), edited_other);
-    ok(ord.run(["verify"]));
+    ok(ord.run_in_process(["verify"]));
 }
 
 #[test]
@@ -197,10 +197,10 @@ fn absorb_json_envelope_covers_dry_run_write_and_noop() {
     init_repo(&ord);
 
     write(&ord, "doc.txt", b"line1\nline2\nline3\n");
-    ok(ord.run(["save", "-m", "initial"]));
+    ok(ord.run_in_process(["save", "-m", "initial"]));
 
     // No changes yet -> noop JSON.
-    let noop_out = stdout(&ok(ord.run(["absorb", "--json"])));
+    let noop_out = stdout(&ok(ord.run_in_process(["absorb", "--json"])));
     assert!(
         noop_out.contains("\"schema\":\"ordinality.cli.v1\""),
         "{noop_out}"
@@ -217,7 +217,7 @@ fn absorb_json_envelope_covers_dry_run_write_and_noop() {
 
     // Modify line2 and check --dry-run --json.
     write(&ord, "doc.txt", b"line1\nline2-edited\nline3\n");
-    let dry_json = stdout(&ok(ord.run(["absorb", "--dry-run", "--json"])));
+    let dry_json = stdout(&ok(ord.run_in_process(["absorb", "--dry-run", "--json"])));
     assert!(
         dry_json.contains("\"schema\":\"ordinality.cli.v1\""),
         "{dry_json}"
@@ -236,7 +236,7 @@ fn absorb_json_envelope_covers_dry_run_write_and_noop() {
     );
 
     // Perform write with --json.
-    let write_json = stdout(&ok(ord.run(["absorb", "--json"])));
+    let write_json = stdout(&ok(ord.run_in_process(["absorb", "--json"])));
     assert!(
         write_json.contains("\"schema\":\"ordinality.cli.v1\""),
         "{write_json}"
@@ -266,11 +266,11 @@ fn absorb_skips_ambiguous_multi_owner_binary_new_and_deleted_leaving_them_in_sou
     write(&ord, "text.txt", b"a1\na2\na3\n");
     write(&ord, "delete_me.txt", b"to be deleted\n");
     write(&ord, "bin.dat", b"\x00\x01\x02\x03");
-    ok(ord.run(["save", "-m", "c1"]));
+    ok(ord.run_in_process(["save", "-m", "c1"]));
 
     // Commit 2: appends section 2 to text.txt.
     write(&ord, "text.txt", b"a1\na2\na3\nb1\nb2\nb3\n");
-    ok(ord.run(["save", "-m", "c2"]));
+    ok(ord.run_in_process(["save", "-m", "c2"]));
 
     // In @:
     // - Edit a2 -> a2-fixed (unambiguous -> c1)
@@ -291,7 +291,7 @@ fn absorb_skips_ambiguous_multi_owner_binary_new_and_deleted_leaving_them_in_sou
     // 5. bin.dat: binary modified
     write(&ord, "bin.dat", b"\x00\x01\x02\xff");
 
-    let json_out = stdout(&ok(ord.run(["absorb", "--json"])));
+    let json_out = stdout(&ok(ord.run_in_process(["absorb", "--json"])));
     assert!(json_out.contains("\"absorbed_hunk_count\":2"), "{json_out}");
     assert!(json_out.contains("\"skipped_hunk_count\":4"), "{json_out}");
     assert!(json_out.contains("\"reason\":\"ambiguous\""), "{json_out}");
@@ -334,7 +334,12 @@ fn absorb_skips_ambiguous_multi_owner_binary_new_and_deleted_leaving_them_in_sou
         "text.txt",
         b"a1-fixed\na2\ncombined-a3-b1\nb2\nb3-fixed\n",
     );
-    let multi_json = stdout(&ok(ord.run(["absorb", "--dry-run", "--json", "text.txt"])));
+    let multi_json = stdout(&ok(ord.run_in_process([
+        "absorb",
+        "--dry-run",
+        "--json",
+        "text.txt",
+    ])));
     assert!(multi_json.contains("\"noop\":true"), "{multi_json}");
     assert!(
         multi_json.contains("\"reason\":\"multi_owner\""),
@@ -349,15 +354,15 @@ fn absorb_supports_from_and_paths_filter_and_refuses_conflicts() {
 
     write(&ord, "f1.txt", b"f1-a\nf1-b\n");
     write(&ord, "f2.txt", b"f2-a\nf2-b\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
 
     // Edit both f1.txt and f2.txt, save as a fixup commit, then create a child commit.
     write(&ord, "f1.txt", b"f1-a-fix\nf1-b\n");
     write(&ord, "f2.txt", b"f2-a-fix\nf2-b\n");
-    ok(ord.run(["save", "-m", "fixup"]));
+    ok(ord.run_in_process(["save", "-m", "fixup"]));
 
     // Absorb only f1.txt from @- (the fixup commit), leaving f2.txt in @-.
-    let out = stdout(&ok(ord.run(["absorb", "--from", "@-", "f1.txt"])));
+    let out = stdout(&ok(ord.run_in_process(["absorb", "--from", "@-", "f1.txt"])));
     assert!(out.contains("absorbed 1 hunk into 1 revision"), "{out}");
 
     inspect(&ord, |repo, idx| {
@@ -379,27 +384,27 @@ fn absorb_supports_from_and_paths_filter_and_refuses_conflicts() {
     let ord2 = OrdHarness::shared("absorb-conflict-guard");
     init_repo(&ord2);
     write(&ord2, "c.txt", b"base\n");
-    ok(ord2.run(["save", "-m", "base"]));
+    ok(ord2.run_in_process(["save", "-m", "base"]));
     let base_rev = inspect(&ord2, |repo, idx| {
         let wc = current_change(repo, idx);
         hex::encode(wc.parents[0].digest())
     });
 
     write(&ord2, "c.txt", b"side-a\n");
-    ok(ord2.run(["save", "-m", "side-a"]));
+    ok(ord2.run_in_process(["save", "-m", "side-a"]));
     let side_a = inspect(&ord2, |repo, idx| {
         let wc = current_change(repo, idx);
         hex::encode(wc.parents[0].digest())
     });
 
-    ok(ord2.run(["switch", "--detach", &base_rev[..12]]));
+    ok(ord2.run_in_process(["switch", "--detach", &base_rev[..12]]));
     write(&ord2, "c.txt", b"side-b\n");
-    ok(ord2.run(["save", "-m", "side-b"]));
+    ok(ord2.run_in_process(["save", "-m", "side-b"]));
     // Rebase side-b onto side-a to produce a single-parent conflicted commit,
     // then check that `ord absorb` refuses to absorb from a conflicted ancestor/source.
-    ok(ord2.run(["rebase", "-s", "@-", "-d", &side_a[..12]]));
+    ok(ord2.run_in_process(["rebase", "-s", "@-", "-d", &side_a[..12]]));
 
-    let failed = ord2.run(["absorb"]);
+    let failed = ord2.run_in_process(["absorb"]);
     assert!(
         !failed.status.success(),
         "absorb must refuse conflicted revision"
@@ -419,7 +424,7 @@ fn absorb_refuses_conflicted_blamed_target_when_source_is_clean() {
     // Base commit with two files: c.txt (will conflict) and clean.txt.
     write(&ord, "c.txt", b"base\n");
     write(&ord, "clean.txt", b"clean-1\nclean-2\nclean-3\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
     let base_rev = inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
         hex::encode(wc.parents[0].digest())
@@ -427,26 +432,26 @@ fn absorb_refuses_conflicted_blamed_target_when_source_is_clean() {
 
     // Side A edits c.txt.
     write(&ord, "c.txt", b"side-a\n");
-    ok(ord.run(["save", "-m", "side-a"]));
+    ok(ord.run_in_process(["save", "-m", "side-a"]));
     let side_a = inspect(&ord, |repo, idx| {
         let wc = current_change(repo, idx);
         hex::encode(wc.parents[0].digest())
     });
 
     // Side B branches from base, edits c.txt (conflicts with side-a) and clean.txt.
-    ok(ord.run(["switch", "--detach", &base_rev[..12]]));
+    ok(ord.run_in_process(["switch", "--detach", &base_rev[..12]]));
     write(&ord, "c.txt", b"side-b\n");
     write(&ord, "clean.txt", b"clean-1\nclean-2-b\nclean-3\n");
-    ok(ord.run(["save", "-m", "side-b"]));
+    ok(ord.run_in_process(["save", "-m", "side-b"]));
 
     // Rebase side-b onto side-a so side-b has an unresolved conflict in c.txt.
-    ok(ord.run(["rebase", "-s", "@-", "-d", &side_a[..12]]));
+    ok(ord.run_in_process(["rebase", "-s", "@-", "-d", &side_a[..12]]));
 
     // Resolve c.txt in @ so @ itself is clean while its parent (side-b) remains conflicted.
-    ok(ord.run(["resolve", "--take", "ours", "c.txt"]));
+    ok(ord.run_in_process(["resolve", "--take", "ours", "c.txt"]));
     write(&ord, "clean.txt", b"clean-1\nclean-2-b-fixed\nclean-3\n");
 
-    let failed = ord.run(["absorb"]);
+    let failed = ord.run_in_process(["absorb"]);
     assert!(
         !failed.status.success(),
         "absorb must refuse when a blamed mutable target has an unresolved conflict"
@@ -464,14 +469,14 @@ fn absorb_enforces_into_revset_and_skips_out_of_scope_hunks() {
     init_repo(&ord);
 
     write(&ord, "doc.txt", b"a1\na2\na3\n");
-    ok(ord.run(["save", "-m", "commit A"]));
+    ok(ord.run_in_process(["save", "-m", "commit A"]));
 
     write(&ord, "doc.txt", b"a1\na2\na3\nb1\nb2\nb3\n");
-    ok(ord.run(["save", "-m", "commit B"]));
+    ok(ord.run_in_process(["save", "-m", "commit B"]));
 
     // Edit lines from both A and B, but restrict --into to @- (commit B only).
     write(&ord, "doc.txt", b"a1\na2-fix\na3\nb1\nb2-fix\nb3\n");
-    let json_out = stdout(&ok(ord.run(["absorb", "--into", "@-", "--json"])));
+    let json_out = stdout(&ok(ord.run_in_process(["absorb", "--into", "@-", "--json"])));
     assert!(json_out.contains("\"absorbed_hunk_count\":1"), "{json_out}");
     assert!(json_out.contains("\"skipped_hunk_count\":1"), "{json_out}");
     assert!(

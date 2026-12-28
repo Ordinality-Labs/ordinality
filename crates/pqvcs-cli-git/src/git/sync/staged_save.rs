@@ -140,10 +140,16 @@ impl StagedSaveExport {
         }
     }
 
-    /// Flushes `batch`, staged Git loose objects, and (on Linux same-mount)
-    /// `.ord/git/export-pending` with `WriteDurability::NONE` in a single
-    /// `syncfs(2)` barrier so objects and the recovery marker become durable
-    /// together.
+    /// Flushes `batch`, staged Git loose objects, and `.ord/git/export-pending`
+    /// when `RefStorage::Files` is active.
+    ///
+    /// On Linux same-mount repositories, writes `.ord/git/export-pending` with
+    /// `WriteDurability::NONE` inside the single `syncfs(2)` barrier so objects
+    /// and the recovery marker become durable together. On non-Linux targets,
+    /// cross-mount repositories, or when `syncfs(2)` falls back, writes the
+    /// marker with `WriteDurability::FULL` and sets `defer_barrier = false` so
+    /// subsequent pre-oplog steps use full per-step durability while preserving
+    /// pre-oplog Git rollback parity.
     pub fn flush_with_batch_and_marker(
         &mut self,
         repo: &Repo,
@@ -151,8 +157,8 @@ impl StagedSaveExport {
         operation_cursor: usize,
     ) -> Result<(), CliError> {
         self.marker.operation_cursor = Some(operation_cursor);
-        let write_marker_in_barrier =
-            self.defer_barrier && matches!(self.cfg.ref_storage, RefStorage::Files);
+        let files_ref_storage = matches!(self.cfg.ref_storage, RefStorage::Files);
+        let write_marker_in_barrier = self.defer_barrier && files_ref_storage;
         let marker = &self.marker;
         let used_syncfs = super::super::export::batch::flush_export_batch_and_writer_with_hook(
             repo,
@@ -165,27 +171,29 @@ impl StagedSaveExport {
         if write_marker_in_barrier && used_syncfs {
             self.marker_durable = true;
         } else {
-            if write_marker_in_barrier {
-                let _ = remove_marker_coalesced(repo, false);
-            }
             self.defer_barrier = false;
-            self.marker_durable = false;
+            if files_ref_storage {
+                write_marker_with_durability(repo, &self.marker, WriteDurability::FULL)?;
+                self.marker_durable = true;
+            } else {
+                self.marker_durable = false;
+            }
         }
         Ok(())
     }
 
     /// Returns whether this staged export has a durable recovery marker from
-    /// Barrier 1 and can apply Git refs, `HEAD`, and the index with deferred
-    /// barriers before recording `SNAPSHOT`, `SAVE`, and `GIT_EXPORT` in one
-    /// operation batch.
+    /// Barrier 1 and can apply Git refs, `HEAD`, and the index before recording
+    /// `SNAPSHOT`, `SAVE`, and `GIT_EXPORT` in one operation batch.
     pub fn can_coalesce_with_save(&self) -> bool {
-        self.defer_barrier && self.marker_durable
+        self.marker_durable
     }
 
-    /// Applies Git refs, `HEAD`, and the Git index with `defer_barrier = true`
-    /// after Barrier 1 made objects and `.ord/git/export-pending` durable, so
-    /// the caller can record `SNAPSHOT`, `SAVE`, and `GIT_EXPORT` together in
-    /// one `record_batch_coalesced` call.
+    /// Applies Git refs, `HEAD`, and the Git index (with deferred barriers on
+    /// Linux same-mount or full per-step durability otherwise) after Barrier 1
+    /// made objects and `.ord/git/export-pending` durable, so the caller can
+    /// record `SNAPSHOT`, `SAVE`, and `GIT_EXPORT` together in one
+    /// `record_batch_coalesced` call.
     pub fn apply_before_oplog_commit(
         &mut self,
         repo: &Repo,
@@ -240,6 +248,7 @@ impl StagedSaveExport {
             &mut self.marker,
             Some(&self.marks),
             self.defer_barrier,
+            self.report.verified_stats.as_ref(),
             self.reader.take(),
             Some(&self.next_view),
         )? {
@@ -413,6 +422,7 @@ impl StagedSaveExport {
                 &mut self.marker,
                 Some(&self.marks),
                 self.defer_barrier,
+                self.report.verified_stats.as_ref(),
                 self.reader.take(),
                 None,
             )?,

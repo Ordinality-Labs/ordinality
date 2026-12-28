@@ -12,14 +12,13 @@ use super::build_cli_command;
 use super::complete::{
     build_completion_command, build_shallow_completion_command, classify_completion_scope,
     complete_branches_in_dir, complete_config_keys, complete_revisions_in_dir,
-    complete_tags_in_dir, complete_workspaces_in_dir, CompletionScope,
+    complete_runs_in_dir, complete_tags_in_dir, complete_workspaces_in_dir, CompletionScope,
 };
 use super::dispatch::{HelpLevel, NestedChild, StageOneMatch, TopCommand};
 use crate::run_in_process;
 
-fn assert_has_completer(path: &[&str], arg_id: &str) {
-    let cmd = build_cli_command();
-    let mut current = &cmd;
+fn assert_has_completer(cmd: &ClapCommand, path: &[&str], arg_id: &str) {
+    let mut current = cmd;
     for &segment in path {
         current = current
             .find_subcommand(segment)
@@ -50,23 +49,49 @@ fn run_ok(dir: &Path, args: &[&str]) -> String {
 
 #[test]
 fn build_cli_command_attaches_all_required_completers() {
-    build_cli_command().debug_assert();
-    assert_has_completer(&["switch"], "target");
-    assert_has_completer(&["switch"], "revision");
-    assert_has_completer(&["branch", "delete"], "name");
-    assert_has_completer(&["branch", "set"], "name");
-    assert_has_completer(&["branch", "set"], "revision");
-    assert_has_completer(&["branch", "create"], "revision");
-    assert_has_completer(&["tag", "delete"], "name");
-    assert_has_completer(&["tag", "set"], "name");
-    assert_has_completer(&["tag", "set"], "revision");
-    assert_has_completer(&["show"], "revision");
-    assert_has_completer(&["log"], "revision");
-    assert_has_completer(&["workspace", "add"], "revision");
-    assert_has_completer(&["workspace", "forget"], "name");
-    assert_has_completer(&["config", "get"], "key");
-    assert_has_completer(&["config", "set"], "key");
-    assert_has_completer(&["config", "unset"], "key");
+    let cmd = build_cli_command();
+    assert_has_completer(&cmd, &["switch"], "target");
+    assert_has_completer(&cmd, &["switch"], "revision");
+    assert_has_completer(&cmd, &["branch", "delete"], "name");
+    assert_has_completer(&cmd, &["branch", "set"], "name");
+    assert_has_completer(&cmd, &["branch", "set"], "revision");
+    assert_has_completer(&cmd, &["branch", "create"], "revision");
+    assert_has_completer(&cmd, &["tag", "delete"], "name");
+    assert_has_completer(&cmd, &["tag", "set"], "name");
+    assert_has_completer(&cmd, &["tag", "set"], "revision");
+    assert_has_completer(&cmd, &["show"], "revision");
+    assert_has_completer(&cmd, &["log"], "revision");
+    assert_has_completer(&cmd, &["diff"], "revision");
+    assert_has_completer(&cmd, &["diff"], "from");
+    assert_has_completer(&cmd, &["diff"], "to");
+    assert_has_completer(&cmd, &["evolog"], "revision");
+    assert_has_completer(&cmd, &["describe"], "revision");
+    assert_has_completer(&cmd, &["rebase"], "revision");
+    assert_has_completer(&cmd, &["rebase"], "source");
+    assert_has_completer(&cmd, &["rebase"], "branch");
+    assert_has_completer(&cmd, &["rebase"], "destination");
+    assert_has_completer(&cmd, &["rebase"], "insert_after");
+    assert_has_completer(&cmd, &["rebase"], "insert_before");
+    assert_has_completer(&cmd, &["rebase"], "base");
+    assert_has_completer(&cmd, &["merge"], "revisions");
+    assert_has_completer(&cmd, &["squash"], "revision");
+    assert_has_completer(&cmd, &["squash"], "from");
+    assert_has_completer(&cmd, &["squash"], "into");
+    assert_has_completer(&cmd, &["split"], "revision");
+    assert_has_completer(&cmd, &["abandon"], "revisions");
+    assert_has_completer(&cmd, &["cherry-pick"], "revisions");
+    assert_has_completer(&cmd, &["duplicate"], "revisions");
+    assert_has_completer(&cmd, &["duplicate"], "destination");
+    assert_has_completer(&cmd, &["undo"], "run");
+    assert_has_completer(&cmd, &["undo"], "revision");
+    assert_has_completer(&cmd, &["agent", "show"], "run");
+    assert_has_completer(&cmd, &["agent", "diff"], "run");
+    assert_has_completer(&cmd, &["workspace", "add"], "revision");
+    assert_has_completer(&cmd, &["workspace", "forget"], "name");
+    assert_has_completer(&cmd, &["config", "get"], "key");
+    assert_has_completer(&cmd, &["config", "set"], "key");
+    assert_has_completer(&cmd, &["config", "unset"], "key");
+    cmd.debug_assert();
 }
 
 #[test]
@@ -101,7 +126,38 @@ fn repo_completers_return_empty_outside_repository_without_mutating() {
     assert!(complete_branches_in_dir(dir.path(), OsStr::new("")).is_empty());
     assert!(complete_tags_in_dir(dir.path(), OsStr::new("")).is_empty());
     assert!(complete_revisions_in_dir(dir.path(), OsStr::new("")).is_empty());
+    assert!(complete_runs_in_dir(dir.path(), OsStr::new("")).is_empty());
     assert!(complete_workspaces_in_dir(dir.path(), OsStr::new("")).is_empty());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    // Invoking dynamic completion engine outside a repository returns cleanly
+    // with no repo candidates for every newly wired command.
+    let mut cmd = build_cli_command();
+    for (words, index) in [
+        (&["ord", "diff", "-r", ""][..], 3usize),
+        (&["ord", "evolog", "-r", ""][..], 3),
+        (&["ord", "describe", "-r", ""][..], 3),
+        (&["ord", "rebase", "-d", ""][..], 3),
+        (&["ord", "merge", ""][..], 2),
+        (&["ord", "squash", "-r", ""][..], 3),
+        (&["ord", "split", "-r", ""][..], 3),
+        (&["ord", "abandon", ""][..], 2),
+        (&["ord", "cherry-pick", ""][..], 2),
+        (&["ord", "duplicate", ""][..], 2),
+        (&["ord", "undo", "--run", ""][..], 3),
+        (&["ord", "agent", "show", ""][..], 3),
+    ] {
+        let cands = engine_complete(&mut cmd, os_vec(words), index, Some(dir.path())).unwrap();
+        let non_flag_cands: Vec<String> = cands
+            .iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .filter(|v| !v.starts_with('-'))
+            .collect();
+        assert!(
+            non_flag_cands.is_empty(),
+            "expected no repo completion candidates outside repo for {words:?}, got {non_flag_cands:?}"
+        );
+    }
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
@@ -199,6 +255,7 @@ fn repo_completers_return_live_branches_tags_revisions_and_workspaces() {
     assert!(complete_branches_in_dir(&repo_dir, OsStr::new("")).is_empty());
     assert!(complete_tags_in_dir(&repo_dir, OsStr::new("")).is_empty());
     assert!(complete_revisions_in_dir(&repo_dir, OsStr::new("")).is_empty());
+    assert!(complete_runs_in_dir(&repo_dir, OsStr::new("")).is_empty());
     assert!(complete_workspaces_in_dir(&repo_dir, OsStr::new("")).is_empty());
     drop(lock_file);
 
@@ -239,14 +296,40 @@ fn normalize_candidates(cands: &[CompletionCandidate]) -> Vec<(String, Option<St
         .collect()
 }
 
+fn cached_scoped_command(
+    cache: &mut Vec<(CompletionScope, ClapCommand)>,
+    scope: CompletionScope,
+) -> &mut ClapCommand {
+    if let Some(pos) = cache
+        .iter()
+        .position(|(cached_scope, _)| *cached_scope == scope)
+    {
+        return &mut cache[pos].1;
+    }
+    cache.push((scope, build_completion_command(scope)));
+    &mut cache.last_mut().expect("just pushed").1
+}
+
 fn assert_completion_matches_full(
     full_cmd: &mut ClapCommand,
+    scoped_cache: &mut Vec<(CompletionScope, ClapCommand)>,
     words: &[&str],
     index: usize,
     cwd: Option<&Path>,
+    check_shell_formatting: bool,
 ) {
+    if check_shell_formatting {
+        assert_eq!(
+            index + 1,
+            words.len(),
+            "shell formatting check requires end-of-line cursor for words={words:?}, index={index}"
+        );
+    }
+
     let raw = raw_complete_args(words);
     let idx_str = OsString::from(index.to_string());
+    let word_os = os_vec(words);
+    let mut seen_pairs: Vec<(usize, CompletionScope)> = Vec::new();
 
     for shell in ["bash", "zsh", "fish", "powershell"] {
         let effective_index = if matches!(shell, "fish" | "powershell") {
@@ -259,34 +342,37 @@ fn assert_completion_matches_full(
         };
 
         let scope = classify_completion_scope(&raw, OsStr::new(shell), Some(&idx_str));
-        let mut scoped_cmd = build_completion_command(scope);
-        let word_os = os_vec(words);
+        let scoped_cmd = cached_scoped_command(scoped_cache, scope);
 
-        let expected = engine_complete(full_cmd, word_os.clone(), effective_index, cwd).ok();
-        let actual = engine_complete(&mut scoped_cmd, word_os.clone(), effective_index, cwd).ok();
-        assert_eq!(
-            actual.as_deref().map(normalize_candidates),
-            expected.as_deref().map(normalize_candidates),
-            "engine_complete mismatch for shell={shell}, words={words:?}, index={effective_index}, scope={scope:?}"
-        );
+        if !seen_pairs.contains(&(effective_index, scope)) {
+            seen_pairs.push((effective_index, scope));
+            let expected = engine_complete(full_cmd, word_os.clone(), effective_index, cwd).ok();
+            let actual = engine_complete(scoped_cmd, word_os.clone(), effective_index, cwd).ok();
+            assert_eq!(
+                actual.as_deref().map(normalize_candidates),
+                expected.as_deref().map(normalize_candidates),
+                "engine_complete mismatch for shell={shell}, words={words:?}, index={effective_index}, scope={scope:?}"
+            );
+        }
 
-        // Also verify shell-formatted output directly for Fish and PowerShell
-        // (which do not depend on process-global _CLAP_COMPLETE_INDEX).
-        if shell == "fish" {
+        // Verify shell-formatted output directly for Fish and PowerShell
+        // (which do not depend on process-global _CLAP_COMPLETE_INDEX) on
+        // representative scenarios covering every scope variant and completer.
+        if check_shell_formatting && shell == "fish" {
             let mut exp_buf = Vec::new();
             let mut act_buf = Vec::new();
             let _ = Fish.write_complete(full_cmd, word_os.clone(), cwd, &mut exp_buf);
-            let _ = Fish.write_complete(&mut scoped_cmd, word_os, cwd, &mut act_buf);
+            let _ = Fish.write_complete(scoped_cmd, word_os.clone(), cwd, &mut act_buf);
             assert_eq!(
                 String::from_utf8_lossy(&act_buf),
                 String::from_utf8_lossy(&exp_buf),
                 "fish output mismatch for words={words:?}, scope={scope:?}"
             );
-        } else if shell == "powershell" {
+        } else if check_shell_formatting && shell == "powershell" {
             let mut exp_buf = Vec::new();
             let mut act_buf = Vec::new();
             let _ = Powershell.write_complete(full_cmd, word_os.clone(), cwd, &mut exp_buf);
-            let _ = Powershell.write_complete(&mut scoped_cmd, word_os, cwd, &mut act_buf);
+            let _ = Powershell.write_complete(scoped_cmd, word_os.clone(), cwd, &mut act_buf);
             assert_eq!(
                 String::from_utf8_lossy(&act_buf),
                 String::from_utf8_lossy(&exp_buf),
@@ -593,90 +679,127 @@ fn differential_scoped_completion_matches_full_cli_across_all_scenarios() {
     );
 
     let mut full_cmd = build_cli_command();
+    let mut scoped_cache: Vec<(CompletionScope, ClapCommand)> = Vec::new();
     let cwd = Some(repo_dir.as_path());
 
-    let cases: &[(&[&str], usize)] = &[
+    // (words, cursor_index, check_shell_formatting)
+    // `check_shell_formatting = true` selects representative end-of-line cases
+    // covering every non-Registration CompletionScope variant (ShallowRoot,
+    // ShallowRootHelp, Scoped leaf/group/nested/root-help/group-help,
+    // FullFallback) and every dynamic completer path (branches, tags,
+    // revisions, workspaces, config keys, stashes).
+    let cases: &[(&[&str], usize, bool)] = &[
         // Top-level commands and prefixes
-        (&["ord", ""], 1),
-        (&["ord", "sw"], 1),
-        (&["ord", "--json", ""], 2),
-        (&["ord", "-C", ".", ""], 3),
-        (&["ord", "--color=never", "st"], 2),
+        (&["ord", ""], 1, true),
+        (&["ord", "sw"], 1, false),
+        (&["ord", "--json", ""], 2, false),
+        (&["ord", "-C", ".", ""], 3, false),
+        (&["ord", "--color=never", "st"], 2, false),
         // Global flags and global flag values
-        (&["ord", "-"], 1),
-        (&["ord", "--"], 1),
-        (&["ord", "--co"], 1),
-        (&["ord", "--color", ""], 2),
-        (&["ord", "--color", "a"], 2),
-        (&["ord", "--color=a"], 1),
-        (&["ord", "--time", ""], 2),
-        (&["ord", "--json", "--color", ""], 3),
-        (&["ord", "-C", ""], 2),
+        (&["ord", "-"], 1, false),
+        (&["ord", "--"], 1, false),
+        (&["ord", "--co"], 1, false),
+        (&["ord", "--color", ""], 2, false),
+        (&["ord", "--color", "a"], 2, false),
+        (&["ord", "--color=a"], 1, false),
+        (&["ord", "--time", ""], 2, false),
+        (&["ord", "--json", "--color", ""], 3, false),
+        (&["ord", "-C", ""], 2, false),
         // Visible aliases
-        (&["ord", "book"], 1),
-        (&["ord", "checkout", ""], 2),
-        (&["ord", "checkout", "fe"], 2),
-        (&["ord", "bookmark", ""], 2),
-        (&["ord", "bookmark", "delete", ""], 3),
-        (&["ord", "pick", ""], 2),
-        (&["ord", "pick", "--"], 2),
+        (&["ord", "book"], 1, false),
+        (&["ord", "checkout", ""], 2, false),
+        (&["ord", "checkout", "fe"], 2, false),
+        (&["ord", "bookmark", ""], 2, false),
+        (&["ord", "bookmark", "delete", ""], 3, false),
+        (&["ord", "pick", ""], 2, false),
+        (&["ord", "pick", "--"], 2, false),
         // Nested subcommands
-        (&["ord", "branch", ""], 2),
-        (&["ord", "branch", "del"], 2),
-        (&["ord", "branch", "--all", ""], 3),
-        (&["ord", "git", ""], 2),
-        (&["ord", "git", "lfs", ""], 3),
-        (&["ord", "config", ""], 2),
+        (&["ord", "branch", ""], 2, true),
+        (&["ord", "branch", "del"], 2, false),
+        (&["ord", "branch", "--all", ""], 3, false),
+        (&["ord", "git", ""], 2, false),
+        (&["ord", "git", "lfs", ""], 3, false),
+        (&["ord", "config", ""], 2, false),
         // Help subcommands
-        (&["ord", "help", ""], 2),
-        (&["ord", "help", "br"], 2),
-        (&["ord", "help", "branch", ""], 3),
-        (&["ord", "help", "branch", "del"], 3),
-        (&["ord", "help", "branch", "delete", ""], 4),
-        (&["ord", "help", "help", ""], 3),
-        (&["ord", "help", "bookmark", ""], 3),
-        (&["ord", "help", "--color", ""], 3),
-        (&["ord", "branch", "help", ""], 3),
-        (&["ord", "branch", "help", "del"], 3),
-        (&["ord", "branch", "help", "delete", ""], 4),
+        (&["ord", "help", ""], 2, true),
+        (&["ord", "help", "br"], 2, false),
+        (&["ord", "help", "branch", ""], 3, true),
+        (&["ord", "help", "branch", "del"], 3, false),
+        (&["ord", "help", "branch", "delete", ""], 4, false),
+        (&["ord", "help", "help", ""], 3, false),
+        (&["ord", "help", "bookmark", ""], 3, false),
+        (&["ord", "help", "--color", ""], 3, false),
+        (&["ord", "branch", "help", ""], 3, false),
+        (&["ord", "branch", "help", "del"], 3, false),
+        (&["ord", "branch", "help", "delete", ""], 4, true),
         // All 9 dynamic completer subcommands
-        (&["ord", "switch", ""], 2),
-        (&["ord", "switch", "fe"], 2),
+        (&["ord", "switch", ""], 2, true),
+        (&["ord", "switch", "fe"], 2, false),
         (
             &["ord", "switch", "--create", "new-br", "--revision", ""],
             5,
+            false,
         ),
-        (&["ord", "branch", "delete", ""], 3),
-        (&["ord", "branch", "set", "fe"], 3),
-        (&["ord", "branch", "create", "new-br", "--revision", ""], 5),
-        (&["ord", "tag", "delete", ""], 3),
-        (&["ord", "tag", "set", "v1"], 3),
-        (&["ord", "show", ""], 2),
-        (&["ord", "show", "tag:"], 2),
-        (&["ord", "log", ""], 2),
-        (&["ord", "workspace", "forget", ""], 3),
-        (&["ord", "workspace", "add", "/tmp/ws", "--revision", ""], 5),
-        (&["ord", "config", "get", "log."], 3),
-        (&["ord", "config", "set", "log."], 3),
-        (&["ord", "config", "unset", "log."], 3),
-        (&["ord", "stash", "show", ""], 3),
-        (&["ord", "stash", "apply", ""], 3),
-        (&["ord", "stash", "pop", ""], 3),
-        (&["ord", "stash", "drop", ""], 3),
-        (&["ord", "shelve", "show", ""], 3),
-        (&["ord", "shelve", "apply", ""], 3),
-        (&["ord", "shelve", "pop", ""], 3),
-        (&["ord", "shelve", "drop", ""], 3),
+        (&["ord", "branch", "delete", ""], 3, true),
+        (&["ord", "branch", "set", "fe"], 3, false),
+        (
+            &["ord", "branch", "create", "new-br", "--revision", ""],
+            5,
+            false,
+        ),
+        (&["ord", "tag", "delete", ""], 3, true),
+        (&["ord", "tag", "set", "v1"], 3, false),
+        (&["ord", "show", ""], 2, true),
+        (&["ord", "show", "tag:"], 2, false),
+        (&["ord", "log", ""], 2, false),
+        (&["ord", "diff", "-r", ""], 3, false),
+        (&["ord", "diff", "--from", ""], 3, false),
+        (&["ord", "diff", "--to", ""], 3, false),
+        (&["ord", "evolog", "-r", ""], 3, false),
+        (&["ord", "describe", "-r", ""], 3, false),
+        (&["ord", "rebase", "-d", ""], 3, false),
+        (&["ord", "merge", ""], 2, false),
+        (&["ord", "squash", "-r", ""], 3, false),
+        (&["ord", "split", "-r", ""], 3, false),
+        (&["ord", "abandon", ""], 2, false),
+        (&["ord", "cherry-pick", ""], 2, false),
+        (&["ord", "duplicate", ""], 2, false),
+        (&["ord", "undo", "--run", ""], 3, true),
+        (&["ord", "agent", "show", ""], 3, false),
+        (&["ord", "workspace", "forget", ""], 3, true),
+        (
+            &["ord", "workspace", "add", "/tmp/ws", "--revision", ""],
+            5,
+            false,
+        ),
+        (&["ord", "config", "get", "log."], 3, true),
+        (&["ord", "config", "set", "log."], 3, false),
+        (&["ord", "config", "unset", "log."], 3, false),
+        (&["ord", "stash", "show", ""], 3, true),
+        (&["ord", "stash", "apply", ""], 3, false),
+        (&["ord", "stash", "pop", ""], 3, false),
+        (&["ord", "stash", "drop", ""], 3, false),
+        (&["ord", "shelve", "show", ""], 3, false),
+        (&["ord", "shelve", "apply", ""], 3, false),
+        (&["ord", "shelve", "pop", ""], 3, false),
+        (&["ord", "shelve", "drop", ""], 3, false),
         // Mid-line cursor positions (bash/zsh)
-        (&["ord", "sw", "main"], 1),
-        (&["ord", "branch", "del", "main"], 2),
+        (&["ord", "sw", "main"], 1, false),
+        (&["ord", "branch", "del", "main"], 2, false),
         // Fallbacks
-        (&["ord", "nonexistent", ""], 2),
-        (&["ord", "--", "status", ""], 3),
-        (&["ord", "-C", "status", ""], 3),
+        (&["ord", "nonexistent", ""], 2, true),
+        (&["ord", "--", "status", ""], 3, false),
+        (&["ord", "-C", "status", ""], 3, false),
     ];
 
-    for &(words, index) in cases {
-        assert_completion_matches_full(&mut full_cmd, words, index, cwd);
+    for &(words, index, check_shell_formatting) in cases {
+        assert_completion_matches_full(
+            &mut full_cmd,
+            &mut scoped_cache,
+            words,
+            index,
+            cwd,
+            check_shell_formatting,
+        );
     }
 }

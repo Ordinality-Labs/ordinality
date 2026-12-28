@@ -1,6 +1,7 @@
 //! Integration tests verifying semantic styling, unit formatting,
 //! `strip_ansi(colored) == plain`, paging/quiet behavior, and unchanged JSON
-//! schemas across `ord gc`, `ord doctor`, and `ord hosted`.
+//! schemas across `ord gc`, `ord doctor`, `ord hosted`, `ord absorb`, and
+//! `ord cherry-pick`.
 
 use std::fs;
 
@@ -67,7 +68,7 @@ fn hosted_preview_args(extra: &[&str]) -> Vec<String> {
 
 #[test]
 fn gc_human_output_formats_units_and_preserves_strip_ansi_parity() {
-    let ord = OrdHarness::new("gc-styling");
+    let ord = OrdHarness::shared("gc-styling");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("payload.txt"), "hello world\n".repeat(200)).unwrap();
     assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
@@ -112,7 +113,7 @@ fn gc_human_output_formats_units_and_preserves_strip_ansi_parity() {
 
 #[test]
 fn doctor_human_output_styles_orphans_respects_quiet_and_no_pager_and_preserves_json() {
-    let ord = OrdHarness::new("doctor-styling");
+    let ord = OrdHarness::shared("doctor-styling");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("tracked.txt"), b"v1\n").unwrap();
     assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
@@ -153,7 +154,7 @@ fn doctor_human_output_styles_orphans_respects_quiet_and_no_pager_and_preserves_
 
 #[test]
 fn hosted_preview_and_status_style_output_preserve_full_digest_and_json_schema() {
-    let ord = OrdHarness::new("hosted-styling");
+    let ord = OrdHarness::shared("hosted-styling");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
 
     // Unenrolled status parity.
@@ -213,4 +214,180 @@ fn hosted_preview_and_status_style_output_preserve_full_digest_and_json_schema()
         "{j_text}"
     );
     assert!(j_text.contains("\"retention_ms\":90000"), "{j_text}");
+}
+
+#[test]
+fn absorb_human_output_styles_summaries_and_preserves_json_schema() {
+    let ord = OrdHarness::new("absorb-styling");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("app.txt"), "alpha-1\nalpha-2\nalpha-3\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "commit A"]), "save A");
+    fs::write(ord.work().join("other.txt"), "other-1\nother-2\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "commit B"]), "save B");
+
+    // Modify app.txt (absorbable into commit A) and add new.txt (skipped as new_file).
+    fs::write(
+        ord.work().join("app.txt"),
+        "alpha-1\nalpha-2-fixed\nalpha-3\n",
+    )
+    .unwrap();
+    fs::write(ord.work().join("new.txt"), "brand new\n").unwrap();
+
+    let dry_plain = ord.run_in_process(["--color", "never", "absorb", "--dry-run"]);
+    let dry_colored = ord.run_in_process(["--color", "always", "absorb", "--dry-run"]);
+    assert_ok(&dry_plain, "absorb --dry-run plain");
+    assert_ok(&dry_colored, "absorb --dry-run colored");
+
+    let plain_text = text(&dry_plain.stdout);
+    let colored_text = text(&dry_colored.stdout);
+    assert!(!plain_text.contains('\x1b'), "{plain_text}");
+    assert!(colored_text.contains('\x1b'), "{colored_text}");
+    assert_eq!(strip_ansi(&colored_text), plain_text);
+    assert!(plain_text.contains("would absorb 1 hunk"), "{plain_text}");
+    assert!(plain_text.contains("skipped 1 hunk:"), "{plain_text}");
+
+    let dry_json = ord.run_in_process(["--color", "always", "absorb", "--dry-run", "--json"]);
+    assert_ok(&dry_json, "absorb --dry-run --json");
+    let dry_json_text = text(&dry_json.stdout);
+    assert!(!dry_json_text.contains('\x1b'), "{dry_json_text}");
+    assert!(
+        dry_json_text.contains("\"schema\":\"pqvcs/absorb/v1\""),
+        "{dry_json_text}"
+    );
+    assert!(
+        dry_json_text.contains("\"dry_run\":true"),
+        "{dry_json_text}"
+    );
+    assert!(
+        dry_json_text.contains("\"absorbed_hunk_count\":1"),
+        "{dry_json_text}"
+    );
+    assert!(
+        dry_json_text.contains("\"skipped_hunk_count\":1"),
+        "{dry_json_text}"
+    );
+
+    let real_colored = ord.run_in_process(["--color", "always", "absorb"]);
+    assert_ok(&real_colored, "absorb colored");
+    let real_text = text(&real_colored.stdout);
+    assert!(real_text.contains('\x1b'), "{real_text}");
+    let stripped = strip_ansi(&real_text);
+    assert!(stripped.contains("absorbed 1 hunk"), "{stripped}");
+    assert!(stripped.contains("skipped 1 hunk:"), "{stripped}");
+
+    // Remaining new.txt produces a no-op with skipped hunks.
+    let noop_plain = ord.run_in_process(["--color", "never", "absorb", "--dry-run"]);
+    let noop_colored = ord.run_in_process(["--color", "always", "absorb", "--dry-run"]);
+    assert_ok(&noop_plain, "absorb noop plain");
+    assert_ok(&noop_colored, "absorb noop colored");
+    let np = text(&noop_plain.stdout);
+    let nc = text(&noop_colored.stdout);
+    assert!(!np.contains('\x1b'), "{np}");
+    assert!(nc.contains('\x1b'), "{nc}");
+    assert_eq!(strip_ansi(&nc), np);
+    assert!(np.contains("nothing to absorb (1 hunk skipped):"), "{np}");
+}
+
+#[test]
+fn cherry_pick_human_output_styles_summaries_and_preserves_json_schema() {
+    let ord = OrdHarness::new("cherry-pick-styling");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("base.txt"), "base\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "base"]), "save base");
+
+    assert_ok(
+        &ord.run_in_process(["branch", "create", "feature"]),
+        "branch create feature",
+    );
+    assert_ok(&ord.run_in_process(["switch", "feature"]), "switch feature");
+    fs::write(ord.work().join("feat.txt"), "feature work\n").unwrap();
+    assert_ok(
+        &ord.run_in_process(["save", "-m", "feature commit"]),
+        "save feature",
+    );
+    assert_ok(&ord.run_in_process(["switch", "main"]), "switch main");
+
+    // Dry-run commit-creating cherry-pick (each run mints a fresh random ChangeId,
+    // so compare source prefix, format, and trailing wc-diff lines after stripping ANSI).
+    let dry_plain = ord.run_in_process(["--color", "never", "cherry-pick", "--dry-run", "feature"]);
+    let dry_colored =
+        ord.run_in_process(["--color", "always", "cherry-pick", "--dry-run", "feature"]);
+    assert_ok(&dry_plain, "cherry-pick --dry-run plain");
+    assert_ok(&dry_colored, "cherry-pick --dry-run colored");
+    let plain_text = text(&dry_plain.stdout);
+    let colored_text = text(&dry_colored.stdout);
+    assert!(!plain_text.contains('\x1b'), "{plain_text}");
+    assert!(colored_text.contains('\x1b'), "{colored_text}");
+    let stripped_dry = strip_ansi(&colored_text);
+    let (plain_head, plain_tail) = plain_text.split_once('\n').expect("summary line");
+    let (stripped_head, stripped_tail) = stripped_dry.split_once('\n').expect("summary line");
+    assert_eq!(stripped_tail, plain_tail);
+    let (plain_prefix, _) = plain_head
+        .split_once(" as ")
+        .expect("would cherry-pick <rev> as <chg> (<rev>)");
+    let (stripped_prefix, stripped_rest) = stripped_head
+        .split_once(" as ")
+        .expect("would cherry-pick <rev> as <chg> (<rev>)");
+    assert!(
+        plain_prefix.starts_with("would cherry-pick "),
+        "{plain_head}"
+    );
+    assert_eq!(stripped_prefix, plain_prefix);
+    assert!(stripped_rest.ends_with(')'), "{stripped_head}");
+
+    // Dry-run --no-commit cherry-pick.
+    let nc_plain = ord.run_in_process([
+        "--color",
+        "never",
+        "cherry-pick",
+        "--dry-run",
+        "--no-commit",
+        "feature",
+    ]);
+    let nc_colored = ord.run_in_process([
+        "--color",
+        "always",
+        "cherry-pick",
+        "--dry-run",
+        "--no-commit",
+        "feature",
+    ]);
+    assert_ok(&nc_plain, "cherry-pick --dry-run --no-commit plain");
+    assert_ok(&nc_colored, "cherry-pick --dry-run --no-commit colored");
+    let ncp = text(&nc_plain.stdout);
+    let ncc = text(&nc_colored.stdout);
+    assert!(!ncp.contains('\x1b'), "{ncp}");
+    assert!(ncc.contains('\x1b'), "{ncc}");
+    assert_eq!(strip_ansi(&ncc), ncp);
+    assert!(ncp.contains("would apply "), "{ncp}");
+    assert!(ncp.contains(" into working copy"), "{ncp}");
+
+    // Dry-run JSON payload must remain uncolored with unchanged schema and plain summary strings.
+    let dry_json = ord.run_in_process([
+        "--color",
+        "always",
+        "cherry-pick",
+        "--dry-run",
+        "--json",
+        "feature",
+    ]);
+    assert_ok(&dry_json, "cherry-pick --dry-run --json");
+    let dry_json_text = text(&dry_json.stdout);
+    assert!(!dry_json_text.contains('\x1b'), "{dry_json_text}");
+    assert!(
+        dry_json_text.contains("\"schema\":\"pqvcs/cherry-pick/v1\""),
+        "{dry_json_text}"
+    );
+    assert!(
+        dry_json_text.contains("\"summary\":[\"would cherry-pick "),
+        "{dry_json_text}"
+    );
+
+    // Real commit-creating cherry-pick with --color always.
+    let real_colored = ord.run_in_process(["--color", "always", "cherry-pick", "feature"]);
+    assert_ok(&real_colored, "cherry-pick colored");
+    let real_text = text(&real_colored.stdout);
+    assert!(real_text.contains('\x1b'), "{real_text}");
+    let stripped = strip_ansi(&real_text);
+    assert!(stripped.starts_with("cherry-picked "), "{stripped}");
 }

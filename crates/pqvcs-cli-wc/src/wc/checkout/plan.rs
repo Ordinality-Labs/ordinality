@@ -533,6 +533,24 @@ fn plan_to_entry(
     }
 }
 
+/// Returns whether a completed normal checkout left `WcState.records`
+/// synchronized with `to` so `WcState.base_tree` may be bound to `Some(to)`.
+///
+/// Any path in `ctx.report.left` retains its stale `from`-tree record or omits
+/// an added `to`-tree record (and is skipped by Step 5 pruning), so binding
+/// `base_tree` to `Some(to)` would cause downstream `scan` and `status` fast
+/// paths to trust diverged records.
+pub(super) fn can_bind_base_tree(
+    ctx: &super::Ctx<'_>,
+    from: &ObjectId,
+    from_empty: bool,
+    to_saw_submodule: bool,
+) -> bool {
+    !to_saw_submodule
+        && ctx.report.left.is_empty()
+        && (ctx.old.base_tree.as_ref() == Some(from) || (from_empty && ctx.old.records.is_empty()))
+}
+
 /// Applies `next_delta` onto `old` in place, updates `base_tree` and
 /// `summary_flags`, and returns an incremental [`WcStateDelta`] when any
 /// records or base-tree metadata changed.
@@ -581,6 +599,7 @@ pub(super) fn finalize_wc_state(
             deletes,
             base_tree: old.base_tree.clone(),
             summary_flags: old.summary_flags,
+            base_tree_stats: old.base_tree_stats,
         })
     }
 }

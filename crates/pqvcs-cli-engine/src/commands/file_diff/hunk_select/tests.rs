@@ -423,6 +423,130 @@ fn quit_and_eof_emit_styled_selection_summary() {
 }
 
 #[test]
+fn materialize_selected_and_remaining_share_warm_tree_cache_with_ancestor_only_reads() {
+    use pqvcs_cli_core::wc::tree::{build_tree, validate_ord_tree_budget_cached, TreeStatsIndex};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::Tree;
+    use pqvcs_kernel::store::MemoryStore;
+    use pqvcs_kernel::KernelError;
+    use std::cell::RefCell;
+
+    struct TreeReadCounter<'a> {
+        inner: &'a dyn ObjectStore,
+        tree_reads: RefCell<Vec<ObjectId>>,
+    }
+
+    impl ObjectStore for TreeReadCounter<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            let bytes = self.inner.get(id)?;
+            if Tree::decode(&bytes).is_ok() {
+                self.tree_reads.borrow_mut().push(id.clone());
+            }
+            Ok(bytes)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let alg = HashAlgorithm::Sha384;
+    let store = MemoryStore::new(alg);
+    let mut base_flat = BTreeMap::new();
+    for d1 in 0..6u8 {
+        for d2 in 0..4u8 {
+            for f in 0..2u8 {
+                let path = format!("d{d1}/s{d2}/f{f}.txt").into_bytes();
+                let content = format!("line 1 ({d1},{d2},{f})\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n");
+                let blob_id =
+                    store_file(&store, alg, content.as_bytes(), &ChunkerParams::default()).unwrap();
+                base_flat.insert(
+                    path,
+                    Entry {
+                        kind: EntryKind::File,
+                        target: blob_id,
+                    },
+                );
+            }
+        }
+    }
+    let base_tree = build_tree(&store, &base_flat).unwrap();
+
+    let target_path = b"d2/s1/f0.txt".to_vec();
+    let base_bytes = b"line 1 (2,1,0)\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n";
+    let target_bytes = b"LINE 1 (2,1,0)\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nLINE 10\n";
+    let target_blob = store_file(&store, alg, target_bytes, &ChunkerParams::default()).unwrap();
+    let mut target_flat = base_flat.clone();
+    let base_entry = base_flat.get(&target_path).unwrap().clone();
+    target_flat.insert(
+        target_path.clone(),
+        Entry {
+            kind: EntryKind::File,
+            target: target_blob,
+        },
+    );
+    let target_tree = build_tree(&store, &target_flat).unwrap();
+
+    // Pre-populate persistent TreeStatsIndex with both base_tree and target_tree root stats
+    // (simulating warm `.ord/tree-stats.cache` from prior scans/saves).
+    let mut index = TreeStatsIndex::default();
+    let mut warmup = TreeCache::new(&store);
+    validate_ord_tree_budget_cached(&mut warmup, &base_tree, b"").unwrap();
+    validate_ord_tree_budget_cached(&mut warmup, &target_tree, b"").unwrap();
+    index.insert(
+        base_tree.clone(),
+        warmup.cached_root_stats(&base_tree).unwrap(),
+    );
+    index.insert(
+        target_tree.clone(),
+        warmup.cached_root_stats(&target_tree).unwrap(),
+    );
+
+    let hunks = diff_text_hunks(base_bytes, target_bytes, 1);
+    assert_eq!(hunks.len(), 2);
+    let selection = HunkSelection {
+        files: vec![SelectedFile::TextHunks {
+            path: target_path.clone(),
+            base_bytes: base_bytes.to_vec(),
+            base_entry,
+            target_kind: EntryKind::File,
+            accepted: vec![hunks[0].clone()],
+            rejected: vec![hunks[1].clone()],
+        }],
+        aborted: false,
+    };
+
+    let counter = TreeReadCounter {
+        inner: &store,
+        tree_reads: RefCell::new(Vec::new()),
+    };
+    let mut shared_cache = TreeCache::new(&counter);
+    shared_cache.seed_stats_from_index(&index);
+
+    let selected_tree =
+        materialize_selected_tree(&mut shared_cache, &counter, alg, &base_tree, &selection)
+            .unwrap();
+    let remaining_tree =
+        materialize_remaining_tree(&mut shared_cache, &counter, alg, &target_tree, &selection)
+            .unwrap();
+
+    assert_ne!(selected_tree, base_tree);
+    assert_ne!(remaining_tree, target_tree);
+    assert_ne!(selected_tree, remaining_tree);
+    // Out of 31 total directories in each tree (62 across both), warm delta
+    // patching must read only the 3 ancestor trees per call (<= 6 total).
+    let reads = counter.tree_reads.borrow().len();
+    assert!(
+        reads <= 6,
+        "warm shared TreeCache hunk materialization should read only O(depth) ancestors, got {reads}"
+    );
+}
+
+#[test]
 fn missing_editor_error_is_deferred_until_e_and_crlf_display_has_no_x0d() {
     let before = b"alpha\r\nbeta\r\nmid\rinner\r\n";
     let after = b"alpha\r\nBETA\r\nmid\rinner\r\n";
