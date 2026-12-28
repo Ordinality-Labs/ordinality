@@ -25,14 +25,10 @@ pub(super) fn spawn_child(
     let secret_text = secret.to_text()?;
     let mut cmd = crate::executable::command_for_script(program, child_dir)
         .map_err(|e| CliError::io(Path::new(program), e))?;
-    let action = match on_scope_violation {
-        ScopeViolationAction::Revert => "revert",
-        ScopeViolationAction::Keep => "keep",
-    };
     cmd.args(operands)
         .env(AGENT_RUN_VAR, hex::encode(run))
         .env(AGENT_KEY_VAR, secret_text.as_str())
-        .env(AGENT_ON_SCOPE_VIOLATION_VAR, action);
+        .env(AGENT_ON_SCOPE_VIOLATION_VAR, on_scope_violation.as_str());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
