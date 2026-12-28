@@ -195,7 +195,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         expected_windows_ifs = {
             "windows_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_static": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
-            "windows_e5": "if: needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')",
+            "windows_e5": "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
             "windows_secondary_fault_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_secondary_fault_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_secondary_no_default_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
@@ -255,6 +255,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
         self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT"', windows_static_body)
+        for job_name in ("linux_build", "linux_secondary", "windows_build", "windows_secondary_fault_build", "windows_pr_core_build"):
+            with self.subTest(ord_build_commit_job=job_name):
+                self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(workflow_text, job_name))
 
         linux_gate = self._extract_check_workflow_job_body(workflow_text, "linux")
         self.assertIn(
@@ -680,6 +683,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
     def test_codeql_workflow_rust_target_cache_key_is_toolchain_scoped(self) -> None:
         workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")
+        analyze_rust_body = self._extract_check_workflow_job_body(workflow_text, "analyze_rust")
+        self.assertIn("ORD_BUILD_COMMIT: ci-build", analyze_rust_body.split("    steps:\n", 1)[0])
         step_match = re.search(
             r"^      - name: Restore CodeQL Rust extraction target cache\n(.*?)(?=^      - |\Z)",
             workflow_text,
