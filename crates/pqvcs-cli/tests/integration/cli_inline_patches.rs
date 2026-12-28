@@ -32,22 +32,25 @@ fn ok(out: std::process::Output, context: &str) -> String {
 
 #[test]
 fn log_patch_and_colored_stat_cover_graph_flat_root_binary_filter_and_exports() {
-    let ord = OrdHarness::new("log-patch-stat");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("log-patch-stat");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
 
     fs::write(ord.work().join("alpha.txt"), b"one\ntwo\n").unwrap();
     fs::write(ord.work().join("bin.dat"), [0u8, 1, 2, 3, 255]).unwrap();
-    ok(ord.run(["save", "-m", "initial files"]), "save initial");
+    ok(
+        ord.run_in_process(["save", "-m", "initial files"]),
+        "save initial",
+    );
 
     fs::write(ord.work().join("alpha.txt"), b"one\nTWO\nthree\n").unwrap();
     fs::write(ord.work().join("beta.txt"), b"beta line\n").unwrap();
     ok(
-        ord.run(["save", "-m", "edit alpha and add beta"]),
+        ord.run_in_process(["save", "-m", "edit alpha and add beta"]),
         "save edit",
     );
 
     // 1. `ord log -p` in graph mode prints unified diffs aligned with graph connectors.
-    let log_patch = ok(ord.run(["log", "-p"]), "log -p");
+    let log_patch = ok(ord.run_in_process(["log", "-p"]), "log -p");
     assert!(
         log_patch.contains("diff --ord a/alpha.txt b/alpha.txt"),
         "{log_patch}"
@@ -69,7 +72,10 @@ fn log_patch_and_colored_stat_cover_graph_flat_root_binary_filter_and_exports() 
     );
 
     // 2. `ord log -p --no-graph` indents patches cleanly.
-    let log_flat = ok(ord.run(["log", "-p", "--no-graph"]), "log -p --no-graph");
+    let log_flat = ok(
+        ord.run_in_process(["log", "-p", "--no-graph"]),
+        "log -p --no-graph",
+    );
     assert!(
         log_flat.contains("  diff --ord a/alpha.txt b/alpha.txt"),
         "{log_flat}"
@@ -77,7 +83,10 @@ fn log_patch_and_colored_stat_cover_graph_flat_root_binary_filter_and_exports() 
     assert!(log_flat.contains("  +TWO"), "{log_flat}");
 
     // 3. `ord log -p <path>` respects active path filters.
-    let log_filtered = ok(ord.run(["log", "-p", "beta.txt"]), "log -p beta.txt");
+    let log_filtered = ok(
+        ord.run_in_process(["log", "-p", "beta.txt"]),
+        "log -p beta.txt",
+    );
     assert!(
         log_filtered.contains("diff --ord a/beta.txt b/beta.txt"),
         "{log_filtered}"
@@ -89,7 +98,7 @@ fn log_patch_and_colored_stat_cover_graph_flat_root_binary_filter_and_exports() 
 
     // 4. `ord log --stat --color always` emits green '+' and red '-' stat bars and summary.
     let stat_colored = ok(
-        ord.run(["--color", "always", "log", "--stat"]),
+        ord.run_in_process(["--color", "always", "log", "--stat"]),
         "log --stat --color always",
     );
     assert!(
@@ -111,7 +120,7 @@ fn log_patch_and_colored_stat_cover_graph_flat_root_binary_filter_and_exports() 
 
     // 5. `ord log --stat --color never` emits plain ASCII with zero ESC bytes.
     let stat_plain = ok(
-        ord.run(["--color", "never", "log", "--stat"]),
+        ord.run_in_process(["--color", "never", "log", "--stat"]),
         "log --stat --color never",
     );
     assert!(
@@ -126,7 +135,7 @@ fn log_patch_and_colored_stat_cover_graph_flat_root_binary_filter_and_exports() 
 
     // 6. `ord log -p --color always` colors patch hunks.
     let patch_colored = ok(
-        ord.run(["--color", "always", "log", "-p", "-n", "2"]),
+        ord.run_in_process(["--color", "always", "log", "-p", "-n", "2"]),
         "log -p --color always",
     );
     assert!(
@@ -140,39 +149,42 @@ fn log_patch_and_colored_stat_cover_graph_flat_root_binary_filter_and_exports() 
 
     // 7. `ord log -p --format dot` and `--format mermaid` do not inject patch text.
     let dot_out = ok(
-        ord.run(["log", "-p", "--format", "dot"]),
+        ord.run_in_process(["log", "-p", "--format", "dot"]),
         "log -p --format dot",
     );
     assert!(dot_out.contains("digraph"), "{dot_out}");
     assert!(!dot_out.contains("diff --ord"), "{dot_out}");
 
     let mermaid_out = ok(
-        ord.run(["log", "-p", "--format", "mermaid"]),
+        ord.run_in_process(["log", "-p", "--format", "mermaid"]),
         "log -p --format mermaid",
     );
     assert!(mermaid_out.contains("flowchart TD"), "{mermaid_out}");
     assert!(!mermaid_out.contains("diff --ord"), "{mermaid_out}");
 
     // 8. `ord log --ops -p` is rejected by clap conflicts_with.
-    let conflict = ord.run(["log", "--ops", "-p"]);
+    let conflict = ord.run_in_process(["log", "--ops", "-p"]);
     assert_ne!(conflict.status.code(), Some(0));
 }
 
 #[test]
 fn evolog_stat_patch_color_binary_and_json() {
-    let ord = OrdHarness::new("evolog-patch-stat");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("evolog-patch-stat");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
 
     fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
-    ok(ord.run(["save", "-m", "base"]), "save base");
+    ok(ord.run_in_process(["save", "-m", "base"]), "save base");
 
     // Create a change with multiple predecessor-linked rewrites (text + binary).
     fs::write(ord.work().join("doc.txt"), b"line1\nline2\n").unwrap();
-    ok(ord.run(["status"]), "snapshot 1");
+    ok(ord.run_in_process(["status"]), "snapshot 1");
 
     fs::write(ord.work().join("doc.txt"), b"line1\nline2-edited\nline3\n").unwrap();
     fs::write(ord.work().join("blob.bin"), [0u8, 0xff, 0x10]).unwrap();
-    ok(ord.run(["save", "-m", "evolved change"]), "save evolved");
+    ok(
+        ord.run_in_process(["save", "-m", "evolved change"]),
+        "save evolved",
+    );
 
     let saved_rev = {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -185,7 +197,7 @@ fn evolog_stat_patch_color_binary_and_json() {
 
     // 1. Graph mode with `--stat -p`.
     let graph_out = ok(
-        ord.run(["evolog", "-r", &rev_prefix, "--stat", "-p"]),
+        ord.run_in_process(["evolog", "-r", &rev_prefix, "--stat", "-p"]),
         "evolog --stat -p",
     );
     assert!(graph_out.contains("M doc.txt   +2 -1 ++-"), "{graph_out}");
@@ -208,7 +220,7 @@ fn evolog_stat_patch_color_binary_and_json() {
 
     // 2. `--no-graph --stat -p` with `--color always` and `--color never`.
     let colored_out = ok(
-        ord.run([
+        ord.run_in_process([
             "--color",
             "always",
             "evolog",
@@ -228,7 +240,7 @@ fn evolog_stat_patch_color_binary_and_json() {
     );
 
     let plain_out = ok(
-        ord.run([
+        ord.run_in_process([
             "--color",
             "never",
             "evolog",
@@ -249,7 +261,7 @@ fn evolog_stat_patch_color_binary_and_json() {
 
     // 3. `--stat --json` includes insertions, deletions, binary, and omits patch.
     let stat_json = ok(
-        ord.run([
+        ord.run_in_process([
             "--color",
             "always",
             "evolog",
@@ -280,7 +292,7 @@ fn evolog_stat_patch_color_binary_and_json() {
 
     // 4. `-p --json` includes `patch` field alongside `status`, `path`, `insertions`, `deletions`, `binary`.
     let patch_json = ok(
-        ord.run(["evolog", "-r", &rev_prefix, "-p", "--json"]),
+        ord.run_in_process(["evolog", "-r", &rev_prefix, "-p", "--json"]),
         "evolog -p --json",
     );
     assert!(
@@ -295,15 +307,15 @@ fn evolog_stat_patch_color_binary_and_json() {
 
 #[test]
 fn op_show_and_op_diff_stat_patch_color_binary_and_json() {
-    let ord = OrdHarness::new("op-patch-stat");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("op-patch-stat");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
 
     fs::write(ord.work().join("notes.txt"), b"alpha\nbeta\n").unwrap();
-    ok(ord.run(["save", "-m", "first"]), "save first");
+    ok(ord.run_in_process(["save", "-m", "first"]), "save first");
 
     fs::write(ord.work().join("notes.txt"), b"alpha\nBETA\ngamma\n").unwrap();
     fs::write(ord.work().join("img.bin"), [0u8, 2, 4, 6]).unwrap();
-    ok(ord.run(["save", "-m", "second"]), "save second");
+    ok(ord.run_in_process(["save", "-m", "second"]), "save second");
 
     let (op_init, op_second_snapshot, op_second_save) = {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -318,7 +330,7 @@ fn op_show_and_op_diff_stat_patch_color_binary_and_json() {
 
     // 1. `ord op show <snapshot> --stat -p` (plain and colored).
     let show_plain = ok(
-        ord.run(["op", "show", &op_second_snapshot, "--stat", "-p"]),
+        ord.run_in_process(["op", "show", &op_second_snapshot, "--stat", "-p"]),
         "op show --stat -p",
     );
     assert!(
@@ -343,7 +355,7 @@ fn op_show_and_op_diff_stat_patch_color_binary_and_json() {
     assert!(!show_plain.as_bytes().contains(&0x1b), "{show_plain}");
 
     let show_colored = ok(
-        ord.run([
+        ord.run_in_process([
             "--color",
             "always",
             "op",
@@ -363,7 +375,7 @@ fn op_show_and_op_diff_stat_patch_color_binary_and_json() {
 
     // 2. `ord op show <snapshot> -p --json` (uncolored, includes patch).
     let show_json = ok(
-        ord.run([
+        ord.run_in_process([
             "--color",
             "always",
             "op",
@@ -386,7 +398,7 @@ fn op_show_and_op_diff_stat_patch_color_binary_and_json() {
 
     // 3. `ord op diff --from <init> --to <second_save> --stat -p` (plain, colored, and JSON).
     let diff_plain = ok(
-        ord.run([
+        ord.run_in_process([
             "op",
             "diff",
             "--from",
@@ -411,7 +423,7 @@ fn op_show_and_op_diff_stat_patch_color_binary_and_json() {
     assert!(!diff_plain.as_bytes().contains(&0x1b), "{diff_plain}");
 
     let diff_colored = ok(
-        ord.run([
+        ord.run_in_process([
             "--color",
             "always",
             "op",
@@ -432,7 +444,7 @@ fn op_show_and_op_diff_stat_patch_color_binary_and_json() {
     );
 
     let diff_stat_json = ok(
-        ord.run([
+        ord.run_in_process([
             "op",
             "diff",
             "--from",
@@ -453,7 +465,7 @@ fn op_show_and_op_diff_stat_patch_color_binary_and_json() {
     assert!(!diff_stat_json.contains("\"patch\":"), "{diff_stat_json}");
 
     let diff_patch_json = ok(
-        ord.run([
+        ord.run_in_process([
             "op",
             "diff",
             "--from",

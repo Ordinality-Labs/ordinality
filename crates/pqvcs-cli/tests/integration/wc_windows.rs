@@ -456,38 +456,88 @@ fn a_junction_in_a_parent_path_is_never_written_through() {
     let outside = root.parent().unwrap().join("junction-outside");
     fs::create_dir_all(&outside).unwrap();
     let link = root.join("link");
-    let output = Command::new("cmd")
-        .arg("/c")
-        .arg("mklink")
-        .arg("/J")
-        .arg(&link)
-        .arg(&outside)
-        .output()
-        .unwrap();
-    if !output.status.success() || !link.exists() {
-        println!(
-            "SKIP junction: cmd /c mklink /J failed with status {:?}",
-            output.status.code()
-        );
+    if !try_create_junction(&link, &outside) {
         return;
     }
 
     let mut map = BTreeMap::new();
     put_path(&mut map, "link/x", file(&f, b"inside"));
     let to = build_tree(f.repo.store(), &map).unwrap();
-    go(&mut f, &to);
+    let report = go(&mut f, &to);
 
     assert!(
         !outside.join("x").exists(),
         "checkout wrote through the junction"
     );
-    assert!(
-        fs::read_link(&link).is_err(),
-        "the junction itself was not replaced"
+    assert_eq!(
+        pqvcs_cli_core::helpers::classify_path(&link).unwrap(),
+        Some(pqvcs_cli_core::helpers::FsEntryKind::ReparsePoint),
+        "checkout must leave a parent junction intact"
     );
-    assert_eq!(read(&f, "link/x").unwrap(), b"inside");
+    assert_eq!(report.unmaterialized, vec![b"link/x".to_vec()]);
+    assert!(
+        matches!(
+            record_of(&f, "link/x"),
+            Some(PathState::Unmaterialized { ref reason, .. })
+                if reason.as_slice() == checkout::reason::PATH_IN_THE_WAY
+        ),
+        "expected link/x to be unmaterialized with PATH_IN_THE_WAY, got {:?}",
+        record_of(&f, "link/x")
+    );
     assert_eq!(snap(&mut f).op, None);
     assert_eq!(current_tree(&f), to);
+
+    let _ = fs::remove_dir(&link);
+}
+
+#[test]
+fn a_leaf_junction_is_preserved_and_not_rescued_or_removed() {
+    let mut f = fixture("junction-leaf");
+    let root = root(&f);
+    let outside = root.parent().unwrap().join("junction-leaf-outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), b"outside").unwrap();
+    let link = root.join("link");
+    if !try_create_junction(&link, &outside) {
+        return;
+    }
+
+    // Checkout targeting a tracked file at the leaf junction path must leave
+    // the junction intact without rescuing it as EntryKind::Symlink or
+    // unlinking it with remove_dir.
+    let mut map = BTreeMap::new();
+    put_path(&mut map, "link", file(&f, b"tracked"));
+    let to = build_tree(f.repo.store(), &map).unwrap();
+    let report = go(&mut f, &to);
+
+    assert!(
+        report.rescued.is_empty(),
+        "leaf junction must not be rescued as a symlink: {report:?}"
+    );
+    assert_eq!(report.left, vec![b"link".to_vec()]);
+    assert_eq!(
+        pqvcs_cli_core::helpers::classify_path(&link).unwrap(),
+        Some(pqvcs_cli_core::helpers::FsEntryKind::ReparsePoint),
+        "checkout must leave a leaf junction intact during replacement"
+    );
+    assert_eq!(fs::read(outside.join("secret.txt")).unwrap(), b"outside");
+
+    // Checkout removing that tracked path must also leave the junction intact.
+    let empty = build_tree(f.repo.store(), &BTreeMap::new()).unwrap();
+    let rm_report = go(&mut f, &empty);
+    assert!(
+        rm_report.removed.is_empty(),
+        "leaf junction must not be removed: {rm_report:?}"
+    );
+    assert_eq!(rm_report.left, vec![b"link".to_vec()]);
+    assert_eq!(
+        pqvcs_cli_core::helpers::classify_path(&link).unwrap(),
+        Some(pqvcs_cli_core::helpers::FsEntryKind::ReparsePoint),
+        "checkout must leave a leaf junction intact during removal"
+    );
+    assert_eq!(fs::read(outside.join("secret.txt")).unwrap(), b"outside");
+
+    let _ = fs::remove_dir(&link);
 }
 
 #[test]
