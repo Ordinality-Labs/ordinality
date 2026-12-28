@@ -7,7 +7,25 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::repo::bad;
 
-use super::is_valid_alias_ident;
+use super::{is_valid_alias_ident, LayeredPreferences, PrefKey};
+
+impl LayeredPreferences {
+    /// Effective log template aliases (`name -> value`) with local overriding global.
+    pub fn template_aliases(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (key, value) in self.global.iter() {
+            if let PrefKey::TemplateAlias(name) = key {
+                out.insert(name.clone(), value.to_owned());
+            }
+        }
+        for (key, value) in self.local.iter() {
+            if let PrefKey::TemplateAlias(name) = key {
+                out.insert(name.clone(), value.to_owned());
+            }
+        }
+        out
+    }
+}
 
 /// Maximum template alias expansion depth before failing cleanly.
 pub(crate) const MAX_TEMPLATE_ALIAS_DEPTH: usize = 16;

@@ -844,22 +844,6 @@ impl LayeredPreferences {
         out
     }
 
-    /// Effective log template aliases (`name -> value`) with local overriding global.
-    pub fn template_aliases(&self) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
-        for (key, value) in self.global.iter() {
-            if let PrefKey::TemplateAlias(name) = key {
-                out.insert(name.clone(), value.to_owned());
-            }
-        }
-        for (key, value) in self.local.iter() {
-            if let PrefKey::TemplateAlias(name) = key {
-                out.insert(name.clone(), value.to_owned());
-            }
-        }
-        out
-    }
-
     /// Configured `revset.trunk` override (Local > Global), if any.
     pub fn revset_trunk(&self) -> Option<&str> {
         self.configured_get(&PrefKey::RevsetTrunk).map(|(v, _)| v)
