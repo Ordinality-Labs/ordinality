@@ -911,6 +911,9 @@ impl App {
             KeyCode::Char('R') if self.active_tab == Tab::Log => {
                 self.open_rebase_prompt();
             }
+            KeyCode::Char('A') if self.active_tab == Tab::Log => {
+                self.preview_abandon_selected();
+            }
             KeyCode::Char('t') if self.active_tab == Tab::Conflicts => {
                 self.open_resolve_take_picker();
             }
