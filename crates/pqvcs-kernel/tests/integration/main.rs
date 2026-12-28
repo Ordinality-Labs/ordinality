@@ -42,6 +42,8 @@ mod format_doc_git;
 mod format_doc_m2;
 mod golden_chunking;
 mod golden_git;
+#[cfg(feature = "storage")]
+mod golden_loose;
 mod golden_objects;
 #[cfg(feature = "storage")]
 mod golden_pack;
