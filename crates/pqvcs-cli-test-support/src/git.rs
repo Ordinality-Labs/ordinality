@@ -71,11 +71,16 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
     }
 }
 
+mod config_cache;
 mod remote;
+
+pub use config_cache::rebase_config_cache;
 
 pub use crate::git_in_process::git_sync_in_process;
 pub use crate::git_in_process::init_default_in_process;
 pub use crate::git_in_process::isolate_git_env;
+pub use crate::git_in_process::read_loose_objects_in_process;
+pub use crate::git_in_process::read_refs_in_process_or_git;
 pub use crate::git_in_process::run_agent_in_process;
 pub use crate::git_in_process::save_in_process;
 pub use crate::git_in_process::save_message_in_process;
@@ -285,6 +290,7 @@ impl RepoTemplate {
     pub fn instantiate(&self, name: &str) -> OrdHarness {
         let ord = OrdHarness::sharing_keys(name, &self.ord);
         super::fixture::copy_dir_linking_objects(&self.ord.work(), &ord.work());
+        rebase_config_cache(&self.ord, &ord);
         ord
     }
 }

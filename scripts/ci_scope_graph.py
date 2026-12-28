@@ -182,6 +182,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "LICENSE*",
     "NOTICE",
     ".gitignore",
+    ".gitattributes",
     ".ignore",
     ".spannercgignore",
     ".mergify.yml",
@@ -310,6 +311,8 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "actions/export-gha-cache-env/*",
     "actions/restore-aws-lc-prefix/*",
     "actions/setup-ci-tools/*",
+    "scripts/agent-workflows-doc-smoke.sh",
+    "actions/setup-rust-toolchain/*",
 )
 
 # Subset of NON_SECONDARY_CI_CONFIG_PATTERNS that change workspace-wide rustfmt
