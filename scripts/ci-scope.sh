@@ -814,7 +814,8 @@ if [[ "$mode" == "check" ]]; then
         if [[ "$can_scope_secondary" == true && "$force_automation" != true && -n "$changed" ]]; then
             automation_runner="${script_dir}/automation/run_tests.py"
             if [[ -n "$py_bin" && -f "$automation_runner" ]]; then
-                if parsed_auto="$(printf '%s\n' "$changed" | "$py_bin" "$automation_runner" --paths-stdin --print-modules 2>/dev/null)"; then
+                repo_root="$(cd -- "${script_dir}/.." && pwd)"
+                if parsed_auto="$(printf '%s\n' "$changed" | PYTHONPATH="${repo_root}${PYTHONPATH:+:${PYTHONPATH}}" "$py_bin" "$automation_runner" --paths-stdin --print-modules 2>/dev/null)"; then
                     parsed_auto="${parsed_auto%$'\r'}"
                     parsed_auto="${parsed_auto%%$'\n'*}"
                     if [[ -n "$parsed_auto" && "$parsed_auto" =~ ^[A-Za-z0-9_,]+$ && ${#parsed_auto} -le 4096 ]]; then
