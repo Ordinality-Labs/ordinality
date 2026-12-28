@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -9,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts import check_file_size_ratchet as _check_file_size_ratchet
 
@@ -52,6 +55,28 @@ class FileSizeRatchetTests(unittest.TestCase):
             encoding="utf-8",
         )
         return baseline
+
+    def _run_cli(
+        self,
+        argv: list[str],
+        env_overrides: dict[str, str | None] | None = None,
+    ) -> tuple[int, str, str]:
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            if env_overrides is not None:
+                updates = {k: v for k, v in env_overrides.items() if v is not None}
+                removals = [k for k, v in env_overrides.items() if v is None]
+                stack.enter_context(mock.patch.dict(os.environ, updates, clear=False))
+                for key in removals:
+                    os.environ.pop(key, None)
+            stack.enter_context(contextlib.redirect_stdout(stdout_buf))
+            stack.enter_context(contextlib.redirect_stderr(stderr_buf))
+            try:
+                returncode = self.mod.main(argv)
+            except SystemExit as exc:
+                returncode = exc.code if isinstance(exc.code, int) else 1
+        return returncode, stdout_buf.getvalue(), stderr_buf.getvalue()
 
     def test_repo_tree_passes_ratchet_with_check_slack(self) -> None:
         result = subprocess.run(
@@ -194,50 +219,35 @@ class FileSizeRatchetTests(unittest.TestCase):
             self._write_baseline(root, {}, {})
 
             for ci_var in ("CI", "GITHUB_ACTIONS"):
-                env = {
-                    k: v
-                    for k, v in os.environ.items()
-                    if k not in ("CI", "GITHUB_ACTIONS")
+                env_overrides: dict[str, str | None] = {
+                    "CI": None,
+                    "GITHUB_ACTIONS": None,
+                    ci_var: "true",
                 }
-                env[ci_var] = "true"
-                rejected = subprocess.run(
+                rejected_rc, _, rejected_stderr = self._run_cli(
                     [
-                        sys.executable,
-                        "-S",
-                        str(SCRIPT_PATH),
                         "--root",
                         str(root),
                         "--check-slack",
                         "--slack-tolerance",
                         "5",
                     ],
-                    cwd=REPO_ROOT,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                    env_overrides=env_overrides,
                 )
-                self.assertEqual(rejected.returncode, 2)
-                self.assertIn("forbidden in CI", rejected.stderr)
+                self.assertEqual(rejected_rc, 2)
+                self.assertIn("forbidden in CI", rejected_stderr)
 
-                allowed_zero = subprocess.run(
+                allowed_rc, _, allowed_stderr = self._run_cli(
                     [
-                        sys.executable,
-                        "-S",
-                        str(SCRIPT_PATH),
                         "--root",
                         str(root),
                         "--check-slack",
                         "--slack-tolerance",
                         "0",
                     ],
-                    cwd=REPO_ROOT,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                    env_overrides=env_overrides,
                 )
-                self.assertEqual(allowed_zero.returncode, 0, allowed_zero.stderr)
+                self.assertEqual(allowed_rc, 0, allowed_stderr)
 
     def test_rejects_new_synthetic_production_file_over_1000_lines(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -352,23 +362,10 @@ class FileSizeRatchetTests(unittest.TestCase):
             self.assertIn(missing_prod, joined_tol)
 
             # CLI failure recommends --tighten-baseline, not --write-baseline.
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    "-S",
-                    str(SCRIPT_PATH),
-                    "--root",
-                    str(root),
-                    "--check-slack",
-                ],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 1)
-            self.assertIn("--tighten-baseline", proc.stderr)
-            self.assertNotIn("--write-baseline", proc.stderr)
+            rc, _, stderr = self._run_cli(["--root", str(root), "--check-slack"])
+            self.assertEqual(rc, 1)
+            self.assertIn("--tighten-baseline", stderr)
+            self.assertNotIn("--write-baseline", stderr)
 
     def test_tighten_baseline_only_lowers_caps_and_prunes_stale_entries(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -398,21 +395,8 @@ class FileSizeRatchetTests(unittest.TestCase):
             self._write_lines(root / shrank_test, 1320)
             self._write_lines(root / new_oversized_test, 1050)
 
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    "-S",
-                    str(SCRIPT_PATH),
-                    "--root",
-                    str(root),
-                    "--tighten-baseline",
-                ],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
+            rc, _, stderr = self._run_cli(["--root", str(root), "--tighten-baseline"])
+            self.assertEqual(rc, 0, stderr)
 
             updated = json.loads(baseline.read_text(encoding="utf-8"))
             self.assertEqual(updated["allowlist"], {shrank_prod: 1180, grew_prod: 1200})
@@ -469,79 +453,51 @@ class FileSizeRatchetTests(unittest.TestCase):
             self._write_baseline(root, {}, {})
 
             for flag in ("--write-baseline", "--tighten-baseline"):
-                result = subprocess.run(
+                rc, _, stderr = self._run_cli(
                     [
-                        sys.executable,
-                        "-S",
-                        str(SCRIPT_PATH),
                         "--root",
                         str(root),
                         flag,
                         "crates/demo/src/lib.rs",
-                    ],
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                    ]
                 )
-                self.assertEqual(result.returncode, 2)
-                self.assertIn(f"{flag} cannot be combined with explicit path arguments", result.stderr)
+                self.assertEqual(rc, 2)
+                self.assertIn(f"{flag} cannot be combined with explicit path arguments", stderr)
 
-            both = subprocess.run(
+            both_rc, _, _ = self._run_cli(
                 [
-                    sys.executable,
-                    "-S",
-                    str(SCRIPT_PATH),
                     "--root",
                     str(root),
                     "--write-baseline",
                     "--tighten-baseline",
-                ],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                check=False,
+                ]
             )
-            self.assertEqual(both.returncode, 2)
+            self.assertEqual(both_rc, 2)
 
-            neg = subprocess.run(
+            neg_rc, _, _ = self._run_cli(
                 [
-                    sys.executable,
-                    "-S",
-                    str(SCRIPT_PATH),
                     "--root",
                     str(root),
                     "--check-slack",
                     "--slack-tolerance",
                     "-1",
-                ],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                check=False,
+                ]
             )
-            self.assertEqual(neg.returncode, 2)
+            self.assertEqual(neg_rc, 2)
 
     def test_scoped_missing_path_exits_nonzero(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self._write_baseline(root, {}, {})
-            result = subprocess.run(
+            rc, _, stderr = self._run_cli(
                 [
-                    sys.executable,
-                    "-S",
-                    str(SCRIPT_PATH),
                     "--root",
                     str(root),
                     "crates/demo/src/missing.rs",
-                ],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                check=False,
+                ]
             )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("path not found", result.stderr)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("path not found", stderr)
 
     def test_count_inline_test_lines_ignores_non_module_cfg_test_and_literals(self) -> None:
         src = (
@@ -712,6 +668,84 @@ class FileSizeRatchetTests(unittest.TestCase):
             )
             res_after = self.mod.check_ratchet(root, baseline, check_slack=True)
             self.assertEqual(res_after.all_violations, [])
+
+    def test_inline_test_prefilter_skips_lexer_for_non_inline_modules(self) -> None:
+        fn_only = (
+            "pub fn helper() -> usize { 1 }\n"
+            "#[cfg(test)]\n"
+            "pub fn test_only_helper() -> usize { 2 }\n"
+            "const NOTE: &str = \"mod\";\n"
+        )
+        external_mod = (
+            "pub fn prod() -> usize { 1 }\n"
+            "#[cfg(test)]\n"
+            "mod tests;\n"
+        )
+        inline_mod = (
+            "pub fn prod() -> usize { 1 }\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn ok() {}\n"
+            "}\n"
+        )
+        pub_crate_inline_mod = (
+            "pub fn prod() -> usize { 1 }\n"
+            "#[cfg(all(unix, test))]\n"
+            "pub(crate) mod unix_tests {\n"
+            "    #[test]\n"
+            "    fn ok() {}\n"
+            "}\n"
+        )
+
+        with mock.patch.object(
+            self.mod,
+            "_tokenize_rust",
+            wraps=self.mod._tokenize_rust,
+        ) as tokenize_spy:
+            self.assertEqual(self.mod.count_inline_test_lines(fn_only), 0)
+            self.assertEqual(self.mod.count_inline_test_lines(external_mod), 0)
+            self.assertEqual(tokenize_spy.call_count, 0)
+
+            self.assertEqual(self.mod.count_inline_test_lines(inline_mod), 5)
+            self.assertEqual(self.mod.count_inline_test_lines(pub_crate_inline_mod), 5)
+            self.assertEqual(tokenize_spy.call_count, 2)
+
+    def test_iter_source_files_matches_pathlib_relative_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tracked_files = [
+                "crates/alpha/src/lib.rs",
+                "crates/alpha/src/nested/mod.rs",
+                "crates/alpha/src/nested/tests.rs",
+                "crates/alpha/tests/integration.rs",
+                "sidecars/tui/src/ui.rs",
+                "scripts/tool.py",
+                "scripts/automation/test_tool.py",
+                "docs/prototypes/app.js",
+                ".opencode/plugin/entire.ts",
+            ]
+            ignored_files = [
+                "crates/alpha/target/src/ignored.rs",
+                "scripts/__pycache__/ignored.py",
+                "editors/vscode/node_modules/pkg/index.js",
+                "crates/alpha/.git/src/ignored.rs",
+                "crates/alpha/build.rs",
+                "README.md",
+            ]
+            for rel in (*tracked_files, *ignored_files):
+                self._write_lines(root / rel, 3)
+
+            actual = self.mod.iter_source_files(root)
+            resolved_root = root.resolve()
+            expected: list[tuple[str, Path, str]] = []
+            for rel in sorted(tracked_files):
+                full = resolved_root / rel
+                category = self.mod.classify_source(rel)
+                assert category is not None
+                expected.append((rel, full, category))
+
+            self.assertEqual(actual, expected)
 
 
 if __name__ == "__main__":

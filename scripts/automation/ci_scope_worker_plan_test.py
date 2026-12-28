@@ -12,16 +12,40 @@ GRAPH_HELPER = ROOT / "scripts" / "ci-scope-graph.py"
 
 
 class CiScopeWorkerPlanMixin:
-    def _run_worker_plan(self, paths_text: str) -> list[str]:
-        proc = subprocess.run(
-            [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT), "--worker-plan"],
-            input=paths_text,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        return [line.rstrip("\r") for line in proc.stdout.splitlines()]
+    def _run_worker_plan(
+        self, paths_text: str, *, use_subprocess: bool = False
+    ) -> list[str]:
+        if use_subprocess:
+            proc = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT), "--worker-plan"],
+                input=paths_text,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            return [line.rstrip("\r") for line in proc.stdout.splitlines()]
+
+        graph_mod = self._ci_scope_graph
+        graph = self._workspace_graph
+        raw_paths = paths_text.splitlines()
+        lanes = graph_mod.classify_secondary_lanes_for_graph(graph, raw_paths)
+        action_lanes = graph_mod.classify_action_lanes_for_graph(graph, raw_paths)
+        lines = [
+            *(f"{key}={'true' if lanes[key] else 'false'}" for key in ("fault", "no_default", "e5", "doctest")),
+            *(f"{key}={'true' if action_lanes[key] else 'false'}" for key in ("sign_action", "verify_proof_action")),
+        ]
+        plan = graph_mod.compute_worker_plan(ROOT, raw_paths)
+        lines.append(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
+        if not plan.fail_closed:
+            clippy_no_default = graph_mod.classify_no_default_clippy(
+                ROOT, raw_paths, graph=graph
+            )
+            lines.append(f"CLIPPY_NO_DEFAULT={'1' if clippy_no_default else '0'}")
+            lines.extend(f"CRATE={crate}" for crate in plan.crates)
+            lines.extend(f"EXISTING={item}" for item in plan.existing_files)
+            lines.extend(f"WILDCARD={item}" for item in plan.wildcard_files)
+        return lines
 
     def test_worker_plan_scoped_crate_and_allowlist_files(self) -> None:
         # 1. Scoped single-crate edit + non-Rust allowlist file outside fault/no_default closures.
@@ -47,8 +71,10 @@ class CiScopeWorkerPlanMixin:
             ["WILDCARD=crates/pqvcs-server-ops/src/lib.rs"],
         )
 
-        # 2. Scoped edit inside fault and no_default closures.
-        kernel_lines = self._run_worker_plan("crates/pqvcs-kernel/src/lib.rs\n")
+        # 2. Scoped edit inside fault and no_default closures (CLI subprocess contract check).
+        kernel_lines = self._run_worker_plan(
+            "crates/pqvcs-kernel/src/lib.rs\n", use_subprocess=True
+        )
         self.assertIn("fault=true", kernel_lines)
         self.assertIn("no_default=true", kernel_lines)
         self.assertIn("e5=false", kernel_lines)
@@ -88,7 +114,9 @@ class CiScopeWorkerPlanMixin:
             ("unknown_crate", "crates/does-not-exist/src/lib.rs\n"),
         ):
             with self.subTest(case=label):
-                fc_lines = self._run_worker_plan(payload)
+                fc_lines = self._run_worker_plan(
+                    payload, use_subprocess=(label == "fail_closed_pattern")
+                )
                 self.assertIn("fault=true", fc_lines)
                 self.assertIn("no_default=true", fc_lines)
                 self.assertIn("e5=true", fc_lines)
@@ -255,8 +283,11 @@ class CiScopeWorkerPlanMixin:
             "actions/setup-rust-toolchain/action.yml",
             ".gitattributes",
         ):
+            use_subproc = sample_path == "scripts/check_fmt.py"
             with self.subTest(cli_worker_plan_path=sample_path):
-                cli_standalone = self._run_worker_plan(f"{sample_path}\n")
+                cli_standalone = self._run_worker_plan(
+                    f"{sample_path}\n", use_subprocess=use_subproc
+                )
                 self.assertIn("FAIL_CLOSED=0", cli_standalone)
                 self.assertIn("fault=false", cli_standalone)
                 self.assertIn("no_default=false", cli_standalone)
@@ -265,7 +296,8 @@ class CiScopeWorkerPlanMixin:
                 self.assertEqual([ln for ln in cli_standalone if ln.startswith("CRATE=")], [])
 
                 cli_mixed = self._run_worker_plan(
-                    f"crates/pqvcs-bench/src/lib.rs\n{sample_path}\n"
+                    f"crates/pqvcs-bench/src/lib.rs\n{sample_path}\n",
+                    use_subprocess=use_subproc,
                 )
                 self.assertIn("FAIL_CLOSED=0", cli_mixed)
                 self.assertIn("fault=false", cli_mixed)
