@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::display::escape_ascii;
+use pqvcs_cli_core::wc::portable::Normalization;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
@@ -37,7 +38,7 @@ pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 #[doc(hidden)]
 pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "8");
+    line(&mut out, "format", "9");
     line(
         &mut out,
         "version",
@@ -72,6 +73,11 @@ pub fn render_cache(cache: &Cache) -> String {
     );
     line(&mut out, "symlinks", bool_text(cache.config.symlinks));
     line(&mut out, "ignorecase", bool_text(cache.config.ignorecase));
+    line(
+        &mut out,
+        "normalization",
+        cache.config.normalization.as_str(),
+    );
     line(&mut out, "name", &render_option_bytes(&cache.config.name));
     line(&mut out, "email", &render_option_bytes(&cache.config.email));
     line(
@@ -270,6 +276,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut eol = None;
     let mut symlinks = None;
     let mut ignorecase = None;
+    let mut normalization = None;
     let mut name = None;
     let mut email = None;
     let mut editor = None;
@@ -309,7 +316,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "8")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "9")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "git_dir" => {
@@ -320,6 +327,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "eol" => set_once(&mut eol, parse_cache_eol(value)?)?,
             "symlinks" => set_once(&mut symlinks, parse_cache_bool(value)?)?,
             "ignorecase" => set_once(&mut ignorecase, parse_cache_bool(value)?)?,
+            "normalization" => set_once(&mut normalization, parse_cache_normalization(value)?)?,
             "name" => set_once(&mut name, parse_option_bytes(value)?)?,
             "email" => set_once(&mut email, parse_option_bytes(value)?)?,
             "editor" => set_once(&mut editor, parse_option_bytes(value)?)?,
@@ -414,6 +422,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             eol: eol?,
             symlinks: symlinks?,
             ignorecase: ignorecase?,
+            normalization: normalization?,
             name: name?,
             email: email?,
             editor: editor?,
@@ -480,6 +489,16 @@ fn parse_cache_bool(value: &str) -> Option<bool> {
     match value {
         "true" => Some(true),
         "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Parses a cached ref-volume normalization rule.
+fn parse_cache_normalization(value: &str) -> Option<Normalization> {
+    match value {
+        "none" => Some(Normalization::None),
+        "canonical" => Some(Normalization::Canonical),
+        "hfs" => Some(Normalization::Hfs),
         _ => None,
     }
 }
