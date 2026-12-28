@@ -113,12 +113,22 @@ export interface EvologData {
   entries: EvologEntry[];
 }
 
+export interface ResolveSideSummary {
+  role: string;
+  label: string;
+  kind: string;
+  detail?: string | null;
+}
+
 export interface ResolveConflict {
   path: string;
   kind: string;
   origin?: string | null;
   modified?: boolean;
   modified_on_disk?: boolean;
+  multi_sided?: boolean;
+  hunk_count?: number | null;
+  sides?: ResolveSideSummary[];
   current?: string | null;
   base?: string | null;
   other?: string | null;
@@ -130,6 +140,66 @@ export interface ResolveListData {
   revision: string;
   is_working_copy: boolean;
   conflicts: ResolveConflict[];
+}
+
+export interface ResolveExtractData {
+  schema: string;
+  mode: string;
+  revision: string;
+  is_working_copy: boolean;
+  path: string;
+  side: string;
+  destination: string;
+  kind: string;
+}
+
+export interface ResolveActionDetail {
+  path: string;
+  action: string;
+}
+
+export type ResolveAppliedEntry = ResolveActionDetail;
+
+export interface ResolveReplayConflict {
+  revision: string;
+  paths: string[];
+}
+
+export interface CheckoutSummary {
+  written: number;
+  removed: number;
+  rescued: number;
+  unmaterialized: number;
+  pending: number;
+}
+
+export interface DryRunWcChange {
+  action: string;
+  path: string;
+}
+
+export interface DryRunWcSummary {
+  total: number;
+  revert: number;
+  remove: number;
+  restore: number;
+}
+
+export interface ResolveApplyData {
+  schema: string;
+  mode: string;
+  dry_run: boolean;
+  revision: string;
+  is_working_copy: boolean;
+  op_id?: string | null;
+  resolved_revision: string;
+  created_revisions: string[];
+  resolved: ResolveAppliedEntry[];
+  replayed_descendants?: number;
+  replay_conflicts?: ResolveReplayConflict[];
+  checkout?: CheckoutSummary | null;
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
 }
 
 export interface AgentRunSummary {
@@ -292,24 +362,16 @@ export interface RebaseData {
   conflicts: number;
 }
 
-export interface DryRunWcChange {
-  action: string;
-  path: string;
-}
-
-export interface DryRunWcSummary {
-  total: number;
-  revert: number;
-  remove: number;
-  restore: number;
-}
-
-export interface CheckoutSummary {
-  written: number;
-  removed: number;
-  rescued: number;
-  unmaterialized: number;
-  pending: number;
+export interface RestoreData {
+  schema: string;
+  dry_run: boolean;
+  op_id?: string | null;
+  from: string;
+  working_copy?: string | null;
+  paths: string[];
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
+  checkout?: CheckoutSummary;
 }
 
 export interface UndoOpData {
@@ -337,43 +399,96 @@ export interface RedoData {
   checkout?: CheckoutSummary;
 }
 
-export interface RestoreData {
+export interface StashEntry {
+  index?: number;
+  name: string;
+  label?: string;
+  op_id?: string;
+  revision?: string;
+  change_id?: string;
+  message: string;
+  time: number;
+  legacy: boolean;
+}
+
+export interface StashListData {
+  stashes: StashEntry[];
+}
+
+export interface StashPushData {
+  op_id?: string;
+  revision?: string;
+  change_id?: string;
+  dry_run: boolean;
+  name?: string;
+  message?: string;
+}
+
+export interface StashApplyData {
+  label: string;
+  dry_run: boolean;
+  dropped: boolean;
+  conflicts: string[];
+  name?: string;
+}
+
+export interface StashDropData {
+  label: string;
+  dry_run: boolean;
+  dropped: boolean;
+  name?: string;
+}
+
+export interface AbandonConflict {
+  revision?: string | null;
+  paths: string[];
+}
+
+export interface AbandonData {
   schema: string;
   dry_run: boolean;
   op_id?: string | null;
-  from: string;
-  working_copy?: string | null;
-  paths: string[];
-  working_copy_changes?: DryRunWcChange[];
-  working_copy_summary?: DryRunWcSummary;
-  checkout?: CheckoutSummary;
+  abandoned_count: number;
+  replayed_descendants: number;
+  conflicts: AbandonConflict[];
 }
 
-export interface ResolveActionDetail {
+export interface ShowFileEntry {
   path: string;
-  action: string;
+  change: string;
+  before_kind?: string | null;
+  after_kind?: string | null;
+  binary: boolean;
+  insertions?: number | null;
+  deletions?: number | null;
+  old_path?: string;
+  similarity?: number;
+  patch?: string | null;
 }
 
-export interface ResolveReplayConflict {
-  revision: string;
-  paths: string[];
+export interface ShowSummary {
+  files: number;
+  insertions: number;
+  deletions: number;
 }
 
-export interface ResolveApplyData {
-  schema: string;
-  mode: string;
-  dry_run: boolean;
+export interface ShowData {
+  change_id: string;
   revision: string;
-  is_working_copy: boolean;
-  op_id?: string | null;
-  resolved_revision: string;
-  created_revisions: string[];
-  replayed_descendants?: number;
-  replay_conflicts?: ResolveReplayConflict[];
-  resolved: ResolveActionDetail[];
-  working_copy_changes?: DryRunWcChange[];
-  working_copy_summary?: DryRunWcSummary;
-  checkout?: CheckoutSummary | null;
+  parents: string[];
+  time: string;
+  time_ms: number;
+  signer: string;
+  signer_key_id?: string | null;
+  agent_run?: string | null;
+  tag?: string | null;
+  branches: string[];
+  tags: string[];
+  description: string;
+  from?: string | null;
+  to: string;
+  files: ShowFileEntry[];
+  summary: ShowSummary;
 }
 
 export interface OpGitSync {
