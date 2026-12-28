@@ -214,10 +214,9 @@ fn reachable_children_from_view(
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashMap<ObjectId, Vec<ObjectId>>, CliError> {
     let mut seeds: Vec<ObjectId> = Vec::new();
-    seeds.push(view.working_copy.clone());
+    seeds.extend(view.all_working_copies().map(|(_, id)| id.clone()));
     seeds.extend(view.branches().iter().map(|(_, id)| id.clone()));
     seeds.extend(view.tags().iter().map(|(_, id)| id.clone()));
-    seeds.extend(view.workspaces().iter().map(|(_, id)| id.clone()));
     let all = ancestors_of_parents(store, seeds, cache)?;
     let mut children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for rev in &all {
