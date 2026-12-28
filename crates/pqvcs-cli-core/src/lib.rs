@@ -21,6 +21,8 @@
 pub mod diag;
 pub(crate) mod diagnostic;
 pub mod display;
+#[cfg(test)]
+mod display_tests;
 pub mod env;
 pub mod error;
 pub mod executable;
