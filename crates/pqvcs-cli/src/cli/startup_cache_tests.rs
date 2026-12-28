@@ -9,12 +9,12 @@ use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use super::{
-    expand_cli_aliases_with_state, load_ui_preferences, run_in_process, StartupPrefsMode,
-    StartupState,
+    dispatch, expand_cli_aliases_with_state, load_ui_preferences, match_fast_path, run_in_process,
+    startup_prefs_mode, StartupPrefsMode, StartupState,
 };
 use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigSetArgs};
 use crate::commands::OutputBuffer;
-use crate::term::ColorChoice;
+use crate::term::{ColorChoice, TimePref};
 
 struct TempDir(std::path::PathBuf);
 
@@ -350,4 +350,173 @@ fn global_only_startup_mode_skips_repo_discovery_and_reads_global_prefs() {
         "GlobalOnly mode should load global user preferences and ignore repo-local preferences"
     );
     assert!(startup.resolved_ctx.is_some());
+}
+
+#[test]
+fn gated_commands_skip_eager_prefs_while_config_list_and_styled_commands_keep_them() {
+    let parse_mode = |args: &[&str]| {
+        let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let cli = dispatch::parse_cli_from(&os_args).unwrap();
+        startup_prefs_mode(&cli.command)
+    };
+    assert_eq!(
+        parse_mode(&["ord", "config", "get", "format"]),
+        StartupPrefsMode::None
+    );
+    assert_eq!(
+        parse_mode(&["ord", "config", "set", "max_new_file_size", "1048576"]),
+        StartupPrefsMode::None
+    );
+    assert_eq!(
+        parse_mode(&["ord", "config", "unset", "max_new_file_size"]),
+        StartupPrefsMode::None
+    );
+    assert_eq!(
+        parse_mode(&["ord", "config", "path"]),
+        StartupPrefsMode::None
+    );
+    assert_eq!(
+        parse_mode(&["ord", "config", "list"]),
+        StartupPrefsMode::Repository
+    );
+    assert_eq!(parse_mode(&["ord", "status"]), StartupPrefsMode::Repository);
+    assert_eq!(parse_mode(&["ord", "log"]), StartupPrefsMode::Repository);
+
+    let fast_mode = |args: &[&str]| {
+        let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        match_fast_path(&os_args)
+            .expect("should match fast path")
+            .startup_prefs_mode()
+    };
+    assert_eq!(
+        fast_mode(&["config", "get", "format"]),
+        StartupPrefsMode::None
+    );
+    assert_eq!(fast_mode(&["config", "path"]), StartupPrefsMode::None);
+    assert_eq!(fast_mode(&["config", "list"]), StartupPrefsMode::Repository);
+    assert_eq!(fast_mode(&["status"]), StartupPrefsMode::Repository);
+
+    let dir = TempDir::new("gated-prefs");
+    let cfg_home = dir.0.join("cfg");
+    fs::create_dir_all(&cfg_home).unwrap();
+    let mut env = EnvGuard::new();
+    env.set("ORD_CONFIG_HOME", &cfg_home);
+
+    let repo_root = dir.0.join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    let repo = Repo::init(&repo_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let repo_dir = repo.dir().to_path_buf();
+    drop(repo);
+
+    // Corrupt local preferences must not break gated storage-config commands,
+    // while `config list` must still report the corrupt preference file.
+    fs::write(local_preferences_path(&repo_dir), "corrupt pref line\n").unwrap();
+
+    let get_out = run_in_process(&repo_root, ["config", "get", "format"]);
+    assert_eq!(
+        get_out.exit_code,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&get_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&get_out.stdout).trim(), "1");
+
+    let path_out = run_in_process(&repo_root, ["config", "path"]);
+    assert_eq!(path_out.exit_code, 0);
+
+    let set_out = run_in_process(
+        &repo_root,
+        ["config", "set", "max_new_file_size", "2097152"],
+    );
+    assert_eq!(
+        set_out.exit_code,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&set_out.stderr)
+    );
+
+    let unset_out = run_in_process(&repo_root, ["config", "unset", "max_new_file_size"]);
+    assert_eq!(
+        unset_out.exit_code,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&unset_out.stderr)
+    );
+
+    let list_out = run_in_process(&repo_root, ["config", "list"]);
+    assert_ne!(
+        list_out.exit_code, 0,
+        "ord config list must still report corrupt preference files"
+    );
+}
+
+#[test]
+fn styled_commands_still_honor_ui_preferences_and_aliases_reuse_cached_context() {
+    let dir = TempDir::new("ui-prefs-and-alias");
+    let cfg_home = dir.0.join("cfg");
+    fs::create_dir_all(&cfg_home).unwrap();
+    let mut env = EnvGuard::new();
+    env.set("ORD_CONFIG_HOME", &cfg_home);
+
+    let repo_root = dir.0.join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    let repo = Repo::init(&repo_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let repo_dir = repo.dir().to_path_buf();
+    drop(repo);
+
+    fs::write(
+        local_preferences_path(&repo_dir),
+        "ui.color = always\nui.pager = never\nui.time = utc\nalias.fmt = config get format\n",
+    )
+    .unwrap();
+
+    let startup = load_ui_preferences(Some(&repo_root), &[], None);
+    assert_eq!(startup.ui_prefs.color, Some(ColorChoice::Always));
+    assert_eq!(startup.ui_prefs.pager.as_deref(), Some("never"));
+    assert_eq!(startup.ui_prefs.time, Some(TimePref::Utc));
+
+    let list_out = run_in_process(&repo_root, ["config", "list"]);
+    assert_eq!(
+        list_out.exit_code,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&list_out.stdout).contains("\x1b["),
+        "ord config list must honor ui.color = always"
+    );
+
+    // Alias expanding to a gated command still reuses cached StartupState context.
+    let mut state = StartupState::new(Some(&repo_root));
+    let expanded = expand_cli_aliases_with_state(
+        &mut state,
+        vec![OsString::from("ord"), OsString::from("fmt")],
+    )
+    .unwrap();
+    assert_eq!(
+        expanded,
+        vec![
+            OsString::from("ord"),
+            OsString::from("config"),
+            OsString::from("get"),
+            OsString::from("format"),
+        ]
+    );
+    let cached_ctx = state
+        .take_matching_context(&[], None)
+        .expect("alias-cached context should be available for gated command");
+    assert_eq!(
+        cached_ctx.discover_repo_dir().unwrap().as_deref(),
+        Some(repo_dir.as_path())
+    );
+
+    let alias_out = run_in_process(&repo_root, ["fmt"]);
+    assert_eq!(
+        alias_out.exit_code,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&alias_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&alias_out.stdout).trim(), "1");
 }

@@ -248,7 +248,7 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
     fs::write(ord.join("lock"), b"").unwrap();
     fs::write(ord.join("oplog"), b"").unwrap();
 
-    let administrators = builtin_administrators_sid().unwrap();
+    let administrators = crate::windows_owner::builtin_administrators_sid().unwrap();
     let paths = [
         ord.clone(),
         ord.join("config"),
