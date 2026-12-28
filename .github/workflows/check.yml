@@ -369,7 +369,11 @@ jobs:
       - name: Lint and render appliance Helm chart
         run: |
           set -euo pipefail
-          helm lint deploy/helm/ordinality-appliance --set postgres.password=ci-lint-placeholder
+          if helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder >/dev/null 2>&1; then
+            echo "Expected missing Helm license configuration to fail rendering" >&2
+            exit 1
+          fi
           helm lint deploy/helm/ordinality-appliance \
             --set postgres.password=ci-lint-placeholder \
             --set license.existingSecret=ci-vendor-license
