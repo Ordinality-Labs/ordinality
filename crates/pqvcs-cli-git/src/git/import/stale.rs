@@ -204,13 +204,13 @@ fn has_pending_import_inner(
     let mut fast_fallback = None;
     match fast_files_state_with_mapping(
         repo,
-        &git_dirs.git_dir,
-        &git_dirs.common_dir,
+        &git_dirs,
         bridge.object_format,
+        None,
         mapping_ref,
         effective_sync,
     ) {
-        FastFilesRead::State(state) => {
+        FastFilesRead::State { state, .. } => {
             return Ok(state_is_stale(repo, &state, effective_sync));
         }
         FastFilesRead::Fallback {
