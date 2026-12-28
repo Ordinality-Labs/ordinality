@@ -22,6 +22,8 @@ mod fast_path;
 #[cfg(test)]
 mod fast_path_tests;
 mod help;
+#[cfg(test)]
+mod help_topic_tests;
 mod in_process;
 mod metadata;
 #[cfg(test)]
@@ -53,6 +55,7 @@ use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::branch::{self, BranchArgs};
 use crate::commands::bugreport::{self, BugreportArgs};
+use crate::commands::clean::{self, CleanArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand};
 use crate::commands::describe::{self, DescribeArgs};
@@ -68,6 +71,7 @@ use crate::commands::init::{self, InitArgs};
 use crate::commands::key::{self, KeyCommand};
 use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
+use crate::commands::merge_rehearsal;
 use crate::commands::op::{self, OpCommand};
 use crate::commands::pr::{self, PrCommand};
 use crate::commands::pr_check;
@@ -93,15 +97,15 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
-use crate::commands::{cherry_pick, CherryPickArgs};
+use crate::commands::{cherry_pick, revert, CherryPickArgs, RevertArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
 
-use self::help::{
-    help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
-};
+#[cfg(test)]
+use self::help::help_topic_text;
+use self::help::{CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT};
 
 /// Global options accepted before or after any `ord` subcommand.
 #[derive(Debug, Default, PartialEq, Eq, Args)]
@@ -250,10 +254,15 @@ enum Command {
     /// Replay revisions linearly onto the active branch or working copy.
     #[command(name = "cherry-pick", visible_alias = "pick")]
     CherryPick(CherryPickArgs),
+    /// Create inverse commits that undo the changes of one or more revisions.
+    #[command(visible_alias = "backout")]
+    Revert(RevertArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
+    /// Preview or remove ignored and oversized untracked artifacts from the working copy.
+    Clean(CleanArgs),
     /// Park and reapply uncommitted working-copy edits as named local shelves.
     #[command(subcommand)]
     Shelve(ShelveCommand),
@@ -278,7 +287,7 @@ enum Command {
     Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
-    /// Check local environment, repository health, stranded work, and stale locks (read-only).
+    /// Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix).
     Doctor(DoctorArgs),
     /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
@@ -479,11 +488,16 @@ fn run_with_sinks(
         Command::Split(a) => split::split(a, &ctx),
         Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
+        Command::Merge(a) if a.from_rehearsal.is_some() => {
+            merge_rehearsal::merge_from_rehearsal(a, &ctx)
+        }
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
+        Command::Revert(a) => revert::revert(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
+        Command::Clean(a) => clean::clean(a, &ctx),
         Command::Shelve(command) => shelve::shelve(command, &ctx),
         Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),

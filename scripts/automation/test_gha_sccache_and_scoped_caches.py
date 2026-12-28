@@ -15,6 +15,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+try:
+    from scripts.automation.harness_helpers import parse_kv
+except ModuleNotFoundError:
+    from harness_helpers import parse_kv
+
 ROOT = Path(__file__).resolve().parents[2]
 PROBE_SCRIPT = ROOT / "scripts" / "sccache-probe.sh"
 PROBE_PS1 = ROOT / "scripts" / "sccache-probe.ps1"
@@ -23,15 +28,6 @@ PRUNE_SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CHECK_SH = ROOT / "scripts" / "check.sh"
 GRAPH_HELPER = ROOT / "scripts" / "ci-scope-graph.py"
-
-
-def _parse_kv(text: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for line in text.splitlines():
-        if "=" in line:
-            k, v = line.split("=", 1)
-            out[k] = v
-    return out
 
 
 from scripts import ci_scope_graph as _ci_scope_graph
@@ -96,8 +92,8 @@ esac
             check=True,
         )
         return (
-            _parse_kv(gh_env_file.read_text(encoding="utf-8")),
-            _parse_kv(gh_out_file.read_text(encoding="utf-8")),
+            parse_kv(gh_env_file.read_text(encoding="utf-8")),
+            parse_kv(gh_out_file.read_text(encoding="utf-8")),
             proc,
         )
 
@@ -192,7 +188,7 @@ esac
             check=True,
         )
         self.assertIn("::add-mask::secret-runtime-token", res.stdout)
-        exported = _parse_kv(github_env.read_text(encoding="utf-8"))
+        exported = parse_kv(github_env.read_text(encoding="utf-8"))
         self.assertEqual(exported.get("ACTIONS_RESULTS_URL"), "https://results.example.invalid/")
         self.assertEqual(exported.get("ACTIONS_CACHE_SERVICE_V2"), "true")
         self.assertEqual(exported.get("ACTIONS_RUNTIME_TOKEN"), "secret-runtime-token")
@@ -350,8 +346,8 @@ cat "{caches_file.as_posix()}"
                 "run: sccache --show-stats",
             ):
                 self.assertNotIn(forbidden, job_body, f"{static_job} must not run {forbidden!r}")
-        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
-        self.assertEqual(text.count("steps.lane_cache_key.outputs.manifest_hash"), 5)
+        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 4)
+        self.assertEqual(text.count("steps.lane_cache_key.outputs.manifest_hash"), 4)
 
         tools_action_text = (ROOT / "actions" / "setup-ci-tools" / "action.yml").read_text(encoding="utf-8")
         self.assertGreaterEqual(
@@ -537,7 +533,7 @@ cat "{caches_file.as_posix()}"
         expected_pairs = [
             ("linux_prototype_browser", "Restore Playwright Chromium browser binaries cache", "Save Playwright Chromium browser binaries cache", "playwright_cache"),
             ("linux_pulumi", "Restore npm cache", "Save npm cache", "npm_cache"),
-            ("macos_extra_checks", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),
+            ("macos_build", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),
             ("linux_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
@@ -689,6 +685,7 @@ cat "{caches_file.as_posix()}"
             target_ref="refs/heads/main",
             keep=1,
             main_max_age_days=5,
+            buildkit_max_mib=1024,
             pr_states={999: "closed"},
             now=mod.parse_iso_timestamp("2026-12-26T12:00:00Z"),
         )

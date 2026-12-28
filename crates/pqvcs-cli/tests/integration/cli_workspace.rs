@@ -3,9 +3,13 @@
 //! across workspaces, stale workspace recovery, and colocated linked Git
 //! worktrees.
 
+#[cfg(unix)]
+use std::ffi::OsStr;
 use std::fs;
+#[cfg(unix)]
 use std::path::Path;
-use std::process::{Command, Output};
+#[cfg(unix)]
+use std::process::Command;
 #[cfg(unix)]
 use std::thread;
 
@@ -14,28 +18,29 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::git::{colocated_repo, git_ok, ok, ord_command};
+use pqvcs_cli_test_support::git::{
+    colocated_repo, git_ok, ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process_in,
+};
+#[cfg(unix)]
+use pqvcs_cli_test_support::git::{ord_command, run_ord_in_process_with_env};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 mod git_sync;
 
-fn ord_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Command {
+#[cfg(unix)]
+fn ord_cmd_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = ord_command(ord, args);
     cmd.current_dir(dir);
     cmd
 }
 
-fn run_ord_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> Output {
-    ord_in(ord, dir, args).output().unwrap()
-}
-
 #[test]
 fn workspace_lifecycle_preserves_v1_for_single_workspace_and_uses_v3_for_multi() {
-    let ord = OrdHarness::new("ws-lifecycle");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("ws-lifecycle");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("base.txt"), b"v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "initial commit"]));
+    ok_ord_in_process(&ord, &["save", "-m", "initial commit"]);
 
     // Single-workspace repos must continue encoding View as pqvcs/view/v1.
     {
@@ -52,7 +57,7 @@ fn workspace_lifecycle_preserves_v1_for_single_workspace_and_uses_v3_for_multi()
 
     // Add a secondary workspace.
     let ws2 = ord.work().parent().unwrap().join("ws2");
-    let add_out = ok(ord_command(
+    let add_out = ok_ord_in_process(
         &ord,
         &[
             "workspace",
@@ -61,7 +66,7 @@ fn workspace_lifecycle_preserves_v1_for_single_workspace_and_uses_v3_for_multi()
             "--name",
             "worker",
         ],
-    ));
+    );
     assert!(
         stdout(&add_out).contains("added workspace worker"),
         "{}",
@@ -83,12 +88,12 @@ fn workspace_lifecycle_preserves_v1_for_single_workspace_and_uses_v3_for_multi()
     }
 
     // List workspaces from both default and worker.
-    let list_default = ok(ord_command(&ord, &["workspace", "list"]));
+    let list_default = ok_ord_in_process(&ord, &["workspace", "list"]);
     let list_text = stdout(&list_default);
     assert!(list_text.contains("* default:"), "{list_text}");
     assert!(list_text.contains("  worker:"), "{list_text}");
 
-    let list_worker = ok(ord_in(&ord, &ws2, &["workspace", "list", "--json"]));
+    let list_worker = ok_ord_in_process_in(&ord, &ws2, &["workspace", "list", "--json"]);
     let json_text = stdout(&list_worker);
     assert!(
         json_text.contains("\"name\":\"worker\",\"current\":true"),
@@ -97,15 +102,15 @@ fn workspace_lifecycle_preserves_v1_for_single_workspace_and_uses_v3_for_multi()
 
     // Edit & save in worker; default working copy must remain isolated.
     fs::write(ws2.join("worker_only.txt"), b"from worker\n").unwrap();
-    ok(ord_in(&ord, &ws2, &["save", "-m", "worker save"]));
+    ok_ord_in_process_in(&ord, &ws2, &["save", "-m", "worker save"]);
     assert!(!ord.work().join("worker_only.txt").exists());
 
     // Offline verify passes across v1 and v3 views and WORKSPACE ops.
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 
     // Forget the secondary workspace.
-    ok(ord_command(&ord, &["workspace", "forget", "worker"]));
-    let list_after = ok(ord_command(&ord, &["workspace", "list"]));
+    ok_ord_in_process(&ord, &["workspace", "forget", "worker"]);
+    let list_after = ok_ord_in_process(&ord, &["workspace", "list"]);
     assert!(
         !stdout(&list_after).contains("worker"),
         "{}",
@@ -113,7 +118,7 @@ fn workspace_lifecycle_preserves_v1_for_single_workspace_and_uses_v3_for_multi()
     );
 
     // Accessing the forgotten workspace reports an error cleanly.
-    let forgotten = run_ord_in(&ord, &ws2, &["status"]);
+    let forgotten = run_ord_in_process_in(&ord, &ws2, &["status"]);
     assert!(!forgotten.status.success());
     assert!(
         stderr(&forgotten).contains("forgotten"),
@@ -121,20 +126,20 @@ fn workspace_lifecycle_preserves_v1_for_single_workspace_and_uses_v3_for_multi()
         stderr(&forgotten)
     );
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[cfg(unix)]
 #[test]
 fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribution() {
-    let ord = OrdHarness::new("ws-concurrent-agents");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("ws-concurrent-agents");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("shared.txt"), b"base\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "base"]));
+    ok_ord_in_process(&ord, &["save", "-m", "base"]);
 
     let ws2 = ord.work().parent().unwrap().join("ws-agent-2");
-    ok(ord_command(
+    ok_ord_in_process(
         &ord,
         &[
             "workspace",
@@ -143,7 +148,7 @@ fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribut
             "--name",
             "agent2",
         ],
-    ));
+    );
 
     let ready1 = ord.dir().join("agent1.ready");
     let ready2 = ord.dir().join("agent2.ready");
@@ -151,7 +156,7 @@ fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribut
 
     let dir1 = ord.work().to_path_buf();
     let dir2 = ws2.clone();
-    let mut cmd1 = ord_in(
+    let mut cmd1 = ord_cmd_in(
         &ord,
         &dir1,
         &[
@@ -167,7 +172,7 @@ fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribut
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut cmd2 = ord_in(
+    let mut cmd2 = ord_cmd_in(
         &ord,
         &dir2,
         &[
@@ -235,33 +240,33 @@ fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribut
     assert!(!dir2.join("default_file.txt").exists());
 
     // Both runs are recorded and offline verification passes.
-    let agent_list = ok(ord_command(&ord, &["agent", "list", "--json"]));
+    let agent_list = ok_ord_in_process(&ord, &["agent", "list", "--json"]);
     let list_json = stdout(&agent_list);
     assert!(list_json.contains("\"runs\":["), "{list_json}");
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
 fn stale_workspace_is_detected_and_recovered_with_update_stale() {
-    let ord = OrdHarness::new("ws-stale");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("ws-stale");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "v1"]));
+    ok_ord_in_process(&ord, &["save", "-m", "v1"]);
 
     let ws2 = ord.work().parent().unwrap().join("ws-stale-2");
-    ok(ord_command(
+    ok_ord_in_process(
         &ord,
         &["workspace", "add", ws2.to_str().unwrap(), "--name", "ws2"],
-    ));
+    );
 
     // Edit in ws2 and snapshot via status (or save a commit in ws2).
     fs::write(ws2.join("ws2.txt"), b"feature\n").unwrap();
-    ok(ord_in(&ord, &ws2, &["save", "-m", "ws2 feature"]));
+    ok_ord_in_process_in(&ord, &ws2, &["save", "-m", "ws2 feature"]);
 
     // Advance default to v2.
     fs::write(ord.work().join("file.txt"), b"v2\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "v2"]));
+    ok_ord_in_process(&ord, &["save", "-m", "v2"]);
 
     // Rebase ws2's feature commit (and its working-copy descendant) from default onto @- (v2),
     // making ws2 stale on disk.
@@ -277,13 +282,10 @@ fn stale_workspace_is_detected_and_recovered_with_update_stale() {
         let feature_rev = wc_change.parents.first().unwrap();
         hex::encode(&feature_rev.digest()[..6])
     };
-    ok(ord_command(
-        &ord,
-        &["rebase", "-s", &ws2_feature_rev, "-d", "@-"],
-    ));
+    ok_ord_in_process(&ord, &["rebase", "-s", &ws2_feature_rev, "-d", "@-"]);
 
     // Running a writing command in ws2 detects the stale working copy.
-    let stale_out = run_ord_in(&ord, &ws2, &["save", "-m", "should fail"]);
+    let stale_out = run_ord_in_process_in(&ord, &ws2, &["save", "-m", "should fail"]);
     assert!(!stale_out.status.success());
     assert!(
         stderr(&stale_out).contains("update-stale"),
@@ -292,7 +294,7 @@ fn stale_workspace_is_detected_and_recovered_with_update_stale() {
     );
 
     // Running `ord workspace update-stale` brings ws2 up to date.
-    let update_out = ok(ord_in(&ord, &ws2, &["workspace", "update-stale"]));
+    let update_out = ok_ord_in_process_in(&ord, &ws2, &["workspace", "update-stale"]);
     assert!(
         stdout(&update_out).contains("updated workspace ws2"),
         "{}",
@@ -304,18 +306,18 @@ fn stale_workspace_is_detected_and_recovered_with_update_stale() {
         "feature\n"
     );
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
 fn colocated_linked_git_worktree_creation_attachment_and_sync() {
     let ord = colocated_repo("ws-colocated");
     fs::write(ord.work().join("README.md"), b"initial\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "initial"]));
+    ok_ord_in_process(&ord, &["save", "-m", "initial"]);
 
     // 1. `ord workspace add` creates a linked Git worktree automatically.
     let wt1 = ord.work().parent().unwrap().join("wt1");
-    let add_out = ok(ord_command(
+    let add_out = ok_ord_in_process(
         &ord,
         &[
             "workspace",
@@ -325,7 +327,7 @@ fn colocated_linked_git_worktree_creation_attachment_and_sync() {
             "wt1",
             "--json",
         ],
-    ));
+    );
     let add_json = stdout(&add_out);
     assert!(add_json.contains("\"git_worktree\":true"), "{add_json}");
     assert!(
@@ -337,8 +339,8 @@ fn colocated_linked_git_worktree_creation_attachment_and_sync() {
 
     // Work inside wt1 and sync with Git.
     fs::write(wt1.join("wt1.txt"), b"from wt1\n").unwrap();
-    ok(ord_in(&ord, &wt1, &["save", "-m", "wt1 commit"]));
-    ok(ord_in(&ord, &wt1, &["git", "sync"]));
+    ok_ord_in_process_in(&ord, &wt1, &["save", "-m", "wt1 commit"]);
+    ok_ord_in_process_in(&ord, &wt1, &["git", "sync"]);
 
     // 2. Attach an already-existing linked Git worktree.
     let wt2 = ord.work().parent().unwrap().join("wt2");
@@ -346,27 +348,27 @@ fn colocated_linked_git_worktree_creation_attachment_and_sync() {
         &ord,
         &["worktree", "add", "--detach", wt2.to_str().unwrap(), "HEAD"],
     );
-    ok(ord_command(
+    ok_ord_in_process(
         &ord,
         &["workspace", "add", wt2.to_str().unwrap(), "--name", "wt2"],
-    ));
+    );
     assert!(wt2.join(".ord/workspace").is_file());
 
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[test]
 fn workspace_add_rolls_back_atomically_on_failure() {
-    let ord = OrdHarness::new("ws-atomic");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("ws-atomic");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
     fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "init"]));
+    ok_ord_in_process(&ord, &["save", "-m", "init"]);
 
     // Target path is a regular file, not a directory.
     let blocking_file = ord.work().parent().unwrap().join("not-a-dir");
     fs::write(&blocking_file, b"file").unwrap();
 
-    let out = run_ord_in(
+    let out = run_ord_in_process_in(
         &ord,
         &ord.work(),
         &[
@@ -380,13 +382,13 @@ fn workspace_add_rolls_back_atomically_on_failure() {
     assert!(!out.status.success());
 
     // Shared View must not contain the failed workspace.
-    let list_out = ok(ord_command(&ord, &["workspace", "list"]));
+    let list_out = ok_ord_in_process(&ord, &["workspace", "list"]);
     assert!(
         !stdout(&list_out).contains("broken"),
         "{}",
         stdout(&list_out)
     );
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }
 
 #[cfg(unix)]
@@ -399,13 +401,14 @@ fn workspace_add_and_rollback_succeed_with_ord_git_and_nonexistent_path() {
 
     let ord = colocated_repo("ws-ord-git-isolated");
     fs::write(ord.work().join("README.md"), b"initial\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "initial"]));
+    ok_ord_in_process(&ord, &["save", "-m", "initial"]);
 
     // 1. `ord workspace add` succeeds when ORD_GIT is set and PATH=/nonexistent.
     let wt1 = ord.work().parent().unwrap().join("wt-ord-git");
-    let mut add_cmd = ord_command(
+    let add_out = run_ord_in_process_with_env(
         &ord,
-        &[
+        &ord.work(),
+        [
             "workspace",
             "add",
             wt1.to_str().unwrap(),
@@ -413,9 +416,11 @@ fn workspace_add_and_rollback_succeed_with_ord_git_and_nonexistent_path() {
             "wt-ord-git",
             "--json",
         ],
+        &[
+            ("ORD_GIT", Some(git_exe.as_os_str())),
+            ("PATH", Some(OsStr::new("/nonexistent"))),
+        ],
     );
-    add_cmd.env("ORD_GIT", &git_exe).env("PATH", "/nonexistent");
-    let add_out = add_cmd.output().unwrap();
     assert!(
         add_out.status.success(),
         "ord workspace add failed with ORD_GIT and PATH=/nonexistent:\nstdout: {}\nstderr: {}",
@@ -439,20 +444,21 @@ fn workspace_add_and_rollback_succeed_with_ord_git_and_nonexistent_path() {
     fs::set_permissions(&exclude_path, fs::Permissions::from_mode(0o444)).unwrap();
 
     let wt_rollback = ord.work().parent().unwrap().join("wt-rollback");
-    let mut rollback_cmd = ord_command(
+    let rollback_out = run_ord_in_process_with_env(
         &ord,
-        &[
+        &ord.work(),
+        [
             "workspace",
             "add",
             wt_rollback.to_str().unwrap(),
             "--name",
             "wt-rollback",
         ],
+        &[
+            ("ORD_GIT", Some(git_exe.as_os_str())),
+            ("PATH", Some(OsStr::new("/nonexistent"))),
+        ],
     );
-    rollback_cmd
-        .env("ORD_GIT", &git_exe)
-        .env("PATH", "/nonexistent");
-    let rollback_out = rollback_cmd.output().unwrap();
 
     // Restore permissions and content before asserting so cleanup always works.
     fs::set_permissions(&exclude_path, fs::Permissions::from_mode(0o644)).unwrap();
@@ -493,18 +499,15 @@ fn strip_ansi(s: &str) -> String {
 
 #[test]
 fn workspace_presentation_styling_time_quiet_escaping_and_json_parity() {
-    let ord = OrdHarness::new("ws-presentation");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("ws-presentation");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
 
     fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "base"]));
-    ok(ord_command(
-        &ord,
-        &["describe", "-m", "wc \x1b[31mhostile\ndesc"],
-    ));
+    ok_ord_in_process(&ord, &["save", "-m", "base"]);
+    ok_ord_in_process(&ord, &["describe", "-m", "wc \x1b[31mhostile\ndesc"]);
 
     let ws2 = ord.work().parent().unwrap().join("ws-pres-2");
-    let add_colored = ok(ord_command(
+    let add_colored = ok_ord_in_process(
         &ord,
         &[
             "--color=always",
@@ -514,7 +517,7 @@ fn workspace_presentation_styling_time_quiet_escaping_and_json_parity() {
             "--name",
             "worker",
         ],
-    ));
+    );
     let add_text = stdout(&add_colored);
     assert!(add_text.contains("\x1b[1;32madded\x1b[0m"), "{add_text:?}");
     assert!(add_text.contains("\x1b[1;36mworker\x1b[0m"), "{add_text:?}");
@@ -524,7 +527,7 @@ fn workspace_presentation_styling_time_quiet_escaping_and_json_parity() {
     );
 
     // `workspace list` styled vs plain parity, timestamps, dim `(no description)`, escaping.
-    let colored = ok(ord_command(
+    let colored = ok_ord_in_process(
         &ord,
         &[
             "--color=always",
@@ -533,8 +536,8 @@ fn workspace_presentation_styling_time_quiet_escaping_and_json_parity() {
             "workspace",
             "list",
         ],
-    ));
-    let plain = ok(ord_command(
+    );
+    let plain = ok_ord_in_process(
         &ord,
         &[
             "--color=never",
@@ -543,7 +546,7 @@ fn workspace_presentation_styling_time_quiet_escaping_and_json_parity() {
             "workspace",
             "list",
         ],
-    ));
+    );
     let colored_text = stdout(&colored);
     let plain_text = stdout(&plain);
     assert!(
@@ -566,22 +569,22 @@ fn workspace_presentation_styling_time_quiet_escaping_and_json_parity() {
         "{plain_text}"
     );
 
-    let rel = stdout(&ok(ord_command(
+    let rel = stdout(&ok_ord_in_process(
         &ord,
         &["--color=never", "--time=relative", "workspace", "list"],
-    )));
+    ));
     assert!(rel.contains("just now") || rel.contains("ago"), "{rel}");
 
-    let quiet_list = ok(ord_command(&ord, &["--quiet", "workspace", "list"]));
+    let quiet_list = ok_ord_in_process(&ord, &["--quiet", "workspace", "list"]);
     assert!(stdout(&quiet_list).is_empty(), "{}", stdout(&quiet_list));
 
     // Snapshot warnings and mutation stdout suppressed by `--quiet`.
     fs::create_dir_all(ord.work().join("nested")).unwrap();
     fs::write(ord.work().join("nested/keep.txt"), b"x\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "track nested"]));
+    ok_ord_in_process(&ord, &["save", "-m", "track nested"]);
     fs::create_dir_all(ord.work().join("nested/.git")).unwrap();
     let ws3 = ord.work().parent().unwrap().join("ws-pres-3");
-    let warn_normal = ok(ord_command(
+    let warn_normal = ok_ord_in_process(
         &ord,
         &[
             "workspace",
@@ -590,35 +593,32 @@ fn workspace_presentation_styling_time_quiet_escaping_and_json_parity() {
             "--name",
             "warnws",
         ],
-    ));
+    );
     assert!(
         stderr(&warn_normal).contains("ord: warning:"),
         "{}",
         stderr(&warn_normal)
     );
-    let warn_quiet = ok(ord_command(
-        &ord,
-        &["--quiet", "workspace", "forget", "warnws"],
-    ));
+    let warn_quiet = ok_ord_in_process(&ord, &["--quiet", "workspace", "forget", "warnws"]);
     assert!(stdout(&warn_quiet).is_empty(), "{}", stdout(&warn_quiet));
     assert!(stderr(&warn_quiet).is_empty(), "{}", stderr(&warn_quiet));
 
     // `--json` parity under `--color=always`.
-    let json_colored = stdout(&ok(ord_command(
+    let json_colored = stdout(&ok_ord_in_process(
         &ord,
         &["--color=always", "workspace", "list", "--json"],
-    )));
-    let json_plain = stdout(&ok(ord_command(
+    ));
+    let json_plain = stdout(&ok_ord_in_process(
         &ord,
         &["--color=never", "workspace", "list", "--json"],
-    )));
+    ));
     assert!(!json_colored.contains('\x1b'), "{json_colored:?}");
     assert_eq!(json_colored, json_plain);
 }
 
 #[test]
 fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
-    let ord = OrdHarness::new("linked-wt-bridge");
+    let ord = OrdHarness::shared("linked-wt-bridge");
     git_ok(&ord, &["init", "--quiet", "--template=", "-b", "main"]);
     fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
     git_ok(&ord, &["add", "base.txt"]);
@@ -670,7 +670,7 @@ fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
             "HEAD",
         ],
     );
-    let init_out = ok(ord_in(&ord, &wt_init, &["init"]));
+    let init_out = ok_ord_in_process_in(&ord, &wt_init, &["init"]);
     let init_text = stdout(&init_out);
     assert!(
         init_text.contains("note: detected Git hooks (pre-commit)"),
@@ -679,15 +679,11 @@ fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
 
     // 2. Snapshots in the linked worktree honor `common_dir/info/exclude` and
     //    bridged `pre-commit` hooks run without missing-config errors.
-    ok(ord_in(
-        &ord,
-        &wt_init,
-        &["config", "set", "git_hooks", "true"],
-    ));
+    ok_ord_in_process_in(&ord, &wt_init, &["config", "set", "git_hooks", "true"]);
     fs::write(wt_init.join("keep.txt"), b"tracked\n").unwrap();
     fs::write(wt_init.join("skip.ignored-by-common"), b"ignored\n").unwrap();
 
-    let status_before = ok(ord_in(&ord, &wt_init, &["status"]));
+    let status_before = ok_ord_in_process_in(&ord, &wt_init, &["status"]);
     let status_before_text = stdout(&status_before);
     assert!(
         status_before_text.contains("keep.txt"),
@@ -698,14 +694,14 @@ fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
         "common_dir/info/exclude pattern must be ignored in linked worktree:\n{status_before_text}"
     );
 
-    ok(ord_in(&ord, &wt_init, &["save", "-m", "linked wt save"]));
+    ok_ord_in_process_in(&ord, &wt_init, &["save", "-m", "linked wt save"]);
     assert!(
         wt_init.join(hook_marker_name).is_file(),
         "expected bridged shared pre-commit hook to run during ord save in linked worktree"
     );
 
     // `ord status` on the clean linked worktree succeeds (using common_dir/config fast path).
-    let status_after = ok(ord_in(&ord, &wt_init, &["status"]));
+    let status_after = ok_ord_in_process_in(&ord, &wt_init, &["status"]);
     assert!(
         !stdout(&status_after).contains("skip.ignored-by-common"),
         "{}",
@@ -725,8 +721,8 @@ fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
             "HEAD",
         ],
     );
-    ok(ord_in(&ord, &wt_colocate, &["init", "--no-git"]));
-    let colocate_out = ok(ord_in(&ord, &wt_colocate, &["git", "colocate"]));
+    ok_ord_in_process_in(&ord, &wt_colocate, &["init", "--no-git"]);
+    let colocate_out = ok_ord_in_process_in(&ord, &wt_colocate, &["git", "colocate"]);
     let colocate_text = stdout(&colocate_out);
     assert!(
         colocate_text.contains("note: detected Git hooks (pre-commit)"),
@@ -736,8 +732,8 @@ fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
 
 #[test]
 fn secondary_workspace_switch_and_restore_isolate_wc_state_journal() {
-    let ord = OrdHarness::new("ws-secondary-journal-isolation");
-    ok(ord_command(&ord, &["init", "--no-git"]));
+    let ord = OrdHarness::shared("ws-secondary-journal-isolation");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
     for i in 0..60usize {
         fs::write(
             ord.work().join(format!("f{i:03}.txt")),
@@ -745,17 +741,17 @@ fn secondary_workspace_switch_and_restore_isolate_wc_state_journal() {
         )
         .unwrap();
     }
-    ok(ord_command(&ord, &["save", "-m", "v1"]));
-    ok(ord_command(&ord, &["switch", "-c", "v2"]));
+    ok_ord_in_process(&ord, &["save", "-m", "v1"]);
+    ok_ord_in_process(&ord, &["switch", "-c", "v2"]);
     fs::write(ord.work().join("f000.txt"), b"v2-000\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "v2"]));
-    ok(ord_command(&ord, &["switch", "main"]));
+    ok_ord_in_process(&ord, &["save", "-m", "v2"]);
+    ok_ord_in_process(&ord, &["switch", "main"]);
 
     let ws2 = ord.work().parent().unwrap().join("ws2-journal");
-    ok(ord_command(
+    ok_ord_in_process(
         &ord,
         &["workspace", "add", ws2.to_str().unwrap(), "--name", "ws2"],
-    ));
+    );
 
     // Compact primary state after `workspace add` so primary `.ord/wc-state.journal`
     // is absent before secondary workspace operations begin.
@@ -777,9 +773,7 @@ fn secondary_workspace_switch_and_restore_isolate_wc_state_journal() {
     let ws2_base_bytes = fs::read(&ws2_base_path).unwrap();
 
     // Run `ord switch v2` inside the secondary workspace.
-    let mut sw_cmd = ord_command(&ord, &["switch", "v2"]);
-    sw_cmd.current_dir(&ws2);
-    ok(sw_cmd);
+    ok_ord_in_process_in(&ord, &ws2, &["switch", "v2"]);
     assert_eq!(fs::read(ws2.join("f000.txt")).unwrap(), b"v2-000\n");
     assert!(
         ws2_jpath.exists(),
@@ -799,9 +793,7 @@ fn secondary_workspace_switch_and_restore_isolate_wc_state_journal() {
     // Edit one file and run `ord restore` inside the secondary workspace.
     let jlen_after_switch = fs::metadata(&ws2_jpath).unwrap().len();
     fs::write(ws2.join("f000.txt"), b"ws2-dirty\n").unwrap();
-    let mut rs_cmd = ord_command(&ord, &["restore", "f000.txt"]);
-    rs_cmd.current_dir(&ws2);
-    ok(rs_cmd);
+    ok_ord_in_process_in(&ord, &ws2, &["restore", "f000.txt"]);
     assert_eq!(fs::read(ws2.join("f000.txt")).unwrap(), b"v2-000\n");
     assert!(ws2_jpath.exists());
     assert!(
@@ -814,5 +806,5 @@ fn secondary_workspace_switch_and_restore_isolate_wc_state_journal() {
     assert!(!primary_jpath.exists());
     assert_eq!(fs::read(&primary_base_path).unwrap(), primary_base_bytes);
     assert_eq!(fs::read(ord.work().join("f000.txt")).unwrap(), b"v1-000\n");
-    ok(ord_command(&ord, &["verify"]));
+    ok_ord_in_process(&ord, &["verify"]);
 }

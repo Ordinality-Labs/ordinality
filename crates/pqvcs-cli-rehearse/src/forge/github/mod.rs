@@ -1,23 +1,26 @@
 //! GitHub forge adapter backed by the `gh` CLI (`ORD_GH`).
 
-mod parse;
+pub(crate) mod parse;
 
 use std::process::{Command, Stdio};
 
 use self::parse::{
-    parse_pr_checks, parse_pr_list, parse_pr_status_json, parse_pr_view, parse_pr_view_json,
+    parse_pr_checks, parse_pr_list, parse_pr_review_threads_json, parse_pr_reviews_view_json,
+    parse_pr_status_json, parse_pr_view, parse_pr_view_json,
 };
 use crate::error::CliError;
 use crate::forge::{
     validate_branch_name, validate_label_name, validate_line_number, validate_list_state,
     validate_pr_number, validate_review_path, ChangeRequestSummary, ChangeRequestView, CheckStatus,
-    CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeKind,
-    ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
-    ReopenChangeRequest, ReviewAction, ReviewRequest,
+    CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeStatus,
+    ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
+    ReopenChangeRequest, ReviewAction, ReviewFeedback, ReviewRequest,
 };
 
 /// Environment variable overriding the `gh` executable (used in tests and custom installs).
 pub(crate) const GH_ENV: &str = "ORD_GH";
+
+const GITHUB_REVIEW_THREADS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved path line originalLine comments(first:100){nodes{author{login} body createdAt}}}}}}}";
 
 /// GitHub adapter delegating to `gh` with interactive prompts disabled.
 #[derive(Debug, Default, Clone, Copy)]
@@ -34,23 +37,24 @@ impl GitHubAdapter {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         crate::env::apply_to_command(&mut command);
-        let output = command
-            .output()
-            .map_err(|error| CliError::Forge(format!("gh could not be started: {error}")))?;
+        let output = command.output().map_err(|error| {
+            CliError::Forge(format!(
+                "gh could not be started: {}",
+                crate::display::escape(error.to_string().as_bytes())
+            ))
+        })?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let first = stderr.lines().next().unwrap_or("no message").trim();
-            return Err(CliError::Forge(format!("gh failed: {first}")));
+            return Err(crate::forge::format_forge_command_failure(
+                "gh",
+                output.status,
+                &output.stderr,
+            ));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 }
 
 impl ForgeAdapter for GitHubAdapter {
-    fn kind(&self) -> ForgeKind {
-        ForgeKind::GitHub
-    }
-
     fn list(
         &self,
         target: &ForgeTarget,
@@ -249,22 +253,6 @@ impl ForgeAdapter for GitHubAdapter {
         })
     }
 
-    fn update_base(
-        &self,
-        target: &ForgeTarget,
-        number: u64,
-        base_ref: &str,
-    ) -> Result<ChangeRequestView, CliError> {
-        self.edit(
-            target,
-            &EditChangeRequest {
-                number,
-                base_ref: Some(base_ref.to_owned()),
-                ..EditChangeRequest::default()
-            },
-        )
-    }
-
     fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -334,6 +322,51 @@ impl ForgeAdapter for GitHubAdapter {
         Ok(())
     }
 
+    fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError> {
+        target.validate()?;
+        validate_pr_number(number)?;
+        let view_args = vec![
+            "pr".to_owned(),
+            "view".to_owned(),
+            number.to_string(),
+            "--repo".to_owned(),
+            target.repo_arg(),
+            "--json".to_owned(),
+            "reviewDecision,reviews,comments".to_owned(),
+        ];
+        let view_stdout = self.run(&view_args)?;
+        let (review_decision, reviews, comments) = parse_pr_reviews_view_json(&view_stdout)?;
+
+        let (owner, name) = target.repo.split_once('/').ok_or_else(|| {
+            CliError::Forge(format!("invalid GitHub repository '{}'", target.repo))
+        })?;
+        let mut threads_args = vec!["api".to_owned()];
+        if let Some(host) = target.host.as_deref() {
+            threads_args.push("--hostname".to_owned());
+            threads_args.push(host.to_owned());
+        }
+        threads_args.extend([
+            "graphql".to_owned(),
+            "-f".to_owned(),
+            format!("query={GITHUB_REVIEW_THREADS_QUERY}"),
+            "-f".to_owned(),
+            format!("owner={owner}"),
+            "-f".to_owned(),
+            format!("name={name}"),
+            "-F".to_owned(),
+            format!("number={number}"),
+        ]);
+        let threads_stdout = self.run(&threads_args)?;
+        let threads = parse_pr_review_threads_json(&threads_stdout)?;
+
+        Ok(ReviewFeedback {
+            review_decision,
+            reviews,
+            comments,
+            threads,
+        })
+    }
+
     fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
@@ -346,9 +379,6 @@ impl ForgeAdapter for GitHubAdapter {
         let mut argv = vec!["gh".to_owned()];
         match op {
             PlannedForgeOp::Create(req) => argv.extend(build_create_args(target, req)),
-            PlannedForgeOp::UpdateBase { number, base_ref } => {
-                argv.extend(build_update_base_args(target, number, base_ref));
-            }
             PlannedForgeOp::Edit(req) => argv.extend(build_edit_args(target, req)),
             PlannedForgeOp::Checkout { number } => argv.extend(build_checkout_args(target, number)),
             PlannedForgeOp::Close(req) => argv.extend(build_close_args(target, req)),
@@ -380,17 +410,6 @@ fn build_create_args(target: &ForgeTarget, request: &CreateChangeRequest) -> Vec
         args.push("--draft".to_owned());
     }
     args
-}
-
-fn build_update_base_args(target: &ForgeTarget, number: u64, base_ref: &str) -> Vec<String> {
-    build_edit_args(
-        target,
-        &EditChangeRequest {
-            number,
-            base_ref: Some(base_ref.to_owned()),
-            ..EditChangeRequest::default()
-        },
-    )
 }
 
 fn build_edit_args(target: &ForgeTarget, request: &EditChangeRequest) -> Vec<String> {
@@ -566,7 +585,7 @@ mod tests {
     #[test]
     fn plans_github_commands_for_dry_run() {
         let target = ForgeTarget {
-            kind: ForgeKind::GitHub,
+            kind: crate::forge::ForgeKind::GitHub,
             host: None,
             repo: "acme/widgets".to_owned(),
         };
@@ -663,7 +682,7 @@ mod tests {
         assert_eq!(status.current_branch.as_ref().map(|c| c.number), Some(5));
 
         let target = ForgeTarget {
-            kind: ForgeKind::GitHub,
+            kind: crate::forge::ForgeKind::GitHub,
             host: Some("ghe.corp.example".to_owned()),
             repo: "acme/widgets".to_owned(),
         };

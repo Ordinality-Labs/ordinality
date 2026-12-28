@@ -481,3 +481,14 @@ jobs:
             echo "Unexpected source build during prebuilt binary path." >&2
             exit 1
           fi
+
+  automation:
+    name: nightly (automation suite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Run full unscoped automation suite
+        run: python3 scripts/automation/run_tests.py

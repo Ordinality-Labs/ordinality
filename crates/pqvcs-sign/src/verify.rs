@@ -18,8 +18,7 @@ use pqvcs_kernel::artifact::{
     VerifyOptions,
 };
 use pqvcs_kernel::crypto::{KeyId, Profile};
-use pqvcs_kernel::encoding::{Canonical, Decoder};
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::ArtifactError;
 
 use crate::error::ToolError;
@@ -651,29 +650,25 @@ fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerif
     verify_one_inner(input, ctx, args, None)
 }
 
-fn extract_statement_payload(sig_bytes: &[u8]) -> Result<&[u8], ToolError> {
-    let mut d = Decoder::new(sig_bytes, SignatureFile::TAG)
-        .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))?;
-    d.bytes()
-        .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))
-}
-
 fn verify_tlog_for_sig_cached(
     sig_path: &Path,
     sig_bytes: &[u8],
-    statement_bytes: &[u8],
-    statement_id: &ObjectId,
     ctx: &VerifyContext,
     args: &VerifyArgs,
 ) -> Result<Option<VerifiedTlogProof>, ToolError> {
     let Some(tlog_path) = resolve_required_tlog_path(sig_path, ctx, args)? else {
         return Ok(None);
     };
+    let sig_file = SignatureFile::decode(sig_bytes)
+        .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))?;
+    let statement_id = sig_file
+        .statement_id()
+        .map_err(|e| ToolError::TlogVerification(format!("cannot compute statement_id: {e}")))?;
     let proof = verify_tlog_proof_file_cached(
         &tlog_path,
         sig_bytes,
-        statement_bytes,
-        statement_id,
+        &sig_file.signed.payload,
+        &statement_id,
         ctx.tlog_key.as_ref(),
         ctx.tlog_root.as_deref(),
         &ctx.batch_cache,
@@ -694,6 +689,11 @@ fn verify_one_with(
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
     let attested = verify_oidc_for_sig(&sig_path, ctx, args, true, allow_oidc_parallel)?;
+    let tlog = if ctx.tlog_key.is_some() || ctx.tlog_root.is_some() || args.tlog_proof.is_some() {
+        verify_tlog_for_sig_cached(&sig_path, &sig, ctx, args)?
+    } else {
+        None
+    };
 
     let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
     let effective_pins: &[KeyId] = match &oidc_pin {
@@ -722,12 +722,6 @@ fn verify_one_with(
             ArtifactError::Io(source) => io_error(input, source),
             other => other.into(),
         })?;
-    let tlog = if ctx.tlog_key.is_some() || ctx.tlog_root.is_some() || args.tlog_proof.is_some() {
-        let statement_bytes = extract_statement_payload(&sig)?;
-        verify_tlog_for_sig_cached(&sig_path, &sig, statement_bytes, &v.statement_id, ctx, args)?
-    } else {
-        None
-    };
     if let Some(ref rev) = ctx.revocations {
         rev.check_not_revoked(&v.key_id)?;
     }

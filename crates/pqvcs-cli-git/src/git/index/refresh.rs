@@ -8,10 +8,8 @@
 //! `git hash-object` calls, recomputing the trailing index checksum instead of
 //! spawning a full-tree `git update-index -q --refresh`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs;
-use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use pqvcs_kernel::git::{git_index_checksum, git_object_id, GitObjectType, ObjectFormat};
@@ -20,6 +18,10 @@ use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
 use crate::git::config::GitConfig;
 use crate::git::convert::{self, Cleaned};
+use crate::git::export::VerifiedExportStat;
+#[cfg(unix)]
+use crate::git::worktree_resolver::SafeSymlink;
+use crate::git::worktree_resolver::{SafeOpen, SafeRead, WorktreeResolver};
 
 #[cfg(debug_assertions)]
 #[doc(hidden)]
@@ -63,10 +65,23 @@ pub fn refresh_dirc_entries(
     cfg: &GitConfig,
     entries: &mut [DircEntry],
     index_write_time: SystemTime,
+    export_hints: Option<&HashMap<Vec<u8>, VerifiedExportStat>>,
 ) -> TargetedRefresh {
     let mut tracked_attr_dirs = HashSet::new();
     let mut zeroed = Vec::new();
+    let mut folded_paths: HashMap<Vec<u8>, &[u8]> = HashMap::new();
+    let mut has_case_collision = false;
     for (idx, entry) in entries.iter().enumerate() {
+        if cfg.ignorecase && !has_case_collision {
+            let folded = folded_index_key(&entry.path);
+            if let Some(&existing) = folded_paths.get(&folded) {
+                if existing != entry.path.as_slice() {
+                    has_case_collision = true;
+                }
+            } else {
+                folded_paths.insert(folded, entry.path.as_slice());
+            }
+        }
         if let Some(dir) = tracked_gitattributes_dir(&entry.path, cfg.ignorecase) {
             tracked_attr_dirs.insert(dir);
         }
@@ -83,10 +98,18 @@ pub fn refresh_dirc_entries(
     if zeroed.is_empty() {
         return TargetedRefresh::Unchanged;
     }
+    if has_case_collision {
+        return TargetedRefresh::FallbackToGit;
+    }
 
-    let Some(updates) =
-        compute_zeroed_stat_updates(git, cfg, &tracked_attr_dirs, &zeroed, index_write_time)
-    else {
+    let Some(updates) = compute_zeroed_stat_updates(
+        git,
+        cfg,
+        &tracked_attr_dirs,
+        &zeroed,
+        index_write_time,
+        export_hints,
+    ) else {
         return TargetedRefresh::FallbackToGit;
     };
 
@@ -121,7 +144,19 @@ pub fn refresh_zeroed_entries(
 
     let mut zeroed = Vec::new();
     let mut tracked_attr_dirs = HashSet::new();
+    let mut folded_paths: HashMap<Vec<u8>, &[u8]> = HashMap::new();
+    let mut has_case_collision = false;
     for entry in &parsed.entries {
+        if cfg.ignorecase && !has_case_collision {
+            let folded = folded_index_key(entry.path);
+            if let Some(&existing) = folded_paths.get(&folded) {
+                if existing != entry.path {
+                    has_case_collision = true;
+                }
+            } else {
+                folded_paths.insert(folded, entry.path);
+            }
+        }
         if let Some(dir) = tracked_gitattributes_dir(entry.path, cfg.ignorecase) {
             tracked_attr_dirs.insert(dir);
         }
@@ -143,10 +178,18 @@ pub fn refresh_zeroed_entries(
     if zeroed.is_empty() {
         return TargetedRefresh::Unchanged;
     }
+    if has_case_collision {
+        return TargetedRefresh::FallbackToGit;
+    }
 
-    let Some(updates) =
-        compute_zeroed_stat_updates(git, cfg, &tracked_attr_dirs, &zeroed, index_write_time)
-    else {
+    let Some(updates) = compute_zeroed_stat_updates(
+        git,
+        cfg,
+        &tracked_attr_dirs,
+        &zeroed,
+        index_write_time,
+        None,
+    ) else {
         return TargetedRefresh::FallbackToGit;
     };
     drop(zeroed);
@@ -182,6 +225,7 @@ fn compute_zeroed_stat_updates(
     tracked_attr_dirs: &HashSet<Vec<u8>>,
     zeroed: &[ZeroedTarget<'_>],
     index_write_time: SystemTime,
+    export_hints: Option<&HashMap<Vec<u8>, VerifiedExportStat>>,
 ) -> Option<Vec<(usize, StatFields)>> {
     let index_write_sec = system_time_to_u32_secs(index_write_time);
 
@@ -198,7 +242,10 @@ fn compute_zeroed_stat_updates(
             }
         }
     }
-    let attrs = Attributes::from_work_tree(git, cfg, ancestor_dirs, tracked_attr_dirs).ok()?;
+    let mut resolver = WorktreeResolver::new(git.work_tree(), cfg.ignorecase);
+    let attrs =
+        Attributes::from_work_tree(git, cfg, ancestor_dirs, tracked_attr_dirs, &mut resolver)
+            .ok()?;
 
     // Resolve attributes for every zeroed regular file before computing updates.
     let mut regular_attrs = Vec::with_capacity(zeroed.len());
@@ -211,23 +258,19 @@ fn compute_zeroed_stat_updates(
         }
     }
 
-    let root = git.work_tree();
     let mut updates = Vec::new();
-    let mut delegated_candidates: Vec<(&ZeroedTarget<'_>, PathBuf, fs::Metadata)> = Vec::new();
+    let mut delegated_candidates: Vec<(&ZeroedTarget<'_>, StatFields)> = Vec::new();
     for (entry, path_attrs) in zeroed.iter().zip(regular_attrs.iter()) {
-        let Some(rel) = relative_index_path(entry.path) else {
-            continue;
-        };
-        let wt_path = root.join(rel);
         match entry.mode {
             0o100644 | 0o100755 => {
                 let Some(path_attrs) = path_attrs.as_ref() else {
                     continue;
                 };
-                let Ok(meta) = fs::symlink_metadata(&wt_path) else {
+                let SafeOpen::File(opened) = resolver.open_regular_file(entry.path) else {
                     continue;
                 };
-                if !meta.file_type().is_file() || meta.len() > MAX_IN_PROCESS_REFRESH_BYTES {
+                let meta = opened.metadata();
+                if meta.len() > MAX_IN_PROCESS_REFRESH_BYTES {
                     continue;
                 }
                 #[cfg(unix)]
@@ -238,17 +281,31 @@ fn compute_zeroed_stat_updates(
                         continue;
                     }
                 }
-                if convert::asks_git(path_attrs) {
-                    delegated_candidates.push((entry, wt_path, meta));
+                let Some(mut stat) = StatFields::from_metadata(meta) else {
+                    continue;
+                };
+                if let Some(hint) = export_hints.and_then(|hints| hints.get(entry.path))
+                    && hint.mode == entry.mode
+                    && hint.oid.bytes() == entry.oid
+                    && stat == hint.stat
+                {
+                    stat.smudge_if_racy(index_write_sec);
+                    updates.push((entry.slot, stat));
                     continue;
                 }
-                let Ok(contents) = fs::read(&wt_path) else {
+                if convert::asks_git(path_attrs) {
+                    drop(opened);
+                    delegated_candidates.push((entry, stat));
+                    continue;
+                }
+                let SafeRead::Bytes(contents) = opened.read_bounded(MAX_IN_PROCESS_REFRESH_BYTES)
+                else {
                     continue;
                 };
                 let cleaned = match convert::clean(path_attrs, cfg, &contents, None) {
                     Ok(Cleaned::Bytes(bytes)) => bytes,
                     Ok(Cleaned::AskGit) => {
-                        delegated_candidates.push((entry, wt_path, meta));
+                        delegated_candidates.push((entry, stat));
                         continue;
                     }
                     Err(_) => return None,
@@ -262,37 +319,24 @@ fn compute_zeroed_stat_updates(
                 if !matches_index {
                     continue;
                 }
-                if let Some(mut stat) = StatFields::from_metadata(&meta) {
-                    stat.smudge_if_racy(index_write_sec);
-                    updates.push((entry.slot, stat));
-                }
+                stat.smudge_if_racy(index_write_sec);
+                updates.push((entry.slot, stat));
             }
             0o120000 =>
             {
                 #[cfg(unix)]
                 if cfg.symlinks {
-                    use std::os::unix::ffi::OsStrExt;
-                    let Ok(meta) = fs::symlink_metadata(&wt_path) else {
+                    let SafeSymlink::Symlink { mut stat, target } =
+                        resolver.read_symlink(entry.path)
+                    else {
                         continue;
                     };
-                    if !meta.file_type().is_symlink() {
-                        continue;
-                    }
-                    let Ok(target) = fs::read_link(&wt_path) else {
-                        continue;
-                    };
-                    let actual = git_object_id(
-                        cfg.object_format,
-                        GitObjectType::Blob,
-                        target.as_os_str().as_bytes(),
-                    );
+                    let actual = git_object_id(cfg.object_format, GitObjectType::Blob, &target);
                     if actual.bytes() != entry.oid {
                         continue;
                     }
-                    if let Some(mut stat) = StatFields::from_metadata(&meta) {
-                        stat.smudge_if_racy(index_write_sec);
-                        updates.push((entry.slot, stat));
-                    }
+                    stat.smudge_if_racy(index_write_sec);
+                    updates.push((entry.slot, stat));
                 }
             }
             _ => {}
@@ -301,11 +345,10 @@ fn compute_zeroed_stat_updates(
 
     if !delegated_candidates.is_empty() {
         let matched_indices =
-            verify_delegated_entries(git, cfg.object_format, &delegated_candidates)?;
+            verify_delegated_entries(git, cfg.object_format, &delegated_candidates, &mut resolver)?;
         for idx in matched_indices {
-            if let Some((entry, _, meta)) = delegated_candidates.get(idx)
-                && let Some(mut stat) = StatFields::from_metadata(meta)
-            {
+            if let Some((entry, stat)) = delegated_candidates.get(idx) {
+                let mut stat = *stat;
                 stat.smudge_if_racy(index_write_sec);
                 updates.push((entry.slot, stat));
             }
@@ -313,6 +356,13 @@ fn compute_zeroed_stat_updates(
     }
 
     Some(updates)
+}
+
+fn folded_index_key(path: &[u8]) -> Vec<u8> {
+    match std::str::from_utf8(path) {
+        Ok(text) => text.to_lowercase().into_bytes(),
+        Err(_) => path.to_ascii_lowercase(),
+    }
 }
 
 fn tracked_gitattributes_dir(name: &[u8], ignore_case: bool) -> Option<Vec<u8>> {
@@ -333,27 +383,6 @@ fn tracked_gitattributes_dir(name: &[u8], ignore_case: bool) -> Option<Vec<u8>> 
     name.strip_suffix(b"/.gitattributes").map(<[u8]>::to_vec)
 }
 
-fn relative_index_path(bytes: &[u8]) -> Option<PathBuf> {
-    #[cfg(unix)]
-    let path = {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
-        Path::new(OsStr::from_bytes(bytes))
-    };
-    #[cfg(not(unix))]
-    let path = Path::new(std::str::from_utf8(bytes).ok()?);
-
-    if path.as_os_str().is_empty() {
-        return None;
-    }
-    for component in path.components() {
-        match component {
-            Component::Normal(_) => {}
-            _ => return None,
-        }
-    }
-    Some(path.to_path_buf())
-}
 fn is_safe_stdin_path(path: &[u8]) -> bool {
     !path.is_empty()
         && !path.starts_with(b"-")
@@ -392,11 +421,12 @@ fn os_str_from_bytes(bytes: &[u8]) -> Option<&OsStr> {
 fn verify_delegated_entries(
     git: &Git,
     format: ObjectFormat,
-    candidates: &[(&ZeroedTarget<'_>, PathBuf, fs::Metadata)],
+    candidates: &[(&ZeroedTarget<'_>, StatFields)],
+    resolver: &mut WorktreeResolver,
 ) -> Option<Vec<usize>> {
     let mut batch_indices = Vec::new();
     let mut single_indices = Vec::new();
-    for (idx, (entry, _, _)) in candidates.iter().enumerate() {
+    for (idx, (entry, _)) in candidates.iter().enumerate() {
         if is_safe_stdin_path(entry.path) {
             batch_indices.push(idx);
         } else {
@@ -409,7 +439,7 @@ fn verify_delegated_entries(
     if !batch_indices.is_empty() {
         let mut stdin = Vec::new();
         for &idx in &batch_indices {
-            let (entry, _, _) = candidates.get(idx)?;
+            let (entry, _) = candidates.get(idx)?;
             stdin.extend_from_slice(entry.path);
             stdin.push(b'\n');
         }
@@ -428,7 +458,7 @@ fn verify_delegated_entries(
         }
         for (&idx, line) in batch_indices.iter().zip(lines.iter()) {
             let oid = parse_hex_oid(format, line)?;
-            let (entry, _, _) = candidates.get(idx)?;
+            let (entry, _) = candidates.get(idx)?;
             if oid.as_slice() == entry.oid {
                 matched.push(idx);
             }
@@ -436,8 +466,10 @@ fn verify_delegated_entries(
     }
 
     for idx in single_indices {
-        let (entry, wt_path, _) = candidates.get(idx)?;
-        let Ok(contents) = fs::read(wt_path) else {
+        let (entry, _) = candidates.get(idx)?;
+        let SafeRead::Bytes(contents) =
+            resolver.read_regular_file(entry.path, MAX_IN_PROCESS_REFRESH_BYTES)
+        else {
             continue;
         };
         let path_arg = os_str_from_bytes(entry.path)?;

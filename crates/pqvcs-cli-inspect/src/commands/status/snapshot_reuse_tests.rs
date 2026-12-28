@@ -10,25 +10,7 @@ use crate::ops::test_support::{fixture, init};
 
 #[test]
 fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {
-    struct CountingStore<'a> {
-        inner: &'a dyn ObjectStore,
-        gets: RefCell<Vec<ObjectId>>,
-    }
-
-    impl ObjectStore for CountingStore<'_> {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.inner.put(encoded)
-        }
-
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.gets.borrow_mut().push(id.clone());
-            self.inner.get(id)
-        }
-
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
     let mut f = fixture();
     init(&mut f);
@@ -51,14 +33,11 @@ fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {
         .expect("prepare_for_status must populate BridgeContext.snapshot_tree");
     let view_id = f.idx.current_view().unwrap().clone();
     assert_eq!(snapshot.view_id, view_id);
-    let wc_rev = snapshot.view.working_copy.clone();
+    let wc_rev = snapshot.view.default_working_copy().clone();
     let wc_tree = snapshot.working_copy.tree.clone();
     let expected_parent = snapshot.working_copy.parents.first().cloned();
 
-    let counting = CountingStore {
-        inner: f.repo.store(),
-        gets: RefCell::new(Vec::new()),
-    };
+    let counting = CountingStore::new(f.repo.store());
     let cached_status = collect_status_with_store(
         &f.repo,
         &counting,
@@ -69,7 +48,7 @@ fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {
     )
     .unwrap();
 
-    let gets = counting.gets.borrow();
+    let gets = counting.get_ids();
     assert!(
         !gets.contains(&view_id),
         "collect_status must not re-open View when cached in BridgeContext"
@@ -84,7 +63,7 @@ fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {
     );
     let expected_gets: Vec<ObjectId> = expected_parent.into_iter().collect();
     assert_eq!(
-        *gets, expected_gets,
+        gets, expected_gets,
         "clean collect_status with cached SnapshotTreeState should only open parent Change (if any)"
     );
 

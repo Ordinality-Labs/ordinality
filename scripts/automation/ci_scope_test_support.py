@@ -20,7 +20,12 @@ try:
     )
     from scripts.automation.ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
     from scripts.automation.ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
-    from scripts.automation.harness_helpers import git as _harness_git, write_executable
+    from scripts.automation.harness_helpers import (
+        extract_workflow_job_body,
+        git as _harness_git,
+        parse_kv,
+        write_executable,
+    )
 except ModuleNotFoundError:
     from ci_scope_conformance_test import (
         BASE_LINUX_GATE_ENV,
@@ -30,7 +35,12 @@ except ModuleNotFoundError:
     )
     from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin
     from ci_scope_worker_plan_test import CiScopeWorkerPlanMixin
-    from harness_helpers import git as _harness_git, write_executable
+    from harness_helpers import (
+        extract_workflow_job_body,
+        git as _harness_git,
+        parse_kv,
+        write_executable,
+    )
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 # Resolve bash through PATH: on Windows a bare "bash" resolves to System32 (WSL), which cannot read C:/ paths.
@@ -76,16 +86,6 @@ def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
     return _harness_git(repo, *args, env=env)
 
 
-def parse_kv(text: str) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if "=" in line:
-            key, value = line.split("=", 1)
-            parsed[key] = value
-    return parsed
-
-
 def expected_check_outputs(
     rust: bool,
     actions: bool,
@@ -115,16 +115,16 @@ def expected_check_outputs(
     linux_lanes = [
         lane
         for lane, enabled in (
-            ("NoDefaultBackend", no_default),
-            ("FaultInjection", fault),
+            ("NoDefaultBackend", no_default and linux_rust),
+            ("FaultInjection", fault and linux_rust),
         )
         if enabled
     ]
     windows_lanes = [
         lane
         for lane, enabled in (
-            ("NoDefaultTests", no_default),
-            ("FaultTests", fault),
+            ("NoDefaultTests", no_default and windows_rust),
+            ("FaultTests", fault and windows_rust),
         )
         if enabled
     ]
@@ -161,14 +161,7 @@ class CiScopeTestBase(unittest.TestCase):
     _classify_worker: subprocess.Popen[bytes]
 
     def _extract_check_workflow_job_body(self, workflow_text: str, job_name: str) -> str:
-        match = re.search(
-            rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-            workflow_text,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-        assert match is not None
-        return match.group(1)
+        return extract_workflow_job_body(workflow_text, job_name)
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -475,6 +468,7 @@ if "workflow_runs" in payload:
         if run.get("event") != "pull_request"
         and str(run.get("id", "")) != run_id
         and run.get("head_sha")
+        and run.get("conclusion") != "cancelled"
     ]
     latest = eligible[0] if eligible else {}
     green = next((r["head_sha"] for r in eligible if r.get("conclusion") == "success"), "")

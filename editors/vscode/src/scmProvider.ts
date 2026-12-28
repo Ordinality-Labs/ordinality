@@ -3,6 +3,10 @@ import type * as vscode from "vscode";
 import { OrdClient } from "./ordClient";
 import { REV_SCHEME } from "./providers";
 import { StatusChange, StatusConflict } from "./types";
+import {
+  getWatcherExcludeConfig,
+  shouldIgnoreWatcherPath,
+} from "./watcherFilter";
 
 function isWithinRepo(repoRoot: string, fsPath: string): boolean {
   const rel = path.relative(repoRoot, fsPath);
@@ -82,18 +86,30 @@ export class OrdinalityScmProvider
           if (rel.startsWith("..") || path.isAbsolute(rel)) {
             return;
           }
+          if (
+            shouldIgnoreWatcherPath(
+              uri.fsPath,
+              [this.repoRoot],
+              getWatcherExcludeConfig(this.vscodeApi, uri)
+            )
+          ) {
+            return;
+          }
         }
         if (this.refreshTimer) {
           clearTimeout(this.refreshTimer);
         }
         this.refreshTimer = setTimeout(() => {
+          this.refreshTimer = undefined;
           void this.refresh().then(() => onDidRefresh?.());
         }, 400);
       };
-      watcher.onDidChange(schedule);
-      watcher.onDidCreate(schedule);
-      watcher.onDidDelete(schedule);
-      this.disposables.push(watcher);
+      this.disposables.push(
+        watcher,
+        watcher.onDidChange(schedule),
+        watcher.onDidCreate(schedule),
+        watcher.onDidDelete(schedule)
+      );
     }
   }
 
@@ -180,7 +196,7 @@ export class OrdinalityScmProvider
       command: {
         command: "ordinality.openDiff",
         title: "Open Diff",
-        arguments: [absPath, change.path, this.repoRoot],
+        arguments: [absPath, change.path, this.repoRoot, change.kind],
       },
     };
   }

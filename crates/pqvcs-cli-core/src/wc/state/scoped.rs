@@ -17,7 +17,8 @@ use crate::error::CliError;
 use crate::repo::Repo;
 use crate::wc::portable::NameFolding;
 
-use super::journal::replay_journal_filtered;
+use super::framing::decode_wc_state_bytes;
+use super::journal::{decode_base_tree_stats, replay_journal_filtered};
 use super::{
     check_path, decode_opt_id, decode_state, invalid, journal_path_for, path as state_path, Entry,
     WcRecord, WcRecords, WcState, MIN_RECORD_LEN,
@@ -94,11 +95,12 @@ impl WcState {
         }
         #[cfg(any(test, debug_assertions))]
         super::note_load();
-        let bytes = match fs::read(file) {
+        let disk_bytes = match fs::read(file) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(CliError::io(file, e)),
         };
+        let canonical = decode_wc_state_bytes(&disk_bytes).map_err(|e| e.into_cli_error(file))?;
         let scope_folded: Vec<Vec<u8>> = if folding.any() {
             path_scope
                 .iter()
@@ -107,15 +109,16 @@ impl WcState {
         } else {
             Vec::new()
         };
-        let mut state = decode_scoped(&bytes, path_scope, &scope_folded, folding).map_err(|e| {
-            CliError::corrupt_local_metadata(file, format!("corrupt wc-state: {e}"))
-        })?;
+        let mut state =
+            decode_scoped(&canonical, path_scope, &scope_folded, folding).map_err(|e| {
+                CliError::corrupt_local_metadata(file, format!("corrupt wc-state: {e}"))
+            })?;
         let jpath = journal_path_for(file);
         match fs::read(&jpath) {
             Ok(jbytes) => {
-                let base_len = bytes.len() as u64;
+                let base_len = disk_bytes.len() as u64;
                 let base_written_ms = state.written_ms;
-                let base_crc32c = pqvcs_kernel::crc32c(&bytes);
+                let base_crc32c = pqvcs_kernel::crc32c(&disk_bytes);
                 replay_journal_filtered(
                     &mut state,
                     base_len,
@@ -201,6 +204,7 @@ fn decode_scoped(
 
     let mut base_tree = None;
     let mut summary_flags = 0u64;
+    let mut base_tree_stats = None;
     if !d.is_empty() {
         let fp_count = d.list_len(Decoder::MIN_U64_LEN)?;
         if fp_count != count {
@@ -261,6 +265,9 @@ fn decode_scoped(
             }
             base_tree = Some(tree_id);
             summary_flags = flags;
+            if !d.is_empty() {
+                base_tree_stats = Some(decode_base_tree_stats(&mut d)?);
+            }
         } else if !any_some {
             return Err(invalid("wc-state fingerprints"));
         }
@@ -270,6 +277,6 @@ fn decode_scoped(
         return Err(invalid("wc-state path order"));
     }
     let mut out = WcState::from_parts(written_ms, records);
-    out.set_base_tree(base_tree, summary_flags);
+    out.set_base_tree_with_stats(base_tree, summary_flags, base_tree_stats);
     Ok(out)
 }

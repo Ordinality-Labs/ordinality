@@ -181,3 +181,106 @@ fn html_escapes_adversarial_markup_and_script_breakout() {
     assert!(html.contains("&quot;"), "{html}");
     assert!(html.contains("&amp;"), "{html}");
 }
+
+#[test]
+fn html_uses_one_to_one_svg_viewport_and_css_pixel_camera() {
+    let nodes = rich_nodes();
+    let html = render_html(&nodes);
+
+    // Static SVG retains explicit viewBox for non-JS/standalone extraction.
+    assert!(
+        html.contains("<svg id=\"dag-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 "),
+        "static SVG markup must retain viewBox attribute"
+    );
+    assert!(html.contains("#dag-svg { display: block; width: 100%; height: 100%; }"));
+
+    // Runtime JS captures natural dimensions, removes viewBox for 1:1 CSS pixels,
+    // and initializes at scale 1 via resetView().
+    assert!(html.contains("svg.removeAttribute('viewBox');"));
+    assert!(html.contains("function computeFitScale("));
+    assert!(html.contains("function minScale("));
+    assert!(html.contains("function zoomAt("));
+    assert!(html.contains("resetView();\n})();"));
+
+    // Drag panning must translate in direct 1:1 CSS pixels without width-ratio scaling.
+    assert!(html.contains("tx = startTx + (e.clientX - startX);"));
+    assert!(html.contains("ty = startTy + (e.clientY - startY);"));
+    assert!(!html.contains("naturalW / rect.width"));
+
+    // centerNode must center within viewport.getBoundingClientRect(), not naturalW/naturalH.
+    assert!(html.contains("var viewW = rect.width || naturalW;"));
+    assert!(html.contains("var viewH = rect.height || naturalH;"));
+    assert!(html.contains("tx = viewW / 2 - nx * scale;"));
+    assert!(html.contains("ty = viewH / 2 - ny * scale;"));
+}
+
+#[test]
+fn html_enforces_flat_cobalt_tokens_focus_visible_and_cli_actions() {
+    let nodes = rich_nodes();
+    let html = render_html(&nodes);
+
+    // Zero decorative clutter, translucent overlays, off-brand indigo, or focus suppression.
+    assert!(
+        !html.contains("radial-gradient("),
+        "must not render dot-grid gradient"
+    );
+    assert!(
+        !html.contains("linear-gradient("),
+        "must not render linear gradients"
+    );
+    assert!(
+        !html.contains("box-shadow:"),
+        "must not render drop shadows"
+    );
+    assert!(
+        !html.contains("backdrop-filter:"),
+        "must not render backdrop blur"
+    );
+    assert!(
+        !html.contains("rgba("),
+        "must not use translucent rgba() tokens"
+    );
+    assert!(
+        !html.contains("#4f46e5"),
+        "must not use off-brand indigo accent"
+    );
+    assert!(
+        !html.contains("outline: none"),
+        "must not suppress keyboard focus rings"
+    );
+    assert!(
+        !html.contains("fill-opacity="),
+        "must not use translucent cluster fills"
+    );
+
+    // Flat Cobalt palette, minimum target size, and sharp SVG radii.
+    assert!(html.contains("--cobalt: #2151da;"));
+    assert!(html.contains("--accent: var(--cobalt);"));
+    assert!(html.contains("--target-size-min: 24px;"));
+    assert!(
+        html.contains("rx=\"4\""),
+        "cards and cluster frames must use sharp 4px radii"
+    );
+    assert!(
+        html.contains("rx=\"2\""),
+        "cluster pills must use sharp 2px radii"
+    );
+    assert!(!html.contains("rx=\"8\""));
+    assert!(!html.contains("rx=\"10\""));
+    assert!(!html.contains("rx=\"12\""));
+
+    // Explicit :focus-visible rules for DAG nodes and all interactive controls.
+    assert!(html.contains(".dag-node:focus-visible"));
+    assert!(html.contains(".controls button:focus-visible"));
+    assert!(html.contains(".copy-btn:focus-visible"));
+    assert!(html.contains(".parent-btn:focus-visible"));
+    assert!(html.contains(".cli-copy-btn:focus-visible"));
+
+    // Ready-to-copy CLI Actions previews and shell-safe argument escaping.
+    assert!(html.contains("function shellSafeArg("));
+    assert!(html.contains("'ord diff -r '"));
+    assert!(html.contains("'ord evolog -r '"));
+    assert!(html.contains("'ord rebase -s '"));
+    assert!(html.contains("'ord proof show '"));
+    assert!(html.contains("'ord undo --run '"));
+}

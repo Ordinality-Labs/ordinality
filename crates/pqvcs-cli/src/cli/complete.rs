@@ -13,7 +13,7 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::prefs::PrefKey;
 use pqvcs_cli_core::repo::{LockProbeStatus, Repo};
 use pqvcs_cli_inspect::commands::config::storage_key_catalog;
-use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX};
+use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -28,9 +28,21 @@ use super::help::CLI_LONG_ABOUT;
 use super::GlobalArgs;
 use crate::commands::version;
 
+mod templates;
+
+use self::templates::complete_templates;
+#[cfg(test)]
+pub(super) use self::templates::complete_templates_in_dir;
+
 /// Maximum number of recent revisions traversed during revision completion so
 /// large repositories stay bounded and responsive.
 pub(crate) const MAX_RECENT_REVISIONS: usize = 32;
+
+/// Maximum number of recent agent runs returned during run-ID completion.
+pub(crate) const MAX_RECENT_RUNS: usize = 32;
+
+/// Maximum number of trailing operation log entries scanned for run-ID completion.
+const MAX_RECENT_RUN_OPS: usize = 4096;
 
 /// Maximum character length of a revision description shown in completion help.
 const MAX_HELP_DESC_CHARS: usize = 48;
@@ -342,13 +354,13 @@ fn classify_top_subcommand(
 }
 
 /// Builds a lightweight shallow root `clap::Command` containing [`GlobalArgs`]
-/// and 51 top-level command stubs from [`TopCommand::ALL`] without subcommand
+/// and 53 top-level command stubs from [`TopCommand::ALL`] without subcommand
 /// arguments, nested subcommands, or categorized help templates.
 ///
 /// When `expand_help_subcommand` is `false` (normal top-level completion outside
 /// `ord help`), disables `clap`'s automatic `help` subtree cloning and adds a
 /// single lightweight `help` stub instead so `cmd.build()` does not duplicate
-/// all 51 subcommands.
+/// all 53 subcommands.
 pub(super) fn build_shallow_completion_command(expand_help_subcommand: bool) -> ClapCommand {
     let mut root = GlobalArgs::augment_args(
         ClapCommand::new("ord")
@@ -386,6 +398,11 @@ pub(super) fn build_completion_command(scope: CompletionScope) -> ClapCommand {
     }
 }
 
+mod in_process;
+
+use self::in_process::completion_cwd;
+pub(super) use self::in_process::try_handle_env_completion_in_process;
+
 /// Handles a dynamic shell completion invocation when `COMPLETE` is set in the
 /// environment, before alias expansion or normal command dispatch.
 ///
@@ -411,6 +428,20 @@ pub(super) fn try_handle_env_completion() -> bool {
 fn with_arg_completer(cmd: ClapCommand, arg_id: &str, completer: ArgValueCompleter) -> ClapCommand {
     cmd.mut_args(|arg| {
         if arg.get_id() == arg_id {
+            arg.add(completer.clone())
+        } else {
+            arg
+        }
+    })
+}
+
+fn with_args_completer(
+    cmd: ClapCommand,
+    arg_ids: &[&str],
+    completer: ArgValueCompleter,
+) -> ClapCommand {
+    cmd.mut_args(|arg| {
+        if arg_ids.iter().any(|&id| arg.get_id() == id) {
             arg.add(completer.clone())
         } else {
             arg
@@ -459,8 +490,55 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             }
             _ => nested,
         }),
-        "show" => with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions)),
-        "log" => with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions)),
+        "show" | "evolog" | "describe" | "split" => {
+            with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
+        }
+        "log" => {
+            let sub =
+                with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions));
+            with_arg_completer(sub, "template", ArgValueCompleter::new(complete_templates))
+        }
+        "diff" => with_args_completer(
+            sub,
+            &["revision", "from", "to"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "rebase" => with_args_completer(
+            sub,
+            &[
+                "revision",
+                "source",
+                "branch",
+                "destination",
+                "insert_after",
+                "insert_before",
+                "base",
+            ],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "squash" => with_args_completer(
+            sub,
+            &["revision", "from", "into"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "merge" | "abandon" | "cherry-pick" | "revert" => {
+            with_arg_completer(sub, "revisions", ArgValueCompleter::new(complete_revisions))
+        }
+        "duplicate" => with_args_completer(
+            sub,
+            &["revisions", "destination"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "undo" => {
+            let sub = with_arg_completer(sub, "run", ArgValueCompleter::new(complete_runs));
+            with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
+        }
+        "agent" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "show" | "diff" => {
+                with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs))
+            }
+            _ => nested,
+        }),
         "workspace" => sub.mut_subcommands(|nested| match nested.get_name() {
             "add" => with_arg_completer(
                 nested,
@@ -552,7 +630,7 @@ fn describe_target(repo: &Repo, rev_id: &ObjectId, kind: &str) -> String {
 
 /// Completes local branch names from the current repository view.
 fn complete_branches(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_branches_in_dir(&cwd, current)
@@ -581,7 +659,7 @@ pub(crate) fn complete_branches_in_dir(cwd: &Path, current: &OsStr) -> Vec<Compl
 
 /// Completes lightweight tag names from the current repository view.
 fn complete_tags(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_tags_in_dir(&cwd, current)
@@ -611,7 +689,7 @@ pub(crate) fn complete_tags_in_dir(cwd: &Path, current: &OsStr) -> Vec<Completio
 /// Completes revision targets: `@`, `@-`, local branches, `tag:<name>` entries,
 /// and a bounded set of recent change and revision prefixes.
 fn complete_revisions(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_revisions_in_dir(&cwd, current)
@@ -659,7 +737,9 @@ pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<Comp
 
     // Bounded BFS over recent changes reachable from `@` and local branch tips.
     let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    queue.push_back(view.working_copy.clone());
+    for (_, rev_id) in view.all_working_copies() {
+        queue.push_back(rev_id.clone());
+    }
     for (_, rev_id) in view.branches() {
         queue.push_back(rev_id.clone());
     }
@@ -735,7 +815,7 @@ pub(crate) fn complete_config_keys(current: &OsStr) -> Vec<CompletionCandidate> 
 
 /// Completes tracked secondary workspace names from the current repository view.
 fn complete_workspaces(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_workspaces_in_dir(&cwd, current)
@@ -765,7 +845,7 @@ pub(crate) fn complete_workspaces_in_dir(cwd: &Path, current: &OsStr) -> Vec<Com
 /// Completes active signed stashes (both `stash@{N}` and named stashes) plus
 /// legacy `.ord/shelves/*.json` entries without blocking on `.ord/lock`.
 fn complete_stashes(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     let Some(prefix) = current.to_str() else {
@@ -842,6 +922,63 @@ fn complete_stashes(current: &OsStr) -> Vec<CompletionCandidate> {
                 out.push(CompletionCandidate::new(stem).help(Some("Legacy shelf".into())));
             }
         }
+    }
+    out
+}
+
+/// Completes recorded agent run IDs from the operation index without blocking
+/// on `.ord/lock`, bounded by [`MAX_RECENT_RUN_OPS`] and [`MAX_RECENT_RUNS`].
+fn complete_runs(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Some(cwd) = completion_cwd() else {
+        return Vec::new();
+    };
+    complete_runs_in_dir(&cwd, current)
+}
+
+pub(crate) fn complete_runs_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = current.to_str() else {
+        return Vec::new();
+    };
+    let Ok((repo, lock_status)) = Repo::open_read_only_nonblocking(cwd) else {
+        return Vec::new();
+    };
+    if lock_status != LockProbeStatus::Available {
+        return Vec::new();
+    }
+    let Ok((idx, _report)) = OpIndex::open_read_only(&repo) else {
+        return Vec::new();
+    };
+
+    let mut seen: HashSet<&[u8]> = HashSet::new();
+    let mut out = Vec::new();
+    for op in idx.ops().iter().rev().take(MAX_RECENT_RUN_OPS) {
+        if out.len() >= MAX_RECENT_RUNS {
+            break;
+        }
+        if op.op_type != op_type::RUN_START {
+            continue;
+        }
+        let Some(run) = op.run.as_deref() else {
+            continue;
+        };
+        if !seen.insert(run) {
+            continue;
+        }
+        let full_hex = hex::encode(run);
+        let value = if prefix.len() > RUN_PREFIX {
+            full_hex.as_str()
+        } else {
+            full_hex.get(..RUN_PREFIX).unwrap_or(&full_hex)
+        };
+        if !value.starts_with(prefix) {
+            continue;
+        }
+        let help = if op.undone {
+            "agent run (undone)"
+        } else {
+            "agent run"
+        };
+        out.push(CompletionCandidate::new(value).help(Some(help.into())));
     }
     out
 }

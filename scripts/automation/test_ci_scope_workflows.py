@@ -173,12 +173,16 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
 
-        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_refusals", "linux_cli_smoke"):
+        for job_name in ("linux_build", "linux_shard", "linux_refusals", "linux_cli_smoke"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
                     self._extract_check_workflow_job_body(workflow_text, job_name),
                 )
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_fault == 'true' || needs.scope.outputs.linux_no_default == 'true')",
+            self._extract_check_workflow_job_body(workflow_text, "linux_secondary"),
+        )
         self.assertIn(
             "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true') && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'))\"",
             self._extract_check_workflow_job_body(workflow_text, "linux_e5"),
@@ -191,11 +195,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         expected_windows_ifs = {
             "windows_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_static": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
-            "windows_e5": "if: needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')",
-            "windows_secondary_fault_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-            "windows_secondary_fault_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-            "windows_secondary_no_default_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-            "windows_secondary_no_default_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "windows_e5": "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
+            "windows_secondary_fault_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "windows_secondary_fault_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "windows_secondary_no_default_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "windows_secondary_no_default_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
         }
         for job_name, expected_if in expected_windows_ifs.items():
@@ -319,6 +323,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             with self.subTest(fail_open=label):
                 out = self.run_gha_mode(repo, env_overrides, mode="check", include_metadata=True)
                 self.assertEqual(out["automation"], "true")
+                self.assertEqual(out["automation_modules"], "all")
                 self.assertEqual(out["m8_lab"], "true")
                 self.assertEqual(out["linux_rust"], "true")
 
@@ -334,6 +339,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         for omitted_step in ("Test worker helpers", "Test M8 lab harness", "Check M4 review risks"):
             self.assertNotIn(omitted_step, scope_body, f"scope must not run {omitted_step!r}")
         self.assertIn("automation: ${{ steps.scope.outputs.automation }}", scope_body)
+        self.assertIn("automation_modules: ${{ steps.scope.outputs.automation_modules }}", scope_body)
         self.assertIn("m8_lab: ${{ steps.scope.outputs.m8_lab }}", scope_body)
         self.assertIn("fetch-depth: 0", scope_body)
         self.assertIn("filter: blob:none", scope_body)
@@ -370,13 +376,16 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         worker_lines = auto_step_lines("Test worker helpers")
         self.assertIn("if: needs.scope.outputs.automation == 'true'", worker_lines)
-        self.assertIn("AUTOMATION_EVENT_NAME: ${{ github.event_name }}", worker_lines)
-        self.assertIn('if [[ "$AUTOMATION_EVENT_NAME" == "pull_request" ]]; then', worker_lines)
+        self.assertIn("AUTOMATION_MODULES: ${{ needs.scope.outputs.automation_modules }}", worker_lines)
+        self.assertIn('if [[ -n "${AUTOMATION_MODULES:-}" && "$AUTOMATION_MODULES" != "all" ]]; then', worker_lines)
         self.assertIn(
-            "git diff --name-only HEAD^1 HEAD | python3 scripts/automation/run_tests.py --paths-stdin",
+            'python3 scripts/automation/run_tests.py --modules "$AUTOMATION_MODULES"',
             worker_lines,
         )
         self.assertIn("python3 scripts/automation/run_tests.py", worker_lines)
+
+        nightly_text = CHECK_WORKFLOW.with_name("nightly.yml").read_text(encoding="utf-8")
+        self.assertIn("python3 scripts/automation/run_tests.py", nightly_text)
 
         m8_lab_lines = auto_step_lines("Test M8 lab harness")
         self.assertIn("if: needs.scope.outputs.m8_lab == 'true'", m8_lab_lines)
@@ -585,8 +594,18 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         verify_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action")
         verify_lines = {line.strip() for line in verify_body.splitlines()}
         self.assertIn("runs-on: ubuntu-latest", verify_lines)
-        self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true'", verify_lines)
+        self.assertIn("needs: [scope, linux_build]", verify_lines)
+        self.assertIn(
+            'if: "!cancelled() && needs.scope.result == \'success\' && needs.scope.outputs.skip != \'true\' && needs.scope.outputs.verify_proof_action == \'true\' && ((needs.scope.outputs.linux_rust == \'true\' && needs.linux_build.result == \'success\') || needs.scope.outputs.linux_rust != \'true\')"',
+            verify_lines,
+        )
         self.assertNotIn("contents: write", verify_body)
+        self.assertIn("name: linux-nextest-archive", verify_lines)
+        self.assertIn('tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C "$extract_dir" target/debug/ord', verify_body)
+        self.assertIn("ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}", verify_lines)
+        self.assertIn("ORDINALITY_RELEASE_TAG: v0.1.0-preview.0", verify_lines)
+        self.assertIn('verify-attestation: "false"', verify_lines)
+        self.assertIn("if: always() && steps.preview_server.outputs.server-pid != ''", verify_lines)
         self.assertIn("uses: ./actions/setup-rust-toolchain", verify_lines)
         self.assertIn("uses: ./actions/verify-proof", verify_lines)
         self.assertIn("pqvcs/proof-verify-result/v1", verify_body)
@@ -784,41 +803,38 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
 
-        def job_body(job_name: str) -> str:
-            match = re.search(
-                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                workflow_text,
-                flags=re.MULTILINE | re.DOTALL,
-            )
-            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-            assert match is not None
-            return match.group(1)
-
         self.assertIn(
             "appliance_container: ${{ steps.scope.outputs.appliance_container }}",
-            job_body("scope"),
+            self._extract_check_workflow_job_body(workflow_text, "scope"),
         )
-        appliance_body = job_body("linux_appliance_container")
+        appliance_body = self._extract_check_workflow_job_body(
+            workflow_text, "linux_appliance_container"
+        )
         for snippet in (
             "name: check (linux appliance container)",
             "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
             "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
-            "uses: docker/setup-buildx-action@",
-            "uses: docker/build-push-action@",
-            "file: deploy/appliance/Dockerfile",
-            "load: true",
-            "tags: ordinality-appliance:ci-smoke",
-            "cache-from: type=gha,scope=appliance-container",
-            "type=gha,mode=max,scope=appliance-container",
-            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            "docker build -f deploy/appliance/Dockerfile -t ordinality-appliance:ci-smoke .",
             "/usr/local/bin/pqvcs-m8-production-service",
             "/usr/local/bin/pqvcs-hosted-service",
             "/usr/local/bin/pqvcs-appliance",
+            "LicenseRef-Ordinality-Commercial",
+            "org.opencontainers.image.licenses",
+            "license.existingSecret=ci-vendor-license",
+            "license.localEvaluationPilot=true",
+            "ERR_LICENSE_MISSING",
+            "--local-evaluation-pilot",
         ):
             self.assertIn(snippet, appliance_body)
+        for forbidden in (
+            "docker/setup-buildx-action",
+            "docker/build-push-action",
+            "type=gha",
+        ):
+            self.assertNotIn(forbidden, appliance_body)
 
-        linux_body = job_body("linux")
+        linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
         self.assertIsNotNone(needs_match)
         assert needs_match is not None

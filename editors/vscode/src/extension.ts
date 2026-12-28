@@ -1,20 +1,29 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
   AgentRunTreeItem,
   AgentsTreeProvider,
   BLAME_SCHEME,
+  CONFLICT_SCHEME,
   ConflictsTreeProvider,
   EvologTreeProvider,
   LogTreeItem,
   LogTreeProvider,
+  OpLogTreeProvider,
   OrdinalityContentProvider,
   ProofTreeProvider,
   REV_SCHEME,
   StatusTreeProvider,
 } from "./providers";
+import { registerRecoveryCommands } from "./recoveryCommands";
+import { registerScmCommands } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
+import {
+  getWatcherExcludeConfig,
+  shouldIgnoreWatcherPath,
+} from "./watcherFilter";
 
 export const DEFAULT_EXECUTABLE_PATH = "ord";
 
@@ -147,17 +156,27 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   const logProvider = new LogTreeProvider(() => getClient());
   const evologProvider = new EvologTreeProvider(() => getClient());
+  const opLogProvider = new OpLogTreeProvider(
+    () => getClient(),
+    getActiveRoot
+  );
   const conflictsProvider = new ConflictsTreeProvider(
     () => getClient(),
     getActiveRoot
   );
   const agentsProvider = new AgentsTreeProvider(() => getClient());
   const proofProvider = new ProofTreeProvider(() => getClient());
+  const inlineBlame = new InlineBlameController(
+    vscode,
+    (uri) => workspaceManager.getRepoRootForUri(uri),
+    getClient
+  );
 
   refreshTreeViews = (): void => {
     statusProvider.refresh();
     logProvider.refresh();
     evologProvider.refresh();
+    opLogProvider.refresh();
     conflictsProvider.refresh();
     agentsProvider.refresh();
     proofProvider.refresh();
@@ -165,11 +184,14 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const refreshAll = (): void => {
     refreshTreeViews();
+    contentProvider.refresh();
+    inlineBlame.invalidateAll();
     void workspaceManager.refreshAllScm();
   };
 
   context.subscriptions.push(
     workspaceManager,
+    inlineBlame,
     vscode.workspace.registerTextDocumentContentProvider(
       REV_SCHEME,
       contentProvider
@@ -178,9 +200,21 @@ export function activate(context: vscode.ExtensionContext): void {
       BLAME_SCHEME,
       contentProvider
     ),
+    vscode.workspace.registerTextDocumentContentProvider(
+      CONFLICT_SCHEME,
+      contentProvider
+    ),
+    ...registerScmCommands({
+      workspaceManager,
+      getClient,
+      getActiveRoot,
+      refreshAll,
+      inlineBlame,
+    }),
     vscode.window.registerTreeDataProvider("ordinality.status", statusProvider),
     vscode.window.registerTreeDataProvider("ordinality.log", logProvider),
     vscode.window.registerTreeDataProvider("ordinality.evolog", evologProvider),
+    vscode.window.registerTreeDataProvider("ordinality.oplog", opLogProvider),
     vscode.window.registerTreeDataProvider(
       "ordinality.conflicts",
       conflictsProvider
@@ -193,22 +227,31 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       "ordinality.openDiff",
       async (
-        absPathOrState: string | vscode.SourceControlResourceState,
+        absPathOrState?: string | vscode.SourceControlResourceState,
         relPathArg?: string,
-        repoRootArg?: string
+        repoRootArg?: string,
+        changeKindArg?: string
       ) => {
         let absPath: string;
         let relPath: string;
         let repoRoot = repoRootArg;
+        let changeKind = changeKindArg;
 
-        if (typeof absPathOrState === "string") {
+        if (
+          typeof absPathOrState === "string" &&
+          absPathOrState.trim().length > 0
+        ) {
           absPath = absPathOrState;
           relPath =
             relPathArg ??
             (repoRoot
               ? path.relative(repoRoot, absPath).split(path.sep).join("/")
               : path.basename(absPath));
-        } else if (absPathOrState?.resourceUri?.fsPath) {
+        } else if (
+          absPathOrState &&
+          typeof absPathOrState === "object" &&
+          absPathOrState.resourceUri?.fsPath
+        ) {
           absPath = absPathOrState.resourceUri.fsPath;
           repoRoot =
             repoRoot ??
@@ -217,7 +260,13 @@ export function activate(context: vscode.ExtensionContext): void {
           relPath = repoRoot
             ? path.relative(repoRoot, absPath).split(path.sep).join("/")
             : path.basename(absPath);
+          if (!changeKind && absPathOrState.decorations?.strikeThrough) {
+            changeKind = "deleted";
+          }
         } else {
+          void vscode.window.showInformationMessage(
+            "Select a changed file in the Ordinality view to open a diff."
+          );
           return;
         }
 
@@ -229,12 +278,24 @@ export function activate(context: vscode.ExtensionContext): void {
           path: `/${relPath}`,
           query,
         });
-        const workingUri = vscode.Uri.file(absPath);
+        const isDeleted = changeKind === "deleted";
+        const workingUri = isDeleted
+          ? vscode.Uri.from({
+              scheme: REV_SCHEME,
+              path: `/${relPath}`,
+              query: repoRoot
+                ? `empty=1&repo=${encodeURIComponent(repoRoot)}`
+                : "empty=1",
+            })
+          : vscode.Uri.file(absPath);
+        const title = isDeleted
+          ? `${relPath} (@- ↔ Deleted)`
+          : `${relPath} (@- ↔ Working Copy)`;
         await vscode.commands.executeCommand(
           "vscode.diff",
           baseUri,
           workingUri,
-          `${relPath} (@- ↔ Working Copy)`
+          title
         );
       }
     ),
@@ -242,28 +303,48 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       "ordinality.inspectRevision",
       (item?: LogTreeItem) => {
-        if (item?.revision) {
-          evologProvider.setTarget(item.revision.revision);
+        if (!item?.revision) {
+          void vscode.window.showInformationMessage(
+            "Select a revision in the Ordinality Revision Log to inspect its evolution log."
+          );
+          return;
         }
+        evologProvider.setTarget(item.revision.revision);
       }
     ),
 
     vscode.commands.registerCommand("ordinality.blameActiveFile", async () => {
       const editor = vscode.window.activeTextEditor;
-      const root = editor
-        ? workspaceManager.getRepoRootForUri(editor.document.uri) ??
-          getActiveRoot()
-        : getActiveRoot();
-      if (!editor || !root) {
+      if (
+        !editor ||
+        (editor.document.uri.scheme && editor.document.uri.scheme !== "file") ||
+        !editor.document.uri.fsPath
+      ) {
         void vscode.window.showInformationMessage(
           "Open a file inside an Ordinality repository to view blame."
         );
         return;
       }
-      const relPath = path
-        .relative(root, editor.document.uri.fsPath)
-        .split(path.sep)
-        .join("/");
+      const root = workspaceManager.getRepoRootForUri(editor.document.uri);
+      if (!root) {
+        void vscode.window.showInformationMessage(
+          "Open a file inside an Ordinality repository to view blame."
+        );
+        return;
+      }
+      const relNative = path.relative(root, editor.document.uri.fsPath);
+      if (
+        !relNative ||
+        relNative === "." ||
+        relNative.startsWith("..") ||
+        path.isAbsolute(relNative)
+      ) {
+        void vscode.window.showInformationMessage(
+          "Open a file inside an Ordinality repository to view blame."
+        );
+        return;
+      }
+      const relPath = relNative.split(path.sep).join("/");
       const blameUri = vscode.Uri.from({
         scheme: BLAME_SCHEME,
         path: `/${relPath}`,
@@ -631,6 +712,14 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     ),
 
+    ...registerRecoveryCommands({
+      workspaceManager,
+      getClient,
+      getActiveRoot,
+      refreshAll,
+      showError,
+    }),
+
     vscode.commands.registerCommand(
       "ordinality.undoAgentRun",
       async (item?: AgentRunTreeItem) => {
@@ -733,19 +822,46 @@ export function activate(context: vscode.ExtensionContext): void {
   // Debounced read-only refresh for sidebar views when workspace files change.
   let timer: NodeJS.Timeout | undefined;
   const watcher = vscode.workspace.createFileSystemWatcher("**/*");
-  const scheduleRefresh = (): void => {
+  const scheduleRefresh = (uri?: vscode.Uri): void => {
+    if (uri?.fsPath) {
+      const workspaceRoots = [
+        ...workspaceManager.getManagedRepos().map((r) => r.root),
+        ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
+      ];
+      if (
+        shouldIgnoreWatcherPath(
+          uri.fsPath,
+          workspaceRoots,
+          getWatcherExcludeConfig(vscode, uri)
+        )
+      ) {
+        return;
+      }
+    }
     if (timer) {
       clearTimeout(timer);
     }
     timer = setTimeout(() => {
+      timer = undefined;
       statusProvider.refresh();
       conflictsProvider.refresh();
+      contentProvider.refresh();
     }, 500);
   };
-  watcher.onDidChange(scheduleRefresh);
-  watcher.onDidCreate(scheduleRefresh);
-  watcher.onDidDelete(scheduleRefresh);
-  context.subscriptions.push(watcher);
+  context.subscriptions.push(
+    watcher,
+    watcher.onDidChange(scheduleRefresh),
+    watcher.onDidCreate(scheduleRefresh),
+    watcher.onDidDelete(scheduleRefresh),
+    {
+      dispose: () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      },
+    }
+  );
 
   if (typeof vscode.workspace.onDidGrantWorkspaceTrust === "function") {
     context.subscriptions.push(
