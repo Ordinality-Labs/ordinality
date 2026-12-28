@@ -211,7 +211,7 @@ class CheckStaticWorkersContractMixin:
             for line in CHECK_SH.read_text(encoding="utf-8").splitlines()
             if "cargo clippy " in line and "printf " not in line and not line.lstrip().startswith("#")
         ]
-        self.assertEqual(len(sh_lines), 15, sh_lines)
+        self.assertEqual(len(sh_lines), 18, sh_lines)
         for line in sh_lines:
             self.assertIn('ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}"', line)
 

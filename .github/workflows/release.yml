@@ -147,7 +147,7 @@ jobs:
             --target "$TARGET" \
             -p pqvcs-cli --bin ord \
             -p pqvcs-sign --bin pqvcs-sign \
-            --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
+            --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport,pqvcs-sign/pkcs11
           cargo build --locked --release \
             --manifest-path sidecars/ord-tui/Cargo.toml \
             --target "$TARGET" \
