@@ -87,6 +87,7 @@ pub(super) fn render_sync_output(
     retargeted: &[RetargetOutcome],
     refreshed: &[RefreshOutcome],
     conflicts: &[String],
+    auto_resolved: &[String],
     warnings: &[String],
 ) -> Result<(), CliError> {
     if ctx.is_json() {
@@ -140,6 +141,10 @@ pub(super) fn render_sync_output(
                 Json::Array(conflicts.iter().map(Json::text).collect()),
             ),
             (
+                "auto_resolved",
+                Json::Array(auto_resolved.iter().map(Json::text).collect()),
+            ),
+            (
                 "warnings",
                 Json::Array(warnings.iter().map(Json::text).collect()),
             ),
@@ -162,6 +167,9 @@ pub(super) fn render_sync_output(
         }
         for branch in rebased {
             let _ = writeln!(out, "  rebased branch: {branch}");
+        }
+        for path in auto_resolved {
+            let _ = writeln!(out, "  auto-resolved from cache: {path}");
         }
         for branch in pushed {
             let _ = writeln!(out, "  pushed branch: {branch}");
