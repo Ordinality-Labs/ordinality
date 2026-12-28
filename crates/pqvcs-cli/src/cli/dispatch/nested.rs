@@ -43,8 +43,8 @@ use crate::commands::workspace::{
     WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs, WorkspaceUpdateStaleArgs,
 };
 use pqvcs_cli_agent::commands::agent::{
-    AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
-    AgentShowArgs,
+    AgentArgs, AgentCheckpointArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs,
+    AgentPolicyArgs, AgentRollbackArgs, AgentShowArgs,
 };
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
@@ -170,6 +170,8 @@ pub(in crate::cli) enum NestedChild {
     AgentDiff,
     AgentPolicy,
     AgentClose,
+    AgentCheckpoint,
+    AgentRollback,
     BranchList,
     BranchCreate,
     BranchSet,
@@ -293,6 +295,8 @@ impl NestedChild {
             (TopCommand::Agent, "diff") => Some(Self::AgentDiff),
             (TopCommand::Agent, "policy") => Some(Self::AgentPolicy),
             (TopCommand::Agent, "close") => Some(Self::AgentClose),
+            (TopCommand::Agent, "checkpoint") => Some(Self::AgentCheckpoint),
+            (TopCommand::Agent, "rollback") => Some(Self::AgentRollback),
             (TopCommand::Branch, "list") => Some(Self::BranchList),
             (TopCommand::Branch, "create") => Some(Self::BranchCreate),
             (TopCommand::Branch, "set") => Some(Self::BranchSet),
@@ -427,6 +431,10 @@ impl NestedChild {
             Self::AgentDiff => AgentDiffArgs::augment_args(ClapCommand::new("diff")),
             Self::AgentPolicy => AgentPolicyArgs::augment_args(ClapCommand::new("policy")),
             Self::AgentClose => AgentCloseArgs::augment_args(ClapCommand::new("close")),
+            Self::AgentCheckpoint => {
+                AgentCheckpointArgs::augment_args(ClapCommand::new("checkpoint"))
+            }
+            Self::AgentRollback => AgentRollbackArgs::augment_args(ClapCommand::new("rollback")),
             Self::BranchList => BranchListArgs::augment_args(ClapCommand::new("list")),
             Self::BranchCreate => BranchCreateArgs::augment_args(ClapCommand::new("create")),
             Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
@@ -555,6 +563,8 @@ impl NestedChild {
             Self::AgentDiff => "Show unified diffs or file stats for one agent run",
             Self::AgentPolicy => "Show the resolved effective agent guardrails and their source layers",
             Self::AgentClose => "Explicitly close one or all dead agent runs",
+            Self::AgentCheckpoint => "Create or list named checkpoints for an agent run",
+            Self::AgentRollback => "Roll back an agent run to a named checkpoint or run start",
             Self::BranchList => "List local branches in the current view",
             Self::BranchCreate => "Create a new local branch pointing to a saved revision",
             Self::BranchSet => "Create or move a local branch pointing to a saved revision",
@@ -837,6 +847,12 @@ impl NestedChild {
             )),
             Self::AgentClose => agent_subcommand(AgentCommand::Close(
                 AgentCloseArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentCheckpoint => agent_subcommand(AgentCommand::Checkpoint(
+                AgentCheckpointArgs::from_arg_matches(matches)?,
+            )),
+            Self::AgentRollback => agent_subcommand(AgentCommand::Rollback(
+                AgentRollbackArgs::from_arg_matches(matches)?,
             )),
             Self::BranchList => Command::Branch(BranchArgs {
                 subcommand: Some(BranchCommand::List(BranchListArgs::from_arg_matches(
