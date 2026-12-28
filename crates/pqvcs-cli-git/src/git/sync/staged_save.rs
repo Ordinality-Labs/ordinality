@@ -130,7 +130,7 @@ impl StagedSaveExport {
     pub fn flush_with_batch(
         &mut self,
         repo: &Repo,
-        batch: pqvcs_kernel::store::FsStoreBatch,
+        batch: pqvcs_kernel_store::FsStoreBatch,
     ) -> Result<(), CliError> {
         if let Some(writer) = self.writer.take() {
             super::super::export::flush_export_batch_and_writer(repo, &self.git, batch, writer)
@@ -153,7 +153,7 @@ impl StagedSaveExport {
     pub fn flush_with_batch_and_marker(
         &mut self,
         repo: &Repo,
-        batch: pqvcs_kernel::store::FsStoreBatch,
+        batch: pqvcs_kernel_store::FsStoreBatch,
         operation_cursor: usize,
     ) -> Result<(), CliError> {
         self.marker.operation_cursor = Some(operation_cursor);
@@ -182,6 +182,91 @@ impl StagedSaveExport {
         Ok(())
     }
 
+    /// Sets the `operation_cursor` recorded in `.ord/git/export-pending`
+    /// when Barrier 1 is orchestrated by a caller such as `CheckoutTxHooks`.
+    pub fn set_operation_cursor(&mut self, operation_cursor: usize) {
+        self.marker.operation_cursor = Some(operation_cursor);
+    }
+
+    /// Publishes staged Git loose objects and `.ord/git/export-pending`
+    /// (`WriteDurability::NONE`) without an individual fsync, for inclusion
+    /// inside a caller's Linux same-mount Barrier 1 `syncfs(2)`.
+    #[cfg(target_os = "linux")]
+    pub fn publish_barrier1_nosync(&mut self, repo: &Repo) -> Result<(), CliError> {
+        if !self.defer_barrier {
+            return Ok(());
+        }
+        if let Some(writer) = &self.writer
+            && writer.has_pending_work()
+        {
+            writer.publish_without_sync()?;
+        }
+        if matches!(self.cfg.ref_storage, RefStorage::Files) {
+            write_marker_with_durability(repo, &self.marker, WriteDurability::NONE)?;
+        }
+        Ok(())
+    }
+
+    /// Completes Barrier 1 bookkeeping after the caller's Linux same-mount
+    /// `syncfs(2)` attempt (`used_syncfs == true`) or `ENOSYS`/`EPERM`
+    /// fallback (`used_syncfs == false`).
+    #[cfg(target_os = "linux")]
+    pub fn after_barrier1_linux(&mut self, repo: &Repo, used_syncfs: bool) -> Result<(), CliError> {
+        let writer = self.writer.take();
+        let files_ref_storage = matches!(self.cfg.ref_storage, RefStorage::Files);
+        if self.defer_barrier && used_syncfs {
+            if let Some(writer) = writer {
+                writer.mark_published_durable();
+            }
+            self.marker_durable = files_ref_storage;
+            return Ok(());
+        }
+        if self.defer_barrier {
+            self.defer_barrier = false;
+            if let Some(writer) = writer
+                && writer.has_pending_work()
+            {
+                writer.sync_published_fallback()?;
+            }
+            if files_ref_storage {
+                write_marker_with_durability(repo, &self.marker, WriteDurability::FULL)?;
+                self.marker_durable = true;
+            } else {
+                self.marker_durable = false;
+            }
+            return Ok(());
+        }
+        // `.ord` and `.git` are on different mounts: flush Git objects and
+        // marker independently with full durability.
+        if let Some(writer) = writer {
+            writer.flush()?;
+        }
+        if files_ref_storage {
+            write_marker_with_durability(repo, &self.marker, WriteDurability::FULL)?;
+            self.marker_durable = true;
+        } else {
+            self.marker_durable = false;
+        }
+        Ok(())
+    }
+
+    /// Flushes staged Git loose objects and `.ord/git/export-pending` with
+    /// full durability when Barrier 1 ran on non-Linux or cross-mount fallback.
+    pub fn flush_barrier1_fallback(&mut self, repo: &Repo) -> Result<(), CliError> {
+        let writer = self.writer.take();
+        self.defer_barrier = false;
+        if let Some(writer) = writer {
+            writer.flush()?;
+        }
+        if matches!(self.cfg.ref_storage, RefStorage::Files) {
+            write_marker_with_durability(repo, &self.marker, WriteDurability::FULL)?;
+            self.marker_durable = true;
+        } else {
+            self.marker_durable = false;
+        }
+        Ok(())
+    }
+
     /// Returns whether this staged export has a durable recovery marker from
     /// Barrier 1 and can apply Git refs, `HEAD`, and the index before recording
     /// `SNAPSHOT`, `SAVE`, and `GIT_EXPORT` in one operation batch.
@@ -200,6 +285,41 @@ impl StagedSaveExport {
         idx: &mut OpIndex,
         signer: &(impl SignerProvider + ?Sized),
         bridge: &mut BridgeContext,
+    ) -> Result<StagedApplyOutcome, CliError> {
+        self.apply_refs_and_index(repo, idx, signer, bridge, true, true)
+    }
+
+    /// Applies deferred Git refs, `HEAD`, and the Git index after working-copy
+    /// checkout and immediately before Barrier 3 `syncfs(&ws_dir)` on Linux
+    /// same-mount repositories.
+    ///
+    /// Recomputes bridge marks from `post_checkout_wc_state` and omits stale
+    /// pre-checkout stat hints so the Git index reflects the freshly checked-out
+    /// files on disk.
+    pub fn apply_before_final_syncfs(
+        &mut self,
+        repo: &Repo,
+        idx: &mut OpIndex,
+        signer: &(impl SignerProvider + ?Sized),
+        bridge: &mut BridgeContext,
+        post_checkout_wc_state: &WcState,
+    ) -> Result<StagedApplyOutcome, CliError> {
+        if !self.marker_durable || !self.defer_barrier {
+            return Ok(StagedApplyOutcome::DeferAfterSave);
+        }
+        self.marks =
+            mark_plan_with_cache(repo, Some(post_checkout_wc_state), bridge.bridge_marked())?;
+        self.apply_refs_and_index(repo, idx, signer, bridge, false, false)
+    }
+
+    fn apply_refs_and_index(
+        &mut self,
+        repo: &Repo,
+        idx: &mut OpIndex,
+        signer: &(impl SignerProvider + ?Sized),
+        bridge: &mut BridgeContext,
+        use_export_hints: bool,
+        pass_pre_commit_view: bool,
     ) -> Result<StagedApplyOutcome, CliError> {
         fault::hit(fault::Point::MarkerWritten)?;
         for warning in self.report.warnings.drain(..) {
@@ -236,6 +356,12 @@ impl StagedSaveExport {
         };
         self.refs_applied = Some(apply_outcome);
 
+        let export_hints = if use_export_hints {
+            self.report.verified_stats.as_ref()
+        } else {
+            None
+        };
+        let pre_commit_view = pass_pre_commit_view.then_some(&self.next_view);
         let pending = match perform_index_update_with_barrier(
             repo,
             idx,
@@ -248,9 +374,9 @@ impl StagedSaveExport {
             &mut self.marker,
             Some(&self.marks),
             self.defer_barrier,
-            self.report.verified_stats.as_ref(),
+            export_hints,
             self.reader.take(),
-            Some(&self.next_view),
+            pre_commit_view,
         )? {
             IndexUpdateOutcome::Complete => false,
             IndexUpdateOutcome::Pending => true,
@@ -300,6 +426,29 @@ impl StagedSaveExport {
             interference,
             pending,
         }))
+    }
+
+    /// Records `op_type::GIT_EXPORT` using the already-durable `prepared.sync_id`
+    /// (without emitting an extra `syncfs(2)`) and runs post-export cleanup after
+    /// Barrier 3 `syncfs(&ws_dir)` flushed Git refs, `HEAD`, and index.
+    pub fn finish_after_deferred_barrier(
+        self,
+        repo: &Repo,
+        idx: &mut OpIndex,
+        signer: &(impl SignerProvider + ?Sized),
+        bridge: &mut BridgeContext,
+        prepared: PreparedExportCommit,
+    ) -> Result<(), CliError> {
+        pqvcs_cli_core::ops::record(
+            repo,
+            idx,
+            signer.resolve()?,
+            pqvcs_kernel::record::op_type::GIT_EXPORT,
+            &self.next_view,
+            std::slice::from_ref(&prepared.sync_id),
+            None,
+        )?;
+        self.finish_after_coalesced_oplog(repo, idx, signer, bridge, prepared)
     }
 
     /// Completes cleanup after `SNAPSHOT`, `SAVE`, and `GIT_EXPORT` were
@@ -408,6 +557,10 @@ impl StagedSaveExport {
                 }
             }
         };
+
+        if let Some(wc_state) = bridge.wc_state() {
+            self.marks = mark_plan_with_cache(repo, Some(wc_state), bridge.bridge_marked())?;
+        }
 
         let pending = matches!(
             perform_index_update_with_barrier(
@@ -525,7 +678,7 @@ pub fn try_stage_save_export(
     repo: &Repo,
     idx: &OpIndex,
     signer: &(impl SignerProvider + ?Sized),
-    batch: &pqvcs_kernel::store::FsStoreBatch,
+    batch: &pqvcs_kernel_store::FsStoreBatch,
     next_view: &View,
     wc_state: &WcState,
     bridge: &mut BridgeContext,

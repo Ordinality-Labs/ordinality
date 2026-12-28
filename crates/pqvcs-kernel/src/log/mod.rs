@@ -42,8 +42,8 @@ pub use checkpoint::{
 };
 pub use envelope::ServerEnvelope;
 pub use file::FileLogStorage;
-#[cfg(feature = "storage")]
-pub(crate) use frames::combine_prefix_crc;
+#[doc(hidden)]
+pub use frames::combine_prefix_crc;
 pub use frames::{OpenReport, ReadReport};
 pub use memory::MemoryLogStorage;
 pub use oplog::{DecodedOpLogEntry, DecodedOpLogPrefix, OpLogFile, OpLogPrefix, MAX_OP_RECORD};

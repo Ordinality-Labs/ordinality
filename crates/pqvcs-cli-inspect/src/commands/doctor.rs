@@ -19,7 +19,7 @@ use clap::Args;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::PackIndexIssue;
+use pqvcs_kernel_store::PackIndexIssue;
 
 use self::repair::RepairSummary;
 use super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
