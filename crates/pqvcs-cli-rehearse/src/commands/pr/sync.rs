@@ -121,11 +121,24 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         OsStr::new(trunk.as_str()),
     ];
     let _ = git.run(&fetch_args, b"")?;
-    fast_forward_local_trunk(&git, &remote, &trunk);
+    let warnings: Vec<String> = fast_forward_local_trunk(&git, &remote, &trunk)
+        .into_iter()
+        .collect();
 
     if stack.is_empty() {
         progress.finish();
-        return render_sync_output(ctx, &target, &remote, &trunk, &[], &[], &[], &[], &[]);
+        return render_sync_output(
+            ctx,
+            &target,
+            &remote,
+            &trunk,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &warnings,
+        );
     }
 
     // Query forge PR/MR states for every branch in the local stack in bounded
@@ -235,6 +248,7 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         &pushed,
         &retargeted,
         &conflicts,
+        &warnings,
     )
 }
 
@@ -253,10 +267,10 @@ fn select_best_pr(items: &[ChangeRequestSummary]) -> Option<&ChangeRequestSummar
         .or_else(|| items.iter().max_by_key(|item| item.number))
 }
 
-fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
+fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) -> Option<String> {
     let remote_ref = format!("refs/remotes/{remote}/{trunk}");
     let local_ref = format!("refs/heads/{trunk}");
-    let Ok(remote_out) = git.run(
+    let remote_out = match git.run(
         &[
             OsStr::new("rev-parse"),
             OsStr::new("--verify"),
@@ -264,23 +278,27 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
             OsStr::new(remote_ref.as_str()),
         ],
         b"",
-    ) else {
-        return;
+    ) {
+        Ok(out) => out,
+        Err(_) => {
+            return Some(format!(
+                "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' was not found"
+            ));
+        }
     };
     let Ok(remote_oid) = std::str::from_utf8(&remote_out) else {
-        return;
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' returned non-UTF-8 OID"
+        ));
     };
     let remote_oid = remote_oid.trim();
     if remote_oid.is_empty() {
-        return;
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': remote ref '{remote}/{trunk}' resolved to an empty OID"
+        ));
     }
 
-    let current = current_attached_branch(git);
-    if current.as_deref() == Some(trunk) {
-        return;
-    }
-
-    let local_exists = git
+    let local_oid = git
         .run(
             &[
                 OsStr::new("rev-parse"),
@@ -290,8 +308,23 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
             ],
             b"",
         )
-        .is_ok();
-    let can_ff = !local_exists
+        .ok()
+        .and_then(|out| String::from_utf8(out).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    if local_oid.as_deref() == Some(remote_oid) {
+        return None;
+    }
+
+    let current = current_attached_branch(git);
+    if current.as_deref() == Some(trunk) {
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}' to '{remote}/{trunk}' because '{trunk}' is currently checked out"
+        ));
+    }
+
+    let can_ff = local_oid.is_none()
         || git
             .run(
                 &[
@@ -303,16 +336,26 @@ fn fast_forward_local_trunk(git: &Git, remote: &str, trunk: &str) {
                 b"",
             )
             .is_ok();
-    if can_ff {
-        let _ = git.run(
-            &[
-                OsStr::new("update-ref"),
-                OsStr::new(local_ref.as_str()),
-                OsStr::new(remote_oid),
-            ],
-            b"",
-        );
+    if !can_ff {
+        return Some(format!(
+            "skipped fast-forwarding local trunk '{trunk}': local '{trunk}' has diverged from '{remote}/{trunk}'"
+        ));
     }
+
+    if let Err(err) = git.run(
+        &[
+            OsStr::new("update-ref"),
+            OsStr::new(local_ref.as_str()),
+            OsStr::new(remote_oid),
+        ],
+        b"",
+    ) {
+        return Some(format!(
+            "failed to fast-forward local trunk '{trunk}' to '{remote}/{trunk}': {err}"
+        ));
+    }
+
+    None
 }
 
 struct LocalSyncOutcome {
@@ -797,6 +840,7 @@ fn render_sync_output(
     pushed: &[String],
     retargeted: &[RetargetOutcome],
     conflicts: &[String],
+    warnings: &[String],
 ) -> Result<(), CliError> {
     if ctx.is_json() {
         let retarget_json: Vec<Json> = retargeted
@@ -832,9 +876,18 @@ fn render_sync_output(
                 "conflicts",
                 Json::Array(conflicts.iter().map(Json::text).collect()),
             ),
+            (
+                "warnings",
+                Json::Array(warnings.iter().map(Json::text).collect()),
+            ),
         ]);
         ctx.print_stdout(&json::success("pr sync", data))
     } else {
+        if !ctx.presentation().is_quiet() {
+            for warning in warnings {
+                ctx.write_warning(warning);
+            }
+        }
         let mut out = String::new();
         let _ = writeln!(out, "Synced stack against {remote}/{trunk}:");
         if pruned.is_empty() && rebased.is_empty() && retargeted.is_empty() {
