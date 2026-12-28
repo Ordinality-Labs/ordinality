@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -28,7 +28,30 @@ use crate::repo::{LockMode, Repo};
 use crate::revset::{self, ResolvedRevision};
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store_scoped;
-use pqvcs_cli_core::prefs::{resolve_diff_context, LayeredPreferences, PrefKey};
+use pqvcs_cli_core::prefs::{
+    resolve_diff_context, resolve_diff_syntax, DiffSyntaxMode, LayeredPreferences, PrefKey,
+};
+
+/// Value for the `--syntax` flag on diff-rendering commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum SyntaxChoice {
+    /// Highlight syntax automatically when terminal color is active.
+    Auto,
+    /// Highlight syntax whenever ANSI styling is active.
+    Always,
+    /// Disable syntax highlighting even when terminal color is active.
+    Never,
+}
+
+impl SyntaxChoice {
+    pub(crate) const fn into_mode(self) -> DiffSyntaxMode {
+        match self {
+            Self::Auto => DiffSyntaxMode::Auto,
+            Self::Always => DiffSyntaxMode::Always,
+            Self::Never => DiffSyntaxMode::Never,
+        }
+    }
+}
 
 /// Arguments of `ord diff`.
 #[derive(Debug, Default, Args)]
@@ -62,6 +85,9 @@ pub struct DiffArgs {
     /// Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks.
     #[arg(long = "word-diff", conflicts_with_all = ["stat", "name_only", "name_status"])]
     pub word_diff: bool,
+    /// Control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`).
+    #[arg(long = "syntax", value_name = "MODE")]
+    pub(crate) syntax: Option<SyntaxChoice>,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
     #[arg(
         short = 'M',
@@ -101,7 +127,7 @@ pub(crate) use pqvcs_cli_engine::commands::diff_core::{
     render_name_only, render_name_status_styled, render_patches_styled,
     render_patches_styled_with_options, render_stat_entries_styled, render_stat_summary_styled,
     write_diff_files, write_diff_summary, write_diff_summary_counts, DiffDetail, DiffOptions,
-    FileDiff, PatchRenderMode,
+    FileDiff, PatchRenderMode, PatchRenderOptions,
 };
 
 /// Shows unified diffs or file stats for the working copy or between revisions
@@ -121,6 +147,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         difftool::validate_tool(tool, env_tmpl.as_deref())?;
     }
     let context = resolve_diff_context(args.context, &prefs)?;
+    let syntax_mode = resolve_diff_syntax(args.syntax.map(SyntaxChoice::into_mode), &prefs)?;
 
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
@@ -295,8 +322,11 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                 &mut buf,
                 std::slice::from_ref(&entry),
                 style,
-                args.word_diff,
-                render_mode,
+                PatchRenderOptions {
+                    word_diff: args.word_diff,
+                    syntax: syntax_mode.is_enabled(style.is_enabled()),
+                    mode: render_mode,
+                },
             );
             writer.write_str(&buf)?;
         }
