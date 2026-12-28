@@ -10,6 +10,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
 use pqvcs_cli_wc::wc::scan::scan_revision_with_store_and_rules_options;
+pub(crate) use pqvcs_cli_wc::wc::scan::scan_revision_with_store_from_view;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_wc::wc::scan::{file_open_count, reset_file_open_count};
 pub use pqvcs_cli_wc::wc::scan::{
