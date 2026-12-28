@@ -412,6 +412,7 @@ Options:
   -V, --version                  Print version
 
 Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = concat!(
@@ -532,7 +533,10 @@ Options:
 
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 24 functions
-  ord help templates   Complete log template placeholders, combinators, and styling rules\n"
+  ord help templates   Complete log template placeholders, combinators, and styling rules
+
+Interactive terminal UI:
+  ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"
 );
 
 pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_ANSI: &str = "\
@@ -571,6 +575,7 @@ Local-first signed, undoable version control with Git colocation, coding-agent a
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
 Run `ord --help` or `ord help --all` for all 53 commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
@@ -691,5 +696,8 @@ pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
 
 \x1b[1m\x1b[4mAdditional help topics:\x1b[0m
   \x1b[1mord help revsets\x1b[0m     Complete revset syntax, operators, and all 24 functions
-  \x1b[1mord help templates\x1b[0m   Complete log template placeholders, combinators, and styling rules\n"
+  \x1b[1mord help templates\x1b[0m   Complete log template placeholders, combinators, and styling rules
+
+\x1b[1m\x1b[4mInteractive terminal UI:\x1b[0m
+  \x1b[1mord-tui\x1b[0m              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"
 );
