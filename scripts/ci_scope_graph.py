@@ -28,11 +28,26 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import json
+import os
 import sys
 import tomllib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
+
+try:
+    import ci_scope_fixture_patterns as _fixture_patterns
+except ModuleNotFoundError:
+    from scripts import ci_scope_fixture_patterns as _fixture_patterns
+
+COMPILE_EMBEDDED_FIXTURE_PATTERNS = _fixture_patterns.COMPILE_EMBEDDED_FIXTURE_PATTERNS
+CRATE_FIXTURE_EXCLUDE_PATTERNS = _fixture_patterns.CRATE_FIXTURE_EXCLUDE_PATTERNS
+CRATE_FIXTURE_PATTERNS = _fixture_patterns.CRATE_FIXTURE_PATTERNS
+SINGLE_CRATE_FIXTURE_PATTERNS = _fixture_patterns.SINGLE_CRATE_FIXTURE_PATTERNS
+_is_compile_embedded_fixture = _fixture_patterns._is_compile_embedded_fixture
+_match_fixture_crates = _fixture_patterns._match_fixture_crates
+_match_single_crate_fixture = _fixture_patterns._match_single_crate_fixture
 
 FAULT_ROOTS = frozenset(
     {
@@ -119,58 +134,6 @@ FAIL_CLOSED_PATTERNS = (
     ".github/workflows/check.yml",
 )
 
-# Non-crate paths explicitly excluded from CRATE_FIXTURE_PATTERNS (pure docs).
-CRATE_FIXTURE_EXCLUDE_PATTERNS: tuple[str, ...] = (
-    "docs/m7/wire-vectors/README.md",
-)
-
-# Subset of CRATE_FIXTURE_PATTERNS embedded at compile time via include_str!/include_bytes!.
-COMPILE_EMBEDDED_FIXTURE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (
-        "artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json",
-        ("pqvcs-evidence-gate-adapter",),
-    ),
-    (
-        "artifacts/final-unresolved-items-register/final-unresolved-items-packet.schema.json",
-        ("pqvcs-evidence-gate-adapter",),
-    ),
-    (
-        "artifacts/public-release-gate/public-release-packet.schema.json",
-        ("pqvcs-evidence-gate-adapter",),
-    ),
-    (
-        "artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json",
-        ("pqvcs-evidence-gate-adapter",),
-    ),
-    ("docs/m4/operations-guide.md", ("pqvcs-server-hosted-lifecycle",)),
-)
-
-# Non-crate fixture paths consumed by one or more crates' tests/.
-CRATE_FIXTURE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("docs/onramp/format.md", ("pqvcs-sign",)),
-    ("docs/onramp/schemas/*", ("pqvcs-sign",)),
-    ("artifacts/*/*.schema.json", ("pqvcs-evidence-gate-adapter",)),
-    ("docs/format-spec/*", ("pqvcs-kernel",)),
-    ("docs/m2/format.md", ("pqvcs-kernel",)),
-    ("docs/m3/format.md", ("pqvcs-kernel",)),
-    ("docs/m4/approved-wire-table.json", ("pqvcs-server-sim",)),
-    ("docs/m4/operations-guide.md", ("pqvcs-server-hosted-lifecycle",)),
-    ("docs/m4/standalone-format/*.json", ("pqvcs-server-sim",)),
-    ("docs/m5/demo_contract.py", ("pqvcs-server-sim",)),
-    ("docs/harness_common.py", ("pqvcs-server-sim",)),
-    ("docs/m6/local_baseline.py", ("pqvcs-server-sim",)),
-    ("docs/m7/wire-tables.json", ("pqvcs-server-proofs",)),
-    ("docs/m7/wire-vectors/*", ("pqvcs-wire-proofs", "pqvcs-server-proofs-witness")),
-    (
-        "docs/m7/roster-transition-vectors/*",
-        ("pqvcs-wire", "pqvcs-server-proofs-witness", "pqvcs-hosted-service"),
-    ),
-    ("docs/m9/schemas/*", ("pqvcs-cli",)),
-)
-SINGLE_CRATE_FIXTURE_PATTERNS: tuple[tuple[str, str], ...] = tuple(
-    (pat, crates[0]) for pat, crates in CRATE_FIXTURE_PATTERNS if len(crates) == 1
-)
-
 # Binary replay inputs exercised by the E5 lane (docs/m8/test_qualification_cases.py).
 E5_BINARY_REPLAY_PATTERNS = (
     "docs/m8/test_qualification_cases.py",
@@ -207,6 +170,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "LICENSE*",
     "NOTICE",
     ".gitignore",
+    ".gitattributes",
     ".ignore",
     ".spannercgignore",
     ".mergify.yml",
@@ -263,6 +227,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-wildcard-reexports.py",
     "scripts/check_wildcard_reexports.py",
     "scripts/test_check_wildcard_reexports.py",
+    "scripts/wildcard-ratchet-baseline.json",
     "scripts/rust_lexer.py",
     "scripts/check-python-imports.py",
     "scripts/check_python_imports.py",
@@ -337,6 +302,8 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "actions/export-gha-cache-env/*",
     "actions/restore-aws-lc-prefix/*",
     "actions/setup-ci-tools/*",
+    "scripts/agent-workflows-doc-smoke.sh",
+    "actions/setup-rust-toolchain/*",
 )
 
 # Subset of NON_SECONDARY_CI_CONFIG_PATTERNS that change workspace-wide rustfmt
@@ -365,33 +332,6 @@ LANE_ALIASES: dict[str, str] = {
 
 def _matches_any(path: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatch.fnmatchcase(path, pat) for pat in patterns)
-
-
-def _match_fixture_crates(path: str) -> tuple[str, ...]:
-    if _matches_any(path, CRATE_FIXTURE_EXCLUDE_PATTERNS):
-        return ()
-    for pat, crate_names in CRATE_FIXTURE_PATTERNS:
-        if fnmatch.fnmatchcase(path, pat):
-            return crate_names
-    return ()
-
-
-def _match_compile_embedded_fixture_crates(path: str) -> tuple[str, ...]:
-    if _matches_any(path, CRATE_FIXTURE_EXCLUDE_PATTERNS):
-        return ()
-    for pat, crate_names in COMPILE_EMBEDDED_FIXTURE_PATTERNS:
-        if fnmatch.fnmatchcase(path, pat):
-            return crate_names
-    return ()
-
-
-def _is_compile_embedded_fixture(path: str) -> bool:
-    return bool(_match_compile_embedded_fixture_crates(path))
-
-
-def _match_single_crate_fixture(path: str) -> str | None:
-    crates = _match_fixture_crates(path)
-    return crates[0] if crates else None
 
 
 def _load_toml(path: Path) -> dict:
@@ -612,12 +552,96 @@ def load_workspace_closures(
     return member_dir_to_pkg, closures
 
 
+CI_SCOPE_GRAPH_CACHE_ENV = "CI_SCOPE_GRAPH_CACHE_FILE"
+GRAPH_CACHE_VERSION = 1
+
+
 class WorkspaceGraph(NamedTuple):
     member_dir_to_pkg: dict[str, str]
     closures: dict[str, tuple[frozenset[str], frozenset[str]]]
 
 
+def compute_workspace_manifest_fingerprint(
+    repo_root: Path, member_dirs: Iterable[str]
+) -> str:
+    """Compute a deterministic fingerprint over root + member Cargo.toml files and src/lib.rs presence."""
+    digest = hashlib.sha256()
+    digest.update((repo_root / "Cargo.toml").read_bytes())
+    for member_dir in sorted(member_dirs):
+        digest.update(b"\0")
+        digest.update(member_dir.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update((repo_root / member_dir / "Cargo.toml").read_bytes())
+        digest.update(b"1" if (repo_root / member_dir / "src" / "lib.rs").is_file() else b"0")
+    return digest.hexdigest()
+
+
+def serialize_workspace_graph(
+    repo_root: Path, graph: WorkspaceGraph
+) -> dict[str, object]:
+    member_dirs = sorted(graph.member_dir_to_pkg)
+    return {
+        "version": GRAPH_CACHE_VERSION,
+        "fingerprint": compute_workspace_manifest_fingerprint(repo_root, member_dirs),
+        "member_dir_to_pkg": dict(graph.member_dir_to_pkg),
+        "closures": {
+            name: [sorted(roots), sorted(deps)]
+            for name, (roots, deps) in graph.closures.items()
+        },
+    }
+
+
+def load_workspace_graph_from_cache(
+    repo_root: Path, cache_path: Path
+) -> WorkspaceGraph | None:
+    if not (repo_root / "Cargo.toml").is_file() or not cache_path.is_file():
+        return None
+    try:
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict) or payload.get("version") != GRAPH_CACHE_VERSION:
+        return None
+    expected_fp = payload.get("fingerprint")
+    raw_members = payload.get("member_dir_to_pkg")
+    raw_closures = payload.get("closures")
+    if (
+        not isinstance(expected_fp, str)
+        or not isinstance(raw_members, dict)
+        or not raw_members
+        or not isinstance(raw_closures, dict)
+    ):
+        return None
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in raw_members.items()):
+        return None
+    try:
+        actual_fp = compute_workspace_manifest_fingerprint(repo_root, raw_members.keys())
+    except OSError:
+        return None
+    if actual_fp != expected_fp:
+        return None
+    closures: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+    for name, pair in raw_closures.items():
+        if (
+            not isinstance(name, str)
+            or not isinstance(pair, list)
+            or len(pair) != 2
+            or not isinstance(pair[0], list)
+            or not isinstance(pair[1], list)
+            or not all(isinstance(x, str) for x in pair[0])
+            or not all(isinstance(x, str) for x in pair[1])
+        ):
+            return None
+        closures[name] = (frozenset(pair[0]), frozenset(pair[1]))
+    return WorkspaceGraph(member_dir_to_pkg=dict(raw_members), closures=closures)
+
+
 def load_workspace_graph(repo_root: Path) -> WorkspaceGraph:
+    cache_env = os.environ.get(CI_SCOPE_GRAPH_CACHE_ENV, "").strip()
+    if cache_env:
+        cached = load_workspace_graph_from_cache(repo_root, Path(cache_env))
+        if cached is not None:
+            return cached
     member_dir_to_pkg, closures = load_workspace_closures(repo_root)
     return WorkspaceGraph(member_dir_to_pkg=member_dir_to_pkg, closures=closures)
 

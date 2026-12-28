@@ -1,22 +1,46 @@
-//! Background worker thread for executing `ord --json` subprocesses off the UI thread.
+//! Multi-threaded `std::thread` worker pool for executing `ord --json` subprocesses off the UI thread.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::client::{ClientError, OrdClient};
+use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
     ProofShowData, RehearsePlanData, ResolveListData, StatusData, UndoPlanData, VerifyData,
 };
 
+/// Number of background worker threads executing `ord --json` subprocesses concurrently.
+/// Four threads allow `Tab::ProofAndWaves` (`verify`, `proof_show`, `rehearse_plan`) to run
+/// fully in parallel while leaving a free worker for interactive navigation.
+pub const WORKER_POOL_SIZE: usize = 4;
+
 /// Monotonic identifier assigned to every background request.
 pub type RequestId = u64;
 
-/// Kind of `ord --json` query or action to execute on the background worker.
+/// Cancellation slot grouping mutually superseding requests for the same pane or section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CancelSlot {
+    Status,
+    Log,
+    Diff,
+    Files,
+    Blame,
+    Evolog,
+    Conflicts,
+    Agents,
+    AgentShow,
+    Verify,
+    ProofShow,
+    RehearsePlan,
+    UndoDryRun,
+    UndoConfirm,
+}
+
+/// Kind of `ord --json` query or action to execute on the background worker pool.
 #[derive(Debug, Clone)]
 pub enum RequestKind {
     Status,
@@ -41,9 +65,11 @@ pub enum RequestKind {
     AgentShow {
         run_id: String,
     },
-    ProofAndWaves {
-        proof_bundle_path: Option<PathBuf>,
+    Verify,
+    ProofShow {
+        path: PathBuf,
     },
+    RehearsePlan,
     UndoDryRun {
         run_id: String,
     },
@@ -52,22 +78,36 @@ pub enum RequestKind {
     },
 }
 
-/// Request sent from the UI thread to the background worker.
+impl RequestKind {
+    /// Returns the cancellation slot for this request kind.
+    pub const fn cancel_slot(&self) -> CancelSlot {
+        match self {
+            Self::Status => CancelSlot::Status,
+            Self::Log { .. } => CancelSlot::Log,
+            Self::Diff { .. } => CancelSlot::Diff,
+            Self::Files => CancelSlot::Files,
+            Self::Blame { .. } => CancelSlot::Blame,
+            Self::Evolog { .. } => CancelSlot::Evolog,
+            Self::Conflicts => CancelSlot::Conflicts,
+            Self::Agents => CancelSlot::Agents,
+            Self::AgentShow { .. } => CancelSlot::AgentShow,
+            Self::Verify => CancelSlot::Verify,
+            Self::ProofShow { .. } => CancelSlot::ProofShow,
+            Self::RehearsePlan => CancelSlot::RehearsePlan,
+            Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
+            Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
+        }
+    }
+}
+
+/// Request sent from the UI thread to the background worker pool.
 #[derive(Debug, Clone)]
 pub struct WorkerRequest {
     pub id: RequestId,
     pub kind: RequestKind,
 }
 
-/// Combined payload for the Proof & Waves tab.
-#[derive(Debug)]
-pub struct ProofAndWavesPayload {
-    pub verify: Result<VerifyData, ClientError>,
-    pub proof_show: Option<Result<ProofShowData, ClientError>>,
-    pub rehearse: Result<RehearsePlanData, ClientError>,
-}
-
-/// Result payload returned by the background worker for a [`WorkerRequest`].
+/// Result payload returned by the background worker pool for a [`WorkerRequest`].
 #[derive(Debug)]
 pub enum WorkerPayload {
     Status(Result<StatusData, ClientError>),
@@ -85,7 +125,9 @@ pub enum WorkerPayload {
     Conflicts(Result<ResolveListData, ClientError>),
     Agents(Result<AgentListData, ClientError>),
     AgentShow(Result<AgentShowData, ClientError>),
-    ProofAndWaves(Box<ProofAndWavesPayload>),
+    Verify(Result<VerifyData, ClientError>),
+    ProofShow(Result<ProofShowData, ClientError>),
+    RehearsePlan(Result<RehearsePlanData, ClientError>),
     UndoDryRun {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
@@ -94,59 +136,62 @@ pub enum WorkerPayload {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
     },
-    /// Request was superseded by a newer request before execution started.
+    /// Request was superseded or cancelled before completing.
     Skipped,
 }
 
-/// Response sent from the background worker back to the UI thread.
+/// Response sent from the background worker pool back to the UI thread.
 #[derive(Debug)]
 pub struct WorkerResponse {
     pub id: RequestId,
     pub payload: WorkerPayload,
 }
 
-/// Handle to the background `std::thread` worker communicating over `std::sync::mpsc`.
+#[derive(Debug)]
+struct ScheduledJob {
+    req: WorkerRequest,
+    handle: Arc<ProcessHandle>,
+}
+
+#[derive(Debug, Default)]
+struct CoordinatorState {
+    queue: VecDeque<ScheduledJob>,
+    shutdown: bool,
+    latest_by_slot: HashMap<CancelSlot, (RequestId, Arc<ProcessHandle>)>,
+    active_handles: HashMap<RequestId, Arc<ProcessHandle>>,
+}
+
+#[derive(Debug, Default)]
+struct Coordinator {
+    state: Mutex<CoordinatorState>,
+    wake: Condvar,
+}
+
+/// Handle to the background `std::thread` worker pool communicating over `std::sync::mpsc`.
 #[derive(Debug)]
 pub struct WorkerHandle {
-    tx: Option<Sender<WorkerRequest>>,
+    coordinator: Option<Arc<Coordinator>>,
     rx: Receiver<WorkerResponse>,
-    latest_blame_id: Arc<AtomicU64>,
-    latest_agent_show_id: Arc<AtomicU64>,
 }
 
 impl WorkerHandle {
-    /// Spawns a background worker thread backed by `client`.
+    /// Spawns a pool of [`WORKER_POOL_SIZE`] background worker threads backed by `client`.
     pub fn spawn(client: OrdClient) -> Self {
-        let (req_tx, req_rx) = mpsc::channel::<WorkerRequest>();
         let (resp_tx, resp_rx) = mpsc::channel::<WorkerResponse>();
-        let latest_blame_id = Arc::new(AtomicU64::new(0));
-        let latest_agent_show_id = Arc::new(AtomicU64::new(0));
+        let coordinator = Arc::new(Coordinator::default());
 
-        let blame_latest = Arc::clone(&latest_blame_id);
-        let agent_latest = Arc::clone(&latest_agent_show_id);
-
-        let _ = thread::Builder::new()
-            .name("ord-tui-worker".to_owned())
-            .spawn(move || {
-                while let Ok(req) = req_rx.recv() {
-                    let payload = execute_request(&client, &req, &blame_latest, &agent_latest);
-                    if resp_tx
-                        .send(WorkerResponse {
-                            id: req.id,
-                            payload,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
+        for idx in 0..WORKER_POOL_SIZE {
+            let worker_client = client.clone();
+            let worker_coord = Arc::clone(&coordinator);
+            let worker_tx = resp_tx.clone();
+            let _ = thread::Builder::new()
+                .name(format!("ord-tui-worker-{idx}"))
+                .spawn(move || worker_loop(worker_client, worker_coord, worker_tx));
+        }
 
         Self {
-            tx: Some(req_tx),
+            coordinator: Some(coordinator),
             rx: resp_rx,
-            latest_blame_id,
-            latest_agent_show_id,
         }
     }
 
@@ -154,28 +199,77 @@ impl WorkerHandle {
     pub fn disconnected() -> Self {
         let (_resp_tx, resp_rx) = mpsc::channel::<WorkerResponse>();
         Self {
-            tx: None,
+            coordinator: None,
             rx: resp_rx,
-            latest_blame_id: Arc::new(AtomicU64::new(0)),
-            latest_agent_show_id: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// Enqueues a background request without blocking the UI thread.
-    /// Returns `true` if the request was sent to a live worker.
+    /// Enqueues a background request without blocking the UI thread, cancelling any
+    /// superseded request in the same [`CancelSlot`].
+    /// Returns `true` if the request was enqueued on a live worker pool.
     pub fn send(&self, req: WorkerRequest) -> bool {
-        match &req.kind {
-            RequestKind::Blame { .. } => {
-                self.latest_blame_id.store(req.id, Ordering::Release);
+        let Some(coord) = &self.coordinator else {
+            return false;
+        };
+        let slot = req.kind.cancel_slot();
+        let handle = ProcessHandle::new();
+
+        let superseded = {
+            let mut state = coord.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.shutdown {
+                return false;
             }
-            RequestKind::AgentShow { .. } => {
-                self.latest_agent_show_id.store(req.id, Ordering::Release);
-            }
-            _ => {}
+            let prev = state
+                .latest_by_slot
+                .insert(slot, (req.id, Arc::clone(&handle)));
+            state.active_handles.insert(req.id, Arc::clone(&handle));
+            state.queue.push_back(ScheduledJob { req, handle });
+            coord.wake.notify_one();
+            prev
+        };
+
+        if let Some((_, old_handle)) = superseded {
+            old_handle.cancel();
         }
-        match &self.tx {
-            Some(tx) => tx.send(req).is_ok(),
-            None => false,
+        true
+    }
+
+    /// Immediately cancels any queued or in-flight request in `slot`.
+    pub fn cancel_slot(&self, slot: CancelSlot) {
+        let Some(coord) = &self.coordinator else {
+            return;
+        };
+        let prev = {
+            let mut state = coord.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.latest_by_slot.remove(&slot)
+        };
+        if let Some((_, handle)) = prev {
+            handle.cancel();
+        }
+    }
+
+    /// Shuts down the worker pool, terminating and reaping all active child processes cleanly.
+    pub fn shutdown(&self) {
+        let Some(coord) = &self.coordinator else {
+            return;
+        };
+        let handles_to_reap: Vec<Arc<ProcessHandle>> = {
+            let mut state = coord.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.shutdown = true;
+            let mut handles = Vec::new();
+            while let Some(job) = state.queue.pop_front() {
+                handles.push(job.handle);
+            }
+            for (_, handle) in state.active_handles.drain() {
+                handles.push(handle);
+            }
+            state.latest_by_slot.clear();
+            coord.wake.notify_all();
+            handles
+        };
+
+        for handle in handles_to_reap {
+            handle.terminate_and_reap();
         }
     }
 
@@ -192,57 +286,139 @@ impl WorkerHandle {
     }
 }
 
+impl Drop for WorkerHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn worker_loop(client: OrdClient, coord: Arc<Coordinator>, resp_tx: Sender<WorkerResponse>) {
+    loop {
+        let job = {
+            let mut state = coord.state.lock().unwrap_or_else(|e| e.into_inner());
+            while state.queue.is_empty() && !state.shutdown {
+                state = coord.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
+            if state.shutdown {
+                break;
+            }
+            state.queue.pop_front()
+        };
+
+        let Some(job) = job else {
+            continue;
+        };
+
+        let payload = if job.handle.is_cancelled() {
+            WorkerPayload::Skipped
+        } else {
+            execute_request(&client, &job.req, &job.handle)
+        };
+
+        {
+            let mut state = coord.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.active_handles.remove(&job.req.id);
+            let slot = job.req.kind.cancel_slot();
+            if state
+                .latest_by_slot
+                .get(&slot)
+                .is_some_and(|(id, _)| *id == job.req.id)
+            {
+                state.latest_by_slot.remove(&slot);
+            }
+        }
+
+        if resp_tx
+            .send(WorkerResponse {
+                id: job.req.id,
+                payload,
+            })
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+fn map_cancelled<T>(
+    result: Result<T, ClientError>,
+    wrap: impl FnOnce(Result<T, ClientError>) -> WorkerPayload,
+) -> WorkerPayload {
+    match result {
+        Err(ClientError::Cancelled { .. }) => WorkerPayload::Skipped,
+        other => wrap(other),
+    }
+}
+
 fn execute_request(
     client: &OrdClient,
     req: &WorkerRequest,
-    latest_blame_id: &AtomicU64,
-    latest_agent_show_id: &AtomicU64,
+    handle: &Arc<ProcessHandle>,
 ) -> WorkerPayload {
     match &req.kind {
-        RequestKind::Status => WorkerPayload::Status(client.status()),
-        RequestKind::Log { revset, limit } => {
-            WorkerPayload::Log(client.log_revset(revset.as_deref(), *limit))
+        RequestKind::Status => {
+            map_cancelled(client.status_cancellable(handle), WorkerPayload::Status)
         }
-        RequestKind::Diff { rev, path, label } => WorkerPayload::Diff {
-            label: label.clone(),
-            result: client.diff(rev.as_deref(), path.as_deref()),
-        },
-        RequestKind::Files => WorkerPayload::Files(client.file_list()),
+        RequestKind::Log { revset, limit } => map_cancelled(
+            client.log_revset_cancellable(revset.as_deref(), *limit, handle),
+            WorkerPayload::Log,
+        ),
+        RequestKind::Diff { rev, path, label } => map_cancelled(
+            client.diff_cancellable(rev.as_deref(), path.as_deref(), handle),
+            |result| WorkerPayload::Diff {
+                label: label.clone(),
+                result,
+            },
+        ),
+        RequestKind::Files => {
+            map_cancelled(client.file_list_cancellable(handle), WorkerPayload::Files)
+        }
         RequestKind::Blame { path } => {
-            if req.id < latest_blame_id.load(Ordering::Acquire) {
-                return WorkerPayload::Skipped;
-            }
-            WorkerPayload::Blame(client.blame(path))
+            map_cancelled(client.blame_cancellable(path, handle), WorkerPayload::Blame)
         }
-        RequestKind::Evolog { target } => WorkerPayload::Evolog {
-            target: target.clone(),
-            result: client.evolog(target),
-        },
-        RequestKind::Conflicts => WorkerPayload::Conflicts(client.conflicts()),
-        RequestKind::Agents => WorkerPayload::Agents(client.agent_list()),
-        RequestKind::AgentShow { run_id } => {
-            if req.id < latest_agent_show_id.load(Ordering::Acquire) {
-                return WorkerPayload::Skipped;
-            }
-            WorkerPayload::AgentShow(client.agent_show(run_id))
+        RequestKind::Evolog { target } => {
+            map_cancelled(client.evolog_cancellable(target, handle), |result| {
+                WorkerPayload::Evolog {
+                    target: target.clone(),
+                    result,
+                }
+            })
         }
-        RequestKind::ProofAndWaves { proof_bundle_path } => {
-            let verify = client.verify();
-            let proof_show = proof_bundle_path.as_deref().map(|p| client.proof_show(p));
-            let rehearse = client.rehearse_plan();
-            WorkerPayload::ProofAndWaves(Box::new(ProofAndWavesPayload {
-                verify,
-                proof_show,
-                rehearse,
-            }))
+        RequestKind::Conflicts => map_cancelled(
+            client.conflicts_cancellable(handle),
+            WorkerPayload::Conflicts,
+        ),
+        RequestKind::Agents => {
+            map_cancelled(client.agent_list_cancellable(handle), WorkerPayload::Agents)
         }
-        RequestKind::UndoDryRun { run_id } => WorkerPayload::UndoDryRun {
-            run_id: run_id.clone(),
-            result: client.undo_run_dry_run(run_id),
-        },
-        RequestKind::UndoConfirm { run_id } => WorkerPayload::UndoConfirm {
-            run_id: run_id.clone(),
-            result: client.undo_run_confirm(run_id),
-        },
+        RequestKind::AgentShow { run_id } => map_cancelled(
+            client.agent_show_cancellable(run_id, handle),
+            WorkerPayload::AgentShow,
+        ),
+        RequestKind::Verify => {
+            map_cancelled(client.verify_cancellable(handle), WorkerPayload::Verify)
+        }
+        RequestKind::ProofShow { path } => map_cancelled(
+            client.proof_show_cancellable(path, handle),
+            WorkerPayload::ProofShow,
+        ),
+        RequestKind::RehearsePlan => map_cancelled(
+            client.rehearse_plan_cancellable(handle),
+            WorkerPayload::RehearsePlan,
+        ),
+        RequestKind::UndoDryRun { run_id } => map_cancelled(
+            client.undo_run_dry_run_cancellable(run_id, handle),
+            |result| WorkerPayload::UndoDryRun {
+                run_id: run_id.clone(),
+                result,
+            },
+        ),
+        RequestKind::UndoConfirm { run_id } => map_cancelled(
+            client.undo_run_confirm_cancellable(run_id, handle),
+            |result| WorkerPayload::UndoConfirm {
+                run_id: run_id.clone(),
+                result,
+            },
+        ),
     }
 }

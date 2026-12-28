@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import fnmatch
 import math
 import multiprocessing
 import os
@@ -35,6 +36,9 @@ from pathlib import Path
 from typing import Any
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
+REPO_ROOT = AUTOMATION_DIR.parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 CARGO_METADATA_ENV_VAR = "ORD_AUTOMATION_CARGO_METADATA_FILE"
 MAX_AUTOMATION_MODULES_OUTPUT_LEN = 4096
 
@@ -43,6 +47,7 @@ try:
         CI_SCOPE_MODULES,
         EXACT_PATH_MODULES,
         GITHOOKS_MODULES,
+        GLOB_PATH_MODULES,
         PREFIX_PATH_MODULES,
     )
 except ModuleNotFoundError:
@@ -50,6 +55,7 @@ except ModuleNotFoundError:
         CI_SCOPE_MODULES,
         EXACT_PATH_MODULES,
         GITHOOKS_MODULES,
+        GLOB_PATH_MODULES,
         PREFIX_PATH_MODULES,
     )
 
@@ -119,6 +125,12 @@ def select_modules_for_paths(
         if mapped is None:
             for prefix, modules in PREFIX_PATH_MODULES:
                 if path.startswith(prefix):
+                    mapped = modules
+                    break
+
+        if mapped is None:
+            for pattern, modules in GLOB_PATH_MODULES:
+                if fnmatch.fnmatchcase(path, pattern):
                     mapped = modules
                     break
 
@@ -433,7 +445,11 @@ def _precompute_cargo_metadata(repo_root: Path) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     default_start = AUTOMATION_DIR
-    default_jobs = max(1, min(os.cpu_count() or 1, 8))
+    try:
+        configured_jobs = int(os.environ.get("ORD_AUTOMATION_JOBS", ""))
+    except ValueError:
+        configured_jobs = 0
+    default_jobs = max(1, min(configured_jobs or (os.cpu_count() or 1), 8))
 
     parser = argparse.ArgumentParser(
         description="Run automation unittest suite in parallel using Python stdlib."

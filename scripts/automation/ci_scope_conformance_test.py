@@ -140,12 +140,13 @@ class CiScopeConformanceMixin:
                 "README.md",
                 {
                     "docs_static": "true",
+                    "automation": "true",
                     "conformance_static": "false",
                     "rust": "false",
                     "linux_rust": "false",
                     "windows_rust": "false",
                     "macos_rust": "false",
-                    "tier": "docs",
+                    "tier": "automation",
                 },
             ),
             (
@@ -209,8 +210,8 @@ class CiScopeConformanceMixin:
                     "rust_compile": "true",
                     "affected_crates": "pqvcs-server-hosted-lifecycle",
                     "linux_rust": "true",
-                    "windows_rust": "false",
-                    "macos_rust": "false",
+                    "windows_rust": "true",
+                    "macos_rust": "true",
                 },
             ),
             (

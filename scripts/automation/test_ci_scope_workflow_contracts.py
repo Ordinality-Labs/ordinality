@@ -33,6 +33,17 @@ class CiScopeWorkflowContractsTest(
     CiScopeWorkflowActionsMixin,
     CiScopeTestBase,
 ):
+    _tracked_non_crate_check_scopes_cache: dict[str, dict[str, str]] | None = None
+
+    def _get_tracked_non_crate_check_scopes(self) -> dict[str, dict[str, str]]:
+        cls = type(self)
+        if cls._tracked_non_crate_check_scopes_cache is None:
+            tracked = [p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")]
+            cls._tracked_non_crate_check_scopes_cache = {
+                p: self.run_classify_stdin(f"{p}\n", mode="check", include_metadata=True) for p in tracked
+            }
+        return cls._tracked_non_crate_check_scopes_cache
+
     def test_classify_stdin_cache_pruning_scope(self) -> None:
         trigger_paths = (
             "scripts/prune-target-cache.py",
@@ -546,6 +557,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/check-no-path-attrs.py",
             "scripts/check-wildcard-reexports.py",
             "scripts/test_check_wildcard_reexports.py",
+            "scripts/wildcard-ratchet-baseline.json",
             "scripts/rust_lexer.py",
             "scripts/check-python-imports.py",
             "scripts/test_check_python_imports.py",
@@ -632,14 +644,13 @@ class CiScopeWorkflowContractsTest(
 
     def test_tracked_non_crate_files_allowlist_parity(self) -> None:
         graph = self._ci_scope_graph
-        tracked = [p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")]
-        self.assertGreater(len(tracked), 0)
+        tracked_scopes = self._get_tracked_non_crate_check_scopes()
+        self.assertGreater(len(tracked_scopes), 0)
 
         missing_from_allowlist: list[str] = []
         fail_closed_leaks: list[str] = []
         unexpected_allowlisted: list[str] = []
-        for path in tracked:
-            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+        for path, scoped in tracked_scopes.items():
             is_non_rust = scoped["rust"] == "false" and scoped["deps"] == "false" and scoped["binary_replay"] == "false"
             in_fail_closed = graph._matches_any(path, graph.FAIL_CLOSED_PATTERNS)
             in_allowlist = graph._matches_any(path, graph.NON_RUST_ALLOWLIST_PATTERNS)
@@ -683,6 +694,8 @@ class CiScopeWorkflowContractsTest(
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
             "actions/setup-ci-tools/*",
+            "scripts/agent-workflows-doc-smoke.sh",
+            "actions/setup-rust-toolchain/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
         for ci_cfg_path in expected_ci_config_paths:
@@ -769,17 +782,14 @@ class CiScopeWorkflowContractsTest(
         )
 
     def test_tracked_scripts_no_unlisted_fallthrough(self) -> None:
-        tracked_non_crate = [
-            p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")
-        ]
-        self.assertGreater(len(tracked_non_crate), 0)
+        tracked_scopes = self._get_tracked_non_crate_check_scopes()
+        self.assertGreater(len(tracked_scopes), 0)
 
         # Cross-OS Rust/workspace/tooling files outside crates/ that intentionally trigger
         # all three OS Rust lanes (with macos_specific=false).
         intentional_all_os_fallthrough = {
             ".cargo/config.toml",
             ".config/nextest.toml",
-            ".gitattributes",
             ".github/workflows/check.yml",
             "Cargo.lock",
             "Cargo.toml",
@@ -794,11 +804,10 @@ class CiScopeWorkflowContractsTest(
             "scripts/generate_firewall_graph.py",
         }
         actual_all_os_fallthrough: set[str] = set()
-        for path in tracked_non_crate:
+        for path, scoped in tracked_scopes.items():
             # Artifact schemas are explicitly classified as all-OS Rust fixture paths.
             if fnmatch.fnmatchcase(path, "artifacts/*/*.schema.json"):
                 continue
-            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
             if (
                 scoped["linux_rust"] == "true"
                 and scoped["windows_rust"] == "true"
@@ -959,25 +968,18 @@ class CiScopeWorkflowContractsTest(
         self.assertGreater(len(graph.CRATE_FIXTURE_PATTERNS), 0)
         for pattern, expected_crates in graph.CRATE_FIXTURE_PATTERNS:
             sample_path = pattern.replace("*", "sample")
-            expected_sorted = ",".join(sorted(expected_crates))
-            expected_compile = "true" if graph._is_compile_embedded_fixture(sample_path) else "false"
+            expected_sorted = ",".join(sorted(expected_crates)); expected_compile = "true" if graph._is_compile_embedded_fixture(sample_path) else "false"
             with self.subTest(fixture_pattern=pattern, sample_path=sample_path):
-                self.assertEqual(graph._match_fixture_crates(sample_path), expected_crates)
-                scoped = self.run_classify_stdin(f"{sample_path}\n", mode="check", include_metadata=True)
+                self.assertEqual(graph._match_fixture_crates(sample_path), expected_crates); scoped = self.run_classify_stdin(f"{sample_path}\n", mode="check", include_metadata=True)
                 self.assertEqual((scoped["rust"], scoped["rust_compile"], scoped["rust_workspace"], scoped["affected_crates"]), ("true", expected_compile, "false", expected_sorted))
-        readme = "docs/m7/wire-vectors/README.md"
-        self.assertEqual(graph._match_fixture_crates(readme), ())
+        readme = "docs/m7/wire-vectors/README.md"; self.assertEqual(graph._match_fixture_crates(readme), ())
         readme_scoped = self.run_classify_stdin(f"{readme}\n", mode="check", include_metadata=True)
         self.assertEqual((readme_scoped["rust"], readme_scoped["rust_compile"], readme_scoped["affected_crates"]), ("false", "false", ""))
-        tracked = [p for p in git(ROOT, "ls-files").splitlines() if p]
-        matched_tracked, embedded_tracked = 0, 0
+        tracked = [p for p in git(ROOT, "ls-files").splitlines() if p]; matched_tracked, embedded_tracked = 0, 0
         for path in tracked:
             fixture_crates = graph._match_fixture_crates(path)
-            if not fixture_crates:
-                continue
-            matched_tracked += 1
-            is_embedded = graph._is_compile_embedded_fixture(path)
-            embedded_tracked += int(is_embedded)
+            if not fixture_crates: continue
+            matched_tracked += 1; is_embedded = graph._is_compile_embedded_fixture(path); embedded_tracked += int(is_embedded)
             scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
             self.assertEqual((scoped["rust"], scoped["rust_compile"], scoped["rust_workspace"], scoped["affected_crates"]), ("true", "true" if is_embedded else "false", "false", ",".join(sorted(fixture_crates))), path)
         self.assertGreaterEqual(matched_tracked, 57)
@@ -990,8 +992,7 @@ class CiScopeWorkflowContractsTest(
                     rel = (rs_file.parent / match.group(1)).resolve().relative_to(root_resolved).as_posix()
                 except ValueError:
                     continue
-                if graph._match_fixture_crates(rel):
-                    discovered.setdefault(rel, set()).add(crate_name)
+                if graph._match_fixture_crates(rel): discovered.setdefault(rel, set()).add(crate_name)
         self.assertEqual(discovered, {pat: set(crates) for pat, crates in graph.COMPILE_EMBEDDED_FIXTURE_PATTERNS}, "crates/ include_str!/include_bytes! fixture refs drifted from COMPILE_EMBEDDED_FIXTURE_PATTERNS")
 
 

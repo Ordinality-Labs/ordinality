@@ -164,11 +164,35 @@ python3 -m unittest docs/prototypes/test_prototype_audit.py
 git diff --check
 ```
 
+### Standalone `ord-tui` and VS Code extension checks
+
+`sidecars/ord-tui` (standalone Cargo workspace) and `editors/vscode` (VS Code
+extension) are validated by required Linux CI lanes (`linux_ord_tui` and
+`linux_vscode_extension`) and require a locally built `target/debug/ord` binary
+for their integration tests:
+
+```console
+# Build the local ord binary once (shared by ord-tui and editors/vscode tests)
+cargo build --locked -p pqvcs-cli --bin ord
+
+# ord-tui standalone workspace
+cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check
+cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
+cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
+cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
+
+# VS Code extension (install Node.js/npm dependencies once with `npm ci`)
+(cd editors/vscode && npm ci && npm test && npm run package)
+python3 -m zipfile -t editors/vscode/ordinality-vscode-*.vsix
+```
+
 ### Tracked Git hooks
 
 Enable the repository's tracked Git hooks once per clone (`core.hooksPath=.githooks`)
-to run `scripts/privacy-guard.py`, formatting, Clippy, and policy checks
-automatically on commit and push:
+to run `scripts/privacy-guard.py`, formatting, Clippy, policy checks, and scoped
+standalone package checks (`sidecars/sentry-telemetry`, `sidecars/ord-tui`,
+`editors/vscode`, and `infra/pulumi`) automatically on commit and push (set
+`ORD_FULL_PREPUSH=1` to run the full validation suite locally on push):
 
 ```console
 scripts/install-hooks.sh        # Linux/POSIX
@@ -192,7 +216,13 @@ pwsh scripts/install-hooks.ps1  # Windows
 - Fill out `.github/PULL_REQUEST_TEMPLATE.md` when opening your pull request.
 - All required checks on `main` (`check (linux)`, `check (windows)`,
   `check (macos apple silicon)`, `Gitleaks secret scan`, and
-  `Privacy & hygiene guard`) must pass before merge.
+  `Privacy & hygiene guard`) must pass before merge. Both `.mergify.yml` and
+  GitHub branch ruleset `29454572` (with
+  `strict_required_status_checks_policy: false`, since Mergify manages
+  merge-queue ordering) enforce this five-check set; maintainers verify and
+  synchronize ruleset alignment with
+  `python3 scripts/automation/ruleset_sync.py --verify` / `--apply` or
+  `.github/workflows/ruleset-sync.yml`.
 
 ## Maintainer operations
 
