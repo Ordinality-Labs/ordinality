@@ -497,7 +497,7 @@ class CiBuildOverlapContractTest(unittest.TestCase):
         start = text.rindex("if ($CiBuild) {", 0, end)
         block = text[start:end]
 
-        archive_idx = block.index('Step "cargo nextest archive"')
+        archive_idx = block.index('Invoke-NextestArchive "cargo nextest archive"')
         script_idx = block.index("scripts/generate-firewall-graph.py")
         step_idx = block.index('Step "generate precomputed firewall graph"')
 
