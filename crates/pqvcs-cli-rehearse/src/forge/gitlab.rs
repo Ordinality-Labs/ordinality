@@ -6,12 +6,15 @@ use pqvcs_kernel::json::JsonValue as Value;
 
 use crate::error::CliError;
 use crate::forge::github::extract_trailing_number;
+use crate::forge::gitlab_reviews::{
+    build_approvals_api_args, build_discussions_api_args, parse_gitlab_reviews,
+};
 use crate::forge::{
     parse_forge_json, validate_branch_name, validate_label_name, validate_line_number,
     validate_list_state, validate_pr_number, validate_review_path, ChangeRequestSummary,
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
     ForgeAdapter, ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp,
-    ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewRequest,
+    ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewFeedback, ReviewRequest,
 };
 
 /// Environment variable overriding the `glab` executable (used in tests and custom installs).
@@ -392,6 +395,16 @@ impl ForgeAdapter for GitLabAdapter {
             let _ = self.run(&note_args)?;
         }
         Ok(())
+    }
+
+    fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError> {
+        target.validate()?;
+        validate_pr_number(number)?;
+        let approvals_args = build_approvals_api_args(target, number);
+        let approvals_stdout = self.run(&approvals_args)?;
+        let discussions_args = build_discussions_api_args(target, number);
+        let discussions_stdout = self.run(&discussions_args)?;
+        parse_gitlab_reviews(&approvals_stdout, &discussions_stdout)
     }
 
     fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError> {

@@ -25,6 +25,14 @@ const MAX_STAT_PATH_WIDTH: usize = 60;
 const MAX_INTRALINE_RUN_LINES: usize = 64;
 /// Maximum escaped byte length of a line eligible for intraline token diffing.
 const MAX_INTRALINE_LINE_BYTES: usize = 1024;
+/// Minimum terminal width (in columns) required for side-by-side rendering;
+/// narrower terminals fall back cleanly to unified single-column rendering.
+pub(crate) const MIN_SIDE_BY_SIDE_WIDTH: usize = 60;
+/// Default terminal width (in columns) used for side-by-side rendering when
+/// neither `--width` nor terminal column detection yields a width.
+pub const DEFAULT_SIDE_BY_SIDE_WIDTH: usize = 80;
+
+mod side_by_side;
 
 fn stat_markers(entry: &FileDiff) -> Vec<String> {
     let mut markers = Vec::new();
@@ -242,6 +250,22 @@ struct BufferedDiffLine<'a> {
     trailing_markers: Vec<Cow<'a, str>>,
 }
 
+/// Layout mode for human-readable patch rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PatchLayout {
+    /// Standard single-column unified diff.
+    #[default]
+    Unified,
+    /// Inline word-level diff (`[-removed-]{+added+}`).
+    WordDiff,
+    /// Two-column side-by-side diff targeting `width` terminal columns
+    /// (falls back to unified rendering below [`MIN_SIDE_BY_SIDE_WIDTH`]).
+    SideBySide {
+        /// Target total line width in terminal columns.
+        width: usize,
+    },
+}
+
 /// Renders unified patches according to `mode`: [`PatchRenderMode::Raw`] writes
 /// verbatim patch bytes for pipes/files, while
 /// [`PatchRenderMode::TerminalSanitized`] escapes hunk body lines via
@@ -274,6 +298,28 @@ pub fn render_unified_patch_styled(
         return;
     }
     render_unified_patch_lines(out, patch, style, false, true);
+}
+
+/// Renders patches using the requested [`PatchLayout`], [`Style`], and
+/// [`PatchRenderMode`].
+///
+/// [`PatchLayout::SideBySide`] always sanitizes hunk bodies as
+/// [`PatchRenderMode::TerminalSanitized`] and falls back to unified rendering
+/// below [`MIN_SIDE_BY_SIDE_WIDTH`] columns.
+pub fn render_patches_with_layout(
+    out: &mut String,
+    diffs: &[FileDiff],
+    style: Style,
+    layout: PatchLayout,
+    mode: PatchRenderMode,
+) {
+    match layout {
+        PatchLayout::Unified => render_patches_styled_with_options(out, diffs, style, false, mode),
+        PatchLayout::WordDiff => render_patches_styled_with_options(out, diffs, style, true, mode),
+        PatchLayout::SideBySide { width } => {
+            side_by_side::render_patches_side_by_side(out, diffs, style, width);
+        }
+    }
 }
 
 /// Renders unified or word-level patches according to `mode` and `style`.

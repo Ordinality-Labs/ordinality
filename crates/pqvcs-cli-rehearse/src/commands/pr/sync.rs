@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fmt::Write as _;
 
 use clap::Args;
 use pqvcs_cli_core::head::{self, LocalHead};
@@ -23,6 +22,7 @@ use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_remote_trunk}
 use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_cli_wc::wc::checkout;
+use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
 use pqvcs_cli_wc::wc::tree::TreeCache;
 use pqvcs_cli_wc::wc::tree_merge;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -32,16 +32,25 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::stack::{collect_ordered_stack, compute_sync_plan, SyncBranchPlan};
+use super::proof::{
+    check_proof_for_branch, has_proof_block, upsert_proof_summary, ProofCheckOutcome,
+};
+use super::stack::{
+    collect_ordered_stack, compute_sync_plan, git_rev_parse_head, upsert_stack_section, StackLink,
+    SyncBranchPlan,
+};
+use super::sync_render::{
+    render_sync_dry_run, render_sync_output, RefreshOutcome, RetargetOutcome,
+};
 use super::ForgeOverrideArgs;
 use crate::error::CliError;
 use crate::forge::parallel::{run_bounded_parallel_with_progress, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
-    adapter_for, validate_branch_name, validate_remote_name, ChangeRequestSummary, ForgeTarget,
+    adapter_for, validate_branch_name, validate_remote_name, ChangeRequestSummary,
+    EditChangeRequest,
 };
 use crate::git::binary::Git;
-use crate::json::{self, Json};
 use crate::ops::record;
 use crate::repo::LockMode;
 
@@ -57,16 +66,12 @@ pub struct PrSyncArgs {
     /// Print planned sync actions without fetching, mutating branches, pushing, or editing PRs.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
+    #[arg(long = "no-reuse-resolutions")]
+    pub no_reuse_resolutions: bool,
     /// Shared forge overrides.
     #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
-}
-
-#[derive(Debug, Clone)]
-struct RetargetOutcome {
-    number: u64,
-    head_ref: String,
-    base_ref: String,
 }
 
 pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -137,6 +142,8 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
             &[],
             &[],
             &[],
+            &[],
+            &[],
             &warnings,
         );
     }
@@ -153,12 +160,14 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         |done, total| progress.set_count(done, Some(total)),
     )?;
     let mut forge_state_by_head: BTreeMap<String, (u64, String, String)> = BTreeMap::new();
+    let mut forge_summary_by_head: BTreeMap<String, ChangeRequestSummary> = BTreeMap::new();
     for (entry, matches) in stack.iter().zip(lookup_results) {
         if let Some(best) = select_best_pr(&matches) {
             forge_state_by_head.insert(
                 entry.head_ref.clone(),
                 (best.number, best.state.clone(), best.base_ref.clone()),
             );
+            forge_summary_by_head.insert(entry.head_ref.clone(), best.clone());
         }
     }
 
@@ -171,9 +180,13 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         pruned,
         rebased,
         conflicts,
-    } = apply_local_sync(ctx, &trunk, &plan, &mut progress)?;
+        branch_tips,
+        auto_resolved,
+    } = apply_local_sync(ctx, &trunk, &plan, args.no_reuse_resolutions, &mut progress)?;
 
-    // Phase 4: push updated surviving branches and retarget open PR base branches.
+    // Phase 4: push updated surviving branches, then combine base retargeting,
+    // stack navigation link refreshes, and verified `.ocp` proof receipt updates
+    // into a single `adapter.edit` call per surviving PR.
     let surviving_heads: Vec<String> = plan
         .iter()
         .filter(|item| !item.merged)
@@ -205,34 +218,108 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         pushed.extend(surviving_heads.iter().cloned());
     }
 
-    let retargeted: Vec<RetargetOutcome> = plan
+    let surviving_links: Vec<StackLink> = plan
         .iter()
+        .filter(|item| !item.merged)
         .filter_map(|item| {
-            if item.merged {
-                return None;
-            }
             let number = item.pr_number?;
-            if item.pr_base_ref.as_deref() == Some(item.new_base_ref.as_str()) {
-                return None;
-            }
-            Some(RetargetOutcome {
+            let url = forge_summary_by_head
+                .get(&item.head_ref)
+                .map(|s| s.url.clone())
+                .unwrap_or_default();
+            Some(StackLink {
                 number,
                 head_ref: item.head_ref.clone(),
                 base_ref: item.new_base_ref.clone(),
+                url,
             })
         })
         .collect();
-    if !retargeted.is_empty() {
-        let retarget_total = u64::try_from(retargeted.len()).unwrap_or(u64::MAX);
-        progress.phase_with_count(
-            "updating pull request base branches...",
-            0,
-            Some(retarget_total),
-        );
+    let mut pending_edits: Vec<EditChangeRequest> = Vec::new();
+    let mut retargeted: Vec<RetargetOutcome> = Vec::new();
+    let mut refreshed: Vec<RefreshOutcome> = Vec::new();
+
+    for item in &plan {
+        if item.merged {
+            continue;
+        }
+        let Some(number) = item.pr_number else {
+            continue;
+        };
+        let base_changed = item.pr_base_ref.as_deref() != Some(item.new_base_ref.as_str());
+        let current_body = forge_summary_by_head
+            .get(&item.head_ref)
+            .and_then(|s| s.body.as_deref());
+
+        let (updated_body, stack_updated, proof_digest) = if let Some(body_str) = current_body {
+            let mut desired = body_str.to_owned();
+            let mut stack_changed = false;
+            if surviving_links.len() > 1 || body_str.contains("<!-- ord-stack:begin -->") {
+                let before_stack = desired.clone();
+                upsert_stack_section(&mut desired, &surviving_links, &item.head_ref);
+                stack_changed = desired != before_stack;
+            }
+            let mut refreshed_digest = None;
+            if has_proof_block(body_str) {
+                let rev_opt = branch_tips.get(&item.head_ref);
+                let git_head = git_rev_parse_head(&git, &item.head_ref);
+                if let Ok(ProofCheckOutcome::Verified(summary)) = check_proof_for_branch(
+                    &repo_root,
+                    &item.head_ref,
+                    rev_opt,
+                    git_head.as_deref(),
+                    None,
+                ) {
+                    let before_proof = desired.clone();
+                    upsert_proof_summary(&mut desired, &summary);
+                    if desired != before_proof {
+                        refreshed_digest = Some(summary.proof_digest);
+                    }
+                }
+            }
+            let body_changed = desired != body_str;
+            (
+                body_changed.then_some(desired),
+                stack_changed,
+                refreshed_digest,
+            )
+        } else {
+            (None, false, None)
+        };
+
+        if base_changed || updated_body.is_some() {
+            if base_changed {
+                retargeted.push(RetargetOutcome {
+                    number,
+                    head_ref: item.head_ref.clone(),
+                    base_ref: item.new_base_ref.clone(),
+                });
+            }
+            if updated_body.is_some() {
+                refreshed.push(RefreshOutcome {
+                    number,
+                    head_ref: item.head_ref.clone(),
+                    base_ref: item.new_base_ref.clone(),
+                    stack_updated,
+                    proof_digest,
+                });
+            }
+            pending_edits.push(EditChangeRequest {
+                number,
+                base_ref: base_changed.then(|| item.new_base_ref.clone()),
+                body: updated_body,
+                ..EditChangeRequest::default()
+            });
+        }
+    }
+
+    if !pending_edits.is_empty() {
+        let edit_total = u64::try_from(pending_edits.len()).unwrap_or(u64::MAX);
+        progress.phase_with_count("updating pull requests...", 0, Some(edit_total));
         let _ = run_bounded_parallel_with_progress(
-            &retargeted,
+            &pending_edits,
             DEFAULT_FORGE_CONCURRENCY,
-            |item| adapter.update_base(&target, item.number, &item.base_ref),
+            |request| adapter.edit(&target, request),
             |done, total| progress.set_count(done, Some(total)),
         )?;
     }
@@ -247,12 +334,14 @@ pub(super) fn sync(args: &PrSyncArgs, ctx: &RunContext) -> Result<(), CliError> 
         &rebased,
         &pushed,
         &retargeted,
+        &refreshed,
         &conflicts,
+        &auto_resolved,
         &warnings,
     )
 }
 
-fn select_best_pr(items: &[ChangeRequestSummary]) -> Option<&ChangeRequestSummary> {
+pub(super) fn select_best_pr(items: &[ChangeRequestSummary]) -> Option<&ChangeRequestSummary> {
     // Prefer an OPEN PR if one exists; otherwise prefer MERGED; otherwise highest number.
     items
         .iter()
@@ -362,12 +451,15 @@ struct LocalSyncOutcome {
     pruned: Vec<String>,
     rebased: Vec<String>,
     conflicts: Vec<String>,
+    branch_tips: HashMap<String, ObjectId>,
+    auto_resolved: Vec<String>,
 }
 
 fn apply_local_sync(
     ctx: &RunContext,
     trunk: &str,
     plan: &[SyncBranchPlan],
+    no_reuse_resolutions: bool,
     progress: &mut ProgressReporter<'_>,
 ) -> Result<LocalSyncOutcome, CliError> {
     progress.phase("pruning and rebasing local stack...");
@@ -397,6 +489,8 @@ fn apply_local_sync(
     let mut pruned = Vec::new();
     let mut rebased = Vec::new();
     let mut conflict_branches = Vec::new();
+    let mut auto_resolved_paths: Vec<Vec<u8>> = Vec::new();
+    let res_cache = open_resolution_cache_if_enabled(repo.dir(), no_reuse_resolutions);
 
     // Map branch name -> current ObjectId, updated as we rebase bottom-to-top.
     let mut branch_tips: HashMap<String, ObjectId> = view
@@ -480,11 +574,19 @@ fn apply_local_sync(
                 if new_parents == change.parents {
                     continue;
                 }
-                let (new_id, conflicts) =
-                    replay_revision(&mut cache, hash_alg, rev_id, &change, new_parents, now)?;
+                let (new_id, conflicts, auto_resolved) = replay_revision(
+                    &mut cache,
+                    hash_alg,
+                    rev_id,
+                    &change,
+                    new_parents,
+                    now,
+                    res_cache.as_ref(),
+                )?;
                 if !conflicts.is_empty() {
                     branch_had_conflict = true;
                 }
+                auto_resolved_paths.extend(auto_resolved);
                 rewritten.insert(rev_id.clone(), new_id.clone());
                 created.push(new_id);
             }
@@ -536,6 +638,8 @@ fn apply_local_sync(
             pruned,
             rebased,
             conflicts: conflict_branches,
+            branch_tips,
+            auto_resolved: Vec::new(),
         });
     }
 
@@ -569,7 +673,7 @@ fn apply_local_sync(
                 .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                 .collect(),
         );
-        let (replayed_wc_id, _) = repo.with_store_batch(|batch| {
+        let (replayed_wc_id, _, wc_auto_resolved) = repo.with_store_batch(|batch| {
             let mut cache = TreeCache::new(batch);
             replay_revision(
                 &mut cache,
@@ -578,8 +682,10 @@ fn apply_local_sync(
                 &old_wc_change,
                 new_wc_parents,
                 now,
+                res_cache.as_ref(),
             )
         })?;
+        auto_resolved_paths.extend(wc_auto_resolved);
         let replayed_wc = load_change(repo.store(), &replayed_wc_id)?;
         next_wc_id = replayed_wc_id;
         next_wc_tree = replayed_wc.tree;
@@ -664,6 +770,12 @@ fn apply_local_sync(
         GitUnavailablePolicy::Fail,
     )?;
 
+    auto_resolved_paths.sort();
+    auto_resolved_paths.dedup();
+    let auto_resolved: Vec<String> = auto_resolved_paths
+        .iter()
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect();
     // Release write lock before returning to network phase.
     drop(signer);
     drop(idx);
@@ -672,6 +784,8 @@ fn apply_local_sync(
         pruned,
         rebased,
         conflicts: conflict_branches,
+        branch_tips,
+        auto_resolved,
     })
 }
 
@@ -742,6 +856,7 @@ pub(super) fn plan_branch_replay(
     Ok(Some(to_replay))
 }
 
+#[allow(clippy::type_complexity)]
 fn replay_revision(
     cache: &mut TreeCache<'_>,
     hash_alg: HashAlgorithm,
@@ -749,22 +864,28 @@ fn replay_revision(
     old_change: &Change,
     new_parents: Vec<ObjectId>,
     now: u64,
-) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
+    resolution_cache: Option<&ResolutionCache>,
+) -> Result<(ObjectId, Vec<Vec<u8>>, Vec<Vec<u8>>), CliError> {
     let old_parent_tree =
         parents_tree(cache, hash_alg, &old_change.parents, ConflictOrigin::Rebase)?.tree;
     let new_parent_res = parents_tree(cache, hash_alg, &new_parents, ConflictOrigin::Rebase)?;
-    let (new_tree, conflicts) = if old_parent_tree == new_parent_res.tree {
-        (old_change.tree.clone(), new_parent_res.conflicts)
+    let (new_tree, conflicts, auto_resolved) = if old_parent_tree == new_parent_res.tree {
+        (
+            old_change.tree.clone(),
+            new_parent_res.conflicts,
+            Vec::new(),
+        )
     } else {
-        let merged = tree_merge::merge_trees_with_cache(
+        let merged = tree_merge::merge_trees_with_resolution_cache(
             cache,
             hash_alg,
             &old_parent_tree,
             &new_parent_res.tree,
             &old_change.tree,
             ConflictOrigin::Rebase,
+            resolution_cache,
         )?;
-        (merged.tree, merged.conflicts)
+        (merged.tree, merged.conflicts, merged.auto_resolved)
     };
 
     let new_change = Change {
@@ -776,197 +897,5 @@ fn replay_revision(
         time: now,
     };
     let new_id = cache.store().put(&new_change.encode()?)?;
-    Ok((new_id, conflicts))
-}
-
-fn render_sync_dry_run(
-    ctx: &RunContext,
-    target: &ForgeTarget,
-    remote: &str,
-    trunk: &str,
-    stack: &[(String, String)],
-    will_push: bool,
-) -> Result<(), CliError> {
-    if ctx.is_json() {
-        let branches: Vec<Json> = stack
-            .iter()
-            .map(|(head, base)| {
-                Json::Object(vec![
-                    ("head_ref", Json::text(head)),
-                    ("base_ref", Json::text(base)),
-                ])
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("remote", Json::text(remote)),
-            ("trunk", Json::text(trunk)),
-            ("dry_run", Json::Bool(true)),
-            ("push", Json::Bool(will_push)),
-            ("stack_branches", Json::Array(branches)),
-            ("pruned_branches", Json::Array(Vec::new())),
-            ("rebased_branches", Json::Array(Vec::new())),
-            ("pushed_branches", Json::Array(Vec::new())),
-            ("retargeted", Json::Array(Vec::new())),
-        ]);
-        ctx.print_stdout(&json::success("pr sync", data))
-    } else {
-        let style = ctx.presentation().style();
-        let mut out = String::new();
-        let remote_trunk = format!(
-            "{}/{}",
-            crate::display::escape(remote.as_bytes()),
-            crate::display::escape(trunk.as_bytes())
-        );
-        let _ = writeln!(
-            out,
-            "{} {} for {}.",
-            style.warning("Would fetch"),
-            style.branch_badge(&remote_trunk),
-            crate::display::escape(target.repo_arg().as_bytes())
-        );
-        if stack.is_empty() {
-            let _ = writeln!(
-                out,
-                "{}",
-                style.dim(&format!(
-                    "No local stack branches ahead of {}.",
-                    crate::display::escape(trunk.as_bytes())
-                ))
-            );
-        } else {
-            for (head, base) in stack {
-                let _ = writeln!(
-                    out,
-                    "{} stack branch {} (base {})",
-                    style.warning("Would check"),
-                    super::render::style_branch(style, head),
-                    super::render::style_branch(style, base)
-                );
-            }
-        }
-        ctx.print_human(&out)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_sync_output(
-    ctx: &RunContext,
-    target: &ForgeTarget,
-    remote: &str,
-    trunk: &str,
-    pruned: &[String],
-    rebased: &[String],
-    pushed: &[String],
-    retargeted: &[RetargetOutcome],
-    conflicts: &[String],
-    warnings: &[String],
-) -> Result<(), CliError> {
-    if ctx.is_json() {
-        let retarget_json: Vec<Json> = retargeted
-            .iter()
-            .map(|r| {
-                Json::Object(vec![
-                    ("number", Json::Number(r.number)),
-                    ("head_ref", Json::text(&r.head_ref)),
-                    ("base_ref", Json::text(&r.base_ref)),
-                ])
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("remote", Json::text(remote)),
-            ("trunk", Json::text(trunk)),
-            ("dry_run", Json::Bool(false)),
-            (
-                "pruned_branches",
-                Json::Array(pruned.iter().map(Json::text).collect()),
-            ),
-            (
-                "rebased_branches",
-                Json::Array(rebased.iter().map(Json::text).collect()),
-            ),
-            (
-                "pushed_branches",
-                Json::Array(pushed.iter().map(Json::text).collect()),
-            ),
-            ("retargeted", Json::Array(retarget_json)),
-            (
-                "conflicts",
-                Json::Array(conflicts.iter().map(Json::text).collect()),
-            ),
-            (
-                "warnings",
-                Json::Array(warnings.iter().map(Json::text).collect()),
-            ),
-        ]);
-        ctx.print_stdout(&json::success("pr sync", data))
-    } else {
-        if !ctx.presentation().is_quiet() {
-            for warning in warnings {
-                ctx.write_warning(warning);
-            }
-        }
-        let style = ctx.presentation().style();
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "{}",
-            style.header(&format!(
-                "Synced stack against {}/{}:",
-                crate::display::escape(remote.as_bytes()),
-                crate::display::escape(trunk.as_bytes())
-            ))
-        );
-        if pruned.is_empty() && rebased.is_empty() && retargeted.is_empty() {
-            let _ = writeln!(out, "{}", style.ok("  Stack is already up to date."));
-        }
-        for branch in pruned {
-            let _ = writeln!(
-                out,
-                "{} {}",
-                style.dim("  pruned merged branch:"),
-                super::render::style_branch(style, branch)
-            );
-        }
-        for branch in rebased {
-            let _ = writeln!(
-                out,
-                "{} {}",
-                style.modified("  rebased branch:"),
-                super::render::style_branch(style, branch)
-            );
-        }
-        for branch in pushed {
-            let _ = writeln!(
-                out,
-                "{} {}",
-                style.ok("  pushed branch:"),
-                super::render::style_branch(style, branch)
-            );
-        }
-        for item in retargeted {
-            let _ = writeln!(
-                out,
-                "{} {} ({}) -> {}",
-                style.ok("  retargeted"),
-                super::render::style_pr_id(style, target.kind.short_label(), item.number),
-                super::render::style_branch(style, &item.head_ref),
-                super::render::style_branch(style, &item.base_ref)
-            );
-        }
-        for branch in conflicts {
-            let _ = writeln!(
-                out,
-                "{}",
-                style.conflict(&format!(
-                    "  conflict in branch {}; run 'ord resolve --list' before pushing",
-                    crate::display::escape(branch.as_bytes())
-                ))
-            );
-        }
-        ctx.print_human(&out)
-    }
+    Ok((new_id, conflicts, auto_resolved))
 }
