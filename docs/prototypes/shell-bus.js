@@ -207,7 +207,10 @@
       selectedHostedRelease: nextRelease ? nextRelease.id : '',
       hostedDisabledItems: { grants: {}, transfers: {}, evidence: {} },
       hostedClientMode: false,
-      hostedApproveDigestInput: ''
+      hostedApproveDigestInput: '',
+      activeWorkspaceName: 'default',
+      sparsePatterns: ['src/auth/**'],
+      bisectActive: false
     };
   }
 

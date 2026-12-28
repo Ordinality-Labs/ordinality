@@ -31,23 +31,21 @@ except ModuleNotFoundError:
 # Explicit, documented exclusion list for multi-subcommand CLI families that are
 # non-UI, terminal-first, or low-level utilities not modeled as dedicated panels.
 CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
-    "bisect": "Interactive binary search over revision history; terminal-first diagnostic command.",
     "bookmark": "Alias family for local pointer management; reflected via Git Bridge ref mappings.",
     "branch": "Local branch CRUD commands; reflected via repository selector and Git Bridge refs.",
     "config": "Local TOML configuration get/set/unset commands; non-UI settings utility.",
     "file": "Low-level file listing, search, and object inspection commands; non-UI utility.",
-    "shelve": "Temporary local patch shelf commands; deferred until shelving UX is prioritized.",
-    "sparse": "Sparse-checkout working-copy path filter commands; filesystem-level CLI utility.",
-    "stash": "Compatibility alias for temporary patch shelving; deferred alongside shelve.",
     "tag": "Release tag CRUD commands; low-level pointer management without a dedicated panel.",
-    "workspace": "Multi-worktree directory management commands; filesystem-level CLI utility.",
 }
 
 
 # Explicit, documented exclusion list for non-UI or deferred subcommands within
-# covered CLI families. Covered families with full UI parity (`agent`, `key`,
-# `hosted`) intentionally have zero subcommand exclusions.
+# covered CLI families. Covered families with full UI parity (`key`, `hosted`)
+# intentionally have zero subcommand exclusions.
 CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
+    "agent checkpoint": "Run-scoped agent checkpoint creation; deferred from Agent Guardrails preview.",
+    "agent review": "Interactive agent hunk triage and save promotion; deferred from Agent Guardrails preview.",
+    "agent rollback": "Run-scoped agent checkpoint rollback; deferred from Agent Guardrails preview.",
     "git clone": "Initial repository clone setup; terminal-first bootstrap command.",
     "git fetch": "Remote Git fetch transport; non-UI transport sync command.",
     "git lfs": "Git LFS pointer management; filesystem-level CLI utility.",
@@ -69,6 +67,11 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "proof warrant": "Standalone agent warrant inspection; reflected via Agent Guardrails.",
     "rehearse package": "Offline rehearsal archive packaging; terminal-first export utility.",
     "rehearse plan": "Integration plan synthesis; deferred from Rehearsal Matrix preview.",
+    "shelve apply": "Named shelf apply alias; superseded by ord stash apply in Working Copy workbench preview.",
+    "shelve drop": "Named shelf deletion; handled dynamically via prefix in Working Copy workbench preview.",
+    "shelve list": "Named shelf listing; reflected inline via Working Copy stash/shelf drawer.",
+    "shelve pop": "Named shelf pop alias; superseded by ord stash pop in Working Copy workbench preview.",
+    "stash drop": "Individual stash entry deletion; handled dynamically via prefix in Working Copy workbench preview.",
 }
 
 
