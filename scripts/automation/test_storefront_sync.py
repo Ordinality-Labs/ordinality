@@ -452,6 +452,85 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             "storefront-sync.yml should keep least-privilege read-only permissions and use environment-gated secret",
         )
 
+    def test_storefront_sync_workflow_preflight_checks_missing_token_with_setup_guidance(
+        self,
+    ) -> None:
+        text = SYNC_WORKFLOW.read_text(encoding="utf-8")
+        apply_match = re.search(r"^  apply:\n(.*)\Z", text, flags=re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(apply_match, "missing apply job in storefront-sync.yml")
+        assert apply_match is not None
+        apply_block = apply_match.group(1)
+
+        preflight_pos = apply_block.find("Verify STOREFRONT_SYNC_TOKEN is configured")
+        reconcile_pos = apply_block.find("Reconcile storefront settings and approved hygiene actions")
+        self.assertGreater(preflight_pos, 0, "apply job must include STOREFRONT_SYNC_TOKEN pre-flight step")
+        self.assertGreater(reconcile_pos, preflight_pos, "pre-flight token check must run before reconcile step")
+
+        step_match = re.search(
+            r"^      - name: Verify STOREFRONT_SYNC_TOKEN is configured\n"
+            r"(.*?)"
+            r"^        run: \|\n"
+            r"(.*?)"
+            r"(?=^      - name: |\Z)",
+            apply_block,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(step_match, "could not extract pre-flight run script from storefront-sync.yml")
+        assert step_match is not None
+        step_header, run_block = step_match.group(1), step_match.group(2)
+        self.assertIn("STOREFRONT_SYNC_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}", step_header)
+
+        script_lines = [
+            line[10:] if line.startswith(" " * 10) else line
+            for line in run_block.splitlines()
+        ]
+        script = "\n".join(script_lines) + "\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, token_val in (("empty", ""), ("whitespace", "   \t  ")):
+                with self.subTest(case=label):
+                    summary_file = Path(tmp) / f"summary-{label}.md"
+                    env = {
+                        **os.environ,
+                        "STOREFRONT_SYNC_TOKEN": token_val,
+                        "GITHUB_STEP_SUMMARY": str(summary_file),
+                    }
+                    proc = subprocess.run(
+                        ["bash", "-c", script],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("::error::", proc.stderr)
+                    for expected in (
+                        "STOREFRONT_SYNC_TOKEN",
+                        "storefront-remediation",
+                        "Required reviewers",
+                        "docs/github-storefront-and-branch-hygiene.md",
+                    ):
+                        self.assertIn(expected, proc.stderr)
+                        self.assertIn(expected, summary_file.read_text(encoding="utf-8"))
+
+            summary_ok = Path(tmp) / "summary-ok.md"
+            secret_value = "test-storefront-sync-token-value"
+            proc_ok = subprocess.run(
+                ["bash", "-c", script],
+                env={
+                    **os.environ,
+                    "STOREFRONT_SYNC_TOKEN": secret_value,
+                    "GITHUB_STEP_SUMMARY": str(summary_ok),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+            self.assertNotIn(secret_value, proc_ok.stdout)
+            self.assertNotIn(secret_value, proc_ok.stderr)
+            self.assertFalse(summary_ok.exists())
+
     def test_pages_workflow_keeps_pages_write_scoped_strictly_to_deploy_job(self) -> None:
         text = PAGES_WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(
