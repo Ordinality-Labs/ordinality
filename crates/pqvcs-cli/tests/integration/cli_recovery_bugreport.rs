@@ -58,11 +58,11 @@ fn find_first_object_file(objects_dir: &Path) -> Option<std::path::PathBuf> {
 
 #[test]
 fn op_restore_dry_run_is_read_only_and_restore_appends_verified_forward_op() {
-    let ord = OrdHarness::new("op-restore-e2e");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("op-restore-e2e");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
 
     fs::write(ord.work().join("a.txt"), b"alpha\n").unwrap();
-    ok(ord.run(["save", "-m", "add a"]), "save a");
+    ok(ord.run_in_process(["save", "-m", "add a"]), "save a");
     let ops_after_a = inspect_ops(&ord);
     let save_a = ops_after_a
         .iter()
@@ -73,12 +73,12 @@ fn op_restore_dry_run_is_read_only_and_restore_appends_verified_forward_op() {
     let save_a_id = short_op_id(&save_a);
 
     fs::write(ord.work().join("b.txt"), b"beta\n").unwrap();
-    ok(ord.run(["save", "-m", "add b"]), "save b");
+    ok(ord.run_in_process(["save", "-m", "add b"]), "save b");
     let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
 
     // Dry-run must preview changes without mutating `.ord` or working copy.
     let preview = ok(
-        ord.run(["op", "restore", &save_a_id, "--dry-run"]),
+        ord.run_in_process(["op", "restore", &save_a_id, "--dry-run"]),
         "op restore --dry-run",
     );
     assert!(preview.contains("would restore operation"), "{preview}");
@@ -90,14 +90,17 @@ fn op_restore_dry_run_is_read_only_and_restore_appends_verified_forward_op() {
     );
 
     // Real restore appends a signed forward OP_RESTORE and restores target.output_view.
-    let restored = ok(ord.run(["op", "restore", &save_a_id]), "op restore");
+    let restored = ok(
+        ord.run_in_process(["op", "restore", &save_a_id]),
+        "op restore",
+    );
     assert!(restored.contains("restored operation"), "{restored}");
     assert_eq!(fs::read(ord.work().join("a.txt")).unwrap(), b"alpha\n");
     assert!(!ord.work().join("b.txt").exists());
 
     // Offline verification passes and prior operations remain intact in `ord op log`.
-    ok(ord.run(["verify"]), "verify after op restore");
-    let op_log = ok(ord.run(["op", "log"]), "op log after op restore");
+    ok(ord.run_in_process(["verify"]), "verify after op restore");
+    let op_log = ok(ord.run_in_process(["op", "log"]), "op log after op restore");
     assert!(op_log.contains("op restore"), "{op_log}");
     assert!(op_log.contains(&save_a_id), "{op_log}");
 
@@ -110,18 +113,18 @@ fn op_restore_dry_run_is_read_only_and_restore_appends_verified_forward_op() {
     // Prior operations must not be marked undone.
     assert!(ops_after_restore.iter().all(|op| !op.undone));
 
-    let show_latest = ok(ord.run(["op", "show", "@"]), "op show @");
+    let show_latest = ok(ord.run_in_process(["op", "show", "@"]), "op show @");
     assert!(show_latest.contains("op restore"), "{show_latest}");
     assert!(show_latest.contains("restored op:"), "{show_latest}");
 }
 
 #[test]
 fn op_restore_json_emits_envelope_for_dry_run_and_apply_with_branch_deltas() {
-    let ord = OrdHarness::new("op-restore-json");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("op-restore-json");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
 
     fs::write(ord.work().join("a.txt"), b"alpha\n").unwrap();
-    ok(ord.run(["save", "-m", "add a"]), "save a");
+    ok(ord.run_in_process(["save", "-m", "add a"]), "save a");
     let save_a = inspect_ops(&ord)
         .into_iter()
         .rev()
@@ -132,12 +135,15 @@ fn op_restore_json_emits_envelope_for_dry_run_and_apply_with_branch_deltas() {
     // Advance working copy and create a branch after save_a so restoring save_a
     // produces both working-copy file diffs and a branch delta.
     fs::write(ord.work().join("b.txt"), b"beta\n").unwrap();
-    ok(ord.run(["save", "-m", "add b"]), "save b");
-    ok(ord.run(["branch", "create", "feat"]), "branch create feat");
+    ok(ord.run_in_process(["save", "-m", "add b"]), "save b");
+    ok(
+        ord.run_in_process(["branch", "create", "feat"]),
+        "branch create feat",
+    );
     let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
 
     let dry_out = ok(
-        ord.run(["--json", "op", "restore", &save_a_id, "--dry-run"]),
+        ord.run_in_process(["--json", "op", "restore", &save_a_id, "--dry-run"]),
         "op restore --dry-run --json",
     );
     assert!(
@@ -169,7 +175,7 @@ fn op_restore_json_emits_envelope_for_dry_run_and_apply_with_branch_deltas() {
     );
 
     let apply_out = ok(
-        ord.run(["--json", "op", "restore", &save_a_id]),
+        ord.run_in_process(["--json", "op", "restore", &save_a_id]),
         "op restore --json",
     );
     assert!(
@@ -200,11 +206,11 @@ fn op_restore_json_emits_envelope_for_dry_run_and_apply_with_branch_deltas() {
 
 #[test]
 fn undo_selective_reverts_earlier_save_while_keeping_newer_work_and_verifies() {
-    let ord = OrdHarness::new("undo-selective-e2e");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("undo-selective-e2e");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
 
     fs::write(ord.work().join("a.txt"), b"from a\n").unwrap();
-    ok(ord.run(["save", "-m", "add a"]), "save a");
+    ok(ord.run_in_process(["save", "-m", "add a"]), "save a");
     let save_a = inspect_ops(&ord)
         .into_iter()
         .rev()
@@ -213,12 +219,12 @@ fn undo_selective_reverts_earlier_save_while_keeping_newer_work_and_verifies() {
     let save_a_id = short_op_id(&save_a);
 
     fs::write(ord.work().join("b.txt"), b"from b\n").unwrap();
-    ok(ord.run(["save", "-m", "add b"]), "save b");
+    ok(ord.run_in_process(["save", "-m", "add b"]), "save b");
     let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
 
     // --dry-run previews removing a.txt without mutating anything.
     let preview = ok(
-        ord.run(["undo", "--op", &save_a_id, "--selective", "--dry-run"]),
+        ord.run_in_process(["undo", "--op", &save_a_id, "--selective", "--dry-run"]),
         "undo --selective --dry-run",
     );
     assert!(preview.contains("remove a.txt"), "{preview}");
@@ -231,7 +237,7 @@ fn undo_selective_reverts_earlier_save_while_keeping_newer_work_and_verifies() {
     );
 
     // Non-interactive shell without --yes must refuse.
-    let refused = ord.run(["undo", "--op", &save_a_id, "--selective"]);
+    let refused = ord.run_in_process(["undo", "--op", &save_a_id, "--selective"]);
     assert_eq!(refused.status.code(), Some(1));
     assert!(
         stderr(&refused).contains("--yes"),
@@ -242,7 +248,7 @@ fn undo_selective_reverts_earlier_save_while_keeping_newer_work_and_verifies() {
 
     // Applying with --yes removes a.txt while preserving b.txt.
     let applied = ok(
-        ord.run(["undo", "--op", &save_a_id, "--selective", "--yes"]),
+        ord.run_in_process(["undo", "--op", &save_a_id, "--selective", "--yes"]),
         "undo --selective --yes",
     );
     assert!(applied.contains("remove a.txt"), "{applied}");
@@ -250,7 +256,10 @@ fn undo_selective_reverts_earlier_save_while_keeping_newer_work_and_verifies() {
     assert!(!ord.work().join("a.txt").exists());
     assert_eq!(fs::read(ord.work().join("b.txt")).unwrap(), b"from b\n");
 
-    ok(ord.run(["verify"]), "verify after selective undo");
+    ok(
+        ord.run_in_process(["verify"]),
+        "verify after selective undo",
+    );
     let ops = inspect_ops(&ord);
     let latest = ops.last().unwrap();
     assert_eq!(latest.op_type, op_type::UNDO_SELECTIVE);
@@ -259,14 +268,17 @@ fn undo_selective_reverts_earlier_save_while_keeping_newer_work_and_verifies() {
 
 #[test]
 fn undo_selective_records_conflict_on_overlapping_edits() {
-    let ord = OrdHarness::new("undo-selective-conflict");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("undo-selective-conflict");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
 
     fs::write(ord.work().join("shared.txt"), b"base\n").unwrap();
-    ok(ord.run(["save", "-m", "base"]), "save base");
+    ok(ord.run_in_process(["save", "-m", "base"]), "save base");
 
     fs::write(ord.work().join("shared.txt"), b"first edit\n").unwrap();
-    ok(ord.run(["save", "-m", "first edit"]), "save first");
+    ok(
+        ord.run_in_process(["save", "-m", "first edit"]),
+        "save first",
+    );
     let first_save = inspect_ops(&ord)
         .into_iter()
         .rev()
@@ -275,26 +287,32 @@ fn undo_selective_records_conflict_on_overlapping_edits() {
     let first_id = short_op_id(&first_save);
 
     fs::write(ord.work().join("shared.txt"), b"second edit\n").unwrap();
-    ok(ord.run(["save", "-m", "second edit"]), "save second");
+    ok(
+        ord.run_in_process(["save", "-m", "second edit"]),
+        "save second",
+    );
 
     let out = ok(
-        ord.run(["undo", "--op", &first_id, "--selective", "--yes"]),
+        ord.run_in_process(["undo", "--op", &first_id, "--selective", "--yes"]),
         "selective undo with conflict",
     );
     assert!(out.contains("conflict shared.txt"), "{out}");
 
-    let conflicts = ok(ord.run(["resolve", "--list"]), "resolve --list");
+    let conflicts = ok(ord.run_in_process(["resolve", "--list"]), "resolve --list");
     assert!(conflicts.contains("shared.txt"), "{conflicts}");
-    ok(ord.run(["verify"]), "verify with recorded conflict");
+    ok(
+        ord.run_in_process(["verify"]),
+        "verify with recorded conflict",
+    );
 }
 
 #[test]
 fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
-    let ord = OrdHarness::new("verify-repair-salvage");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("verify-repair-salvage");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
 
     fs::write(ord.work().join("a.txt"), b"keep a\n").unwrap();
-    ok(ord.run(["save", "-m", "add a"]), "save a");
+    ok(ord.run_in_process(["save", "-m", "add a"]), "save a");
     let ops_at_a = inspect_ops(&ord);
     let valid_prefix_count = ops_at_a.len();
     let last_valid_op_id = ops_at_a.last().unwrap().op_id.render();
@@ -302,9 +320,9 @@ fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
     let prefix_len = fs::metadata(&oplog_path).unwrap().len();
 
     fs::write(ord.work().join("b.txt"), b"discard b\n").unwrap();
-    ok(ord.run(["save", "-m", "add b"]), "save b");
+    ok(ord.run_in_process(["save", "-m", "add b"]), "save b");
     fs::write(ord.work().join("c.txt"), b"discard c\n").unwrap();
-    ok(ord.run(["save", "-m", "add c"]), "save c");
+    ok(ord.run_in_process(["save", "-m", "add c"]), "save c");
 
     // Corrupt a byte inside the first frame after `save a` (mid-file corruption:
     // valid frames for `save b` and `save c` still follow).
@@ -314,7 +332,7 @@ fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
     fs::write(&oplog_path, &damaged).unwrap();
 
     // 1. Plain `ord verify` fails and emits an actionable recovery hint.
-    let verify_fail = ord.run(["verify"]);
+    let verify_fail = ord.run_in_process(["verify"]);
     assert_eq!(verify_fail.status.code(), Some(1));
     let verify_err = stderr(&verify_fail);
     assert!(
@@ -332,7 +350,7 @@ fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
 
     // 2. `ord verify --repair --dry-run` reports salvageable prefix without modifying `.ord`.
     let dry = ok(
-        ord.run(["verify", "--repair", "--dry-run"]),
+        ord.run_in_process(["verify", "--repair", "--dry-run"]),
         "verify --repair --dry-run",
     );
     assert!(
@@ -351,7 +369,7 @@ fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
     assert_eq!(fs::read(&oplog_path).unwrap(), damaged);
 
     // 3. `ord verify --repair` without `--yes` refuses in non-interactive shells.
-    let needs_yes = ord.run(["verify", "--repair"]);
+    let needs_yes = ord.run_in_process(["verify", "--repair"]);
     assert_eq!(needs_yes.status.code(), Some(1));
     assert!(
         stderr(&needs_yes).contains("--yes"),
@@ -362,7 +380,7 @@ fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
 
     // 4. `ord verify --repair --yes` backs up `.ord`, truncates oplog, re-syncs working copy, and passes verify.
     let repaired = ok(
-        ord.run(["verify", "--repair", "--yes"]),
+        ord.run_in_process(["verify", "--repair", "--yes"]),
         "verify --repair --yes",
     );
     assert!(repaired.contains("backed up .ord to"), "{repaired}");
@@ -406,7 +424,7 @@ fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
     assert!(!ord.work().join("c.txt").exists());
 
     // Subsequent `ord verify` passes cleanly.
-    let verified = ok(ord.run(["verify"]), "verify after repair");
+    let verified = ok(ord.run_in_process(["verify"]), "verify after repair");
     assert!(
         verified.contains(&format!("verified {valid_prefix_count} operations")),
         "{verified}"
@@ -415,16 +433,16 @@ fn verify_emits_recovery_hint_and_repair_salvages_mid_file_oplog_corruption() {
 
 #[test]
 fn verify_repair_refuses_when_reachable_object_is_missing() {
-    let ord = OrdHarness::new("verify-repair-missing-obj");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("verify-repair-missing-obj");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("a.txt"), b"data\n").unwrap();
-    ok(ord.run(["save", "-m", "add a"]), "save a");
+    ok(ord.run_in_process(["save", "-m", "add a"]), "save a");
 
     let obj = find_first_object_file(&ord.work().join(".ord/objects")).unwrap();
     fs::remove_file(&obj).unwrap();
     let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
 
-    let out = ord.run(["verify", "--repair", "--yes"]);
+    let out = ord.run_in_process(["verify", "--repair", "--yes"]);
     assert_eq!(out.status.code(), Some(1));
     let err = stderr(&out);
     assert!(err.contains("cannot safely repair"), "{err}");
@@ -454,19 +472,22 @@ fn verify_repair_refuses_when_reachable_object_is_missing() {
 
 #[test]
 fn bugreport_generates_sanitized_markdown_json_and_file_without_leaking_secrets() {
-    let ord = OrdHarness::new("bugreport-e2e");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("bugreport-e2e");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(
         ord.work().join("secret.txt"),
         b"TOP_SECRET_WORKING_COPY_CONTENT\n",
     )
     .unwrap();
-    ok(ord.run(["save", "-m", "add secret"]), "save secret");
+    ok(
+        ord.run_in_process(["save", "-m", "add secret"]),
+        "save secret",
+    );
 
     let repo_abs = ord.work().to_string_lossy().to_string();
 
     // Markdown stdout
-    let md = ok(ord.run(["bugreport"]), "bugreport markdown");
+    let md = ok(ord.run_in_process(["bugreport"]), "bugreport markdown");
     assert!(md.contains("# Ordinality Bug Report"), "{md}");
     assert!(
         md.contains("## Repository Configuration (Redacted)"),
@@ -486,7 +507,10 @@ fn bugreport_generates_sanitized_markdown_json_and_file_without_leaking_secrets(
     }
 
     // JSON stdout
-    let js = ok(ord.run(["bugreport", "--json"]), "bugreport json");
+    let js = ok(
+        ord.run_in_process(["bugreport", "--json"]),
+        "bugreport json",
+    );
     assert!(js.contains("\"command\":\"bugreport\""), "{js}");
     assert!(js.contains("\"repository_found\":true"), "{js}");
     assert!(js.contains("\"status\":\"passed\""), "{js}");
@@ -497,7 +521,7 @@ fn bugreport_generates_sanitized_markdown_json_and_file_without_leaking_secrets(
     let out_dir = TestDir::new("bugreport-out");
     let out_file = out_dir.path().join("report.md");
     ok(
-        ord.run(["bugreport", "--output", out_file.to_str().unwrap()]),
+        ord.run_in_process(["bugreport", "--output", out_file.to_str().unwrap()]),
         "bugreport --output",
     );
     let written = fs::read_to_string(&out_file).unwrap();
@@ -506,10 +530,7 @@ fn bugreport_generates_sanitized_markdown_json_and_file_without_leaking_secrets(
 
     // Outside any repository
     let outside = TestDir::new("bugreport-outside");
-    let out_outside = ord
-        .command_in(outside.path(), ["bugreport"])
-        .output()
-        .unwrap();
+    let out_outside = ord.run_in_process_in(outside.path(), ["bugreport"]);
     let outside_md = ok(out_outside, "bugreport outside repo");
     assert!(
         outside_md.contains("not inside an `ord` repository"),
@@ -524,14 +545,17 @@ fn bugreport_generates_sanitized_markdown_json_and_file_without_leaking_secrets(
 
 #[test]
 fn bugreport_completes_nonblocking_under_active_writer_lock_with_redacted_doctor_and_metadata() {
-    let ord = OrdHarness::new("bugreport-lock-safe");
-    ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("bugreport-lock-safe");
+    ok(ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(
         ord.work().join("secret.txt"),
         b"TOP_SECRET_UNDER_LOCK_CONTENT\n",
     )
     .unwrap();
-    ok(ord.run(["save", "-m", "save before lock"]), "save");
+    ok(
+        ord.run_in_process(["save", "-m", "save before lock"]),
+        "save",
+    );
 
     // Hold an exclusive write lock on `.ord/lock` so any blocking LockMode::Read
     // open would hang or time out.
@@ -541,7 +565,10 @@ fn bugreport_completes_nonblocking_under_active_writer_lock_with_redacted_doctor
     let key_dir_abs = ord.key_dir().to_string_lossy().to_string();
 
     // Markdown output completes immediately and includes all diagnostic sections.
-    let md = ok(ord.run(["bugreport"]), "bugreport markdown under lock");
+    let md = ok(
+        ord.run_in_process(["bugreport"]),
+        "bugreport markdown under lock",
+    );
     assert!(md.contains("# Ordinality Bug Report"), "{md}");
     assert!(md.contains("- Commit: "), "{md}");
     assert!(md.contains("- Git: "), "{md}");
@@ -560,7 +587,7 @@ fn bugreport_completes_nonblocking_under_active_writer_lock_with_redacted_doctor
 
     // JSON output completes immediately and includes commit, git_version, doctor_checks, lock_status, and orphans.
     let js = ok(
-        ord.run(["bugreport", "--json"]),
+        ord.run_in_process(["bugreport", "--json"]),
         "bugreport json under lock",
     );
     assert!(js.contains("\"command\":\"bugreport\""), "{js}");

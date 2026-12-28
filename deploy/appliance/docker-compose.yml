@@ -37,7 +37,39 @@ services:
     command:
       - |
         if [ ! -f /var/lib/ordinality/service-config.json ]; then
-          set -- \
+          has_license_file=0
+          if [ -n "$${APPLIANCE_LICENSE_FILE:-}" ]; then
+            has_license_file=1
+          fi
+          pilot_enabled=0
+          case "$${APPLIANCE_LOCAL_EVALUATION_PILOT:-false}" in
+            true|TRUE|1)
+              pilot_enabled=1
+              ;;
+            false|FALSE|0|"")
+              pilot_enabled=0
+              ;;
+            *)
+              echo "Invalid APPLIANCE_LOCAL_EVALUATION_PILOT value: $${APPLIANCE_LOCAL_EVALUATION_PILOT} (expected true or false)" >&2
+              exit 1
+              ;;
+          esac
+          if [ "$$has_license_file" -eq 1 ] && [ "$$pilot_enabled" -eq 1 ]; then
+            echo "Conflicting license configuration: set either APPLIANCE_LICENSE_FILE or APPLIANCE_LOCAL_EVALUATION_PILOT=true, not both." >&2
+            exit 1
+          fi
+          if [ "$$has_license_file" -eq 1 ]; then
+            if [ ! -f /etc/ordinality/license.txt ] || [ ! -r /etc/ordinality/license.txt ] || [ ! -s /etc/ordinality/license.txt ]; then
+              echo "APPLIANCE_LICENSE_FILE must point to a readable, non-empty host license file mounted at /etc/ordinality/license.txt" >&2
+              exit 1
+            fi
+            set -- --license-file /etc/ordinality/license.txt
+          elif [ "$$pilot_enabled" -eq 1 ]; then
+            set -- --local-evaluation-pilot
+          else
+            set --
+          fi
+          /usr/local/bin/pqvcs-appliance bootstrap \
             --output-dir /var/lib/ordinality \
             --postgres-url "$$PQVCS_POSTGRES_URL" \
             --service-bind 0.0.0.0:8443 \
@@ -47,24 +79,14 @@ services:
             --witness2-bind 0.0.0.0:8445 \
             --backup-bind 0.0.0.0:8446 \
             --telemetry-bind 0.0.0.0:8447 \
-            --target "${APPLIANCE_TARGET:-refs/heads/main}"
-          if [ -n "$$APPLIANCE_LICENSE_FILE" ]; then
-            if [ ! -f /run/ordinality-license/license.txt ] || [ ! -s /run/ordinality-license/license.txt ]; then
-              echo "ERR_LICENSE_MISSING: APPLIANCE_LICENSE_FILE is set but /run/ordinality-license/license.txt is missing or empty" >&2
-              exit 1
-            fi
-            set -- "$$@" --license-file /run/ordinality-license/license.txt
-          fi
-          if [ "$$APPLIANCE_LOCAL_EVALUATION_PILOT" = "true" ] || [ "$$APPLIANCE_LOCAL_EVALUATION_PILOT" = "1" ]; then
-            set -- "$$@" --local-evaluation-pilot
-          fi
-          /usr/local/bin/pqvcs-appliance bootstrap "$$@"
+            --target "${APPLIANCE_TARGET:-refs/heads/main}" \
+            $${1+"$$@"}
         else
           echo "Appliance already bootstrapped at /var/lib/ordinality/service-config.json"
         fi
     volumes:
       - appliance_state:/var/lib/ordinality
-      - ${APPLIANCE_LICENSE_FILE:-/dev/null}:/run/ordinality-license/license.txt:ro
+      - ${APPLIANCE_LICENSE_FILE:-/dev/null}:/etc/ordinality/license.txt:ro
     networks:
       - appliance_net
     restart: "no"

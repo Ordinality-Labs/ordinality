@@ -5,10 +5,11 @@
 > a production-readiness claim, or a compatibility promise. File formats are
 > drafts and not frozen, neither the default composite profile nor the strict
 > ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build
-> or cryptographic certification is offered. Default release builds of `ord`
-> enable `hosted-client` while preserving zero-network offline defaults when
-> unenrolled or when `ord hosted disable-sync` is active; air-gapped builds can
-> omit networking crates with `--no-default-features --features mldsa-context`.
+> or cryptographic certification is offered. Default Cargo builds of `ord`
+> (`cargo build --release -p pqvcs-cli`) keep `hosted-client` off by default so
+> standalone builds remain strictly zero-network; published CI release binaries
+> opt into `--features pqvcs-cli/hosted-client` while preserving zero-network
+> offline defaults when unenrolled or when `ord hosted disable-sync` is active.
 
 This directory packages the self-hosted single-tenant Ordinality governance
 appliance with PostgreSQL 16, mutual-TLS 1.3 transport, witness operators,
@@ -17,12 +18,14 @@ operations CLI.
 
 ## Security Guarantees
 
-- **Zero-network offline `ord` by default**: Default release builds of `ord`
-  enable `hosted-client` so `ord hosted` commands work out of the box, while
-  preserving strict zero-network behavior for all local commands when unenrolled
-  or when `ord hosted disable-sync` is active. Air-gapped environments can build
-  an offline-only binary with zero networking crates linked via
-  `cargo build --release -p pqvcs-cli --no-default-features --features mldsa-context`.
+- **Zero-network offline `ord` by default**: Standalone Cargo builds of `ord`
+  (`cargo build --release -p pqvcs-cli`) keep `hosted-client` off by default
+  (`crates/pqvcs-cli/Cargo.toml`), producing an offline-only binary with zero
+  hosted networking crates linked. Published CI release workflows explicitly opt
+  into `--features pqvcs-cli/hosted-client` so prebuilt `ord` binaries support
+  `ord hosted` online sync out of the box while preserving strict zero-network
+  behavior for all local commands when unenrolled or when
+  `ord hosted disable-sync` is active.
 - **Production service & daemon subcommands**: The container image builds
   `pqvcs-m8-production-service`, `pqvcs-hosted-service` (invoked solely via
   `daemon witness-operator`, `daemon backup-custody`, and
@@ -123,11 +126,23 @@ with the vendor root key), switch `deploymentMode` / `deployment_mode` from
 
 ## Quick Start
 
-1. Copy `.env.example` to `.env` and set a strong `POSTGRES_PASSWORD`:
+1. Copy `.env.example` to `.env`, set a strong `POSTGRES_PASSWORD`, and
+   configure an explicit license mode:
 
    ```sh
    cp deploy/appliance/.env.example deploy/appliance/.env
    ```
+
+   - **Production (vendor-signed offline license):** set
+     `APPLIANCE_LICENSE_FILE=/path/to/license.txt` (mounted read-only into
+     `appliance-bootstrap` for `--license-file`, writing
+     `deploymentMode: self-hosted-single-tenant`).
+   - **Non-production local evaluation only:** set
+     `APPLIANCE_LOCAL_EVALUATION_PILOT=true` (passes
+     `--local-evaluation-pilot` to self-mint a 30-day pilot license and write
+     `deploymentMode: self-hosted-local-evaluation`).
+   - Leaving both unset fails closed with `ERR_LICENSE_MISSING`; setting both
+     at the same time is rejected.
 
 2. Build and start the appliance stack with an explicit license mode:
 
@@ -159,7 +174,9 @@ with the vendor root key), switch `deploymentMode` / `deployment_mode` from
      hosted-service:/var/lib/ordinality/client-credentials.conf ./client-credentials.conf
    ```
 
-4. Enroll a repository using `ord` (release builds include `hosted-client` by default):
+4. Enroll a repository using `ord` (published CI release binaries opt into
+   `--features pqvcs-cli/hosted-client`; if building from source, pass
+   `cargo build --release -p pqvcs-cli --features hosted-client`):
 
    ```sh
    # Inspect the signed bundle locally (no network I/O for local files):

@@ -308,10 +308,19 @@ class ApplianceHelmChartTest(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
-    def test_license_configuration_validation_and_bootstrap_wiring(self) -> None:
+    def test_static_license_defaults_are_fail_closed(self) -> None:
         values_text = VALUES_FILE.read_text(encoding="utf-8")
-        self.assertRegex(values_text, r"(?m)^\s+localEvaluationPilot:\s*false\s*$")
+        license_block = _extract_block(values_text, "license:")
+        self.assertRegex(license_block, r'(?m)^\s+existingSecret:\s*""\s*$')
+        self.assertRegex(license_block, r'(?m)^\s+inlineText:\s*""\s*$')
+        self.assertRegex(license_block, r"(?m)^\s+localEvaluationPilot:\s*false\s*$")
 
+        bootstrap_text = BOOTSTRAP_TEMPLATE.read_text(encoding="utf-8")
+        self.assertIn('include "ordinality-appliance.validateLicense"', bootstrap_text)
+        self.assertIn("--license-file", bootstrap_text)
+        self.assertIn("--local-evaluation-pilot", bootstrap_text)
+
+    def test_license_configuration_validation_and_bootstrap_wiring(self) -> None:
         # Missing license fails fast with a clear message.
         missing_res = self._helm_template("--set", "postgres.password=test-secret-value")
         self.assertNotEqual(missing_res.returncode, 0)
@@ -326,10 +335,15 @@ class ApplianceHelmChartTest(unittest.TestCase):
             "--set",
             "license.localEvaluationPilot=true",
         )
-        self.assertNotEqual(conflict_res.returncode, 0)
+        self.assertNotEqual(
+            conflict_res.returncode,
+            0,
+            "conflicting license.existingSecret and license.localEvaluationPilot must fail rendering",
+        )
         self.assertIn("license configuration conflict", conflict_res.stderr)
+        self.assertIn("license.existingSecret", conflict_res.stderr)
 
-        # existingSecret mounts the Secret and passes --license-file.
+        # existingSecret mounts the Secret read-only and passes --license-file.
         existing_res = self._helm_template(
             "--set",
             "postgres.password=test-secret-value",
@@ -344,6 +358,9 @@ class ApplianceHelmChartTest(unittest.TestCase):
         self.assertIn('--license-file "/etc/ordinality/license/custom.lic"', existing_res.stdout)
         self.assertIn("secretName: vendor-license", existing_res.stdout)
         self.assertNotIn("--local-evaluation-pilot", existing_res.stdout)
+        mounts_block = _extract_block(existing_res.stdout, "          volumeMounts:")
+        self.assertIn("mountPath: /etc/ordinality/license", mounts_block)
+        self.assertIn("readOnly: true", mounts_block)
 
         # inlineText renders a license Secret and passes --license-file.
         inline_res = self._helm_template(
@@ -369,7 +386,7 @@ class ApplianceHelmChartTest(unittest.TestCase):
         self.assertEqual(pilot_res.returncode, 0, pilot_res.stdout + pilot_res.stderr)
         self.assertIn("--local-evaluation-pilot", pilot_res.stdout)
         self.assertNotIn("--license-file", pilot_res.stdout)
-        self.assertNotIn("appliance-license", pilot_res.stdout)
+        self.assertNotIn("name: appliance-license", pilot_res.stdout)
 
 
 if __name__ == "__main__":

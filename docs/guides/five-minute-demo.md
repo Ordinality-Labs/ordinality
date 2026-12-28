@@ -8,7 +8,7 @@
 > Linux (`x86_64`, `aarch64`), macOS (Apple Silicon `aarch64-apple-darwin` and
 > Intel `x86_64-apple-darwin`; ad-hoc signed / unsigned, not Apple Developer
 > notarized), and Windows (`x86_64`, `aarch64`) with `SHA256SUMS` (see
-> [repository overview](../../README.md)).
+> [repository overview](https://github.com/Ordinality-Labs/ordinality/blob/main/README.md)).
 
 This guide walks through the automated five-minute Ordinality Proof demo. In a
 fresh temporary Git-colocated repository with disposable software keys, the
@@ -71,7 +71,7 @@ Key terms used in the walkthrough:
   so supply a network-isolated command via `--offline-runner` or
   `ORD_M5_OFFLINE_RUNNER`, or run the demo inside the Linux evaluation
   container (`--network=none`) documented in
-  [README.md](../../README.md#evaluate-in-a-container).
+  [README.md](https://github.com/Ordinality-Labs/ordinality/blob/main/README.md#evaluate-in-a-container).
 - On Windows, `scripts/m5-demo-contract.ps1` automatically configures
   `scripts/m7-offline.py run` (Windows Sandbox or a zero-network AppContainer)
   when neither `--offline-runner` nor `ORD_M5_OFFLINE_RUNNER` is provided. You
@@ -228,7 +228,7 @@ If you prefer to step through standalone `ord`, Git colocation, and
 self-contained sessions below. For an automated runnable demo covering parallel
 workspaces, reusable `agent.profile.<name>.*` guardrails, scope refusal, proof
 verification, and `ord undo --run`, see
-[`examples/parallel-agents-demo/`](../../examples/parallel-agents-demo/README.md).
+[`examples/parallel-agents-demo/`](https://github.com/Ordinality-Labs/ordinality/blob/main/examples/parallel-agents-demo/README.md).
 
 ### Linux shell
 
