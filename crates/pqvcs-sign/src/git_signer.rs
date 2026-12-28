@@ -25,7 +25,7 @@ use crate::display::{escape, utc_time};
 use crate::error::ToolError;
 use crate::keys::{
     profile_name, select_existing_signer_key_id_with_env_and_mode, select_signer_with_env_and_mode,
-    ProfileArg, SignerBackendArg,
+    ProfileArg, SignerBackendArg, KEY_URI_HELP, SIGNER_BACKEND_HELP,
 };
 use crate::output::OutputMode;
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
@@ -101,11 +101,11 @@ pub struct GitSignerArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long = "key-file", value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND")]
+    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
+    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
-    #[arg(long = "key-uri", value_name = "URI")]
+    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
+    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
