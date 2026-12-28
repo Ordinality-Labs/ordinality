@@ -5,20 +5,35 @@ Reference Visual Studio Code extension for [Ordinality](https://github.com/Ordin
 ## Features
 
 - **Native multi-root Source Control**: Automatically discovers every `.ord` repository across `vscode.workspace.workspaceFolders`, registers a dedicated `vscode.scm.createSourceControl` provider per repository, and reacts to workspace folder additions and removals.
-- **Working-copy status & inline gutter diffs**: Exposes Working Copy Changes and Conflicts resource groups and implements `QuickDiffProvider` (`ordinality-rev:`) for inline editor gutter diff markers.
-- **Everyday write commands via `ord --json`**: Supports `save` (also bound to the SCM input box), `describe`, `branch` (create/delete/switch), `switch`, `squash`, and `rebase`, all invoked with `--lock-timeout` and surfacing structured `OrdClientError` hints.
-- **Guarded destructive & history-rewriting operations**: `squash`, `rebase`, `branch delete`, destructive `switch`, and `undoAgentRun` run dry-run previews and/or require explicit modal confirmation before mutating history.
+- **Working-copy status, inline discard & gutter diffs**: Exposes Working Copy Changes and Conflicts resource groups, inline file discard backed by `ord restore --json` (with dry-run preview and modal confirmation), and `QuickDiffProvider` (`ordinality-rev:`) for inline editor gutter diff markers.
+- **Everyday write & history commands via `ord --json`**: Supports `save` (bound to the SCM input box), `describe`, `branch` (create/delete/switch), `switch`, `squash`, `rebase`, `undo`, `redo`, `stash` (save/list/pop/apply/drop), and `abandon`, all invoked with `--lock-timeout` and surfacing structured `OrdClientError` hints.
+- **Inline conflict resolution**: Open a 3-way merge editor (or side-by-side diff), choose a resolution side (`current`, `other`, `base`), or mark files resolved directly from the SCM Conflicts group or Conflicts view via `ord resolve --json`.
+- **Expandable Revision Log & historical diffs**: Expand any revision in the Revision Log to inspect its changed files via `ord show --stat --json` and open `vscode.diff` comparisons against the parent revision.
+- **Toggleable inline blame & hover details**: Displays active-line blame annotations (`TextEditorDecorationType`) with hover metadata (change ID, revision, signer, timestamp) cached per document version, alongside the `Ordinality: Show File Blame` virtual document fallback.
+- **Guarded destructive & history-rewriting operations**: `discardFile`, `undo`, `redo`, `restoreOperation`, `stash drop`, `abandon`, `squash`, `rebase`, `branch delete`, destructive `switch`, and `undoAgentRun` run dry-run previews and/or require explicit modal confirmation before mutating history.
 
 ## Architecture
 
 - Invokes the local `ord` CLI exclusively with `--json` and parses the documented `ordinality.cli.v1` envelope.
 - Holds zero repository domain logic — all status, Change IDs, log graphs, diffs, blame, evolution logs, conflicts, agent runs, offline verification, proof inspection, and mutations come directly from `ord --json`.
-- Uses read-only commands (`ord status --no-snapshot --json`, `ord log --all --json`, `ord blame --json`, `ord evolog --json`, `ord resolve --list --json`, `ord agent list --json`, `ord verify --json`) for inspection and `--lock-timeout` on every invocation so concurrent CLI and editor calls respect workspace locks and surface structured error hints.
+- Uses read-only commands (`ord status --no-snapshot --json`, `ord log --all --json`, `ord show --stat --json`, `ord blame --json`, `ord evolog --json`, `ord resolve --list --json`, `ord agent list --json`, `ord verify --json`) for inspection and `--lock-timeout` on every invocation so concurrent CLI and editor calls respect workspace locks and surface structured error hints.
 - Agent run undo (`Ordinality: Preview & Undo Agent Run`) always runs `ord undo --run <id> --dry-run --json` first and requires explicit confirmation before executing `ord undo --run <id> --yes --json`.
 
-## Install from GitHub Releases
+## Installation
 
-Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish `ordinality-vscode-<tag>.vsix` alongside `SHA256SUMS` and GitHub build provenance attestations (this preview package is distributed via GitHub Releases rather than the VS Marketplace or Open VSX):
+### VS Code Marketplace & Open VSX Registry
+
+Tagged stable releases publish automatically to the **Visual Studio Code Marketplace** and the **Open VSX Registry** (used by Cursor, VSCodium, and other compatible editors). Preview tags (`v0.1.0-preview.N`) publish as pre-release versions when marketplace credentials are configured.
+
+- **VS Code**: Open the Extensions view (`Ctrl+Shift+X` / `Cmd+Shift+X`) and search for `Ordinality` (`ordinality-labs.ordinality-vscode`), or install via CLI:
+  ```bash
+  code --install-extension ordinality-labs.ordinality-vscode
+  ```
+- **Cursor / VSCodium (Open VSX)**: Search for `Ordinality` (`ordinality-labs.ordinality-vscode`) in the Extensions view, or install via CLI (e.g. `codium --install-extension ordinality-labs.ordinality-vscode`).
+
+### Manual Install & Verification from GitHub Releases
+
+Every tagged GitHub Release and `v0.1.0-preview.N` prerelease also publishes `ordinality-vscode-<tag>.vsix` alongside `SHA256SUMS` and GitHub build provenance attestations for offline verification:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
