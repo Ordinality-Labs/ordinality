@@ -74,6 +74,7 @@ pub(super) fn validate_pref_value(
         | PrefKey::AgentDefaultTtl
         | PrefKey::AgentDefaultTimeout
         | PrefKey::AgentOnScopeViolation
+        | PrefKey::AgentRemoteActions
         | PrefKey::AgentDefaultScope
         | PrefKey::AgentDenyPaths
         | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
