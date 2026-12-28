@@ -19,13 +19,15 @@
         clippy::unimplemented
     )
 )]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod error;
 pub mod file;
 mod helper_pool;
 pub mod signer;
+#[cfg(windows)]
+mod windows_acl;
 
 pub use error::KeyStoreError;
 pub use file::{device_entry_name, durability_marker_name, Created, KeyStore, RotatedKey};

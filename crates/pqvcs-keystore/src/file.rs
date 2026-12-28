@@ -47,7 +47,9 @@
 //! keys (Phase 2).
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
+#[cfg(not(windows))]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -802,16 +804,24 @@ pub fn write_key(file: &mut File, text: &SecretText) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Opens a new file that must not exist, mode 0600 on Unix.
+/// Opens a new file that must not exist, mode 0600 on Unix and protected
+/// current-user-only DACL (inheritance disabled) on Windows.
 pub fn create_private(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
+    #[cfg(windows)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        crate::windows_acl::create_private_file(path)
     }
-    options.open(path)
+    #[cfg(not(windows))]
+    {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)
+    }
 }
 
 /// Creates `<dir>/<prefix>.tmp-<pid>-<nonce>` with `open`, which must refuse
@@ -899,16 +909,27 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 
 /// On Unix, refuses a key file or key directory that grants group or others
 /// any access (as OpenSSH does), or whose owner differs from the process
-/// effective UID (`geteuid()`). Does nothing elsewhere: on Windows the file
-/// inherits the ACL of `%LOCALAPPDATA%`.
+/// effective UID (`geteuid()`). On Windows, verifies that key files are owned
+/// by the current user SID and grant no access to other principals.
 #[cfg(unix)]
 pub fn check_private(path: &Path, meta: &fs::Metadata) -> Result<(), KeyStoreError> {
     check_private_unix(path, meta, rustix::process::geteuid().as_raw())
 }
 
-/// See the Unix version: on Windows the file inherits the ACL of
-/// `%LOCALAPPDATA%`, so there is nothing to check.
-#[cfg(not(unix))]
+/// On Windows, verifies that key files are owned by the current process user
+/// SID and that their DACL grants access to no other non-owner principals.
+/// Directories under `%LOCALAPPDATA%` inherit standard user-profile ACLs and
+/// are not checked here.
+#[cfg(windows)]
+pub fn check_private(path: &Path, meta: &fs::Metadata) -> Result<(), KeyStoreError> {
+    if meta.is_dir() {
+        return Ok(());
+    }
+    crate::windows_acl::check_private_file(path)
+}
+
+/// On other non-Unix, non-Windows platforms there is no ACL model to check.
+#[cfg(not(any(unix, windows)))]
 pub fn check_private(_path: &Path, _meta: &fs::Metadata) -> Result<(), KeyStoreError> {
     Ok(())
 }
