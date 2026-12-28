@@ -452,6 +452,7 @@ class AwsLcPrefixTest(unittest.TestCase):
     def test_check_yml_gates_aws_lc_prefix_retries_to_main_non_producers(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
         producer_jobs = {"linux_build", "windows_static", "macos_build"}
+        parallel_static_clippy_jobs = {"linux_static", "macos_clippy"}
         expected_jobs = (
             "linux_build",
             "linux_static",
@@ -497,6 +498,10 @@ class AwsLcPrefixTest(unittest.TestCase):
                 if job_name in producer_jobs:
                     self.assertNotIn("retry-on-miss:", step_body)
                     self.assertIn("key: ${{ steps.aws_lc_prefix.outputs.key }}", body)
+                elif job_name in parallel_static_clippy_jobs:
+                    self.assertIn("needs: [scope]", body)
+                    self.assertNotIn("retry-on-miss:", step_body)
+                    self.assertNotIn("- name: Save AWS-LC static prefix cache", body)
                 else:
                     self.assertIn(main_retry, step_body)
 
