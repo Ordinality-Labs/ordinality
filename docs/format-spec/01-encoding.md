@@ -180,6 +180,7 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | --- | --- |
 | `objects/blob.txt`, `objects/chunk.txt` | Blob and Chunk encodings and Object_IDs |
 | `objects/manifest.txt` | File manifest encodings and Object_IDs |
+| `objects/loose-framing.txt` | Self-describing loose-object `\0ORDLO\x01` framing (raw, Zstd, legacy LZ4, and malformed frames) |
 | `chunking/fastcdc-2020-seeded-4mib.txt` | FastCDC chunk boundaries for a fixed 4 MiB input |
 | `keys/key-ids.txt` | Component, composite and strict Key_IDs |
 | `rfc10073/*.txt` | RFC 10073 Appendix E test vectors, in hex |
