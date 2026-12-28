@@ -351,7 +351,6 @@ impl Presentation {
 
     /// Resolves presentation settings with independent `stdout_is_tty` and
     /// `stderr_is_tty` flags for testing.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn resolve_with_ttys(
         color: ColorChoice,
         no_pager: bool,
@@ -557,7 +556,6 @@ impl Presentation {
     }
 
     /// Returns a [`Style`] handle matching this presentation's stderr color setting.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const fn stderr_style(self) -> Style {
         Style {
             enabled: self.stderr_color,

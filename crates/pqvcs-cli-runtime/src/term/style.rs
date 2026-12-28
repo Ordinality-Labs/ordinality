@@ -135,7 +135,6 @@ impl Style {
     /// Formats a standard error `ord: <message>` line using [`Style::conflict`]
     /// on the `ord:` prefix and [`Style::hint`] on any subsequent `hint: `
     /// label when enabled.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn format_error(self, message: &str) -> String {
         if !self.enabled {
             return format!("ord: {message}");
@@ -159,7 +158,6 @@ impl Style {
 
     /// Formats a standard error `ord: warning: <message>` line using
     /// [`Style::warning`] on the `ord: warning:` prefix when enabled.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn format_warning(self, message: &str) -> String {
         format!("{} {message}", self.warning("ord: warning:"))
     }

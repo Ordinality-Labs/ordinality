@@ -154,6 +154,68 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 page.locator("#pr-merge-btn").click()
                 self.assertIn("ord pr merge 411", page.locator("#pr-cli-output-cmd").text_content() or "")
 
+                # Switch shell repository to my-team/core-sdk@main and verify PR store updates
+                page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+                self.assertIn("PR #204", page.locator("#pr-detail-title").text_content() or "")
+                self.assertIn("src/stream/parser.rs", page.locator("#pr-diff-file").text_content() or "")
+                self.assertIn("parse_proof_stream", page.locator("#pr-diff-hunk").text_content() or "")
+                self.assertIn("pcc_3b7e2a19.ocp", page.locator("#pr-cli-preview").text_content() or "")
+                self.assertIn("#204", page.locator("#pr-list-container").text_content() or "")
+
+                # Switch shell repository to my-team/app-repo@feat/auth-v2 and verify distinct data
+                page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+                self.assertIn("PR #1804", page.locator("#pr-detail-title").text_content() or "")
+                self.assertIn("src/auth/pkce.rs", page.locator("#pr-diff-file").text_content() or "")
+                self.assertIn("1 failed", page.locator("#pr-checks-btn").text_content() or "")
+
+                # Switch back to my-team/core-sdk@main and exercise inline diff comment composer
+                page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+                page.locator('#pr-diff-lines .pr-line-comment-btn[data-comment-idx="3"]').click()
+                page.locator("#pr-inline-input-3").fill("Verify slice bounds on empty chunk")
+                page.locator(".pr-inline-submit-btn").click()
+                self.assertIn(
+                    "Verify slice bounds on empty chunk",
+                    page.locator("#pr-diff-lines .pr-inline-thread").text_content() or "",
+                )
+                self.assertIn(
+                    "ord pr review 204 --comment",
+                    page.locator("#pr-cli-output-pre").text_content() or "",
+                )
+
+                # Exercise CI checks (checks + check --stack) and lifecycle actions
+                page.locator("#pr-checks-btn").click()
+                self.assertIn("ord pr checks 204", page.locator("#pr-cli-output-pre").text_content() or "")
+                page.locator("#pr-check-stack-btn").click()
+                self.assertIn("ord pr check --stack", page.locator("#pr-cli-output-pre").text_content() or "")
+                page.locator("#pr-sync-btn").click()
+                self.assertIn("ord pr sync --dry-run", page.locator("#pr-cli-output-pre").text_content() or "")
+                page.locator("#pr-checkout-btn").click()
+                self.assertIn("ord pr checkout 204", page.locator("#pr-cli-output-pre").text_content() or "")
+                page.locator("#pr-edit-btn").click()
+                page.locator("#pr-edit-title-input").fill("Zero-copy proof stream parser v2")
+                page.locator("#pr-edit-save-btn").click()
+                self.assertIn("Zero-copy proof stream parser v2", page.locator("#pr-detail-title").text_content() or "")
+                self.assertIn("ord pr edit 204", page.locator("#pr-cli-output-pre").text_content() or "")
+                page.locator("#pr-close-reopen-btn").click()
+                self.assertIn("ord pr close 204", page.locator("#pr-cli-output-pre").text_content() or "")
+                self.assertEqual((page.locator("#pr-close-reopen-btn").text_content() or "").strip(), "Reopen")
+                page.locator("#pr-close-reopen-btn").click()
+                self.assertIn("ord pr reopen 204", page.locator("#pr-cli-output-pre").text_content() or "")
+                page.locator("#pr-ready-btn").click()
+                self.assertIn("ord pr ready 204 --undo", page.locator("#pr-cli-output-pre").text_content() or "")
+                self.assertEqual((page.locator("#pr-ready-btn").text_content() or "").strip(), "Mark Ready")
+                page.locator("#pr-ready-btn").click()
+                self.assertIn("ord pr ready 204 --dry-run", page.locator("#pr-cli-output-pre").text_content() or "")
+                page.locator("#pr-raw-diff-btn").click()
+                self.assertIn("ord pr diff 204", page.locator("#pr-cli-output-pre").text_content() or "")
+                page.locator("#pr-status-btn").click()
+                self.assertIn("ord pr status", page.locator("#pr-cli-output-pre").text_content() or "")
+
+                overflow_after = page.evaluate(
+                    "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+                )
+                self.assertFalse(overflow_after, "PR workbench has horizontal overflow after interactions")
+
                 browser.close()
         finally:
             server.shutdown()
