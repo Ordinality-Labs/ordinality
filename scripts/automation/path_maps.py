@@ -10,6 +10,7 @@ from __future__ import annotations
 CI_SCOPE_MODULES: tuple[str, ...] = (
     "test_ci_scope",
     "test_ci_scope_action_cold",
+    "test_ci_scope_appliance_container",
     "test_ci_scope_automation_runner",
     "test_ci_scope_gha_events",
     "test_ci_scope_secondary_lanes",

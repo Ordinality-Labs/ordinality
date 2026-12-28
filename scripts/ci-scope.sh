@@ -249,7 +249,7 @@ classify_paths() {
         case "$path" in crates/pqvcs-cli/tests/*|crates/pqvcs-cli/benches/*|crates/pqvcs-cli/examples/*) ;; editors/vscode/*|crates/pqvcs-cli/*|rust-toolchain.toml|.github/workflows/check.yml) vscode_extension=true ;; esac
         case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
         case "$path" in
-            deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.lock|.github/workflows/check.yml|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
+            deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
         esac
 
         local crate_names=""
@@ -825,6 +825,7 @@ if [[ "$mode" == "check" ]]; then
                 if graph_out="$(printf '%s\n' "$changed" | "$py_bin" "$graph_helper" --repo-root "$PWD" 2>/dev/null)"; then
                     parsed_fault=""; parsed_no_default=""; parsed_e5=""; parsed_doctest=""
                     parsed_sign_action=""; parsed_verify_proof_action=""
+                    parsed_appliance_container=""
                     while IFS='=' read -r k v; do
                         v="${v%$'\r'}"
                         case "$k" in
@@ -834,6 +835,7 @@ if [[ "$mode" == "check" ]]; then
                             doctest) parsed_doctest="$v" ;;
                             sign_action) parsed_sign_action="$v" ;;
                             verify_proof_action) parsed_verify_proof_action="$v" ;;
+                            appliance_container) parsed_appliance_container="$v" ;;
                         esac
                     done <<< "$graph_out"
                     if [[ ( "$parsed_fault" == "true" || "$parsed_fault" == "false" ) &&
@@ -841,18 +843,20 @@ if [[ "$mode" == "check" ]]; then
                           ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) &&
                           ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) &&
                           ( "$parsed_sign_action" == "true" || "$parsed_sign_action" == "false" ) &&
-                          ( "$parsed_verify_proof_action" == "true" || "$parsed_verify_proof_action" == "false" ) ]]; then
+                          ( "$parsed_verify_proof_action" == "true" || "$parsed_verify_proof_action" == "false" ) &&
+                          ( "$parsed_appliance_container" == "true" || "$parsed_appliance_container" == "false" ) ]]; then
                         fault="$parsed_fault"; no_default="$parsed_no_default"
                         e5="$parsed_e5"; doctest="$parsed_doctest"
                         [[ "$parsed_sign_action" == "true" ]] && sign_action=true
                         [[ "$parsed_verify_proof_action" == "true" ]] && verify_proof_action=true
+                        [[ "$parsed_appliance_container" == "true" ]] && appliance_container=true
                         graph_scoped=true
                     fi
                 fi
             fi
         fi
         if [[ "$graph_scoped" != true ]]; then
-            sign_action=true; verify_proof_action=true; action_cold=true
+            sign_action=true; verify_proof_action=true; action_cold=true; appliance_container=true
         fi
         [[ "$force_e5" == true ]] && e5=true
         [[ "$force_doctest" == true ]] && doctest=true

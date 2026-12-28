@@ -8,6 +8,7 @@ Reads newline-delimited changed repo-relative paths from stdin and emits:
   doctest=<true|false>
   sign_action=<true|false>
   verify_proof_action=<true|false>
+  appliance_container=<true|false>
 
 With --worker-plan, also emits worker scoping entries:
   FAIL_CLOSED=<0|1>
@@ -97,7 +98,14 @@ E5_STATIC_ROOTS = frozenset(
 )
 SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
 VERIFY_PROOF_ACTION_ROOTS = frozenset({"pqvcs-cli"})
+APPLIANCE_CONTAINER_ROOTS = frozenset(
+    {
+        "pqvcs-m8-production-service",
+        "pqvcs-hosted-service",
+    }
+)
 ACTION_LANES = frozenset({"sign_action", "verify_proof_action"})
+NON_FIXTURE_LANES = ACTION_LANES | frozenset({"appliance_container"})
 
 # Paths that always fail closed and enable all secondary lanes when Rust checks run.
 FAIL_CLOSED_PATTERNS = (
@@ -498,6 +506,7 @@ def load_workspace_closures(
             | E5_STATIC_ROOTS
             | SIGN_ACTION_ROOTS
             | VERIFY_PROOF_ACTION_ROOTS
+            | APPLIANCE_CONTAINER_ROOTS
         )
     )
     missing_roots = sorted(required_roots - set(pkg_to_member_dir))
@@ -563,6 +572,9 @@ def load_workspace_closures(
         "verify_proof_action": compute_closure(
             VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False
         ),
+        "appliance_container": compute_closure(
+            APPLIANCE_CONTAINER_ROOTS, with_root_dev=False
+        ),
     }
     return member_dir_to_pkg, closures
 
@@ -614,7 +626,7 @@ def _classify_lanes_for_graph(
                 if pkg is None:
                     return {key: True for key in lane_keys}
                 for lane_name in lane_keys:
-                    if lane_name in ACTION_LANES:
+                    if lane_name in NON_FIXTURE_LANES:
                         continue
                     roots, _non_root_deps = closures[lane_name]
                     if pkg in roots:
@@ -698,6 +710,24 @@ def classify_no_default_clippy(
     return _classify_lanes_for_graph(resolved_graph, paths, ("no_default_clippy",))[
         "no_default_clippy"
     ]
+
+
+def classify_appliance_container_for_graph(
+    graph: WorkspaceGraph, paths: list[str]
+) -> bool:
+    return _classify_lanes_for_graph(graph, paths, ("appliance_container",))[
+        "appliance_container"
+    ]
+
+
+def classify_appliance_container(
+    repo_root: Path,
+    paths: list[str],
+    *,
+    graph: WorkspaceGraph | None = None,
+) -> bool:
+    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
+    return classify_appliance_container_for_graph(resolved_graph, paths)
 
 
 def resolve_lane_name(lane: str) -> str:
@@ -867,10 +897,12 @@ def main(argv: list[str] | None = None) -> int:
     graph = load_workspace_graph(repo_root)
     lanes = classify_secondary_lanes_for_graph(graph, raw_paths)
     action_lanes = classify_action_lanes_for_graph(graph, raw_paths)
+    appliance_container = classify_appliance_container_for_graph(graph, raw_paths)
     for key in ("fault", "no_default", "e5", "doctest"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
     for key in ("sign_action", "verify_proof_action"):
         print(f"{key}={'true' if action_lanes[key] else 'false'}")
+    print(f"appliance_container={'true' if appliance_container else 'false'}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths)
         print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
