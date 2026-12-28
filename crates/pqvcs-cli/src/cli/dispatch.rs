@@ -17,9 +17,11 @@ use std::ffi::{OsStr, OsString};
 
 use clap::{Args, Command as ClapCommand, FromArgMatches};
 
+mod lock_timeout;
 mod nested;
 mod nested_shallow;
 
+pub(in crate::cli) use lock_timeout::parse_lock_timeout;
 pub(super) use nested::NestedChild;
 
 use super::color::{apply_clap_color, resolve_clap_color_choice};
@@ -781,11 +783,14 @@ fn build_top_subcommand(
 }
 
 pub(super) fn build_shallow_top_level_command() -> ClapCommand {
+    let literal = *clap::builder::Styles::default().get_literal();
+    let usage =
+        clap::builder::StyledStr::from(format!("{literal}ord{literal:#} [OPTIONS] <COMMAND>"));
     let root = GlobalArgs::augment_args(ClapCommand::new("ord"))
         .about(CLI_ABOUT)
         .long_about(CLI_LONG_ABOUT)
         .version(version::CLAP_VERSION)
-        .override_usage("ord [OPTIONS] <COMMAND>")
+        .override_usage(usage)
         .arg_required_else_help(true);
     with_cached_categorized_help(root)
 }
@@ -962,38 +967,4 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     let matches =
         apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;
     Cli::from_arg_matches(&matches)
-}
-
-pub(super) fn parse_lock_timeout(raw: &str) -> Result<std::time::Duration, String> {
-    if raw.is_empty() {
-        return Err("lock timeout cannot be empty".to_owned());
-    }
-    if let Some(ms_str) = raw.strip_suffix("ms") {
-        let ms = parse_unsigned_digits(ms_str, raw)?;
-        return Ok(std::time::Duration::from_millis(ms));
-    }
-    if let Some(sec_str) = raw.strip_suffix('s') {
-        let secs = parse_unsigned_digits(sec_str, raw)?;
-        return Ok(std::time::Duration::from_secs(secs));
-    }
-    if let Some(min_str) = raw.strip_suffix('m') {
-        let mins = parse_unsigned_digits(min_str, raw)?;
-        let secs = mins
-            .checked_mul(60)
-            .ok_or_else(|| format!("lock timeout '{raw}' is too large"))?;
-        return Ok(std::time::Duration::from_secs(secs));
-    }
-    let ms = parse_unsigned_digits(raw, raw)?;
-    Ok(std::time::Duration::from_millis(ms))
-}
-
-fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "invalid lock timeout '{raw}': expected milliseconds or a duration like 500ms, 10s, or 2m"
-        ));
-    }
-    digits
-        .parse::<u64>()
-        .map_err(|_| format!("lock timeout '{raw}' is too large"))
 }

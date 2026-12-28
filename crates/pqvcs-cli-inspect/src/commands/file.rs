@@ -36,11 +36,14 @@ pub use track::FileTrackArgs;
 use untrack::untrack;
 pub use untrack::FileUntrackArgs;
 
+use pqvcs_cli_engine::commands::diff_core::DEFAULT_RENAME_THRESHOLD;
 #[cfg(test)]
-use pqvcs_cli_engine::commands::file_blame::{blame_dag, split_blame_lines as split_lines};
 use pqvcs_cli_engine::commands::file_blame::{
-    blame_dag_runs, count_blame_lines, iter_blame_lines, BlamePath, BlameRun, BlameRuns, BlobCache,
-    BLAME_BLOB_CACHE_BUDGET_BYTES,
+    blame_dag, blame_dag_runs, split_blame_lines as split_lines,
+};
+use pqvcs_cli_engine::commands::file_blame::{
+    blame_dag_runs_with_options, count_blame_lines, iter_blame_lines, BlameOptions, BlamePath,
+    BlameRun, BlameRuns, BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES,
 };
 
 use clap::{Args, Subcommand};
@@ -98,6 +101,19 @@ pub struct FileAnnotateArgs {
     /// Restrict output to an inclusive 1-based line range `START,END`.
     #[arg(short = 'L', value_name = "START,END")]
     pub lines: Option<String>,
+    /// Do not follow file renames when attributing lines.
+    #[arg(long = "no-follow", conflicts_with = "find_renames")]
+    pub no_follow: bool,
+    /// Detect renamed files (optional similarity percentage 0..=100, default 50).
+    #[arg(
+        short = 'M',
+        long = "find-renames",
+        value_name = "PERCENT",
+        num_args = 0..=1,
+        default_missing_value = "50",
+        value_parser = clap::value_parser!(u8).range(0..=100)
+    )]
+    pub find_renames: Option<u8>,
     /// Path to the file to annotate.
     pub path: PathBuf,
 }
@@ -206,6 +222,13 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
     )?;
+    let blame_options = if args.no_follow {
+        BlameOptions { find_renames: None }
+    } else {
+        BlameOptions {
+            find_renames: Some(args.find_renames.unwrap_or(DEFAULT_RENAME_THRESHOLD)),
+        }
+    };
     let prepared = prepare_annotate(
         &repo,
         &idx,
@@ -213,6 +236,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         &names,
         args.revision.as_deref(),
         range,
+        blame_options,
     )?;
     if ctx.is_json() {
         let rev_hex = hex::encode(prepared.rev_id.digest());
@@ -229,6 +253,8 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
                         let Some(meta) = prepared.rev_meta.get(run.rev_idx) else {
                             continue;
                         };
+                        let origin_path_str = (meta.origin_path != path_bytes)
+                            .then(|| bytes_to_json_str(&meta.origin_path));
                         for offset in 0..run.len {
                             let line_no = prepared
                                 .start_idx
@@ -244,6 +270,9 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
                                 line.field_u64("time", meta.time);
                                 line.field_str("timestamp", &meta.timestamp);
                                 line.field_str("signer", &meta.signer);
+                                if let Some(origin) = origin_path_str.as_deref() {
+                                    line.field_str("origin_path", origin);
+                                }
                                 line.field_str("content", &content);
                             });
                         }
@@ -274,6 +303,7 @@ fn prepare_annotate<S: ObjectStore>(
     names: &[Vec<u8>],
     revision: Option<&str>,
     range: Option<(usize, usize)>,
+    blame_options: BlameOptions,
 ) -> Result<PreparedAnnotate, CliError> {
     let rev_id = resolve_revision(repo, idx, revision)?;
     let mut change_cache: HashMap<ObjectId, Rc<Change>> = HashMap::new();
@@ -318,7 +348,7 @@ fn prepare_annotate<S: ObjectStore>(
     };
 
     let attributed = if start_idx >= end_exclusive {
-        blame_dag_runs(
+        blame_dag_runs_with_options(
             repo.store(),
             &mut change_cache,
             &mut tree_cache,
@@ -326,11 +356,12 @@ fn prepare_annotate<S: ObjectStore>(
             &rev_id,
             BlamePath { names, folding },
             0..0,
+            blame_options,
         )?
     } else {
         let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
         blob_cache.insert(target_blob_id, Rc::clone(&target_bytes));
-        blame_dag_runs(
+        blame_dag_runs_with_options(
             repo.store(),
             &mut change_cache,
             &mut tree_cache,
@@ -338,12 +369,14 @@ fn prepare_annotate<S: ObjectStore>(
             &rev_id,
             BlamePath { names, folding },
             start_idx..end_exclusive,
+            blame_options,
         )?
     };
 
-    // Build revision metadata once per unique originating revision.
+    // Build revision metadata once per unique originating (revision, path) pair.
+    let target_path = join_names(names);
     let mut rev_meta = Vec::with_capacity(attributed.revs().len());
-    for origin_id in attributed.revs() {
+    for (idx_pos, origin_id) in attributed.revs().iter().enumerate() {
         let change = match change_cache.get(origin_id) {
             Some(cached) => Rc::clone(cached),
             None => {
@@ -353,6 +386,9 @@ fn prepare_annotate<S: ObjectStore>(
             }
         };
         let (time, signer, _tag) = listing.revision_origin(origin_id, &change);
+        let origin_path = attributed
+            .origin_path(idx_pos)
+            .map_or_else(|| target_path.clone(), <[u8]>::to_vec);
         rev_meta.push(RevisionMeta {
             change_id: change.id.render(),
             revision_hex: hex::encode(origin_id.digest()),
@@ -360,6 +396,7 @@ fn prepare_annotate<S: ObjectStore>(
             time,
             timestamp: format_time(time),
             signer,
+            origin_path,
         });
     }
 
@@ -482,7 +519,33 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
     range: Option<(usize, usize)>,
     as_json: bool,
 ) -> Result<String, CliError> {
-    let prepared = prepare_annotate(repo, idx, listing, names, revision, range)?;
+    annotate_with_listing_options(
+        repo,
+        idx,
+        listing,
+        names,
+        revision,
+        range,
+        as_json,
+        BlameOptions {
+            find_renames: Some(DEFAULT_RENAME_THRESHOLD),
+        },
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn annotate_with_listing_options<S: ObjectStore>(
+    repo: &Repo,
+    idx: &crate::ops::OpIndex,
+    listing: &mut Listing<'_, S>,
+    names: &[Vec<u8>],
+    revision: Option<&str>,
+    range: Option<(usize, usize)>,
+    as_json: bool,
+    blame_options: BlameOptions,
+) -> Result<String, CliError> {
+    let prepared = prepare_annotate(repo, idx, listing, names, revision, range, blame_options)?;
     let path_bytes = join_names(names);
     if as_json {
         let rev_hex = hex::encode(prepared.rev_id.digest());
@@ -498,6 +561,8 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
                         let Some(meta) = prepared.rev_meta.get(run.rev_idx) else {
                             continue;
                         };
+                        let origin_path_str = (meta.origin_path != path_bytes)
+                            .then(|| bytes_to_json_str(&meta.origin_path));
                         for offset in 0..run.len {
                             let line_no = prepared
                                 .start_idx
@@ -513,6 +578,9 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
                                 line.field_u64("time", meta.time);
                                 line.field_str("timestamp", &meta.timestamp);
                                 line.field_str("signer", &meta.signer);
+                                if let Some(origin) = origin_path_str.as_deref() {
+                                    line.field_str("origin_path", origin);
+                                }
                                 line.field_str("content", &content);
                             });
                         }
@@ -650,6 +718,7 @@ struct RevisionMeta {
     time: u64,
     timestamp: String,
     signer: String,
+    origin_path: Vec<u8>,
 }
 
 fn resolve_revision(

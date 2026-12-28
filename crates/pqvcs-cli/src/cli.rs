@@ -22,6 +22,8 @@ mod fast_path;
 #[cfg(test)]
 mod fast_path_tests;
 mod help;
+#[cfg(test)]
+mod help_topic_tests;
 mod in_process;
 mod metadata;
 #[cfg(test)]
@@ -70,6 +72,7 @@ use crate::commands::init::{self, InitArgs};
 use crate::commands::key::{self, KeyCommand};
 use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
+use crate::commands::merge_rehearsal;
 use crate::commands::op::{self, OpCommand};
 use crate::commands::pr::{self, PrCommand};
 use crate::commands::pr_check;
@@ -101,9 +104,9 @@ use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
 
-use self::help::{
-    help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
-};
+#[cfg(test)]
+use self::help::help_topic_text;
+use self::help::{CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT};
 
 /// Global options accepted before or after any `ord` subcommand.
 #[derive(Debug, Default, PartialEq, Eq, Args)]
@@ -486,6 +489,9 @@ fn run_with_sinks(
         Command::Split(a) => split::split(a, &ctx),
         Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
+        Command::Merge(a) if a.from_rehearsal.is_some() => {
+            merge_rehearsal::merge_from_rehearsal(a, &ctx)
+        }
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
