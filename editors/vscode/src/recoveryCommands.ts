@@ -7,6 +7,7 @@ import {
   StatusChangeTreeItem,
 } from "./providers";
 import { BranchDelta, DryRunWcChange, DryRunWcSummary } from "./types";
+import { makeConflictSideUri, openThreeWayMergeOrDiff } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
 
 function formatWcChangesPreview(
@@ -179,7 +180,7 @@ export function registerRecoveryCommands(
           const applied = await client.undo();
           refreshAll();
           void vscode.window.showInformationMessage(
-            `Undid ${applied.target_op_id?.slice(0, 12) ?? applied.target_op_type} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+            `Undid ${applied.target_op_type} (${applied.target_op_id?.slice(0, 12) ?? "-"}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
           );
         } catch (err) {
           showError(err);
@@ -218,7 +219,7 @@ export function registerRecoveryCommands(
           const applied = await client.redo();
           refreshAll();
           void vscode.window.showInformationMessage(
-            `Redid ${applied.target_op_id.slice(0, 12)} (op ${applied.op_id?.slice(0, 12) ?? "-"}).`
+            `Redid ${applied.target_op_type} (${applied.target_op_id.slice(0, 12)}, op ${applied.op_id?.slice(0, 12) ?? "-"}).`
           );
         } catch (err) {
           showError(err);
@@ -368,6 +369,18 @@ export function registerRecoveryCommands(
         const picked = await vscode.window.showQuickPick(
           [
             {
+              label: "Open 3-Way Merge View",
+              description: "Open conflict sides in VS Code merge editor",
+              mode: "merge" as const,
+              side: undefined,
+            },
+            {
+              label: "Compare Conflict Sides (Diff)",
+              description: "Diff current (ours) against before (theirs)",
+              mode: "diff" as const,
+              side: undefined,
+            },
+            {
               label: "Take current (ours)",
               description: "ord resolve --take current",
               mode: "take" as const,
@@ -399,6 +412,25 @@ export function registerRecoveryCommands(
         }
 
         try {
+          if (picked.mode === "merge") {
+            await openThreeWayMergeOrDiff(
+              repoRoot,
+              relPath,
+              path.join(repoRoot, relPath)
+            );
+            return;
+          }
+          if (picked.mode === "diff") {
+            const currentUri = makeConflictSideUri(repoRoot, relPath, "current");
+            const otherUri = makeConflictSideUri(repoRoot, relPath, "before");
+            await vscode.commands.executeCommand(
+              "vscode.diff",
+              currentUri,
+              otherUri,
+              `${relPath} (Current ↔ Other)`
+            );
+            return;
+          }
           const preview =
             picked.mode === "take" && picked.side
               ? await client.resolveTake(picked.side, [relPath], {
