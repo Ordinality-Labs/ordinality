@@ -27,11 +27,12 @@ Revset quick reference (-r / --revision):
               conflicts(), files(path), diff_contains(pat[, path]), empty(), merges(),
               description(text), author(text), agent([text]), mine(), after(date), before(date)
 
-Template placeholders (-T / --template):
-  {change_id}, {change_id_short} ({change}), {revision} ({commit_id}),
-  {revision_short} ({rev}), {time}, {signer}, {description} ({desc}),
-  {description_first_line}, {branches}, {tags}, {git}, {git_author}, {git_committer},
-  {op_tag}, {working_copy}, {conflict}, {empty}, {immutable}, {parents}, {workspaces}
+Template presets & placeholders (-T / --template):
+  Presets:     oneline, compact, detailed, full (or custom template-alias.<name>)
+  Placeholders: {change_id}, {change_id_short} ({change}), {revision} ({commit_id}),
+                {revision_short} ({rev}), {time}, {signer}, {description} ({desc}),
+                {description_first_line}, {branches}, {tags}, {git}, {git_author}, {git_committer},
+                {op_tag}, {working_copy}, {conflict}, {empty}, {immutable}, {parents}, {workspaces}
   Combinators: if(cond, then[, else]), separate(sep, ...), label(style, expr), truncate_end(width, expr)
   Escapes: {{, }}, \\n, \\t, \\\\
 
