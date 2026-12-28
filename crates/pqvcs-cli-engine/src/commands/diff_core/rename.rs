@@ -63,7 +63,7 @@ pub fn find_rename_source(
 
 /// Like [`find_rename_source`], reusing already-loaded `target_bytes` when
 /// available to avoid re-reading `target_blob_id` during fuzzy matching.
-pub fn find_rename_source_with_bytes(
+pub(crate) fn find_rename_source_with_bytes(
     store: &dyn ObjectStore,
     tree_cache: &mut TreeCache<'_>,
     parent_tree: &ObjectId,
