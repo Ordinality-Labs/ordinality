@@ -62,6 +62,16 @@ pub struct DiffArgs {
     /// Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks.
     #[arg(long = "word-diff", conflicts_with_all = ["stat", "name_only", "name_status"])]
     pub word_diff: bool,
+    /// Show changes in a built-in two-column side-by-side layout (falls back to unified below 60 columns).
+    #[arg(
+        short = 'y',
+        long = "side-by-side",
+        conflicts_with_all = ["stat", "name_only", "name_status", "word_diff", "tool"]
+    )]
+    pub side_by_side: bool,
+    /// Target terminal width in columns for `--side-by-side` output (defaults to `COLUMNS`, terminal width, or 80).
+    #[arg(long = "width", value_name = "COLS", requires = "side_by_side")]
+    pub width: Option<usize>,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
     #[arg(
         short = 'M',
@@ -98,10 +108,10 @@ pub struct DiffArgs {
 pub(crate) use pqvcs_cli_engine::commands::diff_core::DiffChangeKind;
 pub(crate) use pqvcs_cli_engine::commands::diff_core::{
     compute_tree_diffs, diff_path_entries, diff_planned_entry, is_regular_file, plan_tree_diffs,
-    render_name_only, render_name_status_styled, render_patches_styled,
-    render_patches_styled_with_options, render_stat_entries_styled, render_stat_summary_styled,
-    write_diff_files, write_diff_summary, write_diff_summary_counts, DiffDetail, DiffOptions,
-    FileDiff, PatchRenderMode,
+    render_name_only, render_name_status_styled, render_patches_styled, render_patches_with_layout,
+    render_stat_entries_styled, render_stat_summary_styled, write_diff_files, write_diff_summary,
+    write_diff_summary_counts, DiffDetail, DiffOptions, FileDiff, PatchLayout, PatchRenderMode,
+    DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 
 /// Shows unified diffs or file stats for the working copy or between revisions
@@ -109,14 +119,19 @@ pub(crate) use pqvcs_cli_engine::commands::diff_core::{
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let prefs = ctx.layered_preferences(Some(repo.dir()))?;
-    let effective_tool =
-        if ctx.is_json() || args.stat || args.name_only || args.name_status || args.word_diff {
-            None
-        } else {
-            let pref_tool = prefs.configured_get(&PrefKey::DiffTool).map(|(v, _)| v);
-            let pref_cmd = prefs.configured_get(&PrefKey::DiffToolCmd).map(|(v, _)| v);
-            difftool::resolve_effective_tool(args.tool.as_deref(), pref_tool, pref_cmd)
-        };
+    let effective_tool = if ctx.is_json()
+        || args.stat
+        || args.name_only
+        || args.name_status
+        || args.word_diff
+        || args.side_by_side
+    {
+        None
+    } else {
+        let pref_tool = prefs.configured_get(&PrefKey::DiffTool).map(|(v, _)| v);
+        let pref_cmd = prefs.configured_get(&PrefKey::DiffToolCmd).map(|(v, _)| v);
+        difftool::resolve_effective_tool(args.tool.as_deref(), pref_tool, pref_cmd)
+    };
     if let Some((ref tool, ref env_tmpl)) = effective_tool {
         difftool::validate_tool(tool, env_tmpl.as_deref())?;
     }
@@ -271,6 +286,17 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let render_mode = PatchRenderMode::from_context(ctx);
+    let patch_layout = if args.side_by_side {
+        let width = args
+            .width
+            .or_else(crate::term::terminal_columns)
+            .unwrap_or(DEFAULT_SIDE_BY_SIDE_WIDTH);
+        PatchLayout::SideBySide { width }
+    } else if args.word_diff {
+        PatchLayout::WordDiff
+    } else {
+        PatchLayout::Unified
+    };
     let mut buf = String::new();
     for item in &planned {
         if writer.is_closed() {
@@ -285,17 +311,17 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             buf.clear();
             render_name_status_styled(&mut buf, std::slice::from_ref(&entry), style);
             writer.write_str(&buf)?;
-        } else if render_mode == PatchRenderMode::Raw && !args.word_diff {
+        } else if render_mode == PatchRenderMode::Raw && patch_layout == PatchLayout::Unified {
             if let Some(patch) = &entry.patch {
                 writer.write_str(patch)?;
             }
         } else {
             buf.clear();
-            render_patches_styled_with_options(
+            render_patches_with_layout(
                 &mut buf,
                 std::slice::from_ref(&entry),
                 style,
-                args.word_diff,
+                patch_layout,
                 render_mode,
             );
             writer.write_str(&buf)?;

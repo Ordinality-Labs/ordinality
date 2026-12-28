@@ -1,7 +1,7 @@
 //! Interactive conflict resolution wizard and inline preview (`ord resolve`, `ord resolve --show`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -28,7 +28,7 @@ pub(super) fn resolve_interactive(
     force: bool,
     raw_paths: &[PathBuf],
 ) -> Result<(), CliError> {
-    let is_tty = io::stdin().is_terminal() && ctx.stdout_is_terminal();
+    let is_tty = ctx.stdin_is_interactive() && ctx.stdout_is_terminal();
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut output = ctx.stdout_writer();

@@ -22,6 +22,8 @@ const MAX_PACK_COMPRESSORS: usize = 4;
 thread_local! {
     static LOOSE_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> =
         const { RefCell::new(None) };
+    static CHECKSUMMED_FAST_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> =
+        const { RefCell::new(None) };
     static DECOMPRESSOR: RefCell<Option<zstd::bulk::Decompressor<'static>>> =
         const { RefCell::new(None) };
 }
@@ -122,13 +124,20 @@ fn pack_compressor_pool() -> &'static PackCompressorPool {
 fn compress_with_tls(
     cell: &'static std::thread::LocalKey<RefCell<Option<zstd::bulk::Compressor<'static>>>>,
     level: i32,
+    include_checksum: bool,
     data: &[u8],
 ) -> io::Result<Vec<u8>> {
     cell.with(|slot| {
         let mut guard = slot.borrow_mut();
         let compressor = match guard.as_mut() {
             Some(c) => c,
-            None => guard.insert(zstd::bulk::Compressor::new(level)?),
+            None => {
+                let mut c = zstd::bulk::Compressor::new(level)?;
+                if include_checksum {
+                    c.include_checksum(true)?;
+                }
+                guard.insert(c)
+            }
         };
         compressor.compress(data)
     })
@@ -136,7 +145,13 @@ fn compress_with_tls(
 
 /// Compresses loose object bytes using the fast loose-object Zstd level.
 pub(super) fn compress_loose(data: &[u8]) -> io::Result<Vec<u8>> {
-    compress_with_tls(&LOOSE_COMPRESSOR, LOOSE_ZSTD_LEVEL, data)
+    compress_with_tls(&LOOSE_COMPRESSOR, LOOSE_ZSTD_LEVEL, false, data)
+}
+
+/// Compresses local metadata bytes using fast Zstd level 1 with an embedded
+/// Zstandard content checksum so bit flips in compressed payloads fail closed.
+pub(super) fn compress_fast_checksummed(data: &[u8]) -> io::Result<Vec<u8>> {
+    compress_with_tls(&CHECKSUMMED_FAST_COMPRESSOR, LOOSE_ZSTD_LEVEL, true, data)
 }
 
 /// Compresses packfile v3 base or delta bytes using the balanced pack Zstd level
