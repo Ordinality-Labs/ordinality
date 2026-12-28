@@ -69,6 +69,37 @@ set_fail_closed_scope_defaults() {
     affected_crates=""
 }
 
+join_sorted_unique_crates() {
+    local LC_ALL=C
+    local -a sorted_crates=()
+    local _item _j _n _dup
+    for _item in "$@"; do
+        _n="${#sorted_crates[@]}"
+        _dup=false
+        _j=0
+        while (( _j < _n )); do
+            if [[ "${sorted_crates[$_j]}" == "$_item" ]]; then
+                _dup=true
+                break
+            elif [[ "$_item" < "${sorted_crates[$_j]}" ]]; then
+                break
+            fi
+            _j=$(( _j + 1 ))
+        done
+        if [[ "$_dup" == false ]]; then
+            if (( _j == _n )); then
+                sorted_crates+=("$_item")
+            elif (( _j == 0 )); then
+                sorted_crates=("$_item" "${sorted_crates[@]}")
+            else
+                sorted_crates=("${sorted_crates[@]:0:$_j}" "$_item" "${sorted_crates[@]:$_j}")
+            fi
+        fi
+    done
+    local IFS=,
+    affected_crates="${sorted_crates[*]}"
+}
+
 classify_paths() {
     local changed="$1"
     set_fail_closed_scope_defaults
@@ -78,7 +109,7 @@ classify_paths() {
     fi
 
     local saw_path=false
-    local crates_list=""
+    local -a crates_arr=()
     local first_crate=""
     local multi_crates=false
     rust=false; linux_rust=false; windows_rust=false; macos_rust=false; macos_specific=false; rust_workspace=false
@@ -107,7 +138,7 @@ classify_paths() {
         esac
         case "$path" in
             scripts/automation/*.md) ;;
-            scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|.spannercgignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/config.toml|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*)
+            scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|.spannercgignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/config.toml|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*)
                 automation=true
                 path_automation=true
                 ;;
@@ -123,7 +154,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py)
+            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py)
                 static_scripts=true
                 path_static_script=true
                 ;;
@@ -211,7 +242,7 @@ classify_paths() {
                 sidecars/sentry-telemetry/*)
                     sentry_sidecar=true
                     ;;
-                scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/artifact_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py) ;;
+                scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py) ;;
                 .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|.githooks/*|.gitleaks.toml|book.toml|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|deploy/appliance/*|deploy/helm/*|editors/vscode/*|sidecars/ord-tui/*|packaging/homebrew/*|pyproject.toml|Dockerfile|.dockerignore|.devcontainer/*|scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|scripts/m8_lab/*|LICENSE*|NOTICE|.gitignore|.ignore|.spannercgignore|.mergify.yml|\
                 scripts/__init__.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/fetch-release-binary.sh|scripts/install-hooks.*|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|scripts/stitch_loop_sync.py|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
@@ -276,7 +307,7 @@ classify_paths() {
                 elif [[ "$_crate" != "$first_crate" ]]; then
                     multi_crates=true
                 fi
-                crates_list+="${_crate}"$'\n'
+                crates_arr+=("$_crate")
             done
         elif [[ "$path_rust" == true ]]; then
             rust_workspace=true
@@ -307,7 +338,7 @@ classify_paths() {
 
     if [[ -n "$first_crate" ]]; then
         if [[ "$multi_crates" == true ]]; then
-            affected_crates="$(printf '%s' "$crates_list" | sort -u | paste -sd, -)"
+            join_sorted_unique_crates "${crates_arr[@]}"
         else
             affected_crates="$first_crate"
         fi
@@ -386,7 +417,10 @@ reset_forced_scope_flags() {
     force_prototype_browser=false; force_actions=false; force_automation=false; force_m8_lab=false
     force_cache_pruning=false; force_sign_action=false; force_verify_proof_action=false; force_action_cold=false
     force_sentry_sidecar=false; force_ord_tui=false; force_vscode_extension=false; force_pulumi=false; force_appliance_container=false
-    force_fault=false; force_no_default=false; force_e5=false; force_doctest=false
+    force_linux_fault=false; force_linux_no_default=false
+    force_windows_fault=false; force_windows_no_default=false
+    force_macos_fault=false; force_macos_no_default=false
+    force_e5=false; force_doctest=false
     saw_linux_leaf_failure=false; saw_linux_gate_failure=false
     saw_windows_leaf_failure=false; saw_windows_gate_failure=false
     saw_macos_leaf_failure=false; saw_macos_gate_failure=false
@@ -436,8 +470,8 @@ map_failed_job_to_flags() {
         "check (linux pulumi)"|linux_pulumi) force_pulumi=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux appliance container)"|linux_appliance_container) force_appliance_container=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux static)"|linux_static) force_rust=true; force_linux_rust=true; force_static_scripts=true; force_doctest=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (linux FaultInjection)") force_rust=true; force_linux_rust=true; force_fault=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (linux NoDefaultBackend)") force_rust=true; force_linux_rust=true; force_no_default=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux FaultInjection)") force_linux_fault=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux NoDefaultBackend)") force_linux_no_default=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux E5)"|linux_e5) force_rust=true; force_linux_rust=true; force_e5=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux build)"|linux_build|"check (linux refusals)"|linux_refusals|"check (linux shard "*|linux_shard|"check (linux cli smoke)"|linux_cli_smoke) force_rust=true; force_linux_rust=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux sign action)"|linux_sign_action) force_sign_action=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
@@ -465,19 +499,9 @@ map_failed_job_to_flags() {
             saw_mapped_leaf_failure=true
             ;;
         "check (windows FaultTests build)"|"check (windows FaultTests shard "*)
-            force_rust=true
-            force_windows_rust=true
-            force_fault=true
-            saw_windows_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
+            force_windows_fault=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows NoDefaultTests)"|windows_secondary_no_default|"check (windows NoDefaultTests build)"|"check (windows NoDefaultTests shard "*)
-            force_rust=true
-            force_windows_rust=true
-            force_no_default=true
-            saw_windows_leaf_failure=true
-            saw_mapped_leaf_failure=true
-            ;;
+            force_windows_no_default=true; saw_windows_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (windows build)"|windows_build|"check (windows shard "*|windows_shard|"check (windows pr core build)"|windows_pr_core_build|"check (windows pr core shard "*|windows_pr_core_shard|windows_pr_core)
             force_rust=true
             force_windows_rust=true
@@ -493,13 +517,9 @@ map_failed_job_to_flags() {
             saw_windows_gate_failure=true
             ;;
         "check (macos FaultInjection)")
-            force_rust=true; force_macos_rust=true; force_fault=true
-            saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true
-            ;;
+            force_macos_fault=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos NoDefaultBackend)")
-            force_rust=true; force_macos_rust=true; force_no_default=true
-            saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true
-            ;;
+            force_macos_no_default=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard|"check (macos extra checks)"|macos_extra_checks)
             force_rust=true; force_macos_rust=true
             saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true
@@ -865,21 +885,38 @@ if [[ "$mode" == "check" ]]; then
         if [[ "$graph_scoped" != true ]]; then
             sign_action=true; verify_proof_action=true; action_cold=true
         fi
-        [[ "$force_fault" == true ]] && fault=true
-        [[ "$force_no_default" == true ]] && no_default=true
         [[ "$force_e5" == true ]] && e5=true
         [[ "$force_doctest" == true ]] && doctest=true
     fi
 
+    linux_fault=false; linux_no_default=false
+    windows_fault=false; windows_no_default=false
+    macos_fault=false; macos_no_default=false
+    [[ "$gha_linux_rust" == "true" ]] && { linux_fault="$fault"; linux_no_default="$no_default"; }
+    [[ "$gha_windows_rust" == "true" ]] && { windows_fault="$fault"; windows_no_default="$no_default"; }
+    [[ "$gha_macos_rust" == "true" ]] && { macos_fault="$fault"; macos_no_default="$no_default"; }
+    [[ "$force_linux_fault" == true ]] && linux_fault=true
+    [[ "$force_linux_no_default" == true ]] && linux_no_default=true
+    [[ "$force_windows_fault" == true ]] && windows_fault=true
+    [[ "$force_windows_no_default" == true ]] && windows_no_default=true
+    [[ "$force_macos_fault" == true ]] && macos_fault=true
+    [[ "$force_macos_no_default" == true ]] && macos_no_default=true
+    [[ "$linux_fault" == "true" || "$windows_fault" == "true" || "$macos_fault" == "true" ]] && fault=true
+    [[ "$linux_no_default" == "true" || "$windows_no_default" == "true" || "$macos_no_default" == "true" ]] && no_default=true
+
     linux_lanes=()
-    [[ "$no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend")
-    [[ "$fault" == "true" ]] && linux_lanes+=("FaultInjection")
+    [[ "$linux_no_default" == "true" ]] && linux_lanes+=("NoDefaultBackend")
+    [[ "$linux_fault" == "true" ]] && linux_lanes+=("FaultInjection")
     linux_secondary_lanes="$(build_json_array "${linux_lanes[@]}")"
-    macos_secondary_lanes="$linux_secondary_lanes"
+
+    macos_lanes=()
+    [[ "$macos_no_default" == "true" ]] && macos_lanes+=("NoDefaultBackend")
+    [[ "$macos_fault" == "true" ]] && macos_lanes+=("FaultInjection")
+    macos_secondary_lanes="$(build_json_array "${macos_lanes[@]}")"
 
     windows_lanes=()
-    [[ "$no_default" == "true" ]] && windows_lanes+=("NoDefaultTests")
-    [[ "$fault" == "true" ]] && windows_lanes+=("FaultTests")
+    [[ "$windows_no_default" == "true" ]] && windows_lanes+=("NoDefaultTests")
+    [[ "$windows_fault" == "true" ]] && windows_lanes+=("FaultTests")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 fi
 
@@ -896,7 +933,7 @@ if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation automation_modules=$automation_modules m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default linux_fault=$linux_fault linux_no_default=$linux_no_default windows_fault=$windows_fault windows_no_default=$windows_no_default macos_fault=$macos_fault macos_no_default=$macos_no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
     echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
@@ -932,6 +969,12 @@ if [[ "$mode" == "check" ]]; then
 automation_modules=$automation_modules
 fault=$fault
 no_default=$no_default
+linux_fault=$linux_fault
+linux_no_default=$linux_no_default
+windows_fault=$windows_fault
+windows_no_default=$windows_no_default
+macos_fault=$macos_fault
+macos_no_default=$macos_no_default
 e5=$e5
 doctest=$doctest
 linux_secondary_lanes=$linux_secondary_lanes

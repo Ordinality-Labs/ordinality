@@ -52,6 +52,10 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
                 expected_mtime_if = (
                     "if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
+            elif job_name == "windows_e5":
+                expected_mtime_if = (
+                    "if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
+                )
             test_case.assertIn(expected_mtime_if, step_body)
             if job_name in windows_jobs:
                 test_case.assertIn("shell: cmd", step_body)
@@ -105,7 +109,14 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
             test_case.assertIsNotNone(match, f"missing job {job_name} in check.yml")
             assert match is not None
             body = match.group(1)
-            test_case.assertIn(expected_step, body)
+            expected_job_step = expected_step
+            if job_name == "windows_e5":
+                expected_job_step = (
+                    "      - name: Setup CI tools\n"
+                    "        if: needs.windows_build.result != 'success'\n"
+                    "        uses: ./actions/setup-ci-tools\n"
+                )
+            test_case.assertIn(expected_job_step, body)
             test_case.assertNotIn("- name: Restore cargo-nextest cache", body)
             test_case.assertNotIn("- name: Cache cargo-nextest", body)
 
@@ -183,7 +194,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "macos_clippy",
         "macos_secondary",
     }
-    expected_save_jobs = expected_restore_jobs - {"windows_pr_core_build"}
+    expected_save_jobs = expected_restore_jobs - {"windows_pr_core_build", "windows_e5"}
     expected_cache_key_prefix_jobs = {
         "linux_build",
         "windows_build",
