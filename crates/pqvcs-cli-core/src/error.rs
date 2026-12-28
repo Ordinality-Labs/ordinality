@@ -343,6 +343,9 @@ pub enum CliError {
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
     AgentWindow,
+    /// An agent operation attempted to undo or restore across its `RUN_START` boundary.
+    #[error("{0}")]
+    AgentRunBoundary(String),
     /// An agent run exceeded its configured wall-clock timeout or delegation deadline.
     #[error(
         "agent run timed out after {limit} ({reason}{kill})",
@@ -616,6 +619,7 @@ impl CliError {
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
+            Self::AgentRunBoundary(_) => "agent_run_boundary",
             Self::AgentTimeout { .. } => "agent_timeout",
             Self::AgentScopeViolation { .. } => "agent_scope_violation",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
