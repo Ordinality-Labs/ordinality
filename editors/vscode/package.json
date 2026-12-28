@@ -399,7 +399,7 @@
   "scripts": {
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile && node --test test/ordClient.test.mjs test/executablePathScope.test.mjs test/multiRootScm.test.mjs test/extensionRuntime.test.mjs test/scmWorkflows.test.mjs",
+    "test": "npm run compile && node --test test/ordClient.test.mjs test/executablePathScope.test.mjs test/multiRootScm.test.mjs test/extensionRuntime.test.mjs test/scmWorkflows.test.mjs test/cliContracts.test.mjs",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

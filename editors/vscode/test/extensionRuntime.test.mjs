@@ -508,16 +508,34 @@ test("watcher ignores .ord, .git, target, node_modules, and files.watcherExclude
 
       const statusProvider = harness.treeProviders.get("ordinality.status");
       const conflictsProvider = harness.treeProviders.get("ordinality.conflicts");
+      const opLogProvider = harness.treeProviders.get("ordinality.oplog");
+      const logProvider = harness.treeProviders.get("ordinality.log");
+      const agentsProvider = harness.treeProviders.get("ordinality.agents");
       assert.ok(statusProvider);
       assert.ok(conflictsProvider);
+      assert.ok(opLogProvider);
+      assert.ok(logProvider);
+      assert.ok(agentsProvider);
 
       let statusRefreshes = 0;
       let conflictRefreshes = 0;
+      let opLogRefreshes = 0;
+      let logRefreshes = 0;
+      let agentsRefreshes = 0;
       statusProvider.onDidChangeTreeData(() => {
         statusRefreshes += 1;
       });
       conflictsProvider.onDidChangeTreeData(() => {
         conflictRefreshes += 1;
+      });
+      opLogProvider.onDidChangeTreeData(() => {
+        opLogRefreshes += 1;
+      });
+      logProvider.onDidChangeTreeData(() => {
+        logRefreshes += 1;
+      });
+      agentsProvider.onDidChangeTreeData(() => {
+        agentsRefreshes += 1;
       });
 
       assert.equal(harness.watchers.length, 1);
@@ -525,6 +543,14 @@ test("watcher ignores .ord, .git, target, node_modules, and files.watcherExclude
 
       const ignoredPaths = [
         path.join(repoRoot, ".ord", "store", "ops.log"),
+        path.join(repoRoot, ".ord", "lock"),
+        path.join(repoRoot, ".ord", "oplog.lock"),
+        path.join(repoRoot, ".ord", "oplog.lock.info"),
+        path.join(repoRoot, ".ord", "wc-state"),
+        path.join(repoRoot, ".ord", "wc-state.journal"),
+        path.join(repoRoot, ".ord", "objects", "ab", "cd1234"),
+        path.join(repoRoot, ".ord", "runs", "run1", "active.lock"),
+        path.join(repoRoot, "target", "tmp", ".ord", "oplog"),
         path.join(repoRoot, ".git", "index"),
         path.join(repoRoot, "target", "debug", "ord"),
         path.join(repoRoot, "node_modules", "pkg", "index.js"),
@@ -547,14 +573,43 @@ test("watcher ignores .ord, .git, target, node_modules, and files.watcherExclude
         0,
         "ignored paths must not refresh conflicts"
       );
+      assert.equal(opLogRefreshes, 0, "ignored paths must not refresh oplog");
+      assert.equal(logRefreshes, 0, "ignored paths must not refresh log");
+      assert.equal(agentsRefreshes, 0, "ignored paths must not refresh agents");
 
-      // A normal file (or pattern with watcherExclude=false) schedules refresh
+      // A normal file (or pattern with watcherExclude=false) schedules refresh of all views
       watcher.emitChange(
         harness.vscodeMock.Uri.file(path.join(repoRoot, "keep", "main.ts"))
       );
       await new Promise((resolve) => setTimeout(resolve, 600));
       assert.equal(statusRefreshes, 1);
       assert.equal(conflictRefreshes, 1);
+      assert.equal(opLogRefreshes, 1);
+      assert.equal(logRefreshes, 1);
+      assert.equal(agentsRefreshes, 1);
+
+      // Targeted .ord/oplog mutation refreshes history & agent views without feedback loops
+      watcher.emitChange(
+        harness.vscodeMock.Uri.file(path.join(repoRoot, ".ord", "oplog"))
+      );
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      assert.equal(statusRefreshes, 2);
+      assert.equal(conflictRefreshes, 2);
+      assert.equal(opLogRefreshes, 2);
+      assert.equal(logRefreshes, 2);
+      assert.equal(agentsRefreshes, 2);
+
+      // Targeted .ord/runs/<run_id>/active change refreshes agent & history views
+      watcher.emitCreate(
+        harness.vscodeMock.Uri.file(
+          path.join(repoRoot, ".ord", "runs", "run123", "active")
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      assert.equal(statusRefreshes, 3);
+      assert.equal(opLogRefreshes, 3);
+      assert.equal(logRefreshes, 3);
+      assert.equal(agentsRefreshes, 3);
 
       // Pending timer is cancelled on disposal
       watcher.emitChange(
@@ -566,10 +621,13 @@ test("watcher ignores .ord, .git, target, node_modules, and files.watcherExclude
       await new Promise((resolve) => setTimeout(resolve, 600));
       assert.equal(
         statusRefreshes,
-        1,
+        3,
         "disposing subscriptions must cancel pending debounce timer"
       );
-      assert.equal(conflictRefreshes, 1);
+      assert.equal(conflictRefreshes, 3);
+      assert.equal(opLogRefreshes, 3);
+      assert.equal(logRefreshes, 3);
+      assert.equal(agentsRefreshes, 3);
     }
   );
 });
