@@ -7,7 +7,7 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -645,4 +645,254 @@ fn drop_closes_worker_stdin_and_leaves_zero_zombies() {
             );
         }
     }
+}
+
+#[test]
+fn cold_start_spawns_workers_concurrently_within_budget() {
+    let tmp = TempDir::new("cold-barrier");
+    let oracle = SignOracle::start();
+    let log_path = tmp.path().join("spawns.log");
+    let barrier_dir = tmp.path().join("barrier");
+    fs::create_dir_all(&barrier_dir).unwrap();
+
+    let budget = 3usize;
+    let barrier_logic = format!(
+        r#"        if count == 1:
+            import time
+            bdir = {bdir:?}
+            with open(os.path.join(bdir, str(os.getpid())), "w") as bf:
+                bf.write("ready\n")
+            deadline = time.monotonic() + 5.0
+            while len(os.listdir(bdir)) < {budget}:
+                if time.monotonic() > deadline:
+                    sys.exit(1)
+                time.sleep(0.005)
+"#,
+        bdir = barrier_dir.to_str().unwrap(),
+        budget = budget,
+    );
+    let helper = write_helper_script(
+        tmp.path(),
+        "cold-barrier.py",
+        &streaming_helper_script(&oracle, &log_path, &barrier_logic),
+    );
+
+    let pool = Arc::new(HelperPool::with_budget(
+        helper,
+        "pkcs11:token=tok;object=obj".to_owned(),
+        budget,
+    ));
+    let alg = oracle.pair.alg();
+    let public = oracle.pair.public().clone();
+    let start = Arc::new(Barrier::new(6));
+
+    let handles: Vec<_> = (0..6usize)
+        .map(|tid| {
+            let pool = Arc::clone(&pool);
+            let public = public.clone();
+            let start = Arc::clone(&start);
+            thread::spawn(move || {
+                start.wait();
+                for i in 0..2usize {
+                    let msg = format!("cold-barrier-{tid}-{i}");
+                    let sig = pool.sign(msg.as_bytes(), alg).unwrap();
+                    verify_signature(&public, msg.as_bytes(), &sig).unwrap();
+                }
+            })
+        })
+        .collect();
+
+    for h in handles {
+        h.join().unwrap();
+    }
+    drop(pool);
+
+    let lines = read_log_lines(&log_path);
+    assert_eq!(
+        count_prefix(&lines, "sign-stream:"),
+        budget,
+        "expected exactly worker_budget={budget} concurrent cold workers: {lines:?}"
+    );
+    assert_eq!(count_prefix(&lines, "sign:"), 0);
+    assert_eq!(count_prefix(&lines, "eof:"), budget);
+}
+
+#[test]
+fn concurrent_legacy_helper_reaps_failed_probes_caches_one_shot() {
+    let tmp = TempDir::new("concurrent-legacy");
+    let oracle = SignOracle::start();
+    let log_path = tmp.path().join("spawns.log");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import os, socket, sys
+
+LOG = {log:?}
+ADDR = {addr:?}
+
+with open(LOG, "a") as f:
+    f.write(f"{{sys.argv[1]}}:{{os.getpid()}}\n")
+
+cmd = sys.argv[1]
+if cmd == "sign":
+    data = sys.stdin.buffer.read()
+    host, port = ADDR.rsplit(":", 1)
+    with socket.create_connection((host, int(port))) as sock:
+        sock.sendall((data.hex() + "\n").encode("ascii"))
+        resp = sock.makefile("r").readline()
+    sys.stdout.write(resp)
+    sys.stdout.flush()
+    sys.exit(0)
+
+sys.stderr.write("unsupported subcommand\n")
+sys.exit(2)
+"#,
+        log = log_path.to_str().unwrap(),
+        addr = oracle.addr,
+    );
+    let helper = write_helper_script(tmp.path(), "legacy-concurrent.py", &script);
+
+    let budget = 3usize;
+    let pool = Arc::new(HelperPool::with_budget(
+        helper,
+        "pkcs11:token=tok;object=obj".to_owned(),
+        budget,
+    ));
+    let alg = oracle.pair.alg();
+    let public = oracle.pair.public().clone();
+    let start = Arc::new(Barrier::new(6));
+
+    let handles: Vec<_> = (0..6usize)
+        .map(|tid| {
+            let pool = Arc::clone(&pool);
+            let public = public.clone();
+            let start = Arc::clone(&start);
+            thread::spawn(move || {
+                start.wait();
+                for i in 0..3usize {
+                    let msg = format!("legacy-par-{tid}-{i}");
+                    let sig = pool.sign(msg.as_bytes(), alg).unwrap();
+                    verify_signature(&public, msg.as_bytes(), &sig).unwrap();
+                }
+            })
+        })
+        .collect();
+
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let after_batch = read_log_lines(&log_path);
+    let initial_probes = count_prefix(&after_batch, "sign-stream:");
+    assert!(
+        (1..=budget).contains(&initial_probes),
+        "expected 1..={budget} failed sign-stream probes, got {initial_probes}: {after_batch:?}"
+    );
+    assert_eq!(count_prefix(&after_batch, "sign:"), 18);
+
+    // Subsequent calls must skip sign-stream because OneShotOnly is cached.
+    for i in 0..4usize {
+        let msg = format!("legacy-after-{i}");
+        let sig = pool.sign(msg.as_bytes(), alg).unwrap();
+        verify_signature(&public, msg.as_bytes(), &sig).unwrap();
+    }
+    drop(pool);
+
+    let lines = read_log_lines(&log_path);
+    assert_eq!(count_prefix(&lines, "sign-stream:"), initial_probes);
+    assert_eq!(count_prefix(&lines, "sign:"), 22);
+
+    #[cfg(target_os = "linux")]
+    for pid in lines.iter().filter_map(|l| l.strip_prefix("sign-stream:")) {
+        let stat_path = format!("/proc/{pid}/stat");
+        if let Ok(stat) = fs::read_to_string(&stat_path) {
+            assert!(
+                !stat.contains(") Z "),
+                "failed probe pid {pid} remained as a zombie: {stat}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_probe_failure_after_supported_keeps_supported_sticky() {
+    let tmp = TempDir::new("mixed-probe");
+    let oracle = SignOracle::start();
+    let log_path = tmp.path().join("spawns.log");
+    let started_dir = tmp.path().join("started");
+    fs::create_dir_all(&started_dir).unwrap();
+    let supported_flag = tmp.path().join("supported.flag");
+    let fail_hex = encode_hex(b"fail-probe");
+
+    let mixed_logic = format!(
+        r#"        if count == 1:
+            import time
+            sdir = {sdir:?}
+            with open(os.path.join(sdir, str(os.getpid())), "w") as sf:
+                sf.write("started\n")
+            deadline = time.monotonic() + 5.0
+            while len(os.listdir(sdir)) < 2:
+                if time.monotonic() > deadline:
+                    sys.exit(1)
+                time.sleep(0.005)
+            if line.strip() == {fail_hex:?}:
+                flag = {flag:?}
+                while not os.path.exists(flag):
+                    if time.monotonic() > deadline:
+                        sys.exit(1)
+                    time.sleep(0.005)
+                sys.exit(1)
+"#,
+        sdir = started_dir.to_str().unwrap(),
+        fail_hex = fail_hex,
+        flag = supported_flag.to_str().unwrap(),
+    );
+    let helper = write_helper_script(
+        tmp.path(),
+        "mixed-probe.py",
+        &streaming_helper_script(&oracle, &log_path, &mixed_logic),
+    );
+
+    let pool = Arc::new(HelperPool::with_budget(
+        helper,
+        "pkcs11:token=tok;object=obj".to_owned(),
+        2,
+    ));
+    let alg = oracle.pair.alg();
+    let public = oracle.pair.public().clone();
+    let start = Arc::new(Barrier::new(2));
+
+    let pool_good = Arc::clone(&pool);
+    let public_good = public.clone();
+    let start_good = Arc::clone(&start);
+    let flag_path = supported_flag.clone();
+    let good_handle = thread::spawn(move || {
+        start_good.wait();
+        let sig = pool_good.sign(b"good-probe", alg).unwrap();
+        verify_signature(&public_good, b"good-probe", &sig).unwrap();
+        // return_worker has already promoted StreamMode::Supported before sign() returns.
+        fs::write(&flag_path, b"supported\n").unwrap();
+    });
+
+    let pool_fail = Arc::clone(&pool);
+    let start_fail = Arc::clone(&start);
+    let fail_handle = thread::spawn(move || {
+        start_fail.wait();
+        pool_fail.sign(b"fail-probe", alg)
+    });
+
+    good_handle.join().unwrap();
+    let fail_res = fail_handle.join().unwrap();
+    assert!(
+        matches!(fail_res, Err(KernelError::InvalidParams(_))),
+        "expected stream worker error without one-shot fallback, got {fail_res:?}"
+    );
+
+    // StreamMode::Supported must remain sticky and reuse the healthy stream worker.
+    let sig_after = pool.sign(b"after-mixed", alg).unwrap();
+    verify_signature(&public, b"after-mixed", &sig_after).unwrap();
+    drop(pool);
+
+    let lines = read_log_lines(&log_path);
+    assert_eq!(count_prefix(&lines, "sign:"), 0);
+    assert_eq!(count_prefix(&lines, "sign-stream:"), 2);
 }

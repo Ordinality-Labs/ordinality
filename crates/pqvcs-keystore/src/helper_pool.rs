@@ -189,10 +189,9 @@ impl Drop for StreamWorker {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamMode {
-    /// No `sign` call has run yet; no worker has been spawned.
+    /// No `sign-stream` probe has completed yet; concurrent cold callers may
+    /// spawn up to `worker_budget` workers in parallel.
     Unknown,
-    /// One thread is currently probing `sign-stream --uri <uri>`.
-    Probing,
     /// Helper supports `sign-stream --uri <uri>`.
     Supported,
     /// Helper does not support `sign-stream`; always use one-shot `sign --uri <uri>`.
@@ -214,21 +213,16 @@ enum AcquireOutcome {
     SpawnNew,
 }
 
-/// RAII guard ensuring a reserved `in_flight` slot (and `Probing` mode) is
-/// always released if a caller exits early.
+/// RAII guard ensuring a reserved `in_flight` slot is always released if a
+/// caller exits early.
 struct SlotGuard<'a> {
     pool: &'a HelperPool,
     active: bool,
-    was_probe: bool,
 }
 
 impl<'a> SlotGuard<'a> {
-    fn new(pool: &'a HelperPool, was_probe: bool) -> Self {
-        Self {
-            pool,
-            active: true,
-            was_probe,
-        }
+    fn new(pool: &'a HelperPool) -> Self {
+        Self { pool, active: true }
     }
 
     fn disarm(&mut self) {
@@ -247,12 +241,7 @@ impl Drop for SlotGuard<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.in_flight = state.in_flight.saturating_sub(1);
-        if self.was_probe && state.mode == StreamMode::Probing {
-            state.mode = StreamMode::Unknown;
-            self.pool.available.notify_all();
-        } else {
-            self.pool.available.notify_one();
-        }
+        self.pool.available.notify_one();
     }
 }
 
@@ -318,11 +307,10 @@ impl HelperPool {
             match state.mode {
                 StreamMode::OneShotOnly => return AcquireOutcome::UseOneShot,
                 StreamMode::Unknown => {
-                    state.mode = StreamMode::Probing;
-                    state.in_flight = state.in_flight.saturating_add(1);
-                    return AcquireOutcome::Probe;
-                }
-                StreamMode::Probing => {
+                    if state.in_flight < self.worker_budget {
+                        state.in_flight = state.in_flight.saturating_add(1);
+                        return AcquireOutcome::Probe;
+                    }
                     state = self
                         .available
                         .wait(state)
@@ -346,51 +334,74 @@ impl HelperPool {
         }
     }
 
-    fn return_worker(&self, worker: StreamWorker, mark_supported: bool) {
+    fn return_worker(&self, worker: StreamWorker) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.in_flight = state.in_flight.saturating_sub(1);
-        state.idle.push(worker);
-        if mark_supported {
-            state.mode = StreamMode::Supported;
-            self.available.notify_all();
-        } else {
-            self.available.notify_one();
+        match state.mode {
+            StreamMode::OneShotOnly => {
+                drop(state);
+                let _ = worker.shutdown_and_reap();
+            }
+            StreamMode::Unknown => {
+                state.mode = StreamMode::Supported;
+                state.idle.push(worker);
+                self.available.notify_all();
+            }
+            StreamMode::Supported => {
+                state.idle.push(worker);
+                self.available.notify_one();
+            }
         }
     }
 
-    fn mark_one_shot_and_release(&self) {
+    /// Releases an `in_flight` slot and transitions the pool to
+    /// `StreamMode::OneShotOnly` unless another probe already marked
+    /// `StreamMode::Supported`. Returns `true` when the caller should fall back
+    /// to `sign_one_shot`.
+    fn mark_one_shot_and_release(&self) -> bool {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.in_flight = state.in_flight.saturating_sub(1);
-        state.mode = StreamMode::OneShotOnly;
-        self.available.notify_all();
+        if state.mode == StreamMode::Supported {
+            self.available.notify_one();
+            false
+        } else {
+            state.mode = StreamMode::OneShotOnly;
+            self.available.notify_all();
+            true
+        }
     }
 
     fn probe_and_sign(&self, message: &[u8], alg: SigAlgorithm) -> Result<Signature, KernelError> {
-        let mut guard = SlotGuard::new(self, true);
+        let mut guard = SlotGuard::new(self);
         let mut worker = StreamWorker::spawn(&self.program, &self.uri)?;
         let request_line = encode_hex_line(message);
 
         match worker.sign_line(&request_line, alg) {
             Ok(sig) => {
                 guard.disarm();
-                self.return_worker(worker, true);
+                self.return_worker(worker);
                 Ok(sig)
             }
             Err(WorkerError::Transport) => {
                 let _ = worker.shutdown_and_reap();
                 guard.disarm();
-                self.mark_one_shot_and_release();
-                self.sign_one_shot(message, alg)
+                if self.mark_one_shot_and_release() {
+                    self.sign_one_shot(message, alg)
+                } else {
+                    Err(KernelError::InvalidParams(
+                        "signer helper stream worker exited unexpectedly",
+                    ))
+                }
             }
             Err(WorkerError::Malformed { too_long: true }) => {
                 worker.kill_and_reap();
-                // Guard drop resets mode to Unknown and notifies waiters.
+                // Guard drop releases the in_flight slot and notifies a waiter.
                 Err(SigError::Malformed.into())
             }
             Err(WorkerError::Malformed { too_long: false }) => {
@@ -399,8 +410,11 @@ impl HelperPool {
                 let status = worker.shutdown_and_reap();
                 if status.is_some_and(|s| !s.success()) {
                     guard.disarm();
-                    self.mark_one_shot_and_release();
-                    self.sign_one_shot(message, alg)
+                    if self.mark_one_shot_and_release() {
+                        self.sign_one_shot(message, alg)
+                    } else {
+                        Err(SigError::Malformed.into())
+                    }
                 } else {
                     Err(SigError::Malformed.into())
                 }
@@ -414,13 +428,13 @@ impl HelperPool {
         message: &[u8],
         alg: SigAlgorithm,
     ) -> Result<Signature, KernelError> {
-        let mut guard = SlotGuard::new(self, false);
+        let mut guard = SlotGuard::new(self);
         let request_line = encode_hex_line(message);
 
         match worker.sign_line(&request_line, alg) {
             Ok(sig) => {
                 guard.disarm();
-                self.return_worker(worker, false);
+                self.return_worker(worker);
                 Ok(sig)
             }
             Err(WorkerError::Malformed { too_long }) => {
@@ -438,7 +452,7 @@ impl HelperPool {
                 match replacement.sign_line(&request_line, alg) {
                     Ok(sig) => {
                         guard.disarm();
-                        self.return_worker(replacement, false);
+                        self.return_worker(replacement);
                         Ok(sig)
                     }
                     Err(WorkerError::Malformed { too_long }) => {
@@ -465,14 +479,14 @@ impl HelperPool {
         message: &[u8],
         alg: SigAlgorithm,
     ) -> Result<Signature, KernelError> {
-        let mut guard = SlotGuard::new(self, false);
+        let mut guard = SlotGuard::new(self);
         let mut worker = StreamWorker::spawn(&self.program, &self.uri)?;
         let request_line = encode_hex_line(message);
 
         match worker.sign_line(&request_line, alg) {
             Ok(sig) => {
                 guard.disarm();
-                self.return_worker(worker, false);
+                self.return_worker(worker);
                 Ok(sig)
             }
             Err(WorkerError::Malformed { too_long }) => {
