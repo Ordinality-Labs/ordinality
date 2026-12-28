@@ -36,6 +36,8 @@ pub use crate::ops_rebase::{record_batch_coalesced, PreSyncHook};
 use crate::repo::{LockMode, Repo};
 use crate::wc::tree::TreeCache;
 
+mod boundary;
+use boundary::is_undoable_op;
 mod scope;
 pub use scope::{
     collect_operation_changed_paths, delegation_scope_patterns, enforce_agent_scope,
@@ -406,31 +408,6 @@ impl OpIndex {
     }
 }
 
-/// Whether `op` is a view-changing non-undo Operation that `ord undo` can
-/// target and that supersedes earlier undos for `ord redo`.
-fn is_undoable_op(op: &IndexedOp) -> bool {
-    match op.op_type {
-        op_type::SNAPSHOT
-        | op_type::SAVE
-        | op_type::RESTORE
-        | op_type::UNDO_RUN
-        | op_type::REBASE
-        | op_type::MERGE
-        | op_type::DUPLICATE
-        | op_type::TAG
-        | op_type::OP_RESTORE
-        | op_type::UNDO_SELECTIVE
-        | op_type::WORKSPACE
-        | op_type::BRANCH
-        | op_type::SWITCH
-        | op_type::STASH_PUSH
-        | op_type::STASH_POP
-        | op_type::STASH_DROP => true,
-        op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
-        _ => false,
-    }
-}
-
 /// Validates the input/output counts and `GIT_EXPORT` same-view rule for a
 /// Git sync Operation without reading its `GitSyncRecord` from `.ord/objects`.
 pub(crate) fn validate_git_sync_shape(
@@ -683,6 +660,11 @@ pub fn record_batch_coalesced_with_op_ids(
                 return Err(bad(
                     "run closed must name the start of a run that is still open",
                 ));
+            }
+            if let Some(run) = agent_run.as_deref()
+                && matches!(spec.op_type, op_type::UNDO | op_type::OP_RESTORE)
+            {
+                idx.check_agent_op_boundary(run, spec.op_type, second)?;
             }
         }
 
