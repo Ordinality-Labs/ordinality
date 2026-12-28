@@ -422,7 +422,12 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
     frame.render_stateful_widget(list, panes[0], &mut list_state);
 
     let blame_lines: Vec<Line<'_>> = if app.blame.lines.is_empty() {
-        vec![Line::from("Select a file to inspect blame.")]
+        let msg = if app.is_blame_loading() {
+            "Loading blame..."
+        } else {
+            "Select a file to inspect blame."
+        };
+        vec![Line::from(msg)]
     } else {
         app.blame
             .lines
@@ -447,8 +452,13 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .collect()
     };
 
+    let blame_loading = if app.is_blame_loading() {
+        " [Loading...]"
+    } else {
+        ""
+    };
     let blame_title = format!(
-        " Blame: {} (Tab: focus, PgUp/PgDn: scroll) ",
+        " Blame: {}{blame_loading} (Tab: focus, PgUp/PgDn: scroll) ",
         if app.blame.path.is_empty() {
             std::borrow::Cow::Borrowed("-")
         } else {
@@ -710,13 +720,20 @@ pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 )));
             }
         }
+    } else if app.is_agent_detail_loading() {
+        detail_lines.push(Line::from("Loading agent run details..."));
     } else {
         detail_lines.push(Line::from("Select an agent run to inspect details."));
     }
 
+    let detail_title = if app.is_agent_detail_loading() {
+        " Agent Run Details [Loading...] "
+    } else {
+        " Agent Run Details "
+    };
     let detail = Paragraph::new(detail_lines)
         .block(pane_block(
-            " Agent Run Details ",
+            detail_title,
             app.focused_pane == PaneFocus::Right,
         ))
         .wrap(Wrap { trim: false })
@@ -765,7 +782,9 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
                 )));
             }
         }
-    } else if app.tab_states[Tab::ProofAndWaves.index()] == TabLoadState::Loading {
+    } else if app.is_verify_loading()
+        || app.tab_states[Tab::ProofAndWaves.index()] == TabLoadState::Loading
+    {
         verify_lines.push(Line::from("Running offline verification..."));
     } else {
         verify_lines.push(Line::from("Verification status unavailable."));
@@ -793,6 +812,9 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
                 sanitize_display(ids.change_id.as_deref().unwrap_or("-"))
             )));
         }
+    } else if app.is_proof_show_loading() {
+        verify_lines.push(Line::from(""));
+        verify_lines.push(Line::from("Inspecting proof bundle..."));
     }
 
     let proof_widget = Paragraph::new(verify_lines)
@@ -876,7 +898,9 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
             Style::default().fg(Color::Yellow),
         )));
         wave_lines.push(Line::from(sanitize_display(err)));
-    } else if app.tab_states[Tab::ProofAndWaves.index()] == TabLoadState::Loading {
+    } else if app.is_rehearse_loading()
+        || app.tab_states[Tab::ProofAndWaves.index()] == TabLoadState::Loading
+    {
         wave_lines.push(Line::from("Loading M9a rehearsal waves..."));
     } else {
         wave_lines.push(Line::from("No M9a rehearsal waves loaded."));
