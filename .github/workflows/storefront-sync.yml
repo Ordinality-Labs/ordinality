@@ -92,6 +92,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: Verify STOREFRONT_SYNC_TOKEN is configured
+        shell: bash
+        env:
+          STOREFRONT_SYNC_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STOREFRONT_SYNC_TOKEN//[[:space:]]/}" ]; then
+            echo "::error::STOREFRONT_SYNC_TOKEN is not configured in the 'storefront-remediation' GitHub Environment." >&2
+            guidance=$(cat <<'EOF'
+          ## Storefront Sync Blocked: Missing `STOREFRONT_SYNC_TOKEN`
+
+          The `apply` job requires an environment-scoped `STOREFRONT_SYNC_TOKEN` secret in the `storefront-remediation` GitHub Environment.
+
+          ### Setup steps
+
+          1. Open **Settings -> Environments** and create (or edit) the `storefront-remediation` environment.
+          2. Configure **Required reviewers** (repository maintainers) to preserve the approval boundary.
+          3. Add an environment secret named `STOREFRONT_SYNC_TOKEN` with admin/repository-settings, Pages, Discussions, pull request, and branch deletion permissions.
+          4. Re-run **Actions -> Storefront Sync & Hygiene Remediation** (`.github/workflows/storefront-sync.yml`) with `apply: true`.
+
+          See `docs/github-storefront-and-branch-hygiene.md` for the full runbook (including running `python3 scripts/automation/storefront_sync.py --apply` locally with admin `gh` credentials).
+          EOF
+            )
+            printf '%s\n' "${guidance}" >&2
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf '%s\n' "${guidance}" >> "${GITHUB_STEP_SUMMARY}"
+            fi
+            exit 1
+          fi
       - name: Reconcile storefront settings and approved hygiene actions
         env:
           STOREFRONT_SYNC_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}
