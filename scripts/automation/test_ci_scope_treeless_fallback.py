@@ -116,7 +116,7 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
         for flag in ("rust", "linux_rust", "windows_rust", "macos_rust", "actions", "cache_pruning", "sign_action", "verify_proof_action", "sentry_sidecar", "pulumi"):
             self.assertEqual(fail_out[flag], "true", flag)
 
-        # 4. Under 300 files uses Compare API without fetching additional git history.
+        # 4. Under 300 files uses Compare API without fetching additional git history (pull_request and push).
         shallow_fast = self.tmp_root / "shallow_fast"
         shutil.copytree(main_template, shallow_fast)
         stub_output.write_text("docs/only.md\t\n", encoding="utf-8")
@@ -127,6 +127,54 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
         )
         self.assertEqual(fast_out, expected_check_outputs(False, False))
         self.assertEqual(git(shallow_fast, "rev-list", "--count", "HEAD"), "1")
+
+        shallow_push_fast = self.tmp_root / "shallow_push_fast"
+        shutil.copytree(push_template, shallow_push_fast)
+        push_fast_out = self.run_gha_mode(
+            shallow_push_fast,
+            {**common_env, "EVENT_NAME": "push", "EVENT_FORCED": "false", "BASE_SHA": base_sha, "HEAD_SHA": push_head},
+            mode="check",
+        )
+        self.assertEqual(push_fast_out, expected_check_outputs(False, False))
+        self.assertEqual(git(shallow_push_fast, "rev-list", "--count", "HEAD"), "1")
+
+        # 5. Compare API failure on shallow checkouts falls back to fetch_treeless_diff for pull_request and push.
+        failing_bin_dir = self.tmp_root / "failing_gh_bin"
+        failing_bin_dir.mkdir()
+        write_executable(failing_bin_dir / "gh", "#!/bin/sh\nexit 1\n")
+        failing_env = {
+            "PATH": str(failing_bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+            "GH_REPO": "danielrwhitaker/ordinality",
+        }
+
+        shallow_pr_api_fail = self.tmp_root / "shallow_pr_api_fail"
+        shutil.copytree(main_template, shallow_pr_api_fail)
+        pr_api_fail_out = self.run_gha_mode(
+            shallow_pr_api_fail,
+            {**failing_env, "EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": pr_head},
+            mode="check",
+            include_metadata=True,
+        )
+        for key in (
+            "rust", "linux_rust", "windows_rust", "macos_rust", "static_scripts", "conformance_static",
+            "docs_static", "prototype_browser", "actions", "automation", "m8_lab", "cache_pruning",
+            "sign_action", "verify_proof_action", "sentry_sidecar", "pulumi", "tier", "affected_crates",
+        ):
+            self.assertEqual(pr_api_fail_out[key], stdin_out[key], f"api-fail pr mismatch for {key}")
+        self.assertEqual(pr_api_fail_out["affected_crates"], "pqvcs-bench")
+
+        for mode in ("check", "codeql"):
+            shallow_push_api_fail = self.tmp_root / f"shallow_push_api_fail_{mode}"
+            shutil.copytree(push_template, shallow_push_api_fail)
+            push_api_fail_out = self.run_gha_mode(
+                shallow_push_api_fail,
+                {**failing_env, "EVENT_NAME": "push", "EVENT_FORCED": "false", "BASE_SHA": base_sha, "HEAD_SHA": push_head},
+                mode=mode,
+                include_metadata=True,
+            )
+            self.assertEqual(push_api_fail_out["rust"], "false")
+            self.assertEqual(push_api_fail_out["actions"], "false")
+            self.assertEqual(push_api_fail_out["tier"], "docs")
 
 
 if __name__ == "__main__":
