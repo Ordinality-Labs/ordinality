@@ -60,6 +60,7 @@ class CliDocsCoverageTests(unittest.TestCase):
         self.assertIn("absorb", cli_commands)
         self.assertIn("bisect", cli_commands)
         self.assertIn("cherry-pick", cli_commands)
+        self.assertIn("clean", cli_commands)
         self.assertIn("revert", cli_commands)
         self.assertIn("clone", cli_commands)
         self.assertIn("pr", cli_commands)
@@ -139,15 +140,7 @@ class CliDocsCoverageTests(unittest.TestCase):
         )
         self.assertEqual(
             visible_surface["file"],
-            [
-                "annotate",
-                "show",
-                "list",
-                "search",
-                "untrack",
-                "track",
-                "check-ignore",
-            ],
+            ["annotate", "show", "list", "search", "untrack", "track", "check-ignore"],
         )
 
     def test_fails_when_documented_heading_removed(self) -> None:

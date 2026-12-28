@@ -166,7 +166,7 @@ For agent-authored changes, issue a one-time `.acw` warrant from outside the
 agent run (`ord proof warrant --run <run-id> --output change.acw`), create the
 bundle inside the run (`ord proof create --warrant change.acw --output
 change.ocp`), and verify it offline in CI with `ord proof verify` or the
-[`actions/verify-proof`](../../actions/verify-proof/README.md) GitHub Action.
+[`actions/verify-proof`](https://github.com/Ordinality-Labs/ordinality/blob/main/actions/verify-proof/README.md) GitHub Action.
 
 ---
 
