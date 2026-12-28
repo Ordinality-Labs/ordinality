@@ -43,6 +43,7 @@ jobs:
       binary_replay: ${{ steps.scope.outputs.binary_replay }}
       actions: ${{ steps.scope.outputs.actions }}
       automation: ${{ steps.scope.outputs.automation }}
+      automation_modules: ${{ steps.scope.outputs.automation_modules }}
       m8_lab: ${{ steps.scope.outputs.m8_lab }}
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
@@ -118,11 +119,11 @@ jobs:
         if: needs.scope.outputs.automation == 'true'
         shell: bash
         env:
-          AUTOMATION_EVENT_NAME: ${{ github.event_name }}
+          AUTOMATION_MODULES: ${{ needs.scope.outputs.automation_modules }}
         run: |
           set -euo pipefail
-          if [[ "$AUTOMATION_EVENT_NAME" == "pull_request" ]]; then
-            git diff --name-only HEAD^1 HEAD | python3 scripts/automation/run_tests.py --paths-stdin
+          if [[ -n "${AUTOMATION_MODULES:-}" && "$AUTOMATION_MODULES" != "all" ]]; then
+            python3 scripts/automation/run_tests.py --modules "$AUTOMATION_MODULES"
           else
             python3 scripts/automation/run_tests.py
           fi
