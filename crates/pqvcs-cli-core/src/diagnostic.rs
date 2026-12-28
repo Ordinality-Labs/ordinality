@@ -394,6 +394,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             "the agent run's delegation is not valid now",
             "start a new 'ord agent' session with a fresh delegation window",
         ),
+        CliError::AgentRunBoundary(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "agents can only undo or restore operations within their active run; use 'ord agent rollback --to-start' or 'ord agent checkpoint list'",
+        ),
         CliError::AgentTimeout {
             limit,
             reason,
