@@ -95,6 +95,9 @@ pub struct PullArgs {
     /// Show what pull would change without fetching or modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
+    #[arg(long = "no-reuse-resolutions")]
+    pub no_reuse_resolutions: bool,
     /// Remote name to fetch from (defaults to the current branch's configured remote or `origin`).
     pub remote: Option<String>,
     /// Remote branch name to integrate (defaults to the current branch's upstream branch or remote trunk).
@@ -499,6 +502,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                     abort: false,
                     force: args.force,
                     dry_run: false,
+                    no_reuse_resolutions: args.no_reuse_resolutions,
                 },
                 &sub_ctx,
             )?;
@@ -706,6 +710,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                     abort: false,
                     force: args.force,
                     dry_run: false,
+                    no_reuse_resolutions: args.no_reuse_resolutions,
                 },
                 &sub_ctx,
             )?;
@@ -797,6 +802,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                     rev_str.as_deref(),
                     &stack_names,
                     0,
+                    &[],
                     &[],
                     &[],
                 );

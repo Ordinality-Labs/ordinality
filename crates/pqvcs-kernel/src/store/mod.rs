@@ -5,49 +5,74 @@
 //! operation (Requirement 3.6).
 
 mod batch_pool;
+#[cfg(feature = "storage")]
 #[doc(hidden)]
 pub mod fs;
 #[doc(hidden)]
 pub mod memory;
+#[cfg(feature = "storage")]
 #[doc(hidden)]
 pub mod pack;
+#[cfg(feature = "storage")]
 #[doc(hidden)]
 pub mod pack_cache;
 mod pool;
+#[cfg(feature = "storage")]
 mod zstd_codec;
 
 #[doc(hidden)]
 pub use batch_pool::StoreBatchPool;
+#[cfg(feature = "storage")]
 pub use fs::{
     decode_loose_object_bytes, decode_loose_sha384_bytes, decode_loose_sha384_hex,
     materialize_decoded_sha384_dir, CleanupStats, FsStore, FsStoreBatch, LooseObjectStats,
     PackConsolidationSummary,
 };
 pub use memory::MemoryStore;
+#[cfg(feature = "storage")]
 pub use pack::{PackFileInfo, PackIndexIssue, PackIndexIssueKind, PackSummary};
+#[cfg(feature = "storage")]
 pub use pack_cache::PackIndexSnapshot;
 #[doc(hidden)]
 pub use pool::BatchWorkerPool;
 
 use std::ffi::OsStr;
+use std::io;
 use std::num::NonZeroUsize;
 
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::check_object;
 
+/// Store chunks are at most 16 MiB; metadata can describe much larger trees.
+#[doc(hidden)]
+pub const MAX_OBJECT_LEN: u64 = 256 << 20;
+
+pub(crate) fn object_too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
+}
+
+pub(crate) fn check_object_len(len: u64) -> io::Result<()> {
+    if len > MAX_OBJECT_LEN {
+        return Err(object_too_large());
+    }
+    Ok(())
+}
+
 /// Compresses bytes using the thread-local fast (level 1) Zstandard
 /// compressor with an embedded frame content checksum.
+#[cfg(feature = "storage")]
 #[doc(hidden)]
-pub fn compress_zstd_fast(data: &[u8]) -> std::io::Result<Vec<u8>> {
+pub fn compress_zstd_fast(data: &[u8]) -> io::Result<Vec<u8>> {
     zstd_codec::compress_fast_checksummed(data)
 }
 
 /// Decompresses a Zstandard frame into an exact-size output buffer bounded by
-/// [`fs::MAX_OBJECT_LEN`], rejecting truncated frames, trailing bytes, or
+/// [`MAX_OBJECT_LEN`], rejecting truncated frames, trailing bytes, or
 /// length mismatches.
+#[cfg(feature = "storage")]
 #[doc(hidden)]
-pub fn decompress_zstd_exact(compressed: &[u8], expected_len: usize) -> std::io::Result<Vec<u8>> {
+pub fn decompress_zstd_exact(compressed: &[u8], expected_len: usize) -> io::Result<Vec<u8>> {
     zstd_codec::decompress_exact_io(compressed, expected_len)
 }
 
@@ -68,8 +93,8 @@ impl PreparedObject {
     /// Validates canonical object bytes (length bound and framing) and computes
     /// their [`ObjectId`] under `alg`.
     pub fn prepare(alg: HashAlgorithm, bytes: Vec<u8>) -> Result<Self, KernelError> {
-        let len = u64::try_from(bytes.len()).map_err(|_| fs::object_too_large())?;
-        fs::check_object_len(len)?;
+        let len = u64::try_from(bytes.len()).map_err(|_| object_too_large())?;
+        check_object_len(len)?;
         check_object(&bytes)?;
         let id = ObjectId::of_encoded(alg, &bytes);
         Ok(Self { id, bytes })

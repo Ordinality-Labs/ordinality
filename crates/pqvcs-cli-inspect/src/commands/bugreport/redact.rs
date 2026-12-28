@@ -27,7 +27,7 @@ pub(crate) fn redact_text(input: &str, extra_paths: &[PathBuf]) -> String {
     }
 
     // 2. Redact explicit PQVCS_KEY_DIR path if configured.
-    if let Ok(key_dir) = std::env::var("PQVCS_KEY_DIR") {
+    if let Ok(key_dir) = pqvcs_cli_core::env::var("PQVCS_KEY_DIR") {
         let trimmed = key_dir.trim_end_matches(['/', '\\']);
         if !trimmed.is_empty() && trimmed != "/" {
             out = out.replace(trimmed, "<KEY_DIR>");
@@ -40,7 +40,7 @@ pub(crate) fn redact_text(input: &str, extra_paths: &[PathBuf]) -> String {
 
     // 3. Redact current environment home directories.
     for var in ["HOME", "USERPROFILE"] {
-        if let Ok(home) = std::env::var(var)
+        if let Ok(home) = pqvcs_cli_core::env::var(var)
             && !home.is_empty()
             && home != "/"
         {

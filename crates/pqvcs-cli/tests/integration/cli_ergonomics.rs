@@ -4,14 +4,14 @@
 
 use std::fs;
 
-use pqvcs_cli_test_support::git::{git, init_git, isolate_git};
+use pqvcs_cli_test_support::git::{git, init_git, run_ord_in_process};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 #[test]
 fn typo_hints_exit_2_and_suggest_similar_commands_and_flags() {
-    let ord = OrdHarness::new("ergonomics-typos");
+    let ord = OrdHarness::shared("ergonomics-typos");
 
-    let subcmd = ord.run(["stauts"]);
+    let subcmd = ord.run_in_process(["stauts"]);
     assert_eq!(subcmd.status.code(), Some(2));
     let subcmd_err = stderr(&subcmd);
     assert!(
@@ -19,7 +19,7 @@ fn typo_hints_exit_2_and_suggest_similar_commands_and_flags() {
         "expected `ord stauts` to suggest `status`, got:\n{subcmd_err}"
     );
 
-    let flag = ord.run(["status", "--jsno"]);
+    let flag = ord.run_in_process(["status", "--jsno"]);
     assert_eq!(flag.status.code(), Some(2));
     let flag_err = stderr(&flag);
     assert!(
@@ -30,7 +30,7 @@ fn typo_hints_exit_2_and_suggest_similar_commands_and_flags() {
 
 #[test]
 fn completions_generates_scripts_outside_repository() {
-    let ord = OrdHarness::new("ergonomics-completions");
+    let ord = OrdHarness::shared("ergonomics-completions");
 
     // Full four-shell coverage lives in cli_presentation.rs; all shells share
     // one repository-independent code path, so spawn a single binary here to
@@ -59,10 +59,10 @@ fn completions_generates_scripts_outside_repository() {
 
 #[test]
 fn doctor_works_outside_and_inside_repository_in_text_and_json() {
-    let ord = OrdHarness::new("ergonomics-doctor");
+    let ord = OrdHarness::shared("ergonomics-doctor");
 
     // Outside a repository: text output.
-    let outside_text = ord.run(["doctor"]);
+    let outside_text = ord.run_in_process(["doctor"]);
     assert_eq!(
         outside_text.status.code(),
         Some(0),
@@ -84,7 +84,7 @@ fn doctor_works_outside_and_inside_repository_in_text_and_json() {
     }
 
     // Outside a repository: JSON output.
-    let outside_json = ord.run(["doctor", "--json"]);
+    let outside_json = ord.run_in_process(["doctor", "--json"]);
     assert_eq!(
         outside_json.status.code(),
         Some(0),
@@ -101,10 +101,10 @@ fn doctor_works_outside_and_inside_repository_in_text_and_json() {
     );
 
     // Initialize a repository and re-run doctor.
-    let init = ord.run(["init", "--no-git"]);
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let inside_text = ord.run(["doctor"]);
+    let inside_text = ord.run_in_process(["doctor"]);
     assert_eq!(
         inside_text.status.code(),
         Some(0),
@@ -117,7 +117,7 @@ fn doctor_works_outside_and_inside_repository_in_text_and_json() {
         "expected healthy repository report:\n{inside_str}"
     );
 
-    let inside_json = ord.run(["doctor", "--json"]);
+    let inside_json = ord.run_in_process(["doctor", "--json"]);
     assert_eq!(
         inside_json.status.code(),
         Some(0),
@@ -136,9 +136,9 @@ fn doctor_works_outside_and_inside_repository_in_text_and_json() {
 
 #[test]
 fn global_quiet_and_verbose_flags_work_and_conflict() {
-    let ord = OrdHarness::new("ergonomics-verbosity");
+    let ord = OrdHarness::shared("ergonomics-verbosity");
 
-    let quiet_ver = ord.run(["--quiet", "version"]);
+    let quiet_ver = ord.run_in_process(["--quiet", "version"]);
     assert_eq!(quiet_ver.status.code(), Some(0), "{}", stderr(&quiet_ver));
     assert!(
         quiet_ver.stdout.is_empty(),
@@ -147,7 +147,7 @@ fn global_quiet_and_verbose_flags_work_and_conflict() {
     );
     assert!(quiet_ver.stderr.is_empty());
 
-    let verbose_ver = ord.run(["--verbose", "version"]);
+    let verbose_ver = ord.run_in_process(["--verbose", "version"]);
     assert_eq!(
         verbose_ver.status.code(),
         Some(0),
@@ -161,10 +161,10 @@ fn global_quiet_and_verbose_flags_work_and_conflict() {
         stderr(&verbose_ver)
     );
 
-    let conflict = ord.run(["--quiet", "--verbose", "version"]);
+    let conflict = ord.run_in_process(["--quiet", "--verbose", "version"]);
     assert_eq!(conflict.status.code(), Some(2));
 
-    let quiet_init = ord.run(["-q", "init", "--no-git"]);
+    let quiet_init = ord.run_in_process(["-q", "init", "--no-git"]);
     assert_eq!(quiet_init.status.code(), Some(0), "{}", stderr(&quiet_init));
     assert!(
         quiet_init.stdout.is_empty(),
@@ -172,7 +172,7 @@ fn global_quiet_and_verbose_flags_work_and_conflict() {
         stdout(&quiet_init)
     );
 
-    let verbose_doctor = ord.run(["-v", "doctor"]);
+    let verbose_doctor = ord.run_in_process(["-v", "doctor"]);
     assert_eq!(
         verbose_doctor.status.code(),
         Some(0),
@@ -188,26 +188,26 @@ fn global_quiet_and_verbose_flags_work_and_conflict() {
 
 #[test]
 fn config_supports_user_name_and_user_email_and_blocks_builtin_alias_shadowing() {
-    let ord = OrdHarness::new("ergonomics-user-prefs");
-    let init = ord.run(["init", "--no-git"]);
+    let ord = OrdHarness::shared("ergonomics-user-prefs");
+    let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let set_name = ord.run(["config", "set", "user.name", "Ada Lovelace"]);
+    let set_name = ord.run_in_process(["config", "set", "user.name", "Ada Lovelace"]);
     assert_eq!(set_name.status.code(), Some(0), "{}", stderr(&set_name));
-    let set_email = ord.run(["config", "set", "user.email", "ada@example.com"]);
+    let set_email = ord.run_in_process(["config", "set", "user.email", "ada@example.com"]);
     assert_eq!(set_email.status.code(), Some(0), "{}", stderr(&set_email));
 
-    let get_name = ord.run(["config", "get", "user.name"]);
+    let get_name = ord.run_in_process(["config", "get", "user.name"]);
     assert_eq!(get_name.status.code(), Some(0), "{}", stderr(&get_name));
     assert_eq!(stdout(&get_name).trim(), "Ada Lovelace");
 
-    let get_email = ord.run(["config", "get", "user.email"]);
+    let get_email = ord.run_in_process(["config", "get", "user.email"]);
     assert_eq!(get_email.status.code(), Some(0), "{}", stderr(&get_email));
     assert_eq!(stdout(&get_email).trim(), "ada@example.com");
 
     // Built-in commands `completions` and `doctor` cannot be shadowed by aliases.
     for builtin in ["completions", "doctor"] {
-        let shadow = ord.run(["config", "set", &format!("alias.{builtin}"), "status"]);
+        let shadow = ord.run_in_process(["config", "set", &format!("alias.{builtin}"), "status"]);
         assert_eq!(
             shadow.status.code(),
             Some(1),
@@ -219,69 +219,64 @@ fn config_supports_user_name_and_user_email_and_blocks_builtin_alias_shadowing()
 #[test]
 fn init_imports_git_identity_and_respects_no_git_and_global_precedence() {
     // Case 1: Normal colocated init imports Git user.name and user.email.
-    let ord = OrdHarness::new("ergonomics-init-git-id");
+    let ord = OrdHarness::shared("ergonomics-init-git-id");
     init_git(&ord, "false");
     let _ = git(&ord, ["config", "user.name", "Grace Hopper"]);
     let _ = git(&ord, ["config", "user.email", "grace@example.com"]);
 
-    let mut init_cmd = ord.command(["init"]);
-    isolate_git(&mut init_cmd, &ord);
-    let init = init_cmd.output().unwrap();
+    let init = run_ord_in_process(&ord, &["init"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let name = ord.run(["config", "get", "--local", "user.name"]);
+    let name = ord.run_in_process(["config", "get", "--local", "user.name"]);
     assert_eq!(name.status.code(), Some(0), "{}", stderr(&name));
     assert_eq!(stdout(&name).trim(), "Grace Hopper");
 
-    let email = ord.run(["config", "get", "--local", "user.email"]);
+    let email = ord.run_in_process(["config", "get", "--local", "user.email"]);
     assert_eq!(email.status.code(), Some(0), "{}", stderr(&email));
     assert_eq!(stdout(&email).trim(), "grace@example.com");
 
     // Case 2: --no-git skips Git identity import even if a Git repo exists.
-    let no_git_ord = OrdHarness::new("ergonomics-init-no-git-id");
+    let no_git_ord = OrdHarness::shared("ergonomics-init-no-git-id");
     init_git(&no_git_ord, "false");
     let _ = git(&no_git_ord, ["config", "user.name", "Should Not Import"]);
     let _ = git(&no_git_ord, ["config", "user.email", "skip@example.com"]);
 
-    let mut init_no_git = no_git_ord.command(["init", "--no-git"]);
-    isolate_git(&mut init_no_git, &no_git_ord);
-    let out = init_no_git.output().unwrap();
+    let out = run_ord_in_process(&no_git_ord, &["init", "--no-git"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(
         no_git_ord
-            .run(["config", "get", "--local", "user.name"])
+            .run_in_process(["config", "get", "--local", "user.name"])
             .status
             .code(),
         Some(1)
     );
 
     // Case 3: Existing user-global user.name is preserved while unset user.email is imported.
-    let global_ord = OrdHarness::new("ergonomics-init-global-pref");
+    let global_ord = OrdHarness::shared("ergonomics-init-global-pref");
     init_git(&global_ord, "false");
     let _ = git(&global_ord, ["config", "user.name", "Git Name"]);
     let _ = git(&global_ord, ["config", "user.email", "git@example.com"]);
 
-    let set_global = global_ord.run(["config", "set", "--global", "user.name", "Global Name"]);
+    let set_global =
+        global_ord.run_in_process(["config", "set", "--global", "user.name", "Global Name"]);
     assert_eq!(set_global.status.code(), Some(0), "{}", stderr(&set_global));
 
-    let mut init_global = global_ord.command(["init"]);
-    isolate_git(&mut init_global, &global_ord);
-    let out = init_global.output().unwrap();
+    let out = run_ord_in_process(&global_ord, &["init"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 
     // Effective user.name stays Global Name and is NOT written to local preferences.
-    let eff_name = global_ord.run(["config", "get", "user.name"]);
+    let eff_name = global_ord.run_in_process(["config", "get", "user.name"]);
     assert_eq!(eff_name.status.code(), Some(0), "{}", stderr(&eff_name));
     assert_eq!(stdout(&eff_name).trim(), "Global Name");
     assert_eq!(
         global_ord
-            .run(["config", "get", "--local", "user.name"])
+            .run_in_process(["config", "get", "--local", "user.name"])
             .status
             .code(),
         Some(1)
     );
     // Unset user.email IS imported locally.
-    let local_email = global_ord.run(["config", "get", "--local", "user.email"]);
+    let local_email = global_ord.run_in_process(["config", "get", "--local", "user.email"]);
     assert_eq!(
         local_email.status.code(),
         Some(0),
@@ -294,7 +289,7 @@ fn init_imports_git_identity_and_respects_no_git_and_global_precedence() {
 #[cfg(unix)]
 #[test]
 fn init_skips_non_utf8_git_identity_with_warning_without_failing() {
-    let ord = OrdHarness::new("ergonomics-init-non-utf8-git-id");
+    let ord = OrdHarness::shared("ergonomics-init-non-utf8-git-id");
     init_git(&ord, "false");
     let _ = git(&ord, ["config", "user.email", "valid@example.com"]);
 
@@ -304,9 +299,7 @@ fn init_skips_non_utf8_git_identity_with_warning_without_failing() {
     bytes.extend_from_slice(b"\n[user]\n\tname = bad-\xff-name\n");
     fs::write(&git_config_path, bytes).unwrap();
 
-    let mut init_cmd = ord.command(["init"]);
-    isolate_git(&mut init_cmd, &ord);
-    let init = init_cmd.output().unwrap();
+    let init = run_ord_in_process(&ord, &["init"]);
     assert_eq!(
         init.status.code(),
         Some(0),
@@ -321,42 +314,51 @@ fn init_skips_non_utf8_git_identity_with_warning_without_failing() {
 
     // user.name was skipped, but valid UTF-8 user.email was imported.
     assert_eq!(
-        ord.run(["config", "get", "--local", "user.name"])
+        ord.run_in_process(["config", "get", "--local", "user.name"])
             .status
             .code(),
         Some(1)
     );
-    let email = ord.run(["config", "get", "--local", "user.email"]);
+    let email = ord.run_in_process(["config", "get", "--local", "user.email"]);
     assert_eq!(email.status.code(), Some(0), "{}", stderr(&email));
     assert_eq!(stdout(&email).trim(), "valid@example.com");
 }
 
 fn run_dynamic_complete(ord: &OrdHarness, shell: &str, words: &[&str]) -> std::process::Output {
+    use std::ffi::OsStr;
+
     let mut args = vec!["--"];
     args.extend_from_slice(words);
     let index = words.len().saturating_sub(1).to_string();
-    let mut cmd = ord.command(&args);
-    cmd.env("COMPLETE", shell)
-        .env("_CLAP_COMPLETE_INDEX", &index)
-        .env("_CLAP_IFS", "\n");
-    cmd.output().unwrap()
+    ord.run_in_process_with_env(
+        &ord.work(),
+        &args,
+        &[
+            ("COMPLETE", Some(OsStr::new(shell))),
+            ("_CLAP_COMPLETE_INDEX", Some(OsStr::new(&index))),
+            ("_CLAP_IFS", Some(OsStr::new("\n"))),
+        ],
+    )
 }
 
 #[test]
 fn dynamic_completion_returns_live_repo_candidates_across_shells() {
     use pqvcs_cli_test_support::run_ok;
-    let ord = OrdHarness::new("ergonomics-dynamic-complete-live");
-    run_ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("ergonomics-dynamic-complete-live");
+    run_ok(ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("notes.txt"), b"hello completion\n").unwrap();
-    run_ok(ord.run(["save", "-m", "dynamic completion change"]), "save");
     run_ok(
-        ord.run(["branch", "create", "feature/tab-complete"]),
+        ord.run_in_process(["save", "-m", "dynamic completion change"]),
+        "save",
+    );
+    run_ok(
+        ord.run_in_process(["branch", "create", "feature/tab-complete"]),
         "branch create",
     );
-    run_ok(ord.run(["tag", "set", "v2.1.0"]), "tag set");
+    run_ok(ord.run_in_process(["tag", "set", "v2.1.0"]), "tag set");
     let ws_dir = ord.dir().join("ws-alpha-dir");
     run_ok(
-        ord.run([
+        ord.run_in_process([
             "workspace",
             "add",
             ws_dir.to_str().unwrap(),
@@ -432,7 +434,7 @@ fn dynamic_completion_returns_live_repo_candidates_across_shells() {
 
 #[test]
 fn dynamic_completion_outside_repo_completes_static_and_global_config_keys() {
-    let ord = OrdHarness::new("ergonomics-dynamic-complete-outside");
+    let ord = OrdHarness::shared("ergonomics-dynamic-complete-outside");
 
     let sub = run_dynamic_complete(&ord, "fish", &["ord", "st"]);
     assert_eq!(sub.status.code(), Some(0));
@@ -459,11 +461,14 @@ fn dynamic_completion_outside_repo_completes_static_and_global_config_keys() {
 #[test]
 fn dynamic_completion_returns_cleanly_under_active_write_lock() {
     use pqvcs_cli_test_support::run_ok;
-    let ord = OrdHarness::new("ergonomics-dynamic-complete-locked");
-    run_ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("ergonomics-dynamic-complete-locked");
+    run_ok(ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("a.txt"), b"locked\n").unwrap();
-    run_ok(ord.run(["save", "-m", "locked commit"]), "save");
-    run_ok(ord.run(["branch", "create", "locked-branch"]), "branch");
+    run_ok(ord.run_in_process(["save", "-m", "locked commit"]), "save");
+    run_ok(
+        ord.run_in_process(["branch", "create", "locked-branch"]),
+        "branch",
+    );
 
     let lock_path = ord.work().join(".ord").join("lock");
     let lock_file = fs::OpenOptions::new()
@@ -494,23 +499,28 @@ fn dynamic_completion_returns_cleanly_under_active_write_lock() {
 #[test]
 fn dynamic_completion_scoped_factory_handles_registration_aliases_help_and_stashes() {
     use pqvcs_cli_test_support::run_ok;
-    let ord = OrdHarness::new("ergonomics-dynamic-complete-scoped");
-    run_ok(ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("ergonomics-dynamic-complete-scoped");
+    run_ok(ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("file.txt"), b"base\n").unwrap();
-    run_ok(ord.run(["save", "-m", "base commit"]), "save");
+    run_ok(ord.run_in_process(["save", "-m", "base commit"]), "save");
     run_ok(
-        ord.run(["branch", "create", "feature/alias-test"]),
+        ord.run_in_process(["branch", "create", "feature/alias-test"]),
         "branch",
     );
     fs::write(ord.work().join("file.txt"), b"stashed edit\n").unwrap();
-    run_ok(ord.run(["stash", "push", "-m", "wip-stash"]), "stash push");
+    run_ok(
+        ord.run_in_process(["stash", "push", "-m", "wip-stash"]),
+        "stash push",
+    );
 
     for shell in ["bash", "zsh", "fish", "powershell"] {
         // Dynamic registration without `--` separator.
         let empty: &[&str] = &[];
-        let mut reg_cmd = ord.command(empty);
-        reg_cmd.env("COMPLETE", shell);
-        let reg = reg_cmd.output().unwrap();
+        let reg = ord.run_in_process_with_env(
+            &ord.work(),
+            empty,
+            &[("COMPLETE", Some(std::ffi::OsStr::new(shell)))],
+        );
         assert_eq!(reg.status.code(), Some(0), "{shell}: {}", stderr(&reg));
         assert!(reg.stderr.is_empty(), "{shell} registration stderr");
         let reg_out = stdout(&reg);
