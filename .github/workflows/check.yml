@@ -1223,6 +1223,11 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p pqvcs-sign --features https-transport --lib --test integration
+      - name: Test pkcs11 (--features pkcs11)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p pqvcs-platform-signers -p pqvcs-keystore -p pqvcs-sign --features pkcs11 --lib --tests
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -5058,6 +5063,12 @@ jobs:
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-sign --features https-transport --lib --test integration >> "$CARGO_ACTIVE_UNITS_FILE"
           fi
+      - name: Test pkcs11 (--features pkcs11)
+        run: |
+          cargo nextest run --locked --profile ci -p pqvcs-platform-signers -p pqvcs-keystore -p pqvcs-sign --features pkcs11 --lib --tests
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-platform-signers -p pqvcs-keystore -p pqvcs-sign --features pkcs11 --lib --tests >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
@@ -5167,9 +5178,11 @@ jobs:
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
             cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo clippy --locked -p pqvcs-platform-signers -p pqvcs-keystore -p pqvcs-sign --features pkcs11 --lib --bins --tests --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
           else
             cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples -- -D warnings
             cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
+            cargo clippy --locked -p pqvcs-platform-signers -p pqvcs-keystore -p pqvcs-sign --features pkcs11 --lib --bins --tests -- -D warnings
           fi
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
