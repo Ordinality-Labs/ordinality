@@ -18,6 +18,8 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "linux_build",
         "linux_static",
         "linux_secondary",
+        "linux_ord_tui",
+        "linux_vscode_extension",
         "windows_build",
         "windows_static",
         "windows_e5",
@@ -50,11 +52,15 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
             )
             if job_name == "linux_static":
                 expected_mtime_if = (
-                    "if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
+                    "if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
             elif job_name == "windows_e5":
                 expected_mtime_if = (
                     "if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
+                )
+            elif job_name in ("linux_ord_tui", "linux_vscode_extension"):
+                expected_mtime_if = (
+                    "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
             test_case.assertIn(expected_mtime_if, step_body)
             if job_name in windows_jobs:
@@ -184,6 +190,8 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "linux_build",
         "linux_static",
         "linux_secondary",
+        "linux_ord_tui",
+        "linux_vscode_extension",
         "windows_build",
         "windows_static",
         "windows_e5",
@@ -194,7 +202,12 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "macos_clippy",
         "macos_secondary",
     }
-    expected_save_jobs = expected_restore_jobs - {"windows_pr_core_build", "windows_e5"}
+    expected_save_jobs = expected_restore_jobs - {
+        "windows_pr_core_build",
+        "windows_e5",
+        "linux_ord_tui",
+        "linux_vscode_extension",
+    }
     expected_cache_key_prefix_jobs = {
         "linux_build",
         "windows_build",
@@ -490,3 +503,111 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "cargo test --workspace",
     ):
         test_case.assertNotIn(forbidden, tier4_body)
+
+
+def assert_visual_tools_cache_and_ci_tools_contract(
+    test_case: unittest.TestCase,
+    extract_steps,
+) -> None:
+    """Verify linux_ord_tui and linux_vscode_extension setup-ci-tools, mold, sccache, and target caches."""
+    check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+
+    def _job_body(name: str) -> str:
+        match = re.search(
+            rf"^  {re.escape(name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            check_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        test_case.assertIsNotNone(match, f"missing job {name} in check.yml")
+        assert match is not None
+        return match.group(1)
+
+    fallback_guard = "needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'"
+
+    for job_name in ("linux_ord_tui", "linux_vscode_extension"):
+        with test_case.subTest(job=job_name):
+            body = _job_body(job_name)
+            test_case.assertIn("uses: ./actions/setup-ci-tools", body)
+            test_case.assertIn("run: scripts/sccache-probe.sh", body)
+            test_case.assertLess(
+                body.index("uses: ./actions/setup-ci-tools"),
+                body.index("run: scripts/sccache-probe.sh"),
+                f"{job_name} must run ./actions/setup-ci-tools before scripts/sccache-probe.sh",
+            )
+            test_case.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold", body)
+            test_case.assertIn("- name: Restore target cache", body)
+            test_case.assertIn("- name: Restore source mtimes from target cache", body)
+            test_case.assertNotIn("- name: Save target cache", body)
+            test_case.assertLess(
+                body.index("- name: Restore AWS-LC static prefix"),
+                body.index("- name: Restore target cache"),
+            )
+            test_case.assertLess(
+                body.index("- name: Restore target cache"),
+                body.index("- name: Restore source mtimes from target cache"),
+            )
+            test_case.assertLess(
+                body.index("- name: Restore source mtimes from target cache"),
+                body.index("- name: Build ord CLI binary"),
+            )
+            test_case.assertIn("run: sccache --show-stats", body)
+
+    ord_tui_body = _job_body("linux_ord_tui")
+    ord_tui_steps = extract_steps(ord_tui_body)
+    tui_restore = [s for s in ord_tui_steps if s.name == "Restore ord-tui target cache"]
+    tui_save = [s for s in ord_tui_steps if s.name == "Save ord-tui target cache"]
+    test_case.assertEqual(len(tui_restore), 1)
+    test_case.assertEqual(len(tui_save), 1)
+    tui_key = tui_restore[0].with_inputs.get("key", "")
+    test_case.assertTrue(tui_key.startswith("ord-tui-target-${{ runner.os }}-${{ runner.arch }}-"))
+    test_case.assertNotIn("awslc", tui_key)
+    for token in (
+        "hashFiles('rust-toolchain.toml')",
+        "hashFiles('.cargo/config.toml')",
+        "hashFiles('sidecars/ord-tui/Cargo.lock')",
+        "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')",
+        "hashFiles('sidecars/ord-tui/Cargo.toml')",
+        "needs.scope.outputs.cache_bucket",
+    ):
+        test_case.assertIn(token, tui_key)
+    test_case.assertEqual(
+        tui_save[0].with_inputs.get("key"),
+        "${{ steps.ord_tui_target_cache.outputs.cache-primary-key }}",
+    )
+    test_case.assertIn("if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''", ord_tui_body)
+    test_case.assertIn("--restore-mtimes --target sidecars/ord-tui/target --repo .", ord_tui_body)
+    test_case.assertIn("--prepare --target sidecars/ord-tui/target --marker", ord_tui_body)
+    test_case.assertIn("--target sidecars/ord-tui/target --repo . --marker", ord_tui_body)
+    test_case.assertIn(
+        "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'",
+        ord_tui_body,
+    )
+
+    vscode_body = _job_body("linux_vscode_extension")
+    for step_name in (
+        "Setup pinned Rust toolchain",
+        "Setup CI tools",
+        "Export GitHub Actions cache env",
+        "Configure sccache",
+        "Cache Cargo registry and tools",
+        "Configure mold",
+        "Restore AWS-LC static prefix",
+        "Restore target cache",
+        "Restore source mtimes from target cache",
+        "Build ord CLI binary",
+    ):
+        step_match = re.search(
+            rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)",
+            vscode_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        test_case.assertIsNotNone(step_match, f"missing step {step_name} in linux_vscode_extension")
+        assert step_match is not None
+        test_case.assertIn(
+            fallback_guard,
+            step_match.group(1),
+            f"{step_name} in linux_vscode_extension must be gated on {fallback_guard}",
+        )
+
+    prune_body = _job_body("prune_target_caches")
+    test_case.assertIn("linux_ord_tui", prune_body)

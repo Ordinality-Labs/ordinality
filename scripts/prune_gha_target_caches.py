@@ -13,6 +13,7 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
   - `cargo-deny-advisory-db-<os>-<arch>-*`
   - `sentry-sidecar`: `sentry-sidecar-target-<os>-<arch>-*` and
     `sentry-sidecar-cargo-registry-<os>-<arch>-*`
+  - `ord-tui-target-<os>-<arch>-*`
   - `aws-lc-prefix-[v<N>-]<os>-<arch>-<version>-*`
   - `sccache-gha-<os>-<arch>-*` (age-only expiration + LRU cap)
   - `index-<scope>-<version>*` (`buildkit-index`: Docker Buildx GHA manifest index keys; purged when `--buildkit-max-mib 0` [default], otherwise deduplicated per scope)
@@ -37,7 +38,7 @@ Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
 on `refs/heads/main` are never modified.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 2560] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
 """
 
 from __future__ import annotations
@@ -68,6 +69,10 @@ ACTION_BUILD_KEY_RE = re.compile(
 ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
 SENTRY_SIDECAR_KEY_RE = re.compile(
     r"^(sentry-sidecar-(?:target|cargo-registry-packed|cargo-registry)-(?:Linux|Windows|macOS)-[^-]+)-",
+    re.IGNORECASE,
+)
+ORD_TUI_TARGET_KEY_RE = re.compile(
+    r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-",
     re.IGNORECASE,
 )
 AWS_LC_PREFIX_KEY_RE = re.compile(
@@ -103,6 +108,7 @@ FAMILY_ORDER = (
     "action-build",
     "cargo-deny-advisory-db",
     "sentry-sidecar",
+    "ord-tui-target",
     "aws-lc-prefix",
     "sccache-gha",
     "buildkit-index",
@@ -174,6 +180,9 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith(("sentry-sidecar-target-", "sentry-sidecar-cargo-registry-")):
         match = SENTRY_SIDECAR_KEY_RE.match(cache_key)
         return ("sentry-sidecar", match.group(1)) if match else None
+    if cache_key.startswith("ord-tui-target-"):
+        match = ORD_TUI_TARGET_KEY_RE.match(cache_key)
+        return ("ord-tui-target", match.group(1)) if match else None
     if cache_key.startswith("aws-lc-prefix-"):
         match = AWS_LC_PREFIX_KEY_RE.match(cache_key)
         return ("aws-lc-prefix", f"aws-lc-prefix-{match.group(1)}-{match.group(2)}") if match else None
@@ -258,7 +267,7 @@ def plan_cache_pruning(
     target_ref: str = "refs/heads/main",
     keep: int = 1,
     main_max_age_days: int = 5,
-    sccache_max_mib: int = 2560,
+    sccache_max_mib: int = 512,
     buildkit_max_mib: int = 0,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
@@ -488,7 +497,7 @@ def select_superseded_caches(
     target_ref: str = "refs/heads/main",
     keep: int = 1,
     main_max_age_days: int = 5,
-    sccache_max_mib: int = 2560,
+    sccache_max_mib: int = 512,
     buildkit_max_mib: int = 0,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
@@ -691,7 +700,7 @@ def main(argv: list[str]) -> int:
             "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, "
             "codeql-rust-target-*, ord-verify-proof-build-*, pqvcs-sign-build-*, "
             "pqvcs-build-firewall-*, cargo-deny-advisory-db-*, sentry-sidecar-target-*, "
-            "sentry-sidecar-cargo-registry-*, aws-lc-prefix-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
+            "sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
             "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
@@ -728,8 +737,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--sccache-max-mib",
         type=int,
-        default=2560,
-        help="Maximum retained MiB for target-ref sccache/ caches after age expiry (0 to disable; default: 2560).",
+        default=512,
+        help="Maximum retained MiB for target-ref sccache/ caches after age expiry (0 to disable; default: 512).",
     )
     parser.add_argument(
         "--buildkit-max-mib",

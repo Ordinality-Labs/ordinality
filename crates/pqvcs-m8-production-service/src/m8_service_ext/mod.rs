@@ -1,9 +1,10 @@
+use std::net::SocketAddr;
 use std::path::Path;
 
 use pqvcs_hosted_service::admission::{
     FixtureControlDomain, ScopedServiceAdmission, SignedRevisionInputs,
 };
-use pqvcs_hosted_service::license::{LicenseError, LicenseGate};
+use pqvcs_hosted_service::license::{DeploymentMode, LicenseError, LicenseGate};
 use serde_json::Value;
 
 pub mod w3_life_exit;
@@ -19,24 +20,37 @@ mod license_tests;
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn parse_deployment_mode(config: &Value) -> Result<bool, String> {
-    let self_hosted_appliance = match config.get("deploymentMode") {
-        None => false,
-        Some(value) => match value.as_str() {
-            Some("m8-local") => false,
-            Some("self-hosted-single-tenant") => true,
-            _ => {
+pub(crate) fn parse_deployment_mode(config: &Value) -> Result<DeploymentMode, String> {
+    let mode = match config.get("deploymentMode") {
+        None => DeploymentMode::M8Local,
+        Some(value) => match value.as_str().and_then(DeploymentMode::parse) {
+            Some(parsed) => parsed,
+            None => {
                 return crate::fail(
                     "ERR_M8_SERVICE_CONFIG",
-                    "deploymentMode must be m8-local or self-hosted-single-tenant",
+                    "deploymentMode must be m8-local, self-hosted-single-tenant, or self-hosted-local-evaluation",
                 );
             }
         },
     };
-    if !self_hosted_appliance && !crate::boolean(config, "syntheticOnly")? {
+    if !mode.is_self_hosted() && !crate::boolean(config, "syntheticOnly")? {
         return crate::fail("ERR_M8_SERVICE_BOUNDARY", "syntheticOnly must remain true");
     }
-    Ok(self_hosted_appliance)
+    Ok(mode)
+}
+
+pub(crate) fn log_startup_mode(mode: DeploymentMode, bind: SocketAddr) {
+    if mode.is_local_evaluation() {
+        eprintln!(
+            "WARNING: pqvcs-m8-production-service starting in NON-PRODUCTION LOCAL EVALUATION MODE \
+             (deploymentMode={mode}) on {bind}; local issuer key accepted — NOT for production use"
+        );
+    } else if mode.requires_pinned_vendor_root() {
+        eprintln!(
+            "pqvcs-m8-production-service starting in production mode \
+             (deploymentMode={mode}) on {bind} (pinned vendor roots enforced)"
+        );
+    }
 }
 
 pub(crate) fn admit(
@@ -45,10 +59,20 @@ pub(crate) fn admit(
     base: &Path,
     config: &Value,
 ) -> Result<ScopedServiceAdmission, String> {
-    let self_hosted_appliance =
-        config.get("deploymentMode").and_then(Value::as_str) == Some("self-hosted-single-tenant");
+    let mode = match config.get("deploymentMode") {
+        None => DeploymentMode::M8Local,
+        Some(value) => match value.as_str().and_then(DeploymentMode::parse) {
+            Some(parsed) => parsed,
+            None => {
+                return crate::fail(
+                    "ERR_M8_SERVICE_CONFIG",
+                    "deploymentMode must be m8-local, self-hosted-single-tenant, or self-hosted-local-evaluation",
+                );
+            }
+        },
+    };
     let mut admission = ScopedServiceAdmission::isolated_fixture_control(inputs.clone(), domain);
-    if self_hosted_appliance || config.get("license").is_some() {
+    if mode.is_self_hosted() || config.get("license").is_some() {
         let license_gate = match config.get("license") {
             None => LicenseGate::missing(),
             Some(license_cfg) if license_cfg.is_object() => {
@@ -56,7 +80,7 @@ pub(crate) fn admit(
                 let issuer_rel = license_cfg
                     .get("issuerPublicKeyFile")
                     .and_then(Value::as_str);
-                if self_hosted_appliance {
+                if mode.requires_pinned_vendor_root() {
                     match license_rel {
                         Some(lic_rel) => match crate::resolve_path(base, lic_rel) {
                             Ok(license_path) => match issuer_rel {
