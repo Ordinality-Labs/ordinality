@@ -319,13 +319,26 @@ fn stderr_color_enabled() -> bool {
 }
 
 /// Formats an `ord: <text>` error line, highlighting the `ord:` prefix in bold
-/// red (`\x1b[1;31m`, matching `Style::conflict`) when `color` is true.
+/// red (`\x1b[1;31m`, matching `Style::conflict`) and any subsequent `hint: `
+/// label in bold cyan (`\x1b[1;36m`, matching `Style::hint`) when `color` is
+/// true.
 fn format_error_line(text: &str, color: bool) -> String {
-    if color {
-        format!("\x1b[1;31mord:\x1b[0m {text}")
-    } else {
-        format!("ord: {text}")
+    if !color {
+        return format!("ord: {text}");
     }
+    let mut lines = text.split('\n');
+    let first = lines.next().unwrap_or("");
+    let mut out = format!("\x1b[1;31mord:\x1b[0m {first}");
+    for line in lines {
+        out.push('\n');
+        if let Some(rest) = line.strip_prefix("hint: ") {
+            out.push_str("\x1b[1;36mhint:\x1b[0m ");
+            out.push_str(rest);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// Formats an `ord: warning: <text>` line, highlighting the `ord: warning:`
