@@ -563,7 +563,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/test_doc_honesty.py",
         )
         rust_coupled_static_script_paths = (
-            "scripts/check_fmt.py",
+            "scripts/check_fmt.py", "scripts/check_fmt_toml.py", "scripts/check_fmt_toml_test.py",
             "scripts/test_check_fmt.py",
             "scripts/prune-target-cache.py",
             "scripts/prune_target_cache_units.py",
@@ -664,7 +664,7 @@ class CiScopeWorkflowContractsTest(
             ".config/nextest.toml",
             ".config/nextest-archive-bins.txt",
             "actions/configure-windows-lld-link/action.yml",
-            "scripts/check_fmt.py",
+            "scripts/check_fmt.py", "scripts/check_fmt_toml.py", "scripts/check_fmt_toml_test.py",
             "scripts/test_check_fmt.py",
             "scripts/prune-target-cache.py",
             "scripts/prune_target_cache.py",

@@ -25,6 +25,11 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+try:
+    from scripts.check_fmt_toml import try_discover_explicit_rust_files_from_toml
+except ModuleNotFoundError:
+    from check_fmt_toml import try_discover_explicit_rust_files_from_toml
+
 DEFAULT_MAX_CMD_CHARS = 24_000
 PARITY_RECEIPT_SCHEMA_VERSION = 1
 _RUSTFMT_TIMING_RE = re.compile(
@@ -402,7 +407,20 @@ def discover_workspace_rust_files(
     paths: list[str] | None = None,
     metadata_path: Path | None = None,
 ) -> tuple[Path, dict[str, list[tuple[str, int]]]]:
-    """Load Cargo metadata and discover workspace `.rs` files grouped by edition."""
+    """Load Cargo metadata (or workspace TOML for explicit paths) and discover `.rs` files by edition."""
+    if paths and metadata_path is None:
+        fast_result = try_discover_explicit_rust_files_from_toml(
+            workspace_dir,
+            paths,
+            make_member=lambda name, edition, directory: MemberPackage(
+                name=name, edition=edition, directory=directory
+            ),
+            discover_files=lambda root, members, explicit: discover_rust_files(
+                root, members, paths=explicit
+            ),
+        )
+        if fast_result is not None:
+            return fast_result
     workspace_root, members = load_workspace_packages(
         workspace_dir, metadata_path=metadata_path
     )
@@ -919,12 +937,20 @@ def main(argv: list[str] | None = None) -> int:
             paths=args.paths or None,
             metadata_path=args.metadata_path,
         )
+        default_rustfmt = shutil.which("rustfmt") or "rustfmt"
         commands = build_rustfmt_commands(
             files_by_edition,
             workers=args.workers,
             max_cmd_chars=args.max_cmd_chars,
-            rustfmt_bin=resolve_rustfmt_binary(workspace_root),
+            rustfmt_bin=default_rustfmt,
         )
+        if len(commands) > 1:
+            commands = build_rustfmt_commands(
+                files_by_edition,
+                workers=args.workers,
+                max_cmd_chars=args.max_cmd_chars,
+                rustfmt_bin=resolve_rustfmt_binary(workspace_root),
+            )
         return run_rustfmt_checks(
             workspace_root,
             commands,

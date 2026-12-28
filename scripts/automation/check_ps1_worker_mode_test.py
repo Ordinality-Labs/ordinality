@@ -102,6 +102,9 @@ class CheckPs1WorkerModeMixin:
         self.assertIn("static checks (skipped; no existing changed files)", text)
         self.assertIn("skipped; outside fault closure", text)
         self.assertIn("skipped; outside no_default closure", text)
+        self.assertIn("M4_REVIEW=0", text)
+        self.assertIn("M4_REVIEW=1", text)
+        self.assertIn("worker: M4 review check (skipped; no M4 server changes)", text)
 
         worker_start = text.rindex("    if ($Worker) {\n")
         worker_end = text.index('    $runFormat = Test-StepEnabled "Format"', worker_start)
@@ -303,9 +306,10 @@ class CheckPs1WorkerModeMixin:
             )
             return proc, invocations
 
-        # 1. Scoped single-crate edit outside secondary closures.
+        # 1. Scoped single-crate edit outside secondary closures (M4 core crate runs review_check.py).
         proc, calls = run_worker("crates/pqvcs-server-ops/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("worker: M4 review check (skipped; no M4 server changes)", proc.stdout)
         self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
         self.assertTrue(
             any(
@@ -329,9 +333,10 @@ class CheckPs1WorkerModeMixin:
         self.assertFalse(any("fault-injection" in c for c in calls), calls)
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
-        # 2. Edit in pqvcs-kernel triggers both secondary Clippy passes (narrowed 3-crate Pass 3).
+        # 2. Edit in pqvcs-kernel triggers both secondary Clippy passes (narrowed 3-crate Pass 3) and skips M4 review.
         proc, calls = run_worker("crates/pqvcs-kernel/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("worker: M4 review check (skipped; no M4 server changes)", proc.stdout)
         self.assertTrue(any("fault-injection" in c for c in calls), calls)
         no_default_calls = [c for c in calls if "--no-default-features" in c]
         self.assertEqual(len(no_default_calls), 1, calls)
@@ -351,9 +356,10 @@ class CheckPs1WorkerModeMixin:
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("static checks (skipped; no existing changed files)", proc.stdout)
 
-        # 4. Fail-closed on Cargo.toml runs firewall + all three Clippy passes.
+        # 4. Fail-closed on Cargo.toml runs firewall + all three Clippy passes + M4 review.
         proc, calls = run_worker("Cargo.toml\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("worker: M4 review check (skipped; no M4 server changes)", proc.stdout)
         self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
         self.assertTrue(any("--workspace" in c and c[0] == "clippy" for c in calls), calls)
         self.assertTrue(any("fault-injection" in c for c in calls), calls)

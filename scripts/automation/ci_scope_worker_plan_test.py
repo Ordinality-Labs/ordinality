@@ -418,3 +418,44 @@ class CiScopeWorkerPlanMixin:
                     f"{path}\n", mode="check", include_metadata=True
                 )
                 self.assertEqual(out["verify_proof_action"], exp_verify)
+
+    def test_worker_plan_m4_review_gating_and_review_check_parity(self) -> None:
+        from scripts import ci_scope_graph as graph
+        from scripts.automation import review_check
+
+        self.assertEqual(
+            graph.M4_REVIEW_PATH_PREFIXES,
+            (*review_check.CORE_PATHS, review_check.SIM),
+        )
+
+        # Non-M4 crate changes emit M4_REVIEW=0.
+        kernel_lines = self._run_worker_plan("crates/pqvcs-kernel/src/lib.rs\n")
+        self.assertIn("FAIL_CLOSED=0", kernel_lines)
+        self.assertIn("M4_REVIEW=0", kernel_lines)
+
+        # M4 core src and server-sim changes emit M4_REVIEW=1.
+        for m4_path in (
+            "crates/pqvcs-server-ops/src/lib.rs",
+            "crates/pqvcs-server-proofs-core/src/lib.rs",
+            "crates/pqvcs-server-sim/tests/unit.rs",
+        ):
+            with self.subTest(m4_path=m4_path):
+                lines = self._run_worker_plan(f"{m4_path}\n")
+                self.assertIn("FAIL_CLOSED=0", lines)
+                self.assertIn("M4_REVIEW=1", lines)
+
+        # Non-src test file in an M4 core crate does not match CORE_PATHS.
+        test_only_lines = self._run_worker_plan("crates/pqvcs-server-ops/tests/unit.rs\n")
+        self.assertIn("FAIL_CLOSED=0", test_only_lines)
+        self.assertIn("M4_REVIEW=0", test_only_lines)
+
+        # Fail-closed plans keep m4_review=True.
+        fc_plan = graph.compute_worker_plan(ROOT, ["Cargo.toml"])
+        self.assertTrue(fc_plan.fail_closed)
+        self.assertTrue(fc_plan.m4_review)
+
+        # check.sh parses M4_REVIEW and gates review_check.py on scoped non-M4 runs.
+        check_sh = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
+        self.assertIn("M4_REVIEW=0|M4_REVIEW=1)", check_sh)
+        self.assertIn('[[ "$worker_scoped" -eq 1 && "$worker_m4_review" -eq 0 ]]', check_sh)
+        self.assertIn("worker: M4 review check (skipped; no M4 server changes)", check_sh)

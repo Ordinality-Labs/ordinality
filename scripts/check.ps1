@@ -1765,10 +1765,9 @@ try {
     if ($Worker) {
         $pythonCommand = Resolve-PythonCommand "worker static checks and scope graph classification"
         $workspaceRoot = (Get-Location).Path
-        $workerScoped = $false
-        $workerRunFirewall = $true
-        $workerClippyFault = $true
+        $workerScoped = $false; $workerRunFirewall = $true; $workerClippyFault = $true
         $workerClippyNoDefault = $true
+        $workerM4Review = $true
         $workerExistingFiles = [System.Collections.Generic.List[string]]::new()
         $workerWildcardFiles = [System.Collections.Generic.List[string]]::new()
         $workerClippyPkgArgs = [System.Collections.Generic.List[string]]::new()
@@ -1788,24 +1787,20 @@ try {
             }
 
             if ($workerPlanOk) {
-                $scopeFault = ""
-                $scopeNoDefault = ""
-                $workerFailClosed = $true
-                $planClippyNoDefault = $true
+                $scopeFault = ""; $scopeNoDefault = ""; $workerFailClosed = $true; $planClippyNoDefault = $true
+                $planM4Review = $true
                 foreach ($rawPlanLine in $workerPlanLines) {
                     $planLine = ([string]$rawPlanLine).TrimEnd("`r")
                     if ($planLine -eq "fault=true" -or $planLine -eq "fault=false") {
                         $scopeFault = $planLine.Substring("fault=".Length)
                     } elseif ($planLine -eq "no_default=true" -or $planLine -eq "no_default=false") {
                         $scopeNoDefault = $planLine.Substring("no_default=".Length)
-                    } elseif ($planLine -eq "FAIL_CLOSED=0") {
-                        $workerFailClosed = $false
-                    } elseif ($planLine -eq "FAIL_CLOSED=1") {
-                        $workerFailClosed = $true
-                    } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=0") {
-                        $planClippyNoDefault = $false
-                    } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=1") {
-                        $planClippyNoDefault = $true
+                    } elseif ($planLine -eq "FAIL_CLOSED=0" -or $planLine -eq "FAIL_CLOSED=1") {
+                        $workerFailClosed = ($planLine -eq "FAIL_CLOSED=1")
+                    } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=0" -or $planLine -eq "CLIPPY_NO_DEFAULT=1") {
+                        $planClippyNoDefault = ($planLine -eq "CLIPPY_NO_DEFAULT=1")
+                    } elseif ($planLine -eq "M4_REVIEW=0" -or $planLine -eq "M4_REVIEW=1") {
+                        $planM4Review = ($planLine -eq "M4_REVIEW=1")
                     } elseif ($planLine.StartsWith("CRATE=")) {
                         $workerClippyPkgArgs.Add("-p")
                         $workerClippyPkgArgs.Add($planLine.Substring("CRATE=".Length))
@@ -1820,6 +1815,7 @@ try {
                     $workerScoped = $true
                     $workerClippyFault = ($scopeFault -eq "true")
                     $workerClippyNoDefault = $planClippyNoDefault
+                    $workerM4Review = $planM4Review
                     $workerRunFirewall = ($env:ORD_WORKER_NEEDS_DEPS -ne "0")
                 }
             }
@@ -2058,10 +2054,14 @@ try {
         }
 
         Step-TestRun "worker: targeted nextest" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @WorkerArgs }
-        $review = (& $pythonCommand scripts/automation/review_check.py | Out-String).Trim()
-        if ($review) {
-            Write-Host $review
-            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-proofs-core -p pqvcs-server-sim --lib --test unit --test integration -E 'test(/^proof_composition::(tests::)?(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
+        if ($workerScoped -and -not $workerM4Review) {
+            Write-Host "==> worker: M4 review check (skipped; no M4 server changes)" -ForegroundColor Cyan
+        } else {
+            $review = (& $pythonCommand scripts/automation/review_check.py | Out-String).Trim()
+            if ($review) {
+                Write-Host $review
+                Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-proofs-core -p pqvcs-server-sim --lib --test unit --test integration -E 'test(/^proof_composition::(tests::)?(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
+            }
         }
         Write-Host "Worker checks passed (targeted tests only; full CI still required)." -ForegroundColor Green
         exit 0

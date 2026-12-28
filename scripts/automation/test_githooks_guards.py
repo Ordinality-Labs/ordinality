@@ -524,7 +524,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         git(self.repo, "add", "docs/guide.md")
         git(self.repo, "commit", "-m", "add guide")
 
-        def assert_scoped_commit(*commit_args):
+        def assert_scoped_commit(*commit_args, expect_naming=True):
             res = subprocess.run(
                 ["git", "-C", str(self.repo), "-c", "core.hooksPath=.githooks", "commit", *commit_args],
                 text=True,
@@ -534,7 +534,10 @@ class GitHooksGuardsTest(GitHooksTestBase):
             out = res.stdout + res.stderr
             self.assertEqual(res.returncode, 0, out)
             self.assertIn("privacy and hygiene guard", out)
-            self.assertIn("naming hygiene guard", out)
+            if expect_naming:
+                self.assertIn("naming hygiene guard", out)
+            else:
+                self.assertNotIn("naming hygiene guard", out)
             self.assertIn("skipping remaining checks", out)
             self.assertNotIn("GitHub Actions SHA pinning", out)
             self.assertNotIn("automation unit tests", out)
@@ -542,8 +545,8 @@ class GitHooksGuardsTest(GitHooksTestBase):
             self.assertFalse(cargo_log.exists())
 
         # Message-only --amend, --allow-empty, and detached HEAD docs commits all skip remaining checks.
-        assert_scoped_commit("--amend", "-m", "reworded guide")
-        assert_scoped_commit("--allow-empty", "-m", "empty commit")
+        assert_scoped_commit("--amend", "-m", "reworded guide", expect_naming=False)
+        assert_scoped_commit("--allow-empty", "-m", "empty commit", expect_naming=False)
 
         git(self.repo, "checkout", "--detach", git(self.repo, "rev-parse", "HEAD"))
         write_text(self.repo / "docs" / "guide.md", "detached documentation update\n")

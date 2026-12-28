@@ -540,11 +540,7 @@ cleanup_pre_push_tmp() {
         fi
     fi
     if [ -n "${deps_metadata_json:-}" ]; then
-        if [ -n "${python_bin:-}" ]; then
-            "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || rm -f "$deps_metadata_json" 2>/dev/null || true
-        else
-            rm -f "$deps_metadata_json" 2>/dev/null || true
-        fi
+        rm -f "$deps_metadata_json" 2>/dev/null || true
         deps_metadata_json=""
     fi
     if [ -n "${worker_changed_files_file:-}" ]; then
@@ -876,6 +872,13 @@ if [ "$needs_rust" = "false" ]; then
             cargo_env_sourced=true
         fi
 
+        if ! command -v cargo-deny >/dev/null 2>&1; then
+            printf 'FAILED [pre-push]: cargo-deny is required for dependency policy checks but was not found on PATH.\n' >&2
+            printf 'Install the pinned version with:\n' >&2
+            printf '  cargo install --locked cargo-deny --version 0.22.3\n' >&2
+            exit 1
+        fi
+
         generate_deps_cargo_metadata() {
             _out_path="$1"
             if without_hook_git_environment_command "$python_bin" cargo metadata --locked --format-version 1 --all-features --offline > "$_out_path" 2>/dev/null; then
@@ -884,19 +887,53 @@ if [ "$needs_rust" = "false" ]; then
             without_hook_git_environment_command "$python_bin" cargo metadata --locked --format-version 1 --all-features > "$_out_path"
         }
 
-        deps_metadata_json="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-push-metadata-", suffix=".json", delete=False); f.close(); print(f.name)' | tr -d '\r')"
+        ensure_pre_push_tmp
+        deps_metadata_json="$pre_push_tmp/ord-pre-push-metadata-$$.json"
+        run_bg_step "$pre_push_tmp/deps_metadata" generate_deps_cargo_metadata "$deps_metadata_json" &
+        pid_deps_metadata=$!
+        pre_push_bg_pids="$pid_deps_metadata"
 
-        step "cargo metadata (shared dependency graph)" generate_deps_cargo_metadata "$deps_metadata_json"
-        step "locked dependency qualification and build firewall" without_hook_git_environment_command "$python_bin" cargo run -q --locked -p pqvcs-build-firewall -- --metadata-path "$deps_metadata_json" .
+        step "cargo build (pqvcs-build-firewall)" without_hook_git_environment_command "$python_bin" cargo build --locked -q -p pqvcs-build-firewall
 
-        if ! command -v cargo-deny >/dev/null 2>&1; then
-            printf 'FAILED [pre-push]: cargo-deny is required for dependency policy checks but was not found on PATH.\n' >&2
-            printf 'Install the pinned version with:\n' >&2
-            printf '  cargo install --locked cargo-deny --version 0.22.3\n' >&2
-            exit 1
+        rc_deps_metadata=0
+        wait "$pid_deps_metadata" || rc_deps_metadata=$?
+        pre_push_bg_pids=""
+        flush_bg_step "cargo metadata (shared dependency graph)" "$pre_push_tmp/deps_metadata" "$rc_deps_metadata" || exit $?
+
+        deps_target_dir="${CARGO_TARGET_DIR:-target}"
+        case "$deps_target_dir" in
+            /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+            *) deps_target_dir="$repo_root/$deps_target_dir" ;;
+        esac
+        deps_target_dir="${deps_target_dir%/}"
+        if is_windows_host; then
+            deps_firewall_bin="$deps_target_dir/debug/pqvcs-build-firewall.exe"
+        else
+            deps_firewall_bin="$deps_target_dir/debug/pqvcs-build-firewall"
         fi
 
-        step "cargo deny check" without_hook_git_environment_command "$python_bin" cargo deny --metadata-path "$deps_metadata_json" --locked --all-features check
+        run_bg_step "$pre_push_tmp/firewall" without_hook_git_environment_command "$python_bin" "$deps_firewall_bin" --metadata-path "$deps_metadata_json" . &
+        pid_firewall=$!
+        run_bg_step "$pre_push_tmp/deny" without_hook_git_environment_command "$python_bin" cargo deny --metadata-path "$deps_metadata_json" --locked --all-features check &
+        pid_deny=$!
+        pre_push_bg_pids="$pid_firewall $pid_deny"
+
+        rc_firewall=0
+        wait "$pid_firewall" || rc_firewall=$?
+        rc_deny=0
+        wait "$pid_deny" || rc_deny=$?
+        pre_push_bg_pids=""
+
+        deps_rc=0
+        flush_bg_step "locked dependency qualification and build firewall" "$pre_push_tmp/firewall" "$rc_firewall" || deps_rc=$?
+        deny_flush_rc=0
+        flush_bg_step "cargo deny check" "$pre_push_tmp/deny" "$rc_deny" || deny_flush_rc=$?
+        if [ "$deps_rc" -eq 0 ] && [ "$deny_flush_rc" -ne 0 ]; then
+            deps_rc="$deny_flush_rc"
+        fi
+        if [ "$deps_rc" -ne 0 ]; then
+            exit "$deps_rc"
+        fi
     fi
     printf '==> [pre-push] no Rust files changed; skipping full check suite\n'
     exit 0
@@ -942,13 +979,10 @@ if [ "$rust_fail_open" = "false" ]; then
         fi
     done | sort -u)"
     if [ -n "$worker_changed_paths" ]; then
-        worker_changed_files_file="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-push-changed-", delete=False); f.close(); print(f.name)' 2>/dev/null | tr -d '\r' || true)"
-        if [ -n "$worker_changed_files_file" ]; then
-            printf '%s\n' "$worker_changed_paths" > "$worker_changed_files_file"
-            export ORD_WORKER_CHANGED_FILES_FILE="$worker_changed_files_file"
-        else
-            unset ORD_WORKER_CHANGED_FILES_FILE
-        fi
+        ensure_pre_push_tmp
+        worker_changed_files_file="$pre_push_tmp/ord-pre-push-changed-$$.txt"
+        printf '%s\n' "$worker_changed_paths" > "$worker_changed_files_file"
+        export ORD_WORKER_CHANGED_FILES_FILE="$worker_changed_files_file"
     else
         unset ORD_WORKER_CHANGED_FILES_FILE
     fi

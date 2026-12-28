@@ -289,6 +289,8 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     ".config/nextest-archive-bins.txt",
     "actions/configure-windows-lld-link/action.yml",
     "scripts/check_fmt.py",
+    "scripts/check_fmt_toml.py",
+    "scripts/check_fmt_toml_test.py",
     "scripts/test_check_fmt.py",
     "scripts/prune-target-cache.py",
     "scripts/prune_target_cache.py",
@@ -743,11 +745,37 @@ def compute_lane_cache_hash(repo_root: Path, lane: str) -> str:
     return digest.hexdigest()
 
 
+M4_REVIEW_PATH_PREFIXES: tuple[str, ...] = (
+    "crates/pqvcs-server-admission/src/",
+    "crates/pqvcs-server-concealment/src/",
+    "crates/pqvcs-server-error/src/",
+    "crates/pqvcs-server-foundation/src/",
+    "crates/pqvcs-server-governance/src/",
+    "crates/pqvcs-server-hosted/src/",
+    "crates/pqvcs-server-hosted-lifecycle/src/",
+    "crates/pqvcs-server-hosted-ops/src/",
+    "crates/pqvcs-server-hosted-runtime/src/",
+    "crates/pqvcs-server-identity/src/",
+    "crates/pqvcs-server-ops/src/",
+    "crates/pqvcs-server-ops-core/src/",
+    "crates/pqvcs-server-ops-workflows/src/",
+    "crates/pqvcs-server-proofs/src/",
+    "crates/pqvcs-server-proofs-aux/src/",
+    "crates/pqvcs-server-proofs-change/src/",
+    "crates/pqvcs-server-proofs-core/src/",
+    "crates/pqvcs-server-proofs-custody/src/",
+    "crates/pqvcs-server-proofs-witness/src/",
+    "crates/pqvcs-server-qualification/src/",
+    "crates/pqvcs-server-sim/",
+)
+
+
 class WorkerPlan(NamedTuple):
     fail_closed: bool
     crates: tuple[str, ...]
     existing_files: tuple[str, ...]
     wildcard_files: tuple[str, ...]
+    m4_review: bool = True
 
 
 def _normalize_unique_paths(paths: Iterable[str]) -> list[str]:
@@ -772,17 +800,21 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
             crates=(),
             existing_files=(),
             wildcard_files=(),
+            m4_review=True,
         )
 
     fail_closed = False
     changed_crates: set[str] = set()
     existing_files: list[str] = []
     wildcard_files: list[str] = []
+    m4_review = False
 
     for path in cleaned:
         if _matches_any(path, FAIL_CLOSED_PATTERNS):
             fail_closed = True
             break
+        if path.startswith(M4_REVIEW_PATH_PREFIXES):
+            m4_review = True
         fixture_crates = _match_fixture_crates(path)
         if fixture_crates:
             for fixture_crate in fixture_crates:
@@ -824,6 +856,7 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
             crates=(),
             existing_files=(),
             wildcard_files=(),
+            m4_review=True,
         )
 
     return WorkerPlan(
@@ -831,6 +864,7 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
         crates=tuple(sorted(changed_crates)),
         existing_files=tuple(sorted(existing_files)),
         wildcard_files=tuple(sorted(wildcard_files)),
+        m4_review=m4_review,
     )
 
 
@@ -855,7 +889,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--worker-plan",
         action="store_true",
-        help="Also emit worker scoping plan entries (FAIL_CLOSED, CLIPPY_NO_DEFAULT, CRATE, EXISTING, WILDCARD).",
+        help="Also emit worker scoping plan entries (FAIL_CLOSED, CLIPPY_NO_DEFAULT, M4_REVIEW, CRATE, EXISTING, WILDCARD).",
     )
     args = parser.parse_args(argv)
 
@@ -879,6 +913,7 @@ def main(argv: list[str] | None = None) -> int:
                 repo_root, raw_paths, graph=graph
             )
             print(f"CLIPPY_NO_DEFAULT={'1' if clippy_no_default else '0'}")
+            print(f"M4_REVIEW={'1' if plan.m4_review else '0'}")
             for crate in plan.crates:
                 print(f"CRATE={crate}")
             for item in plan.existing_files:

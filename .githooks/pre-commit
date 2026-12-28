@@ -213,11 +213,13 @@ sentry_sidecar=true
 pulumi=true
 affected_crates=""
 staged_files=""
+staged_empty=false
 fail_open=true
 
 if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
     if staged_files="$(git diff --cached --name-only --no-renames --diff-filter=ACMRD 2>/dev/null)"; then
         if [ -z "$staged_files" ]; then
+            staged_empty=true
             rust=false
             rust_workspace=false
             deps=false
@@ -363,6 +365,69 @@ flush_bg_step() {
     fi
     return 0
 }
+
+_trim_sh_ws() {
+    _ws_val="$1"
+    _ws_val="${_ws_val#"${_ws_val%%[![:space:]]*}"}"
+    _ws_val="${_ws_val%"${_ws_val##*[![:space:]]}"}"
+    printf '%s' "$_ws_val"
+}
+
+resolve_staged_author_email_sh() {
+    _email=""
+    if _ident="$(git var GIT_AUTHOR_IDENT 2>/dev/null)"; then
+        case "$_ident" in
+            *'<'*'>'*)
+                _email="${_ident#*<}"
+                _email="${_email%%>*}"
+                ;;
+        esac
+    fi
+    _email="$(_trim_sh_ws "$_email")"
+    if [ -n "$_email" ]; then
+        printf '%s\n' "$_email"
+        return 0
+    fi
+    _email="$(_trim_sh_ws "${GIT_AUTHOR_EMAIL:-}")"
+    if [ -n "$_email" ]; then
+        printf '%s\n' "$_email"
+        return 0
+    fi
+    if _cfg_email="$(git config user.email 2>/dev/null)"; then
+        _cfg_email="$(_trim_sh_ws "$_cfg_email")"
+        if [ -n "$_cfg_email" ]; then
+            printf '%s\n' "$_cfg_email"
+            return 0
+        fi
+    fi
+    return 0
+}
+
+is_allowed_author_email_sh() {
+    _norm="$(_trim_sh_ws "$1" | tr '[:upper:]' '[:lower:]')"
+    case "$_norm" in
+        "") return 1 ;;
+        *@users.noreply.github.com|*@github.com|*mergify*|*"[bot]"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+if [ "$staged_empty" = "true" ]; then
+    printf '==> [pre-commit] privacy and hygiene guard\n'
+    _staged_author_email="$(resolve_staged_author_email_sh)"
+    if ! is_allowed_author_email_sh "$_staged_author_email"; then
+        _display_email="$(_trim_sh_ws "$_staged_author_email" | tr '[:upper:]' '[:lower:]')"
+        if [ -z "$_display_email" ]; then
+            _display_email="<unset>"
+        fi
+        printf 'privacy-guard: FAILED (1 issue(s) across 0 files)\n' >&2
+        printf '  - non-noreply git author email: %s\n' "$_display_email" >&2
+        printf 'FAILED [pre-commit]: privacy and hygiene guard\n' >&2
+        exit 1
+    fi
+    printf '==> [pre-commit] no staged files changed; skipping remaining checks\n'
+    exit 0
+fi
 
 # Preserve GIT_INDEX_FILE (and other hook Git env) so partial commits
 # (`git commit <path>`, `git add -p`) scan the exact staged index.

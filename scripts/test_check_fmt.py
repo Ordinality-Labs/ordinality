@@ -19,6 +19,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
 
 from scripts import check_fmt
+from scripts.check_fmt_toml_test import CheckFmtTomlFastPathMixin
 
 ENV_CARGO_METADATA_PATH = "ORD_CARGO_METADATA_PATH"
 ENV_FMT_PARITY_RECEIPT = "ORD_FMT_PARITY_RECEIPT"
@@ -69,7 +70,7 @@ def _run_cargo_fmt_bucket(
     )
 
 
-class CheckFmtUnitTests(unittest.TestCase):
+class CheckFmtUnitTests(CheckFmtTomlFastPathMixin, unittest.TestCase):
     _workspace_cache: dict[
         str | None,
         tuple[check_fmt.WorkspaceMetadata, dict[str, list[tuple[str, int]]], Path],

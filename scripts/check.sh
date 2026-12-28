@@ -1271,28 +1271,23 @@ if [[ -n "$ci_shard" ]]; then
 fi
 
 if (( ${#worker_tests[@]} )); then
-    worker_scoped=0
-    worker_run_firewall=1
-    worker_clippy_fault=1
-    worker_clippy_no_default=1
+    worker_scoped=0; worker_run_firewall=1; worker_clippy_fault=1; worker_clippy_no_default=1
+    worker_m4_review=1
     worker_existing_files=()
     worker_wildcard_files=()
     worker_clippy_pkg_args=()
 
     if [[ -n "$worker_changed_files_file" && -f "$worker_changed_files_file" && -r "$worker_changed_files_file" ]]; then
         if worker_plan_out="$("$python" scripts/ci-scope-graph.py --repo-root . --worker-plan < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
-            scope_fault=""
-            scope_no_default=""
-            worker_fail_closed=1
-            plan_clippy_no_default=1
+            scope_fault=""; scope_no_default=""; worker_fail_closed=1; plan_clippy_no_default=1
+            plan_m4_review=1
             while IFS= read -r plan_line; do
                 case "$plan_line" in
                     fault=true|fault=false) scope_fault="${plan_line#fault=}" ;;
                     no_default=true|no_default=false) scope_no_default="${plan_line#no_default=}" ;;
-                    FAIL_CLOSED=0) worker_fail_closed=0 ;;
-                    FAIL_CLOSED=1) worker_fail_closed=1 ;;
-                    CLIPPY_NO_DEFAULT=0) plan_clippy_no_default=0 ;;
-                    CLIPPY_NO_DEFAULT=1) plan_clippy_no_default=1 ;;
+                    FAIL_CLOSED=0|FAIL_CLOSED=1) worker_fail_closed="${plan_line#FAIL_CLOSED=}" ;;
+                    CLIPPY_NO_DEFAULT=0|CLIPPY_NO_DEFAULT=1) plan_clippy_no_default="${plan_line#CLIPPY_NO_DEFAULT=}" ;;
+                    M4_REVIEW=0|M4_REVIEW=1) plan_m4_review="${plan_line#M4_REVIEW=}" ;;
                     CRATE=*) worker_clippy_pkg_args+=(-p "${plan_line#CRATE=}") ;;
                     EXISTING=*) worker_existing_files+=("${plan_line#EXISTING=}") ;;
                     WILDCARD=*) worker_wildcard_files+=("${plan_line#WILDCARD=}") ;;
@@ -1307,6 +1302,7 @@ if (( ${#worker_tests[@]} )); then
                     worker_clippy_fault=0
                 fi
                 worker_clippy_no_default="$plan_clippy_no_default"
+                worker_m4_review="$plan_m4_review"
                 if [[ "${ORD_WORKER_NEEDS_DEPS:-1}" == "0" ]]; then
                     worker_run_firewall=0
                 else
@@ -1461,12 +1457,16 @@ if (( ${#worker_tests[@]} )); then
 
     step_tests "worker: targeted nextest" "${nextest[@]}" "${worker_tests[@]}"
     # Separate selection so a misspelled worker filter still fails on its own.
-    review=$("$python" scripts/automation/review_check.py)
-    if [[ -n "$review" ]]; then
-        printf '%s\n' "$review"
-        step_tests "worker: M4 binding, retry and durability regressions" "${nextest[@]}" \
-            -p pqvcs-server-proofs-core -p pqvcs-server-sim --lib --test unit --test integration \
-            -E 'test(/^proof_composition::(tests::)?(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)'
+    if [[ "$worker_scoped" -eq 1 && "$worker_m4_review" -eq 0 ]]; then
+        printf '==> worker: M4 review check (skipped; no M4 server changes)\n'
+    else
+        review=$("$python" scripts/automation/review_check.py)
+        if [[ -n "$review" ]]; then
+            printf '%s\n' "$review"
+            step_tests "worker: M4 binding, retry and durability regressions" "${nextest[@]}" \
+                -p pqvcs-server-proofs-core -p pqvcs-server-sim --lib --test unit --test integration \
+                -E 'test(/^proof_composition::(tests::)?(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)'
+        fi
     fi
     printf 'Worker checks passed (targeted tests only; full CI still required).\n'
     exit 0
