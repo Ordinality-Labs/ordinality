@@ -1588,6 +1588,7 @@ dependencies = [
  "aws-lc-rs",
  "crc32c",
  "getrandom 0.4.3",
+ "libc",
  "pqvcs-evidence-gate-adapter",
  "pqvcs-kernel",
  "pqvcs-server-admission",
