@@ -15,8 +15,8 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
     `sentry-sidecar-cargo-registry-<os>-<arch>-*`
   - `aws-lc-prefix-[v<N>-]<os>-<arch>-*`
   - `sccache-gha-<os>-<arch>-*` (age-only expiration + LRU cap)
-  - `index-<scope>-<version>*` (`buildkit-index`: Docker Buildx GHA manifest index keys, deduplicated per scope)
-  - `buildkit-*` (`buildkit-gha`: age-only expiration + LRU cap for Docker Buildx GHA layer/cache-mount blobs)
+  - `index-<scope>-<version>*` (`buildkit-index`: Docker Buildx GHA manifest index keys; purged when `--buildkit-max-mib 0` [default], otherwise deduplicated per scope)
+  - `buildkit-*` (`buildkit-gha`: Docker Buildx GHA layer/cache-mount blobs; purged when `--buildkit-max-mib 0` [default], otherwise age-only expiration + LRU cap)
 
 Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
 deletes all older superseded entries, and expires retained managed entries on
@@ -37,7 +37,7 @@ Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
 on `refs/heads/main` are never modified.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 1280] [--buildkit-max-mib 512] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 1280] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
 """
 
 from __future__ import annotations
@@ -259,7 +259,7 @@ def plan_cache_pruning(
     keep: int = 1,
     main_max_age_days: int = 5,
     sccache_max_mib: int = 1280,
-    buildkit_max_mib: int = 512,
+    buildkit_max_mib: int = 0,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
     pr_max_mib: int = 512,
@@ -304,6 +304,18 @@ def plan_cache_pruning(
 
     for family, group_key in sorted(by_group):
         entries = sorted(by_group[(family, group_key)], key=_entry_sort_key, reverse=True)
+        if family in ("buildkit-gha", "buildkit-index") and buildkit_max_mib == 0:
+            for entry in entries:
+                to_delete.append(
+                    PruneAction(
+                        entry=entry,
+                        family=family,
+                        reason="retired buildkit cache family (buildkit_max_mib=0)",
+                    )
+                )
+                stats_accum[family][2] += 1
+                stats_accum[family][3] += int(entry.get("size_in_bytes") or 0)
+            continue
         if family in AGE_ONLY_FAMILIES:
             group_kept = entries
             group_delete = []
@@ -477,7 +489,7 @@ def select_superseded_caches(
     keep: int = 1,
     main_max_age_days: int = 5,
     sccache_max_mib: int = 1280,
-    buildkit_max_mib: int = 512,
+    buildkit_max_mib: int = 0,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
     pr_max_mib: int = 512,
@@ -722,8 +734,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--buildkit-max-mib",
         type=int,
-        default=512,
-        help="Maximum retained MiB for target-ref buildkit-* caches after age expiry (0 to disable; default: 512).",
+        default=0,
+        help=(
+            "Maximum retained MiB for target-ref buildkit-* caches after age expiry "
+            "(0 purges all buildkit-gha and buildkit-index entries; default: 0)."
+        ),
     )
     parser.add_argument(
         "--pr-max-age-days",
