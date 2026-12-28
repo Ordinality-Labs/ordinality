@@ -429,61 +429,13 @@ fn store_and_read_file_work_with_non_sync_store_and_fs_batch() {
     assert_eq!(read_file(&non_sync, &id).unwrap(), data);
     assert!(*non_sync.gets.borrow() > 2);
 
-    // Bit-for-bit identical ObjectId with MemoryStore and FsStoreBatch.
+    // Bit-for-bit identical ObjectId with MemoryStore.
     let mem = MemoryStore::new(HashAlgorithm::Sha384);
     assert_eq!(
         store_file(&mem, HashAlgorithm::Sha384, &data, &params).unwrap(),
         id
     );
     assert_eq!(read_file(&mem, &id).unwrap(), data);
-
-    let dir = crate::test_dir::TestDir::new("chunk-fs-batch");
-    let fs_store = pqvcs_kernel::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let batch = fs_store.batch();
-    assert_eq!(
-        store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap(),
-        id
-    );
-    batch.finish().unwrap();
-    assert_eq!(read_file(&fs_store, &id).unwrap(), data);
-}
-
-#[test]
-fn read_file_reports_deterministic_integrity_and_not_found_in_parallel_batches() {
-    let dir = crate::test_dir::TestDir::new("chunk-parallel-errors");
-    let store = pqvcs_kernel::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let data = filler(3 * MIB);
-    let params = ChunkerParams::default();
-    let batch = store.batch();
-    let id = store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap();
-    batch.finish().unwrap();
-
-    let manifest = FileManifest::decode(&store.get(&id).unwrap()).unwrap();
-    assert!(manifest.chunks.len() >= 4);
-
-    // Corrupt chunk 2 and chunk 3: chunk 2 must be reported deterministically.
-    let c2 = &manifest.chunks[2].0;
-    let c3 = &manifest.chunks[3].0;
-    for cid in [c2, c3] {
-        let path = store.object_path(cid);
-        let mut bytes = std::fs::read(&path).unwrap();
-        *bytes.last_mut().unwrap() ^= 1;
-        std::fs::write(&path, &bytes).unwrap();
-    }
-    let err = read_file(&store, &id).unwrap_err();
-    assert!(
-        matches!(err, KernelError::Integrity(ref bad_id) if bad_id == c2),
-        "expected Integrity({c2}), got {err:?}"
-    );
-
-    // Remove chunk 1: chunk 1 NotFound must precede chunk 2 Integrity.
-    let c1 = &manifest.chunks[1].0;
-    std::fs::remove_file(store.object_path(c1)).unwrap();
-    let err = read_file(&store, &id).unwrap_err();
-    assert!(
-        matches!(err, KernelError::NotFound(ref missing_id) if missing_id == c1),
-        "expected NotFound({c1}), got {err:?}"
-    );
 }
 
 #[test]

@@ -33,7 +33,7 @@ pub(super) const WC_STATE_COMP_ZSTD: u8 = 1;
 
 /// Maximum allowed decompressed `.ord/wc-state` length (256 MiB, matching
 /// `pqvcs-kernel`'s bounded object codec cap).
-pub(super) const MAX_WC_STATE_LEN: u64 = pqvcs_kernel::store::fs::MAX_OBJECT_LEN;
+pub(super) const MAX_WC_STATE_LEN: u64 = pqvcs_kernel_store::fs::MAX_OBJECT_LEN;
 
 /// Environment variable that disables on-disk Zstd framing for `.ord/wc-state`
 /// when set to `"0"` (mirroring `ORD_LOOSE_COMPRESSION=0`).
@@ -75,7 +75,7 @@ pub(super) fn encode_wc_state_bytes_with_opt_out(
     let Ok(uncompressed_len) = u32::try_from(canonical.len()) else {
         return Cow::Borrowed(canonical);
     };
-    let Ok(compressed) = pqvcs_kernel::store::compress_zstd_fast(canonical) else {
+    let Ok(compressed) = pqvcs_kernel_store::compress_zstd_fast(canonical) else {
         return Cow::Borrowed(canonical);
     };
     let Some(framed_len) = WC_STATE_HEADER_LEN.checked_add(compressed.len()) else {
@@ -133,7 +133,7 @@ pub(super) fn decode_wc_state_bytes(disk_bytes: &[u8]) -> Result<Cow<'_, [u8]>, 
         .filter(|p| !p.is_empty())
         .ok_or(FrameDecodeError::Corrupt(DecodeError::Truncated))?;
 
-    let decompressed = pqvcs_kernel::store::decompress_zstd_exact(payload, uncompressed_usize)
+    let decompressed = pqvcs_kernel_store::decompress_zstd_exact(payload, uncompressed_usize)
         .map_err(|err| {
             if err.kind() == io::ErrorKind::OutOfMemory {
                 FrameDecodeError::Io(err)
