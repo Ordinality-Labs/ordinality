@@ -478,6 +478,8 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
 
     let merge_args = MergeArgs {
         revisions: vec!["side".to_owned()],
+        from_rehearsal: None,
+        wave: None,
         message: None,
         no_ff: false,
         force: false,
