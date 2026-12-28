@@ -3,26 +3,30 @@
 
 #[cfg(unix)]
 mod unix_pr_lifecycle_tests {
+    use std::ffi::OsStr;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
 
-    use pqvcs_cli_test_support::git::{git_ok, ord_command};
-    use pqvcs_cli_test_support::git::{git_text, init_git, ok_ord_in_process};
+    use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
+    use pqvcs_cli_test_support::git::{
+        append_git_config_at, colocated_with_bare_origin, colocated_with_remote,
+        disable_git_maintenance_at, git_in_dir, git_ok, git_text, ok_ord_in_process,
+        rewrite_origin_url, run_ord_in_process, run_ord_in_process_with_env, RepoTemplate,
+    };
     use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
 
-    fn make_colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
-        let ord = OrdHarness::sharing_keys(name, shared_keys());
-        init_git(&ord, "false");
-        ok_ord_in_process(&ord, &["init"]);
-        fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "initial"]);
-        git_ok(&ord, &["remote", "add", "origin", remote_url]);
-        ord
+    fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
+        run_ord_in_process(ord, args)
     }
 
-    fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
-        ord_command(ord, args).output().unwrap()
+    fn run_ord_with_env(
+        ord: &OrdHarness,
+        args: &[&str],
+        extra_env: &[(&str, Option<&OsStr>)],
+    ) -> std::process::Output {
+        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
     }
 
     fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
@@ -36,38 +40,96 @@ mod unix_pr_lifecycle_tests {
         fs::read_to_string(path).unwrap_or_default()
     }
 
-    fn init_bare_remote(dir: &TestDir, name: &str) -> PathBuf {
-        let bare = dir.path().join(name);
-        fs::create_dir_all(&bare).unwrap();
-        let status = std::process::Command::new("git")
-            .args(["init", "--bare", "--initial-branch=main"])
-            .current_dir(&bare)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git init --bare failed");
-        bare
+    static PR_SYNC_PREMERGED_TEMPLATE: OnceLock<RepoTemplate> = OnceLock::new();
+
+    fn instantiate_pr_sync_premerged(name: &str) -> OrdHarness {
+        let template = PR_SYNC_PREMERGED_TEMPLATE.get_or_init(|| {
+            RepoTemplate::sharing_keys("shared-pr-sync-premerged", shared_keys(), |ord| {
+                let (seeded, seeded_bare) = colocated_with_bare_origin("pr-sync-seed");
+                copy_dir_linking_objects(&seeded.work(), &ord.work());
+                let bare = ord.dir().join("origin.git");
+                copy_dir_linking_objects(&seeded_bare, &bare);
+                rewrite_origin_url(&ord.work(), &bare);
+
+                // Build stack: main -> feat/base -> feat/top.
+                ok_ord_in_process(ord, &["switch", "-c", "feat/base"]);
+                fs::write(ord.work().join("base.txt"), "base change\n").unwrap();
+                ok_ord_in_process(ord, &["save", "-m", "Add base"]);
+
+                ok_ord_in_process(ord, &["switch", "-c", "feat/top"]);
+                fs::write(ord.work().join("top.txt"), "top change\n").unwrap();
+                ok_ord_in_process(ord, &["save", "-m", "Add top"]);
+
+                git_ok(ord, &["push", "-q", "origin", "feat/base", "feat/top"]);
+
+                // Simulate PR #10 (`feat/base`) merged into `main` on the bare remote via a temp clone.
+                let merge_dir = TestDir::new("pr-sync-template-merge");
+                let clone_path = merge_dir.path().join("clone");
+                git_in_dir(
+                    merge_dir.path(),
+                    ord,
+                    &[
+                        "-c",
+                        "maintenance.auto=false",
+                        "-c",
+                        "gc.auto=0",
+                        "clone",
+                        "--quiet",
+                        "--template=",
+                        bare.to_str().unwrap(),
+                        clone_path.to_str().unwrap(),
+                    ],
+                );
+                disable_git_maintenance_at(&clone_path);
+                append_git_config_at(
+                    &clone_path,
+                    "\n[user]\n\tname = Merger\n\temail = merger@example.com\n",
+                );
+                git_in_dir(&clone_path, ord, &["checkout", "-q", "main"]);
+                git_in_dir(
+                    &clone_path,
+                    ord,
+                    &[
+                        "merge",
+                        "--no-ff",
+                        "-q",
+                        "origin/feat/base",
+                        "-m",
+                        "Merge PR #10",
+                    ],
+                );
+                fs::write(clone_path.join("upstream.txt"), "from upstream\n").unwrap();
+                git_in_dir(&clone_path, ord, &["add", "upstream.txt"]);
+                git_in_dir(
+                    &clone_path,
+                    ord,
+                    &["commit", "-q", "-m", "Upstream main advance"],
+                );
+                git_in_dir(&clone_path, ord, &["push", "-q", "origin", "main"]);
+            })
+        });
+        let ord = template.instantiate(name);
+        let bare = ord.dir().join("origin.git");
+        copy_dir_linking_objects(&template.ord().dir().join("origin.git"), &bare);
+        rewrite_origin_url(&ord.work(), &bare);
+        ord
     }
 
     #[test]
     fn cli_pr_create_push_exports_stale_ordinality_commits_before_pushing() {
-        let remote_dir = TestDir::new("pr-push-export-remote");
-        let bare = init_bare_remote(&remote_dir, "origin.git");
-        let ord = make_colocated_with_remote("pr-push-export", bare.to_str().unwrap());
-
-        // Push initial main to bare remote.
-        git_ok(&ord, &["push", "-u", "origin", "main"]);
+        let (ord, bare) = colocated_with_bare_origin("pr-push-export");
 
         // Create a feature branch, then record an Ordinality commit while Git is
         // unavailable so `refs/heads/feat/stale-export` remains stale at `main`.
-        assert!(run_ord(&ord, &["switch", "-c", "feat/stale-export"])
-            .status
-            .success());
+        ok_ord_in_process(&ord, &["switch", "-c", "feat/stale-export"]);
         let main_sha = git_text(&ord, &["rev-parse", "main"]).trim().to_owned();
         fs::write(ord.work().join("export_me.txt"), "fresh commit\n").unwrap();
-        let save_out = ord_command(&ord, &["save", "-m", "Add unexported work"])
-            .env("ORD_GIT", ord.dir().join("missing-git"))
-            .output()
-            .unwrap();
+        let missing_git = ord.dir().join("missing-git");
+        let save_out = run_ord_with_env(
+            &ord,
+            &["save", "-m", "Add unexported work"],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
+        );
         assert!(save_out.status.success(), "{save_out:?}");
         assert_eq!(
             git_text(&ord, &["rev-parse", "feat/stale-export"]).trim(),
@@ -98,7 +160,7 @@ exit 1
             ),
         );
 
-        let out = ord_command(
+        let out = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -110,10 +172,8 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(
             out.status.success(),
             "stdout={} stderr={}",
@@ -158,7 +218,7 @@ exit 1
 
     #[test]
     fn cli_pr_create_stack_uses_head_filter_and_refreshes_stack_links_and_proof() {
-        let ord = make_colocated_with_remote("pr-stack-refresh", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-stack-refresh", "git@github.com:acme/widgets.git");
 
         assert!(run_ord(&ord, &["switch", "-c", "feat/base"])
             .status
@@ -231,13 +291,11 @@ exit 1
             ),
         );
 
-        let out = ord_command(
+        let out = run_ord_with_env(
             &ord,
             &["pr", "create", "--stack", "--attach-proof", "--json"],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(
             out.status.success(),
             "stdout={} stderr={}",
@@ -293,67 +351,7 @@ exit 1
             ("github", "ORD_GH", "acme/widgets"),
             ("gitlab", "ORD_GLAB", "org/widgets"),
         ] {
-            let remote_dir = TestDir::new(&format!("pr-sync-{forge}-remote"));
-            let bare = init_bare_remote(&remote_dir, "origin.git");
-            let ord =
-                make_colocated_with_remote(&format!("pr-sync-{forge}"), bare.to_str().unwrap());
-
-            // Push main to bare remote.
-            git_ok(&ord, &["push", "-u", "origin", "main"]);
-
-            // Build stack: main -> feat/base -> feat/top.
-            assert!(run_ord(&ord, &["switch", "-c", "feat/base"])
-                .status
-                .success());
-            fs::write(ord.work().join("base.txt"), "base change\n").unwrap();
-            assert!(run_ord(&ord, &["save", "-m", "Add base"]).status.success());
-
-            assert!(run_ord(&ord, &["switch", "-c", "feat/top"])
-                .status
-                .success());
-            fs::write(ord.work().join("top.txt"), "top change\n").unwrap();
-            assert!(run_ord(&ord, &["save", "-m", "Add top"]).status.success());
-
-            git_ok(&ord, &["push", "origin", "feat/base", "feat/top"]);
-
-            // Simulate PR #10 (`feat/base`) merged into `main` on the bare remote via a temp clone.
-            let merge_dir = TestDir::new(&format!("pr-sync-{forge}-merge"));
-            let clone_path = merge_dir.path().join("clone");
-            let clone_status = std::process::Command::new("git")
-                .args([
-                    "clone",
-                    bare.to_str().unwrap(),
-                    clone_path.to_str().unwrap(),
-                ])
-                .status()
-                .unwrap();
-            assert!(clone_status.success());
-            for args in [
-                vec!["config", "user.name", "Merger"],
-                vec!["config", "user.email", "merger@example.com"],
-                vec!["checkout", "main"],
-                vec!["merge", "--no-ff", "origin/feat/base", "-m", "Merge PR #10"],
-            ] {
-                let s = std::process::Command::new("git")
-                    .args(&args)
-                    .current_dir(&clone_path)
-                    .status()
-                    .unwrap();
-                assert!(s.success(), "git {args:?} failed");
-            }
-            fs::write(clone_path.join("upstream.txt"), "from upstream\n").unwrap();
-            for args in [
-                vec!["add", "upstream.txt"],
-                vec!["commit", "-m", "Upstream main advance"],
-                vec!["push", "origin", "main"],
-            ] {
-                let s = std::process::Command::new("git")
-                    .args(&args)
-                    .current_dir(&clone_path)
-                    .status()
-                    .unwrap();
-                assert!(s.success(), "git {args:?} failed");
-            }
+            let ord = instantiate_pr_sync_premerged(&format!("pr-sync-{forge}"));
 
             let tools = TestDir::new_executable(&format!("pr-sync-{forge}-tools"));
             let log_file = tools.path().join("forge.log");
@@ -421,7 +419,7 @@ exit 1
             let tool_bin = write_executable(&tools, "fake-forge.sh", &script);
 
             // 1. `--dry-run` must not call the forge CLI.
-            let dry = ord_command(
+            let dry = run_ord_with_env(
                 &ord,
                 &[
                     "pr",
@@ -433,10 +431,8 @@ exit 1
                     "--dry-run",
                     "--json",
                 ],
-            )
-            .env(env_key, &tool_bin)
-            .output()
-            .unwrap();
+                &[(env_key, Some(tool_bin.as_os_str()))],
+            );
             assert!(dry.status.success(), "{dry:?}");
             assert!(!log_file.exists(), "dry-run must not invoke {forge}");
             let dry_json = stdout(&dry);
@@ -445,15 +441,13 @@ exit 1
 
             // 2. Live `ord pr sync` prunes feat/base, rebases feat/top onto new main,
             // pushes feat/top, and retargets PR/MR #11 to `main`.
-            let live = ord_command(
+            let live = run_ord_with_env(
                 &ord,
                 &[
                     "pr", "sync", "--forge", forge, "--repo", repo_spec, "--json",
                 ],
-            )
-            .env(env_key, &tool_bin)
-            .output()
-            .unwrap();
+                &[(env_key, Some(tool_bin.as_os_str()))],
+            );
             assert!(
                 live.status.success(),
                 "forge={forge} stdout={} stderr={}",
@@ -498,7 +492,7 @@ exit 1
     #[test]
     fn cli_pr_daily_lifecycle_subcommands_github_and_gitlab_including_dry_run_and_validation() {
         // GitHub lifecycle subcommands.
-        let gh_ord = make_colocated_with_remote("pr-life-gh", "git@github.com:acme/widgets.git");
+        let gh_ord = colocated_with_remote("pr-life-gh", "git@github.com:acme/widgets.git");
         let tools = TestDir::new_executable("pr-life-tools");
         let gh_log = tools.path().join("gh.log");
         let gh = write_executable(
@@ -557,34 +551,34 @@ exit 1
             vec!["pr", "reopen", "42", "--dry-run", "--json"],
             vec!["pr", "ready", "42", "--undo", "--dry-run", "--json"],
         ] {
-            let out = ord_command(&gh_ord, &args)
-                .env("ORD_GH", &gh)
-                .output()
-                .unwrap();
+            let out = run_ord_with_env(&gh_ord, &args, &[("ORD_GH", Some(gh.as_os_str()))]);
             assert!(out.status.success(), "args={args:?} out={out:?}");
             assert!(stdout(&out).contains("\"dry_run\":true"));
         }
         assert!(!gh_log.exists(), "dry-run commands must not invoke gh");
 
         // Live GitHub lifecycle commands (JSON & human).
-        let checks = ord_command(&gh_ord, &["pr", "checks", "42", "--json"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let checks = run_ord_with_env(
+            &gh_ord,
+            &["pr", "checks", "42", "--json"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(checks.status.success(), "{checks:?}");
         assert!(stdout(&checks).contains("\"name\":\"ci/build\""));
 
-        let diff = ord_command(&gh_ord, &["pr", "diff", "42"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let diff = run_ord_with_env(
+            &gh_ord,
+            &["pr", "diff", "42"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(diff.status.success(), "{diff:?}");
         assert!(stdout(&diff).contains("diff --git a/README.md"));
 
-        let status = ord_command(&gh_ord, &["pr", "status", "--json"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let status = run_ord_with_env(
+            &gh_ord,
+            &["pr", "status", "--json"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(status.status.success(), "{status:?}");
         assert!(stdout(&status).contains("\"command\":\"pr status\""));
         assert!(stdout(&status).contains("\"number\":42"));
@@ -610,10 +604,7 @@ exit 1
             vec!["pr", "reopen", "42", "--comment", "Reopened"],
             vec!["pr", "ready", "42"],
         ] {
-            let out = ord_command(&gh_ord, &args)
-                .env("ORD_GH", &gh)
-                .output()
-                .unwrap();
+            let out = run_ord_with_env(&gh_ord, &args, &[("ORD_GH", Some(gh.as_os_str()))]);
             assert!(out.status.success(), "args={args:?} out={out:?}");
         }
         let log = read_log(&gh_log);
@@ -633,24 +624,23 @@ exit 1
         assert!(log.contains("pr ready 42 --repo acme/widgets"), "{log}");
 
         // Validation: reject flag-injection on labels and empty `edit`.
-        let bad_label = ord_command(
+        let bad_label = run_ord_with_env(
             &gh_ord,
             &["pr", "edit", "42", "--add-label=--evil", "--json"],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(!bad_label.status.success());
 
-        let empty_edit = ord_command(&gh_ord, &["pr", "edit", "42", "--json"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let empty_edit = run_ord_with_env(
+            &gh_ord,
+            &["pr", "edit", "42", "--json"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(!empty_edit.status.success());
 
         // GitLab lifecycle subcommands.
         let gl_ord =
-            make_colocated_with_remote("pr-life-gl", "https://gitlab.com/org/platform/widgets.git");
+            colocated_with_remote("pr-life-gl", "https://gitlab.com/org/platform/widgets.git");
         let glab_log = tools.path().join("glab.log");
         let glab = write_executable(
             &tools,
@@ -681,17 +671,19 @@ exit 1
             ),
         );
 
-        let gl_checks = ord_command(&gl_ord, &["pr", "checks", "7", "--json"])
-            .env("ORD_GLAB", &glab)
-            .output()
-            .unwrap();
+        let gl_checks = run_ord_with_env(
+            &gl_ord,
+            &["pr", "checks", "7", "--json"],
+            &[("ORD_GLAB", Some(glab.as_os_str()))],
+        );
         assert!(gl_checks.status.success(), "{gl_checks:?}");
         assert!(stdout(&gl_checks).contains("\"name\":\"pipeline #99\""));
 
-        let gl_status = ord_command(&gl_ord, &["pr", "status", "--json"])
-            .env("ORD_GLAB", &glab)
-            .output()
-            .unwrap();
+        let gl_status = run_ord_with_env(
+            &gl_ord,
+            &["pr", "status", "--json"],
+            &[("ORD_GLAB", Some(glab.as_os_str()))],
+        );
         assert!(gl_status.status.success(), "{gl_status:?}");
         assert!(stdout(&gl_status).contains("\"forge\":\"gitlab\""));
 
@@ -710,10 +702,7 @@ exit 1
             vec!["pr", "reopen", "7"],
             vec!["pr", "ready", "7", "--undo"],
         ] {
-            let out = ord_command(&gl_ord, &args)
-                .env("ORD_GLAB", &glab)
-                .output()
-                .unwrap();
+            let out = run_ord_with_env(&gl_ord, &args, &[("ORD_GLAB", Some(glab.as_os_str()))]);
             assert!(out.status.success(), "args={args:?} out={out:?}");
         }
         let glog = read_log(&glab_log);
@@ -744,7 +733,7 @@ exit 1
         let tools = TestDir::new_executable("pr-inline-tools");
 
         // GitHub inline review.
-        let gh_ord = make_colocated_with_remote("pr-inline-gh", "git@github.com:acme/widgets.git");
+        let gh_ord = colocated_with_remote("pr-inline-gh", "git@github.com:acme/widgets.git");
         let gh_log = tools.path().join("gh.log");
         let gh = write_executable(
             &tools,
@@ -759,7 +748,7 @@ exit 0
             ),
         );
 
-        let gh_dry = ord_command(
+        let gh_dry = run_ord_with_env(
             &gh_ord,
             &[
                 "pr",
@@ -775,10 +764,8 @@ exit 0
                 "--dry-run",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(gh_dry.status.success(), "{gh_dry:?}");
         assert!(!gh_log.exists());
         let gh_dry_json = stdout(&gh_dry);
@@ -788,7 +775,7 @@ exit 0
         );
         assert!(gh_dry_json.contains("\"line\":12"), "{gh_dry_json}");
 
-        let gh_live = ord_command(
+        let gh_live = run_ord_with_env(
             &gh_ord,
             &[
                 "pr",
@@ -802,10 +789,8 @@ exit 0
                 "--body",
                 "Consider helper",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(gh_live.status.success(), "{gh_live:?}");
         let log = read_log(&gh_log);
         assert!(
@@ -852,15 +837,12 @@ exit 0
                 "hi",
             ],
         ] {
-            let out = ord_command(&gh_ord, &bad_args)
-                .env("ORD_GH", &gh)
-                .output()
-                .unwrap();
+            let out = run_ord_with_env(&gh_ord, &bad_args, &[("ORD_GH", Some(gh.as_os_str()))]);
             assert!(!out.status.success(), "expected failure for {bad_args:?}");
         }
 
         // GitLab inline review.
-        let gl_ord = make_colocated_with_remote(
+        let gl_ord = colocated_with_remote(
             "pr-inline-gl",
             "https://gitlab.com/org/platform/widgets.git",
         );
@@ -886,7 +868,7 @@ exit 1
             ),
         );
 
-        let gl_live = ord_command(
+        let gl_live = run_ord_with_env(
             &gl_ord,
             &[
                 "pr",
@@ -901,10 +883,8 @@ exit 1
                 "Nit",
                 "--json",
             ],
-        )
-        .env("ORD_GLAB", &glab)
-        .output()
-        .unwrap();
+            &[("ORD_GLAB", Some(glab.as_os_str()))],
+        );
         assert!(gl_live.status.success(), "{gl_live:?}");
         let glog = read_log(&glab_log);
         assert!(
