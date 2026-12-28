@@ -14,7 +14,10 @@ use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use pqvcs_cli_engine::commands::integrate::discover_stack_branches;
+use pqvcs_cli_engine::commands::integrate::{
+    discover_stack_branches_with_cache, load_change_cached, DiscoveredStack,
+};
+use pqvcs_cli_engine::revset::ancestors_of_bounded_cached;
 use pqvcs_cli_git::git::remotes::{
     collect_branch_ref_oids, collect_trunk_revs, is_excluded_trunk, resolve_remote_trunk,
 };
@@ -98,11 +101,31 @@ fn collect_ordered_stack_inner(
         trunk_revs.push(rev.clone());
     }
 
-    let raw_branches = discover_stack_branches(
+    collect_ordered_stack_from_view(
         repo.store(),
         &view,
         active_wc,
         &trunk_revs,
+        remote_trunk,
+        trunk,
+        git,
+    )
+}
+
+pub(super) fn collect_ordered_stack_from_view(
+    store: &dyn ObjectStore,
+    view: &View,
+    active_wc: &ObjectId,
+    trunk_revs: &[ObjectId],
+    remote_trunk: Option<&str>,
+    trunk: &str,
+    git: Option<&Git>,
+) -> Result<Vec<StackEntry>, CliError> {
+    let mut discovered: DiscoveredStack = discover_stack_branches_with_cache(
+        store,
+        view,
+        active_wc,
+        trunk_revs,
         false,
         |name_bytes| {
             if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
@@ -115,16 +138,22 @@ fn collect_ordered_stack_inner(
         },
     )?;
 
-    if raw_branches.is_empty() {
+    if discovered.branches.is_empty() {
         return Ok(Vec::new());
     }
 
-    // Compute each branch's ancestor set so we can topologically sort bottom-to-top
-    // and wire each branch's `base_ref` to its closest ancestor branch in the stack.
+    // Compute each branch's bounded ancestor set above trunk using the shared
+    // Change cache so we can topologically sort bottom-to-top and wire each
+    // branch's `base_ref` to its closest ancestor branch in the stack.
     let mut ancestors_by_branch: Vec<(String, ObjectId, HashSet<ObjectId>)> =
-        Vec::with_capacity(raw_branches.len());
-    for (name, rev) in raw_branches {
-        let ancestors = crate::revset::ancestors_of(repo, vec![rev.clone()])?;
+        Vec::with_capacity(discovered.branches.len());
+    for (name, rev) in discovered.branches {
+        let ancestors = ancestors_of_bounded_cached(
+            store,
+            [rev.clone()],
+            &discovered.excluded_revs,
+            &mut discovered.changes,
+        )?;
         ancestors_by_branch.push((name, rev, ancestors));
     }
 
@@ -132,7 +161,7 @@ fn collect_ordered_stack_inner(
     let ref_oids = git.map(|g| collect_branch_ref_oids(g, None));
     let mut entries = Vec::with_capacity(ordered_pairs.len());
     for (head_ref, base_ref, revision) in ordered_pairs {
-        let change = Change::decode(&repo.store().get(&revision)?).map_err(KernelError::from)?;
+        let change = load_change_cached(store, &revision, &mut discovered.changes)?;
         let description = String::from_utf8_lossy(&change.description).into_owned();
         let git_head = ref_oids
             .as_ref()

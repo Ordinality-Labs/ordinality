@@ -787,16 +787,18 @@ fn restore_decodes_wc_state_once_across_prepare_checkout_and_finish() {
         None,
     )
     .unwrap();
-    let (report, wc_state) = crate::wc::checkout::checkout_with_state(
+    let (report, wc_state, cached_trees) = crate::wc::checkout::checkout_with_state(
         &f.repo,
         &mut f.idx,
         &f.device,
         &cur_change.tree,
         &v1_change.tree,
         bridge.take_wc_state(),
+        bridge.take_cached_trees(),
     )
     .unwrap();
     bridge.set_wc_state(wc_state);
+    bridge.set_cached_trees(cached_trees);
     finish_with_context(&f.repo, &mut f.idx, &f.device, Some(&mut bridge)).unwrap();
 
     assert_eq!(

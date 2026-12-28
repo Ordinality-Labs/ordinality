@@ -10,7 +10,7 @@ use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::{check_object, Blob, ObjectKind};
 use pqvcs_kernel::{DecodeError, KernelError};
 
-use super::{join, CachedObject, CachedTrees, SubtreeConflictSummary, TreeCache};
+use super::{join, CachedObject, SubtreeConflictSummary, TreeCache};
 use crate::error::CliError;
 
 /// Default bounded window size used by [`TreeCache::prefetch_objects`] and
@@ -24,25 +24,6 @@ const DEFAULT_PREFETCH_BATCH_SIZE: usize = 64;
 const MIN_PREFETCH_TREE_CACHE_CAPACITY: usize = 8;
 
 impl<'a> TreeCache<'a> {
-    pub(in crate::wc) fn from_cached_trees(
-        store: &'a dyn pqvcs_kernel::store::ObjectStore,
-        cached: CachedTrees,
-    ) -> Self {
-        let mut cache = Self::new(store);
-        cache.trees = cached.trees;
-        cache.stats = cached.stats;
-        cache.conflict_summaries = cached.conflict_summaries;
-        cache
-    }
-
-    pub(in crate::wc) fn into_cached_trees_inner(self) -> CachedTrees {
-        CachedTrees {
-            trees: self.trees,
-            stats: self.stats,
-            conflict_summaries: self.conflict_summaries,
-        }
-    }
-
     /// Returns whether `id` is already memoized as conflict-free.
     pub fn is_clean_conflict_summary(&self, id: &ObjectId) -> bool {
         matches!(
