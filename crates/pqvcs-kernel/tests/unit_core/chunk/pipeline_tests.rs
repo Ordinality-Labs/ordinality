@@ -671,35 +671,7 @@ fn reader_cdc_cursor_compaction_pre_prefixed_and_max_size_16mib() {
 
 #[test]
 fn run_pipelined_chunks_preserves_order_and_deduplicates_across_windows() {
-    use std::cell::Cell;
-
-    struct CountingStore {
-        inner: MemoryStore,
-        put_prepared_objects: Cell<usize>,
-        put_prepared_batches: Cell<usize>,
-    }
-
-    impl ObjectStore for CountingStore {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.inner.put(encoded)
-        }
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.inner.get(id)
-        }
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-        fn put_prepared_batch(
-            &self,
-            objects: Vec<pqvcs_kernel::store::PreparedObject>,
-        ) -> Result<Vec<ObjectId>, KernelError> {
-            self.put_prepared_batches
-                .set(self.put_prepared_batches.get() + 1);
-            self.put_prepared_objects
-                .set(self.put_prepared_objects.get() + objects.len());
-            self.inner.put_prepared_batch(objects)
-        }
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
     // 80 chunks (> MAX_BATCH_CHUNKS = 64) with intentional intra-window duplicates.
     let mut payloads: Vec<Vec<u8>> = (0..80usize)
@@ -721,11 +693,7 @@ fn run_pipelined_chunks_preserves_order_and_deduplicates_across_windows() {
         })
         .collect();
 
-    let store = CountingStore {
-        inner: MemoryStore::new(HashAlgorithm::Sha384),
-        put_prepared_objects: Cell::new(0),
-        put_prepared_batches: Cell::new(0),
-    };
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let iter = payloads.iter().map(|p| Ok((p.as_slice(), p.len() as u64)));
 
     // Delay lower indices within each small group so workers finish out of order.
@@ -742,12 +710,12 @@ fn run_pipelined_chunks_preserves_order_and_deduplicates_across_windows() {
         "pipelined chunks must preserve exact order"
     );
     assert_eq!(
-        store.put_prepared_objects.get(),
+        store.put_prepared_object_count(),
         75,
         "5 intra-window duplicates must be deduplicated before encoding/storing"
     );
     assert!(
-        store.put_prepared_batches.get() >= 2,
+        store.put_prepared_batch_count() >= 2,
         "75 unique chunks must flush across at least two MAX_BATCH_CHUNKS windows"
     );
 }
