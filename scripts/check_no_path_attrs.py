@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Verify that tracked Rust files under `crates/` contain no `#[path = ...]` attributes.
+"""Verify that tracked Rust files under `crates/` and `sidecars/` contain no `#[path = ...]` attributes.
 
 Usage:
     python3 scripts/check-no-path-attrs.py [path ...]
 
-Defaults to scanning tracked `.rs` files under `crates/` relative to the
-repository root. Comments and string literals are ignored.
+Defaults to scanning tracked `.rs` files under `crates/` and `sidecars/`
+relative to the repository root. Comments and string literals are ignored.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SCAN_ROOTS: tuple[str, ...] = ("crates", "sidecars")
 PATH_ATTR_RE = re.compile(r"#\s*!?\s*\[\s*path\s*=")
 _LINE_WS = r"\s*(?:(?://[^\n]*)\s*)*"
 # Conservative pre-filter: matches any #[path = ...] / #![path = ...] with
@@ -156,10 +157,10 @@ def strip_comments_and_strings(source: str) -> str:
 
 
 def tracked_crate_rs_files() -> list[Path]:
-    """Return tracked `.rs` files under `crates/`, falling back to filesystem walk."""
+    """Return tracked `.rs` files under `crates/` and `sidecars/`, falling back to filesystem walk."""
     try:
         proc = subprocess.run(
-            ["git", "ls-files", "-z", "--", "crates"],
+            ["git", "ls-files", "-z", "--", *DEFAULT_SCAN_ROOTS],
             cwd=ROOT,
             check=True,
             capture_output=True,
@@ -171,7 +172,12 @@ def tracked_crate_rs_files() -> list[Path]:
         ]
         return sorted(p for p in entries if p.suffix == ".rs" and p.is_file())
     except (OSError, subprocess.CalledProcessError):
-        return sorted(p for p in (ROOT / "crates").rglob("*.rs") if p.is_file())
+        files: list[Path] = []
+        for root_name in DEFAULT_SCAN_ROOTS:
+            root_dir = ROOT / root_name
+            if root_dir.is_dir():
+                files.extend(p for p in root_dir.rglob("*.rs") if p.is_file())
+        return sorted(files)
 
 
 def iter_target_files(args: list[str]) -> list[Path]:
