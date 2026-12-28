@@ -13,7 +13,7 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
   - `cargo-deny-advisory-db-<os>-<arch>-*`
   - `sentry-sidecar`: `sentry-sidecar-target-<os>-<arch>-*` and
     `sentry-sidecar-cargo-registry-<os>-<arch>-*`
-  - `aws-lc-prefix-[v<N>-]<os>-<arch>-*`
+  - `aws-lc-prefix-[v<N>-]<os>-<arch>-<version>-*`
   - `sccache-gha-<os>-<arch>-*` (age-only expiration + LRU cap)
   - `index-<scope>-<version>*` (`buildkit-index`: Docker Buildx GHA manifest index keys; purged when `--buildkit-max-mib 0` [default], otherwise deduplicated per scope)
   - `buildkit-*` (`buildkit-gha`: Docker Buildx GHA layer/cache-mount blobs; purged when `--buildkit-max-mib 0` [default], otherwise age-only expiration + LRU cap)
@@ -71,7 +71,7 @@ SENTRY_SIDECAR_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 AWS_LC_PREFIX_KEY_RE = re.compile(
-    r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-",
+    r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$",
     re.IGNORECASE,
 )
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
@@ -176,7 +176,7 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
         return ("sentry-sidecar", match.group(1)) if match else None
     if cache_key.startswith("aws-lc-prefix-"):
         match = AWS_LC_PREFIX_KEY_RE.match(cache_key)
-        return ("aws-lc-prefix", f"aws-lc-prefix-{match.group(1)}") if match else None
+        return ("aws-lc-prefix", f"aws-lc-prefix-{match.group(1)}-{match.group(2)}") if match else None
     if cache_key.startswith("sccache/"):
         return ("sccache-gha", "sccache/")
     if cache_key.startswith("sccache-gha-"):

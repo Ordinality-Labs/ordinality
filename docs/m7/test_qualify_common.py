@@ -88,6 +88,64 @@ class QualifyCommonTests(unittest.TestCase):
         )
         self.assertEqual(m8_json["schema"], "pqvcs/m8-check-error/v1")
 
+    def test_scan_for_secrets_lazy_paths_and_key_cache(self) -> None:
+        # Non-container, non-string leaves and empty containers pass cleanly
+        qc.scan_for_secrets(
+            {
+                "count": 42,
+                "ratio": 3.14,
+                "enabled": True,
+                "disabled": False,
+                "nothing": None,
+                "emptyText": "",
+                "emptyList": [],
+                "emptyDict": {},
+                "nested": [0, False, None, "", {"ok": 1}],
+            },
+            secret_error_code="ERR_TEST_SECRET",
+        )
+
+        # Nested dict/list sensitive key produces exact dotted and indexed JSON path
+        with self.assertRaises(qc.HarnessFailure) as raised:
+            qc.scan_for_secrets(
+                {"items": [{"ok": 1}, {"nested": {"api_token": "raw-secret"}}]},
+                secret_error_code="ERR_TEST_SECRET",
+            )
+        self.assertEqual(raised.exception.code, "ERR_TEST_SECRET")
+        self.assertEqual(raised.exception.path, "$.items[1].nested.api_token")
+
+        # Nested dict/list secret literal produces exact JSON path
+        token = "ghp_" + "b" * 24
+        with self.assertRaises(qc.HarnessFailure) as raised:
+            qc.scan_for_secrets(
+                {"outer": ["safe", {"note": f"prefix {token}"}]},
+                secret_error_code="ERR_TEST_SECRET",
+            )
+        self.assertEqual(raised.exception.code, "ERR_TEST_SECRET")
+        self.assertEqual(raised.exception.path, "$.outer[1].note")
+
+        # Root string literal preserves custom base path
+        with self.assertRaises(qc.HarnessFailure) as raised:
+            qc.scan_for_secrets(token, "$.custom", secret_error_code="ERR_TEST_SECRET")
+        self.assertEqual(raised.exception.code, "ERR_TEST_SECRET")
+        self.assertEqual(raised.exception.path, "$.custom")
+
+        # Sensitive key with falsy non-empty leaf (0 or False) still fails with exact path
+        for key, val in (("secret", 0), ("token", False)):
+            with self.assertRaises(qc.HarnessFailure) as raised:
+                qc.scan_for_secrets({key: val}, secret_error_code="ERR_TEST_SECRET")
+            self.assertEqual(raised.exception.code, "ERR_TEST_SECRET")
+            self.assertEqual(raised.exception.path, f"$.{key}")
+
+        # _key_is_sensitive uses lru_cache so repeated lookups hit cache
+        qc._key_is_sensitive.cache_clear()
+        self.assertFalse(qc._key_is_sensitive("credentialRef"))
+        self.assertFalse(qc._key_is_sensitive("credentialRef"))
+        self.assertTrue(qc._key_is_sensitive("clientSecret"))
+        self.assertTrue(qc._key_is_sensitive("clientSecret"))
+        info = qc._key_is_sensitive.cache_info()
+        self.assertGreaterEqual(info.hits, 2)
+
     def test_validators_and_bound_defaults(self) -> None:
         bound = qc.bind_validators(
             default_code="ERR_DOMAIN_DEFAULT",
