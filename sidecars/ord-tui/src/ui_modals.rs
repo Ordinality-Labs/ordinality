@@ -115,32 +115,45 @@ fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal) {
     let area = centered_rect(72, 62, frame.area());
     frame.render_widget(Clear, area);
 
-    let mut lines = vec![
-        Line::from(Span::styled(
-            sanitize_display(&modal.header),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-    ];
-    for line in &modal.lines {
-        lines.push(Line::from(sanitize_display(line)));
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(sanitize_display(&modal.title).into_owned());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    let header = Paragraph::new(Line::from(Span::styled(
+        sanitize_display(&modal.header),
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    )))
+    .wrap(Wrap { trim: false });
+    frame.render_widget(header, sections[0]);
+
+    let body_lines: Vec<Line<'_>> = modal
+        .lines
+        .iter()
+        .map(|line| Line::from(sanitize_display(line)))
+        .collect();
+    let body = Paragraph::new(body_lines)
+        .scroll((modal.scroll, 0))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(body, sections[1]);
+
+    let footer = Paragraph::new(Line::from(Span::styled(
         sanitize_display(&modal.confirm_prompt),
         Style::default().fg(Color::Cyan),
     )));
-
-    let paragraph = Paragraph::new(lines)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(sanitize_display(&modal.title).into_owned()),
-        )
-        .wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, area);
+    frame.render_widget(footer, sections[2]);
 }
 
 /// Renders the global keybinding help overlay.
