@@ -36,6 +36,7 @@ mod cli_resolve_parity;
 #[cfg(unix)]
 mod cli_resolve_symlink;
 mod cli_restore;
+mod cli_revert;
 mod cli_shelve;
 mod cli_show_range_diff;
 mod cli_switch_dirty;
