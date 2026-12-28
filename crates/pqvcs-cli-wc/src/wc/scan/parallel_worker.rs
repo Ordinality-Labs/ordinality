@@ -36,12 +36,15 @@ pub(super) fn worker_loop(
     input: &ScanInput<'_>,
     #[cfg(test)] log_metadata: bool,
 ) {
-    while let Some(item) = queue.pop() {
+    let mut pending = Vec::new();
+    let mut current = queue.pop();
+    while let Some(item) = current {
+        pending.clear();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             run_work_item(
                 item,
                 input,
-                queue,
+                &mut pending,
                 #[cfg(test)]
                 log_metadata,
             );
@@ -54,14 +57,24 @@ pub(super) fn worker_loop(
             queue.abort_on_panic();
             return;
         }
-        queue.finish_one();
+        if queue.is_panicked() {
+            return;
+        }
+        if let Some(next) = pending.pop() {
+            if !pending.is_empty() {
+                queue.push_many(&mut pending);
+            }
+            current = Some(next);
+        } else {
+            current = queue.finish_and_pop();
+        }
     }
 }
 
 fn run_work_item(
     item: WorkItem,
     input: &ScanInput<'_>,
-    queue: &WorkQueue,
+    pending: &mut Vec<WorkItem>,
     #[cfg(test)] log_metadata: bool,
 ) {
     #[cfg(test)]
@@ -78,7 +91,7 @@ fn run_work_item(
             slot,
         } => {
             #[allow(unused_mut)]
-            let mut result = walk_dir_task(&abs, &rel, ignored, in_scope, rules, input, queue);
+            let mut result = walk_dir_task(&abs, &rel, ignored, in_scope, rules, input, pending);
             #[cfg(test)]
             if log_metadata {
                 result.metadata_log =
@@ -108,7 +121,7 @@ fn run_work_item(
                 &rules,
                 entries,
                 input,
-                queue,
+                pending,
                 &mut events,
             );
             #[cfg(unix)]
@@ -140,7 +153,7 @@ pub(super) fn walk_dir_task(
     in_scope: bool,
     rules: Arc<IgnoreRules>,
     input: &ScanInput<'_>,
-    queue: &WorkQueue,
+    pending: &mut Vec<WorkItem>,
 ) -> DirResult {
     let mut events = Vec::new();
     let DirListing {
@@ -250,7 +263,6 @@ pub(super) fn walk_dir_task(
         let abs_arc = Arc::new(abs.to_path_buf());
         let rel_arc = Arc::new(rel.to_vec());
         let mut iter = names.into_iter();
-        let mut chunks = Vec::new();
         loop {
             let chunk: Vec<DirListingEntry> = iter.by_ref().take(FILE_CHUNK_SIZE).collect();
             if chunk.is_empty() {
@@ -258,7 +270,7 @@ pub(super) fn walk_dir_task(
             }
             let slot = Arc::new(OnceLock::new());
             events.push(WalkEvent::Subtree(Arc::clone(&slot)));
-            chunks.push(WorkItem::Chunk {
+            pending.push(WorkItem::Chunk {
                 abs: Arc::clone(&abs_arc),
                 #[cfg(unix)]
                 dir_fd: dir_fd.as_ref().map(Arc::clone),
@@ -272,7 +284,6 @@ pub(super) fn walk_dir_task(
         }
         #[cfg(unix)]
         drop(dir_fd);
-        queue.push_many(chunks);
     } else {
         events.reserve(names.len());
         process_entries(
@@ -285,7 +296,7 @@ pub(super) fn walk_dir_task(
             &local_rules,
             names,
             input,
-            queue,
+            pending,
             &mut events,
         );
         #[cfg(unix)]
@@ -309,7 +320,7 @@ fn process_entries(
     rules: &Arc<IgnoreRules>,
     entries: Vec<DirListingEntry>,
     input: &ScanInput<'_>,
-    queue: &WorkQueue,
+    pending: &mut Vec<WorkItem>,
     events: &mut Vec<WalkEvent>,
 ) {
     let mut path_buf = Vec::with_capacity(rel.len().saturating_add(64));
@@ -370,7 +381,7 @@ fn process_entries(
                 cached_meta,
                 rules,
                 input,
-                queue,
+                pending,
                 events,
             );
         } else {
@@ -386,7 +397,7 @@ fn process_entries(
                 cached_meta,
                 rules,
                 input,
-                queue,
+                pending,
                 events,
             );
         }
@@ -405,7 +416,7 @@ fn process_ancestor_dir(
     cached_meta: Option<Metadata>,
     rules: &Arc<IgnoreRules>,
     input: &ScanInput<'_>,
-    queue: &WorkQueue,
+    pending: &mut Vec<WorkItem>,
     events: &mut Vec<WalkEvent>,
 ) {
     if input.is_skipped(path) {
@@ -425,7 +436,7 @@ fn process_ancestor_dir(
                 false,
                 rules,
                 input,
-                queue,
+                pending,
                 events,
             );
         }
@@ -464,7 +475,7 @@ fn process_ancestor_dir(
             false,
             rules,
             input,
-            queue,
+            pending,
             events,
         );
     }
@@ -479,7 +490,7 @@ fn process_entry_dir(
     in_scope: bool,
     rules: &Arc<IgnoreRules>,
     input: &ScanInput<'_>,
-    queue: &WorkQueue,
+    pending: &mut Vec<WorkItem>,
     events: &mut Vec<WalkEvent>,
 ) {
     if input
@@ -506,7 +517,7 @@ fn process_entry_dir(
     }
     let slot = Arc::new(OnceLock::new());
     events.push(WalkEvent::Subtree(Arc::clone(&slot)));
-    queue.push_one(WorkItem::Dir {
+    pending.push(WorkItem::Dir {
         abs,
         rel: path,
         ignored,
@@ -528,7 +539,7 @@ fn process_entry(
     cached_meta: Option<Metadata>,
     rules: &Arc<IgnoreRules>,
     input: &ScanInput<'_>,
-    queue: &WorkQueue,
+    pending: &mut Vec<WorkItem>,
     events: &mut Vec<WalkEvent>,
 ) {
     if input.is_skipped(path) {
@@ -548,7 +559,7 @@ fn process_entry(
                 true,
                 rules,
                 input,
-                queue,
+                pending,
                 events,
             );
             return;
@@ -616,7 +627,7 @@ fn process_entry(
             true,
             rules,
             input,
-            queue,
+            pending,
             events,
         );
         return;

@@ -15,8 +15,10 @@ use std::os::fd::OwnedFd;
 #[cfg(test)]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_kernel::hash::ObjectId;
@@ -64,6 +66,7 @@ pub(super) fn default_worker_budget() -> usize {
 std::thread_local! {
     static LAST_SCAN_BG_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LAST_SCAN_LOOKUP_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LAST_SCAN_QUEUE_NOTIFIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WORKER_BUDGET_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -75,6 +78,11 @@ pub(super) fn last_scan_bg_threads() -> usize {
 #[cfg(test)]
 pub(super) fn last_scan_lookup_searches() -> usize {
     LAST_SCAN_LOOKUP_SEARCHES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn last_scan_queue_notifies() -> usize {
+    LAST_SCAN_QUEUE_NOTIFIES.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -95,6 +103,11 @@ fn record_bg_threads(count: usize) {
 #[cfg(test)]
 fn record_lookup_searches(count: usize) {
     LAST_SCAN_LOOKUP_SEARCHES.with(|c| c.set(count));
+}
+
+#[cfg(test)]
+fn record_queue_notifies(count: usize) {
+    LAST_SCAN_QUEUE_NOTIFIES.with(|c| c.set(count));
 }
 
 /// Ordered traversal result for one directory or flat-directory chunk.
@@ -178,6 +191,7 @@ pub(super) enum WorkItem {
 struct QueueState {
     queue: VecDeque<WorkItem>,
     in_flight: usize,
+    waiters: usize,
     aborted: bool,
 }
 
@@ -185,6 +199,8 @@ pub(super) struct WorkQueue {
     lock: Mutex<QueueState>,
     cv: Condvar,
     panicked: AtomicBool,
+    #[cfg(test)]
+    notify_count: AtomicUsize,
 }
 
 impl WorkQueue {
@@ -193,40 +209,54 @@ impl WorkQueue {
             lock: Mutex::new(QueueState {
                 queue: VecDeque::new(),
                 in_flight: 0,
+                waiters: 0,
                 aborted: false,
             }),
             cv: Condvar::new(),
             panicked: AtomicBool::new(false),
+            #[cfg(test)]
+            notify_count: AtomicUsize::new(0),
         }
     }
 
-    pub(super) fn push_one(&self, item: WorkItem) {
-        let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.aborted {
-            return;
-        }
-        state.in_flight = state.in_flight.saturating_add(1);
-        state.queue.push_back(item);
-        drop(state);
+    fn notify_one(&self) {
+        #[cfg(test)]
+        self.notify_count.fetch_add(1, Ordering::Relaxed);
         self.cv.notify_one();
     }
 
-    pub(super) fn push_many(&self, items: Vec<WorkItem>) {
+    fn notify_all(&self) {
+        #[cfg(test)]
+        self.notify_count.fetch_add(1, Ordering::Relaxed);
+        self.cv.notify_all();
+    }
+
+    #[cfg(test)]
+    fn notify_count(&self) -> usize {
+        self.notify_count.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn push_many(&self, items: &mut Vec<WorkItem>) {
         let count = items.len();
         if count == 0 {
             return;
         }
         let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         if state.aborted {
+            items.clear();
             return;
         }
         state.in_flight = state.in_flight.saturating_add(count);
-        state.queue.extend(items);
+        state.queue.extend(items.drain(..));
+        let waiters = state.waiters;
         drop(state);
-        if count == 1 {
-            self.cv.notify_one();
+        if waiters == 0 {
+            return;
+        }
+        if count == 1 || waiters == 1 {
+            self.notify_one();
         } else {
-            self.cv.notify_all();
+            self.notify_all();
         }
     }
 
@@ -238,8 +268,7 @@ impl WorkQueue {
             .len()
     }
 
-    pub(super) fn pop(&self) -> Option<WorkItem> {
-        let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+    fn pop_locked(&self, mut state: MutexGuard<'_, QueueState>) -> Option<WorkItem> {
         loop {
             if state.aborted {
                 return None;
@@ -250,16 +279,32 @@ impl WorkQueue {
             if state.in_flight == 0 {
                 return None;
             }
+            state.waiters = state.waiters.saturating_add(1);
             state = self.cv.wait(state).unwrap_or_else(PoisonError::into_inner);
+            state.waiters = state.waiters.saturating_sub(1);
         }
     }
 
-    pub(super) fn finish_one(&self) {
+    pub(super) fn pop(&self) -> Option<WorkItem> {
+        let state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.pop_locked(state)
+    }
+
+    pub(super) fn finish_and_pop(&self) -> Option<WorkItem> {
         let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.aborted {
+            return None;
+        }
         state.in_flight = state.in_flight.saturating_sub(1);
         if state.in_flight == 0 {
-            self.cv.notify_all();
+            let notify = state.waiters > 0;
+            drop(state);
+            if notify {
+                self.notify_all();
+            }
+            return None;
         }
+        self.pop_locked(state)
     }
 
     pub(super) fn abort_on_panic(&self) {
@@ -268,10 +313,14 @@ impl WorkQueue {
         state.aborted = true;
         state.queue.clear();
         state.in_flight = 0;
-        self.cv.notify_all();
+        let notify = state.waiters > 0;
+        drop(state);
+        if notify {
+            self.notify_all();
+        }
     }
 
-    fn is_panicked(&self) -> bool {
+    pub(super) fn is_panicked(&self) -> bool {
         self.panicked.load(Ordering::Acquire)
     }
 }
@@ -356,6 +405,7 @@ impl<'a> Scan<'a> {
         {
             record_bg_threads(0);
             record_lookup_searches(0);
+            record_queue_notifies(0);
         }
 
         let res = if !should_enter_parallel(&self.input, worker_override, min_entries) {
@@ -384,6 +434,7 @@ impl<'a> Scan<'a> {
         // Process the root directory on the calling thread first so unreadable
         // roots, empty/small untracked repos, and zero-subdir repos spawn zero
         // background threads.
+        let mut root_pending = Vec::new();
         let root_result = {
             #[cfg(test)]
             if log_metadata {
@@ -396,7 +447,7 @@ impl<'a> Scan<'a> {
                 initial_in_scope,
                 root_rules,
                 &self.input,
-                &queue,
+                &mut root_pending,
             );
             #[cfg(test)]
             let res = if log_metadata {
@@ -409,6 +460,7 @@ impl<'a> Scan<'a> {
             };
             res
         };
+        queue.push_many(&mut root_pending);
 
         let queued = queue.queued_len();
         let bg_workers = if queued == 0 {
@@ -469,7 +521,10 @@ impl<'a> Scan<'a> {
         }
 
         #[cfg(test)]
-        log_guard.restore();
+        {
+            record_queue_notifies(queue.notify_count());
+            log_guard.restore();
+        }
 
         if queue.is_panicked() {
             return Err(
