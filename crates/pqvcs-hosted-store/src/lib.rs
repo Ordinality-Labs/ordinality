@@ -32,8 +32,8 @@ use pqvcs_server_foundation::storage::StoragePath;
 use pqvcs_server_foundation::{
     seams::{AdapterKind, SeamAdapter},
     storage::{
-        CreateExclusiveOutcome, FloorStorageFs, HostedArchiveStore, PublishMode, PublishReceipt,
-        StorageFs, StorageObjectMetadata, DEFAULT_MAX_OBJECT_BYTES,
+        BoundedReadError, CreateExclusiveOutcome, FloorStorageFs, HostedArchiveStore, PublishMode,
+        PublishReceipt, StorageFs, StorageObjectMetadata, DEFAULT_MAX_OBJECT_BYTES,
     },
 };
 #[cfg(feature = "postgres")]
@@ -50,6 +50,8 @@ mod export_batch;
 mod journal;
 #[cfg(feature = "postgres")]
 mod pool;
+#[cfg(any(feature = "postgres", test))]
+mod read_bounded;
 #[cfg(feature = "postgres")]
 use pool::{ConnectionPool, DurableTx, PgBackend, PoolSettings, PooledClient};
 #[cfg(feature = "postgres")]
@@ -57,6 +59,8 @@ pub use pool::{
     PoolStats, DEFAULT_POOL_CHECKOUT_TIMEOUT, DEFAULT_POOL_IDLE_TIMEOUT, DEFAULT_POOL_MAX_SIZE,
     DEFAULT_PROBE_CACHE_TTL,
 };
+#[cfg(any(feature = "postgres", test))]
+use read_bounded::{finalize_read_at_slice, pg_read_at_slice_bounds};
 
 /// Independent custody coverage receipts and acknowledgement binding.
 pub mod custody;
@@ -692,6 +696,15 @@ impl StorageFs for PgHostedStore {
         let total_len: i32 = row.get(0);
         let slice: Vec<u8> = row.get(1);
         finalize_read_at_slice(offset, total_len, &slice, buf)
+    }
+    fn read_object_bounded(
+        &mut self,
+        path: &StoragePath,
+        start_offset: u64,
+        max_bytes: usize,
+        stop_at_limit: bool,
+    ) -> Result<Vec<u8>, BoundedReadError> {
+        self.read_object_bounded_impl(path, start_offset, max_bytes, stop_at_limit)
     }
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
         check_file(path)?;
@@ -1665,41 +1678,6 @@ fn decode_object_metadata(
         decode_digest(digest)?,
     ))
 }
-#[cfg(any(feature = "postgres", test))]
-fn pg_read_at_slice_bounds(offset: u64, requested_len: usize) -> (i32, i32) {
-    if requested_len == 0 {
-        return (1, 0);
-    }
-    match offset
-        .checked_add(1)
-        .and_then(|start| i32::try_from(start).ok())
-    {
-        Some(start) => {
-            let len = i32::try_from(requested_len).unwrap_or(i32::MAX);
-            (start, len)
-        }
-        None => (1, 0),
-    }
-}
-#[cfg(any(feature = "postgres", test))]
-fn finalize_read_at_slice(
-    offset: u64,
-    total_len: i32,
-    slice: &[u8],
-    buf: &mut [u8],
-) -> Result<usize, StorageFailure> {
-    let total_len = u64::try_from(total_len).map_err(|_| CORRUPT)?;
-    if offset > total_len {
-        return Err(StorageFailure::OutOfRange);
-    }
-    let remaining = usize::try_from(total_len - offset).unwrap_or(usize::MAX);
-    let expected = buf.len().min(remaining);
-    if slice.len() != expected {
-        return Err(CORRUPT);
-    }
-    buf[..expected].copy_from_slice(slice);
-    Ok(expected)
-}
 #[cfg(feature = "postgres")]
 struct ExpectedBatchObject {
     path_bytes: Vec<u8>,
@@ -1878,3 +1856,6 @@ mod tests;
 
 #[cfg(test)]
 mod journal_tests;
+
+#[cfg(test)]
+mod read_bounded_tests;
