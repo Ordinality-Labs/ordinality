@@ -19,7 +19,7 @@ use crate::error::ToolError;
 use crate::json::{self, Json};
 use crate::keys::{create_temp, select_signer_with_env_and_mode, sync_dir};
 use crate::oidc_jwks::{load_tsa_cert, read_bounded_bytes};
-use crate::output::{self, OutputMode};
+use crate::output::{self, OutputFormat, OutputMode};
 use crate::rfc3161;
 
 pub(super) fn attest_oidc_with_mode(
@@ -209,18 +209,19 @@ pub(super) fn attest_oidc_with_mode(
         });
     }
 
-    match mode {
-        OutputMode::Human => {
-            outln!("attested {key_id_hex}");
-            outln!("issuer   {}", parsed_jwt.issuer);
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
+            outln!("{} {}", style.ok("attested"), style.key_id(&key_id_hex));
+            outln!("{}   {}", style.label("issuer"), parsed_jwt.issuer);
             if let Some(repo) = &parsed_jwt.repository {
-                outln!("repo     {repo}");
+                outln!("{}     {repo}", style.label("repo"));
             }
-            outln!("file     {}", args.out.display());
+            outln!("{}     {}", style.label("file"), args.out.display());
             Ok(())
         }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
+        OutputFormat::Quiet => Ok(()),
+        OutputFormat::Json => {
             let data = Json::Object(vec![
                 ("key_id", Json::text(key_id_hex)),
                 ("issuer", Json::text(parsed_jwt.issuer)),
