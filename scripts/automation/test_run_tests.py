@@ -471,6 +471,7 @@ class WeightedLptBatchingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             suite_dir = Path(tmp)
             shutil.copy2(AUTOMATION_DIR / "run_tests.py", suite_dir / "run_tests.py")
+            shutil.copy2(AUTOMATION_DIR / "path_maps.py", suite_dir / "path_maps.py")
             (suite_dir / "test_one.py").write_text(
                 "import unittest\n\n\nclass OneTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
                 encoding="utf-8",
@@ -490,6 +491,24 @@ class WeightedLptBatchingTest(unittest.TestCase):
             self.assertIn("OK", targeted.stderr)
             self.assertIn("Ran 1 test", targeted.stderr)
 
+            printed = subprocess.run(
+                [sys.executable, str(suite_dir / "run_tests.py"), "--paths-stdin", "--print-modules"],
+                input="scripts/automation/test_one.py\n",
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(printed.returncode, 0, printed.stdout + printed.stderr)
+            self.assertEqual(printed.stdout.strip(), "test_one")
+
+            by_modules = subprocess.run(
+                [sys.executable, str(suite_dir / "run_tests.py"), "--modules", "test_one", "-j", "2"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(by_modules.returncode, 0, by_modules.stdout + by_modules.stderr)
+            self.assertIn("OK", by_modules.stderr)
+            self.assertIn("Ran 1 test", by_modules.stderr)
+
             failing = subprocess.run(
                 [sys.executable, str(suite_dir / "run_tests.py"), "--start-method", "spawn", "-j", "2"],
                 capture_output=True,
@@ -498,6 +517,32 @@ class WeightedLptBatchingTest(unittest.TestCase):
             self.assertNotEqual(failing.returncode, 0)
             self.assertIn("FAIL: test_fail", failing.stderr)
             self.assertIn("FAILED (failures=1)", failing.stderr)
+
+    def test_path_maps_reexport_and_module_formatting_and_parsing(self) -> None:
+        try:
+            from scripts.automation import path_maps
+        except ModuleNotFoundError:
+            import path_maps
+
+        self.assertIs(run_tests.CI_SCOPE_MODULES, path_maps.CI_SCOPE_MODULES)
+        self.assertIs(run_tests.GITHOOKS_MODULES, path_maps.GITHOOKS_MODULES)
+        self.assertIs(run_tests.EXACT_PATH_MODULES, path_maps.EXACT_PATH_MODULES)
+        self.assertIs(run_tests.PREFIX_PATH_MODULES, path_maps.PREFIX_PATH_MODULES)
+
+        discovered = ["test_a", "test_b", "test_c"]
+        self.assertEqual(run_tests.format_selected_modules(["test_a"], discovered), "test_a")
+        self.assertEqual(run_tests.format_selected_modules(["test_b", "test_a"], discovered), "test_a,test_b")
+        self.assertEqual(run_tests.format_selected_modules(discovered, discovered), "all")
+        self.assertEqual(run_tests.format_selected_modules([], discovered), "all")
+        self.assertEqual(
+            run_tests.format_selected_modules(["test_a", "test_b"], discovered, max_length=10),
+            "all",
+        )
+
+        self.assertEqual(run_tests.parse_modules_arg("test_b,test_a", discovered), ["test_a", "test_b"])
+        self.assertEqual(run_tests.parse_modules_arg("all", discovered), discovered)
+        self.assertEqual(run_tests.parse_modules_arg("", discovered), discovered)
+        self.assertEqual(run_tests.parse_modules_arg("test_a,test_missing", discovered), discovered)
 
 
 @unittest.skipUnless(

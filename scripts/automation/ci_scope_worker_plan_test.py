@@ -93,23 +93,63 @@ class CiScopeWorkerPlanMixin:
                 self.assertEqual([ln for ln in fc_lines if ln.startswith("WILDCARD=")], [])
 
     def test_worker_plan_single_crate_fixtures_and_non_rust_files(self) -> None:
-        # 1. docs/onramp/format.md scopes to pqvcs-sign (no_default=true only, FAIL_CLOSED=0).
-        format_lines = self._run_worker_plan("docs/onramp/format.md\n")
-        self.assertIn("fault=false", format_lines)
-        self.assertIn("no_default=true", format_lines)
-        self.assertIn("e5=false", format_lines)
-        self.assertIn("doctest=false", format_lines)
-        self.assertIn("FAIL_CLOSED=0", format_lines)
-        self.assertIn("CLIPPY_NO_DEFAULT=1", format_lines)
-        self.assertEqual(
-            [ln for ln in format_lines if ln.startswith("CRATE=")],
-            ["CRATE=pqvcs-sign"],
-        )
-        self.assertEqual(
-            [ln for ln in format_lines if ln.startswith("EXISTING=")],
-            ["EXISTING=docs/onramp/format.md"],
-        )
-        self.assertEqual([ln for ln in format_lines if ln.startswith("WILDCARD=")], [])
+        # 1. docs/onramp/format.md and docs/onramp/schemas/* scope to pqvcs-sign (no_default=true only, FAIL_CLOSED=0).
+        for onramp_path in (
+            "docs/onramp/format.md",
+            "docs/onramp/schemas/tlog-proof-v1.schema.json",
+        ):
+            with self.subTest(onramp_fixture=onramp_path):
+                format_lines = self._run_worker_plan(f"{onramp_path}\n")
+                self.assertIn("fault=false", format_lines)
+                self.assertIn("no_default=true", format_lines)
+                self.assertIn("e5=false", format_lines)
+                self.assertIn("doctest=false", format_lines)
+                self.assertIn("FAIL_CLOSED=0", format_lines)
+                self.assertIn("CLIPPY_NO_DEFAULT=1", format_lines)
+                self.assertEqual(
+                    [ln for ln in format_lines if ln.startswith("CRATE=")],
+                    ["CRATE=pqvcs-sign"],
+                )
+                self.assertEqual(
+                    [ln for ln in format_lines if ln.startswith("EXISTING=")],
+                    [f"EXISTING={onramp_path}"],
+                )
+                self.assertEqual([ln for ln in format_lines if ln.startswith("WILDCARD=")], [])
+
+        # 1b. M8 qualification artifacts enable e5=true without failing closed (standalone and mixed with non-E5 crate).
+        for m8_artifact in (
+            "docs/m8/qualification-evidence-schema.json",
+            "docs/m8/disposable-topology-contract.md",
+            "docs/m8/qualification-case-registry.json",
+            "docs/m8/case-fragments/backup.json",
+        ):
+            with self.subTest(m8_artifact=m8_artifact):
+                standalone_lines = self._run_worker_plan(f"{m8_artifact}\n")
+                self.assertIn("fault=false", standalone_lines)
+                self.assertIn("no_default=false", standalone_lines)
+                self.assertIn("e5=true", standalone_lines)
+                self.assertIn("doctest=false", standalone_lines)
+                self.assertIn("FAIL_CLOSED=0", standalone_lines)
+                self.assertIn("CLIPPY_NO_DEFAULT=0", standalone_lines)
+                self.assertEqual([ln for ln in standalone_lines if ln.startswith("CRATE=")], [])
+                self.assertEqual(
+                    [ln for ln in standalone_lines if ln.startswith("EXISTING=")],
+                    [f"EXISTING={m8_artifact}"],
+                )
+                self.assertEqual([ln for ln in standalone_lines if ln.startswith("WILDCARD=")], [])
+
+                mixed_lines = self._run_worker_plan(
+                    f"crates/pqvcs-bench/src/lib.rs\n{m8_artifact}\n"
+                )
+                self.assertIn("fault=false", mixed_lines)
+                self.assertIn("no_default=false", mixed_lines)
+                self.assertIn("e5=true", mixed_lines)
+                self.assertIn("doctest=false", mixed_lines)
+                self.assertIn("FAIL_CLOSED=0", mixed_lines)
+                self.assertEqual(
+                    [ln for ln in mixed_lines if ln.startswith("CRATE=")],
+                    ["CRATE=pqvcs-bench"],
+                )
 
         # 2. artifacts/*/*.schema.json scopes to pqvcs-evidence-gate-adapter (all secondary lanes false, FAIL_CLOSED=0).
         schema_path = "artifacts/m5-handoff/m5-handoff-packet.schema.json"
@@ -292,3 +332,89 @@ class CiScopeWorkerPlanMixin:
                 self.assertEqual(
                     [ln for ln in fc_lines if ln.startswith("CRATE=")], []
                 )
+
+    def test_worker_plan_and_scope_split_crates_and_fixtures(self) -> None:
+        fixture_cases = (
+            ("docs/m4/operations-guide.md", ["CRATE=pqvcs-server-hosted-lifecycle"], "true"),
+            (
+                "docs/m7/wire-vectors/manifest.json",
+                ["CRATE=pqvcs-server-proofs-witness", "CRATE=pqvcs-wire-proofs"],
+                "true",
+            ),
+            (
+                "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+                [
+                    "CRATE=pqvcs-hosted-service",
+                    "CRATE=pqvcs-server-proofs-witness",
+                    "CRATE=pqvcs-wire",
+                ],
+                "true",
+            ),
+            ("docs/m5/demo_contract.py", ["CRATE=pqvcs-server-sim"], "false"),
+            ("docs/harness_common.py", ["CRATE=pqvcs-server-sim"], "false"),
+        )
+        for path, expected_crates, expected_e5 in fixture_cases:
+            with self.subTest(fixture_worker_plan=path):
+                lines = self._run_worker_plan(f"{path}\n")
+                self.assertIn("FAIL_CLOSED=0", lines)
+                self.assertIn(f"e5={expected_e5}", lines)
+                self.assertEqual(
+                    [ln for ln in lines if ln.startswith("CRATE=")],
+                    expected_crates,
+                )
+                self.assertIn(f"EXISTING={path}", lines)
+
+        split_high_risk_crates = (
+            "pqvcs-server-hosted-lifecycle",
+            "pqvcs-server-hosted-ops",
+            "pqvcs-server-hosted-runtime",
+            "pqvcs-server-hosted-types",
+            "pqvcs-server-ops-core",
+            "pqvcs-server-ops-workflows",
+            "pqvcs-server-proofs-aux",
+            "pqvcs-server-proofs-change",
+            "pqvcs-server-proofs-core",
+            "pqvcs-server-proofs-custody",
+            "pqvcs-server-proofs-witness",
+        )
+        for crate in split_high_risk_crates:
+            with self.subTest(split_high_risk_crate=crate):
+                src_out = self.run_classify_stdin(
+                    f"crates/{crate}/src/lib.rs\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(src_out["tier"], "high-risk-core")
+                self.assertEqual(src_out["affected_crates"], crate)
+                test_out = self.run_classify_stdin(
+                    f"crates/{crate}/tests/unit/case.rs\n",
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(test_out["tier"], "tests-only")
+
+        for non_high_risk_crate in (
+            "pqvcs-server-sim",
+            "pqvcs-server-error",
+            "pqvcs-server-qualification",
+        ):
+            with self.subTest(non_high_risk_crate=non_high_risk_crate):
+                out = self.run_classify_stdin(
+                    f"crates/{non_high_risk_crate}/src/lib.rs\n",
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(out["tier"], "crate-local")
+
+        for path, exp_verify in (
+            ("crates/pqvcs-cli-proof/src/commands/proof_verify.rs", "true"),
+            ("crates/pqvcs-cli-proof/src/tests/example.rs", "true"),
+            ("crates/pqvcs-cli-core/src/lib.rs", "true"),
+            ("crates/pqvcs-cli-test-support/src/lib.rs", "false"),
+            ("crates/pqvcs-cli-proof/tests/unit.rs", "false"),
+            ("crates/pqvcs-cli-proof/benches/bench.rs", "false"),
+            ("crates/pqvcs-cli-proof/examples/demo.rs", "false"),
+        ):
+            with self.subTest(split_cli_verify_proof_action=path):
+                out = self.run_classify_stdin(
+                    f"{path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out["verify_proof_action"], exp_verify)

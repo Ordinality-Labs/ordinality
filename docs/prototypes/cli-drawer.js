@@ -316,6 +316,23 @@
         return;
       }
 
+      if (
+        cmdHead === 'stash' ||
+        cmdHead === 'shelve' ||
+        cmdHead === 'sparse' ||
+        cmdHead === 'bisect' ||
+        cmdHead === 'workspace'
+      ) {
+        var fullCmd = tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed;
+        if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.executeCommand === 'function') {
+          window.OrdWorkingCopy.executeCommand(fullCmd);
+        } else {
+          appendCliLog(displayCmd, 'Executed ' + fullCmd + ' (local fixture preview).');
+          announceStatus(fullCmd + ' exited 0.');
+        }
+        return;
+      }
+
       var helpOut =
         'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | ord undo [--dry-run] [--op <op_id>|--run <run_id>] | ord proof verify .ord/proofs/pcc_8f2a9c41.ocp';
       appendCliLog(displayCmd, helpOut);

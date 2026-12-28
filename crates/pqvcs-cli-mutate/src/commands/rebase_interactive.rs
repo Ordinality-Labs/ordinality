@@ -3,7 +3,6 @@
 //! recording so `ord undo` and `ord verify` work cleanly.
 
 use std::collections::HashMap;
-use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -393,7 +392,7 @@ fn execute_todo_state(
                         Some(resolve_interactive_editor_for_repo(
                             &repo,
                             ctx,
-                            io::stdin().is_terminal(),
+                            ctx.stdin_is_interactive(),
                             "ord rebase -i/--interactive (reword)",
                             REBASE_INTERACTIVE_HINT,
                         )?)
@@ -487,7 +486,7 @@ fn execute_todo_state(
                     let spec = resolve_interactive_editor_for_repo(
                         &repo,
                         ctx,
-                        io::stdin().is_terminal(),
+                        ctx.stdin_is_interactive(),
                         "ord rebase -i/--interactive (squash)",
                         REBASE_INTERACTIVE_HINT,
                     )?;
@@ -769,3 +768,6 @@ fn finish_interactive_rebase(
             source: Box::new(source),
         })
 }
+
+#[cfg(test)]
+mod non_interactive_tests;

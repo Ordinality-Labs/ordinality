@@ -348,13 +348,13 @@ fn classify_top_subcommand(
 }
 
 /// Builds a lightweight shallow root `clap::Command` containing [`GlobalArgs`]
-/// and 51 top-level command stubs from [`TopCommand::ALL`] without subcommand
+/// and 53 top-level command stubs from [`TopCommand::ALL`] without subcommand
 /// arguments, nested subcommands, or categorized help templates.
 ///
 /// When `expand_help_subcommand` is `false` (normal top-level completion outside
 /// `ord help`), disables `clap`'s automatic `help` subtree cloning and adds a
 /// single lightweight `help` stub instead so `cmd.build()` does not duplicate
-/// all 51 subcommands.
+/// all 53 subcommands.
 pub(super) fn build_shallow_completion_command(expand_help_subcommand: bool) -> ClapCommand {
     let mut root = GlobalArgs::augment_args(
         ClapCommand::new("ord")
@@ -391,6 +391,11 @@ pub(super) fn build_completion_command(scope: CompletionScope) -> ClapCommand {
         CompletionScope::FullFallback => super::build_cli_command(),
     }
 }
+
+mod in_process;
+
+use self::in_process::completion_cwd;
+pub(super) use self::in_process::try_handle_env_completion_in_process;
 
 /// Handles a dynamic shell completion invocation when `COMPLETE` is set in the
 /// environment, before alias expansion or normal command dispatch.
@@ -505,7 +510,7 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             &["revision", "from", "into"],
             ArgValueCompleter::new(complete_revisions),
         ),
-        "merge" | "abandon" | "cherry-pick" => {
+        "merge" | "abandon" | "cherry-pick" | "revert" => {
             with_arg_completer(sub, "revisions", ArgValueCompleter::new(complete_revisions))
         }
         "duplicate" => with_args_completer(
@@ -614,7 +619,7 @@ fn describe_target(repo: &Repo, rev_id: &ObjectId, kind: &str) -> String {
 
 /// Completes local branch names from the current repository view.
 fn complete_branches(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_branches_in_dir(&cwd, current)
@@ -643,7 +648,7 @@ pub(crate) fn complete_branches_in_dir(cwd: &Path, current: &OsStr) -> Vec<Compl
 
 /// Completes lightweight tag names from the current repository view.
 fn complete_tags(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_tags_in_dir(&cwd, current)
@@ -673,7 +678,7 @@ pub(crate) fn complete_tags_in_dir(cwd: &Path, current: &OsStr) -> Vec<Completio
 /// Completes revision targets: `@`, `@-`, local branches, `tag:<name>` entries,
 /// and a bounded set of recent change and revision prefixes.
 fn complete_revisions(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_revisions_in_dir(&cwd, current)
@@ -721,7 +726,9 @@ pub(crate) fn complete_revisions_in_dir(cwd: &Path, current: &OsStr) -> Vec<Comp
 
     // Bounded BFS over recent changes reachable from `@` and local branch tips.
     let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    queue.push_back(view.working_copy.clone());
+    for (_, rev_id) in view.all_working_copies() {
+        queue.push_back(rev_id.clone());
+    }
     for (_, rev_id) in view.branches() {
         queue.push_back(rev_id.clone());
     }
@@ -797,7 +804,7 @@ pub(crate) fn complete_config_keys(current: &OsStr) -> Vec<CompletionCandidate> 
 
 /// Completes tracked secondary workspace names from the current repository view.
 fn complete_workspaces(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_workspaces_in_dir(&cwd, current)
@@ -827,7 +834,7 @@ pub(crate) fn complete_workspaces_in_dir(cwd: &Path, current: &OsStr) -> Vec<Com
 /// Completes active signed stashes (both `stash@{N}` and named stashes) plus
 /// legacy `.ord/shelves/*.json` entries without blocking on `.ord/lock`.
 fn complete_stashes(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     let Some(prefix) = current.to_str() else {
@@ -911,7 +918,7 @@ fn complete_stashes(current: &OsStr) -> Vec<CompletionCandidate> {
 /// Completes recorded agent run IDs from the operation index without blocking
 /// on `.ord/lock`, bounded by [`MAX_RECENT_RUN_OPS`] and [`MAX_RECENT_RUNS`].
 fn complete_runs(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Some(cwd) = completion_cwd() else {
         return Vec::new();
     };
     complete_runs_in_dir(&cwd, current)

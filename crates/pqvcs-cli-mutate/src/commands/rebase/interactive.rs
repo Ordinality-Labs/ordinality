@@ -13,7 +13,6 @@
 //!    `pqvcs/rebase/v1` JSON or human output.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, IsTerminal};
 
 use pqvcs_cli_engine::commands::rebase_state::TodoStep;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -80,6 +79,14 @@ struct PreparedInteractive {
 /// Runs `ord rebase -i` / `--interactive` and `--exec` through one unified
 /// discovery, todo parsing, and mode-selection pipeline.
 pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    rebase_interactive_with_terminal(args, ctx, ctx.stdin_is_interactive())
+}
+
+pub(in crate::commands) fn rebase_interactive_with_terminal(
+    args: &RebaseArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+) -> Result<(), CliError> {
     if args.dry_run {
         return Err(CliError::Integrate(
             "cannot combine --interactive with --dry-run".to_owned(),
@@ -95,8 +102,12 @@ pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<
             "cannot combine --interactive with -r/--revision; pass <base> or -s <rev>".to_owned(),
         ));
     }
-
-    let is_terminal = io::stdin().is_terminal();
+    if args.interactive && ctx.is_non_interactive_enforced() {
+        return Err(CliError::interactive_required(
+            "ord rebase -i/--interactive cannot launch an interactive editor in non-interactive mode",
+            REBASE_INTERACTIVE_HINT,
+        ));
+    }
 
     // Phase 1: Inspect the repository under `LockMode::Read`, validate guards,
     // range, and editor availability, then drop the lock before spawning any editor.
@@ -780,6 +791,7 @@ fn execute_interactive_plan(
         wc_override,
         created,
         conflicted_revs,
+        Vec::new(),
     )
 }
 
