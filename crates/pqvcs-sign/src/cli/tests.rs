@@ -953,3 +953,46 @@ fn static_top_level_help_matches_shallow_and_full_cli_byte_for_byte() {
         );
     }
 }
+
+#[test]
+fn subcommand_help_renders_centralized_native_signer_backend_text() {
+    for args in [
+        &["pqvcs-sign", "sign", "--help"][..],
+        &["pqvcs-sign", "key", "--help"][..],
+        &["pqvcs-sign", "key", "rotate", "--help"][..],
+        &["pqvcs-sign", "key", "revoke", "--help"][..],
+        &["pqvcs-sign", "key", "attest-oidc", "--help"][..],
+        &["pqvcs-sign", "git-signer", "--help"][..],
+    ] {
+        let rendered = parse_full_cli(&os_args(args))
+            .expect_err(&format!("expected help for {args:?}"))
+            .render()
+            .to_string();
+        let flat = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+        for required in [
+            "Windows Credential Manager",
+            "cryptoki",
+            "PQVCS_PKCS11_HELPER",
+            "AWS KMS SigV4",
+            "--features https-transport",
+            "awskms://...",
+        ] {
+            assert!(
+                flat.contains(required),
+                "{args:?} missing {required:?}:\n{rendered}"
+            );
+        }
+        for stale in [
+            "Unix-only",
+            "no native HSM driver",
+            "no native cloud SDKs",
+            "external-helper",
+            "external helper on Windows",
+        ] {
+            assert!(
+                !flat.contains(stale),
+                "{args:?} contains stale {stale:?}:\n{rendered}"
+            );
+        }
+    }
+}
