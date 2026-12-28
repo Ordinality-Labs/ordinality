@@ -43,6 +43,9 @@ where
         return paint_base(&format!("{prefix}{escaped}"));
     };
     let spans = tokenize_line(escaped, lang, MAX_INTRALINE_LINE_BYTES);
+    if spans.iter().all(|span| span.kind == TokenKind::Plain) {
+        return paint_base(&format!("{prefix}{escaped}"));
+    }
     let mut out = String::with_capacity(escaped.len().saturating_add(16));
     let mut prefix_buf = [0u8; 4];
     out.push_str(&paint_base(prefix.encode_utf8(&mut prefix_buf)));

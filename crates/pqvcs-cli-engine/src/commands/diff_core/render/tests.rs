@@ -578,3 +578,27 @@ fn syntax_skips_lines_exceeding_cap() {
     assert!(!colored.contains("\x1b[35mlet\x1b[0m"), "{colored}");
     assert_eq!(strip_ansi(&colored), plain);
 }
+
+#[test]
+fn syntax_keeps_plain_only_change_lines_as_single_styled_span() {
+    let patch = "\
+diff --ord a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1 +1,2 @@
+-old
++new
++more
+";
+    let diffs = [text_file_diff(b"src/lib.rs", patch)];
+    let style = Style::colored();
+    let mut colored = String::new();
+    render_patches_styled(
+        &mut colored,
+        &diffs,
+        style,
+        PatchRenderMode::TerminalSanitized,
+    );
+
+    assert!(colored.contains(&style.added("+more")), "{colored}");
+}
