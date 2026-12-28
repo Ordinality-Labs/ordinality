@@ -16,7 +16,7 @@ use pqvcs_cli_core::ops::{record_batch_coalesced_with_op_ids, CheckpointPolicy, 
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::TreeStatsIndex;
 
-use super::{RevisionScan, SnapshotReport};
+use super::helpers::{RevisionScan, SnapshotReport};
 
 /// Checks whether `.ord/objects`, `.ord` (holding `.ord/oplog`), and the
 /// workspace metadata directory (holding `.ord/wc-rev`) reside on the same
