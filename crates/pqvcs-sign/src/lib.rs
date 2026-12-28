@@ -57,6 +57,13 @@ pub use revocation::{
     signing_payload as revocation_signing_payload, EntryKind as RevocationEntryKind,
 };
 
+/// Builds the full `clap::Command` tree for `pqvcs-sign` so workspace
+/// packaging tools can generate shell completions and manual pages without
+/// linking `clap_complete` or `clap_mangen` into `pqvcs-sign`.
+pub fn cli_command() -> clap::Command {
+    cli::build_cli_command()
+}
+
 /// Runs the `pqvcs-sign` CLI binary using process arguments and returns its exit code.
 pub fn run_binary() -> std::process::ExitCode {
     cli::run_binary()

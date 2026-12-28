@@ -865,6 +865,35 @@ class PreviewReleaseContractTests(unittest.TestCase):
         for hot in expected_hot:
             self.assertEqual(packages[hot], {"opt-level": 3}, hot)
 
+    def test_preview_and_release_workflows_bundle_completions_and_man_pages(self) -> None:
+        preview_text = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
+        for token in (
+            "pqvcs-sign-assets",
+            "completions --man-dir",
+            "share/man/man1",
+            "for cmd_name in ord ordinality;",
+            "preview-windows-assets",
+        ):
+            self.assertIn(token, preview_text)
+
+        release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        for token in (
+            "pqvcs-sign-assets",
+            "completions --man-dir",
+            "share/man/man1",
+            "for cmd_name in ord ordinality;",
+        ):
+            self.assertIn(token, release_text)
+
+        brew_text = (ROOT / "packaging" / "homebrew" / "ordinality.rb.tmpl").read_text(encoding="utf-8")
+        for token in (
+            'bash_completion.install "completions/pqvcs-sign.bash" => "pqvcs-sign"',
+            'zsh_completion.install "completions/_pqvcs-sign"',
+            'fish_completion.install "completions/pqvcs-sign.fish"',
+            'man1.install Dir["share/man/man1/*.1"]',
+        ):
+            self.assertIn(token, brew_text)
+
 
 if __name__ == "__main__":
     unittest.main()

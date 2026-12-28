@@ -664,8 +664,18 @@ fn completions_command_name_dynamic_protocol_and_man_pages() {
     assert!(man_dir.join("ord-rebase.1").is_file());
     assert!(man_dir.join("ord-sparse.1").is_file());
     assert!(man_dir.join("ord-stash.1").is_file());
+    assert!(man_dir.join("ord-git-push.1").is_file());
+    assert!(man_dir.join("ord-proof-create.1").is_file());
+    assert!(!man_dir.join("ord-help.1").exists());
+    assert!(!man_dir.join("ord-git-help.1").exists());
     let ord_man = fs::read_to_string(man_dir.join("ord.1")).unwrap();
     assert!(ord_man.contains(".TH ORD 1"), "{ord_man}");
+    let git_push_man = fs::read_to_string(man_dir.join("ord-git-push.1")).unwrap();
+    assert!(
+        git_push_man.contains(".TH ORD-GIT-PUSH 1"),
+        "{git_push_man}"
+    );
+    assert!(git_push_man.contains("ord git push"), "{git_push_man}");
 
     ok(ord.run([
         "completions",
@@ -676,6 +686,8 @@ fn completions_command_name_dynamic_protocol_and_man_pages() {
     ]));
     assert!(man_dir.join("ordinality.1").is_file());
     assert!(man_dir.join("ordinality-rebase.1").is_file());
+    assert!(man_dir.join("ordinality-git-push.1").is_file());
+    assert!(man_dir.join("ordinality-proof-create.1").is_file());
     let full_man = fs::read_to_string(man_dir.join("ordinality.1")).unwrap();
     assert!(full_man.contains(".TH ORDINALITY 1"), "{full_man}");
 }
