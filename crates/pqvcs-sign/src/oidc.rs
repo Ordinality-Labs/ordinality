@@ -496,45 +496,6 @@ pub fn resolve_attestation_path(sig_path: &Path, explicit: Option<&Path>) -> Pat
     per_sig_path
 }
 
-/// Verifies an offline OIDC attestation file against `jwks`, expected issuer,
-/// and expected repository.
-#[allow(dead_code)]
-pub fn verify_oidc_attestation(
-    path: &Path,
-    jwks: &OfflineJwks,
-    expected_issuer: &str,
-    expected_repo: Option<&str>,
-) -> Result<VerifiedOidcAttestation, ToolError> {
-    let resolver = JwksResolver::from_offline_jwks(expected_issuer, jwks.clone());
-    verify_oidc_attestation_with_resolver(path, &resolver, expected_issuer, expected_repo, None)
-}
-
-/// Verifies an OIDC attestation file using `resolver` (online HTTPS discovery
-/// with caching or offline snapshot), expected issuer, expected repository, and
-/// optional trusted RFC 3161 TSA certificate bytes.
-pub fn verify_oidc_attestation_with_resolver(
-    path: &Path,
-    resolver: &JwksResolver,
-    expected_issuer: &str,
-    expected_repo: Option<&str>,
-    tsa_cert_bytes: Option<&[u8]>,
-) -> Result<VerifiedOidcAttestation, ToolError> {
-    let parsed_tsa_keys = match tsa_cert_bytes {
-        Some(bytes) => Some(Arc::new(
-            rfc3161::parse_tsa_certificates(bytes).map_err(ToolError::OidcVerification)?,
-        )),
-        None => None,
-    };
-    verify_oidc_attestation_with_tsa_keys(
-        path,
-        resolver,
-        expected_issuer,
-        expected_repo,
-        parsed_tsa_keys.as_ref(),
-        true,
-    )
-}
-
 enum JwtParallelState {
     Dispatched(Arc<ParsedJwt>, Arc<OfflineJwks>),
     NotDispatched(Box<Result<ParsedJwt, ToolError>>),

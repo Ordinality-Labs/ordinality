@@ -389,7 +389,7 @@ impl TopCommand {
             }
             Self::Gc => "Pack loose objects into compressed packfiles and clean up stale files",
             Self::Doctor => {
-                "Check local environment, repository health, stranded work, and stale locks (read-only)"
+                "Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)"
             }
             Self::Config => "Inspect or update repository configuration in `.ord/config`",
             Self::Proof => "Create, warrant, verify, protect, or show proof bundles",

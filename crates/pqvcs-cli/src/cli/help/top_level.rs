@@ -383,7 +383,7 @@ Core commands:
   redo     Redo the last undone step, files included
   verify   Check the whole repository offline
   proof    Create, warrant, verify, protect, or show proof bundles
-  doctor   Check local environment, repository health, stranded work, and stale locks (read-only)
+  doctor   Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   agent    Run a command (a coding agent) under its own key
   git      Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
   pr       Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab\n"
@@ -413,7 +413,7 @@ macro_rules! long_categories_body {
 
 Setup, maintenance, and diagnostics:
   gc           Pack loose objects into compressed packfiles and clean up stale files
-  doctor       Check local environment, repository health, stranded work, and stale locks (read-only)
+  doctor       Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   config       Inspect or update repository configuration in `.ord/config`
   version      Identify this Ordinality binary
   completions  Generate shell completion scripts for bash, zsh, fish, or powershell
