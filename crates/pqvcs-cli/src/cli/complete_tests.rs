@@ -12,7 +12,8 @@ use super::build_cli_command;
 use super::complete::{
     build_completion_command, build_shallow_completion_command, classify_completion_scope,
     complete_branches_in_dir, complete_config_keys, complete_revisions_in_dir,
-    complete_tags_in_dir, complete_templates_in_dir, complete_workspaces_in_dir, CompletionScope,
+    complete_runs_in_dir, complete_tags_in_dir, complete_templates_in_dir,
+    complete_workspaces_in_dir, CompletionScope,
 };
 use super::dispatch::{HelpLevel, NestedChild, StageOneMatch, TopCommand};
 use crate::run_in_process;
@@ -62,6 +63,31 @@ fn build_cli_command_attaches_all_required_completers() {
     assert_has_completer(&cmd, &["show"], "revision");
     assert_has_completer(&cmd, &["log"], "revision");
     assert_has_completer(&cmd, &["log"], "template");
+    assert_has_completer(&cmd, &["diff"], "revision");
+    assert_has_completer(&cmd, &["diff"], "from");
+    assert_has_completer(&cmd, &["diff"], "to");
+    assert_has_completer(&cmd, &["evolog"], "revision");
+    assert_has_completer(&cmd, &["describe"], "revision");
+    assert_has_completer(&cmd, &["rebase"], "revision");
+    assert_has_completer(&cmd, &["rebase"], "source");
+    assert_has_completer(&cmd, &["rebase"], "branch");
+    assert_has_completer(&cmd, &["rebase"], "destination");
+    assert_has_completer(&cmd, &["rebase"], "insert_after");
+    assert_has_completer(&cmd, &["rebase"], "insert_before");
+    assert_has_completer(&cmd, &["rebase"], "base");
+    assert_has_completer(&cmd, &["merge"], "revisions");
+    assert_has_completer(&cmd, &["squash"], "revision");
+    assert_has_completer(&cmd, &["squash"], "from");
+    assert_has_completer(&cmd, &["squash"], "into");
+    assert_has_completer(&cmd, &["split"], "revision");
+    assert_has_completer(&cmd, &["abandon"], "revisions");
+    assert_has_completer(&cmd, &["cherry-pick"], "revisions");
+    assert_has_completer(&cmd, &["duplicate"], "revisions");
+    assert_has_completer(&cmd, &["duplicate"], "destination");
+    assert_has_completer(&cmd, &["undo"], "run");
+    assert_has_completer(&cmd, &["undo"], "revision");
+    assert_has_completer(&cmd, &["agent", "show"], "run");
+    assert_has_completer(&cmd, &["agent", "diff"], "run");
     assert_has_completer(&cmd, &["workspace", "add"], "revision");
     assert_has_completer(&cmd, &["workspace", "forget"], "name");
     assert_has_completer(&cmd, &["config", "get"], "key");
@@ -102,7 +128,38 @@ fn repo_completers_return_empty_outside_repository_without_mutating() {
     assert!(complete_branches_in_dir(dir.path(), OsStr::new("")).is_empty());
     assert!(complete_tags_in_dir(dir.path(), OsStr::new("")).is_empty());
     assert!(complete_revisions_in_dir(dir.path(), OsStr::new("")).is_empty());
+    assert!(complete_runs_in_dir(dir.path(), OsStr::new("")).is_empty());
     assert!(complete_workspaces_in_dir(dir.path(), OsStr::new("")).is_empty());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    // Invoking dynamic completion engine outside a repository returns cleanly
+    // with no repo candidates for every newly wired command.
+    let mut cmd = build_cli_command();
+    for (words, index) in [
+        (&["ord", "diff", "-r", ""][..], 3usize),
+        (&["ord", "evolog", "-r", ""][..], 3),
+        (&["ord", "describe", "-r", ""][..], 3),
+        (&["ord", "rebase", "-d", ""][..], 3),
+        (&["ord", "merge", ""][..], 2),
+        (&["ord", "squash", "-r", ""][..], 3),
+        (&["ord", "split", "-r", ""][..], 3),
+        (&["ord", "abandon", ""][..], 2),
+        (&["ord", "cherry-pick", ""][..], 2),
+        (&["ord", "duplicate", ""][..], 2),
+        (&["ord", "undo", "--run", ""][..], 3),
+        (&["ord", "agent", "show", ""][..], 3),
+    ] {
+        let cands = engine_complete(&mut cmd, os_vec(words), index, Some(dir.path())).unwrap();
+        let non_flag_cands: Vec<String> = cands
+            .iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .filter(|v| !v.starts_with('-'))
+            .collect();
+        assert!(
+            non_flag_cands.is_empty(),
+            "expected no repo completion candidates outside repo for {words:?}, got {non_flag_cands:?}"
+        );
+    }
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
@@ -200,6 +257,7 @@ fn repo_completers_return_live_branches_tags_revisions_and_workspaces() {
     assert!(complete_branches_in_dir(&repo_dir, OsStr::new("")).is_empty());
     assert!(complete_tags_in_dir(&repo_dir, OsStr::new("")).is_empty());
     assert!(complete_revisions_in_dir(&repo_dir, OsStr::new("")).is_empty());
+    assert!(complete_runs_in_dir(&repo_dir, OsStr::new("")).is_empty());
     assert!(complete_workspaces_in_dir(&repo_dir, OsStr::new("")).is_empty());
     drop(lock_file);
 
@@ -780,6 +838,20 @@ fn differential_scoped_completion_matches_full_cli_across_all_scenarios() {
         (&["ord", "show", ""], 2, true),
         (&["ord", "show", "tag:"], 2, false),
         (&["ord", "log", ""], 2, false),
+        (&["ord", "diff", "-r", ""], 3, false),
+        (&["ord", "diff", "--from", ""], 3, false),
+        (&["ord", "diff", "--to", ""], 3, false),
+        (&["ord", "evolog", "-r", ""], 3, false),
+        (&["ord", "describe", "-r", ""], 3, false),
+        (&["ord", "rebase", "-d", ""], 3, false),
+        (&["ord", "merge", ""], 2, false),
+        (&["ord", "squash", "-r", ""], 3, false),
+        (&["ord", "split", "-r", ""], 3, false),
+        (&["ord", "abandon", ""], 2, false),
+        (&["ord", "cherry-pick", ""], 2, false),
+        (&["ord", "duplicate", ""], 2, false),
+        (&["ord", "undo", "--run", ""], 3, true),
+        (&["ord", "agent", "show", ""], 3, false),
         (&["ord", "workspace", "forget", ""], 3, true),
         (
             &["ord", "workspace", "add", "/tmp/ws", "--revision", ""],
