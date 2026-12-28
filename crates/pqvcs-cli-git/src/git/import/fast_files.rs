@@ -1,4 +1,10 @@
+use std::collections::HashSet;
+
+use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
+
 use super::super::colocate::ResolvedGitDirs;
+use super::super::MAX_GIT_CONFIG_BYTES;
 use super::{
     config, refs, same_state, CliError, Git, GitConfig, GitState, GitSyncRecord, HeadState,
     Mapping, ObjectFormat, OpIndex, RefStorage, Repo,
@@ -9,7 +15,7 @@ use super::{
 pub enum FastFilesRead {
     State {
         state: GitState,
-        ignorecase: bool,
+        ignorecase: Option<bool>,
     },
     Fallback {
         git_dir: std::path::PathBuf,
@@ -17,6 +23,41 @@ pub enum FastFilesRead {
         format: ObjectFormat,
     },
     Skipped,
+}
+
+fn config_looks_like_files_backend(common_dir: &std::path::Path) -> bool {
+    if common_dir.join("reftable").exists() {
+        return false;
+    }
+    let Ok(BoundedFile::Bytes(config)) =
+        read_bounded(&common_dir.join("config"), MAX_GIT_CONFIG_BYTES)
+    else {
+        return false;
+    };
+    let lower = config.to_ascii_lowercase();
+    !(lower
+        .windows(b"refstorage".len())
+        .any(|w| w == b"refstorage")
+        && lower.windows(b"reftable".len()).any(|w| w == b"reftable"))
+}
+
+/// Returns `true` when `state` (scanned with `ignorecase = false`) is
+/// guaranteed to be identical under `ignorecase = true`: no two refs fold to
+/// the same case-folded key, and an unborn symbolic `HEAD` has no case-folded
+/// match in `state.refs`.
+fn state_is_ignorecase_invariant(state: &GitState) -> bool {
+    let mut folded = HashSet::with_capacity(state.refs.len());
+    for name in state.refs.keys() {
+        if !folded.insert(fold_key(name)) {
+            return false;
+        }
+    }
+    if let HeadState::Unborn(target) = &state.head
+        && folded.contains(&fold_key(target))
+    {
+        return false;
+    }
+    true
 }
 
 #[doc(hidden)]
@@ -29,29 +70,46 @@ pub fn fast_files_state_with_mapping(
     sync_point: Option<&GitSyncRecord>,
 ) -> FastFilesRead {
     let loaded_config;
-    let cfg = match cached_config {
-        Some(cfg) => cfg,
+    let authoritative_cfg = match cached_config {
+        Some(cfg) => Some(cfg),
         None => match config::read_cached_config_after_dot_git_check(repo, git_dirs) {
             Ok(Some((cfg, _hint))) => {
                 loaded_config = cfg;
-                &loaded_config
+                Some(&loaded_config)
             }
-            Ok(None) | Err(_) => return FastFilesRead::Skipped,
+            Ok(None) => None,
+            Err(_) => return FastFilesRead::Skipped,
         },
     };
-    if !matches!(cfg.ref_storage, RefStorage::Files) || cfg.object_format != format {
-        return FastFilesRead::Skipped;
-    }
-    let ignorecase = cfg.ignorecase;
+    let ignorecase = match authoritative_cfg {
+        Some(cfg) => {
+            if !matches!(cfg.ref_storage, RefStorage::Files) || cfg.object_format != format {
+                return FastFilesRead::Skipped;
+            }
+            Some(cfg.ignorecase)
+        }
+        None => {
+            if !config_looks_like_files_backend(&git_dirs.common_dir) {
+                return FastFilesRead::Skipped;
+            }
+            None
+        }
+    };
+    let scan_ignorecase = ignorecase.unwrap_or(false);
     match refs::read_files_state_fast(
         &git_dirs.git_dir,
         &git_dirs.common_dir,
         format,
-        ignorecase,
+        scan_ignorecase,
         mapping,
         sync_point,
     ) {
-        Ok(Some(state)) => FastFilesRead::State { state, ignorecase },
+        Ok(Some(state)) => {
+            if ignorecase.is_none() && !state_is_ignorecase_invariant(&state) {
+                return FastFilesRead::Skipped;
+            }
+            FastFilesRead::State { state, ignorecase }
+        }
         Ok(None) => FastFilesRead::Fallback {
             git_dir: git_dirs.git_dir.clone(),
             common_dir: git_dirs.common_dir.clone(),
@@ -81,7 +139,7 @@ pub(super) fn resolve_fast_state(
         Some((git_dir, common_dir, format, fast_ignorecase, state))
             if matches!(cfg.ref_storage, RefStorage::Files)
                 && format == cfg.object_format
-                && fast_ignorecase == cfg.ignorecase
+                && fast_ignorecase.is_none_or(|flag| flag == cfg.ignorecase)
                 && same_git_dir(git.git_dir(), &git_dir)
                 && same_git_dir(git.common_dir(), &common_dir) =>
         {
@@ -151,7 +209,7 @@ pub(super) type FastStateEntry = (
     std::path::PathBuf,
     std::path::PathBuf,
     ObjectFormat,
-    bool,
+    Option<bool>,
     GitState,
 );
 pub(super) type FastFallbackEntry = (std::path::PathBuf, std::path::PathBuf, ObjectFormat);

@@ -57,7 +57,7 @@ fn resolve_fast_state_rejects_mismatched_ignorecase_and_reuses_matching() {
             git.git_dir().to_path_buf(),
             git.common_dir().to_path_buf(),
             cfg.object_format,
-            !cfg.ignorecase,
+            Some(!cfg.ignorecase),
             copy_state(&bogus_state),
         )),
         None,
@@ -79,14 +79,79 @@ fn resolve_fast_state_rejects_mismatched_ignorecase_and_reuses_matching() {
             git.git_dir().to_path_buf(),
             git.common_dir().to_path_buf(),
             cfg.object_format,
-            cfg.ignorecase,
-            bogus_state,
+            Some(cfg.ignorecase),
+            copy_state(&bogus_state),
         )),
         None,
     )
     .unwrap();
     assert_eq!(reused.head, HeadState::Unborn(b"refs/heads/bogus".to_vec()));
     assert!(reused.refs.is_empty());
+
+    // Proven ignorecase-invariant fast_state (None) is also reused directly.
+    let reused_invariant = resolve_fast_state(
+        &git,
+        &cfg,
+        None,
+        None,
+        Some((
+            git.git_dir().to_path_buf(),
+            git.common_dir().to_path_buf(),
+            cfg.object_format,
+            None,
+            bogus_state,
+        )),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        reused_invariant.head,
+        HeadState::Unborn(b"refs/heads/bogus".to_vec())
+    );
+    assert!(reused_invariant.refs.is_empty());
+}
+
+#[test]
+fn state_is_ignorecase_invariant_detects_collisions_and_folded_head() {
+    let oid = pqvcs_kernel::git::GitId::new(ObjectFormat::Sha1, &[0x11; 20]).unwrap();
+
+    let empty = GitState {
+        head: HeadState::Unborn(b"refs/heads/main".to_vec()),
+        head_commit: None,
+        refs: BTreeMap::new(),
+        raw_tag_oids: BTreeMap::new(),
+    };
+    assert!(state_is_ignorecase_invariant(&empty));
+
+    let distinct = GitState {
+        head: HeadState::Attached(b"refs/heads/main".to_vec()),
+        head_commit: None,
+        refs: BTreeMap::from([
+            (b"refs/heads/main".to_vec(), oid.clone()),
+            (b"refs/heads/other".to_vec(), oid.clone()),
+        ]),
+        raw_tag_oids: BTreeMap::new(),
+    };
+    assert!(state_is_ignorecase_invariant(&distinct));
+
+    let colliding_refs = GitState {
+        head: HeadState::Attached(b"refs/heads/main".to_vec()),
+        head_commit: None,
+        refs: BTreeMap::from([
+            (b"refs/heads/main".to_vec(), oid.clone()),
+            (b"refs/heads/Main".to_vec(), oid.clone()),
+        ]),
+        raw_tag_oids: BTreeMap::new(),
+    };
+    assert!(!state_is_ignorecase_invariant(&colliding_refs));
+
+    let folded_unborn_head = GitState {
+        head: HeadState::Unborn(b"refs/heads/Main".to_vec()),
+        head_commit: None,
+        refs: BTreeMap::from([(b"refs/heads/main".to_vec(), oid)]),
+        raw_tag_oids: BTreeMap::new(),
+    };
+    assert!(!state_is_ignorecase_invariant(&folded_unborn_head));
 }
 
 #[test]

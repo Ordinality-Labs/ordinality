@@ -121,7 +121,11 @@ fn ignorecase_true_with_case_sensitive_ord_config_resolves_head_and_shadows_pack
     else {
         panic!("expected FastFilesRead::State on warm config-cache");
     };
-    assert!(ignorecase, "fast scan must record ignorecase = true");
+    assert_eq!(
+        ignorecase,
+        Some(true),
+        "fast scan must record ignorecase = Some(true)"
+    );
     assert!(
         fs::read_to_string(&log_path).unwrap().is_empty(),
         "warm fast_files_state_with_mapping must not spawn git"
@@ -232,7 +236,11 @@ fn ignorecase_false_with_case_insensitive_ord_config_preserves_case_variant_refs
     else {
         panic!("expected FastFilesRead::State on warm config-cache");
     };
-    assert!(!ignorecase, "fast scan must record ignorecase = false");
+    assert_eq!(
+        ignorecase,
+        Some(false),
+        "fast scan must record ignorecase = Some(false)"
+    );
     assert!(fast_state
         .refs
         .contains_key(b"refs/heads/Feature".as_slice()));
@@ -340,6 +348,6 @@ fn global_config_ignorecase_override_invalidates_cache_and_stays_read_only() {
     else {
         panic!("expected FastFilesRead::State after import refreshed config-cache");
     };
-    assert!(ignorecase);
+    assert_eq!(ignorecase, Some(true));
     assert_eq!(state.head, HeadState::Attached(b"refs/heads/main".to_vec()));
 }
