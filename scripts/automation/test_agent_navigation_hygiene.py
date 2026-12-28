@@ -110,6 +110,7 @@ SPANNERCG_IGNORE_PATH = ROOT / ".spannercgignore"
 PULUMI_ESC_DEV_PATH = ROOT / "infra" / "pulumi" / "esc" / "ordinality-dev.yaml"
 DOCS_DIR = ROOT / "docs"
 AGENTS_MD_PATH = ROOT / "AGENTS.md"
+CONVENTIONS_MD_PATH = ROOT / "docs" / "agent-context" / "conventions.md"
 CLAUDE_MD_PATH = ROOT / "CLAUDE.md"
 ENTIRE_STREAM_GUIDE_PATH = ROOT / ".entire" / "stream-guide.md"
 ENTIRE_AGENT_GUIDE_PATH = ROOT / ".entire" / "agent-guide.md"
@@ -835,6 +836,13 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
 
     def test_agents_md_ci_parity_rules_stay_in_sync(self) -> None:
         agents_text = AGENTS_MD_PATH.read_text(encoding="utf-8")
+        self.assertIn(
+            "docs/agent-context/conventions.md",
+            agents_text,
+            "AGENTS.md must link to docs/agent-context/conventions.md for CI parity rules",
+        )
+
+        conventions_text = CONVENTIONS_MD_PATH.read_text(encoding="utf-8")
         for token in (
             "action_cold",
             "scripts/fetch-release-binary.sh",
@@ -844,11 +852,11 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
         ):
             self.assertIn(
                 token,
-                agents_text,
-                f"AGENTS.md must reference {token!r} to stay in sync with CI",
+                conventions_text,
+                f"docs/agent-context/conventions.md must reference {token!r} to stay in sync with CI",
             )
 
-        for line in agents_text.splitlines():
+        for line in conventions_text.splitlines():
             if "cache_pruning" in line:
                 for job in (
                     "windows_secondary_fault_build",
@@ -858,13 +866,13 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                     self.assertNotIn(
                         job,
                         line,
-                        f"AGENTS.md must not claim cache_pruning bypasses full-ci on {job}",
+                        f"docs/agent-context/conventions.md must not claim cache_pruning bypasses full-ci on {job}",
                     )
             if "linux_appliance_container" in line:
                 self.assertNotIn(
                     "test_ci_runner.py",
                     line,
-                    "AGENTS.md linux_appliance_container bullet must not list test_ci_runner.py",
+                    "docs/agent-context/conventions.md linux_appliance_container bullet must not list test_ci_runner.py",
                 )
 
 
