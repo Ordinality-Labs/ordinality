@@ -73,33 +73,19 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
 
 mod remote;
 
-#[allow(unused_imports)]
 pub use crate::git_in_process::git_sync_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::init_default_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::isolate_git_env;
-#[allow(unused_imports)]
 pub use crate::git_in_process::run_agent_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::save_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::save_message_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::status_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::status_output_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::try_git_sync_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::try_save_with_git_shim_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::try_status_with_git_shim_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::undo_in_process;
-#[allow(unused_imports)]
 pub use crate::git_in_process::undo_run_in_process;
-#[allow(unused_imports)]
 pub use remote::{bare_remote_with_seed, colocated_with_bare_remote};
 
 /// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]
