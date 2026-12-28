@@ -335,6 +335,7 @@ impl StagedSaveExport {
                 ExportRefreshMode::Derived {
                     baseline: self.pre_export_baseline.as_ref(),
                     updates: &self.updates,
+                    actual_state: &prepared.actual_state,
                 }
             } else {
                 ExportRefreshMode::Scanned
@@ -492,6 +493,7 @@ impl StagedSaveExport {
                 ExportRefreshMode::Derived {
                     baseline: self.pre_export_baseline.as_ref(),
                     updates: &self.updates,
+                    actual_state: &actual_state,
                 }
             } else {
                 ExportRefreshMode::Scanned

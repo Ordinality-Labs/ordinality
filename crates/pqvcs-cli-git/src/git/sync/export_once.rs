@@ -404,6 +404,7 @@ pub(super) fn export_once(
             ExportRefreshMode::Derived {
                 baseline: pre_export_baseline.as_ref(),
                 updates: &updates,
+                actual_state: &actual_state,
             }
         } else {
             ExportRefreshMode::Scanned

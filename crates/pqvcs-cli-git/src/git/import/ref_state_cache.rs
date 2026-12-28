@@ -20,6 +20,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::super::atomic_write::{atomic_write_with_retry, WriteDurability};
+use super::super::refs::{parse_git_id, HeadLink};
 use super::super::MAX_GIT_CONFIG_BYTES;
 
 mod baseline;
@@ -517,6 +518,19 @@ fn capture_cache_first_pass(
     common_dir: &Path,
     settled: bool,
 ) -> Option<RefStateCache> {
+    capture_cache_first_pass_with_head(latest_sync_id, object_format, git_dir, common_dir, settled)
+        .map(|(cache, _)| cache)
+}
+
+/// First-pass metadata capture returning both the cache snapshot and the parsed
+/// `.git/HEAD` link observed during capture.
+fn capture_cache_first_pass_with_head(
+    latest_sync_id: &ObjectId,
+    object_format: ObjectFormat,
+    git_dir: &Path,
+    common_dir: &Path,
+    settled: bool,
+) -> Option<(RefStateCache, HeadLink)> {
     // Capture `written_ns` BEFORE statting any files or directories so that any
     // concurrent modification during capture produces an mtime >= written_ns and
     // is rejected by the racy-timestamp guard. When `settled` is `false`, record
@@ -540,27 +554,31 @@ fn capture_cache_first_pass(
         return None;
     };
     let head_stat = stat_present(&head_path, false)?;
-    let active_loose_ref = match parse_head_target(&head_bytes, object_format)? {
-        Some(target) => {
-            let target_path = join_safe_rel_path(common_dir, &target)?;
+    let head_link = parse_head_link(&head_bytes, object_format)?;
+    let active_loose_ref = match &head_link {
+        HeadLink::Symbolic(target) => {
+            let target_path = join_safe_rel_path(common_dir, target)?;
             let target_stat = stat_optional(&target_path, false)?;
-            Some((target, target_stat))
+            Some((target.clone(), target_stat))
         }
-        None => None,
+        HeadLink::Detached(_) => None,
     };
 
-    Some(RefStateCache {
-        written_ns,
-        object_format,
-        sync_id: latest_sync_id.clone(),
-        git_dir: git_dir.as_os_str().as_encoded_bytes().to_vec(),
-        common_dir: common_dir.as_os_str().as_encoded_bytes().to_vec(),
-        config_stat,
-        head_stat,
-        active_loose_ref,
-        packed_refs,
-        dirs,
-    })
+    Some((
+        RefStateCache {
+            written_ns,
+            object_format,
+            sync_id: latest_sync_id.clone(),
+            git_dir: git_dir.as_os_str().as_encoded_bytes().to_vec(),
+            common_dir: common_dir.as_os_str().as_encoded_bytes().to_vec(),
+            config_stat,
+            head_stat,
+            active_loose_ref,
+            packed_refs,
+            dirs,
+        },
+        head_link,
+    ))
 }
 
 /// Captures `.git/config`, `packed-refs`, and all managed ref directories under
@@ -720,9 +738,9 @@ fn settle_cache_if_needed(cache: &mut RefStateCache, git_dir: &Path, common_dir:
     }
 }
 
-/// Parses `.git/HEAD` to determine whether it is attached to a managed ref
-/// (`Ok(Some(ref_name))`), detached (`Ok(None)`), or unsupported (`None`).
-fn parse_head_target(data: &[u8], format: ObjectFormat) -> Option<Option<Vec<u8>>> {
+/// Parses `.git/HEAD` into a managed symbolic ref target or detached OID,
+/// returning `None` for unmanaged targets or malformed content.
+fn parse_head_link(data: &[u8], format: ObjectFormat) -> Option<HeadLink> {
     let line = data
         .strip_suffix(b"\n")
         .unwrap_or(data)
@@ -735,17 +753,9 @@ fn parse_head_target(data: &[u8], format: ObjectFormat) -> Option<Option<Vec<u8>
         if !is_managed_ref_name(target) || !is_safe_rel_path(target) {
             return None;
         }
-        Some(Some(target.to_vec()))
+        Some(HeadLink::Symbolic(target.to_vec()))
     } else {
-        let expected_hex_len = match format {
-            ObjectFormat::Sha1 => 40,
-            ObjectFormat::Sha256 => 64,
-        };
-        if line.len() == expected_hex_len && line.iter().all(u8::is_ascii_hexdigit) {
-            Some(None)
-        } else {
-            None
-        }
+        parse_git_id(format, line).map(HeadLink::Detached)
     }
 }
 
