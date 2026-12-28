@@ -459,7 +459,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
                 edited_sha = git(self.repo, "rev-parse", "HEAD")
                 self.assertEqual(
                     run_stub_args(edited_sha, stub_doc_sha),
-                    ['["--strict-baseline"]'],
+                    [f'["--strict-baseline", "--rev-range", "{stub_doc_sha}..{edited_sha}"]'],
                 )
 
         # End-to-end with real naming-guard.py: stale baseline entry on an untouched file
