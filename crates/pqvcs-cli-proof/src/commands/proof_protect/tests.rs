@@ -15,10 +15,10 @@ use pqvcs_wire_proofs::change_proof::{self, sha384};
 use pqvcs_wire_proofs::protected_proof::{EvidenceKind, WITNESS_EVIDENCE_TAG};
 
 use super::super::proof_create::{self, ProofCreateArgs};
-use super::super::proof_trust::{self, read_bounded_limit};
+use super::super::proof_trust::read_bounded_limit;
 use super::super::proof_verify;
 use super::super::RunContext;
-use super::{read_bounded, required_protect_objects, ProofProtectArgs};
+use super::required_protect_objects;
 use crate::ops::record;
 use crate::repo::Repo;
 use crate::CliError;
@@ -193,6 +193,9 @@ fn required_protect_objects_collects_v1_and_descriptor_dependencies() {
 #[test]
 fn read_bounded_and_trust_anchors_reject_fifos_and_symlinks_without_blocking() {
     use std::os::unix::fs::symlink;
+
+    use super::super::proof_trust;
+    use super::{read_bounded, ProofProtectArgs};
 
     let dir = TempDir::new("unix-nonregular");
     let regular = dir.0.join("regular.bin");

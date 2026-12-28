@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use pqvcs_wire_proofs::change_proof::{PccRefusal, ProofVersion, RefusalCode};
 
 use super::{
-    load_witness_trust_anchors, object_ids, proof_output, read_object_root_file, read_repo_config,
-    resolve_objects_from_roots, resolve_objects_from_roots_with_budget, ObjectRootBudget,
-    MAX_OBJECT_ROOT_FILES, MAX_REPO_CONFIG_BYTES,
+    object_ids, proof_output, read_repo_config, resolve_objects_from_roots,
+    resolve_objects_from_roots_with_budget, ObjectRootBudget, MAX_OBJECT_ROOT_FILES,
+    MAX_REPO_CONFIG_BYTES,
 };
 use crate::error::CliError;
 
@@ -233,6 +233,8 @@ fn read_repo_config_returns_none_when_missing_and_rejects_oversized() {
 #[test]
 fn auxiliary_loaders_reject_fifos_and_symlinks_without_blocking() {
     use std::os::unix::fs::symlink;
+
+    use super::{load_witness_trust_anchors, read_object_root_file};
 
     let dir = TempDir::new("unix-nonregular");
     let regular = dir.0.join("regular");
