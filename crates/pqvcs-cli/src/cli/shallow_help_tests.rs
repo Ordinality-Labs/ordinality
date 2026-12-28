@@ -545,7 +545,13 @@ fn pure_group_help_uses_shallow_children_without_args() {
 
 #[test]
 fn shallow_error_command_has_zero_nested_subcommands_or_child_args() {
-    let shallow_err = build_shallow_error_command();
+    let mut shallow_err = build_shallow_error_command();
+    shallow_err.build();
+    assert_eq!(
+        count_subcommands(&shallow_err),
+        TopCommand::ALL.len() + 1,
+        "shallow error command must register only TopCommand::ALL stubs plus one lightweight help stub"
+    );
     let top_subs: Vec<&ClapCommand> = shallow_err
         .get_subcommands()
         .filter(|sub| sub.get_name() != "help")
@@ -586,12 +592,18 @@ fn parity_group_help_usage_errors_and_json_quiet_conflicts() {
         &["unknown-cmd"],
         &["statu"],
         &["brnch"],
+        &["stack", "--help"],
+        &["hlp"],
+        &["help", "unknown"],
         &["git", "unknown-child"],
         &["git", "syn"],
-        // Unknown top-level flags and missing subcommand with global flags
+        // Unknown top-level flags, combined short conflicts, and missing subcommand with global flags
         &["--unknown-flag"],
         &["--unknown-flag", "status"],
         &["--no-pager"],
+        &["--json"],
+        &["--json", "--quiet"],
+        &["-qv", "status"],
         &["-C", "."],
     ] {
         let mut full_args = Vec::with_capacity(args.len() + 1);
