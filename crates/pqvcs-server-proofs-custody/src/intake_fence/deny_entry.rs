@@ -17,73 +17,48 @@ fn len_u32(value: usize) -> u32 {
     n
 }
 
-fn append_u32(out: &mut Vec<u8>, value: u32) {
-    out.extend_from_slice(&value.to_be_bytes());
+#[inline(always)]
+fn write_d_into(dst: &mut [u8; 20], value: &[u8; 16]) {
+    let [l0, l1, l2, l3, bytes @ ..] = dst;
+    *l0 = 0;
+    *l1 = 0;
+    *l2 = 0;
+    *l3 = 16;
+    *bytes = *value;
 }
 
-fn append_n(out: &mut Vec<u8>, value: usize) {
-    append_u32(out, len_u32(value));
-}
-
-fn append_b(out: &mut Vec<u8>, bytes: &[u8]) {
-    append_n(out, bytes.len());
-    if !bytes.is_empty() {
-        out.extend_from_slice(bytes);
-    }
-}
-
-fn encode_u64_k_u32(a: u64, k: &[u8; 48], n: u32) -> [u8; 64] {
-    let [a0, a1, a2, a3, a4, a5, a6, a7] = a.to_be_bytes();
-    let [k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16, k17, k18, k19, k20, k21, k22, k23, k24, k25, k26, k27, k28, k29, k30, k31, k32, k33, k34, k35, k36, k37, k38, k39, k40, k41, k42, k43, k44, k45, k46, k47] =
-        *k;
-    let [n0, n1, n2, n3] = n.to_be_bytes();
-    [
-        a0, a1, a2, a3, a4, a5, a6, a7, 0, 0, 0, 48, k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10,
-        k11, k12, k13, k14, k15, k16, k17, k18, k19, k20, k21, k22, k23, k24, k25, k26, k27, k28,
-        k29, k30, k31, k32, k33, k34, k35, k36, k37, k38, k39, k40, k41, k42, k43, k44, k45, k46,
-        k47, n0, n1, n2, n3,
-    ]
-}
-
-fn encode_u64_u64_u32(a: u64, b: u64, c: u32) -> [u8; 20] {
+#[inline(always)]
+fn write_2u64_u32_into(dst: &mut [u8; 20], a: u64, b: u64, c: u32) {
     let [a0, a1, a2, a3, a4, a5, a6, a7] = a.to_be_bytes();
     let [b0, b1, b2, b3, b4, b5, b6, b7] = b.to_be_bytes();
     let [c0, c1, c2, c3] = c.to_be_bytes();
-    [
+    *dst = [
         a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7, c0, c1, c2, c3,
-    ]
+    ];
 }
 
-fn encode_d_u64_u32(d: &[u8; 16], u: u64, n: u32) -> [u8; 32] {
-    let [d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15] = *d;
-    let [u0, u1, u2, u3, u4, u5, u6, u7] = u.to_be_bytes();
-    let [n0, n1, n2, n3] = n.to_be_bytes();
-    [
-        0, 0, 0, 16, d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14, d15, u0, u1,
-        u2, u3, u4, u5, u6, u7, n0, n1, n2, n3,
-    ]
+#[inline(always)]
+fn chunk_at<const N: usize>(buf: &mut [u8], pos: usize) -> Result<&mut [u8; N], RecordError> {
+    let Some(tail) = buf.get_mut(pos..) else {
+        return Err(malformed(0));
+    };
+    let Some(head) = tail.first_chunk_mut::<N>() else {
+        return Err(malformed(0));
+    };
+    Ok(head)
 }
 
-fn encode_3d_2u64_u32(
-    a: &[u8; 16],
-    b: &[u8; 16],
-    c: &[u8; 16],
-    u1: u64,
-    u2: u64,
-    n: u32,
-) -> [u8; 80] {
-    let [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15] = *a;
-    let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15] = *b;
-    let [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15] = *c;
-    let [u1_0, u1_1, u1_2, u1_3, u1_4, u1_5, u1_6, u1_7] = u1.to_be_bytes();
-    let [u2_0, u2_1, u2_2, u2_3, u2_4, u2_5, u2_6, u2_7] = u2.to_be_bytes();
-    let [n0, n1, n2, n3] = n.to_be_bytes();
-    [
-        0, 0, 0, 16, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, 0, 0, 0,
-        16, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, 0, 0, 0, 16, c0,
-        c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, u1_0, u1_1, u1_2, u1_3,
-        u1_4, u1_5, u1_6, u1_7, u2_0, u2_1, u2_2, u2_3, u2_4, u2_5, u2_6, u2_7, n0, n1, n2, n3,
-    ]
+#[inline(always)]
+fn write_at(buf: &mut [u8], pos: usize, bytes: &[u8]) -> Result<usize, RecordError> {
+    if bytes.is_empty() {
+        return Ok(pos);
+    }
+    let end = add(pos, bytes.len());
+    let Some(dst) = buf.get_mut(pos..end) else {
+        return Err(malformed(0));
+    };
+    dst.copy_from_slice(bytes);
+    Ok(end)
 }
 
 /// A canonical unsigned stop payload package in a deny entry.
@@ -137,8 +112,7 @@ impl DenyPackage {
         )
     }
 
-    fn encode_validated_into(&self, out: &mut Vec<u8>) -> Result<(), RecordError> {
-        let role_at = out.len();
+    fn validate_at(&self, role_at: usize) -> Result<usize, RecordError> {
         if !((1..=9).contains(&self.role) || self.role == 11) {
             return Err(invalid(end_u(role_at)));
         }
@@ -147,13 +121,7 @@ impl DenyPackage {
         if self.algorithm.is_empty() {
             return Err(invalid(algorithm_start));
         }
-        out.extend_from_slice(&encode_u64_k_u32(
-            self.role,
-            &self.signer,
-            len_u32(self.algorithm.len()),
-        ));
-        out.extend_from_slice(&self.algorithm);
-        let signature_prefix = out.len();
+        let signature_prefix = add(algorithm_start, self.algorithm.len());
         let signature_start = content_after_prefix(signature_prefix);
         if self.signature.len() > MAX_SIGNATURE_BYTES {
             return Err(malformed(signature_prefix));
@@ -161,8 +129,35 @@ impl DenyPackage {
         if self.signature.is_empty() {
             return Err(invalid(signature_start));
         }
-        append_b(out, &self.signature);
-        Ok(())
+        Ok(add(signature_start, self.signature.len()))
+    }
+
+    fn write_into(&self, buf: &mut [u8], pos: usize) -> Result<usize, RecordError> {
+        let head = chunk_at::<64>(buf, pos)?;
+        let [r0, r1, r2, r3, r4, r5, r6, r7, k0, k1, k2, k3, signer @ .., n0, n1, n2, n3] = head;
+        let [br0, br1, br2, br3, br4, br5, br6, br7] = self.role.to_be_bytes();
+        *r0 = br0;
+        *r1 = br1;
+        *r2 = br2;
+        *r3 = br3;
+        *r4 = br4;
+        *r5 = br5;
+        *r6 = br6;
+        *r7 = br7;
+        *k0 = 0;
+        *k1 = 0;
+        *k2 = 0;
+        *k3 = 48;
+        *signer = self.signer;
+        let [bn0, bn1, bn2, bn3] = len_u32(self.algorithm.len()).to_be_bytes();
+        *n0 = bn0;
+        *n1 = bn1;
+        *n2 = bn2;
+        *n3 = bn3;
+
+        let pos = write_at(buf, add(pos, 64), &self.algorithm)?;
+        *chunk_at::<4>(buf, pos)? = len_u32(self.signature.len()).to_be_bytes();
+        write_at(buf, add(pos, 4), &self.signature)
     }
 }
 
@@ -308,10 +303,9 @@ impl DenyEntry {
         if total_len > MAX_RECORD_BYTES {
             return Err(malformed(0));
         }
-        out.reserve(total_len);
 
         // D(domain) (20) + U(fence) (8) = 28 bytes before B(prev_hash).
-        let prev_prefix = add(out.len(), 28);
+        let prev_prefix = 28;
         let prev_start = content_after_prefix(prev_prefix);
         if self.prev_hash.len() > MAX_DIGEST_WIDTH {
             return Err(malformed(prev_prefix));
@@ -323,17 +317,10 @@ impl DenyEntry {
         } else if !hash_width_ok(&self.prev_hash) {
             return Err(invalid(prev_start));
         }
-        out.extend_from_slice(&encode_d_u64_u32(
-            &self.domain,
-            self.fence,
-            len_u32(self.prev_hash.len()),
-        ));
-        if !self.prev_hash.is_empty() {
-            out.extend_from_slice(&self.prev_hash);
-        }
+        let pos = add(prev_start, self.prev_hash.len());
 
         // U(old_count) (8) + U(old_end) (8) = 16 bytes before B(old_root).
-        let root_prefix = add(out.len(), 16);
+        let root_prefix = add(pos, 16);
         let root_start = content_after_prefix(root_prefix);
         if self.old_root.len() > MAX_DIGEST_WIDTH {
             return Err(malformed(root_prefix));
@@ -341,15 +328,10 @@ impl DenyEntry {
         if !hash_width_ok(&self.old_root) {
             return Err(invalid(root_start));
         }
-        out.extend_from_slice(&encode_u64_u64_u32(
-            self.old_count,
-            self.old_end,
-            len_u32(self.old_root.len()),
-        ));
-        out.extend_from_slice(&self.old_root);
+        let pos = add(root_start, self.old_root.len());
 
         // 3 * D (60) + U(expected) (8) = 68 bytes before U(installed).
-        let installed_at = add(out.len(), 68);
+        let installed_at = add(pos, 68);
         if self.expected.checked_add(1) != Some(self.installed) {
             return Err(invalid(end_u(installed_at)));
         }
@@ -362,42 +344,86 @@ impl DenyEntry {
         if self.stop_payload.is_empty() {
             return Err(invalid(stop_start));
         }
-        out.extend_from_slice(&encode_3d_2u64_u32(
-            &self.account,
-            &self.issuer,
-            &self.target,
-            self.expected,
-            self.installed,
-            len_u32(self.stop_payload.len()),
-        ));
-        out.extend_from_slice(&self.stop_payload);
 
-        let count_at = out.len();
+        let count_at = add(stop_start, self.stop_payload.len());
         if self.packages.is_empty() {
             return Err(invalid(count_at));
         }
         if self.packages.len() > MAX_DENY_PACKAGES {
             return Err(malformed(count_at));
         }
-        append_n(out, self.packages.len());
 
+        let mut pkg_pos = content_after_prefix(count_at);
         let mut previous: Option<&DenyPackage> = None;
         for package in &self.packages {
-            let at = out.len();
-            package.encode_validated_into(out)?;
+            let role_at = pkg_pos;
+            pkg_pos = package.validate_at(role_at)?;
             if previous.is_some_and(|prev| prev >= package) {
-                return Err(invalid(at));
+                return Err(invalid(role_at));
             }
             previous = Some(package);
         }
-        assert_eq!(out.len(), total_len);
-        Ok(())
+
+        out.resize(total_len, 0);
+        let buf = out.as_mut_slice();
+
+        let head = chunk_at::<32>(buf, 0)?;
+        let [d0, d1, d2, d3, domain @ .., f0, f1, f2, f3, f4, f5, f6, f7, p0, p1, p2, p3] = head;
+        *d0 = 0;
+        *d1 = 0;
+        *d2 = 0;
+        *d3 = 16;
+        *domain = self.domain;
+        let [bf0, bf1, bf2, bf3, bf4, bf5, bf6, bf7] = self.fence.to_be_bytes();
+        *f0 = bf0;
+        *f1 = bf1;
+        *f2 = bf2;
+        *f3 = bf3;
+        *f4 = bf4;
+        *f5 = bf5;
+        *f6 = bf6;
+        *f7 = bf7;
+        let [bp0, bp1, bp2, bp3] = len_u32(self.prev_hash.len()).to_be_bytes();
+        *p0 = bp0;
+        *p1 = bp1;
+        *p2 = bp2;
+        *p3 = bp3;
+        let pos = write_at(buf, 32, &self.prev_hash)?;
+
+        write_2u64_u32_into(
+            chunk_at::<20>(buf, pos)?,
+            self.old_count,
+            self.old_end,
+            len_u32(self.old_root.len()),
+        );
+        let pos = write_at(buf, add(pos, 20), &self.old_root)?;
+
+        write_d_into(chunk_at::<20>(buf, pos)?, &self.account);
+        write_d_into(chunk_at::<20>(buf, add(pos, 20))?, &self.issuer);
+        write_d_into(chunk_at::<20>(buf, add(pos, 40))?, &self.target);
+        write_2u64_u32_into(
+            chunk_at::<20>(buf, add(pos, 60))?,
+            self.expected,
+            self.installed,
+            len_u32(self.stop_payload.len()),
+        );
+        let pos = write_at(buf, add(pos, 80), &self.stop_payload)?;
+
+        *chunk_at::<4>(buf, pos)? = len_u32(self.packages.len()).to_be_bytes();
+        let mut pos = add(pos, 4);
+        for package in &self.packages {
+            pos = package.write_into(buf, pos)?;
+        }
+        if pos == total_len {
+            Ok(())
+        } else {
+            Err(malformed(0))
+        }
     }
 
-    /// Encodes the canonical immutable entry bytes into `out`, clearing any
+    /// Encodes the canonical immutable entry bytes into `out`, replacing any
     /// prior contents and refusing a value the decoder would reject.
     pub fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), RecordError> {
-        out.clear();
         if let Err(err) = self.encode_into_inner(out) {
             out.clear();
             return Err(err);
