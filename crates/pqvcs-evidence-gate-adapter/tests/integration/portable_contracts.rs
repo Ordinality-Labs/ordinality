@@ -329,27 +329,28 @@ fn inventory_entries() -> Vec<Value> {
     ]
 }
 
+const OVERLIMIT_REPORTS_ARRAY_TAIL: &str =
+    r#"],"reports":[],"verificationInputs":{"evaluationTimeMs":null,"objectRoots":["objects"]}}"#;
+const OVERLIMIT_REPORTS_OBJECT_TAIL: &str =
+    r#"],"reports":{},"verificationInputs":{"evaluationTimeMs":null,"objectRoots":["objects"]}}"#;
+
 fn write_export_proof_entry(out: &mut String, id_byte: u8, index: usize, object_count: usize) {
     use std::fmt::Write as _;
 
     let proof_id = hex48(id_byte);
     let proof_digest = hex48(id_byte + 1);
-    let dep_sha = hex48(0x44);
     let object_name = format!("proofs/{index:02}/change.ocp");
     let _ = write!(
         out,
         r#"{{"proofIdHex":"{proof_id}","proofDigestHex":"{proof_digest}","byteLength":128,"objectName":"{object_name}","objects":["#
     );
-    for dependency in 0..object_count.saturating_sub(1) {
-        let _ = write!(
-            out,
-            r#"{{"name":"objects/{index:02}/{dependency:04}.bin","kind":"dependency","sha384Hex":"{dep_sha}","byteLength":1}},"#
-        );
+    for idx in 0..object_count {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('0');
     }
-    let _ = write!(
-        out,
-        r#"{{"name":"{object_name}","kind":"proof","sha384Hex":"{proof_id}","byteLength":128}}]}}"#
-    );
+    out.push_str("]}");
 }
 
 fn overlimit_export_inventory_fixture() -> &'static (Vec<u8>, Vec<[u8; 48]>) {
@@ -367,7 +368,7 @@ fn overlimit_export_inventory_fixture() -> &'static (Vec<u8>, Vec<[u8; 48]>) {
 
         let scope_str = serde_json::to_string(&scope_json()).unwrap();
         let outcome_str = serde_json::to_string(&outcome_json()).unwrap();
-        let mut buf = String::with_capacity(MAX_EXPORT_OBJECTS * 192 + 2048);
+        let mut buf = String::with_capacity(MAX_EXPORT_OBJECTS * 2 + 2048);
         buf.push_str(r#"{"schema":""#);
         buf.push_str(INVENTORY_CONTRACT_SCHEMA);
         buf.push_str(r#"","scope":"#);
@@ -381,9 +382,8 @@ fn overlimit_export_inventory_fixture() -> &'static (Vec<u8>, Vec<[u8; 48]>) {
             }
             write_export_proof_entry(&mut buf, 0x41 + index as u8, index, count);
         }
-        buf.push_str(
-            r#"],"reports":[],"verificationInputs":{"evaluationTimeMs":null,"objectRoots":["objects"]}}"#,
-        );
+        buf.push_str(OVERLIMIT_REPORTS_ARRAY_TAIL);
+        assert!(buf.len() >= MAX_EXPORT_OBJECTS * 2);
         (buf.into_bytes(), multi_ids)
     })
 }
@@ -659,11 +659,18 @@ fn portable_inventory_streaming_guard_covers_depth_non_object_and_non_array_fall
         "missing array field proofs",
     );
 
-    // Non-array `reports` on an overlimit-sized payload falls back instead of returning budget error.
+    // Non-array `reports` on an overlimit-sized payload fast-rejects without parsing
+    // proof descriptors (compact `0` elements would fail as descriptor shape if the
+    // fast path fell back), while preserving header pin precedence.
     let (overlimit_bytes, multi_ids) = overlimit_export_inventory_fixture();
     let overlimit_str = std::str::from_utf8(overlimit_bytes).unwrap();
-    let non_array_reports = overlimit_str.replacen(r#""reports":[]"#, r#""reports":{}"#, 1);
-    assert_ne!(non_array_reports, overlimit_str);
+    let prefix = overlimit_str
+        .strip_suffix(OVERLIMIT_REPORTS_ARRAY_TAIL)
+        .expect("overlimit fixture ends with reports array tail");
+    let mut non_array_reports =
+        String::with_capacity(prefix.len() + OVERLIMIT_REPORTS_OBJECT_TAIL.len());
+    non_array_reports.push_str(prefix);
+    non_array_reports.push_str(OVERLIMIT_REPORTS_OBJECT_TAIL);
     expect_shape(
         parse_inventory_contract(
             non_array_reports.as_bytes(),
@@ -675,6 +682,18 @@ fn portable_inventory_streaming_guard_covers_depth_non_object_and_non_array_fall
             },
         ),
         "missing array field reports",
+    );
+    expect_shape(
+        parse_inventory_contract(
+            non_array_reports.as_bytes(),
+            &PortableInventoryExpectation {
+                scope: &scope,
+                purpose: PortableInventoryPurpose::Export,
+                inventory_revision: 13,
+                proof_ids: multi_ids,
+            },
+        ),
+        "inventory revision pin mismatch",
     );
 }
 
