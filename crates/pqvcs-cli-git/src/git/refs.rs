@@ -14,7 +14,7 @@ use pqvcs_kernel::regular_file::{open_read_only, read_bounded, BoundedFile};
 use super::binary::Git;
 use super::config::{GitConfig, RefStorage};
 use super::mapping::Mapping;
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 
 #[doc(hidden)]
@@ -30,9 +30,11 @@ pub use barriers::flush_barriers;
 use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
 pub(crate) use txn::can_unify_transaction;
 use txn::{
-    is_mixed_case_head, plan_unified_head, reftable_expected_absence_holds, run_update_ref_stdin,
-    transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
+    evict_folded_ref, find_folded_ref, is_mixed_case_head, plan_unified_head,
+    reftable_expected_absence_holds, run_update_ref_stdin, transaction_input,
+    transaction_input_with_head, update_head, HeadTxnOp,
 };
+pub(super) use txn::{files_name_folding, fold_ref_key};
 
 /// Git 2.45 added `--include-root-refs` to `for-each-ref`.
 const INCLUDE_ROOT_REFS_VERSION: (u32, u32, u32) = (2, 45, 0);
@@ -338,23 +340,12 @@ impl LooseRefBudget {
     }
 }
 
-pub(super) fn files_ignorecase(cfg: &GitConfig) -> bool {
-    matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase
-}
-
-pub(super) fn find_folded_ref<'a>(
-    refs: &'a BTreeMap<Vec<u8>, GitId>,
-    target: &[u8],
-) -> Option<&'a Vec<u8>> {
-    let wanted = fold_key(target);
-    refs.keys().find(|name| fold_key(name) == wanted)
-}
-
 fn scan_loose_dir(
     dir: &Path,
     prefix: &[u8],
     format: ObjectFormat,
     refs: &mut BTreeMap<Vec<u8>, GitId>,
+    folding: NameFolding,
     mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
@@ -443,15 +434,7 @@ fn scan_loose_dir(
                     return Ok(true);
                 };
                 if let Some(folded) = folded_keys.as_deref_mut() {
-                    let key = fold_key(&ref_name);
-                    if let Some(existing) = folded.remove(&key) {
-                        for old_name in existing {
-                            if old_name != ref_name {
-                                refs.remove(&old_name);
-                            }
-                        }
-                    }
-                    folded.insert(key, vec![ref_name.clone()]);
+                    evict_folded_ref(folding, folded, &ref_name, refs, None);
                 }
                 refs.insert(ref_name, id);
             } else {
@@ -481,6 +464,7 @@ fn scan_loose_tags(
     git_dir: &Path,
     format: ObjectFormat,
     refs: &mut BTreeMap<Vec<u8>, GitId>,
+    folding: NameFolding,
     mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     raw_tag_oids: &mut BTreeMap<Vec<u8>, GitId>,
     mapping: Option<&Mapping>,
@@ -614,16 +598,7 @@ fn scan_loose_tags(
                     };
                     known_commits.insert(commit_id.clone());
                     if let Some(folded) = folded_keys.as_deref_mut() {
-                        let key = fold_key(&ref_name);
-                        if let Some(existing) = folded.remove(&key) {
-                            for old_name in existing {
-                                if old_name != ref_name {
-                                    refs.remove(&old_name);
-                                    raw_tag_oids.remove(&old_name);
-                                }
-                            }
-                        }
-                        folded.insert(key, vec![ref_name.clone()]);
+                        evict_folded_ref(folding, folded, &ref_name, refs, Some(raw_tag_oids));
                     }
                     if let Some(raw_oid) = raw_tag_oid {
                         raw_tag_oids.insert(ref_name.clone(), raw_oid);
@@ -658,6 +633,7 @@ fn scan_loose_refs(
     git_dir: &Path,
     format: ObjectFormat,
     refs: &mut BTreeMap<Vec<u8>, GitId>,
+    folding: NameFolding,
     mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     raw_tag_oids: &mut BTreeMap<Vec<u8>, GitId>,
     mapping: Option<&Mapping>,
@@ -670,6 +646,7 @@ fn scan_loose_refs(
         b"refs/heads",
         format,
         refs,
+        folding,
         folded_keys.as_deref_mut(),
         budget,
     )? {
@@ -681,6 +658,7 @@ fn scan_loose_refs(
         b"refs/ord/parked",
         format,
         refs,
+        folding,
         folded_keys.as_deref_mut(),
         budget,
     )? {
@@ -692,6 +670,7 @@ fn scan_loose_refs(
         b"refs/remotes",
         format,
         refs,
+        folding,
         folded_keys.as_deref_mut(),
         budget,
     )? {
@@ -701,6 +680,7 @@ fn scan_loose_refs(
         git_dir,
         format,
         refs,
+        folding,
         folded_keys,
         raw_tag_oids,
         mapping,
@@ -713,7 +693,7 @@ fn parse_files_head(
     data: &[u8],
     format: ObjectFormat,
     refs: &BTreeMap<Vec<u8>, GitId>,
-    ignorecase: bool,
+    folding: NameFolding,
 ) -> Option<HeadState> {
     let lines = byte_lines(data);
     if lines.len() != 1 {
@@ -726,8 +706,8 @@ fn parse_files_head(
         }
         if refs.contains_key(target) {
             Some(HeadState::Attached(target.to_vec()))
-        } else if ignorecase {
-            if let Some(canonical) = find_folded_ref(refs, target) {
+        } else if folding.any() {
+            if let Some(canonical) = find_folded_ref(refs, target, folding) {
                 Some(HeadState::Attached(canonical.clone()))
             } else {
                 Some(HeadState::Unborn(target.to_vec()))
@@ -754,7 +734,7 @@ pub fn read_files_state_with_mapping(
     git_dir: &Path,
     common_dir: &Path,
     format: ObjectFormat,
-    ignorecase: bool,
+    folding: NameFolding,
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
 ) -> Result<FastRead, CliError> {
@@ -762,7 +742,7 @@ pub fn read_files_state_with_mapping(
         git_dir,
         common_dir,
         format,
-        ignorecase,
+        folding,
         MAX_PACKED_REFS_BYTES,
         mapping,
         sync_point,
@@ -776,7 +756,7 @@ pub fn read_files_state_with_limits(
     git_dir: &Path,
     common_dir: &Path,
     format: ObjectFormat,
-    ignorecase: bool,
+    folding: NameFolding,
     max_packed_refs_bytes: u64,
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
@@ -798,10 +778,12 @@ pub fn read_files_state_with_limits(
         Ok(BoundedFile::TooLarge) => return Ok(FastRead::Fallback),
         Err(e) => return Err(CliError::io(packed_path.as_path(), e)),
     };
-    let mut folded_keys = if ignorecase {
+    let mut folded_keys = if folding.any() {
         let mut map: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
         for name in refs.keys() {
-            map.entry(fold_key(name)).or_default().push(name.clone());
+            map.entry(fold_ref_key(folding, name))
+                .or_default()
+                .push(name.clone());
         }
         Some(map)
     } else {
@@ -811,6 +793,7 @@ pub fn read_files_state_with_limits(
         common_dir,
         format,
         &mut refs,
+        folding,
         folded_keys.as_mut(),
         &mut raw_tag_oids,
         mapping,
@@ -833,7 +816,7 @@ pub fn read_files_state_with_limits(
         }
         Err(e) => return Err(CliError::io(head_path.as_path(), e)),
     };
-    let Some(head) = parse_files_head(&head_data, format, &refs, ignorecase) else {
+    let Some(head) = parse_files_head(&head_data, format, &refs, folding) else {
         return Ok(FastRead::Fallback);
     };
     Ok(FastRead::State(GitState {
@@ -1049,13 +1032,13 @@ pub(crate) fn read_files_state_fast(
     git_dir: &Path,
     common_dir: &Path,
     format: ObjectFormat,
-    ignorecase: bool,
+    folding: NameFolding,
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
 ) -> Result<Option<GitState>, CliError> {
     Ok(
         match read_files_state_with_mapping(
-            git_dir, common_dir, format, ignorecase, mapping, sync_point,
+            git_dir, common_dir, format, folding, mapping, sync_point,
         )? {
             FastRead::State(state) => Some(state),
             FastRead::Fallback => None,
@@ -1099,7 +1082,7 @@ pub(crate) fn read_state_with_known_commits(
                 git_dir,
                 git.common_dir(),
                 cfg.object_format,
-                cfg.ignorecase,
+                files_name_folding(cfg),
                 mapping,
                 sync_point,
             )? {
@@ -1167,12 +1150,16 @@ fn exact_loose_ref_spelling(git_dir: &Path, name: &[u8]) -> Result<bool, CliErro
 // on-disk component spelling so a case-colliding loose ref does not trigger
 // false `RefError::Moved` retry loops.
 #[doc(hidden)]
-pub fn files_ref_present(git_dir: &Path, name: &[u8], ignorecase: bool) -> Result<bool, CliError> {
+pub fn files_ref_present(
+    git_dir: &Path,
+    name: &[u8],
+    folding: NameFolding,
+) -> Result<bool, CliError> {
     let path = loose_ref_path(git_dir, name)?;
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_dir() => Ok(false),
         Ok(_) => {
-            if ignorecase {
+            if folding.any() {
                 exact_loose_ref_spelling(git_dir, name)
             } else {
                 Ok(true)
@@ -1209,7 +1196,7 @@ fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliErro
 
 fn raw_ref_present(cfg: &GitConfig, git: &Git, name: &[u8]) -> Result<bool, CliError> {
     match &cfg.ref_storage {
-        RefStorage::Files => files_ref_present(git.common_dir(), name, cfg.ignorecase),
+        RefStorage::Files => files_ref_present(git.common_dir(), name, files_name_folding(cfg)),
         RefStorage::Reftable => reftable_symbolic_ref_present(git, name),
     }
 }
