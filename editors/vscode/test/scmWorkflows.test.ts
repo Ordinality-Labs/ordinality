@@ -1,340 +1,64 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import Module, { createRequire } from "node:module";
+import Module from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import type * as vscode from "vscode";
+import type * as ExtensionModule from "../src/extension";
+import type * as InlineBlameModule from "../src/inlineBlame";
+import type * as OrdClientModule from "../src/ordClient";
+import type * as ProvidersModule from "../src/providers";
+import {
+  createMockOrdScript,
+  createVscodeHarness,
+  type MockUri,
+} from "./scmWorkflowsHarness";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const EXTENSION_DIR = path.resolve(__dirname, "..");
+const EXTENSION_DIR = path.resolve(__dirname, "..", "..");
 const PACKAGE_JSON_PATH = path.join(EXTENSION_DIR, "package.json");
-const EXTENSION_JS_PATH = path.join(EXTENSION_DIR, "out", "extension.js");
-const PROVIDERS_JS_PATH = path.join(EXTENSION_DIR, "out", "providers.js");
-const RECOVERY_COMMANDS_JS_PATH = path.join(
-  EXTENSION_DIR,
-  "out",
-  "recoveryCommands.js"
-);
-const SCM_COMMANDS_JS_PATH = path.join(EXTENSION_DIR, "out", "scmCommands.js");
-const INLINE_BLAME_JS_PATH = path.join(EXTENSION_DIR, "out", "inlineBlame.js");
-const ORD_CLIENT_JS_PATH = path.join(EXTENSION_DIR, "out", "ordClient.js");
-const require = createRequire(import.meta.url);
 
-function createMockOrdScript(dir, logFile, responses) {
-  const scriptPath = path.join(dir, "mock-ord.mjs");
-  const respFile = path.join(dir, "responses.json");
-  fs.writeFileSync(respFile, JSON.stringify(responses, null, 2));
-  const code = `#!/usr/bin/env node
-import * as fs from "node:fs";
-const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + "\\n");
-const responses = JSON.parse(fs.readFileSync(${JSON.stringify(respFile)}, "utf8"));
-const jsonIdx = args.indexOf("--json");
-const cmdArgs = jsonIdx >= 0 ? args.slice(jsonIdx + 1) : args;
-const key = cmdArgs.join(" ");
-const entry = responses[key] ?? responses[cmdArgs[0]];
-if (!entry) {
-  process.stderr.write(JSON.stringify({
-    schema: "ordinality.cli.v1",
-    command: cmdArgs[0] ?? "ord",
-    ok: false,
-    error: { kind: "mock_unmatched", message: "no mock for: " + key, hint: "check test fixture" }
-  }) + "\\n");
-  process.exit(1);
-}
-if (entry.writeExtractTo) {
-  const extractIdx = cmdArgs.indexOf("--extract");
-  if (extractIdx >= 0 && cmdArgs[extractIdx + 1]) {
-    fs.writeFileSync(cmdArgs[extractIdx + 1], entry.writeExtractTo);
-  }
-}
-if (entry.error) {
-  process.stderr.write(JSON.stringify({
-    schema: "ordinality.cli.v1",
-    command: entry.command ?? cmdArgs[0],
-    ok: false,
-    error: entry.error
-  }) + "\\n");
-  process.exit(1);
-}
-process.stdout.write(JSON.stringify({
-  schema: "ordinality.cli.v1",
-  command: entry.command ?? cmdArgs[0],
-  ok: true,
-  data: entry.data
-}) + "\\n");
-`;
-  fs.writeFileSync(scriptPath, code, { mode: 0o755 });
-  fs.chmodSync(scriptPath, 0o755);
-  return scriptPath;
-}
+type ModuleLoader = (
+  request: string,
+  parent: NodeJS.Module | undefined,
+  isMain: boolean
+) => unknown;
 
-function createVscodeHarness({
-  folders = [],
-  executablePath = "ord",
-  isTrusted = true,
-  inlineBlameEnabled = true,
-  failMergeEditor = false,
-} = {}) {
-  const registeredCommands = new Map();
-  const executedCommands = [];
-  const contentProviders = new Map();
-  const treeProviders = new Map();
-  const hoverProviders = [];
-  const warningPrompts = [];
-  const infoMessages = [];
-  const errorMessages = [];
-  const nextWarningResponses = [];
-  const nextInputResponses = [];
-  const nextQuickPickResponses = [];
-  let activeEditorListeners = [];
-  let selectionListeners = [];
-  let saveListeners = [];
-  let closeListeners = [];
+const moduleApi = Module as unknown as { _load: ModuleLoader };
 
-  class EventEmitter {
-    constructor() {
-      this._listeners = [];
-      this.event = (listener) => {
-        this._listeners.push(listener);
-        return { dispose() {} };
-      };
-    }
-    fire(data) {
-      for (const listener of [...this._listeners]) {
-        listener(data);
-      }
-    }
-    dispose() {
-      this._listeners.length = 0;
-    }
-  }
-
-  class TreeItem {
-    constructor(label, collapsibleState = 0) {
-      this.label = label;
-      this.collapsibleState = collapsibleState;
-    }
-  }
-
-  class ThemeIcon {
-    constructor(id) {
-      this.id = id;
-    }
-  }
-
-  class ThemeColor {
-    constructor(id) {
-      this.id = id;
-    }
-  }
-
-  class RelativePattern {
-    constructor(base, pattern) {
-      this.base = base;
-      this.pattern = pattern;
-    }
-  }
-
-  class Range {
-    constructor(startLine, startChar, endLine, endChar) {
-      this.start = { line: startLine, character: startChar };
-      this.end = { line: endLine, character: endChar };
-    }
-  }
-
-  class MarkdownString {
-    constructor(value) {
-      this.value = value;
-    }
-  }
-
-  class Hover {
-    constructor(contents) {
-      this.contents = Array.isArray(contents) ? contents : [contents];
-    }
-  }
-
-  const workspaceFolders = folders.map((f) => ({
-    name: path.basename(f),
-    uri: { scheme: "file", fsPath: f, path: f, query: "" },
-  }));
-
-  const vscodeMock = {
-    EventEmitter,
-    TreeItem,
-    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
-    ThemeIcon,
-    ThemeColor,
-    RelativePattern,
-    Range,
-    MarkdownString,
-    Hover,
-    Uri: {
-      file: (fsPath) => ({ scheme: "file", path: fsPath, fsPath, query: "" }),
-      from: (parts) => ({
-        scheme: parts.scheme,
-        path: parts.path ?? "",
-        query: parts.query ?? "",
-        fsPath: parts.path ?? "",
-      }),
-    },
-    languages: {
-      registerHoverProvider: (selector, provider) => {
-        hoverProviders.push({ selector, provider });
-        return { dispose() {} };
-      },
-    },
-    workspace: {
-      isTrusted,
-      workspaceFolders,
-      textDocuments: [],
-      getConfiguration: () => ({
-        get: (key, defaultValue) => {
-          if (key === "lockTimeout") {
-            return "5s";
-          }
-          if (key === "inlineBlame.enabled") {
-            return inlineBlameEnabled;
-          }
-          return defaultValue;
-        },
-        inspect: (key) =>
-          key === "executablePath"
-            ? {
-                key: "ordinality.executablePath",
-                defaultValue: "ord",
-                globalValue: executablePath,
-              }
-            : undefined,
-      }),
-      registerTextDocumentContentProvider: (scheme, provider) => {
-        contentProviders.set(scheme, provider);
-        return { dispose() {} };
-      },
-      createFileSystemWatcher: () => ({
-        onDidChange: () => ({ dispose() {} }),
-        onDidCreate: () => ({ dispose() {} }),
-        onDidDelete: () => ({ dispose() {} }),
-        dispose() {},
-      }),
-      onDidSaveTextDocument: (listener) => {
-        saveListeners.push(listener);
-        return { dispose() {} };
-      },
-      onDidCloseTextDocument: (listener) => {
-        closeListeners.push(listener);
-        return { dispose() {} };
-      },
-      onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
-    },
-    window: {
-      activeTextEditor: undefined,
-      createTextEditorDecorationType: (opts) => ({
-        opts,
-        disposed: false,
-        dispose() {
-          this.disposed = true;
-        },
-      }),
-      onDidChangeActiveTextEditor: (listener) => {
-        activeEditorListeners.push(listener);
-        return { dispose() {} };
-      },
-      onDidChangeTextEditorSelection: (listener) => {
-        selectionListeners.push(listener);
-        return { dispose() {} };
-      },
-      registerTreeDataProvider: (id, provider) => {
-        treeProviders.set(id, provider);
-        return { dispose() {} };
-      },
-      showWarningMessage: (msg, opts, ...actions) => {
-        warningPrompts.push({ msg, opts, actions });
-        return Promise.resolve(nextWarningResponses.shift());
-      },
-      showErrorMessage: (msg) => {
-        errorMessages.push(msg);
-        return Promise.resolve(undefined);
-      },
-      showInformationMessage: (msg) => {
-        infoMessages.push(msg);
-        return Promise.resolve(undefined);
-      },
-      showInputBox: () => Promise.resolve(nextInputResponses.shift()),
-      showQuickPick: (items) => {
-        const selector = nextQuickPickResponses.shift();
-        if (typeof selector === "function") {
-          return Promise.resolve(selector(items));
-        }
-        return Promise.resolve(selector ?? items[0]);
-      },
-    },
-    commands: {
-      registerCommand: (id, handler) => {
-        registeredCommands.set(id, handler);
-        return { dispose() {} };
-      },
-      executeCommand: async (command, ...args) => {
-        if (command === "_openMergeEditor" && failMergeEditor) {
-          throw new Error("merge editor unavailable");
-        }
-        executedCommands.push({ command, args });
-        return undefined;
-      },
-    },
-  };
-
-  return {
-    vscodeMock,
-    registeredCommands,
-    executedCommands,
-    contentProviders,
-    treeProviders,
-    hoverProviders,
-    warningPrompts,
-    infoMessages,
-    errorMessages,
-    queueWarnings(...vals) {
-      nextWarningResponses.push(...vals);
-    },
-    queueInputs(...vals) {
-      nextInputResponses.push(...vals);
-    },
-    queueQuickPicks(...vals) {
-      nextQuickPickResponses.push(...vals);
-    },
-    emitSelectionChange(editor) {
-      for (const l of selectionListeners) {
-        l({ textEditor: editor });
-      }
-    },
-    emitSave(doc) {
-      for (const l of saveListeners) {
-        l(doc);
-      }
-    },
-  };
-}
-
-function clearCaches() {
+function clearCaches(): void {
   for (const p of [
-    EXTENSION_JS_PATH,
-    PROVIDERS_JS_PATH,
-    RECOVERY_COMMANDS_JS_PATH,
-    SCM_COMMANDS_JS_PATH,
-    INLINE_BLAME_JS_PATH,
-    ORD_CLIENT_JS_PATH,
+    require.resolve("../src/extension"),
+    require.resolve("../src/providers"),
+    require.resolve("../src/recoveryCommands"),
+    require.resolve("../src/scmCommands"),
+    require.resolve("../src/inlineBlame"),
+    require.resolve("../src/ordClient"),
   ]) {
     delete require.cache[p];
   }
 }
 
-function withMockedVscode(vscodeMock, fn) {
-  const originalLoad = Module._load;
+interface MockedModules {
+  ext: typeof ExtensionModule;
+  providers: typeof ProvidersModule;
+  inlineBlame: typeof InlineBlameModule;
+  ordClient: typeof OrdClientModule;
+}
+
+function withMockedVscode<T>(
+  vscodeMock: unknown,
+  fn: (modules: MockedModules) => T | Promise<T>
+): Promise<T> {
+  const originalLoad = moduleApi._load;
   clearCaches();
-  Module._load = function patchedLoad(request, parent, isMain) {
+  moduleApi._load = function patchedLoad(
+    this: unknown,
+    request: string,
+    parent: NodeJS.Module | undefined,
+    isMain: boolean
+  ) {
     if (request === "vscode") {
       return vscodeMock;
     }
@@ -342,20 +66,27 @@ function withMockedVscode(vscodeMock, fn) {
   };
   return Promise.resolve()
     .then(() => {
-      const ext = require(EXTENSION_JS_PATH);
-      const providers = require(PROVIDERS_JS_PATH);
-      const inlineBlame = require(INLINE_BLAME_JS_PATH);
-      const ordClient = require(ORD_CLIENT_JS_PATH);
+      const ext = require("../src/extension") as typeof ExtensionModule;
+      const providers = require("../src/providers") as typeof ProvidersModule;
+      const inlineBlame =
+        require("../src/inlineBlame") as typeof InlineBlameModule;
+      const ordClient = require("../src/ordClient") as typeof OrdClientModule;
       return fn({ ext, providers, inlineBlame, ordClient });
     })
     .finally(() => {
-      Module._load = originalLoad;
+      moduleApi._load = originalLoad;
       clearCaches();
     });
 }
 
 test("package.json declares discard, undo, redo, stash, abandon, conflict, revision diff, and inline blame menus", () => {
-  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8"));
+  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, "utf8")) as {
+    contributes: {
+      commands: Array<{ command: string }>;
+      menus: Record<string, Array<{ command: string; when: string }>>;
+      configuration: { properties: Record<string, unknown> };
+    };
+  };
   const commands = new Set(pkg.contributes.commands.map((c) => c.command));
   for (const expected of [
     "ordinality.discardFile",
@@ -505,7 +236,8 @@ test("OrdClient new JSON methods invoke expected ord CLI arguments and surface O
   });
 
   try {
-    const { OrdClient, OrdClientError } = require(ORD_CLIENT_JS_PATH);
+    const { OrdClient, OrdClientError } =
+      require("../src/ordClient") as typeof OrdClientModule;
     const client = new OrdClient({
       executablePath: mockOrd,
       repoDir: base,
@@ -535,7 +267,7 @@ test("OrdClient new JSON methods invoke expected ord CLI arguments and surface O
 
     await assert.rejects(
       () => client.resolveMarkResolved(["conflict.txt"]),
-      (err) => {
+      (err: unknown) => {
         assert.ok(err instanceof OrdClientError);
         assert.equal(err.kind, "conflict_markers_present");
         assert.match(err.formatForUser(), /remove conflict markers/);
@@ -705,11 +437,14 @@ test("SCM commands guard destructive discard, undo, redo, stash drop, abandon, a
     });
 
     await withMockedVscode(harness.vscodeMock, async ({ ext, providers }) => {
-      const context = { subscriptions: [] };
-      ext.activate(context);
+      const context = {
+        subscriptions: [] as Array<{ dispose?: () => void }>,
+      };
+      ext.activate(context as unknown as vscode.ExtensionContext);
 
       // 1. Discard cancelled -> does not execute restore
       const discardCmd = harness.registeredCommands.get("ordinality.discardFile");
+      assert.ok(discardCmd);
       const statusItem = new providers.StatusChangeTreeItem(repoDir, {
         path: "app.ts",
         kind: "modified",
@@ -728,17 +463,20 @@ test("SCM commands guard destructive discard, undo, redo, stash drop, abandon, a
 
       // 2. Undo & Redo
       const undoCmd = harness.registeredCommands.get("ordinality.undo");
+      assert.ok(undoCmd);
       harness.queueWarnings("Execute Undo");
       await undoCmd(repoDir);
       assert.ok(harness.infoMessages.some((m) => m.includes("Undid save")));
 
       const redoCmd = harness.registeredCommands.get("ordinality.redo");
+      assert.ok(redoCmd);
       harness.queueWarnings("Execute Redo");
       await redoCmd(repoDir);
       assert.ok(harness.infoMessages.some((m) => m.includes("Redid save")));
 
       // 3. Stash drop with modal confirmation
       const stashCmd = harness.registeredCommands.get("ordinality.stash");
+      assert.ok(stashCmd);
       harness.queueQuickPicks(
         (items) => items.find((i) => i.action === "drop"),
         (items) => items[0]
@@ -749,6 +487,7 @@ test("SCM commands guard destructive discard, undo, redo, stash drop, abandon, a
 
       // 4. Abandon with dry-run + modal confirmation
       const abandonCmd = harness.registeredCommands.get("ordinality.abandon");
+      assert.ok(abandonCmd);
       harness.queueInputs("@");
       harness.queueWarnings("Abandon Revision");
       await abandonCmd(repoDir);
@@ -760,15 +499,18 @@ test("SCM commands guard destructive discard, undo, redo, stash drop, abandon, a
         kind: "content",
       });
       const openMergeCmd = harness.registeredCommands.get("ordinality.openConflictMerge");
+      assert.ok(openMergeCmd);
       await openMergeCmd(conflictItem);
       const diffCall = harness.executedCommands.find((c) => c.command === "vscode.diff");
       assert.ok(diffCall, "expected fallback to vscode.diff");
-      assert.equal(diffCall.args[0].scheme, providers.CONFLICT_SCHEME);
-      assert.match(diffCall.args[0].query, /side=current/);
-      assert.match(diffCall.args[1].query, /side=before/);
+      const [diffLeft, diffRight] = diffCall.args as [MockUri, MockUri];
+      assert.equal(diffLeft.scheme, providers.CONFLICT_SCHEME);
+      assert.match(diffLeft.query, /side=current/);
+      assert.match(diffRight.query, /side=before/);
 
       // 6. Conflict take side & mark resolved
       const resolveCmd = harness.registeredCommands.get("ordinality.resolveConflict");
+      assert.ok(resolveCmd);
       harness.queueQuickPicks((items) =>
         items.find((i) => i.mode === "take" && i.side === "current")
       );
@@ -777,6 +519,7 @@ test("SCM commands guard destructive discard, undo, redo, stash drop, abandon, a
       assert.ok(harness.infoMessages.some((m) => m.includes("Resolved 'conflict.txt'")));
 
       const markCmd = harness.registeredCommands.get("ordinality.markConflictResolved");
+      assert.ok(markCmd);
       await markCmd(conflictItem);
       assert.ok(
         harness.infoMessages.some((m) => m.includes("Marked 'conflict.txt' as resolved"))
@@ -796,8 +539,10 @@ test("LogTreeProvider expands revisions to changed files and opens historical di
   const harness = createVscodeHarness({ folders: [repoRoot] });
 
   await withMockedVscode(harness.vscodeMock, async ({ ext, providers }) => {
-    const context = { subscriptions: [] };
-    ext.activate(context);
+    const context = {
+      subscriptions: [] as Array<{ dispose?: () => void }>,
+    };
+    ext.activate(context as unknown as vscode.ExtensionContext);
 
     const fakeClient = {
       getRepoDir: () => repoRoot,
@@ -841,7 +586,7 @@ test("LogTreeProvider expands revisions to changed files and opens historical di
         ],
         summary: { files: 3, insertions: 12, deletions: 6 },
       }),
-    };
+    } as unknown as OrdClientModule.OrdClient;
 
     const logProvider = new providers.LogTreeProvider(() => fakeClient);
     const roots = await logProvider.getChildren();
@@ -862,20 +607,26 @@ test("LogTreeProvider expands revisions to changed files and opens historical di
     );
     assert.ok(openRevDiff);
 
+    assert.ok(children[0].command?.arguments);
+    assert.ok(children[1].command?.arguments);
+    assert.ok(children[2].command?.arguments);
     await openRevDiff(...children[0].command.arguments); // added
     await openRevDiff(...children[1].command.arguments); // modified
     await openRevDiff(...children[2].command.arguments); // deleted
 
     assert.equal(harness.executedCommands.length, 3);
+    const [addedLeft, addedRight] = harness.executedCommands[0].args as [MockUri, MockUri];
+    const [modLeft, modRight] = harness.executedCommands[1].args as [MockUri, MockUri];
+    const [delLeft, delRight] = harness.executedCommands[2].args as [MockUri, MockUri];
     // added: empty left -> toRev right
-    assert.match(harness.executedCommands[0].args[0].query, /empty=1/);
-    assert.match(harness.executedCommands[0].args[1].query, /rev=rev_2222bbbb/);
+    assert.match(addedLeft.query, /empty=1/);
+    assert.match(addedRight.query, /rev=rev_2222bbbb/);
     // modified: fromRev left -> toRev right
-    assert.match(harness.executedCommands[1].args[0].query, /rev=rev_1111aaaa/);
-    assert.match(harness.executedCommands[1].args[1].query, /rev=rev_2222bbbb/);
+    assert.match(modLeft.query, /rev=rev_1111aaaa/);
+    assert.match(modRight.query, /rev=rev_2222bbbb/);
     // deleted: fromRev left -> empty right
-    assert.match(harness.executedCommands[2].args[0].query, /rev=rev_1111aaaa/);
-    assert.match(harness.executedCommands[2].args[1].query, /empty=1/);
+    assert.match(delLeft.query, /rev=rev_1111aaaa/);
+    assert.match(delRight.query, /empty=1/);
 
     for (const sub of context.subscriptions) {
       sub.dispose?.();
@@ -918,9 +669,11 @@ test("InlineBlameController caches blame per document version, provides hover, t
           ],
         };
       },
-    };
+    } as unknown as OrdClientModule.OrdClient;
 
-    const appliedDecorations = [];
+    const appliedDecorations: Array<
+      Array<{ renderOptions?: { after?: { contentText?: string } } }>
+    > = [];
     const doc = {
       uri: harness.vscodeMock.Uri.file(filePath),
       version: 1,
@@ -929,52 +682,62 @@ test("InlineBlameController caches blame per document version, provides hover, t
     const editor = {
       document: doc,
       selection: { active: { line: 0, character: 0 } },
-      setDecorations: (_type, decos) => {
+      setDecorations: (
+        _type: unknown,
+        decos: Array<{ renderOptions?: { after?: { contentText?: string } } }>
+      ) => {
         appliedDecorations.push(decos);
       },
     };
     harness.vscodeMock.window.activeTextEditor = editor;
 
     const controller = new inlineBlame.InlineBlameController(
-      harness.vscodeMock,
+      harness.vscodeMock as unknown as typeof vscode,
       () => repoRoot,
       () => fakeClient
     );
 
-    await controller.updateEditor(editor);
+    await controller.updateEditor(editor as unknown as vscode.TextEditor);
     assert.equal(blameCalls, 1, "initial blame should invoke ord blame once");
     assert.match(
-      appliedDecorations.at(-1)[0].renderOptions.after.contentText,
+      appliedDecorations.at(-1)?.[0]?.renderOptions?.after?.contentText ?? "",
       /chg_1111 · alice/
     );
 
     // Move cursor to line 2 without changing document version -> zero new ord blame calls
     editor.selection = { active: { line: 1, character: 0 } };
-    await controller.updateEditor(editor);
+    await controller.updateEditor(editor as unknown as vscode.TextEditor);
     assert.equal(blameCalls, 1, "cursor movement must use cached blame");
     assert.match(
-      appliedDecorations.at(-1)[0].renderOptions.after.contentText,
+      appliedDecorations.at(-1)?.[0]?.renderOptions?.after?.contentText ?? "",
       /chg_3333 · bob/
     );
 
     // Hover on active line returns metadata without extra CLI calls
-    const hover = await controller.provideHover(doc, { line: 1, character: 2 });
+    const hover = await controller.provideHover(
+      doc as unknown as vscode.TextDocument,
+      { line: 1, character: 2 } as unknown as vscode.Position
+    );
     assert.ok(hover);
-    assert.match(hover.contents[0].value, /chg_33334444/);
-    assert.match(hover.contents[0].value, /bob/);
+    const hoverContent = hover.contents[0] as { value: string };
+    assert.match(hoverContent.value, /chg_33334444/);
+    assert.match(hoverContent.value, /bob/);
     assert.equal(blameCalls, 1);
 
     // Toggle off clears decorations and suppresses hover
     assert.equal(controller.toggle(), false);
     assert.deepEqual(appliedDecorations.at(-1), []);
     assert.equal(
-      await controller.provideHover(doc, { line: 1, character: 2 }),
+      await controller.provideHover(
+        doc as unknown as vscode.TextDocument,
+        { line: 1, character: 2 } as unknown as vscode.Position
+      ),
       undefined
     );
 
     // Toggle back on reuses cache
     assert.equal(controller.toggle(), true);
-    await controller.updateEditor(editor);
+    await controller.updateEditor(editor as unknown as vscode.TextEditor);
     assert.equal(blameCalls, 1);
 
     // Save invalidates cache and triggers a fresh blame call
@@ -985,7 +748,7 @@ test("InlineBlameController caches blame per document version, provides hover, t
     // Untrusted workspace never calls ord blame
     harness.vscodeMock.workspace.isTrusted = false;
     controller.invalidateAll();
-    await controller.updateEditor(editor);
+    await controller.updateEditor(editor as unknown as vscode.TextEditor);
     assert.equal(blameCalls, 2);
 
     controller.dispose();
@@ -993,8 +756,7 @@ test("InlineBlameController caches blame per document version, provides hover, t
 });
 
 test("OrdClient new SCM workflows (restore, undoOp, redo, stash, abandon, show) integrate with live ord binary", async () => {
-  const { execFileSync } = await import("node:child_process");
-  const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
+  const REPO_ROOT = path.resolve(EXTENSION_DIR, "..", "..");
   const ORD_BIN = path.join(
     REPO_ROOT,
     "target",
@@ -1012,12 +774,12 @@ test("OrdClient new SCM workflows (restore, undoOp, redo, stash, abandon, show) 
     fs.chmodSync(keyDir, 0o700);
   }
   const env = { ...process.env, PQVCS_KEY_DIR: keyDir };
-  const runOrd = (args) =>
+  const runOrd = (args: string[]): string =>
     execFileSync(ORD_BIN, args, { cwd: repoDir, env, encoding: "utf8" });
 
   try {
     runOrd(["init", "--no-git", "--non-interactive"]);
-    const { OrdClient } = require(ORD_CLIENT_JS_PATH);
+    const { OrdClient } = require("../src/ordClient") as typeof OrdClientModule;
     const client = new OrdClient({
       executablePath: ORD_BIN,
       repoDir,
