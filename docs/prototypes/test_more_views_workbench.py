@@ -596,12 +596,41 @@ def _verify_inline_controls_and_json_inspector(page, port: int, screenshots_dir:
     page.locator("#rehearsal-inspector-base-select").select_option("release/1.4")
     assert page.locator("#rehearsal-base-select").input_value() == "release/1.4"
 
-    # Clicking conflict file row opens Conflict Resolver
-    page.locator('#rehearsal-inspector-body button[data-rehearsal-open-file="src/auth/token.rs"]').click()
+    # Clicking conflict file row opens Conflict Resolver (and satisfies WCAG 2.5.3 Label in Name)
+    conflict_file_btn = page.locator(
+        '#rehearsal-inspector-body button[data-rehearsal-open-file="src/auth/token.rs"]'
+    )
+    conflict_visible = " ".join(
+        (conflict_file_btn.text_content() or "").replace("\u2192", "").split()
+    )
+    conflict_aria = conflict_file_btn.get_attribute("aria-label") or ""
+    assert conflict_visible == "src/auth/token.rs line 15", (
+        f"Unexpected conflict file button visible text: {conflict_visible!r}"
+    )
+    assert conflict_aria.lower().startswith(conflict_visible.lower()), (
+        f"Conflict file button aria-label {conflict_aria!r} does not start with visible label {conflict_visible!r}"
+    )
+    conflict_file_btn.click()
     assert page.locator("#view-conflict-resolver.is-active").count() == 1
 
-    # Clicking Mutations written jump button opens Action Log
+    # Verify clean_overlap affected-file button Label in Name, then jump to Action Log
     page.goto(f"http://127.0.0.1:{port}/index.html#rehearsal-matrix", wait_until="load")
+    page.locator(
+        '#rehearsal-matrix-table .matrix-cell-btn[data-rehearse-cell="#4093|#4094"]'
+    ).click()
+    clean_file_btn = page.locator(
+        '#rehearsal-inspector-body button[data-rehearsal-open-file="src/audit/events.rs"]'
+    )
+    clean_visible = " ".join(
+        (clean_file_btn.text_content() or "").replace("\u2192", "").split()
+    )
+    clean_aria = clean_file_btn.get_attribute("aria-label") or ""
+    assert clean_visible == "src/audit/events.rs clean", (
+        f"Unexpected clean_overlap button visible text: {clean_visible!r}"
+    )
+    assert clean_aria.lower().startswith(clean_visible.lower()), (
+        f"Clean overlap button aria-label {clean_aria!r} does not start with visible label {clean_visible!r}"
+    )
     page.locator("#rehearsal-view-audit-log-btn").click()
     assert page.locator("#view-action-log.is-active").count() == 1
 
