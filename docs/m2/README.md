@@ -878,11 +878,11 @@ Each reported orphan item includes whether it is reachable elsewhere (`reachable
 
 ### `ord gc [--dry-run] [--keep-discarded-days <days>] [--force] [--json]`
 
-Compacts reachable loose objects into compressed draft v2 (`ORDPACK\x02`) packfiles under `.ord/objects/packs/`, consolidates existing packs (including upgrading legacy v1 `ORDPACK\x01` packs to v2), and removes superseded or unreachable loose objects and stale crash artifacts.
+Compacts reachable loose objects into compressed draft v3 (`ORDPACK\x03`) Zstd packfiles under `.ord/objects/packs/`, consolidates existing packs (including upgrading legacy packs with `format_version < 3` — `ORDPACK\x01` and `ORDPACK\x02` — to v3), and removes superseded or unreachable loose objects and stale crash artifacts.
 
 Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock and runs the same shared read-only orphan scanner used by `ord doctor` before deleting anything. When blocking orphans or active recovery markers exist and `--force` is not passed, `ord gc` refuses without deleting objects, temp files, or recovery sidecars (error kind `gc_blocked_by_orphans`). When clear (or under human `--force`), it walks the full operation-log reachability graph (plus `.ord/wc-state` references), then:
 
-- **Pack consolidation and v1-to-v2 upgrade:** when multiple published packs exist, any published pack contains unreachable entries, a legacy v1 (`ORDPACK\x01`) pack is present, or newly packed loose objects can be merged with an existing pack, `ord gc` streams all reachable objects for the store's hash algorithm into a single new atomic v2 (`ORDPACK\x02`) `.pack` and sorted `.idx` pair before removing the superseded pack pairs and loose copies. Otherwise, any remaining reachable loose objects are published into a new v2 `.pack`/`.idx` pair before unlinking their loose copies.
+- **Pack consolidation and legacy-to-v3 upgrade:** when multiple published packs exist, any published pack contains unreachable entries, a legacy pack (`format_version < 3`, i.e., `ORDPACK\x01` or `ORDPACK\x02`) is present, or newly packed loose objects can be merged with an existing pack, `ord gc` streams all reachable objects for the store's hash algorithm into a single new atomic v3 (`ORDPACK\x03`) `.pack` and sorted `.idx` pair before removing the superseded pack pairs and loose copies. Otherwise, any remaining reachable loose objects are published into a new v3 `.pack`/`.idx` pair before unlinking their loose copies.
 - **Cleanup:** removes unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files without a sibling `.idx`, abandoned init staging directories, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
 
 Flags:
