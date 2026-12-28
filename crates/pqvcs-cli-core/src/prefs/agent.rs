@@ -118,6 +118,9 @@ impl RemoteActionsPolicy {
 /// String form of [`RemoteActionsPolicy::DEFAULT`].
 pub(super) const DEFAULT_AGENT_REMOTE_ACTIONS_STR: &str = "prompt";
 
+/// Test-only: minimum allowed agent TTL / timeout in milliseconds, below [`AgentDuration::MIN`].
+pub const AGENT_MIN_DURATION_ENV: &str = "ORD_TEST_AGENT_MIN_DURATION_MS";
+
 /// Parsing and formatting helpers for sub-hour agent delegation TTLs and timeouts.
 #[derive(Debug, Clone, Copy)]
 pub struct AgentDuration;
@@ -133,14 +136,22 @@ impl AgentDuration {
     /// Maximum allowed agent delegation TTL / timeout (`168h`, 7 days).
     pub const MAX: Duration = Duration::from_secs(168 * 3_600);
 
+    /// Effective minimum allowed agent delegation TTL / timeout.
+    ///
+    /// Returns [`Self::MIN`] (`1s`) by default, or a sub-second floor when
+    /// [`AGENT_MIN_DURATION_ENV`] is set to a positive integer in `1..=1000`.
+    pub fn effective_min() -> Duration {
+        resolve_min_duration(crate::env::var(AGENT_MIN_DURATION_ENV).ok().as_deref())
+    }
+
     /// Parses a CLI `--ttl` argument (`1s..=168h`).
     pub fn parse_ttl_arg(raw: &str) -> Result<Duration, String> {
-        parse_agent_duration_str(raw, Self::MIN, Self::MAX, "ttl")
+        parse_agent_duration_str(raw, Self::effective_min(), Self::MAX, "ttl")
     }
 
     /// Parses a CLI `--timeout` argument (`1s..=168h`).
     pub fn parse_timeout_arg(raw: &str) -> Result<Duration, String> {
-        parse_agent_duration_str(raw, Self::MIN, Self::MAX, "timeout")
+        parse_agent_duration_str(raw, Self::effective_min(), Self::MAX, "timeout")
     }
 
     /// Parses and validates an agent delegation TTL preference (`1s..=168h`).
@@ -167,6 +178,23 @@ impl AgentDuration {
         }
         format!("{}ms", duration.as_millis())
     }
+}
+
+/// Resolves the effective minimum agent duration from an optional millisecond
+/// override string ([`AGENT_MIN_DURATION_ENV`]).
+///
+/// Accepts positive integers in `1..=1000` (clamped at [`AgentDuration::MIN`]);
+/// falls back to [`AgentDuration::MIN`] for unset, zero, non-numeric, or
+/// out-of-range values.
+pub(super) fn resolve_min_duration(raw: Option<&str>) -> Duration {
+    const MIN_MS: u64 = 1_000;
+    if let Some(ms) = raw
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&ms| (1..=MIN_MS).contains(&ms))
+    {
+        return Duration::from_millis(ms);
+    }
+    AgentDuration::MIN
 }
 
 /// Validates an agent profile name: 1..=64 ASCII letters, digits, `-`, or `_`

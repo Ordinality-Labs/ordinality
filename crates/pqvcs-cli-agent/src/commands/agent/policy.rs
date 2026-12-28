@@ -41,13 +41,14 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
     {
         return Err(CliError::BadAgentArgs("--hours must be from 1 to 168"));
     }
+    let min_duration = AgentDuration::effective_min();
     if let Some(ttl) = args.ttl
-        && !(AgentDuration::MIN..=AgentDuration::MAX).contains(&ttl)
+        && !(min_duration..=AgentDuration::MAX).contains(&ttl)
     {
         return Err(CliError::BadAgentArgs("--ttl must be from 1s to 168h"));
     }
     if let Some(timeout) = args.timeout
-        && !(AgentDuration::MIN..=AgentDuration::MAX).contains(&timeout)
+        && !(min_duration..=AgentDuration::MAX).contains(&timeout)
     {
         return Err(CliError::BadAgentArgs("--timeout must be from 1s to 168h"));
     }
