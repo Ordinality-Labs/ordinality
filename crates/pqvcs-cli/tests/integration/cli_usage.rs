@@ -656,7 +656,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     }
 
     // `ord help --all` displays hidden and compatibility commands (`hosted`, `sparse`).
-    let help_all = ord.run(["help", "--all"]);
+    let help_all = ord.run_in_process(["help", "--all"]);
     assert_eq!(help_all.status.code(), Some(0));
     let help_all_text = String::from_utf8_lossy(&help_all.stdout);
     assert!(
@@ -673,7 +673,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     );
 
     // `ord hosted --help` remains directly accessible even when hidden from default `ord --help`.
-    let hosted_help = ord.run(["hosted", "--help"]);
+    let hosted_help = ord.run_in_process(["hosted", "--help"]);
     assert_eq!(hosted_help.status.code(), Some(0));
     let hosted_help_text = String::from_utf8_lossy(&hosted_help.stdout);
     assert!(
@@ -683,7 +683,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     );
 
     // `ord -h` includes key trust and recovery commands (`verify`, `doctor`, `resolve`, `proof`).
-    let short_help = ord.run(["-h"]);
+    let short_help = ord.run_in_process(["-h"]);
     assert_eq!(short_help.status.code(), Some(0));
     let short_help_text = String::from_utf8_lossy(&short_help.stdout);
     for core in ["verify", "doctor", "resolve", "proof"] {
