@@ -14,10 +14,10 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Child;
 
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Subcommand, ValueEnum};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyId, SecretKey};
@@ -40,7 +40,8 @@ mod list;
 mod metadata;
 mod policy;
 mod rollback;
-pub use args::AgentArgs;
+mod watch;
+pub use args::{AgentArgs, AgentDiffArgs, AgentListArgs, AgentShowArgs};
 use checkpoint::{
     agent_checkpoint, format_timeline_checkpoint_suffix, read_run_checkpoints,
     write_checkpoints_json, write_checkpoints_section,
@@ -48,8 +49,10 @@ use checkpoint::{
 pub(crate) use close::close_dead_runs_verified;
 #[cfg(test)]
 use close::end_run;
+#[cfg(test)]
+use close::finalize_after_child_exit;
 use close::{
-    agent_close, delegation_expired, end_unlaunched_run, finalize_after_child_exit,
+    agent_close, delegation_expired, end_unlaunched_run, finalize_after_child_exit_with_context,
     resolve_child_exit_after_end,
 };
 use list::{format_duration, style_run_status};
@@ -63,11 +66,13 @@ use rollback::agent_rollback;
 use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
 };
+use watch::agent_watch;
 pub use {
     checkpoint::{AgentCheckpointArgs, AgentCheckpointCommand},
     close::AgentCloseArgs,
     policy::AgentPolicyArgs,
     rollback::AgentRollbackArgs,
+    watch::AgentWatchArgs,
 };
 
 use super::file_diff::DEFAULT_CONTEXT_LINES;
@@ -126,56 +131,16 @@ pub enum AgentCommand {
     Policy(AgentPolicyArgs),
     /// Explicitly close one or all dead agent runs.
     Close(AgentCloseArgs),
+    /// Watch an active agent run and stream live read-only working-copy changes.
+    Watch(AgentWatchArgs),
     /// Create or list named checkpoints for an agent run.
     Checkpoint(AgentCheckpointArgs),
     /// Roll back an agent run to a named checkpoint or run start.
     Rollback(AgentRollbackArgs),
 }
 
-/// Arguments of `ord agent list`.
-#[derive(Debug, Args)]
-pub struct AgentListArgs {
-    /// Show at most this many agent runs.
-    #[arg(short = 'n', value_name = "N")]
-    pub count: Option<u64>,
-    /// Filter by run status.
-    #[arg(long, value_enum)]
-    pub status: Option<RunStatus>,
-    /// Show only runs that exited with a non-zero exit code.
-    #[arg(long)]
-    pub failed: bool,
-}
-
-/// Arguments of `ord agent show`.
-#[derive(Debug, Args)]
-pub struct AgentShowArgs {
-    /// The agent run to inspect (a Run_ID hex prefix).
-    #[arg(value_name = "PREFIX")]
-    pub run: String,
-    /// Include per-file change kinds and line counts.
-    #[arg(long)]
-    pub stat: bool,
-    /// Include unified patch diffs for changed files.
-    #[arg(long)]
-    pub patch: bool,
-}
-
-/// Arguments of `ord agent diff`.
-#[derive(Debug, Args)]
-pub struct AgentDiffArgs {
-    /// The agent run to inspect (a Run_ID hex prefix).
-    #[arg(value_name = "PREFIX")]
-    pub run: String,
-    /// Show per-file change kinds and line counts instead of unified hunks.
-    #[arg(long)]
-    pub stat: bool,
-    /// Limit diff output to these file or directory paths.
-    #[arg(value_name = "PATH")]
-    pub paths: Vec<PathBuf>,
-}
-
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close`). The
+/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close` / `watch`). The
 /// child's exit status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -186,6 +151,7 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
             AgentCommand::Diff(diff_args) => agent_diff(diff_args, ctx),
             AgentCommand::Policy(policy_args) => agent_policy(policy_args, ctx),
             AgentCommand::Close(close_args) => agent_close(close_args, ctx),
+            AgentCommand::Watch(watch_args) => agent_watch(watch_args, ctx),
             AgentCommand::Checkpoint(cp_args) => agent_checkpoint(cp_args, ctx),
             AgentCommand::Rollback(rb_args) => agent_rollback(rb_args, ctx),
         };
@@ -359,7 +325,7 @@ fn run_agent(
     let repo = ctx.open_repo(LockMode::Write)?;
     let child_exit_code = exit_code_for_metadata(wait_outcome.status);
     let exit_status = wait_outcome.status.code().unwrap_or(1);
-    let end_result = finalize_after_child_exit(
+    let end_result = finalize_after_child_exit_with_context(
         &repo,
         &run,
         &mut run_metadata,
@@ -368,6 +334,7 @@ fn run_agent(
         SystemClock.now(),
         child_exit_code,
         policy.on_scope_violation,
+        Some(ctx),
     );
 
     drop(agent);
