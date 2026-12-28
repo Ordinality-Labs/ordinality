@@ -1,3 +1,6 @@
+{{- include "ordinality-appliance.validateLicense" . -}}
+{{- $licenseSecretName := include "ordinality-appliance.licenseSecretName" . -}}
+{{- $localEvaluationPilot := (.Values.license).localEvaluationPilot | default false -}}
 {{- if .Values.bootstrap.enabled }}
 apiVersion: batch/v1
 kind: Job
@@ -43,6 +46,11 @@ spec:
                   --witness2-bind "0.0.0.0:{{ .Values.witnessOperator.ports.witness2 }}" \
                   --backup-bind "0.0.0.0:{{ .Values.backupCustody.port }}" \
                   --telemetry-bind "0.0.0.0:{{ .Values.telemetryServer.port }}" \
+                  {{- if $licenseSecretName }}
+                  --license-file {{ include "ordinality-appliance.licenseFilePath" . | quote }} \
+                  {{- else if $localEvaluationPilot }}
+                  --local-evaluation-pilot \
+                  {{- end }}
                   --target "$APPLIANCE_TARGET_REF"
               fi
               {{- if .Values.oidc.enabled }}
@@ -94,6 +102,11 @@ spec:
               mountPath: {{ .Values.tls.mountPath }}
               readOnly: true
             {{- end }}
+            {{- if $licenseSecretName }}
+            - name: appliance-license
+              mountPath: {{ (.Values.license).mountPath | default "/etc/ordinality/license" }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: appliance-state
           {{- if .Values.persistence.enabled }}
@@ -111,5 +124,10 @@ spec:
         - name: external-tls
           secret:
             secretName: {{ .Values.tls.existingSecret }}
+        {{- end }}
+        {{- if $licenseSecretName }}
+        - name: appliance-license
+          secret:
+            secretName: {{ $licenseSecretName }}
         {{- end }}
 {{- end }}
