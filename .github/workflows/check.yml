@@ -367,17 +367,10 @@ jobs:
             --set postgres.password=ci-lint-placeholder \
             --set oidc.jwksUri=https://idp.example.com/.well-known/jwks.json \
             --set oidc.jwksRefreshSecs=300 >/dev/null
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build appliance container image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: deploy/appliance/Dockerfile
-          load: true
-          tags: ordinality-appliance:ci-smoke
-          cache-from: type=gha,scope=appliance-container
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=appliance-container' || '' }}
+        run: |
+          set -euo pipefail
+          docker build -f deploy/appliance/Dockerfile -t ordinality-appliance:ci-smoke .
       - name: Smoke-test compiled appliance binaries
         run: |
           set -euo pipefail
@@ -500,6 +493,14 @@ jobs:
         with:
           name: linux-e5-test-adapter
           path: target/debug/pqvcs-e5-test-adapter
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload Linux ord binary
+        if: needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-ord-binary
+          path: target/debug/ord
           retention-days: 1
           if-no-files-found: error
       - name: Prune stale target artifacts
@@ -2043,23 +2044,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Linux nextest archive
+      - name: Download Linux ord binary
         if: needs.scope.outputs.linux_rust == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-nextest-archive
-          path: ${{ runner.temp }}
-      - name: Extract debug ord binary
+          name: linux-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
         if: needs.scope.outputs.linux_rust == 'true'
         shell: bash
         run: |
-          set -euo pipefail
-          tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C . target/debug/ord
           chmod +x target/debug/ord
-          if [[ ! -x target/debug/ord ]]; then
-            echo "Extracted ord binary not found or not executable: target/debug/ord" >&2
-            exit 1
-          fi
+          test -x target/debug/ord
       - name: Cache ord binary (standalone)
         id: ord_cache
         if: needs.scope.outputs.linux_rust != 'true'
@@ -2097,7 +2093,7 @@ jobs:
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
         uses: ./actions/restore-aws-lc-prefix
-      - name: Build ord CLI binary (standalone)
+      - name: Build ord CLI binary
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
         shell: bash
         run: cargo build --locked -p pqvcs-cli --bin ord
@@ -2107,22 +2103,22 @@ jobs:
           lockfile: sidecars/ord-tui/Cargo.lock
           key-prefix: ord-tui-sidecar-cargo-registry-packed
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Restore sidecar target cache
-        id: sidecar_target_cache
+      - name: Restore ord-tui target cache
+        id: ord_tui_target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: sidecars/ord-tui/target
-          key: ord-tui-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('sidecars/ord-tui/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          key: ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('sidecars/ord-tui/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            ord-tui-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-            ord-tui-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-
-            ord-tui-sidecar-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
-      - name: Restore source mtimes from sidecar target cache
-        if: steps.sidecar_target_cache.outputs.cache-matched-key != ''
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-${{ hashFiles('sidecars/ord-tui/Cargo.lock') }}-
+            ord-tui-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('.cargo/config.toml') }}-
+      - name: Restore source mtimes from ord-tui target cache
+        if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''
         shell: bash
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target sidecars/ord-tui/target --repo .
-      - name: Prepare sidecar target cache pruning
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
+      - name: Prepare ord-tui target cache pruning
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 scripts/prune-target-cache.py --prepare --target sidecars/ord-tui/target --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json"
       - name: Validate ord-tui sidecar
@@ -2133,17 +2129,17 @@ jobs:
           cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
           cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
           cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
-      - name: Prune stale sidecar target artifacts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
+      - name: Prune stale ord-tui target artifacts
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 scripts/prune-target-cache.py --target sidecars/ord-tui/target --repo . --marker "${RUNNER_TEMP}/ord-tui-target-cache-marker.json"
-      - name: Save sidecar target cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
+      - name: Save ord-tui target cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: sidecars/ord-tui/target
-          key: ${{ steps.sidecar_target_cache.outputs.cache-primary-key }}
+          key: ${{ steps.ord_tui_target_cache.outputs.cache-primary-key }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -2163,27 +2159,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "22"
-      - name: Download Linux nextest archive
+      - name: Download Linux ord binary
         if: needs.scope.outputs.linux_rust == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-nextest-archive
-          path: ${{ runner.temp }}
-      - name: Extract debug ord binary
+          name: linux-ord-binary
+          path: target/debug
+      - name: Verify downloaded ord binary
         if: needs.scope.outputs.linux_rust == 'true'
         shell: bash
         run: |
-          set -euo pipefail
-          tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C . target/debug/ord
           chmod +x target/debug/ord
-          if [[ ! -x target/debug/ord ]]; then
-            echo "Extracted ord binary not found or not executable: target/debug/ord" >&2
-            exit 1
-          fi
+          test -x target/debug/ord
       - name: Cache ord binary (standalone)
         id: ord_cache
         if: needs.scope.outputs.linux_rust != 'true'
@@ -2206,6 +2193,10 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
       - name: Export GitHub Actions cache env
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
         continue-on-error: true
@@ -2224,10 +2215,6 @@ jobs:
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
         uses: ./actions/restore-aws-lc-prefix
-      - name: Build ord CLI binary (standalone)
-        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: cargo build --locked -p pqvcs-cli --bin ord
       - name: Restore npm cache
         id: npm_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2236,6 +2223,10 @@ jobs:
           key: node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-${{ hashFiles('editors/vscode/package-lock.json') }}
           restore-keys: |
             node-cache-${{ runner.os }}-${{ runner.arch }}-vscode-npm-
+      - name: Build ord CLI binary
+        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked -p pqvcs-cli --bin ord
       - name: Test and package VS Code extension
         working-directory: editors/vscode
         shell: bash

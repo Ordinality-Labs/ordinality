@@ -148,8 +148,8 @@ pub fn completions(args: &CompletionsArgs, ctx: &RunContext) -> Result<(), CliEr
     }
 }
 
-/// Generates `<cmd_name>.1` and `<cmd_name>-<subcommand>.1` Unix man pages
-/// into `man_dir` using `clap_mangen`.
+/// Generates `<cmd_name>.1` and recursive `<cmd_name>-<subcommand>....1` Unix
+/// man pages into `man_dir` using `clap_mangen`.
 fn generate_man_pages(cmd_name: &str, man_dir: &Path, ctx: &RunContext) -> Result<(), CliError> {
     let target_dir = ctx.resolve_external(man_dir);
     fs::create_dir_all(&target_dir).map_err(|e| CliError::Io {
@@ -160,25 +160,38 @@ fn generate_man_pages(cmd_name: &str, man_dir: &Path, ctx: &RunContext) -> Resul
     let mut root = crate::cli::build_cli_command().bin_name(cmd_name.to_owned());
     root.build();
     let mut written = 0usize;
+    let mut segments = vec![cmd_name.to_owned()];
 
-    write_man_file(&target_dir, &format!("{cmd_name}.1"), cmd_name, &root)?;
-    written = written.saturating_add(1);
-
-    for sub in root.get_subcommands() {
-        if sub.is_hide_set() || sub.get_name() == "help" {
-            continue;
-        }
-        let sub_name = sub.get_name();
-        let page_name = format!("{cmd_name}-{sub_name}");
-        let sub_cmd = sub.clone().bin_name(format!("{cmd_name} {sub_name}"));
-        write_man_file(&target_dir, &format!("{page_name}.1"), &page_name, &sub_cmd)?;
-        written = written.saturating_add(1);
-    }
+    write_man_pages_recursive(&target_dir, &mut segments, &root, &mut written)?;
 
     ctx.presentation().verbose(&format!(
         "generated {written} man page(s) in {}",
         target_dir.display()
     ));
+    Ok(())
+}
+
+fn write_man_pages_recursive(
+    target_dir: &Path,
+    segments: &mut Vec<String>,
+    cmd: &ClapCommand,
+    written: &mut usize,
+) -> Result<(), CliError> {
+    let page_name = segments.join("-");
+    let bin_name = segments.join(" ");
+    let rendered = cmd.clone().bin_name(bin_name);
+    write_man_file(target_dir, &format!("{page_name}.1"), &page_name, &rendered)?;
+    *written = written.saturating_add(1);
+
+    for sub in cmd.get_subcommands() {
+        if sub.is_hide_set() || sub.get_name() == "help" {
+            continue;
+        }
+        segments.push(sub.get_name().to_owned());
+        write_man_pages_recursive(target_dir, segments, sub, written)?;
+        segments.pop();
+    }
+
     Ok(())
 }
 

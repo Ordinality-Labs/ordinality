@@ -546,7 +546,7 @@ def assert_visual_tool_jobs_reuse_ord_archive_and_cache_builds(
                     "Configure sccache",
                     "Cache Cargo registry and tools",
                     "Restore AWS-LC static prefix",
-                    "Build ord CLI binary (standalone)",
+                    "Build ord CLI binary",
                 ):
                     m = re.search(
                         rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)",
@@ -576,8 +576,8 @@ def assert_visual_tool_jobs_reuse_ord_archive_and_cache_builds(
                 )
                 test_case.assertEqual(sidecar_reg[0].with_inputs.get("save"), main_save)
 
-                tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
-                tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]
+                tgt_restore = [s for s in steps if s.name == "Restore ord-tui target cache"]
+                tgt_save = [s for s in steps if s.name == "Save ord-tui target cache"]
                 test_case.assertEqual(len(tgt_restore), 1)
                 test_case.assertEqual(len(tgt_save), 1)
                 test_case.assertEqual(
@@ -586,7 +586,7 @@ def assert_visual_tool_jobs_reuse_ord_archive_and_cache_builds(
                 )
                 tgt_key = tgt_restore[0].with_inputs.get("key", "")
                 for token in (
-                    "ord-tui-sidecar-target-",
+                    "ord-tui-target-",
                     "hashFiles('rust-toolchain.toml')",
                     "hashFiles('.cargo/config.toml')",
                     "hashFiles('sidecars/ord-tui/Cargo.lock')",
@@ -598,10 +598,10 @@ def assert_visual_tool_jobs_reuse_ord_archive_and_cache_builds(
                 test_case.assertNotIn("awslc", tgt_key)
                 test_case.assertEqual(
                     tgt_save[0].with_inputs.get("key"),
-                    "${{ steps.sidecar_target_cache.outputs.cache-primary-key }}",
+                    "${{ steps.ord_tui_target_cache.outputs.cache-primary-key }}",
                 )
                 test_case.assertIn(
-                    "if: steps.sidecar_target_cache.outputs.cache-matched-key != ''",
+                    "if: steps.ord_tui_target_cache.outputs.cache-matched-key != ''",
                     body,
                 )
                 test_case.assertIn(
@@ -617,6 +617,6 @@ def assert_visual_tool_jobs_reuse_ord_archive_and_cache_builds(
                     body,
                 )
                 test_case.assertIn(
-                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'",
+                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'",
                     body,
                 )
