@@ -89,28 +89,14 @@ pub fn read_object_from(mut reader: impl Read, hinted_len: u64) -> io::Result<Ve
     bytes
         .try_reserve_exact(buf_len)
         .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-    bytes.resize(buf_len, 0);
 
-    let mut filled: usize = 0;
-    let mut saw_read = false;
-    while !saw_read || filled < hinted_usize {
-        let Some(dst) = bytes.get_mut(filled..) else {
-            break;
-        };
-        match reader.read(dst) {
-            Ok(0) => break,
-            Ok(n) => {
-                saw_read = true;
-                filled = filled.saturating_add(n);
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    bytes.truncate(filled);
+    reader
+        .by_ref()
+        .take(hinted_len.saturating_add(1))
+        .read_to_end(&mut bytes)?;
 
-    if filled > hinted_usize {
-        let filled_u64 = u64::try_from(filled).map_err(|_| object_too_large())?;
+    if bytes.len() > hinted_usize {
+        let filled_u64 = u64::try_from(bytes.len()).map_err(|_| object_too_large())?;
         let remaining = MAX_OBJECT_LEN.saturating_add(1).saturating_sub(filled_u64);
         reader.take(remaining).read_to_end(&mut bytes)?;
         if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_OBJECT_LEN) {

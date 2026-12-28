@@ -26,8 +26,8 @@ fn read_object_from_preallocates_for_typical_object() {
 
     assert_eq!(bytes, payload);
     assert_eq!(
-        reader.reads, 1,
-        "expected exactly 1 read() call, got {}",
+        reader.reads, 2,
+        "expected 2 read() calls (payload + trailing EOF probe), got {}",
         reader.reads
     );
 }
@@ -88,8 +88,8 @@ fn read_object_from_handles_chunked_short_reads() {
     let bytes = read_object_from(&mut reader, payload.len() as u64).unwrap();
 
     assert_eq!(bytes, payload);
-    // 100 bytes in 17-byte chunks takes 6 reads (5*17 + 15) with no trailing EOF probe.
-    assert_eq!(reader.reads, 6);
+    // 100 bytes in 17-byte chunks takes 6 reads (5*17 + 15) plus 1 trailing EOF probe.
+    assert_eq!(reader.reads, 7);
 }
 
 #[test]

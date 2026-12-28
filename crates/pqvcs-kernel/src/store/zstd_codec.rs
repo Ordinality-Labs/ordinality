@@ -78,7 +78,6 @@ pub(super) fn decompress_exact_io(compressed: &[u8], expected_len: usize) -> io:
     let mut out = Vec::new();
     out.try_reserve_exact(expected_len)
         .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-    out.resize(expected_len, 0);
 
     let written = DECOMPRESSOR.with(|slot| -> io::Result<usize> {
         let mut guard = slot.borrow_mut();

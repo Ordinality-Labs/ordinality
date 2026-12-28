@@ -191,23 +191,8 @@ fn roundtrip_case() -> impl Strategy<Value = RoundtripCase> {
         )
 }
 
-/// Expands a seed into bytes (xorshift64), so the proptest value stays small
-/// even when the file is megabytes long.
-fn content(seed: u64, len: usize) -> Vec<u8> {
-    let mut x = seed ^ 0x9e37_79b9_7f4a_7c15;
-    if x == 0 {
-        x = 0x6a09_e667_f3bc_c909;
-    }
-    let mut out = Vec::with_capacity(len);
-    while out.len() < len {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        out.extend_from_slice(&x.to_le_bytes());
-    }
-    out.truncate(len);
-    out
-}
+mod content;
+use content::content;
 
 fn disk_path(root: &Path, path: &str) -> PathBuf {
     path.split('/').fold(root.to_path_buf(), |p, c| p.join(c))

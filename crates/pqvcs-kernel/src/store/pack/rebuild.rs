@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::base_cache::{DeltaBaseCache, DEFAULT_DELTA_CACHE_BYTES};
 use super::delta;
-use super::frame::read_exact_at;
+use super::frame::{alloc_zeroed_vec, read_exact_at};
 use super::writer::publish_index_file;
 use super::{
     byte_to_alg, list_index_files, list_orphaned_packs, load_index, read_u32_be, read_u64_be,
@@ -216,10 +216,14 @@ pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> 
         payload
             .try_reserve_exact(stored_usize)
             .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-        payload.resize(stored_usize, 0);
         reader
-            .read_exact(&mut payload)
+            .by_ref()
+            .take(u64::from(stored_len))
+            .read_to_end(&mut payload)
             .map_err(|_| pack_file_err(pack_path, "pack entry payload truncated"))?;
+        if payload.len() != stored_usize {
+            return Err(pack_file_err(pack_path, "pack entry payload truncated"));
+        }
 
         let mut entry_crc_bytes = [0u8; ENTRY_CRC_LEN];
         reader
@@ -562,11 +566,7 @@ fn reconstruct_base_at(
         let payload_offset = cur_offset
             .checked_add(entry_hdr_len_u64)
             .ok_or_else(|| pack_file_err(pack_path, "ancestor payload offset overflow"))?;
-        let mut payload = Vec::new();
-        payload
-            .try_reserve_exact(stored_usize)
-            .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-        payload.resize(stored_usize, 0);
+        let mut payload = alloc_zeroed_vec(stored_usize)?;
         read_exact_at(file, &mut payload, payload_offset).map_err(|_| {
             pack_file_err(
                 pack_path,

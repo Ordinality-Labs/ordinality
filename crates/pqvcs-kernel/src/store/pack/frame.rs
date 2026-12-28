@@ -198,11 +198,26 @@ fn read_exact_vectored_at<const N: usize>(
     Ok(())
 }
 
-fn alloc_zeroed_vec(len: usize) -> Result<Vec<u8>, KernelError> {
+const ZERO_CHUNK: [u8; 4096] = [0u8; 4096];
+
+fn extend_with_zeros(buf: &mut Vec<u8>, target_len: usize) -> Result<(), KernelError> {
+    let mut remaining = target_len.saturating_sub(buf.len());
+    while remaining > 0 {
+        let chunk_len = remaining.min(ZERO_CHUNK.len());
+        let chunk = ZERO_CHUNK
+            .get(..chunk_len)
+            .ok_or_else(|| io::Error::other("zero chunk slice overflow"))?;
+        buf.extend_from_slice(chunk);
+        remaining = remaining.saturating_sub(chunk_len);
+    }
+    Ok(())
+}
+
+pub(super) fn alloc_zeroed_vec(len: usize) -> Result<Vec<u8>, KernelError> {
     let mut out = Vec::new();
     out.try_reserve_exact(len)
         .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-    out.resize(len, 0);
+    extend_with_zeros(&mut out, len)?;
     Ok(out)
 }
 
@@ -221,7 +236,7 @@ where
             scratch
                 .try_reserve(additional)
                 .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-            scratch.resize(frame_len, 0);
+            extend_with_zeros(&mut scratch, frame_len)?;
         }
         let slice = scratch
             .get_mut(..frame_len)
