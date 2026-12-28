@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Guardrail: forbid runtime sys.path mutations and dynamic module loaders in scripts/ and docs/.
+"""Guardrail: forbid runtime sys.path mutations, dynamic module loaders, and deprecated typing aliases in scripts/ and docs/.
 
 All first-party Python modules under ``scripts/`` and ``docs/`` are proper packages
 rooted at the repository root (configured via ``pyproject.toml``). Mutating
 ``sys.path`` or dynamically loading modules via ``importlib`` / ``runpy`` / ``__import__``
 at import or execution time obscures module origins and cross-module references from
-static analysis and IDE indexers.
+static analysis and IDE indexers. Because ``pyproject.toml`` requires Python 3.11+,
+PEP 585 built-in / ``collections.abc`` generics and PEP 604 union syntax are used
+instead of deprecated ``typing`` aliases.
 
 Usage:
   python3 scripts/check-python-imports.py                # scan scripts/ and docs/
@@ -14,7 +16,8 @@ Usage:
 Performance & scope:
   Files without a conservative text-level candidate match (``sys`` and ``path``
   plus ``insert`` or ``append``, matching a ``path.<method>`` attribute access or
-  ``from sys import``, or a dynamic-loader token) skip ``ast.parse``.
+  ``from sys import``, a dynamic-loader token, or a ``from typing import``
+  statement containing a deprecated alias token) skip ``ast.parse``.
   Consequently, this guardrail only reports ``SyntaxError`` on candidate files;
   general Python syntax validation is handled separately by Python compilation
   and test checks.
@@ -56,10 +59,55 @@ _DYNAMIC_LOADER_TOKENS = (
     "__import__",
 )
 
+DEPRECATED_TYPING_ALIASES: dict[str, str] = {
+    "AbstractSet": "collections.abc.Set",
+    "AsyncGenerator": "collections.abc.AsyncGenerator",
+    "AsyncIterable": "collections.abc.AsyncIterable",
+    "AsyncIterator": "collections.abc.AsyncIterator",
+    "Awaitable": "collections.abc.Awaitable",
+    "Callable": "collections.abc.Callable",
+    "ChainMap": "collections.ChainMap",
+    "Collection": "collections.abc.Collection",
+    "Container": "collections.abc.Container",
+    "Coroutine": "collections.abc.Coroutine",
+    "Counter": "collections.Counter",
+    "DefaultDict": "collections.defaultdict",
+    "Deque": "collections.deque",
+    "Dict": "dict",
+    "FrozenSet": "frozenset",
+    "Generator": "collections.abc.Generator",
+    "Hashable": "collections.abc.Hashable",
+    "ItemsView": "collections.abc.ItemsView",
+    "Iterable": "collections.abc.Iterable",
+    "Iterator": "collections.abc.Iterator",
+    "KeysView": "collections.abc.KeysView",
+    "List": "list",
+    "Mapping": "collections.abc.Mapping",
+    "MappingView": "collections.abc.MappingView",
+    "Match": "re.Match",
+    "MutableMapping": "collections.abc.MutableMapping",
+    "MutableSequence": "collections.abc.MutableSequence",
+    "MutableSet": "collections.abc.MutableSet",
+    "Optional": "T | None",
+    "OrderedDict": "collections.OrderedDict",
+    "Pattern": "re.Pattern",
+    "Reversible": "collections.abc.Reversible",
+    "Sequence": "collections.abc.Sequence",
+    "Set": "set",
+    "Sized": "collections.abc.Sized",
+    "Tuple": "tuple",
+    "Type": "type",
+    "Union": "A | B",
+    "ValuesView": "collections.abc.ValuesView",
+}
+
 _PY_GAP = r"(?:\s|#[^\n]*|\\\r?\n)*"
 SYS_PATH_CANDIDATE_RE = re.compile(
     rf"\bpath\b(?:{_PY_GAP}\))*{_PY_GAP}\.{_PY_GAP}(?:insert|append)\b"
     rf"|\bfrom\b{_PY_GAP}\bsys\b{_PY_GAP}\bimport\b"
+)
+TYPING_IMPORT_CANDIDATE_RE = re.compile(
+    rf"\bfrom\b{_PY_GAP}\btyping\b{_PY_GAP}\bimport\b"
 )
 
 
@@ -75,6 +123,15 @@ def has_sys_path_mutation_candidate(source: str) -> bool:
 def has_dynamic_loader_candidate(source: str) -> bool:
     """Conservative prefilter: return True if source could invoke a banned dynamic loader."""
     return any(token in source for token in _DYNAMIC_LOADER_TOKENS)
+
+
+def has_deprecated_typing_candidate(source: str) -> bool:
+    """Conservative prefilter: return True if source could import deprecated ``typing`` aliases."""
+    if "typing" not in source:
+        return False
+    if TYPING_IMPORT_CANDIDATE_RE.search(source) is None:
+        return False
+    return any(alias in source for alias in DEPRECATED_TYPING_ALIASES)
 
 
 def _write_receipt(receipt_path: Path, payload: dict[str, object]) -> None:
@@ -123,8 +180,12 @@ def _dotted_name_parts(node: ast.AST) -> list[str] | None:
 
 
 def find_violations_in_source(source: str, display_path: str) -> list[tuple[int, str]]:
-    """Return ``(line_no, message)`` violations for ``sys.path`` mutations and dynamic loaders."""
-    if not has_sys_path_mutation_candidate(source) and not has_dynamic_loader_candidate(source):
+    """Return ``(line_no, message)`` violations for Python import guardrails."""
+    if (
+        not has_sys_path_mutation_candidate(source)
+        and not has_dynamic_loader_candidate(source)
+        and not has_deprecated_typing_candidate(source)
+    ):
         return []
     try:
         tree = ast.parse(source, filename=display_path)
@@ -141,6 +202,7 @@ def find_violations_in_source(source: str, display_path: str) -> list[tuple[int,
         "__import__": {"__import__"},
     }
     candidate_calls: list[tuple[int, ast.expr]] = []
+    violations: list[tuple[int, str]] = []
 
     def _bind(local_name: str, target: str) -> None:
         bindings.setdefault(local_name, set()).add(target)
@@ -156,6 +218,16 @@ def find_violations_in_source(source: str, display_path: str) -> list[tuple[int,
                     top = alias.name.split(".", 1)[0]
                     _bind(top, top)
         elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.level == 0 and node.module == "typing":
+                for alias in node.names:
+                    replacement = DEPRECATED_TYPING_ALIASES.get(alias.name)
+                    if replacement is not None:
+                        violations.append(
+                            (
+                                node.lineno,
+                                f"deprecated `typing.{alias.name}` import; use `{replacement}` instead",
+                            )
+                        )
             if node.module == "sys":
                 for alias in node.names:
                     if alias.name == "path":
@@ -168,7 +240,6 @@ def find_violations_in_source(source: str, display_path: str) -> list[tuple[int,
         elif isinstance(node, ast.Call):
             candidate_calls.append((node.lineno, node.func))
 
-    violations: list[tuple[int, str]] = []
     for lineno, func in candidate_calls:
         if isinstance(func, ast.Attribute) and func.attr in DISALLOWED_METHODS:
             target = func.value
@@ -240,8 +311,8 @@ def check_file(path: Path, display_path: str | None = None) -> list[tuple[int, s
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Forbid runtime sys.path.insert / sys.path.append mutations and dynamic "
-            "module loaders in scripts/ and docs/."
+            "Forbid runtime sys.path.insert / sys.path.append mutations, dynamic "
+            "module loaders, and deprecated typing alias imports in scripts/ and docs/."
         )
     )
     parser.add_argument(
@@ -281,14 +352,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if all_violations:
         print(
-            f"ERROR: Found {len(all_violations)} disallowed runtime sys.path mutation or dynamic import violation(s):",
+            f"ERROR: Found {len(all_violations)} Python import guardrail violation(s):",
             file=sys.stderr,
         )
         for rel, line_no, message in all_violations:
             print(f"  {rel}:{line_no}: {message}", file=sys.stderr)
         print(
-            "Use static package-qualified imports (e.g. `from docs.m7 import ...` or `from scripts import ...`) "
-            "instead of mutating sys.path or loading modules dynamically at runtime.",
+            "Use static package-qualified imports (e.g. `from docs.m7 import ...` or `from scripts import ...`), "
+            "built-in generics / `T | None`, and `collections.abc` instead of mutating sys.path, loading modules "
+            "dynamically at runtime, or importing deprecated `typing` aliases.",
             file=sys.stderr,
         )
         return 1
@@ -304,7 +376,10 @@ def main(argv: list[str] | None = None) -> int:
             },
         )
 
-    print(f"OK: 0 runtime sys.path mutations or dynamic loaders across {len(files)} Python file(s).")
+    print(
+        f"OK: 0 runtime sys.path mutations, dynamic loaders, or deprecated typing aliases "
+        f"across {len(files)} Python file(s)."
+    )
     return 0
 
 
