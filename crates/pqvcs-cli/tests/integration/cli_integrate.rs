@@ -1389,24 +1389,22 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     env.remove("VISUAL");
     env.set("EDITOR", "nonexistent-editor-binary");
 
-    // 1. UpToDate must not launch the editor.
-    let up_to_date_args = MergeArgs {
-        revisions: vec!["main".to_owned()],
+    let rev_merge_args = |rev: &str| MergeArgs {
+        revisions: vec![rev.to_owned()],
+        from_rehearsal: None,
+        wave: None,
         message: None,
         no_ff: false,
         force: false,
         dry_run: false,
     };
+
+    // 1. UpToDate must not launch the editor.
+    let up_to_date_args = rev_merge_args("main");
     merge_with_terminal_for_test(&up_to_date_args, &ctx, &key_store, true).unwrap();
 
     // 2. Fast-forward must not launch the editor.
-    let ff_args = MergeArgs {
-        revisions: vec!["ff".to_owned()],
-        message: None,
-        no_ff: false,
-        force: false,
-        dry_run: false,
-    };
+    let ff_args = rev_merge_args("ff");
     merge_with_terminal_for_test(&ff_args, &ctx, &key_store, true).unwrap();
     assert_eq!(load_view(&ord).branch(b"main"), Some(&ff_id));
 
@@ -1441,13 +1439,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     env.set("EDITOR", script.as_os_str());
 
-    let real_merge_args = MergeArgs {
-        revisions: vec!["side".to_owned()],
-        message: None,
-        no_ff: false,
-        force: false,
-        dry_run: false,
-    };
+    let real_merge_args = rev_merge_args("side");
     merge_with_terminal_for_test(&real_merge_args, &ctx, &key_store, true).unwrap();
 
     let template = fs::read_to_string(&template_dump).unwrap();
@@ -1498,6 +1490,8 @@ fn merge_tty_abort_and_missing_editor_leave_oplog_unchanged() {
     let helper_dir = pqvcs_cli_test_support::TestDir::new("merge-abort-helpers");
     let merge_args = MergeArgs {
         revisions: vec!["side".to_owned()],
+        from_rehearsal: None,
+        wave: None,
         message: None,
         no_ff: false,
         force: false,

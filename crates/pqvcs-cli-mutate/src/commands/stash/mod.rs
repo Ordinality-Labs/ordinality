@@ -251,10 +251,12 @@ fn push_with_terminal_and_input(
     if let Some(name) = args.name.as_deref() {
         validate_shelf_name(name)?;
     }
-    if args.patch && !is_terminal {
-        return Err(CliError::Editor(
-            "ord stash push -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive_patch(
+            "ord stash push",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to stash non-interactively",
+        )?;
     }
 
     let interactive: Option<(HunkSelection, ObjectId)> = if args.patch {
