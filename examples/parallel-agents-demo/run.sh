@@ -180,6 +180,14 @@ if [[ "$refusal_out" != *"path(s) out of delegation scope: src/secrets/token.txt
     echo "error: expected delegation scope refusal for src/secrets/token.txt" >&2
     exit 1
 fi
+if [[ "$refusal_out" == *"kept on disk"* ]]; then
+    echo "error: unexpected 'kept on disk' hint under automatic revert policy" >&2
+    exit 1
+fi
+if [[ "$refusal_out" != *"ord: automatically reverted out-of-scope path(s): src/secrets/token.txt"* ]]; then
+    echo "error: expected automatic revert confirmation for src/secrets/token.txt" >&2
+    exit 1
+fi
 
 git_head_after="$(git rev-parse HEAD)"
 ord_log_after="$("$ORD" log)"

@@ -59,7 +59,7 @@ fn agent_scope_violation_lists_paths_patterns_and_restore_hint() {
         paths: vec!["Cargo.toml".to_owned()],
         allow_patterns: vec!["docs/**".to_owned()],
         deny_patterns: vec!["docs/secret/**".to_owned()],
-        reverted: false,
+        disposition: ScopeViolationDisposition::Kept,
     };
     let shown = err.to_string();
     assert!(shown.contains("Cargo.toml"), "{shown}");
@@ -71,11 +71,36 @@ fn agent_scope_violation_lists_paths_patterns_and_restore_hint() {
     assert!(kept_hint.contains("kept on disk"), "{kept_hint}");
     assert!(kept_hint.contains("ord restore Cargo.toml"), "{kept_hint}");
 
+    let pending = CliError::AgentScopeViolation {
+        paths: vec!["Cargo.toml".to_owned()],
+        allow_patterns: vec!["docs/**".to_owned()],
+        deny_patterns: vec!["docs/secret/**".to_owned()],
+        disposition: ScopeViolationDisposition::PendingRevert,
+    };
+    let pending_shown = pending.to_string();
+    assert!(
+        pending_shown.contains("ord agent will automatically revert"),
+        "{pending_shown}"
+    );
+    assert!(!pending_shown.contains("kept on disk"), "{pending_shown}");
+    assert!(!pending_shown.contains("ord restore"), "{pending_shown}");
+    let pending_hint = pending.diagnostic().hint.unwrap_or_default();
+    assert!(
+        pending_hint.contains("ord agent will automatically revert"),
+        "{pending_hint}"
+    );
+    assert!(
+        pending_hint.contains("--on-scope-violation keep"),
+        "{pending_hint}"
+    );
+    assert!(!pending_hint.contains("kept on disk"), "{pending_hint}");
+    assert!(!pending_hint.contains("ord restore"), "{pending_hint}");
+
     let rev = CliError::AgentScopeViolation {
         paths: vec!["Cargo.toml".to_owned()],
         allow_patterns: vec!["docs/**".to_owned()],
         deny_patterns: Vec::new(),
-        reverted: true,
+        disposition: ScopeViolationDisposition::Reverted,
     };
     let rev_hint = rev.diagnostic().hint.unwrap_or_default();
     assert!(rev_hint.contains("automatically reverted"), "{rev_hint}");
