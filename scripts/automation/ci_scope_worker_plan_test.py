@@ -93,23 +93,63 @@ class CiScopeWorkerPlanMixin:
                 self.assertEqual([ln for ln in fc_lines if ln.startswith("WILDCARD=")], [])
 
     def test_worker_plan_single_crate_fixtures_and_non_rust_files(self) -> None:
-        # 1. docs/onramp/format.md scopes to pqvcs-sign (no_default=true only, FAIL_CLOSED=0).
-        format_lines = self._run_worker_plan("docs/onramp/format.md\n")
-        self.assertIn("fault=false", format_lines)
-        self.assertIn("no_default=true", format_lines)
-        self.assertIn("e5=false", format_lines)
-        self.assertIn("doctest=false", format_lines)
-        self.assertIn("FAIL_CLOSED=0", format_lines)
-        self.assertIn("CLIPPY_NO_DEFAULT=1", format_lines)
-        self.assertEqual(
-            [ln for ln in format_lines if ln.startswith("CRATE=")],
-            ["CRATE=pqvcs-sign"],
-        )
-        self.assertEqual(
-            [ln for ln in format_lines if ln.startswith("EXISTING=")],
-            ["EXISTING=docs/onramp/format.md"],
-        )
-        self.assertEqual([ln for ln in format_lines if ln.startswith("WILDCARD=")], [])
+        # 1. docs/onramp/format.md and docs/onramp/schemas/* scope to pqvcs-sign (no_default=true only, FAIL_CLOSED=0).
+        for onramp_path in (
+            "docs/onramp/format.md",
+            "docs/onramp/schemas/tlog-proof-v1.schema.json",
+        ):
+            with self.subTest(onramp_fixture=onramp_path):
+                format_lines = self._run_worker_plan(f"{onramp_path}\n")
+                self.assertIn("fault=false", format_lines)
+                self.assertIn("no_default=true", format_lines)
+                self.assertIn("e5=false", format_lines)
+                self.assertIn("doctest=false", format_lines)
+                self.assertIn("FAIL_CLOSED=0", format_lines)
+                self.assertIn("CLIPPY_NO_DEFAULT=1", format_lines)
+                self.assertEqual(
+                    [ln for ln in format_lines if ln.startswith("CRATE=")],
+                    ["CRATE=pqvcs-sign"],
+                )
+                self.assertEqual(
+                    [ln for ln in format_lines if ln.startswith("EXISTING=")],
+                    [f"EXISTING={onramp_path}"],
+                )
+                self.assertEqual([ln for ln in format_lines if ln.startswith("WILDCARD=")], [])
+
+        # 1b. M8 qualification artifacts enable e5=true without failing closed (standalone and mixed with non-E5 crate).
+        for m8_artifact in (
+            "docs/m8/qualification-evidence-schema.json",
+            "docs/m8/disposable-topology-contract.md",
+            "docs/m8/qualification-case-registry.json",
+            "docs/m8/case-fragments/backup.json",
+        ):
+            with self.subTest(m8_artifact=m8_artifact):
+                standalone_lines = self._run_worker_plan(f"{m8_artifact}\n")
+                self.assertIn("fault=false", standalone_lines)
+                self.assertIn("no_default=false", standalone_lines)
+                self.assertIn("e5=true", standalone_lines)
+                self.assertIn("doctest=false", standalone_lines)
+                self.assertIn("FAIL_CLOSED=0", standalone_lines)
+                self.assertIn("CLIPPY_NO_DEFAULT=0", standalone_lines)
+                self.assertEqual([ln for ln in standalone_lines if ln.startswith("CRATE=")], [])
+                self.assertEqual(
+                    [ln for ln in standalone_lines if ln.startswith("EXISTING=")],
+                    [f"EXISTING={m8_artifact}"],
+                )
+                self.assertEqual([ln for ln in standalone_lines if ln.startswith("WILDCARD=")], [])
+
+                mixed_lines = self._run_worker_plan(
+                    f"crates/pqvcs-bench/src/lib.rs\n{m8_artifact}\n"
+                )
+                self.assertIn("fault=false", mixed_lines)
+                self.assertIn("no_default=false", mixed_lines)
+                self.assertIn("e5=true", mixed_lines)
+                self.assertIn("doctest=false", mixed_lines)
+                self.assertIn("FAIL_CLOSED=0", mixed_lines)
+                self.assertEqual(
+                    [ln for ln in mixed_lines if ln.startswith("CRATE=")],
+                    ["CRATE=pqvcs-bench"],
+                )
 
         # 2. artifacts/*/*.schema.json scopes to pqvcs-evidence-gate-adapter (all secondary lanes false, FAIL_CLOSED=0).
         schema_path = "artifacts/m5-handoff/m5-handoff-packet.schema.json"

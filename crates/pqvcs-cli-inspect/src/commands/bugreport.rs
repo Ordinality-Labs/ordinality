@@ -254,7 +254,7 @@ fn redact_doctor_checks(
 /// Generates a sanitized diagnostic bundle in Markdown or JSON without
 /// blocking on `.ord/lock`.
 pub fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let snapshot = doctor::collect_diagnostics(ctx);
+    let snapshot = doctor::collect_diagnostics(ctx, None);
     let mut extra_paths: Vec<PathBuf> = Vec::new();
     if let Some(repo) = snapshot.opened_repo.as_ref() {
         extra_paths.push(repo.root().to_path_buf());

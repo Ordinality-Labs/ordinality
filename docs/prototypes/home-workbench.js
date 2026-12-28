@@ -41,18 +41,8 @@
   }
 
   function recomputeFileStatusFromHunks(fileEntry) {
-    if (!fileEntry.hunks || fileEntry.hunks.length === 0) {
-      fileEntry.status = 'CLEAN';
-      return;
-    }
-    const allReverted = fileEntry.hunks.every(function (h) {
-      return h.status === 'reverted';
-    });
-    if (allReverted) {
-      fileEntry.status = 'REVERTED';
-      return;
-    }
-    fileEntry.status = 'M';
+    if (!fileEntry.hunks || fileEntry.hunks.length === 0) { fileEntry.status = 'CLEAN'; return; }
+    fileEntry.status = fileEntry.hunks.every(function (h) { return h.status === 'reverted'; }) ? 'REVERTED' : 'M';
   }
 
   function buildWorkspaceStore() {
@@ -77,7 +67,8 @@
       });
       const defaultIdx = Math.max(0, Math.min(revisions.length - 1, raw.defaultRevisionIndex || 0));
       const defaultRev = revisions[defaultIdx];
-      store[repo.id] = {
+      const extraState = controls ? controls.initRepoWorkspaceState(raw) : {};
+      store[repo.id] = Object.assign({
         repoId: repo.id,
         fileOrder: raw.fileOrder.slice(),
         revisions: revisions,
@@ -87,13 +78,14 @@
         absorbTargets: {},
         rebasePreview: null,
         rangeDiffPreview: null,
-      };
+      }, extraState);
     });
 
     return store;
   }
 
-  let workspaceStore = buildWorkspaceStore();
+  let controls = null;
+  let workspaceStore = null;
 
   const state = {
     repoId: fixtures.defaultRepoId,
@@ -171,18 +163,7 @@
 
   function formatStatusJson() {
     const p = getStatusPayload();
-    return JSON.stringify(
-      {
-        repo: p.repo,
-        working_copy: p.working_copy,
-        head: p.head,
-        branch: p.branch,
-        changes: p.changes,
-        conflicts: p.conflicts,
-      },
-      null,
-      0
-    ).replace(/,"/g, ', "').replace(/":/g, '": ').replace(/^\{/, '{ ').replace(/\}$/, ' }');
+    return JSON.stringify({ repo: p.repo, working_copy: p.working_copy, head: p.head, branch: p.branch, changes: p.changes, conflicts: p.conflicts }, null, 0).replace(/,"/g, ', "').replace(/":/g, '": ').replace(/^\{/, '{ ').replace(/\}$/, ' }');
   }
 
   function renderAsciiLogGraph() {
@@ -220,15 +201,10 @@
   }
 
   function announceStatus(message) {
-    if (global.OrdLiveAnnouncer && typeof global.OrdLiveAnnouncer.announceStatus === 'function') {
-      global.OrdLiveAnnouncer.announceStatus(message);
-    }
+    if (global.OrdLiveAnnouncer && typeof global.OrdLiveAnnouncer.announceStatus === 'function') global.OrdLiveAnnouncer.announceStatus(message);
   }
-
   function announceAlert(message) {
-    if (global.OrdLiveAnnouncer && typeof global.OrdLiveAnnouncer.announceAlert === 'function') {
-      global.OrdLiveAnnouncer.announceAlert(message);
-    }
+    if (global.OrdLiveAnnouncer && typeof global.OrdLiveAnnouncer.announceAlert === 'function') global.OrdLiveAnnouncer.announceAlert(message);
   }
 
   function setCommandOutput(text, exitCode, announcement) {
@@ -292,9 +268,11 @@
         }
 
         const isSelected = filePath === ws.selectedFile;
+        const isSparseFiltered = controls ? !controls.matchesSparse(ws, filePath) : false;
         const li = document.createElement('li');
-        li.className = 'file-row' + (isSelected ? ' is-selected' : '');
+        li.className = 'file-row' + (isSelected ? ' is-selected' : '') + (isSparseFiltered ? ' is-sparse-filtered' : '');
         li.dataset.file = filePath;
+        if (isSparseFiltered) li.dataset.sparseFiltered = 'true';
 
         const selectBtn = document.createElement('button');
         selectBtn.type = 'button';
@@ -595,10 +573,11 @@
     revisions.forEach(function (nodeRev, nodeIdx) {
       const nodeX = positions[nodeIdx];
       const isSelected = nodeIdx === idx;
-      const ariaLabel = nodeRev.id + ' ' + nodeRev.label + (nodeRev.reverted ? ' (reverted)' : '');
+      const bisectState = controls ? controls.getBisectNodeState(ws, nodeRev.id) : null;
+      const ariaLabel = nodeRev.id + ' ' + nodeRev.label + (nodeRev.reverted ? ' (reverted)' : '') + (bisectState ? ' (' + bisectState + ')' : '');
 
       const g = createSvgElement('g', {
-        class: 'dag-node' + (isSelected ? ' is-selected' : '') + (nodeRev.reverted ? ' is-reverted' : ''),
+        class: 'dag-node' + (isSelected ? ' is-selected' : '') + (nodeRev.reverted ? ' is-reverted' : '') + (bisectState ? ' is-bisect-' + bisectState : ''),
         'data-id': nodeRev.id,
         'data-label': nodeRev.label,
         'data-rev': nodeIdx,
@@ -607,6 +586,7 @@
         'aria-label': ariaLabel,
         'aria-pressed': isSelected ? 'true' : 'false',
       });
+      if (bisectState) g.setAttribute('data-bisect-state', bisectState);
 
       g.appendChild(
         createSvgElement('rect', {
@@ -621,12 +601,16 @@
 
       let dotFill = 'var(--panel, #FFFFFF)';
       let dotStroke = 'var(--graph-edge, #64748B)';
+      const bisectDot = controls ? controls.resolveBisectDotStyle(bisectState) : null;
       if (isSelected) {
         dotFill = 'var(--cobalt, #2151DA)';
         dotStroke = 'var(--panel, #FFFFFF)';
       } else if (nodeRev.reverted) {
         dotFill = 'var(--reverted-dot-bg, #FEF2F2)';
         dotStroke = 'var(--reverted-dot-stroke, #DC2626)';
+      } else if (bisectDot) {
+        dotFill = bisectDot.fill;
+        dotStroke = bisectDot.stroke;
       }
 
       const dotAttrs = {
@@ -638,9 +622,7 @@
         stroke: dotStroke,
         'stroke-width': 2,
       };
-      if (nodeRev.reverted) {
-        dotAttrs['stroke-dasharray'] = '3 2';
-      }
+      if (nodeRev.reverted || (bisectDot && bisectDot.dashed)) dotAttrs['stroke-dasharray'] = '3 2';
       g.appendChild(createSvgElement('circle', dotAttrs));
 
       if (nodeRev.reverted) {
@@ -690,6 +672,7 @@
       });
       labelEl.textContent = nodeRev.id + ' ' + nodeRev.label + (nodeRev.reverted ? ' (reverted)' : '');
       g.appendChild(labelEl);
+      if (controls) controls.appendBisectNodeBadge(g, nodeX, bisectState, createSvgElement);
 
       g.addEventListener('click', function () {
         selectRevision(nodeIdx);
@@ -737,9 +720,12 @@
       fill: '#0F172A',
       'text-anchor': 'middle',
     });
-    const defaultTooltip = rev.changedFilesLabel + ' · ' + (rev.reverted ? 'reverted' : rev.tooltipStatus);
+    const statusWord = rev.reverted ? 'reverted' : rev.tooltipStatus;
+    const isBisectMidpoint = ws.bisect && ws.bisect.active && ws.bisect.midpointId === rev.id;
+    const defaultTooltip = isBisectMidpoint ? 'Bisect midpoint · testing ' + rev.id : rev.changedFilesLabel + ' · ' + statusWord;
     tooltipTextEl.textContent = global.OrdHunkSelection && global.OrdHunkSelection.formatGraphTooltip ? global.OrdHunkSelection.formatGraphTooltip(ws, rev, defaultTooltip) : defaultTooltip;
-    tooltipGroup.appendChild(tooltipTextEl); dagSvg.appendChild(tooltipGroup);
+    tooltipGroup.appendChild(tooltipTextEl);
+    dagSvg.appendChild(tooltipGroup);
 
     if (nodeToRefocus && typeof nodeToRefocus.focus === 'function') {
       try {
@@ -859,6 +845,7 @@
     renderDagAndScrubber();
     renderFileTree();
     renderDiffPane();
+    if (controls) controls.renderAll();
     setActiveVerbButton('ord status');
     if (paletteInput) paletteInput.value = '$ ord status --json';
     const shouldAnnounce = !opts.silent && isWorkingCopyVisible();
@@ -879,6 +866,7 @@
     renderDagAndScrubber();
     renderFileTree();
     renderDiffPane();
+    if (controls) controls.renderAll();
     setActiveVerbButton('ord status');
     setCommandOutput(formatStatusJson(), 0, false);
   }
@@ -1124,6 +1112,10 @@
       return;
     }
 
+    if (controls && controls.executeControlCommand(cleaned)) {
+      return;
+    }
+
     setCommandOutput(
       'Unknown command: "' +
         cleaned +
@@ -1163,10 +1155,10 @@
       selectRevision(parseInt(e.target.value, 10));
     });
   }
-  // Initial render
-  renderDagAndScrubber();
-  renderFileTree();
-  renderDiffPane();
+  controls = global.OrdWorkbenchControls ? global.OrdWorkbenchControls.create({ getActiveWorkspace: getActiveWorkspace, getCurrentRevision: getCurrentRevision, renderFileTree: renderFileTree, renderDagAndScrubber: renderDagAndScrubber, renderLiveDiffText: renderLiveDiffText, selectRevisionIndex: selectRevision, setCommandOutput: setCommandOutput, executeCommand: executeCommand }) : null;
+  workspaceStore = buildWorkspaceStore();
+  renderDagAndScrubber(); renderFileTree(); renderDiffPane();
+  if (controls) controls.renderAll();
   setActiveVerbButton('ord status');
   setCommandOutput(formatStatusJson(), 0, false);
   global.OrdWorkingCopy = {

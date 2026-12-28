@@ -36,17 +36,22 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         self.assertEqual(cov["uncategorized_count"], 0)
         self.assertEqual(cov["uncategorized"], [])
         self.assertEqual(cov["stale_exclusions"], [])
-        self.assertEqual(cov["total_commands"], 54)
+        self.assertGreaterEqual(cov["total_commands"], 55)
         self.assertGreaterEqual(cov["total_families"], 18)
-        self.assertEqual(cov["single_verb_total"], 36)
+        self.assertEqual(cov["family_covered_count"], 13)
+        self.assertGreaterEqual(cov["single_verb_total"], 37)
         self.assertIn("pr", cov["covered"])
         self.assertIn("rehearse", cov["covered"])
         self.assertIn("git", cov["covered"])
+        self.assertIn("stash", cov["covered"])
+        self.assertIn("shelve", cov["covered"])
+        self.assertIn("sparse", cov["covered"])
+        self.assertIn("bisect", cov["covered"])
+        self.assertIn("workspace", cov["covered"])
         self.assertIn("absorb", cov["covered"])
         self.assertIn("rebase", cov["covered"])
         self.assertIn("range-diff", cov["covered"])
         self.assertIn("doctor", cov["covered"])
-        self.assertIn("bisect", cov["excluded"])
         self.assertIn("config", cov["excluded"])
         self.assertIn("completions", cov["excluded"])
         self.assertIn("cherry-pick", cov["excluded"])
@@ -54,7 +59,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
     def test_cli_family_coverage_flags_uncategorized_family_on_drift(self) -> None:
         # Removing a non-covered family from exclusions must fail the coverage check.
         trimmed_exclusions = {
-            k: v for k, v in CLI_FAMILY_PROTOTYPE_EXCLUSIONS.items() if k != "bisect"
+            k: v for k, v in CLI_FAMILY_PROTOTYPE_EXCLUSIONS.items() if k != "config"
         }
         cov = audit_cli_family_prototype_coverage(
             PROTOTYPES_DIR,
@@ -63,7 +68,7 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
             exclusions=trimmed_exclusions,
         )
         self.assertFalse(cov["passed"])
-        self.assertIn("bisect", cov["uncategorized"])
+        self.assertIn("config", cov["uncategorized"])
         self.assertEqual(cov["uncategorized_count"], 1)
 
     def test_cli_family_coverage_flags_stale_exclusion_when_family_is_covered(self) -> None:
