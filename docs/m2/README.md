@@ -1141,7 +1141,7 @@ A read-only file is not retried. It becomes pending at once with the reason `rea
 
 Creating a symlink can require a privilege or Developer Mode. If creation fails for lack of privilege, `ord` writes a plain file containing the link target. Snapshot reads that file back as the same symlink, so the tree does not change unless you edit it.
 
-`ord` never writes through a symlink in a parent path. A Windows junction in a parent path is treated the same way. The link itself can be replaced only after its content is stored; the target is never written through it.
+`ord` never writes through a symlink in a parent path. A symlink in a parent path can be replaced only after its target text is stored; the target is never written through it. A Windows junction (or other non-symlink reparse point) is treated as an unsupported entry rather than a symlink: `ord` leaves it untouched at both leaf and parent paths, never reads or writes through it, and records any descendant path blocked by a parent junction as unmaterialized (`path in the way`).
 
 Windows has no executable bit. Snapshot keeps an existing file's kind, file or executable file, from the previous tree. A new file is recorded as a plain file. Checkout writes executable files as plain files on Windows.
 
