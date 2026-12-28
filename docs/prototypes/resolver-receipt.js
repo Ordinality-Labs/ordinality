@@ -138,10 +138,15 @@
           var file = getSelectedConflict();
           var bundleId = file.proof.bundleId;
           var statusEl = document.getElementById('resolver-proof-verify-status');
+          var copiedMsg = 'Copied PCC Bundle ID: ' + bundleId;
+          if (statusEl) {
+            statusEl.textContent = copiedMsg;
+            statusEl.classList.remove('is-warn');
+          }
           copyValueText('PCC Bundle ID', bundleId, statusEl);
           getState().resolverProofStatus[bundleId] = {
             verdict: 'accepted',
-            text: 'Copied PCC Bundle ID: ' + bundleId
+            text: copiedMsg
           };
           copyBtn.textContent = 'Copied';
           if (copyResetTimer) {

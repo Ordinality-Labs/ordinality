@@ -87,10 +87,14 @@ def run_suite() -> None:
             assert save_geom["footerBottom"] <= 800, f"footer below 800px: {save_geom}"
 
             # 3. All four interactive receipt controls in #resolver-proof-rail work and update accessible state.
-            # Row 1: Copy PCC Bundle ID
+            # Row 1: Copy PCC Bundle ID (must update status synchronously without clipboard promise race)
             assert page.locator("#resolver-proof-id").text_content().strip() == "pcc_8f2a9c41"
-            page.locator("#resolver-copy-bundle-btn").click()
-            status_after_copy = page.locator("#resolver-proof-verify-status").text_content() or ""
+            status_after_copy = page.evaluate(
+                """() => {
+                    document.getElementById('resolver-copy-bundle-btn').click();
+                    return document.getElementById('resolver-proof-verify-status').textContent || '';
+                }"""
+            )
             assert "pcc_8f2a9c41" in status_after_copy, f"Expected bundle ID in status, got: {status_after_copy}"
 
             # Row 2: Expandable ML-DSA-87 + ECDSA P-384 signature check
