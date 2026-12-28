@@ -14,7 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Child;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -38,6 +38,7 @@ mod close;
 mod list;
 mod metadata;
 mod policy;
+mod review;
 pub use args::AgentArgs;
 pub(crate) use close::close_dead_runs_verified;
 #[cfg(test)]
@@ -52,10 +53,15 @@ use metadata::{
 };
 use policy::{agent_policy, check_args, resolve_agent_policy, CliPolicyOverrides};
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as scope;
+use review::agent_review;
+#[cfg(any(test, debug_assertions))]
+pub use review::agent_review_with_terminal_and_input_for_test;
 use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
 };
-pub use {close::AgentCloseArgs, policy::AgentPolicyArgs};
+pub use {
+    close::AgentCloseArgs, diff::AgentDiffArgs, policy::AgentPolicyArgs, review::AgentReviewArgs,
+};
 
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::save::paths_for_repo;
@@ -113,6 +119,8 @@ pub enum AgentCommand {
     Policy(AgentPolicyArgs),
     /// Explicitly close one or all dead agent runs.
     Close(AgentCloseArgs),
+    /// Interactively review hunks from a finished agent run and optionally save.
+    Review(AgentReviewArgs),
 }
 
 /// Arguments of `ord agent list`.
@@ -143,22 +151,8 @@ pub struct AgentShowArgs {
     pub patch: bool,
 }
 
-/// Arguments of `ord agent diff`.
-#[derive(Debug, Args)]
-pub struct AgentDiffArgs {
-    /// The agent run to inspect (a Run_ID hex prefix).
-    #[arg(value_name = "PREFIX")]
-    pub run: String,
-    /// Show per-file change kinds and line counts instead of unified hunks.
-    #[arg(long)]
-    pub stat: bool,
-    /// Limit diff output to these file or directory paths.
-    #[arg(value_name = "PATH")]
-    pub paths: Vec<PathBuf>,
-}
-
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close`). The
+/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close` / `review`). The
 /// child's exit status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -169,6 +163,7 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
             AgentCommand::Diff(diff_args) => agent_diff(diff_args, ctx),
             AgentCommand::Policy(policy_args) => agent_policy(policy_args, ctx),
             AgentCommand::Close(close_args) => agent_close(close_args, ctx),
+            AgentCommand::Review(review_args) => agent_review(review_args, ctx),
         };
     }
     let status = run_agent(args, ctx, true)?;
@@ -1204,7 +1199,7 @@ fn summarize_run_with_precomputed(
 
 /// Classifies an agent run using precomputed openness and a non-mutating
 /// shared lock probe on `.ord/runs/<run>/active`.
-fn classify_run_status_with_open(
+pub(super) fn classify_run_status_with_open(
     repo: &Repo,
     start: &IndexedOp,
     end: &IndexedOp,
