@@ -358,22 +358,58 @@ jobs:
         with:
           fetch-depth: 1
       - name: Validate appliance Compose configuration
-        run: docker compose -f deploy/appliance/docker-compose.yml config --quiet
+        run: |
+          set -euo pipefail
+          docker compose -f deploy/appliance/docker-compose.yml config --quiet
+          APPLIANCE_LICENSE_FILE=/tmp/license.txt \
+            docker compose -f deploy/appliance/docker-compose.yml config --quiet
+          APPLIANCE_LOCAL_EVALUATION_PILOT=true \
+            docker compose -f deploy/appliance/docker-compose.yml config --quiet
       - name: Lint and render appliance Helm chart
         run: |
           set -euo pipefail
           helm lint deploy/helm/ordinality-appliance --set postgres.password=ci-lint-placeholder
-          helm template ordinality-ci deploy/helm/ordinality-appliance \
+          helm lint deploy/helm/ordinality-appliance \
             --set postgres.password=ci-lint-placeholder \
+            --set license.existingSecret=ci-vendor-license
+          helm lint deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.localEvaluationPilot=true
+          rendered_secret="$(helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.existingSecret=ci-vendor-license \
             --set oidc.jwksUri=https://idp.example.com/.well-known/jwks.json \
-            --set oidc.jwksRefreshSecs=300 >/dev/null
+            --set oidc.jwksRefreshSecs=300 \
+            -s templates/bootstrap-job.yaml)"
+          printf "%s\n" "$rendered_secret" | grep -Fq -- '--license-file "/etc/ordinality/license/license.txt"'
+          printf "%s\n" "$rendered_secret" | grep -Fq "secretName: ci-vendor-license"
+          printf "%s\n" "$rendered_secret" | grep -Fq "readOnly: true"
+          rendered_pilot="$(helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.localEvaluationPilot=true \
+            --set oidc.jwksUri=https://idp.example.com/.well-known/jwks.json \
+            --set oidc.jwksRefreshSecs=300 \
+            -s templates/bootstrap-job.yaml)"
+          printf "%s\n" "$rendered_pilot" | grep -Fq -- "--local-evaluation-pilot"
+          if helm template ordinality-ci deploy/helm/ordinality-appliance \
+            --set postgres.password=ci-lint-placeholder \
+            --set license.existingSecret=ci-vendor-license \
+            --set license.localEvaluationPilot=true >/dev/null 2>&1; then
+            echo "Expected conflicting Helm license configuration to fail rendering" >&2
+            exit 1
+          fi
       - name: Build appliance container image
         run: |
           set -euo pipefail
           docker build -f deploy/appliance/Dockerfile -t ordinality-appliance:ci-smoke .
-      - name: Smoke-test compiled appliance binaries
+      - name: Verify appliance OCI metadata and bootstrap contracts
         run: |
           set -euo pipefail
+          actual_license="$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.licenses" }}' ordinality-appliance:ci-smoke)"
+          if [ "$actual_license" != "LicenseRef-Ordinality-Commercial" ]; then
+            echo "Expected org.opencontainers.image.licenses=LicenseRef-Ordinality-Commercial, got: $actual_license" >&2
+            exit 1
+          fi
           docker run --rm --entrypoint /bin/sh ordinality-appliance:ci-smoke -ec '
             for bin in \
               /usr/local/bin/pqvcs-m8-production-service \
@@ -390,6 +426,19 @@ jobs:
               printf "%s\n" "$output"
               printf "%s\n" "$output" | grep -Fq "usage: pqvcs-m8-production-service"
             fi
+            if missing_out="$(/usr/local/bin/pqvcs-appliance bootstrap --output-dir /tmp/ci-bootstrap-missing --skip-db 2>&1)"; then
+              echo "Expected bootstrap without license flags to fail closed" >&2
+              exit 1
+            fi
+            printf "%s\n" "$missing_out"
+            printf "%s\n" "$missing_out" | grep -Fq "ERR_LICENSE_MISSING"
+            /usr/local/bin/pqvcs-appliance bootstrap \
+              --output-dir /tmp/ci-bootstrap-pilot \
+              --skip-db \
+              --local-evaluation-pilot
+            test -s /tmp/ci-bootstrap-pilot/service-config.json
+            test -s /tmp/ci-bootstrap-pilot/license.txt
+            /usr/local/bin/pqvcs-appliance license-status --appliance-dir /tmp/ci-bootstrap-pilot
           '
 
   linux_build:
