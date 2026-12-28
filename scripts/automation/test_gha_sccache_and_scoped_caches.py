@@ -686,6 +686,7 @@ cat "{caches_file.as_posix()}"
             target_ref="refs/heads/main",
             keep=1,
             main_max_age_days=5,
+            buildkit_max_mib=1024,
             pr_states={999: "closed"},
             now=mod.parse_iso_timestamp("2026-12-26T12:00:00Z"),
         )
