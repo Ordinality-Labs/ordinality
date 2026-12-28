@@ -173,7 +173,6 @@ The only commands excluded from `--json` support are:
 - `ord describe`, `ord squash`, `ord split`, and `ord abandon`;
 - `ord file show` (writes raw verified file bytes) and `ord completions` (writes raw shell completion scripts);
 - `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|policy|close>` support `--json`);
-- `ord op restore` (`ord op <log|show|diff>` support `--json`);
 - `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|mapping>` support `--json`);
 - `ord stash push`, `ord stash pop`, and `ord stash drop` (`ord stash [list]` supports `--json`);
 - `ord proof protect` (`ord proof <create|warrant|show|verify>` support `--json`);
@@ -732,7 +731,7 @@ Subcommands:
 - `ord op log [-n <count>] [--json]`: lists signed operations newest first (matching `ord log --ops`). With `--json`, emits an `ordinality.cli.v1` envelope (`"command":"op log"`).
 - `ord op show <op> [--stat] [-p | --patch] [--json]`: resolves `<op>` (an `Op_ID` hex prefix, `<alg>:<hex>` prefix, or `@` for the latest operation) and displays operation metadata, signer or agent run, undone state, second input, Git sync summary, created revisions, working-copy change, branch deltas (added/moved/deleted), optional `--stat` working-copy file changes, and optional `-p` / `--patch` unified diffs. With `--json`, emits `"command":"op show"`.
 - `ord op diff --from <op1> [--to <op2>] [--stat] [-p | --patch] [--json]`: compares the output views of two operations (`--to` defaults to `@`), showing working-copy revision changes, branch deltas, optional `--stat` working-copy file changes, and optional `-p` / `--patch` unified diffs. With `--json`, emits `"command":"op diff"`.
-- `ord op restore <op> [-n | --dry-run] [--force]`: restores the repository view and working copy to `<op>`'s output state as a new signed `op_restore` operation (without deleting later operations). Pass `-n` / `--dry-run` to preview working-copy and branch changes under a read lock, or `--force` to proceed during an active Git operation. (`ord op restore` does not support `--json`.)
+- `ord op restore <op> [-n | --dry-run] [--force] [--json]`: restores the repository view and working copy to `<op>`'s output state as a new signed `op_restore` operation (without deleting later operations). Pass `-n` / `--dry-run` to preview working-copy and branch changes under a read lock, or `--force` to proceed during an active Git operation. With `--json`, emits `"command":"op restore"`.
 
 ### `ord provenance <revset> [--format <text|markdown|json>]`
 
@@ -1154,7 +1153,7 @@ A read-only file is not retried. It becomes pending at once with the reason `rea
 
 Creating a symlink can require a privilege or Developer Mode. If creation fails for lack of privilege, `ord` writes a plain file containing the link target. Snapshot reads that file back as the same symlink, so the tree does not change unless you edit it.
 
-`ord` never writes through a symlink in a parent path. A Windows junction in a parent path is treated the same way. The link itself can be replaced only after its content is stored; the target is never written through it.
+`ord` never writes through a symlink in a parent path. A symlink in a parent path can be replaced only after its target text is stored; the target is never written through it. A Windows junction (or other non-symlink reparse point) is treated as an unsupported entry rather than a symlink: `ord` leaves it untouched at both leaf and parent paths, never reads or writes through it, and records any descendant path blocked by a parent junction as unmaterialized (`path in the way`).
 
 Windows has no executable bit. Snapshot keeps an existing file's kind, file or executable file, from the previous tree. A new file is recorded as a plain file. Checkout writes executable files as plain files on Windows.
 
