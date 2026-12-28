@@ -26,8 +26,7 @@ use crate::publication_pair::PublicationClockPins;
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_foundation::storage::{
-    read_bounded_object, BoundedReadError, BoundedReadOptions, PublishMode, PublishReceipt,
-    StorageFs, StoragePath,
+    BoundedReadError, PublishMode, PublishReceipt, StorageFs, StoragePath,
 };
 use pqvcs_server_foundation::time::TimeIntervalMs;
 use pqvcs_wire::roster_transition::VerifiedRosterEpoch;
@@ -184,10 +183,8 @@ fn read_object<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
 ) -> Result<Vec<u8>, ReconciliationError> {
-    let mut options = BoundedReadOptions::new(8192, Some(MAX_STATE_BYTES));
-    options.clamp_to_adapter_max = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(output.bytes),
+    match storage.read_object_bounded(path, 0, MAX_STATE_BYTES, false) {
+        Ok(bytes) => Ok(bytes),
         Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
             Err(StorageFailure::NotFound.into())
         }

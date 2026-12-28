@@ -1,8 +1,29 @@
-use super::{OutOfRangePolicy, StorageFailure, StorageFs, StoragePath};
+//! Bounded object and tail-read helpers built on [`StorageFs`].
+
+use pqvcs_server_error::error::StorageFailure;
+
+use super::{StorageFs, StoragePath};
+
+/// Default initial chunk size in bytes for the adaptive fallback in
+/// [`StorageFs::read_object_bounded`].
+const DEFAULT_BOUNDED_READ_INITIAL_CHUNK_BYTES: usize = 8192;
 
 /// Threshold at which a fresh `vec![0u8; n]` uses lazy OS zero pages (`mmap`)
 /// on typical system allocators instead of userspace zero-fill.
 const LAZY_ZERO_ESCALATION_THRESHOLD: usize = 128 * 1024;
+
+/// How [`StorageFailure::OutOfRange`] is treated during [`read_bounded_object`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum OutOfRangePolicy {
+    /// Propagate `StorageFailure::OutOfRange` as an error.
+    Error,
+    /// Treat `StorageFailure::OutOfRange` as EOF only after at least one byte
+    /// has been read (`offset != options.start_offset`).
+    EofAfterStart,
+    /// Treat `StorageFailure::OutOfRange` as EOF at any offset.
+    EofAlways,
+}
 
 /// Explicit configuration for [`read_bounded_object`].
 #[doc(hidden)]
@@ -89,6 +110,36 @@ pub enum BoundedReadError {
     },
     /// Underlying storage failure.
     Storage(StorageFailure),
+}
+
+pub(super) fn read_object_bounded_default<S: StorageFs + ?Sized>(
+    storage: &mut S,
+    path: &StoragePath,
+    start_offset: u64,
+    max_bytes: usize,
+    stop_at_limit: bool,
+) -> Result<Vec<u8>, BoundedReadError> {
+    let max_read = storage.max_read_bytes();
+    if max_read == 0 {
+        return Err(BoundedReadError::ZeroReadBound);
+    }
+    if stop_at_limit && max_bytes == 0 {
+        return Ok(Vec::new());
+    }
+    let max_chunk = if stop_at_limit {
+        max_bytes.min(max_read)
+    } else {
+        max_bytes.saturating_add(1).min(max_read)
+    };
+    let chunk_bytes = max_chunk.max(1);
+    let initial_chunk = DEFAULT_BOUNDED_READ_INITIAL_CHUNK_BYTES.min(chunk_bytes);
+    let mut options = BoundedReadOptions::new(chunk_bytes, Some(max_bytes));
+    options.start_offset = start_offset;
+    options.initial_chunk_bytes = Some(initial_chunk);
+    options.clamp_to_adapter_max = true;
+    options.stop_at_limit = stop_at_limit;
+    options.stop_on_short_read = true;
+    read_bounded_object(storage, path, options).map(|output| output.bytes)
 }
 
 /// Reads an object (or bounded prefix/tail) from `storage` using chunked
