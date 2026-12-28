@@ -1557,7 +1557,7 @@ step_rc "cargo clippy" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" 
 # feature-gated targets are added.
 if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (fault-injection)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || local_fg_rc=$?; fi
 if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (no default features)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings || local_fg_rc=$?; fi
-if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-sign https-transport)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || local_fg_rc=$?; fi
+if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-sign https-transport,native-pkcs11)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport,native-pkcs11 --lib --bin pqvcs-sign --test integration -- -D warnings || local_fg_rc=$?; fi
 if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-build-firewall provenance)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance -- -D warnings || local_fg_rc=$?; fi
 
 wait "$local_static_pid" || true
@@ -1590,7 +1590,7 @@ if command -v cargo-nextest >/dev/null 2>&1; then
         step "cargo nextest run (compile only, no default features, lib)" "${nextest[@]}" "${interim_lib[@]}" --lib -E 'test(backend_)'
         step "cargo nextest run (compile only, no default features, integration)" "${nextest[@]}" "${interim_tests[@]}" --test integration --test unit_backend --test backend_integration -E 'test(backend_)'
         step "cargo nextest run (compile only, fault-injection)" "${nextest[@]}" -p pqvcs-cli-core -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
-        step "cargo nextest run (compile only, pqvcs-sign https-transport)" "${nextest[@]}" -p pqvcs-sign --features https-transport --lib --test integration
+        step "cargo nextest run (compile only, pqvcs-sign https-transport,native-pkcs11)" "${nextest[@]}" -p pqvcs-sign --features https-transport,native-pkcs11 --lib --test integration
         step "cargo nextest run (compile only, pqvcs-build-firewall provenance)" "${nextest[@]}" -p pqvcs-build-firewall --features provenance --test integration -E 'test(at_c20_provenance) | test(provenance_bounded_reads)'
     else
         # Extra caller-selected features are outside the canonical qualification matrix.
@@ -1637,7 +1637,7 @@ if command -v cargo-nextest >/dev/null 2>&1; then
             fi
             step "cargo test --doc" run_doctests
         fi
-        step_tests "cargo nextest run (pqvcs-sign https-transport)" "${nextest[@]}" -p pqvcs-sign --features https-transport --lib --test integration
+        step_tests "cargo nextest run (pqvcs-sign https-transport,native-pkcs11)" "${nextest[@]}" -p pqvcs-sign --features https-transport,native-pkcs11 --lib --test integration
         step_tests "cargo nextest run (pqvcs-build-firewall provenance)" "${nextest[@]}" -p pqvcs-build-firewall --features provenance --test integration -E 'test(at_c20_provenance) | test(provenance_bounded_reads)'
         if [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then
             step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"
@@ -1648,7 +1648,7 @@ elif [[ -n "$compile_only" ]]; then
     step "cargo test --no-run (no default features, lib)" cargo test --locked --no-run "${interim_lib[@]}" --lib
     step "cargo test --no-run (no default features, integration)" cargo test --locked --no-run "${interim_tests[@]}" --test integration --test unit_backend --test backend_integration
     step "cargo test --no-run (fault-injection)" cargo test --locked --no-run -p pqvcs-cli-core -p pqvcs-cli --features fault-injection --lib --test fault_integration
-    step "cargo test --no-run (pqvcs-sign https-transport)" cargo test --locked --no-run -p pqvcs-sign --features https-transport --lib --test integration
+    step "cargo test --no-run (pqvcs-sign https-transport,native-pkcs11)" cargo test --locked --no-run -p pqvcs-sign --features https-transport,native-pkcs11 --lib --test integration
     step "cargo test --no-run (pqvcs-build-firewall provenance)" cargo test --locked --no-run -p pqvcs-build-firewall --features provenance --test integration
 else
     printf '\033[33m==> cargo-nextest not found; falling back to cargo test\033[0m\n'
@@ -1656,7 +1656,7 @@ else
     step_tests "cargo test (no default features, lib backend_ tests)" cargo test --locked "${interim_lib[@]}" --lib backend_
     step_tests "cargo test (no default features, integration backend_ tests)" cargo test --locked "${interim_tests[@]}" --test integration --test unit_backend --test backend_integration backend_
     step_tests "cargo test (checkout, bridge and export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env
-    step_tests "cargo test (pqvcs-sign https-transport)" cargo test --locked -p pqvcs-sign --features https-transport --lib --test integration
+    step_tests "cargo test (pqvcs-sign https-transport,native-pkcs11)" cargo test --locked -p pqvcs-sign --features https-transport,native-pkcs11 --lib --test integration
     step_tests "cargo test (pqvcs-build-firewall provenance)" cargo test --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads
 fi
 if [[ -n "$compile_only" ]]; then
