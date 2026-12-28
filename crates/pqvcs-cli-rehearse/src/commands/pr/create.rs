@@ -19,8 +19,8 @@ use super::proof::{
     ProofReceiptSummary,
 };
 use super::stack::{
-    branch_revision_and_description, collect_ordered_stack, git_rev_parse_head, split_description,
-    upsert_stack_section, StackLink,
+    branch_revision_and_description, build_stack_links, collect_ordered_stack, git_rev_parse_head,
+    split_description, upsert_stack_section,
 };
 use super::PrCreateArgs;
 use crate::commands::{open_index_read_only, RunContext};
@@ -395,15 +395,14 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     // Pass 2 (for `--stack`): synchronize base branches, deterministic stack
     // navigation links, and `.ocp` proof summaries across all PRs in bounded parallel.
     if args.stack {
-        let links: Vec<StackLink> = outcomes
-            .iter()
-            .map(|o| StackLink {
-                number: o.number,
-                head_ref: o.head_ref.clone(),
-                base_ref: o.base_ref.clone(),
-                url: o.url.clone(),
-            })
-            .collect();
+        let links = build_stack_links(outcomes.iter().map(|o| {
+            (
+                o.number,
+                o.head_ref.as_str(),
+                o.base_ref.as_str(),
+                o.url.as_str(),
+            )
+        }));
 
         struct PendingEdit {
             outcome_idx: usize,
