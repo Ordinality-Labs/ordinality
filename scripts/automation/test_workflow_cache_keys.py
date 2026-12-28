@@ -17,6 +17,7 @@ try:
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_visual_tool_jobs_reuse_ord_archive_and_cache_builds,
     )
 except ModuleNotFoundError:
     from harness_helpers import (
@@ -32,6 +33,7 @@ except ModuleNotFoundError:
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_visual_tool_jobs_reuse_ord_archive_and_cache_builds,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -318,7 +320,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 14,
+            ".github/workflows/check.yml": 15,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
             ".github/workflows/release.yml": 1,
@@ -958,6 +960,17 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     self.assertIn("shell: cmd", body)
                 else:
                     self.assertNotIn("--max-age-days 1", body)
+
+    def test_visual_tool_jobs_reuse_ord_archive_and_cache_standalone_and_sidecar_builds(
+        self,
+    ) -> None:
+        assert_visual_tool_jobs_reuse_ord_archive_and_cache_builds(
+            self,
+            extract_workflow_job_body,
+            extract_steps,
+            strip_yaml_scalar,
+            CARGO_REGISTRY_CACHE_ACTION,
+        )
 
     def test_release_and_nightly_restore_shared_rust_caches_readonly(self) -> None:
         assert_release_and_nightly_restore_shared_rust_caches_readonly(
