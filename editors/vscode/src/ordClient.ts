@@ -12,13 +12,20 @@ import {
   EnvelopeError,
   EvologData,
   LogData,
+  OpLogData,
+  OpRestoreData,
+  OpShowData,
   ProofShowData,
   RebaseData,
+  RedoData,
+  ResolveApplyData,
   ResolveListData,
+  RestoreData,
   SaveData,
   SquashData,
   StatusData,
   SwitchData,
+  UndoOpData,
   UndoPlanData,
   VerifyData,
 } from "./types";
@@ -380,5 +387,108 @@ export class OrdClient {
       args.push("--dry-run");
     }
     return this.callJson<RebaseData>(args);
+  }
+
+  public undo(options?: { op?: string; dryRun?: boolean }): Promise<UndoOpData> {
+    const args = ["undo"];
+    if (options?.op) {
+      args.push("--op", options.op);
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    return this.callJson<UndoOpData>(args);
+  }
+
+  public redo(options?: { dryRun?: boolean }): Promise<RedoData> {
+    const args = ["redo"];
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    return this.callJson<RedoData>(args);
+  }
+
+  public restore(
+    paths?: string[],
+    options?: { from?: string; dryRun?: boolean }
+  ): Promise<RestoreData> {
+    const args = ["restore"];
+    if (options?.from) {
+      args.push("--from", options.from);
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    if (paths && paths.length > 0) {
+      args.push("--", ...paths);
+    }
+    return this.callJson<RestoreData>(args);
+  }
+
+  public resolveTake(
+    side: string,
+    paths: string[],
+    options?: { revision?: string; dryRun?: boolean }
+  ): Promise<ResolveApplyData> {
+    const args = ["resolve"];
+    if (options?.revision) {
+      args.push("-r", options.revision);
+    }
+    args.push("--take", side);
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    args.push("--", ...paths);
+    return this.callJson<ResolveApplyData>(args);
+  }
+
+  public resolveMarkResolved(
+    paths: string[],
+    options?: { revision?: string; dryRun?: boolean; allowMarkers?: boolean }
+  ): Promise<ResolveApplyData> {
+    const args = ["resolve"];
+    if (options?.revision) {
+      args.push("-r", options.revision);
+    }
+    args.push("--mark-resolved");
+    if (options?.allowMarkers) {
+      args.push("--allow-markers");
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    args.push("--", ...paths);
+    return this.callJson<ResolveApplyData>(args);
+  }
+
+  public opLog(limit = 50): Promise<OpLogData> {
+    return this.callJson<OpLogData>(["op", "log", "-n", String(limit)]);
+  }
+
+  public opShow(
+    op: string,
+    options?: { stat?: boolean; patch?: boolean }
+  ): Promise<OpShowData> {
+    const args = ["op", "show"];
+    if (options?.stat) {
+      args.push("--stat");
+    }
+    if (options?.patch) {
+      args.push("--patch");
+    }
+    args.push("--", op);
+    return this.callJson<OpShowData>(args);
+  }
+
+  public opRestore(
+    op: string,
+    options?: { dryRun?: boolean }
+  ): Promise<OpRestoreData> {
+    const args = ["op", "restore"];
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    args.push("--", op);
+    return this.callJson<OpRestoreData>(args);
   }
 }
