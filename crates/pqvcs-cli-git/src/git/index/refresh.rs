@@ -8,7 +8,7 @@
 //! `git hash-object` calls, recomputing the trailing index checksum instead of
 //! spawning a full-tree `git update-index -q --refresh`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -20,6 +20,7 @@ use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
 use crate::git::config::GitConfig;
 use crate::git::convert::{self, Cleaned};
+use crate::git::export::VerifiedExportStat;
 
 #[cfg(debug_assertions)]
 #[doc(hidden)]
@@ -63,6 +64,7 @@ pub fn refresh_dirc_entries(
     cfg: &GitConfig,
     entries: &mut [DircEntry],
     index_write_time: SystemTime,
+    export_hints: Option<&HashMap<Vec<u8>, VerifiedExportStat>>,
 ) -> TargetedRefresh {
     let mut tracked_attr_dirs = HashSet::new();
     let mut zeroed = Vec::new();
@@ -84,9 +86,14 @@ pub fn refresh_dirc_entries(
         return TargetedRefresh::Unchanged;
     }
 
-    let Some(updates) =
-        compute_zeroed_stat_updates(git, cfg, &tracked_attr_dirs, &zeroed, index_write_time)
-    else {
+    let Some(updates) = compute_zeroed_stat_updates(
+        git,
+        cfg,
+        &tracked_attr_dirs,
+        &zeroed,
+        index_write_time,
+        export_hints,
+    ) else {
         return TargetedRefresh::FallbackToGit;
     };
 
@@ -144,9 +151,14 @@ pub fn refresh_zeroed_entries(
         return TargetedRefresh::Unchanged;
     }
 
-    let Some(updates) =
-        compute_zeroed_stat_updates(git, cfg, &tracked_attr_dirs, &zeroed, index_write_time)
-    else {
+    let Some(updates) = compute_zeroed_stat_updates(
+        git,
+        cfg,
+        &tracked_attr_dirs,
+        &zeroed,
+        index_write_time,
+        None,
+    ) else {
         return TargetedRefresh::FallbackToGit;
     };
     drop(zeroed);
@@ -182,6 +194,7 @@ fn compute_zeroed_stat_updates(
     tracked_attr_dirs: &HashSet<Vec<u8>>,
     zeroed: &[ZeroedTarget<'_>],
     index_write_time: SystemTime,
+    export_hints: Option<&HashMap<Vec<u8>, VerifiedExportStat>>,
 ) -> Option<Vec<(usize, StatFields)>> {
     let index_write_sec = system_time_to_u32_secs(index_write_time);
 
@@ -237,6 +250,16 @@ fn compute_zeroed_stat_updates(
                     if is_exec != (entry.mode == 0o100755) {
                         continue;
                     }
+                }
+                if let Some(hint) = export_hints.and_then(|hints| hints.get(entry.path))
+                    && hint.mode == entry.mode
+                    && hint.oid.bytes() == entry.oid
+                    && let Some(mut stat) = StatFields::from_metadata(&meta)
+                    && stat == hint.stat
+                {
+                    stat.smudge_if_racy(index_write_sec);
+                    updates.push((entry.slot, stat));
+                    continue;
                 }
                 if convert::asks_git(path_attrs) {
                     delegated_candidates.push((entry, wt_path, meta));
