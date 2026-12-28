@@ -122,10 +122,12 @@ fn squash_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !ctx.is_interactive(is_terminal) {
-        return Err(CliError::Editor(
-            "ord squash -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive_patch(
+            "ord squash",
+            is_terminal,
+            "omit '-p'/'--patch' or pass explicit file paths to squash non-interactively",
+        )?;
     }
 
     let interactive = if args.patch {
@@ -362,6 +364,7 @@ fn compute_squash(
     let dest_change = load_change_cached(store, &dest_id, &mut changes)?.clone();
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     ensure_no_existing_conflicts(&mut cache, &source_id, &source_change, active_wc, "squash")?;
     ensure_no_existing_conflicts(&mut cache, &dest_id, &dest_change, active_wc, "squash into")?;
 
@@ -398,15 +401,26 @@ fn compute_squash(
                         .to_owned(),
                 ));
             }
-            let squashed =
-                materialize_selected_tree(store, hash_alg, &source_parent_tree, selection)?;
+            let squashed = materialize_selected_tree(
+                &mut cache,
+                store,
+                hash_alg,
+                &source_parent_tree,
+                selection,
+            )?;
             if squashed == source_parent_tree {
                 return Err(CliError::Integrate(
                     "no hunks selected to squash".to_owned(),
                 ));
             }
-            let remaining =
-                materialize_remaining_tree(store, hash_alg, &source_change.tree, selection)?;
+            let remaining = materialize_remaining_tree(
+                &mut cache,
+                store,
+                hash_alg,
+                &source_change.tree,
+                selection,
+            )?;
+            cache.persist_local_stats(repo);
             let drop_src = remaining == source_parent_tree;
             (squashed, remaining, drop_src)
         } else if repo_paths.is_empty() {

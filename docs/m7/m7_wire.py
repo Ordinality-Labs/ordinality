@@ -8,8 +8,8 @@ or checked through the M4 AWS-LC primitive boundary by the generator/tests.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 
 def sha384(data: bytes) -> bytes:
@@ -92,7 +92,7 @@ class Reader:
         self.data = data
         self.pos = 0
 
-    def take(self, count: int, what: str = "bytes") -> Tuple[bytes, int]:
+    def take(self, count: int, what: str = "bytes") -> tuple[bytes, int]:
         start = self.pos
         end = start + count
         if end > len(self.data):
@@ -107,28 +107,28 @@ class Reader:
             raise WireError("UnknownRecord", start, "tag")
         return start
 
-    def u32(self) -> Tuple[int, int]:
+    def u32(self) -> tuple[int, int]:
         raw, start = self.take(4, "u32")
         return int.from_bytes(raw, "big"), start
 
-    def u64(self) -> Tuple[int, int]:
+    def u64(self) -> tuple[int, int]:
         raw, start = self.take(8, "u64")
         return int.from_bytes(raw, "big"), start
 
-    def b(self, maximum: int = 0xFFFFFFFF) -> Tuple[bytes, int, int]:
+    def b(self, maximum: int = 0xFFFFFFFF) -> tuple[bytes, int, int]:
         length, len_at = self.u32()
         if length > maximum:
             raise WireError("ResourceLimit", len_at, "length")
         raw, data_at = self.take(length, "B")
         return raw, len_at, data_at
 
-    def d(self) -> Tuple[bytes, int]:
+    def d(self) -> tuple[bytes, int]:
         raw, _, data_at = self.b()
         if len(raw) != 16:
             raise WireError("InvalidValue", data_at, "D length")
         return raw, data_at
 
-    def k(self) -> Tuple[bytes, int]:
+    def k(self) -> tuple[bytes, int]:
         raw, _, data_at = self.b()
         if len(raw) != 48:
             raise WireError("InvalidValue", data_at, "K length")
@@ -155,8 +155,8 @@ def decode_signed_header(reader: Reader) -> Mapping[str, object]:
     profile, _, profile_at = reader.b()
     algorithm, _, algorithm_at = reader.b()
     count, count_at = reader.u32()
-    key_ids: List[bytes] = []
-    key_offsets: List[int] = []
+    key_ids: list[bytes] = []
+    key_offsets: list[int] = []
     expected_count = 1 if algorithm == ALG_STRICT else 2
     expected_profile = PROFILE_STRICT if algorithm == ALG_STRICT else PROFILE_DEFAULT
     if algorithm not in {ALG_STRICT, ALG_COMPOSITE} or profile != expected_profile or count != expected_count:
@@ -810,7 +810,7 @@ def encode_evidence_descriptor(
     if len(normalized) != len({(x[0], x[1]) for x in normalized}):
         raise ValueError("duplicate evidence kind/index")
     normalized.sort(key=lambda x: (x[0], x[1]))
-    by_kind: Dict[int, List[int]] = {}
+    by_kind: dict[int, list[int]] = {}
     for kind, index, _, _ in normalized:
         by_kind.setdefault(kind, []).append(index)
     if any(indices != list(range(len(indices))) for indices in by_kind.values()):
@@ -959,7 +959,7 @@ def encode_pcc_payload(kind: int, payload: bytes) -> bytes:
     return payload
 
 
-def decode_list_payload(payload: bytes) -> List[bytes]:
+def decode_list_payload(payload: bytes) -> list[bytes]:
     r = Reader(payload)
     count, _ = r.u32()
     out = []
@@ -1085,7 +1085,7 @@ def encode_reconciliation_state(
     *,
     roster_digest: bytes,
     roster_epoch: int,
-    operators: List[bytes],
+    operators: list[bytes],
     origin: bytes,
     git_evidence: bytes,
     tree_size: int,
@@ -1204,7 +1204,7 @@ def encode_reconciliation_state(
         out += d16(operator)
     return bytes(out)
 
-def make_protected_v2(v1_bytes: bytes, descriptor: bytes, required: bool, strict: bool, reconciliation: bytes = b"") -> Tuple[bytes, Mapping[str, bytes]]:
+def make_protected_v2(v1_bytes: bytes, descriptor: bytes, required: bool, strict: bool, reconciliation: bytes = b"") -> tuple[bytes, Mapping[str, bytes]]:
     parsed = split_pcc(v1_bytes)
     if parsed["tag"] != CHANGE_PROOF_V1:
         raise ValueError("source is not change-proof/v1")

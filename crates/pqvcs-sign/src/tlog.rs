@@ -21,7 +21,7 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::https::https_post_json_utf8;
 use crate::json::{parse_json, Json, JsonValue};
-use crate::keys::{create_temp, sync_dir};
+use crate::keys::create_temp;
 use crate::regular_file::open_regular_file;
 use crate::verify::{parse_key_id, BatchVerifyCache, CheckpointCacheKey};
 
@@ -242,23 +242,6 @@ pub(crate) fn write_tlog_proof_atomic_nosync(
     if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&tmp, out_path) {
         let _ = fs::remove_file(&tmp);
         return Err(ToolError::Io {
-            path: out_path.to_path_buf(),
-            source,
-        });
-    }
-    Ok(())
-}
-
-/// Atomically writes a transparency log proof JSON document to `out_path`.
-#[allow(dead_code)]
-pub(crate) fn write_tlog_proof_atomic(out_path: &Path, json_text: &str) -> Result<(), ToolError> {
-    write_tlog_proof_atomic_nosync(out_path, json_text)?;
-    let dir = out_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if let Err(source) = sync_dir(dir) {
-        return Err(ToolError::PublicationUncertain {
             path: out_path.to_path_buf(),
             source,
         });

@@ -618,14 +618,14 @@ run_privacy_guard_cmd() {
 }
 
 run_naming_guard_cmd() {
-    if [ "$privacy_fail_open" = "true" ] \
-        || [ -z "$privacy_ranges" ] \
-        || [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
-        || [ "$naming_full" = "true" ]; then
+    if [ "$privacy_fail_open" = "true" ] || [ -z "$privacy_ranges" ]; then
         without_hook_git_environment "$python_bin" scripts/naming-guard.py --strict-baseline
         return
     fi
     set --
+    if [ "${ORD_FULL_PREPUSH:-0}" = "1" ] || [ "$naming_full" = "true" ]; then
+        set -- --strict-baseline
+    fi
     for rev_range in $privacy_ranges; do
         set -- "$@" --rev-range "$rev_range"
     done

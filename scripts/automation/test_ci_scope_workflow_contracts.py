@@ -934,7 +934,6 @@ class CiScopeWorkflowContractsTest(
             "check (macos build)",
             "check (macos clippy)",
             "check (macos shard 1)",
-            "check (macos extra checks)",
             "check (macos FaultInjection)",
             "check (macos NoDefaultBackend)",
             "check (macos apple silicon)",
