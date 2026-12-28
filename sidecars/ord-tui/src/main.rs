@@ -98,8 +98,9 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new(client, args.proof);
 
     while !app.should_quit {
+        app.poll_worker();
         terminal.draw(|frame| ui::draw(frame, &app))?;
-        if event::poll(Duration::from_millis(200))?
+        if event::poll(Duration::from_millis(50))?
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {

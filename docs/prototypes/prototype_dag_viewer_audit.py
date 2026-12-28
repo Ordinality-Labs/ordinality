@@ -1,0 +1,255 @@
+"""CI audit checks for the shipped offline HTML DAG viewer (`ord log --format html`).
+
+Validates `crates/pqvcs-cli-inspect/src/commands/log_export_html/assets.rs` and
+`crates/pqvcs-cli-inspect/src/commands/log_export_html.rs` against:
+  - Zero decorative clutter (`SUITE_CLUTTER_PATTERNS`) and zero translucent `rgba()`.
+  - Flat Cobalt `#2151DA` token parity and zero off-brand indigo `#4f46e5`.
+  - WCAG 2.2 AA contrast (`>= 4.5:1` text, `>= 3.0:1` interactive borders) in light & dark themes.
+  - Explicit `:focus-visible` focus rings and zero `outline: none` suppression.
+  - Ready-to-copy `ord` CLI action previews in the detail sidebar.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DAG_VIEWER_ASSETS_RS = (
+    REPO_ROOT / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "log_export_html" / "assets.rs"
+)
+DAG_VIEWER_HTML_RS = (
+    REPO_ROOT / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "log_export_html.rs"
+)
+
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_LIGHT_ROOT_RE = re.compile(r"(?<![a-zA-Z0-9_\]])(?<!:not\()\:root\s*\{([^}]*)\}", re.DOTALL)
+_DARK_ROOT_RE = re.compile(r':root\[data-theme="dark"\]\s*\{([^}]*)\}', re.DOTALL)
+_CUSTOM_PROP_RE = re.compile(r"(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);")
+_VAR_REF_RE = re.compile(r"^var\(\s*(--[a-zA-Z0-9-]+)\s*\)$")
+_HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_RGBA_RE = re.compile(r"\brgba\s*\(", re.IGNORECASE)
+_OUTLINE_NONE_RE = re.compile(r"\boutline\s*:\s*(?:none|0)\b", re.IGNORECASE)
+_OFFBRAND_INDIGO_RE = re.compile(r"#4f46e5\b", re.IGNORECASE)
+
+_REQUIRED_FOCUS_MARKERS = (
+    ".dag-node:focus-visible",
+    ".controls button:focus-visible",
+    ".copy-btn:focus-visible",
+    ".parent-btn:focus-visible",
+    ".cli-copy-btn:focus-visible",
+)
+
+_REQUIRED_CLI_ACTION_MARKERS = (
+    "'ord diff -r '",
+    "'ord evolog -r '",
+    "'ord rebase -s '",
+    "'ord proof show '",
+    "'ord undo --run '",
+)
+
+_WCAG_TEXT = 4.5
+_WCAG_NON_TEXT = 3.0
+
+DAG_VIEWER_CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
+    ("--text", "--bg", _WCAG_TEXT),
+    ("--text", "--surface", _WCAG_TEXT),
+    ("--text", "--surface-subtle", _WCAG_TEXT),
+    ("--text", "--card-bg", _WCAG_TEXT),
+    ("--text", "--card-selected-bg", _WCAG_TEXT),
+    ("--desc-text", "--card-bg", _WCAG_TEXT),
+    ("--desc-text", "--card-selected-bg", _WCAG_TEXT),
+    ("--desc-empty", "--card-bg", _WCAG_TEXT),
+    ("--desc-empty", "--card-selected-bg", _WCAG_TEXT),
+    ("--muted", "--surface", _WCAG_TEXT),
+    ("--muted", "--surface-subtle", _WCAG_TEXT),
+    ("--muted", "--card-bg", _WCAG_TEXT),
+    ("--muted", "--card-selected-bg", _WCAG_TEXT),
+    ("--accent", "--surface", _WCAG_TEXT),
+    ("--accent", "--card-selected-bg", _WCAG_TEXT),
+    ("--ref-conflict", "--card-bg", _WCAG_TEXT),
+    ("--ref-conflict", "--card-selected-bg", _WCAG_TEXT),
+    ("--ref-default", "--card-bg", _WCAG_TEXT),
+    ("--ref-default", "--card-selected-bg", _WCAG_TEXT),
+    ("--badge-wc-fg", "--badge-wc-bg", _WCAG_TEXT),
+    ("--badge-conflict-fg", "--badge-conflict-bg", _WCAG_TEXT),
+    ("--badge-agent-fg", "--badge-agent-bg", _WCAG_TEXT),
+    ("--badge-regular-fg", "--badge-regular-bg", _WCAG_TEXT),
+    ("--badge-branch-fg", "--badge-branch-bg", _WCAG_TEXT),
+    ("--badge-tag-fg", "--badge-tag-bg", _WCAG_TEXT),
+    ("--badge-remote-fg", "--badge-remote-bg", _WCAG_TEXT),
+    ("--copied-fg", "--copied-bg", _WCAG_TEXT),
+    ("--control-border", "--surface", _WCAG_NON_TEXT),
+    ("--control-border", "--bg", _WCAG_NON_TEXT),
+    ("--control-border", "--surface-subtle", _WCAG_NON_TEXT),
+    ("--card-border-regular", "--bg", _WCAG_NON_TEXT),
+    ("--card-border-regular", "--card-bg", _WCAG_NON_TEXT),
+    ("--card-border-wc", "--bg", _WCAG_NON_TEXT),
+    ("--card-border-conflict", "--bg", _WCAG_NON_TEXT),
+    ("--card-border-agent", "--bg", _WCAG_NON_TEXT),
+    ("--accent", "--bg", _WCAG_NON_TEXT),
+    ("--accent", "--card-bg", _WCAG_NON_TEXT),
+)
+
+
+def _extract_rust_const(source: str, name: str) -> str:
+    pattern = re.compile(rf'const\s+{name}\s*:\s*&str\s*=\s*r#"(.*?)"#;', re.DOTALL)
+    match = pattern.search(source)
+    return match.group(1) if match else ""
+
+
+def _parse_tokens(css_text: str, block_re: re.Pattern[str]) -> dict[str, str]:
+    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    tokens: dict[str, str] = {}
+    for block in block_re.findall(cleaned):
+        for prop_name, prop_val in _CUSTOM_PROP_RE.findall(block):
+            tokens[prop_name.strip()] = prop_val.strip()
+    return tokens
+
+
+def _resolve_hex(name: str, tokens: dict[str, str], seen: set[str] | None = None) -> str | None:
+    visited = set() if seen is None else set(seen)
+    if name in visited or name not in tokens:
+        return None
+    visited.add(name)
+    raw = tokens[name].strip()
+    var_match = _VAR_REF_RE.match(raw)
+    if var_match:
+        return _resolve_hex(var_match.group(1), tokens, visited)
+    hex_match = _HEX_COLOR_RE.match(raw)
+    if not hex_match:
+        return None
+    digits = hex_match.group(1)
+    if len(digits) == 3:
+        digits = "".join(ch * 2 for ch in digits)
+    return f"#{digits.upper()}"
+
+
+def _luminance(hex_color: str) -> float:
+    digits = hex_color.lstrip("#")
+    r, g, b = (int(digits[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+    def lin(c: float) -> float:
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def _contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    l1, l2 = _luminance(fg_hex), _luminance(bg_hex)
+    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def audit_html_dag_viewer(
+    clutter_patterns: tuple[tuple[str, re.Pattern[str]], ...],
+    assets_rs: Path = DAG_VIEWER_ASSETS_RS,
+    html_rs: Path = DAG_VIEWER_HTML_RS,
+) -> dict[str, object]:
+    """Audit shipped HTML DAG viewer sources for flat tokens, contrast, focus, and CLI actions."""
+    clutter_hits: list[dict[str, object]] = []
+    rgba_hits: list[dict[str, object]] = []
+    focus_errors: list[str] = []
+    contrast_errors: list[str] = []
+    token_errors: list[str] = []
+
+    if not assets_rs.exists():
+        token_errors.append(f"missing HTML DAG viewer assets file: {assets_rs}")
+    if not html_rs.exists():
+        token_errors.append(f"missing HTML DAG viewer source file: {html_rs}")
+    if token_errors:
+        return {
+            "passed": False,
+            "clutter_count": 0,
+            "clutter_hits": clutter_hits,
+            "rgba_count": 0,
+            "rgba_hits": rgba_hits,
+            "focus_error_count": 0,
+            "focus_errors": focus_errors,
+            "contrast_error_count": 0,
+            "contrast_errors": contrast_errors,
+            "token_error_count": len(token_errors),
+            "token_errors": token_errors,
+        }
+
+    assets_text = assets_rs.read_text(encoding="utf-8")
+    html_text = html_rs.read_text(encoding="utf-8")
+
+    for label, text in (("log_export_html/assets.rs", assets_text), ("log_export_html.rs", html_text)):
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in clutter_patterns:
+                if pattern.search(line):
+                    clutter_hits.append({"file": label, "line": line_no, "rule": rule})
+            if _OFFBRAND_INDIGO_RE.search(line):
+                token_errors.append(f"{label}:{line_no}: off-brand indigo #4f46e5 found")
+
+    css_text = _extract_rust_const(assets_text, "CSS")
+    js_text = _extract_rust_const(assets_text, "JS")
+
+    if not css_text:
+        token_errors.append("log_export_html/assets.rs: missing CSS constant")
+    if not js_text:
+        token_errors.append("log_export_html/assets.rs: missing JS constant")
+
+    for line_no, line in enumerate(css_text.splitlines(), start=1):
+        if _RGBA_RE.search(line):
+            rgba_hits.append({"file": "log_export_html/assets.rs", "line": line_no, "rule": "css_rgba"})
+        if _OUTLINE_NONE_RE.search(line):
+            focus_errors.append(f"log_export_html/assets.rs:CSS:{line_no}: outline suppression found")
+
+    for marker in _REQUIRED_FOCUS_MARKERS:
+        if marker not in css_text:
+            focus_errors.append(f"log_export_html/assets.rs: missing :focus-visible rule '{marker}'")
+
+    if "--target-size-min: 24px" not in css_text:
+        token_errors.append("log_export_html/assets.rs: missing '--target-size-min: 24px'")
+
+    for marker in _REQUIRED_CLI_ACTION_MARKERS:
+        if marker not in js_text:
+            token_errors.append(f"log_export_html/assets.rs: missing CLI action preview {marker}")
+
+    light_tokens = _parse_tokens(css_text, _LIGHT_ROOT_RE)
+    dark_tokens = {**light_tokens, **_parse_tokens(css_text, _DARK_ROOT_RE)}
+
+    light_accent = _resolve_hex("--accent", light_tokens)
+    if light_accent != "#2151DA":
+        token_errors.append(
+            f"log_export_html/assets.rs: light --accent must resolve to #2151DA, got {light_accent}"
+        )
+
+    for theme_name, theme_tokens in (("light", light_tokens), ("dark", dark_tokens)):
+        for fg_tok, bg_tok, min_ratio in DAG_VIEWER_CONTRAST_PAIRS:
+            fg_hex = _resolve_hex(fg_tok, theme_tokens)
+            bg_hex = _resolve_hex(bg_tok, theme_tokens)
+            if fg_hex is None or bg_hex is None:
+                contrast_errors.append(
+                    f"log_export_html/assets.rs ({theme_name}): unresolved token in ({fg_tok}, {bg_tok})"
+                )
+                continue
+            ratio = _contrast_ratio(fg_hex, bg_hex)
+            if ratio < min_ratio:
+                contrast_errors.append(
+                    f"log_export_html/assets.rs ({theme_name}): contrast {ratio:.2f}:1 < {min_ratio:.1f}:1 "
+                    f"for {fg_tok} ({fg_hex}) on {bg_tok} ({bg_hex})"
+                )
+
+    passed = (
+        len(clutter_hits) == 0
+        and len(rgba_hits) == 0
+        and len(focus_errors) == 0
+        and len(contrast_errors) == 0
+        and len(token_errors) == 0
+    )
+    return {
+        "passed": passed,
+        "clutter_count": len(clutter_hits),
+        "clutter_hits": clutter_hits,
+        "rgba_count": len(rgba_hits),
+        "rgba_hits": rgba_hits,
+        "focus_error_count": len(focus_errors),
+        "focus_errors": focus_errors,
+        "contrast_error_count": len(contrast_errors),
+        "contrast_errors": contrast_errors,
+        "token_error_count": len(token_errors),
+        "token_errors": token_errors,
+    }

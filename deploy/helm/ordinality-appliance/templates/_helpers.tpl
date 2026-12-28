@@ -59,3 +59,21 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s-state" (include "ordinality-appliance.fullname" .) -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "ordinality-appliance.licenseSecretName" -}}
+{{- ((.Values.license).existingSecret | default "" | toString | trim) -}}
+{{- end -}}
+
+{{- define "ordinality-appliance.licenseFilePath" -}}
+{{- $mountPath := (((.Values.license).mountPath | default "/etc/ordinality/license") | toString | trimSuffix "/") -}}
+{{- $secretKey := (((.Values.license).secretKey | default "license.txt") | toString | trim) -}}
+{{- printf "%s/%s" $mountPath (default "license.txt" $secretKey) -}}
+{{- end -}}
+
+{{- define "ordinality-appliance.validateLicense" -}}
+{{- $secretName := include "ordinality-appliance.licenseSecretName" . -}}
+{{- $pilot := (.Values.license).localEvaluationPilot | default false -}}
+{{- if and $secretName $pilot -}}
+{{- fail "license.existingSecret and license.localEvaluationPilot cannot both be set; choose either a vendor-signed license secret or non-production local evaluation pilot mode" -}}
+{{- end -}}
+{{- end -}}

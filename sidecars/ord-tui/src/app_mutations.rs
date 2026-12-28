@@ -2,7 +2,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::{App, Tab};
+use crate::app::{App, Tab, TabLoadState};
 use crate::client::SwitchOptions;
 use crate::modal::{
     ActiveModal, ConfirmAction, ConfirmModal, PickerAction, PickerItem, PickerModal, PromptAction,
@@ -63,36 +63,6 @@ impl App {
         }
     }
 
-    /// Triggers a read-only dry-run preview for `ord undo --run <selected>`.
-    pub fn preview_undo_selected_run(&mut self) {
-        let Some(run) = self.agents.runs.get(self.agent_selected) else {
-            self.set_info("no agent run selected");
-            return;
-        };
-        let run_id = run.run_id.clone();
-        match self.client.undo_run_dry_run(&run_id) {
-            Ok(plan) => {
-                let mut lines = Vec::new();
-                if plan.noop || plan.plans.is_empty() {
-                    lines.push("Nothing to undo for this run.".to_owned());
-                } else {
-                    lines.push("Planned file actions:".to_owned());
-                    append_file_plan_lines(&mut lines, &plan.plans);
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Selective Agent Run Undo ".to_owned(),
-                    header: format!("Dry-Run Preview: ord undo --run {run_id}"),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord undo --run --yes --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    action: ConfirmAction::AgentUndo { run_id, plan },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
-    }
-
     pub(crate) fn open_save_prompt(&mut self) {
         self.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
             title: " Save Working Copy ".to_owned(),
@@ -106,7 +76,7 @@ impl App {
     pub(crate) fn open_describe_prompt(&mut self) {
         let (revision, prompt) = match self.active_tab {
             Tab::Log => {
-                let Some(rev) = self.log.revisions.get(self.log_selected) else {
+                let Some(rev) = self.selected_log_revision() else {
                     self.set_info("no revision selected");
                     return;
                 };
@@ -129,7 +99,7 @@ impl App {
 
     pub(crate) fn open_branch_create_prompt(&mut self) {
         let (revision, prompt) = if self.active_tab == Tab::Log {
-            if let Some(rev) = self.log.revisions.get(self.log_selected) {
+            if let Some(rev) = self.selected_log_revision() {
                 let short = short_id(&rev.revision, 12);
                 (
                     Some(rev.revision.clone()),
@@ -231,7 +201,7 @@ impl App {
     }
 
     pub(crate) fn open_squash_prompt(&mut self) {
-        let Some(rev) = self.log.revisions.get(self.log_selected) else {
+        let Some(rev) = self.selected_log_revision() else {
             self.set_info("no revision selected to squash");
             return;
         };
@@ -248,7 +218,7 @@ impl App {
     }
 
     pub(crate) fn open_rebase_prompt(&mut self) {
-        let Some(rev) = self.log.revisions.get(self.log_selected) else {
+        let Some(rev) = self.selected_log_revision() else {
             self.set_info("no revision selected to rebase");
             return;
         };
@@ -265,7 +235,7 @@ impl App {
     }
 
     pub(crate) fn preview_restore_selected_status(&mut self) {
-        let Some(change) = self.status.changes.get(self.status_selected) else {
+        let Some(change) = self.selected_status_change() else {
             self.set_info("no modified file selected to restore");
             return;
         };
@@ -294,7 +264,7 @@ impl App {
     }
 
     pub(crate) fn open_resolve_take_picker(&mut self) {
-        let Some(conflict) = self.conflicts.conflicts.get(self.conflict_selected) else {
+        let Some(conflict) = self.selected_conflict() else {
             self.set_info("no active conflict selected");
             return;
         };
@@ -326,7 +296,7 @@ impl App {
     }
 
     pub(crate) fn preview_resolve_mark_resolved(&mut self) {
-        let Some(conflict) = self.conflicts.conflicts.get(self.conflict_selected) else {
+        let Some(conflict) = self.selected_conflict() else {
             self.set_info("no active conflict selected");
             return;
         };
@@ -613,6 +583,9 @@ impl App {
                             crate::graph::render_graph_prefixes(&data.revisions);
                         self.log = data;
                         self.log_selected = 0;
+                        self.log_scroll = 0;
+                        self.tab_states[Tab::Log.index()] = TabLoadState::Loaded;
+                        self.loaded_tabs[Tab::Log.index()] = true;
                         match next_filter {
                             Some(expr) => self.set_info(format!("log filtered by revset: {expr}")),
                             None => self.set_info("cleared log revset filter (showing --all)"),
@@ -716,17 +689,7 @@ impl App {
                     self.set_info(format!("nothing to undo for run {run_id}"));
                     return;
                 }
-                match self.client.undo_run_confirm(&run_id) {
-                    Ok(result) => {
-                        let op = result.op_id.as_deref().unwrap_or("-");
-                        self.refresh_all();
-                        self.set_info(format!(
-                            "undid agent run {run_id} (op {})",
-                            short_id(op, 12)
-                        ));
-                    }
-                    Err(err) => self.set_active_error(&err),
-                }
+                self.dispatch_undo_run_confirm(run_id);
             }
             ConfirmAction::Restore { path } => {
                 match self.client.restore(Some(&path), None, false) {
@@ -860,7 +823,7 @@ impl App {
 
     /// Runs `ord abandon --dry-run --json` for the selected Log revision and opens confirmation modal.
     pub(crate) fn preview_abandon_selected(&mut self) {
-        let Some(rev) = self.log.revisions.get(self.log_selected) else {
+        let Some(rev) = self.selected_log_revision() else {
             self.set_info("no revision selected to abandon");
             return;
         };

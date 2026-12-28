@@ -21,7 +21,8 @@ COPY sidecars/ord-tui ./sidecars/ord-tui
 
 ARG ORD_OFFLINE_ONLY=false
 
-RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" \
+RUN AWS_LC_SYS_SMALL=1 \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" \
     bash -euo pipefail -c ' \
         if [ "${ORD_OFFLINE_ONLY}" = "true" ]; then \
@@ -30,15 +31,15 @@ RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-rel
             sign_json="$(target/release-dist/pqvcs-sign --version --json)"; \
             printf "%s\n" "$sign_json"; \
             printf "%s\n" "$sign_json" | grep -Fq "\"https_transport\":false" || { echo "Expected https_transport:false for ORD_OFFLINE_ONLY=true" >&2; exit 1; }; \
-            ord_limit=14680064; \
-            sign_limit=4456448; \
+            ord_limit=13631488; \
+            sign_limit=3145728; \
         else \
             cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport; \
             sign_json="$(target/release-dist/pqvcs-sign --version --json)"; \
             printf "%s\n" "$sign_json"; \
             printf "%s\n" "$sign_json" | grep -Fq "\"https_transport\":true" || { echo "Expected https_transport:true for standard container build" >&2; exit 1; }; \
-            ord_limit=15728640; \
-            sign_limit=5505024; \
+            ord_limit=14680064; \
+            sign_limit=4194304; \
         fi; \
         for bin in target/release-dist/ord target/release-dist/pqvcs-sign; do \
             dyn="$(readelf -d "$bin")"; \

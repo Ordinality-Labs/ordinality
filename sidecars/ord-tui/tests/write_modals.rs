@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
@@ -154,6 +155,7 @@ fn abandon_modal_dry_run_cancel_confirm_and_ctrl_c_quit() {
     let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
     app.select_tab(Tab::Log);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
 
     let abandon_idx = app
         .log
@@ -172,7 +174,8 @@ fn abandon_modal_dry_run_cancel_confirm_and_ctrl_c_quit() {
     // Press Esc to cancel — revision must remain in log.
     app.handle_key(key(KeyCode::Esc));
     assert!(app.modal.is_none());
-    app.refresh_log();
+    app.refresh_tab(Tab::Log);
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app
         .log
         .revisions
@@ -189,6 +192,7 @@ fn abandon_modal_dry_run_cancel_confirm_and_ctrl_c_quit() {
     app.handle_key(key(KeyCode::Char('A')));
     app.handle_key(key(KeyCode::Char('y')));
     assert!(app.modal.is_none());
+    assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(app
         .banner
         .as_ref()

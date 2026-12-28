@@ -61,9 +61,13 @@ cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- -C /path/to/repo --ord-
 
 | Key | Action |
 | --- | --- |
-| `1`–`8`, `Tab`, `Shift+Tab` | Switch views (Status, Log, Diff, Blame, Evolog, Conflicts, Agents, Proof/Waves) |
-| `j` / `k` / `Up` / `Down` | Move selection |
-| `PgUp` / `PgDn` | Scroll diff, blame, or proof/waves pane |
+| `1`–`8`, `[`, `]` | Switch views (Status, Log, Diff, Blame, Evolog, Conflicts, Agents, Proof/Waves); tabs load lazily on first visit |
+| `Tab` / `Shift+Tab` | Toggle focus between left and right panes in split views |
+| `j` / `k` / `Up` / `Down` | Move selection or scroll the focused detail pane |
+| `g` / `G` | Jump to top / bottom of the focused list or detail pane |
+| `Ctrl+d` / `Ctrl+u` | Scroll half a page down / up in the focused pane |
+| `PgUp` / `PgDn` | Scroll detail pane by 10 lines |
+| `/` (non-Log list tabs) / `f` | Incremental case-insensitive filter for the active list (`Enter` keeps filter, `Esc` clears) |
 | `Enter` | Inspect diff for selected file or revision |
 | `b` (Status tab) | Open Blame for selected file |
 | `e` (Log tab) | Open Evolution Log for selected revision |
@@ -81,7 +85,6 @@ cargo run --manifest-path sidecars/ord-tui/Cargo.toml -- -C /path/to/repo --ord-
 | `m` (Conflicts tab) | Dry-run preview and confirm `ord resolve --mark-resolved` for selected path |
 | `u` (Agents tab) | Dry-run preview of `ord undo --run <id>` |
 | `u` (other tabs) / `U` | Dry-run preview of `ord undo` / `ord redo` |
-| `r` | Refresh active view |
-| `?` | Toggle help overlay |
-| `Esc` | Cancel any active modal without changing the repository |
-| `q` / `Ctrl+C` | Quit |
+| `r` | Refresh active tab in the background and mark other tabs dirty |
+| `?` / `Esc` | Toggle help overlay / cancel modal without mutating repo / clear active filter |
+| `q` / `Ctrl+c` | Quit (`Ctrl+c` exits cleanly from all modes and modals) |
