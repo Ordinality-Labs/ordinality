@@ -964,5 +964,4 @@ fn short_hex(hex_str: &str) -> &str {
 }
 
 #[cfg(test)]
-#[path = "repair_confirm_tests.rs"]
 mod confirm_tests;

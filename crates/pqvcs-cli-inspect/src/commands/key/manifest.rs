@@ -408,5 +408,4 @@ fn confirm_key_import_with_terminal(
 }
 
 #[cfg(test)]
-#[path = "manifest_confirm_tests.rs"]
 mod confirm_tests;

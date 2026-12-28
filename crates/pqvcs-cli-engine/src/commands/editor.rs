@@ -766,5 +766,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "editor_guard_tests.rs"]
 mod guard_tests;
