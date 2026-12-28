@@ -319,6 +319,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             with self.subTest(fail_open=label):
                 out = self.run_gha_mode(repo, env_overrides, mode="check", include_metadata=True)
                 self.assertEqual(out["automation"], "true")
+                self.assertEqual(out["automation_modules"], "all")
                 self.assertEqual(out["m8_lab"], "true")
                 self.assertEqual(out["linux_rust"], "true")
 
@@ -334,6 +335,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         for omitted_step in ("Test worker helpers", "Test M8 lab harness", "Check M4 review risks"):
             self.assertNotIn(omitted_step, scope_body, f"scope must not run {omitted_step!r}")
         self.assertIn("automation: ${{ steps.scope.outputs.automation }}", scope_body)
+        self.assertIn("automation_modules: ${{ steps.scope.outputs.automation_modules }}", scope_body)
         self.assertIn("m8_lab: ${{ steps.scope.outputs.m8_lab }}", scope_body)
         self.assertIn("fetch-depth: 0", scope_body)
         self.assertIn("filter: blob:none", scope_body)
@@ -370,13 +372,16 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         worker_lines = auto_step_lines("Test worker helpers")
         self.assertIn("if: needs.scope.outputs.automation == 'true'", worker_lines)
-        self.assertIn("AUTOMATION_EVENT_NAME: ${{ github.event_name }}", worker_lines)
-        self.assertIn('if [[ "$AUTOMATION_EVENT_NAME" == "pull_request" ]]; then', worker_lines)
+        self.assertIn("AUTOMATION_MODULES: ${{ needs.scope.outputs.automation_modules }}", worker_lines)
+        self.assertIn('if [[ -n "${AUTOMATION_MODULES:-}" && "$AUTOMATION_MODULES" != "all" ]]; then', worker_lines)
         self.assertIn(
-            "git diff --name-only HEAD^1 HEAD | python3 scripts/automation/run_tests.py --paths-stdin",
+            'python3 scripts/automation/run_tests.py --modules "$AUTOMATION_MODULES"',
             worker_lines,
         )
         self.assertIn("python3 scripts/automation/run_tests.py", worker_lines)
+
+        nightly_text = CHECK_WORKFLOW.with_name("nightly.yml").read_text(encoding="utf-8")
+        self.assertIn("python3 scripts/automation/run_tests.py", nightly_text)
 
         m8_lab_lines = auto_step_lines("Test M8 lab harness")
         self.assertIn("if: needs.scope.outputs.m8_lab == 'true'", m8_lab_lines)
