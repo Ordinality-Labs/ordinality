@@ -104,6 +104,14 @@ class CiScopeWorkflowActionsMixin:
 
     def test_agents_md_ci_rules_match_workflow_and_scope(self) -> None:
         agents_text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "docs/agent-context/conventions.md",
+            agents_text,
+            "AGENTS.md must link to docs/agent-context/conventions.md for CI parity rules",
+        )
+        conventions_text = (ROOT / "docs" / "agent-context" / "conventions.md").read_text(
+            encoding="utf-8"
+        )
         check_yml = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
         scope_sh = (ROOT / "scripts" / "ci-scope.sh").read_text(encoding="utf-8")
 
@@ -115,9 +123,13 @@ class CiScopeWorkflowActionsMixin:
             "helm template",
             "docs/prototypes/run_browser_tests.py",
         ):
-            self.assertIn(token, agents_text, f"AGENTS.md missing CI contract token {token!r}")
+            self.assertIn(
+                token,
+                conventions_text,
+                f"docs/agent-context/conventions.md missing CI contract token {token!r}",
+            )
 
-        for line in agents_text.splitlines():
+        for line in conventions_text.splitlines():
             if "cache_pruning" in line:
                 for job in (
                     "windows_secondary_fault_build",
@@ -127,13 +139,13 @@ class CiScopeWorkflowActionsMixin:
                     self.assertNotIn(
                         job,
                         line,
-                        f"AGENTS.md must not claim cache_pruning bypasses full-ci on {job}",
+                        f"docs/agent-context/conventions.md must not claim cache_pruning bypasses full-ci on {job}",
                     )
             if "linux_appliance_container" in line:
                 self.assertNotIn(
                     "test_ci_runner.py",
                     line,
-                    "AGENTS.md linux_appliance_container bullet must not list test_ci_runner.py",
+                    "docs/agent-context/conventions.md linux_appliance_container bullet must not list test_ci_runner.py",
                 )
 
         def job_if_line(job_name: str) -> str:
