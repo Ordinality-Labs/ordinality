@@ -5,7 +5,7 @@ pub(super) const CSS: &str = r#"
   --bg: #f8fafc;
   --surface: #ffffff;
   --surface-subtle: #f2f4f6;
-  --border: #e2e8f0;
+  --border: #758396;
   --control-border: #64748b;
   --control-border-hover: #475569;
   --text: #0f172a;
@@ -15,6 +15,20 @@ pub(super) const CSS: &str = r#"
   --cobalt: #2151da;
   --accent: var(--cobalt);
   --accent-hover: #1a43b8;
+  --focus-ring: #1d4ed8;
+  --run-pill-fg: #ffffff;
+  --run-accent-0: #2151da;
+  --run-accent-1: #0369a1;
+  --run-accent-2: #0f766e;
+  --run-accent-3: #9a3412;
+  --run-accent-4: #be185d;
+  --run-accent-5: #166534;
+  --run-pill-bg-0: #2151da;
+  --run-pill-bg-1: #0369a1;
+  --run-pill-bg-2: #0f766e;
+  --run-pill-bg-3: #9a3412;
+  --run-pill-bg-4: #be185d;
+  --run-pill-bg-5: #166534;
   --legend-bg: #ffffff;
   --card-bg: #ffffff;
   --card-selected-bg: #eff6ff;
@@ -63,7 +77,7 @@ pub(super) const CSS: &str = r#"
     --bg: #0f172a;
     --surface: #111827;
     --surface-subtle: #1e293b;
-    --border: #334155;
+    --border: #71829b;
     --control-border: #94a3b8;
     --control-border-hover: #cbd5e1;
     --text: #f8fafc;
@@ -73,6 +87,20 @@ pub(super) const CSS: &str = r#"
     --cobalt: #60a5fa;
     --accent: var(--cobalt);
     --accent-hover: #93c5fd;
+    --focus-ring: #93c5fd;
+    --run-pill-fg: #0f172a;
+    --run-accent-0: #93c5fd;
+    --run-accent-1: #7dd3fc;
+    --run-accent-2: #5eead4;
+    --run-accent-3: #fbbf24;
+    --run-accent-4: #f9a8d4;
+    --run-accent-5: #86efac;
+    --run-pill-bg-0: #93c5fd;
+    --run-pill-bg-1: #7dd3fc;
+    --run-pill-bg-2: #5eead4;
+    --run-pill-bg-3: #fbbf24;
+    --run-pill-bg-4: #f9a8d4;
+    --run-pill-bg-5: #86efac;
     --legend-bg: #111827;
     --card-bg: #1e293b;
     --card-selected-bg: #172554;
@@ -116,7 +144,7 @@ pub(super) const CSS: &str = r#"
   --bg: #0f172a;
   --surface: #111827;
   --surface-subtle: #1e293b;
-  --border: #334155;
+  --border: #71829b;
   --control-border: #94a3b8;
   --control-border-hover: #cbd5e1;
   --text: #f8fafc;
@@ -126,6 +154,20 @@ pub(super) const CSS: &str = r#"
   --cobalt: #60a5fa;
   --accent: var(--cobalt);
   --accent-hover: #93c5fd;
+  --focus-ring: #93c5fd;
+  --run-pill-fg: #0f172a;
+  --run-accent-0: #93c5fd;
+  --run-accent-1: #7dd3fc;
+  --run-accent-2: #5eead4;
+  --run-accent-3: #fbbf24;
+  --run-accent-4: #f9a8d4;
+  --run-accent-5: #86efac;
+  --run-pill-bg-0: #93c5fd;
+  --run-pill-bg-1: #7dd3fc;
+  --run-pill-bg-2: #5eead4;
+  --run-pill-bg-3: #fbbf24;
+  --run-pill-bg-4: #f9a8d4;
+  --run-pill-bg-5: #86efac;
   --legend-bg: #111827;
   --card-bg: #1e293b;
   --card-selected-bg: #172554;
@@ -197,23 +239,44 @@ body { display: flex; flex-direction: column; }
 .glyph-text-conflict { fill: var(--glyph-conflict-text); }
 .glyph-agent { fill: var(--glyph-agent-bg); }
 .glyph-regular { fill: var(--card-bg); }
+.node-focus-ring { fill: none; stroke: none; pointer-events: none; }
 .node-card { fill: var(--card-bg); stroke: var(--card-border-regular); }
 .dag-node.kind-working-copy .node-card { stroke: var(--card-border-wc); }
 .dag-node.kind-conflicted .node-card { stroke: var(--card-border-conflict); }
 .dag-node.kind-agent .node-card { stroke: var(--card-border-agent); }
 .dag-node.kind-regular .node-card { stroke: var(--card-border-regular); }
+.run-cluster-frame.run-accent-0 { stroke: var(--run-accent-0); }
+.run-cluster-frame.run-accent-1 { stroke: var(--run-accent-1); }
+.run-cluster-frame.run-accent-2 { stroke: var(--run-accent-2); }
+.run-cluster-frame.run-accent-3 { stroke: var(--run-accent-3); }
+.run-cluster-frame.run-accent-4 { stroke: var(--run-accent-4); }
+.run-cluster-frame.run-accent-5 { stroke: var(--run-accent-5); }
+.run-cluster-pill.run-accent-0 { fill: var(--run-pill-bg-0); }
+.run-cluster-pill.run-accent-1 { fill: var(--run-pill-bg-1); }
+.run-cluster-pill.run-accent-2 { fill: var(--run-pill-bg-2); }
+.run-cluster-pill.run-accent-3 { fill: var(--run-pill-bg-3); }
+.run-cluster-pill.run-accent-4 { fill: var(--run-pill-bg-4); }
+.run-cluster-pill.run-accent-5 { fill: var(--run-pill-bg-5); }
+.run-cluster-pill-text { fill: var(--run-pill-fg); }
 .card-change { fill: var(--text); }
 .card-rev { fill: var(--muted); }
 .card-refs-conflict { fill: var(--ref-conflict); }
 .card-refs-agent { fill: var(--badge-agent-fg); }
 .card-refs-default { fill: var(--ref-default); }
+.card-refs.run-accent-0 { fill: var(--run-accent-0); }
+.card-refs.run-accent-1 { fill: var(--run-accent-1); }
+.card-refs.run-accent-2 { fill: var(--run-accent-2); }
+.card-refs.run-accent-3 { fill: var(--run-accent-3); }
+.card-refs.run-accent-4 { fill: var(--run-accent-4); }
+.card-refs.run-accent-5 { fill: var(--run-accent-5); }
 .card-desc { fill: var(--desc-text); }
 .card-desc-empty { fill: var(--desc-empty); }
 .dag-node { cursor: pointer; }
 .dag-node:hover .node-card { stroke: var(--accent); stroke-width: 2; }
 .dag-node.selected .node-card { stroke: var(--accent); stroke-width: 2.4; fill: var(--card-selected-bg); }
-.dag-node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.dag-node:focus-visible .node-card { stroke: var(--accent); stroke-width: 2.4; }
+.dag-node:focus-visible { outline: 2px solid transparent; }
+.dag-node:focus-visible .node-card { stroke: var(--focus-ring); stroke-width: 2.4; }
+.dag-node:focus-visible .node-focus-ring { stroke: var(--focus-ring); stroke-width: 2; }
 .controls select:focus-visible,
 .controls input:focus-visible,
 .controls button:focus-visible,
@@ -221,7 +284,7 @@ body { display: flex; flex-direction: column; }
 .parent-btn:focus-visible,
 .badge.run:focus-visible,
 .cli-copy-btn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .dag-node.dimmed, .dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }
