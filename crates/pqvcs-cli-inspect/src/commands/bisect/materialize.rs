@@ -15,6 +15,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::error::CliError;
+use crate::helpers::remove_dir_tree_no_follow;
 
 /// RAII temporary directory used by `ord bisect run --isolated`.
 #[derive(Debug)]
@@ -60,7 +61,7 @@ impl IsolatedDir {
 
 impl Drop for IsolatedDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        let _ = remove_dir_tree_no_follow(&self.path);
     }
 }
 

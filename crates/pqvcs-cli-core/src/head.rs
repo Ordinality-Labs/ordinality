@@ -20,6 +20,7 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
+use crate::helpers::remove_dir_tree_no_follow;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
 
@@ -163,7 +164,7 @@ pub fn replace(repo: &Repo, head: &LocalHead) -> Result<(), CliError> {
     let target = head_path(repo);
     match fs::symlink_metadata(&target) {
         Ok(meta) if meta.is_dir() => {
-            fs::remove_dir_all(&target).map_err(|source| io_err(&target, source))?;
+            remove_dir_tree_no_follow(&target)?;
         }
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}

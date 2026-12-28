@@ -30,7 +30,7 @@ use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::git::colocate;
 use crate::git::index::lock as git_index_lock;
-use crate::helpers::load_view;
+use crate::helpers::{load_view, remove_dir_tree_no_follow};
 use crate::json::Json;
 use crate::ops::OpIndex;
 use crate::repo::{flush_dir, LockMode, LockProbeStatus, Repo};
@@ -916,7 +916,7 @@ fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOutcome, CliEr
             }
             match fs::symlink_metadata(ws_dir) {
                 Ok(m) if m.file_type().is_dir() => {
-                    fs::remove_dir_all(ws_dir).map_err(|source| CliError::io(ws_dir, source))?;
+                    remove_dir_tree_no_follow(ws_dir)?;
                     if let Some(parent) = ws_dir.parent() {
                         let _ = flush_dir(parent);
                     }

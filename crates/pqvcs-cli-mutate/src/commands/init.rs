@@ -22,6 +22,7 @@ use super::save::id_prefix;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::helpers::remove_dir_tree_no_follow;
 use crate::json;
 use crate::keys::{ensure_key_store_outside_repo, Signer};
 use crate::ops::{record, OpIndex};
@@ -94,7 +95,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (op, signer) = match build_repository(&staging, &verified_key_store, hash, profile, ctx) {
         Ok(result) => result,
         Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
+            let _ = remove_dir_tree_no_follow(&staging);
             return Err(error);
         }
     };
@@ -104,7 +105,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
             Ok(true) => CliError::RepositoryExists(target.clone()),
             _ => CliError::io(target.as_path(), source),
         };
-        let _ = fs::remove_dir_all(&staging);
+        let _ = remove_dir_tree_no_follow(&staging);
         return Err(error);
     }
 

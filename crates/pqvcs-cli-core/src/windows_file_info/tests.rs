@@ -1,4 +1,7 @@
-use super::{query_record_metadata, record_metadata_for_path, regular_file_info_for_path};
+use super::{
+    clear_readonly_no_follow, query_record_metadata, record_metadata_for_path,
+    regular_file_info_for_path,
+};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -123,4 +126,55 @@ fn record_metadata_for_path_missing_returns_not_found() {
     let missing = dir.path().join("does-not-exist.txt");
     let err = record_metadata_for_path(&missing).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn clear_readonly_no_follow_clears_file_and_dir_without_touching_junction_target() {
+    use std::process::Command;
+
+    let dir = TestDir::new("clear-ro");
+    let file_path = dir.path().join("ro.txt");
+    fs::write(&file_path, b"payload").unwrap();
+    assert!(!clear_readonly_no_follow(&file_path).unwrap());
+
+    let mut perms = fs::metadata(&file_path).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&file_path, perms).unwrap();
+    assert!(clear_readonly_no_follow(&file_path).unwrap());
+    assert!(!fs::metadata(&file_path).unwrap().permissions().readonly());
+    assert!(!clear_readonly_no_follow(&file_path).unwrap());
+
+    let sub_dir = dir.path().join("ro-dir");
+    fs::create_dir(&sub_dir).unwrap();
+    let mut dir_perms = fs::metadata(&sub_dir).unwrap().permissions();
+    dir_perms.set_readonly(true);
+    fs::set_permissions(&sub_dir, dir_perms).unwrap();
+    assert!(clear_readonly_no_follow(&sub_dir).unwrap());
+    assert!(!fs::metadata(&sub_dir).unwrap().permissions().readonly());
+
+    let external_dir = dir.path().join("external-ro");
+    fs::create_dir(&external_dir).unwrap();
+    let mut ext_perms = fs::metadata(&external_dir).unwrap().permissions();
+    ext_perms.set_readonly(true);
+    fs::set_permissions(&external_dir, ext_perms).unwrap();
+
+    let junction = dir.path().join("junction");
+    let output = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&external_dir)
+        .output()
+        .unwrap();
+    if output.status.success() {
+        assert!(!clear_readonly_no_follow(&junction).unwrap());
+        assert!(
+            fs::metadata(&external_dir)
+                .unwrap()
+                .permissions()
+                .readonly(),
+            "clear_readonly_no_follow must never clear attributes on a junction target"
+        );
+    }
+
+    let _ = clear_readonly_no_follow(&external_dir);
 }
