@@ -583,6 +583,27 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.no_verify && signer.is_agent() {
         return Err(CliError::AgentNoVerify);
     }
+    if ctx.in_agent_run() || signer.is_agent() {
+        let mut details = format!("remote: {}", args.remote.as_deref().unwrap_or("<default>"));
+        if args.stack {
+            details.push_str(", stack: true");
+        }
+        if args.tags {
+            details.push_str(", tags: true");
+        }
+        if !args.delete.is_empty() {
+            details.push_str(&format!(", delete: {}", args.delete.join(", ")));
+        }
+        if !args.refspecs.is_empty() {
+            details.push_str(&format!(", refspecs: {}", args.refspecs.join(", ")));
+        }
+        pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
+            ctx,
+            Some(repo.dir()),
+            "ord git push",
+            &details,
+        )?;
+    }
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }

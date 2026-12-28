@@ -21,7 +21,8 @@ use crate::toml_input::{
 };
 use crate::{FirewallError, QualificationReport};
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
-const DEV_ONLY_SUPPORT_CRATES: [&str; 5] = [
+const DEV_ONLY_SUPPORT_CRATES: [&str; 6] = [
+    "pqvcs-kernel-test-support",
     "pqvcs-wire-test-support",
     "pqvcs-cli-test-support",
     "pqvcs-sign-test-support",
@@ -379,12 +380,8 @@ fn preload_workspace_crates_sources(root: &Path) -> PreloadedCrateSources {
     if !crates_dir.is_dir() {
         return HashMap::new();
     }
-    let mut src_dirs = Vec::with_capacity(
-        PRODUCTION_SCAN_TARGETS
-            .len()
-            .saturating_add(DEV_ONLY_SUPPORT_CRATES.len())
-            .saturating_add(1),
-    );
+    let cap = PRODUCTION_SCAN_TARGETS.len().saturating_add(1);
+    let mut src_dirs = Vec::with_capacity(cap.saturating_add(DEV_ONLY_SUPPORT_CRATES.len()));
     for name in PRODUCTION_SCAN_TARGETS
         .iter()
         .chain(std::iter::once(&"pqvcs-server-sim"))

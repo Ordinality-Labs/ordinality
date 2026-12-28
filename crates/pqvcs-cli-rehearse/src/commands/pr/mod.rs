@@ -700,6 +700,23 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Merge(&options));
 
     if !args.dry_run {
+        if ctx.in_agent_run() {
+            let repo_dir = ctx.discover_repo_dir()?;
+            let summary = format!(
+                "{} #{} ({}) in {} [{}]",
+                target.kind.short_label(),
+                number,
+                method.as_str(),
+                target.repo_arg(),
+                planned_cmd.join(" "),
+            );
+            pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
+                ctx,
+                repo_dir.as_deref(),
+                "ord pr merge",
+                &summary,
+            )?;
+        }
         adapter.merge(&target, &options)?;
     }
 
