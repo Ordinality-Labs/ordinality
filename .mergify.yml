@@ -20,12 +20,18 @@ queue_rules:
       - check-success=check (macos apple silicon)
       - check-success=Gitleaks secret scan
       - "check-success=Privacy & hygiene guard"
+      - -check-failure=full-ci / check (linux)
+      - -check-failure=full-ci / check (windows)
+      - -check-failure=full-ci / check (macos apple silicon)
     merge_conditions:
       - check-success=check (linux)
       - check-success=check (windows)
       - check-success=check (macos apple silicon)
       - check-success=Gitleaks secret scan
       - "check-success=Privacy & hygiene guard"
+      - -check-failure=full-ci / check (linux)
+      - -check-failure=full-ci / check (windows)
+      - -check-failure=full-ci / check (macos apple silicon)
     merge_method: merge
 
 # Auto-queue is configured per https://docs.mergify.com/merge-protections/auto-merge/
@@ -49,3 +55,6 @@ merge_protections:
       - check-success = check (macos apple silicon)
       - check-success = Gitleaks secret scan
       - "check-success = Privacy & hygiene guard"
+      - -check-failure = full-ci / check (linux)
+      - -check-failure = full-ci / check (windows)
+      - -check-failure = full-ci / check (macos apple silicon)
