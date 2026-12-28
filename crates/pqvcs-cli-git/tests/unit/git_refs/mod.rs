@@ -177,6 +177,7 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         eol: Eol::Native,
         symlinks: true,
         ignorecase: false,
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
         name: None,
         email: None,
         editor: None,
@@ -209,9 +210,16 @@ fn ref_get<'a>(refs: &'a BTreeMap<Vec<u8>, GitId>, name: &[u8]) -> Option<&'a Gi
     refs.get(name)
 }
 
+fn case_folding(ignorecase: bool) -> pqvcs_cli_core::wc::portable::NameFolding {
+    pqvcs_cli_core::wc::portable::NameFolding {
+        case: ignorecase,
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
+    }
+}
+
 fn files_state(scratch: &Scratch) -> GitState {
     let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
-    match read_files_state(&scratch.git_dir(), cfg.object_format, false).unwrap() {
+    match read_files_state(&scratch.git_dir(), cfg.object_format, case_folding(false)).unwrap() {
         FastRead::State(state) => state,
         FastRead::Fallback => panic!("files backend needed the fallback"),
     }
@@ -377,6 +385,7 @@ fn logging_git_wrapper(bin_dir: &Path, log_path: &Path) -> PathBuf {
 mod files_txn_tests;
 mod ignorecase_tests;
 mod loose_tag_tests;
+mod normalization_tests;
 mod packed_head_tests;
 mod part_1;
 mod part_2;
