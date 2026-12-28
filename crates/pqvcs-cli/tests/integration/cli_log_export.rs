@@ -73,21 +73,30 @@ fn log_export_dot_mermaid_html_clusters_and_empty_state() {
     let ord = b.finish();
 
     // DOT includes agent run cluster and matches `--no-graph` output.
-    let dot = text(&ok(ord.run(["log", "--all", "--format=dot"])));
+    let dot = text(&ok(ord.run_in_process(["log", "--all", "--format=dot"])));
     assert!(dot.contains("subgraph cluster_run_"), "{dot}");
     assert!(!dot.contains('\x1b'), "{dot}");
     assert_eq!(
-        text(&ok(ord.run(["log", "--all", "--no-graph", "--format=dot"]))),
+        text(&ok(ord.run_in_process([
+            "log",
+            "--all",
+            "--no-graph",
+            "--format=dot"
+        ]))),
         dot
     );
 
     // Mermaid includes agent run cluster subgraph.
-    let mermaid = text(&ok(ord.run(["log", "--all", "--format=mermaid"])));
+    let mermaid = text(&ok(ord.run_in_process([
+        "log",
+        "--all",
+        "--format=mermaid",
+    ])));
     assert!(mermaid.contains("subgraph run_"), "{mermaid}");
     assert!(!mermaid.contains('\x1b'), "{mermaid}");
 
     // HTML emits a self-contained DAG viewer with run clusters, provenance, and escaped descriptions.
-    let html = text(&ok(ord.run(["log", "--all", "--format=html"])));
+    let html = text(&ok(ord.run_in_process(["log", "--all", "--format=html"])));
     assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
     assert!(html.contains("<svg id=\"dag-svg\""), "{html}");
     assert!(html.contains("class=\"run-cluster\""), "{html}");
@@ -105,7 +114,7 @@ fn log_export_dot_mermaid_html_clusters_and_empty_state() {
     assert!(!html.contains("<script src="), "{html}");
     assert!(!html.contains('\x1b'), "{html}");
     assert_eq!(
-        text(&ok(ord.run([
+        text(&ok(ord.run_in_process([
             "log",
             "--all",
             "--no-graph",
@@ -115,7 +124,7 @@ fn log_export_dot_mermaid_html_clusters_and_empty_state() {
     );
 
     // Empty-state HTML renders cleanly when zero revisions match.
-    let empty_html = text(&ok(ord.run([
+    let empty_html = text(&ok(ord.run_in_process([
         "log",
         "--all",
         "--grep=no_such_revision_match",
