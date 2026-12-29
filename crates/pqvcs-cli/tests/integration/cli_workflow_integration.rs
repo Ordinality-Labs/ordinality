@@ -10,6 +10,7 @@ mod cli_bisect;
 mod cli_bisect_guard_status;
 #[cfg(unix)]
 mod cli_bisect_symlink;
+mod cli_branch_rename_track;
 mod cli_branch_switch;
 mod cli_cherry_pick;
 mod cli_dry_run_save_resolve_tag;
