@@ -627,6 +627,38 @@ def load_spannercg_ignore_file(
     return rel_path, patterns
 
 
+def load_spannercg_project_config(
+    repo_root: str | os.PathLike[str],
+    *,
+    sync_error_cls: type[RuntimeError],
+) -> tuple[str, list[str]]:
+    """Validate and load root `spannercg.json` `exclude` patterns for CLI-mode sync."""
+    import json
+
+    resolved_root = os.path.realpath(os.fspath(repo_root))
+    config_path = os.path.join(resolved_root, "spannercg.json")
+    if not os.path.isfile(config_path):
+        raise sync_error_cls(f"root spannercg.json not found: {config_path}")
+    try:
+        with open(config_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except json.JSONDecodeError as exc:
+        raise sync_error_cls(f"invalid JSON in spannercg.json: {exc.msg}") from None
+    if not isinstance(payload, dict):
+        raise sync_error_cls("spannercg.json must contain a JSON object")
+    exclude = payload.get("exclude")
+    if not isinstance(exclude, list) or not exclude:
+        raise sync_error_cls("spannercg.json must define a non-empty 'exclude' array of strings")
+    patterns: list[str] = []
+    for idx, entry in enumerate(exclude):
+        if not isinstance(entry, str) or not entry.strip():
+            raise sync_error_cls(
+                f"spannercg.json 'exclude'[{idx}] must be a non-empty pattern string"
+            )
+        patterns.append(entry.strip())
+    return "spannercg.json", patterns
+
+
 def normalize_spannercg_cli_status(
     data: Mapping[str, Any],
     *,
