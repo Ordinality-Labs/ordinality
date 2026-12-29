@@ -7,9 +7,10 @@ use pqvcs_kernel::git::{GitId, HeadState};
 use super::super::binary::Git;
 use super::super::config::GitConfig;
 use super::{
-    files_ignorecase, os_name, read_head_link, valid_head_ref_name, HeadLink, HeadUpdate, RefError,
+    files_ignorecase, read_head_link, valid_head_ref_name, HeadLink, HeadUpdate, RefError,
     RefUpdate, SYMREF_TXN_VERSION,
 };
+use pqvcs_cli_core::helpers::os_str_from_bytes;
 use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::CliError;
 
@@ -305,7 +306,7 @@ pub(super) fn update_head(
                     "invalid Git HEAD ref name",
                 )));
             }
-            let Some(name_os) = os_name(name) else {
+            let Some(name_os) = os_str_from_bytes(name) else {
                 return Err(RefError::Cli(CliError::GitData(
                     "Git HEAD ref name is not representable",
                 )));

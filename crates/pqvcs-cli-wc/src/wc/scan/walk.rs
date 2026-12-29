@@ -8,7 +8,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
+use pqvcs_cli_core::helpers::{classify_metadata, os_bytes, FsEntryKind};
 use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, SmallFileBlob, CHUNK_THRESHOLD,
 };
@@ -27,7 +27,7 @@ use super::meta::{
     list_dir_with_handle, probe_entry_meta, DirEntryKind, DirListing, EntryMeta, LazyPath,
 };
 use super::old_tree::OldTree;
-use super::paths::{ancestors, os_bytes, store_blob, under};
+use super::paths::{ancestors, store_blob, under};
 use super::{Scan, ScopeMatch};
 
 impl<'a> Scan<'a> {

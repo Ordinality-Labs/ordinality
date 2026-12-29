@@ -9,13 +9,14 @@ use pqvcs_kernel::git::{GitId, HeadState, ObjectFormat};
 use super::txn::{head_link_matches, VerifiedHead};
 use super::{
     byte_lines, cli_git_status, files_ignorecase, find_folded_ref, head_ref_exists,
-    is_managed_ref_name, loose_ref_path, os_bytes, packed_refs, parse_git_id, parse_git_id_any,
-    read_bounded, read_single_ref, read_state, valid_head_ref_name, valid_ref_name, BoundedFile,
-    HeadLink, HeadUpdate, RefError, RefMaps, RefUpdate, MAX_PACKED_REFS_BYTES, MAX_REF_FILE_BYTES,
+    is_managed_ref_name, loose_ref_path, packed_refs, parse_git_id, parse_git_id_any, read_bounded,
+    read_single_ref, read_state, valid_head_ref_name, valid_ref_name, BoundedFile, HeadLink,
+    HeadUpdate, RefError, RefMaps, RefUpdate, MAX_PACKED_REFS_BYTES, MAX_REF_FILE_BYTES,
 };
 use crate::git::binary::Git;
 use crate::git::config::{GitConfig, RefStorage};
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::helpers::os_bytes;
 use pqvcs_cli_core::wc::portable::fold_key;
 
 #[doc(hidden)]
