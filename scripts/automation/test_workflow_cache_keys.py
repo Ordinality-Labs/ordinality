@@ -53,6 +53,15 @@ CANONICAL_PACKED_REGISTRY_RESTORE_KEYS = (
     "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-\n"
     "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-"
 )
+WINDOWS_PACKED_REGISTRY_KEY = (
+    "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-"
+    "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-v2"
+)
+WINDOWS_PACKED_REGISTRY_RESTORE_KEYS = (
+    "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}\n"
+    "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-\n"
+    "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-"
+)
 CARGO_REGISTRY_CACHE_ACTION = "./actions/cargo-registry-cache"
 CARGO_REGISTRY_CACHE_ACTION_FILE = "actions/cargo-registry-cache/action.yml"
 
@@ -73,6 +82,7 @@ class StepInfo:
     uses_raw: str | None
     with_inputs: dict[str, str]
     run: str | None
+    if_expr: str | None = None
 
 
 def iter_workflow_and_action_files(dirs: tuple[Path, ...] = SCAN_DIRS) -> list[Path]:
@@ -157,6 +167,7 @@ def _parse_step(step_lines: list[str], start_line: int, item_indent: int) -> Ste
     uses_raw: str | None = None
     with_inputs: dict[str, str] = {}
     run_val: str | None = None
+    if_expr: str | None = None
 
     i = 0
     while i < len(normalized):
@@ -179,6 +190,8 @@ def _parse_step(step_lines: list[str], start_line: int, item_indent: int) -> Ste
         rest = key_match.group("rest").strip()
         if key == "name":
             name = strip_yaml_scalar(rest)
+        elif key == "if":
+            if_expr = strip_yaml_scalar(rest)
         elif key == "uses":
             uses_raw = rest
         elif key == "run":
@@ -222,6 +235,7 @@ def _parse_step(step_lines: list[str], start_line: int, item_indent: int) -> Ste
         uses_raw=uses_raw,
         with_inputs=with_inputs,
         run=run_val,
+        if_expr=if_expr,
     )
 
 
@@ -455,9 +469,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertNotIn("Swatinem/rust-cache", job_body)
                 self.assertNotIn(CARGO_REGISTRY_CACHE_ACTION, job_body)
                 steps = extract_steps(job_body)
-                restore_steps = [
-                    s for s in steps if s.name == "Restore packed Cargo registry cache"
-                ]
+                restore_steps = [s for s in steps if s.name == "Restore packed Cargo registry cache"]
                 self.assertEqual(len(restore_steps), 1, f"{job_name} missing packed registry restore step")
                 restore_step = restore_steps[0]
                 self.assertTrue(
@@ -465,21 +477,30 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     f"{job_name} must use actions/cache/restore",
                 )
                 cache_path = restore_step.with_inputs.get("path", "")
-                self.assertIn("~/.cargo/registry/cache", cache_path)
-                self.assertIn("~/.cargo/registry/index", cache_path)
-                self.assertIn("~/.cargo/git/db", cache_path)
+                for expected_dir in ("~/.cargo/registry/cache", "~/.cargo/registry/index", "~/.cargo/git/db"):
+                    self.assertIn(expected_dir, cache_path)
                 self.assertNotIn("~/.cargo/registry/src", cache_path)
+                self.assertEqual(restore_step.with_inputs.get("key"), WINDOWS_PACKED_REGISTRY_KEY)
+                self.assertEqual(restore_step.with_inputs.get("restore-keys"), WINDOWS_PACKED_REGISTRY_RESTORE_KEYS)
 
-                save_steps = [
-                    s for s in steps if s.name == "Save packed Cargo registry cache"
-                ]
+                save_steps = [s for s in steps if s.name == "Save packed Cargo registry cache"]
                 if job_name == "windows_static":
                     self.assertEqual(len(save_steps), 1, "windows_static must save packed registry cache on main")
                     save_path = save_steps[0].with_inputs.get("path", "")
-                    self.assertIn("~/.cargo/registry/cache", save_path)
-                    self.assertIn("~/.cargo/registry/index", save_path)
-                    self.assertIn("~/.cargo/git/db", save_path)
+                    for expected_dir in ("~/.cargo/registry/cache", "~/.cargo/registry/index", "~/.cargo/git/db"):
+                        self.assertIn(expected_dir, save_path)
                     self.assertNotIn("~/.cargo/registry/src", save_path)
+                    expected_main_miss_if = (
+                        "runner.environment == 'github-hosted' && github.event_name == 'push' && "
+                        "github.ref == 'refs/heads/main' && steps.cargo_registry_cache.outputs.cache-hit != 'true'"
+                    )
+                    fetch_steps = [s for s in steps if s.name == "Fetch locked Cargo registry dependencies"]
+                    self.assertEqual(len(fetch_steps), 1, "windows_static must fetch locked Cargo registry deps on main miss")
+                    self.assertLess(fetch_steps[0].line_no, save_steps[0].line_no)
+                    self.assertEqual(fetch_steps[0].if_expr, expected_main_miss_if)
+                    self.assertEqual(save_steps[0].if_expr, expected_main_miss_if)
+                    self.assertIn("cargo fetch --locked", fetch_steps[0].run or "")
+                    self.assertIn("cargo metadata --format-version 1 --locked --all-features --offline", fetch_steps[0].run or "")
                 else:
                     self.assertEqual(save_steps, [], f"{job_name} must not save packed registry cache")
 
@@ -494,9 +515,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertEqual(text.count("'.github/workflows/repro.yml'"), 2)
 
         steps = extract_steps(text)
-        restore_steps = [
-            s for s in steps if s.name == "Restore packed Cargo registry cache"
-        ]
+        restore_steps = [s for s in steps if s.name == "Restore packed Cargo registry cache"]
         self.assertEqual(len(restore_steps), 1, "repro.yml missing packed registry restore step")
         restore_step = restore_steps[0]
         self.assertEqual(
@@ -504,25 +523,14 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             f"actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}",
         )
         cache_path = restore_step.with_inputs.get("path", "")
-        self.assertIn("~/.cargo/registry/cache", cache_path)
-        self.assertIn("~/.cargo/registry/index", cache_path)
-        self.assertIn("~/.cargo/git/db", cache_path)
+        for expected_dir in ("~/.cargo/registry/cache", "~/.cargo/registry/index", "~/.cargo/git/db"):
+            self.assertIn(expected_dir, cache_path)
         self.assertNotIn("~/.cargo/registry/src", cache_path)
-        self.assertEqual(
-            restore_step.with_inputs.get("key"),
-            "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-"
-            "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}",
-        )
-        self.assertEqual(
-            restore_step.with_inputs.get("restore-keys"),
-            "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-"
-            "${{ hashFiles('rust-toolchain.toml') }}-\n"
-            "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-",
-        )
+        self.assertEqual(restore_step.with_inputs.get("key"), WINDOWS_PACKED_REGISTRY_KEY)
+        self.assertEqual(restore_step.with_inputs.get("restore-keys"), WINDOWS_PACKED_REGISTRY_RESTORE_KEYS)
 
         save_steps = [
-            s
-            for s in steps
+            s for s in steps
             if s.uses_raw and strip_yaml_scalar(s.uses_raw).startswith("actions/cache/save@")
         ]
         self.assertEqual(save_steps, [], "repro.yml must stay a read-only packed registry cache consumer")
