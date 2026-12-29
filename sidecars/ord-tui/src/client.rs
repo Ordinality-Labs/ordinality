@@ -581,38 +581,10 @@ impl OrdClient {
         self.call_json(&["status", "--no-snapshot"])
     }
 
-    /// Revision log graph (`ord log --all --json`).
-    pub fn log(&self, limit: usize) -> Result<LogData, ClientError> {
-        self.log_revset(None, limit)
-    }
-
     /// Revision log graph with optional revset filter (`ord log -r <revset> --json` or `--all`).
     pub fn log_revset(&self, revset: Option<&str>, limit: usize) -> Result<LogData, ClientError> {
         let args = build_log_args(revset, limit);
         self.call_json_owned(&args)
-    }
-
-    /// Unified diff for working copy or a specific revision (`ord diff --json`).
-    pub fn diff(
-        &self,
-        revision: Option<&str>,
-        path: Option<&str>,
-    ) -> Result<DiffData, ClientError> {
-        let mut args: Vec<&str> = vec!["diff"];
-        if let Some(rev) = revision {
-            args.push("-r");
-            args.push(rev);
-        }
-        if let Some(p) = path {
-            args.push("--");
-            args.push(p);
-        }
-        self.call_json(&args)
-    }
-
-    /// Tracked files in the working copy (`ord file list --json`).
-    pub fn file_list(&self) -> Result<FileListData, ClientError> {
-        self.call_json(&["file", "list"])
     }
 
     /// Line-level blame (`ord blame -- <path> --json`).
@@ -620,56 +592,10 @@ impl OrdClient {
         self.call_json(&["blame", "--", path])
     }
 
-    /// Evolution log for a revision (`ord evolog -r <rev> --json`).
-    pub fn evolog(&self, revision: &str) -> Result<EvologData, ClientError> {
-        self.call_json(&["evolog", "-r", revision])
-    }
-
-    /// Active conflicts list (`ord resolve --list --json`).
-    pub fn conflicts(&self) -> Result<ResolveListData, ClientError> {
-        self.call_json(&["resolve", "--list"])
-    }
-
-    /// Detailed conflict preview for one path (`ord resolve --show -- <path> --json`).
-    pub fn resolve_show(&self, path: &str) -> Result<ResolveShowData, ClientError> {
-        let args = build_resolve_show_args(path);
-        self.call_json_owned(&args)
-    }
-
-    /// Recorded agent runs (`ord agent list --json`).
-    pub fn agent_list(&self) -> Result<AgentListData, ClientError> {
-        self.call_json(&["agent", "list"])
-    }
-
-    /// Detailed summary of one agent run (`ord agent show <run> --json`).
-    pub fn agent_show(&self, run_id: &str) -> Result<AgentShowData, ClientError> {
-        self.call_json(&["agent", "show", run_id])
-    }
-
-    /// Read-only dry-run preview of `ord undo --run <run> --dry-run --json`.
-    pub fn undo_run_dry_run(&self, run_id: &str) -> Result<UndoPlanData, ClientError> {
-        self.call_json(&["undo", "--run", run_id, "--dry-run"])
-    }
-
-    /// Confirmed execution of `ord undo --run <run> --yes --json`.
-    pub fn undo_run_confirm(&self, run_id: &str) -> Result<UndoPlanData, ClientError> {
-        self.call_json(&["undo", "--run", run_id, "--yes"])
-    }
-
-    /// Offline repository verification (`ord verify --json`).
-    pub fn verify(&self) -> Result<VerifyData, ClientError> {
-        self.call_json(&["verify"])
-    }
-
     /// Diagnostic inspection of an `.ocp` proof bundle (`ord proof show -- <path> --json`).
     pub fn proof_show(&self, path: &Path) -> Result<ProofShowData, ClientError> {
         let p = path.to_string_lossy();
         self.call_json(&["proof", "show", "--", &p])
-    }
-
-    /// M9a read-only rehearsal plan (`ord rehearse plan --json`).
-    pub fn rehearse_plan(&self) -> Result<RehearsePlanData, ClientError> {
-        self.call_json(&["rehearse", "plan"])
     }
 
     /// Save working copy (`ord save -m <msg> --non-interactive [--dry-run] --json`).
