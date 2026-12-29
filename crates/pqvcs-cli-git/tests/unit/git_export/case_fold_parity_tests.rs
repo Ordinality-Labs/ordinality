@@ -2,7 +2,16 @@
 //! exact-descendant handling, split out to keep test modules under the file-size
 //! ratchet.
 
-use super::*;
+use std::collections::{BTreeMap, HashMap};
+
+use super::{blob, entry, load, record, store, tree, Scratch, FORMAT};
+use pqvcs_cli_git::git::config::{self, RefStorage};
+use pqvcs_cli_git::git::export::{plan_refs, ExportReport};
+use pqvcs_cli_git::git::mapping;
+use pqvcs_cli_git::git::refs::GitState;
+use pqvcs_kernel::git::{GitId, HeadState};
+use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
+use pqvcs_kernel::record::op_type;
 
 #[test]
 fn plan_refs_case_fold_exact_descendant_does_not_mask_case_only_sibling() {
