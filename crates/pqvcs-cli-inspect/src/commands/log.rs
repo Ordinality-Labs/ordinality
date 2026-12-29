@@ -37,7 +37,7 @@ use pqvcs_kernel::{store::ObjectStore, KernelError};
 use pqvcs_kernel_store::FsStore;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
-use super::diff::PatchRenderMode;
+use super::diff::{DiffWhitespaceArgs, PatchRenderMode, WhitespaceOptions};
 #[cfg(test)]
 use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
@@ -45,12 +45,12 @@ use super::sig_verify::{render_trust_and_sig_suffix, OpSigVerifier};
 use super::tree_path;
 use super::RunContext;
 use crate::diff_search::DiffFilter;
-use crate::display::{escape, utf8_or_escape};
+use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::prefs::{LogTemplate, PrefKey};
 use crate::repo::{LockMode, Repo};
-use crate::revset::{self, DateBound, RevsetContext};
+use crate::revset::{self, DateBound};
 use crate::term::{
     format_timestamp, format_utc_time, shortest_unique_prefixes, Presentation, Style,
     MIN_UNIQUE_PREFIX,
@@ -94,7 +94,10 @@ pub struct LogArgs {
     #[arg(short = 'n')]
     pub count: Option<u64>,
     /// List Operations instead of Revisions.
-    #[arg(long)]
+    #[arg(
+        long,
+        conflicts_with_all = ["ignore_all_space", "ignore_space_change", "ignore_blank_lines"]
+    )]
     pub ops: bool,
     /// Revision or revset expression to list (defaults to `@`).
     #[arg(
@@ -190,6 +193,9 @@ pub struct LogArgs {
     /// Cryptographically verify each revision's creator operation signature and agent delegation chain.
     #[arg(long = "show-signature", conflicts_with = "ops")]
     pub show_signature: bool,
+    /// Whitespace-ignoring diff flags.
+    #[command(flatten)]
+    pub(crate) whitespace: DiffWhitespaceArgs,
     /// Show only revisions where at least one of these paths changed.
     #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
@@ -203,6 +209,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() && args.format != LogFormat::Text {
         return Err(CliError::InvalidUsage(
             "--json cannot be combined with non-text --format".to_owned(),
+        ));
+    }
+    if args.ops && args.whitespace.is_active() {
+        return Err(CliError::InvalidUsage(
+            "whitespace-ignore flags cannot be combined with --ops".to_owned(),
         ));
     }
     validate_line_range_args(args)?;
@@ -327,6 +338,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         patch: args.patch,
         no_patch: args.no_patch,
         patch_mode,
+        whitespace: args.whitespace.into_options(),
         reverse: args.reverse,
         follow: args.follow,
         find_renames: args.find_renames,
@@ -359,6 +371,7 @@ struct RevisionQuery<'a> {
     patch: bool,
     no_patch: bool,
     patch_mode: PatchRenderMode,
+    whitespace: WhitespaceOptions,
     reverse: bool,
     follow: bool,
     find_renames: Option<u8>,
@@ -1140,38 +1153,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     pub(crate) fn change(&self, id: &ObjectId) -> Result<Change, CliError> {
         let bytes = self.store.get(id)?;
         Ok(Change::decode(&bytes).map_err(KernelError::from)?)
-    }
-}
-
-impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
-    fn author_fields(&mut self, id: &ObjectId) -> Result<Vec<String>, CliError> {
-        let signer = self.revision_signer(id);
-        let mut fields = vec![signer];
-        if let Some(identity) = self.observed_identity(id)? {
-            fields.push(utf8_or_escape(&identity.author).into_owned());
-        }
-        Ok(fields)
-    }
-
-    fn is_mine(&mut self, id: &ObjectId) -> Result<bool, CliError> {
-        let Some(op) = self.idx.creator(id) else {
-            return Ok(false);
-        };
-        Ok(op.run.is_none() && self.you.as_ref() == Some(&op.signer))
-    }
-
-    fn agent_fields(&mut self, id: &ObjectId) -> Result<Option<Vec<String>>, CliError> {
-        let Some(op) = self.idx.creator(id) else {
-            return Ok(None);
-        };
-        let Some(run) = op.run.clone() else {
-            return Ok(None);
-        };
-        let mut fields = vec![hex::encode(&run), self.signer(op)];
-        if let Some(workload) = self.workload(op, &run) {
-            fields.push(utf8_or_escape(&workload).into_owned());
-        }
-        Ok(Some(fields))
     }
 }
 
