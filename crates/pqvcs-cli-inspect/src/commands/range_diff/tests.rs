@@ -144,3 +144,40 @@ fn pair_revisions_prefers_change_id_then_similarity_fallback() {
         ]
     );
 }
+
+#[test]
+fn render_interdiff_styled_strips_single_trailing_cr_on_crlf_lines_only() {
+    let hunks = concat!(
+        "@@ -1,5 +1,5 @@\n",
+        "  ctx\r\n",
+        "--old\rinner\r\n",
+        "++new\rinner\r\n",
+        "  double\r\r\n",
+        "-+before_val\r\n",
+        "++after_val\r\n",
+        "  eof_bare\r\n",
+        "\\ No newline at end of file\n",
+    );
+
+    let mut plain = String::new();
+    let mut colored = String::new();
+    render::render_interdiff_styled(&mut plain, hunks, crate::term::Style::plain());
+    render::render_interdiff_styled(&mut colored, hunks, crate::term::Style::colored());
+
+    assert!(!plain.contains('\r'), "{plain:?}");
+    assert!(!colored.contains('\r'), "{colored:?}");
+    assert_eq!(pqvcs_cli_runtime::term::strip_ansi(&colored), plain);
+    assert!(plain.contains("      ctx\n"), "{plain}");
+    assert!(plain.contains("    --old\\x0dinner\n"), "{plain}");
+    assert!(plain.contains("    ++new\\x0dinner\n"), "{plain}");
+    assert!(plain.contains("      double\\x0d\n"), "{plain}");
+    assert!(plain.contains("    -+before_val\n"), "{plain}");
+    assert!(plain.contains("    ++after_val\n"), "{plain}");
+    assert!(
+        plain.contains("      eof_bare\\x0d\n    \\ No newline at end of file\n"),
+        "{plain}"
+    );
+    assert!(!plain.contains("ctx\\x0d"), "{plain}");
+    assert!(!plain.contains("before_val\\x0d"), "{plain}");
+    assert!(!plain.contains("after_val\\x0d"), "{plain}");
+}

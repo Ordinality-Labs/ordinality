@@ -37,7 +37,11 @@ pub(crate) const MIN_SIDE_BY_SIDE_WIDTH: usize = 60;
 /// neither `--width` nor terminal column detection yields a width.
 pub const DEFAULT_SIDE_BY_SIDE_WIDTH: usize = 80;
 
+mod lines;
 mod side_by_side;
+
+use self::lines::render_word_diff_line_styled;
+pub use self::lines::{split_patch_lines, strip_single_trailing_cr, PatchLine};
 
 fn stat_markers(entry: &FileDiff) -> Vec<String> {
     let mut markers = Vec::new();
@@ -235,19 +239,6 @@ impl PatchRenderMode {
     pub fn from_context(ctx: &RunContext) -> Self {
         Self::from_presentation(ctx.stdout_is_terminal(), ctx.presentation())
     }
-}
-
-/// Iterates over `\n`-terminated lines in `text` without stripping `\r` before
-/// `\n` (unlike [`str::lines`], which silently drops `\r` in CRLF lines).
-fn split_lf_lines(text: &str) -> impl Iterator<Item = &str> {
-    let trimmed = text.strip_suffix('\n').unwrap_or(text);
-    if text.is_empty() {
-        None
-    } else {
-        Some(trimmed.split('\n'))
-    }
-    .into_iter()
-    .flatten()
 }
 
 struct BufferedDiffLine<'a> {
@@ -461,7 +452,11 @@ fn render_unified_patch_lines(
     let mut deleted: Vec<BufferedDiffLine<'_>> = Vec::new();
     let mut added: Vec<BufferedDiffLine<'_>> = Vec::new();
 
-    for line in split_lf_lines(patch) {
+    for PatchLine {
+        text: line,
+        has_newline,
+    } in split_patch_lines(patch)
+    {
         if in_hunk && is_file_diff_header(line) {
             flush_diff_run(out, &mut deleted, &mut added, language, style);
             in_hunk = false;
@@ -477,7 +472,7 @@ fn render_unified_patch_lines(
                 let display = sanitize_patch_line(line, sanitize_headers);
                 let _ = writeln!(out, "{}", style.dim(&display));
             } else {
-                render_word_diff_line_styled(out, line, style);
+                render_word_diff_line_styled(out, line, has_newline, style);
             }
         } else if line.starts_with("\\ ") {
             let marker = sanitize_patch_line(line, sanitize_headers);
@@ -492,18 +487,21 @@ fn render_unified_patch_lines(
             if !added.is_empty() {
                 flush_diff_run(out, &mut deleted, &mut added, language, style);
             }
+            let body = strip_single_trailing_cr(rest, has_newline);
             deleted.push(BufferedDiffLine {
-                body: escape_preserving_tabs(rest.as_bytes()),
+                body: escape_preserving_tabs(body.as_bytes()),
                 trailing_markers: Vec::new(),
             });
         } else if let Some(rest) = line.strip_prefix('+') {
+            let body = strip_single_trailing_cr(rest, has_newline);
             added.push(BufferedDiffLine {
-                body: escape_preserving_tabs(rest.as_bytes()),
+                body: escape_preserving_tabs(body.as_bytes()),
                 trailing_markers: Vec::new(),
             });
         } else if let Some(rest) = line.strip_prefix(' ') {
             flush_diff_run(out, &mut deleted, &mut added, language, style);
-            let escaped = escape_preserving_tabs(rest.as_bytes());
+            let body = strip_single_trailing_cr(rest, has_newline);
+            let escaped = escape_preserving_tabs(body.as_bytes());
             if let Some(lang) = language {
                 let _ = writeln!(
                     out,
@@ -664,66 +662,6 @@ fn flush_diff_run(
             let _ = writeln!(out, "{}", style.dim(&marker));
         }
     }
-}
-
-fn render_word_diff_line_styled(out: &mut String, line: &str, style: Style) {
-    let mut rest = line;
-    while !rest.is_empty() {
-        let next_del = rest.find("[-");
-        let next_add = rest.find("{+");
-        match (next_del, next_add) {
-            (Some(d), Some(a)) if d <= a => {
-                if let Some(prefix) = rest.get(..d) {
-                    out.push_str(&escape(prefix.as_bytes()));
-                }
-                let after_open = rest.get(d.saturating_add(2)..).unwrap_or("");
-                if let Some(close) = after_open.find("-]") {
-                    let inner = after_open.get(..close).unwrap_or("");
-                    let escaped = escape(inner.as_bytes());
-                    out.push_str(&style.deleted(&format!("[-{escaped}-]")));
-                    rest = after_open.get(close.saturating_add(2)..).unwrap_or("");
-                } else {
-                    out.push_str(&escape(rest.get(d..).unwrap_or("").as_bytes()));
-                    break;
-                }
-            }
-            (Some(d), None) => {
-                if let Some(prefix) = rest.get(..d) {
-                    out.push_str(&escape(prefix.as_bytes()));
-                }
-                let after_open = rest.get(d.saturating_add(2)..).unwrap_or("");
-                if let Some(close) = after_open.find("-]") {
-                    let inner = after_open.get(..close).unwrap_or("");
-                    let escaped = escape(inner.as_bytes());
-                    out.push_str(&style.deleted(&format!("[-{escaped}-]")));
-                    rest = after_open.get(close.saturating_add(2)..).unwrap_or("");
-                } else {
-                    out.push_str(&escape(rest.get(d..).unwrap_or("").as_bytes()));
-                    break;
-                }
-            }
-            (_, Some(a)) => {
-                if let Some(prefix) = rest.get(..a) {
-                    out.push_str(&escape(prefix.as_bytes()));
-                }
-                let after_open = rest.get(a.saturating_add(2)..).unwrap_or("");
-                if let Some(close) = after_open.find("+}") {
-                    let inner = after_open.get(..close).unwrap_or("");
-                    let escaped = escape(inner.as_bytes());
-                    out.push_str(&style.added(&format!("{{+{escaped}+}}")));
-                    rest = after_open.get(close.saturating_add(2)..).unwrap_or("");
-                } else {
-                    out.push_str(&escape(rest.get(a..).unwrap_or("").as_bytes()));
-                    break;
-                }
-            }
-            (None, None) => {
-                out.push_str(&escape(rest.as_bytes()));
-                break;
-            }
-        }
-    }
-    out.push('\n');
 }
 
 /// Streams changed file diffs into the `files` JSON array.
