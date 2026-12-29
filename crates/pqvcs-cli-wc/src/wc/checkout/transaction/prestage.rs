@@ -68,10 +68,15 @@ pub(super) fn pre_stage_writes_linux(
         if ancestor_conflict {
             break;
         }
+        let (parent_rel, _) = split_last(path);
+        if !parent_rel.is_empty()
+            && upfront.verified_dir_devs.get(parent_rel).copied() != Some(repo_dev)
+        {
+            break;
+        }
         let Some(abs) = abs_path(repo.root(), path) else {
             break;
         };
-        let (parent_rel, _) = split_last(path);
         let parent_dev = match dir_cache.cached_dev(parent_rel) {
             Ok(Some(dev)) => dev,
             Ok(None) => {

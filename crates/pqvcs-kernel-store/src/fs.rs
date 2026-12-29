@@ -71,8 +71,8 @@ use pqvcs_kernel::object::check_object;
 #[doc(hidden)]
 pub use pqvcs_kernel::store::MAX_OBJECT_LEN;
 use pqvcs_kernel::store::{
-    check_object_len, object_too_large, try_map_parallel, verified, ObjectStore, ObjectWriteBatch,
-    PreparedObject,
+    check_object_len, object_too_large, try_map_parallel, try_map_parallel_with_bytes, verified,
+    ObjectStore, ObjectWriteBatch, PreparedObject, PARALLEL_MIN_BYTES,
 };
 
 /// Temporary file names start with this; object file names are pure hex, so they never collide.
@@ -439,7 +439,8 @@ impl FsStore {
             .collect();
 
         // Publish the new consolidated v2 `.pack` and `.idx` durably before
-        // unlinking any superseded packfile.
+        // unlinking any superseded packfile, preserving caller-provided
+        // `reachable_ids` locality order (matching `pack_prepared_objects`).
         let pack = self.pack_prepared_objects(prepared, reachable_ids)?;
 
         let mut superseded_idxs: Vec<PathBuf> = Vec::new();
@@ -921,12 +922,25 @@ impl ObjectStore for FsStore {
     }
 
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        self.get_batch_with_bytes(ids, 0)
+    }
+
+    fn get_batch_with_bytes(
+        &self,
+        ids: &[&ObjectId],
+        total_bytes: usize,
+    ) -> Result<Vec<Vec<u8>>, KernelError> {
         match ids {
             [] => return Ok(Vec::new()),
             [single] => return Ok(vec![self.get(single)?]),
             _ => {}
         }
         let pack_snapshot = self.pack_cache.read_snapshot()?;
-        try_map_parallel(ids, |id| self.get_with_snapshot(id, &pack_snapshot))
+        let fetch = |id: &&ObjectId| self.get_with_snapshot(id, &pack_snapshot);
+        if total_bytes >= PARALLEL_MIN_BYTES {
+            try_map_parallel_with_bytes(ids, total_bytes, fetch)
+        } else {
+            try_map_parallel(ids, fetch)
+        }
     }
 }
