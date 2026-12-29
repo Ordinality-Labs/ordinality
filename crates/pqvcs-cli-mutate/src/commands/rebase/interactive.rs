@@ -262,6 +262,7 @@ fn discover_linear_stack(
     let active_wc = repo.workspace_working_copy(view)?.clone();
     let children = reachable_children(store, view)?;
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     if args.destination.len() > 1 {
         return Err(CliError::Integrate(
@@ -433,6 +434,9 @@ fn discover_linear_stack(
     if let Some(wc_id) = &trailing_wc {
         let wc_change = load_change(store, wc_id)?;
         ensure_no_existing_conflicts(&mut cache, wc_id, &wc_change, &active_wc, "rebase")?;
+    }
+    if !args.dry_run {
+        cache.persist_local_stats(repo);
     }
 
     Ok(DiscoveredStack {
@@ -642,6 +646,7 @@ fn execute_interactive_plan(
     let trailing_wc = prepared.trailing_wc.as_ref().map(remap_id).transpose()?;
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     let now = SystemClock.now();
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
@@ -782,6 +787,7 @@ fn execute_interactive_plan(
         wc_override = Some(kept_wc_id);
     }
 
+    cache.persist_local_stats(repo);
     build_rebase_plan_with_fallbacks(
         repo,
         store,

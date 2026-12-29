@@ -458,6 +458,7 @@ fn prepare_merge_prompt(
 
     let hash_alg = repo.config().hash;
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
 
@@ -490,6 +491,7 @@ fn prepare_merge_prompt(
     }
 
     let (_, conflicted_paths) = merge_parent_trees(&mut cache, hash_alg, &parents)?;
+    cache.persist_local_stats(repo);
     let mut out = String::from(
         "\n# Please enter the description for this merge. Lines starting\n\
          # with '#' will be ignored, and an empty message aborts the merge.\n#\n\
@@ -613,6 +615,7 @@ fn compute_merge(
     let attached = attached_sync_point_branch(repo, idx)?;
     let now = SystemClock.now();
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     // Determine the parent list to merge.
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
@@ -656,6 +659,7 @@ fn compute_merge(
                 let summary = if dry_run {
                     format!("would fast-forward to {}\n", rev_prefix(theirs))
                 } else {
+                    cache.persist_local_stats(repo);
                     format!("fast-forwarded to {}\n", rev_prefix(theirs))
                 };
                 return Ok(MergeOutcomePlan::Apply {
@@ -737,6 +741,10 @@ fn compute_merge(
     } else {
         vec![(merge_id.clone(), conflicted_paths)]
     };
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(MergeOutcomePlan::Apply {
         old_wc_tree: wc_change.tree,

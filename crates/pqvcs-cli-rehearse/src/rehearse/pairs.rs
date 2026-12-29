@@ -333,6 +333,8 @@ pub fn rehearse_branch_against(
         siblings.push(row);
     }
 
+    cache.persist_local_stats(repo);
+
     Ok(BranchRehearsalReport {
         base: Some(base_pin),
         head: head_id,
@@ -353,6 +355,7 @@ pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal,
     let mut cache = TreeCache::new(&store);
     cache.load_local_stats(repo);
     let session = run_pairs_in_session(repo, &idx, &git, &store, &mut cache, request)?;
+    cache.persist_local_stats(repo);
     Ok(session.rehearsal)
 }
 
