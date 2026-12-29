@@ -73,6 +73,9 @@ impl From<ChildExpect> for Expect {
     }
 }
 
+/// Minimum number of operations before `Walk::new_for_ops` allocates a
+/// [`BatchWorkerPool`] instead of running object verification inline.
+const PARALLEL_WALK_OP_THRESHOLD: usize = 16;
 /// Minimum number of unseen objects in a frontier batch before dispatching
 /// to the walk's reusable worker pool.
 const PARALLEL_OBJECT_THRESHOLD: usize = 4;
@@ -112,7 +115,7 @@ type FetchOutcome = Result<Result<InspectedEntry, String>, CliError>;
 /// records/changes so `check_bridge` needs no extra disk reads.
 pub(super) struct Walk<'a> {
     repo: &'a Repo,
-    pool: BatchWorkerPool,
+    pool: Option<BatchWorkerPool>,
     pub(super) seen: HashMap<ObjectId, SeenObject>,
     pub(super) not_decoded: u64,
     pub(super) git_commits: Vec<(usize, ObjectId)>,
@@ -130,16 +133,30 @@ pub(super) struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
+    #[cfg(test)]
     pub(super) fn new(repo: &'a Repo) -> Self {
-        Self::from_pool(repo, BatchWorkerPool::new(MAX_OBJECT_VERIFY_WORKERS))
+        let workers = pqvcs_kernel::store::worker_budget(MAX_OBJECT_VERIFY_WORKERS);
+        let pool = (workers > 1).then(|| BatchWorkerPool::with_exact_workers(workers));
+        Self::from_pool(repo, pool)
+    }
+
+    pub(super) fn new_for_ops(repo: &'a Repo, op_count: usize) -> Self {
+        let pool = if op_count < PARALLEL_WALK_OP_THRESHOLD {
+            None
+        } else {
+            let workers = pqvcs_kernel::store::worker_budget(MAX_OBJECT_VERIFY_WORKERS);
+            (workers > 1).then(|| BatchWorkerPool::with_exact_workers(workers))
+        };
+        Self::from_pool(repo, pool)
     }
 
     #[cfg(test)]
     pub(super) fn with_workers(repo: &'a Repo, max_workers: usize) -> Self {
-        Self::from_pool(repo, BatchWorkerPool::with_exact_workers(max_workers))
+        let pool = (max_workers > 1).then(|| BatchWorkerPool::with_exact_workers(max_workers));
+        Self::from_pool(repo, pool)
     }
 
-    fn from_pool(repo: &'a Repo, pool: BatchWorkerPool) -> Self {
+    fn from_pool(repo: &'a Repo, pool: Option<BatchWorkerPool>) -> Self {
         Self {
             repo,
             pool,
@@ -308,14 +325,19 @@ impl<'a> Walk<'a> {
             #[cfg(test)]
             {
                 self.max_batch_size = self.max_batch_size.max(batch_len);
-                if batch_len >= PARALLEL_OBJECT_THRESHOLD && self.pool.max_workers() > 1 {
+                if batch_len >= PARALLEL_OBJECT_THRESHOLD
+                    && self
+                        .pool
+                        .as_ref()
+                        .is_some_and(|pool| pool.max_workers() > 1)
+                {
                     self.parallel_batches_dispatched += 1;
                 }
             }
             let _ = batch_len;
 
             let mut fetched: Vec<Option<FetchOutcome>> =
-                fetch_and_inspect_batch(&self.pool, store, std::mem::take(&mut to_fetch))?
+                fetch_and_inspect_batch(self.pool.as_ref(), store, std::mem::take(&mut to_fetch))?
                     .into_iter()
                     .map(Some)
                     .collect();
@@ -487,7 +509,7 @@ impl<'a> Verify<'a> {
     /// across operations while preserving earliest-operation attribution so a
     /// bad object fails at the first Operation that reaches it (Req 16.5).
     pub(super) fn check_objects(&mut self, ops: &[Op]) -> Result<Walk<'a>, CliError> {
-        self.check_objects_with_walk(ops, Walk::new(self.repo))
+        self.check_objects_with_walk(ops, Walk::new_for_ops(self.repo, ops.len()))
     }
 
     /// Test helper that runs [`Self::check_objects`] with an explicit worker
@@ -576,20 +598,22 @@ fn inspect_stored_object(store: &FsStore, id: &ObjectId) -> FetchOutcome {
 }
 
 fn fetch_and_inspect_batch(
-    pool: &BatchWorkerPool,
+    pool: Option<&BatchWorkerPool>,
     store: &FsStore,
     ids: Vec<ObjectId>,
 ) -> Result<Vec<FetchOutcome>, CliError> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    if ids.len() < PARALLEL_OBJECT_THRESHOLD || pool.max_workers() <= 1 {
+    let Some(pool) =
+        pool.filter(|pool| ids.len() >= PARALLEL_OBJECT_THRESHOLD && pool.max_workers() > 1)
+    else {
         let mut results = Vec::with_capacity(ids.len());
         for id in &ids {
             results.push(inspect_stored_object(store, id));
         }
         return Ok(results);
-    }
+    };
     let store = store.clone();
     pool.map_owned(ids, move |id| inspect_stored_object(&store, id))
         .map_err(CliError::from)
