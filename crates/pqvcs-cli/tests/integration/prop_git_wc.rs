@@ -8,7 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -328,13 +329,16 @@ fn prepare_git_fixture(work: &Path, scratch: &Path) {
         work,
         &["init", "--quiet", "--template=", "--initial-branch=main"],
     );
-    for args in [
-        &["config", "--local", "core.autocrlf", "false"][..],
-        &["config", "--local", "core.symlinks", "false"][..],
-        &["config", "--local", "core.filemode", "true"][..],
-    ] {
-        git(work, args);
-    }
+    OpenOptions::new()
+        .append(true)
+        .open(work.join(".git/config"))
+        .unwrap()
+        .write_all(
+            b"\n[core]\n\tautocrlf = false\n\tsymlinks = false\n\tfilemode = true\n\n\
+              [maintenance]\n\tauto = false\n\n\
+              [gc]\n\tauto = 0\n",
+        )
+        .unwrap();
 
     let files = fixture_files();
     for (path, bytes) in &files {
