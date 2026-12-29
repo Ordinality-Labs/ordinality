@@ -4045,6 +4045,7 @@ jobs:
         with:
           name: windows-NoDefaultTests-archive
           path: |
+            ${{ runner.temp }}/windows-NoDefaultTests-lib-archive.tar.zst
             ${{ runner.temp }}/windows-NoDefaultTests-archive.tar.zst
             ${{ runner.temp }}/cargo-nextest.exe
           retention-days: 1
