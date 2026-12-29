@@ -23,7 +23,7 @@ use proptest::prelude::*;
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{
     append_git_config, format_git_filter_command, git_executable, init_git, init_git_on_branch,
-    isolate_git, isolate_git_env, rebase_config_cache_with, test_git_shim, RepoTemplate,
+    isolate_git, isolate_git_env, rebase_config_cache_paths_with, test_git_shim, RepoTemplate,
 };
 use pqvcs_cli_test_support::git::{
     init_default_in_process, ord_command, status_in_process, sync_records, AutoCrlfSpec, EolSpec,
@@ -703,13 +703,14 @@ fn check_child_import(
 }
 
 fn copy_initialized_repo(
-    template: &OrdHarness,
+    template: &RepoTemplate,
     ord: &OrdHarness,
     case: &Case,
     filter_process: &str,
 ) {
     let target = ord.work().join(".ord");
-    copy_dir_linking_objects(&template.work().join(".ord"), &target);
+    let template_work = template.work();
+    copy_dir_linking_objects(&template_work.join(".ord"), &target);
     let uses_filter = case.base_attrs.uses_filter() || case.child_attrs.uses_filter();
     let filter_needs_git_parse = uses_filter
         && (filter_process.contains(['\\', '"', '#', ';', '\n', '\r'])
@@ -717,17 +718,23 @@ fn copy_initialized_repo(
     if filter_needs_git_parse {
         fs::remove_file(target.join("git/config-cache")).unwrap();
     } else {
-        rebase_config_cache_with(template, ord, |config| {
-            config.autocrlf = case.autocrlf.convert();
-            config.eol = case.core_eol.convert();
-            if uses_filter {
-                config.filters.insert(
-                    b"filter.proptest.process".to_vec(),
-                    filter_process.as_bytes().to_vec(),
-                );
-                config.filter_required.insert(b"proptest".to_vec());
-            }
-        });
+        rebase_config_cache_paths_with(
+            &template_work,
+            &ord.work(),
+            template.dir(),
+            ord.dir(),
+            |config| {
+                config.autocrlf = case.autocrlf.convert();
+                config.eol = case.core_eol.convert();
+                if uses_filter {
+                    config.filters.insert(
+                        b"filter.proptest.process".to_vec(),
+                        filter_process.as_bytes().to_vec(),
+                    );
+                    config.filter_required.insert(b"proptest".to_vec());
+                }
+            },
+        );
     }
     let exclude = ord.work().join(".git/info/exclude");
     fs::create_dir_all(exclude.parent().unwrap()).unwrap();
@@ -742,7 +749,7 @@ fn copy_initialized_repo(
 fn run_case(
     case: &Case,
     git_template: &RepoTemplate,
-    ord_template: &OrdHarness,
+    ord_template: &RepoTemplate,
     filter_process: &str,
 ) -> Result<(), TestCaseError> {
     let ord = git_template.instantiate("git-smudge-prop");
@@ -815,11 +822,12 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
         return;
     }
     let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
-    let ord_template_repo = OrdHarness::new("git-smudge-template");
-    init_git(&ord_template_repo, "false");
-    init_default_in_process(&ord_template_repo);
+    let ord_template_repo = RepoTemplate::cached("prop-git-smudge-ord", |ord| {
+        init_git(ord, "false");
+        init_default_in_process(ord);
+    });
     let git_template =
-        RepoTemplate::sharing_keys("git-smudge-git-template", &ord_template_repo, |ord| {
+        RepoTemplate::cached_sharing_keys("prop-git-smudge-git", &ord_template_repo, |ord| {
             init_git_on_branch(ord, "main");
         });
     common::run_property_shard(count, SMUDGE_SHARD_SEEDS[shard], case_input, |case| {
@@ -914,11 +922,12 @@ fn copy_initialized_repo_patches_config_cache_with_uncached_parity() {
     use pqvcs_cli::git::config::{read_cache_valid_at, read_uncached};
 
     let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
-    let ord_template_repo = OrdHarness::new("git-smudge-cache-template");
-    init_git(&ord_template_repo, "false");
-    init_default_in_process(&ord_template_repo);
+    let ord_template_repo = RepoTemplate::cached("prop-git-smudge-ord", |ord| {
+        init_git(ord, "false");
+        init_default_in_process(ord);
+    });
     let git_template =
-        RepoTemplate::sharing_keys("git-smudge-cache-git-template", &ord_template_repo, |ord| {
+        RepoTemplate::cached_sharing_keys("prop-git-smudge-git", &ord_template_repo, |ord| {
             init_git_on_branch(ord, "main");
         });
 
