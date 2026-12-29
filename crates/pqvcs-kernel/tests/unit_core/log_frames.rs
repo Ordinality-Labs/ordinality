@@ -631,3 +631,348 @@ fn read_frame_at_into_reads_without_moving_cursor_and_detects_corruption() {
     ));
     assert_eq!(opened.file.stream_position().unwrap(), cursor_before);
 }
+
+fn make_stored_entry(idx: usize, payload_len: usize) -> pqvcs_kernel::log::StoredEntry {
+    use pqvcs_kernel::crypto::{default_composite_algorithm, Signature};
+    use pqvcs_kernel::log::StoredEntry;
+
+    let tag = u8::try_from(idx % 251).unwrap();
+    let mut payload = vec![tag; payload_len];
+    if payload.len() >= 8 {
+        payload[..8].copy_from_slice(&(idx as u64).to_be_bytes());
+    }
+    StoredEntry {
+        envelope: vec![tag.wrapping_add(1); 64],
+        payload,
+        signature: Signature::new(
+            default_composite_algorithm(),
+            vec![tag.wrapping_add(2); 128],
+        ),
+    }
+}
+
+fn make_oplog_record(seq: u64) -> pqvcs_kernel::record::StoredRecord {
+    use pqvcs_kernel::crypto::{KeyId, Profile, SigAlgorithm, Signature, MLDSA87_SIGNATURE_LEN};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+    use pqvcs_kernel::record::{
+        op_type, LocalOperationRecord, Payload, SignedHeader, StoredRecord,
+    };
+
+    let b = u8::try_from(seq % 251).unwrap();
+    let payload = Payload {
+        header: SignedHeader {
+            profile: Profile::Strict,
+            alg: SigAlgorithm::MlDsa87,
+            component_key_ids: vec![KeyId([b; 48])],
+        },
+        record: LocalOperationRecord {
+            operation_type: op_type::SNAPSHOT,
+            repository: vec![7; 16],
+            signer: KeyId([b; 48]),
+            delegation: None,
+            agent_run: None,
+            previous: vec![b; 48],
+            inputs: vec![ObjectId::of_encoded(HashAlgorithm::Sha384, &[b])],
+            outputs: vec![ObjectId::of_encoded(HashAlgorithm::Sha384, &[b, 1])],
+            client_time: seq,
+        },
+    };
+    StoredRecord {
+        payload: payload.encode().unwrap(),
+        signature: Signature::new(SigAlgorithm::MlDsa87, vec![b; MLDSA87_SIGNATURE_LEN]),
+    }
+}
+
+#[test]
+fn scan_multi_chunk_log_above_parallel_threshold_preserves_order() {
+    use pqvcs_kernel::log::{FileLogStorage, LogStorage};
+
+    let dir = TestDir::new("frames-multi-chunk-parallel");
+    let raw_path = dir.path().join("raw.log");
+
+    // 180 frames * 16 KiB = ~2.88 MiB: exceeds 2 MiB chunk size, 1 MiB parallel
+    // byte threshold, and 64-frame parallel count threshold.
+    let count = 180usize;
+    let body_len = 16 * 1024;
+    let mut raw = Vec::with_capacity(count * (body_len + 8));
+    for i in 0..count {
+        let mut body = vec![u8::try_from(i % 251).unwrap(); body_len];
+        body[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        raw.extend_from_slice(&frame(&body));
+    }
+    fs::write(&raw_path, &raw).unwrap();
+
+    // Stateful FnMut decoder verifies exact sequential index order under parallel CRC32C.
+    let mut seen: u64 = 0;
+    let reread = read(&raw_path, TailRule::M1, |body| {
+        let tag = u64::from_be_bytes(body[..8].try_into().unwrap());
+        assert_eq!(tag, seen);
+        seen += 1;
+        Some(tag)
+    })
+    .unwrap();
+    assert_eq!(reread.bodies.len(), count);
+    assert_eq!(reread.bodies.last().copied(), Some((count - 1) as u64));
+
+    // Also exercise FileLogStorage::open and open_with_entries (parallel CRC32C + decode).
+    let log_path = dir.path().join("file.log");
+    let entries: Vec<_> = (0..120).map(|i| make_stored_entry(i, 12 * 1024)).collect();
+    {
+        let (mut storage, _) = FileLogStorage::open(&log_path).unwrap();
+        storage.append_batch(&entries).unwrap();
+    }
+    let (storage, report) = FileLogStorage::open(&log_path).unwrap();
+    assert_eq!(storage.len(), entries.len() as u64);
+    assert_eq!(report.discarded_tail_bytes, 0);
+
+    let (storage2, report2, decoded) = FileLogStorage::open_with_entries(&log_path).unwrap();
+    assert_eq!(storage2.len(), entries.len() as u64);
+    assert_eq!(report2.discarded_tail_bytes, 0);
+    assert_eq!(decoded, entries);
+}
+
+#[test]
+fn scan_oversized_single_frame_exceeding_chunk_size_and_hostile_prefix() {
+    let dir = TestDir::new("frames-oversized-single");
+    let path = dir.path().join("log");
+
+    let head = b"before-oversized".to_vec();
+    let big_len = 2 * 1024 * 1024 + 131_072; // 2.125 MiB > 2 MiB chunk size
+    let mut big = vec![0x5a; big_len];
+    big[..8].copy_from_slice(b"BIGSTART");
+    big[big_len - 8..].copy_from_slice(b"BIGEND!!");
+    let tail = b"after-oversized".to_vec();
+
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&frame(&head));
+    raw.extend_from_slice(&frame(&big));
+    raw.extend_from_slice(&frame(&tail));
+    fs::write(&path, &raw).unwrap();
+
+    let opened = open(&path, TailRule::M1, |b| Some(b.len())).unwrap();
+    assert_eq!(opened.bodies, vec![head.len(), big_len, tail.len()]);
+    assert_eq!(opened.report.discarded_tail_bytes, 0);
+
+    // A hostile length prefix larger than remaining_file must stop cleanly as a tail
+    // without allocating.
+    let mut with_hostile = raw;
+    with_hostile.extend_from_slice(&u32::MAX.to_be_bytes());
+    with_hostile.extend_from_slice(&[0xaa; 12]);
+    fs::write(&path, &with_hostile).unwrap();
+
+    let recovered = open(&path, TailRule::M1, |b| Some(b.len())).unwrap();
+    assert_eq!(recovered.bodies, vec![head.len(), big_len, tail.len()]);
+    assert_eq!(recovered.report.discarded_tail_bytes, 16);
+    assert!(recovered.report.sidecar.is_some());
+}
+
+#[test]
+fn scan_earliest_index_mid_batch_corruption_in_parallel_batch() {
+    use pqvcs_kernel::log::{FileLogStorage, LogStorage};
+
+    let dir = TestDir::new("frames-earliest-corrupt");
+    let path = dir.path().join("raw.log");
+
+    // 96 frames * 16 KiB = ~1.5 MiB: single parallel batch.
+    let count = 96usize;
+    let body_len = 16 * 1024;
+    let frame_len = body_len + 8;
+    let mut raw = Vec::with_capacity(count * frame_len);
+    for i in 0..count {
+        let mut body = vec![u8::try_from(i % 251).unwrap(); body_len];
+        body[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        raw.extend_from_slice(&frame(&body));
+    }
+
+    // Corrupt both frame 17 and frame 82 in the same parallel batch; must report 17.
+    let crc17 = 17 * frame_len + frame_len - 1;
+    let crc82 = 82 * frame_len + frame_len - 1;
+    raw[crc17] ^= 0x01;
+    raw[crc82] ^= 0x01;
+    fs::write(&path, &raw).unwrap();
+
+    assert!(matches!(
+        read(&path, TailRule::M1, |b| Some(b.len())),
+        Err(KernelError::Corrupt { index: 17 })
+    ));
+
+    // Restore frame 17 (frame 82 still has bad CRC), and reject frame 23 in decode;
+    // must report 23 rather than 82.
+    raw[crc17] ^= 0x01;
+    fs::write(&path, &raw).unwrap();
+    assert!(matches!(
+        read(&path, TailRule::M1, |b| {
+            let tag = u64::from_be_bytes(b[..8].try_into().unwrap());
+            (tag != 23).then_some(tag)
+        }),
+        Err(KernelError::Corrupt { index: 23 })
+    ));
+
+    // Also verify FileLogStorage::open_with_entries (parallel CRC + decode) reports lowest index.
+    let log_path = dir.path().join("file.log");
+    let entries: Vec<_> = (0..96).map(|i| make_stored_entry(i, 16 * 1024)).collect();
+    {
+        let (mut storage, _) = FileLogStorage::open(&log_path).unwrap();
+        storage.append_batch(&entries).unwrap();
+    }
+    let mut bytes = fs::read(&log_path).unwrap();
+    // Locate frame offsets by parsing prefixes and corrupt frames 12 and 75.
+    let mut offsets = Vec::new();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+        offsets.push((pos, len));
+        pos += len + 8;
+    }
+    let (off12, len12) = offsets[12];
+    let (off75, len75) = offsets[75];
+    bytes[off12 + 4 + len12] ^= 0x40;
+    bytes[off75 + 4 + len75] ^= 0x40;
+    fs::write(&log_path, &bytes).unwrap();
+
+    assert!(matches!(
+        FileLogStorage::open(&log_path),
+        Err(KernelError::Corrupt { index: 12 })
+    ));
+    assert!(matches!(
+        FileLogStorage::open_with_entries(&log_path),
+        Err(KernelError::Corrupt { index: 12 })
+    ));
+}
+
+#[test]
+fn scan_nonzero_start_offset_resume_reports_offset_indices() {
+    use pqvcs_kernel::log::OpLogFile;
+
+    let dir = TestDir::new("frames-nonzero-resume");
+    let path = dir.path().join("oplog");
+
+    let prefix_count = 10usize;
+    let suffix_count = 12usize;
+    let records: Vec<_> = (0..(prefix_count + suffix_count))
+        .map(|i| make_oplog_record(i as u64))
+        .collect();
+    {
+        let (mut log, _) = OpLogFile::open(&path).unwrap();
+        log.append_batch(&records[..prefix_count]).unwrap();
+    }
+
+    let prefix_opened = open(&path, TailRule::M1, |b| Some(b.to_vec())).unwrap();
+    let start_offset = prefix_opened.end;
+    let prefix_frames = prefix_opened.frames;
+    let last_prefix_body = records[prefix_count - 1].payload.clone();
+    drop(prefix_opened.file);
+
+    {
+        let (mut log, _) = OpLogFile::open(&path).unwrap();
+        log.append_batch(&records[prefix_count..]).unwrap();
+    }
+
+    let mut streamed_positions = Vec::new();
+    let resumed = OpLogFile::open_read_only_from_offset_and_stream(
+        &path,
+        start_offset,
+        prefix_frames.clone(),
+        |payload| payload == last_prefix_body.as_slice(),
+        |pos, _payload, rec| {
+            streamed_positions.push((pos, rec.client_time));
+            Ok::<(), std::convert::Infallible>(())
+        },
+    )
+    .unwrap()
+    .expect("resume from valid checkpoint should succeed");
+    assert_eq!(resumed.0.len(), prefix_count + suffix_count);
+    assert_eq!(streamed_positions.len(), suffix_count);
+    assert_eq!(streamed_positions[0], (prefix_count, prefix_count as u64));
+    assert_eq!(
+        streamed_positions[suffix_count - 1],
+        (
+            prefix_count + suffix_count - 1,
+            (prefix_count + suffix_count - 1) as u64
+        )
+    );
+
+    // Corrupt frame `prefix_count + 3` in the resumed suffix and verify the reported
+    // corruption index includes `prefix_frames.len()`.
+    let mut bytes = fs::read(&path).unwrap();
+    let mut cursor = usize::try_from(start_offset).unwrap();
+    for _ in 0..3 {
+        let len = u32::from_be_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
+        cursor += len + 8;
+    }
+    let len = u32::from_be_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
+    bytes[cursor + 4 + len] ^= 0x01;
+    fs::write(&path, &bytes).unwrap();
+
+    let err = OpLogFile::open_read_only_from_offset_and_stream(
+        &path,
+        start_offset,
+        prefix_frames,
+        |payload| payload == last_prefix_body.as_slice(),
+        |_, _, _| Ok::<(), std::convert::Infallible>(()),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, KernelError::Corrupt { index } if index == (prefix_count + 3) as u64),
+        "expected Corrupt at index {}, got {err:?}",
+        prefix_count + 3
+    );
+}
+
+#[test]
+fn scan_torn_and_zero_filled_tails_under_m1_and_strict_rules() {
+    let dir = TestDir::new("frames-tails-m1-strict");
+    let count = 80usize;
+    let body_len = 16 * 1024; // ~1.28 MiB -> exercises parallel scan path
+    let mut base = Vec::with_capacity(count * (body_len + 8));
+    for i in 0..count {
+        let mut body = vec![b'A'; body_len];
+        body[..4].copy_from_slice(b"TAG:");
+        body[4..12].copy_from_slice(&(i as u64).to_be_bytes());
+        base.extend_from_slice(&frame(&body));
+    }
+    let strict = TailRule::Strict {
+        max_tail: 256,
+        body_prefix: b"TAG:",
+    };
+
+    // 1. Final frame with bad CRC at frame_end == file_len: accepted under M1 and Strict.
+    let mut bad_final = base.clone();
+    let mut torn = frame(b"TAG:incomplete-final");
+    *torn.last_mut().unwrap() ^= 0xff;
+    bad_final.extend_from_slice(&torn);
+    let p1 = dir.path().join("bad-final.log");
+    fs::write(&p1, &bad_final).unwrap();
+    let r1 = read(&p1, strict, |b| Some(b.len())).unwrap();
+    assert_eq!(r1.bodies.len(), count);
+    let o1 = open(&p1, TailRule::M1, |b| Some(b.len())).unwrap();
+    assert_eq!(o1.bodies.len(), count);
+    assert_eq!(o1.report.discarded_tail_bytes, torn.len() as u64);
+
+    // 2. Zero-filled tail (looks like zero-length frames with CRC 0): accepted under M1 & Strict.
+    let mut zero_tail = base.clone();
+    zero_tail.extend_from_slice(&[0u8; 64]);
+    let p2 = dir.path().join("zero-tail.log");
+    fs::write(&p2, &zero_tail).unwrap();
+    let r2 = read(&p2, strict, |b| (!b.is_empty()).then_some(b.len())).unwrap();
+    assert_eq!(r2.bodies.len(), count);
+    let o2 = open(&p2, TailRule::M1, |b| (!b.is_empty()).then_some(b.len())).unwrap();
+    assert_eq!(o2.bodies.len(), count);
+    assert_eq!(o2.report.discarded_tail_bytes, 64);
+
+    // 3. Tail hiding a valid frame: rejected by Strict at index `count`, accepted by M1.
+    let mut hidden_tail = base;
+    hidden_tail.extend_from_slice(&999u32.to_be_bytes()); // bad length prefix -> torn tail
+    hidden_tail.extend_from_slice(&frame(b"TAG:hidden-valid-record"));
+    let p3 = dir.path().join("hidden-tail.log");
+    fs::write(&p3, &hidden_tail).unwrap();
+    assert!(matches!(
+        read(&p3, strict, |b| Some(b.len())),
+        Err(KernelError::Corrupt { index }) if index == count as u64
+    ));
+    let o3 = open(&p3, TailRule::M1, |b| Some(b.len())).unwrap();
+    assert_eq!(o3.bodies.len(), count);
+    assert!(o3.report.discarded_tail_bytes > 0);
+    assert!(o3.report.sidecar.is_some());
+}
