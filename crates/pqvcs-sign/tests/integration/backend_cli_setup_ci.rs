@@ -118,7 +118,10 @@ fn print_secret_prints_a_warning_then_the_key_and_runs_no_gh() {
 
 #[cfg(unix)]
 mod with_stand_in_gh {
-    use super::*;
+    use super::{
+        common, contains, created_key_id, files_under, key_id_of_text, stderr, stdout, Output,
+        Path, Tool,
+    };
     use common::StandInGh;
 
     fn run(tool: &Tool, gh: &StandInGh, args: &[&str], env: &[(&str, &str)]) -> Output {

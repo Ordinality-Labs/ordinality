@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    change, checkout_tree_for_move, commit_empty, config, current_view, filter_wc_state, fixture,
+    flat, fs, git, git_stdin, import_now, import_with_context_and_policy, parse_git_id,
+    prepare_import, reference_checkout_tree_for_move, refs, root, seed_special_wc_state,
+    start_repo, store, store_blob, store_file, take_flatten_tree_calls, text, AttributeScratch,
+    AttributesLoader, BTreeMap, CatFile, CheckoutMove, ChunkerParams, CliError, Entry, EntryKind,
+    FailingSigner, Git, GitId, GitUnavailablePolicy, HashMap, ObjectId, ParsedGitTreeCache,
+    PathState, TargetTreeReuse, Tree, TreeBudgetCache, TreeEntry, WcRecord, WcState,
+};
 
 #[test]
 fn checkout_tree_for_move_structural_diff_matches_reference_across_edge_cases() {
