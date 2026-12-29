@@ -89,7 +89,7 @@ fn top_level_fetch_and_push_match_git_subcommands_and_emit_json_envelopes() {
 #[test]
 fn git_remote_lifecycle_syncs_refs_honors_read_lock_and_emits_json() {
     let (ord, bare, _peer) = colocated_with_bare_remote("git-remote-lifecycle");
-    let bare_url = bare.to_string_lossy().into_owned();
+    let bare_url = bare.to_string_lossy().replace('\\', "/");
 
     // Read-only `ord git remote` (defaults to list), `-v`, `list --json`, and `show -n`
     // all work while a shared read lock is held.
