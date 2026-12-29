@@ -21,7 +21,7 @@ use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::git::{
     append_git_config, git_ok, git_text as git_stdout, ok_ord_in_process, run_ord_in_process,
-    run_ord_in_process_with_env, RepoTemplate,
+    RepoTemplate,
 };
 use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
 
@@ -258,6 +258,7 @@ fn standalone_annotated_signed_dry_run_show_verify_and_list() {
 #[cfg(unix)]
 #[test]
 fn standalone_editor_fallback_for_annotated_tag() {
+    use pqvcs_cli_test_support::git::run_ord_in_process_with_env;
     use std::os::unix::fs::PermissionsExt;
 
     let ord = OrdHarness::shared("tag-objects-editor");
