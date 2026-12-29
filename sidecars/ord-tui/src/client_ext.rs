@@ -6,8 +6,7 @@ use std::sync::Arc;
 use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::model_ext::{
     CleanData, GitColocateData, GitFetchData, GitPullData, GitPushData, GitSyncData, MergeData,
-    OpLogData, OpRestoreData, OpShowData, RevertData, SplitData, StashApplyData, StashDropData,
-    StashListData, StashPushData,
+    RevertData, SplitData, StashApplyData, StashDropData, StashListData, StashPushData,
 };
 
 /// Options for `ord git pull --json`.
@@ -268,45 +267,6 @@ impl OrdClient {
         }
         if let Some(t) = target.filter(|s| !s.is_empty()) {
             args.push(t);
-        }
-        self.call_json(&args)
-    }
-
-    /// Runs `ord op log -n <limit> --json` with cancellation support.
-    pub fn op_log_cancellable(
-        &self,
-        limit: usize,
-        handle: &Arc<ProcessHandle>,
-    ) -> Result<OpLogData, ClientError> {
-        let limit_str = limit.to_string();
-        self.call_json_cancellable(&["op", "log", "-n", &limit_str], handle)
-    }
-
-    /// Runs `ord op log -n <limit> --json`.
-    pub fn op_log(&self, limit: usize) -> Result<OpLogData, ClientError> {
-        let limit_str = limit.to_string();
-        self.call_json(&["op", "log", "-n", &limit_str])
-    }
-
-    /// Runs `ord op show <op_id> --stat --json` with cancellation support.
-    pub fn op_show_cancellable(
-        &self,
-        op_id: &str,
-        handle: &Arc<ProcessHandle>,
-    ) -> Result<OpShowData, ClientError> {
-        self.call_json_cancellable(&["op", "show", op_id, "--stat"], handle)
-    }
-
-    /// Runs `ord op show <op_id> --stat --json`.
-    pub fn op_show(&self, op_id: &str) -> Result<OpShowData, ClientError> {
-        self.call_json(&["op", "show", op_id, "--stat"])
-    }
-
-    /// Runs `ord op restore <op_id> [--dry-run] --json`.
-    pub fn op_restore(&self, op_id: &str, dry_run: bool) -> Result<OpRestoreData, ClientError> {
-        let mut args = vec!["op", "restore", op_id];
-        if dry_run {
-            args.push("--dry-run");
         }
         self.call_json(&args)
     }

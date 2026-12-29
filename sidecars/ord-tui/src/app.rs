@@ -11,17 +11,16 @@ use crate::client::{ClientError, OrdClient};
 use crate::modal::ActiveModal;
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
-    ProofShowData, RehearsePlanData, ResolveListData, ResolveShowEntry, StatusData, VerifyData,
-    WatchEvent, WorkspaceListData,
+    OpLogData, OpShowData, ProofShowData, RehearsePlanData, ResolveListData, ResolveShowEntry,
+    StatusData, VerifyData, WatchEvent, WorkspaceListData,
 };
-use crate::model_ext::{OpLogData, OpShowData};
 use crate::model_remote::{
     PrChecksData, PrCommentsData, PrListData, PrReadinessData, PrStackStatusData, PrStatusData,
     PrViewData,
 };
-use crate::worker::{RequestId, RequestKind, WorkerHandle};
+use crate::worker::{CancelSlot, RequestId, RequestKind, WorkerHandle};
 
-/// Debounce window for selection-triggered fetches in `Tab::Blame`, `Tab::Conflicts`, and `Tab::Agents`.
+/// Debounce window for selection-triggered fetches in `Tab::Blame`, `Tab::Conflicts`, `Tab::Agents`, and `Tab::Oplog`.
 pub const SELECTION_DEBOUNCE: Duration = Duration::from_millis(120);
 /// Maximum number of live watch events retained in memory for `Tab::Workspaces`.
 pub const MAX_WATCH_EVENTS: usize = 500;
@@ -41,7 +40,7 @@ pub enum Tab {
     ProofAndWaves,
     PullRequests,
     Workspaces,
-    OpLog,
+    Oplog,
 }
 
 impl Tab {
@@ -56,7 +55,7 @@ impl Tab {
         Self::ProofAndWaves,
         Self::PullRequests,
         Self::Workspaces,
-        Self::OpLog,
+        Self::Oplog,
     ];
 
     pub const fn title(self) -> &'static str {
@@ -71,7 +70,7 @@ impl Tab {
             Self::ProofAndWaves => "8:Proof/Waves",
             Self::PullRequests => "9:PRs",
             Self::Workspaces => "0:Workspaces",
-            Self::OpLog => "-:OpLog",
+            Self::Oplog => "-:Oplog",
         }
     }
 
@@ -88,7 +87,7 @@ impl Tab {
             Self::ProofAndWaves => "8:Proof",
             Self::PullRequests => "9:PRs",
             Self::Workspaces => "0:Ws",
-            Self::OpLog => "-:Op",
+            Self::Oplog => "-:Ops",
         }
     }
 
@@ -104,7 +103,7 @@ impl Tab {
             Self::ProofAndWaves => 7,
             Self::PullRequests => 8,
             Self::Workspaces => 9,
-            Self::OpLog => 10,
+            Self::Oplog => 10,
         }
     }
 
@@ -178,11 +177,11 @@ pub struct App {
     pub show_help: bool,
     pub banner: Option<Banner>,
     pub fatal_error_locked: bool,
-    pub loaded_tabs: [bool; 11],
-    pub pane_error_counts: [usize; 11],
+    pub loaded_tabs: [bool; Tab::ALL.len()],
+    pub pane_error_counts: [usize; Tab::ALL.len()],
 
-    pub tab_states: [TabLoadState; 11],
-    pub tab_filters: [String; 11],
+    pub tab_states: [TabLoadState; Tab::ALL.len()],
+    pub tab_filters: [String; Tab::ALL.len()],
     pub filter_editing: bool,
     pub viewport_height: Cell<u16>,
 
@@ -231,10 +230,6 @@ pub struct App {
     pub proof_scroll: u16,
     pub waves_scroll: u16,
 
-    pub op_log: OpLogData,
-    pub op_log_selected: usize,
-    pub op_detail: Option<OpShowData>,
-    pub op_detail_scroll: u16,
     pub workspaces: WorkspaceListData,
     pub workspace_selected: usize,
     pub watch_events: VecDeque<WatchEvent>,
@@ -255,14 +250,19 @@ pub struct App {
     pub pr_check_report: Option<PrReadinessData>,
     pub pr_scroll: u16,
 
+    pub oplog: OpLogData,
+    pub oplog_selected: usize,
+    pub oplog_detail: Option<OpShowData>,
+    pub oplog_scroll: u16,
+
     pub(crate) worker: WorkerHandle,
     pub(crate) next_request_id: RequestId,
     pub(crate) in_flight: HashSet<RequestId>,
-    pub(crate) latest_tab_req: [Option<RequestId>; 11],
+    pub(crate) latest_tab_req: [Option<RequestId>; Tab::ALL.len()],
     pub(crate) latest_blame_req: Option<RequestId>,
     pub(crate) latest_conflict_preview_req: Option<RequestId>,
     pub(crate) latest_agent_detail_req: Option<RequestId>,
-    pub(crate) latest_op_detail_req: Option<RequestId>,
+    pub(crate) latest_oplog_detail_req: Option<RequestId>,
     pub(crate) latest_git_remote_req: Option<RequestId>,
     pub(crate) latest_verify_req: Option<RequestId>,
     pub(crate) latest_proof_show_req: Option<RequestId>,
@@ -285,6 +285,7 @@ pub struct App {
     pub(crate) pending_blame_debounce: Option<(String, Instant)>,
     pub(crate) pending_conflict_debounce: Option<(String, Instant)>,
     pub(crate) pending_agent_debounce: Option<(String, Instant)>,
+    pub(crate) pending_oplog_debounce: Option<(String, Instant)>,
 }
 
 impl App {
@@ -316,9 +317,9 @@ impl App {
             show_help: false,
             banner: None,
             fatal_error_locked: false,
-            loaded_tabs: [false; 11],
-            pane_error_counts: [0; 11],
-            tab_states: [TabLoadState::Unloaded; 11],
+            loaded_tabs: [false; Tab::ALL.len()],
+            pane_error_counts: [0; Tab::ALL.len()],
+            tab_states: [TabLoadState::Unloaded; Tab::ALL.len()],
             tab_filters: std::array::from_fn(|_| String::new()),
             filter_editing: false,
             viewport_height: Cell::new(20),
@@ -359,10 +360,6 @@ impl App {
             rehearse_error: None,
             proof_scroll: 0,
             waves_scroll: 0,
-            op_log: OpLogData::default(),
-            op_log_selected: 0,
-            op_detail: None,
-            op_detail_scroll: 0,
             workspaces: WorkspaceListData::default(),
             workspace_selected: 0,
             watch_events: VecDeque::new(),
@@ -381,14 +378,18 @@ impl App {
             pr_comments: None,
             pr_check_report: None,
             pr_scroll: 0,
+            oplog: OpLogData::default(),
+            oplog_selected: 0,
+            oplog_detail: None,
+            oplog_scroll: 0,
             worker,
             next_request_id: 1,
             in_flight: HashSet::new(),
-            latest_tab_req: [None; 11],
+            latest_tab_req: [None; Tab::ALL.len()],
             latest_blame_req: None,
             latest_conflict_preview_req: None,
             latest_agent_detail_req: None,
-            latest_op_detail_req: None,
+            latest_oplog_detail_req: None,
             latest_git_remote_req: None,
             latest_verify_req: None,
             latest_proof_show_req: None,
@@ -411,6 +412,7 @@ impl App {
             pending_blame_debounce: None,
             pending_conflict_debounce: None,
             pending_agent_debounce: None,
+            pending_oplog_debounce: None,
         }
     }
 
@@ -420,6 +422,7 @@ impl App {
             || self.pending_blame_debounce.is_some()
             || self.pending_conflict_debounce.is_some()
             || self.pending_agent_debounce.is_some()
+            || self.pending_oplog_debounce.is_some()
     }
 
     /// Returns `true` while a `Tab::Blame` line-blame request is pending or in flight.
@@ -443,6 +446,14 @@ impl App {
         self.pending_agent_debounce.is_some()
             || self
                 .latest_agent_detail_req
+                .is_some_and(|id| self.in_flight.contains(&id))
+    }
+
+    /// Returns `true` while a `Tab::Oplog` detail fetch is pending or in flight.
+    pub fn is_oplog_detail_loading(&self) -> bool {
+        self.pending_oplog_debounce.is_some()
+            || self
+                .latest_oplog_detail_req
                 .is_some_and(|id| self.in_flight.contains(&id))
     }
 
@@ -474,6 +485,7 @@ impl App {
         self.pending_blame_debounce = None;
         self.pending_conflict_debounce = None;
         self.pending_agent_debounce = None;
+        self.pending_oplog_debounce = None;
         self.watch_active = false;
         self.worker.shutdown();
     }
@@ -549,6 +561,11 @@ impl App {
 
     /// Switches to `tab`, resets pane focus and filter edit mode, and lazily fetches if needed.
     pub fn select_tab(&mut self, tab: Tab) {
+        if self.active_tab == Tab::Oplog && tab != Tab::Oplog {
+            self.pending_oplog_debounce = None;
+            self.latest_oplog_detail_req = None;
+            self.worker.cancel_slot(CancelSlot::OpShow);
+        }
         self.active_tab = tab;
         self.focused_pane = PaneFocus::Left;
         self.filter_editing = false;
@@ -578,7 +595,7 @@ impl App {
     /// Marks all tabs as `Dirty`.
     pub fn mark_all_tabs_dirty(&mut self) {
         self.tab_states.fill(TabLoadState::Dirty);
-        self.loaded_tabs = [false; 11];
+        self.loaded_tabs = [false; Tab::ALL.len()];
     }
 
     /// Marks all tabs dirty and refreshes only the currently active tab in the background.
@@ -586,7 +603,7 @@ impl App {
     pub fn invalidate_and_refresh_active(&mut self) {
         self.banner = None;
         self.fatal_error_locked = false;
-        self.pane_error_counts = [0; 11];
+        self.pane_error_counts = [0; Tab::ALL.len()];
         self.mark_all_tabs_dirty();
         self.refresh_tab(self.active_tab);
     }
@@ -715,7 +732,7 @@ impl App {
             KeyCode::Char('8') => self.select_tab(Tab::ProofAndWaves),
             KeyCode::Char('9') => self.select_tab(Tab::PullRequests),
             KeyCode::Char('0') => self.select_tab(Tab::Workspaces),
-            KeyCode::Char('-') => self.select_tab(Tab::OpLog),
+            KeyCode::Char('-') => self.select_tab(Tab::Oplog),
             KeyCode::Char('y') if self.active_tab == Tab::PullRequests => {
                 self.request_pr_sync_preview();
             }
@@ -758,6 +775,9 @@ impl App {
             KeyCode::Char('R') if self.active_tab == Tab::Log => {
                 self.open_rebase_prompt();
             }
+            KeyCode::Char('R') if self.active_tab == Tab::Oplog => {
+                self.preview_op_restore_selected();
+            }
             KeyCode::Char('A') if self.active_tab == Tab::Log => {
                 self.preview_abandon_selected();
             }
@@ -784,9 +804,6 @@ impl App {
             }
             KeyCode::Char('X') if self.active_tab == Tab::Status => {
                 self.preview_clean();
-            }
-            KeyCode::Char('R') if self.active_tab == Tab::OpLog => {
-                self.preview_op_restore_selected();
             }
             KeyCode::Char('w') if self.active_tab == Tab::Workspaces => {
                 if self.watch_active {

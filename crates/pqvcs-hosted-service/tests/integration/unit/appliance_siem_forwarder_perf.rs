@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pqvcs_hosted_service::appliance::{
-    bootstrap_appliance, BootstrapOptions, SiemPushConfig, SiemPushForwarder,
+    bootstrap_appliance, BootstrapOptions, SiemPayloadFormat, SiemPushConfig, SiemPushForwarder,
 };
 use pqvcs_hosted_service::JsonlAuditExporter;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -468,6 +468,7 @@ fn siem_https_keep_alive_1000_record_burst_reuses_single_tls_handshake_and_batch
         ),
     );
     cfg.ca_cert_file = Some(ca_file);
+    cfg.payload_format = Some(SiemPayloadFormat::Raw);
     cfg.poll_interval = Duration::from_millis(10);
     cfg.initial_backoff = Duration::from_millis(10);
     cfg.max_backoff = Duration::from_millis(50);

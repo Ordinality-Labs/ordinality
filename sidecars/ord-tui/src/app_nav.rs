@@ -4,10 +4,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::{
-    AgentRunSummary, DiffFile, LogRevision, ResolveConflict, StatusChange, WatchEvent,
+    AgentRunSummary, DiffFile, LogRevision, OpEntry, ResolveConflict, StatusChange, WatchEvent,
     WorkspaceStatusEntry,
 };
-use crate::model_ext::OpLogEntry;
 
 fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
@@ -123,6 +122,26 @@ impl App {
             .collect()
     }
 
+    /// Returns filtered indices into `self.oplog.operations`.
+    pub fn filtered_oplog_indices(&self) -> Vec<usize> {
+        let q = self.filter_for(Tab::Oplog).to_lowercase();
+        self.oplog
+            .operations
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| {
+                contains_icase(&op.op_id, &q)
+                    || contains_icase(&op.op_type, &q)
+                    || contains_icase(&op.signer, &q)
+                    || op
+                        .workload
+                        .as_deref()
+                        .is_some_and(|w| contains_icase(w, &q))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     pub fn selected_status_change(&self) -> Option<&StatusChange> {
         let idx = *self.filtered_status_indices().get(self.status_selected)?;
         self.status.changes.get(idx)
@@ -157,29 +176,9 @@ impl App {
         self.agents.runs.get(idx)
     }
 
-    /// Returns filtered indices into `self.op_log.operations`.
-    pub fn filtered_op_log_indices(&self) -> Vec<usize> {
-        let q = self.filter_for(Tab::OpLog).to_lowercase();
-        self.op_log
-            .operations
-            .iter()
-            .enumerate()
-            .filter(|(_, op)| {
-                contains_icase(&op.op_id, &q)
-                    || contains_icase(&op.op_type, &q)
-                    || contains_icase(&op.signer, &q)
-                    || op
-                        .agent_run
-                        .as_deref()
-                        .is_some_and(|r| contains_icase(r, &q))
-            })
-            .map(|(i, _)| i)
-            .collect()
-    }
-
-    pub fn selected_op_log_entry(&self) -> Option<&OpLogEntry> {
-        let idx = *self.filtered_op_log_indices().get(self.op_log_selected)?;
-        self.op_log.operations.get(idx)
+    pub fn selected_op_entry(&self) -> Option<&OpEntry> {
+        let idx = *self.filtered_oplog_indices().get(self.oplog_selected)?;
+        self.oplog.operations.get(idx)
     }
 
     /// Returns filtered indices into `self.workspaces.workspaces`.
@@ -231,9 +230,9 @@ impl App {
             Tab::Conflicts => self.filtered_conflict_indices().len(),
             Tab::Agents => self.filtered_agent_indices().len(),
             Tab::ProofAndWaves => 0,
-            Tab::OpLog => self.filtered_op_log_indices().len(),
             Tab::PullRequests => self.filtered_pr_indices().len(),
             Tab::Workspaces => self.filtered_workspace_indices().len(),
+            Tab::Oplog => self.filtered_oplog_indices().len(),
         }
     }
 
@@ -277,11 +276,6 @@ impl App {
                 }
             }
             Tab::ProofAndWaves => {}
-            Tab::OpLog => {
-                if self.op_log_selected > max_idx {
-                    self.op_log_selected = max_idx;
-                }
-            }
             Tab::PullRequests => {
                 if self.pr_selected > max_idx {
                     self.pr_selected = max_idx;
@@ -290,6 +284,11 @@ impl App {
             Tab::Workspaces => {
                 if self.workspace_selected > max_idx {
                     self.workspace_selected = max_idx;
+                }
+            }
+            Tab::Oplog => {
+                if self.oplog_selected > max_idx {
+                    self.oplog_selected = max_idx;
                 }
             }
         }
@@ -313,11 +312,11 @@ impl App {
             Tab::Agents => {
                 self.schedule_agent_detail_debounce();
             }
-            Tab::OpLog => {
-                self.op_detail_scroll = 0;
-                self.request_selected_op_detail();
-            }
             Tab::PullRequests => self.pr_scroll = 0,
+            Tab::Oplog => {
+                self.oplog_scroll = 0;
+                self.schedule_oplog_detail_debounce();
+            }
             _ => {}
         }
     }
@@ -337,9 +336,9 @@ impl App {
             (Tab::Agents, PaneFocus::Right) => Some(&mut self.agent_scroll),
             (Tab::ProofAndWaves, PaneFocus::Left) => Some(&mut self.proof_scroll),
             (Tab::ProofAndWaves, PaneFocus::Right) => Some(&mut self.waves_scroll),
-            (Tab::OpLog, PaneFocus::Right) => Some(&mut self.op_detail_scroll),
             (Tab::PullRequests, PaneFocus::Right) => Some(&mut self.pr_scroll),
             (Tab::Workspaces, PaneFocus::Right) => Some(&mut self.watch_scroll),
+            (Tab::Oplog, PaneFocus::Right) => Some(&mut self.oplog_scroll),
             _ => None,
         }
     }
@@ -356,9 +355,9 @@ impl App {
                 PaneFocus::Left => Some(&mut self.proof_scroll),
                 PaneFocus::Right => Some(&mut self.waves_scroll),
             },
-            Tab::OpLog => Some(&mut self.op_detail_scroll),
             Tab::PullRequests => Some(&mut self.pr_scroll),
             Tab::Workspaces => Some(&mut self.watch_scroll),
+            Tab::Oplog => Some(&mut self.oplog_scroll),
             Tab::Evolog => None,
         }
     }
@@ -460,6 +459,12 @@ impl App {
                 }
                 count.max(1)
             }
+            (Tab::Oplog, _) => match &self.oplog_detail {
+                Some(detail) => {
+                    12 + detail.created_revisions.len().max(1) + detail.branches.len().max(1)
+                }
+                None => 1,
+            },
             _ => 0,
         }
     }
@@ -526,14 +531,6 @@ impl App {
                 }
             }
             Tab::ProofAndWaves => {}
-            Tab::OpLog => {
-                let next = step_index(self.op_log_selected);
-                if next != self.op_log_selected {
-                    self.op_log_selected = next;
-                    self.op_detail_scroll = 0;
-                    self.request_selected_op_detail();
-                }
-            }
             Tab::PullRequests => {
                 let next = step_index(self.pr_selected);
                 if next != self.pr_selected {
@@ -548,6 +545,14 @@ impl App {
                     if self.watch_filter_selected {
                         self.watch_scroll = 0;
                     }
+                }
+            }
+            Tab::Oplog => {
+                let next = step_index(self.oplog_selected);
+                if next != self.oplog_selected {
+                    self.oplog_selected = next;
+                    self.oplog_scroll = 0;
+                    self.schedule_oplog_detail_debounce();
                 }
             }
         }
@@ -686,8 +691,8 @@ impl App {
             }
             Tab::Conflicts => self.request_selected_conflict_preview(),
             Tab::Agents => self.request_selected_agent_detail(),
-            Tab::OpLog => self.preview_op_restore_selected(),
             Tab::PullRequests => self.request_selected_pr_details(),
+            Tab::Oplog => self.preview_op_restore_selected(),
             _ => {}
         }
     }

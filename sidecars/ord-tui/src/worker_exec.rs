@@ -75,6 +75,14 @@ pub(crate) fn execute_request(
             client.rehearse_plan_cancellable(handle),
             WorkerPayload::RehearsePlan,
         ),
+        RequestKind::OpLog { limit } => map_cancelled(
+            client.op_log_cancellable(*limit, handle),
+            WorkerPayload::OpLog,
+        ),
+        RequestKind::OpShow { op_id } => map_cancelled(
+            client.op_show_cancellable(op_id, handle),
+            WorkerPayload::OpShow,
+        ),
         RequestKind::UndoDryRun { run_id } => map_cancelled(
             client.undo_run_dry_run_cancellable(run_id, handle),
             |result| WorkerPayload::UndoDryRun {
@@ -115,14 +123,6 @@ pub(crate) fn execute_request(
                 options: options.clone(),
                 result,
             },
-        ),
-        RequestKind::OpLog { limit } => map_cancelled(
-            client.op_log_cancellable(*limit, handle),
-            WorkerPayload::OpLog,
-        ),
-        RequestKind::OpShow { op_id } => map_cancelled(
-            client.op_show_cancellable(op_id, handle),
-            WorkerPayload::OpShow,
         ),
         RequestKind::Workspaces => map_cancelled(
             client.workspace_list_status_cancellable(handle),
@@ -285,6 +285,13 @@ pub(crate) fn execute_request(
             client.redo_cancellable(true, handle),
             WorkerPayload::RedoOpDryRun,
         ),
+        RequestKind::OpRestoreDryRun { op_id } => map_cancelled(
+            client.op_restore_cancellable(op_id, true, handle),
+            |result| WorkerPayload::OpRestoreDryRun {
+                op_id: op_id.clone(),
+                result,
+            },
+        ),
         RequestKind::SwitchDryRun {
             target,
             carry,
@@ -420,6 +427,10 @@ pub(crate) fn execute_request(
         RequestKind::RedoOp => map_cancelled(
             client.redo_cancellable(false, handle),
             WorkerPayload::RedoOp,
+        ),
+        RequestKind::OpRestore { op_id } => map_cancelled(
+            client.op_restore_cancellable(op_id, false, handle),
+            WorkerPayload::OpRestore,
         ),
     }
 }

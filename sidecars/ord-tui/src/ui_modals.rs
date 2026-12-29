@@ -245,24 +245,26 @@ fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal) {
 
 /// Renders the global keybinding help overlay.
 pub fn render_help_modal(frame: &mut Frame<'_>) {
-    let area = centered_rect(84, 92, frame.area());
+    let area = centered_rect(84, 94, frame.area());
     frame.render_widget(Clear, area);
     let lines = vec![
         Line::from("Ordinality TUI Keybindings (all reads & mutations via `ord --json`)"),
-        Line::from(""),
-        Line::from("  1..9, 0, - / [ / ]     : Switch tabs (9:PRs opt-in forge, 0:Workspaces, -:OpLog)"),
+        Line::from("  1..9, 0, - / [ / ]     : Switch tabs (9:PRs opt-in forge, 0:Workspaces, -:Oplog)"),
         Line::from("  w / a / c (Workspaces) : Toggle live watch / All vs Selected / Clear stream"),
         Line::from("  Tab / Shift+Tab        : Toggle focus between left and right panes"),
         Line::from("  j / k / Up / Down      : Move selection or scroll focused detail pane"),
         Line::from("  g / G                  : Jump to top / bottom of focused pane"),
         Line::from("  Ctrl+d / Ctrl+u        : Scroll half-page down / up (PgUp/PgDn: 10 lines)"),
         Line::from("  / / f                  : Filter active list (Log `/`: revset `ord log -r`)"),
-        Line::from("  Enter / b / e          : Diff/PR detail/OpLog restore | Blame | Evolog"),
+        Line::from("  Enter / b / e          : Diff/PR detail/Oplog restore | Blame | Evolog"),
         Line::from(
             "  s / d / c / n / D / x  : Save (`ord save --non-interactive`) / Describe / Branch / Restore",
         ),
-        Line::from("  S / R / A (Log/OpLog)  : Squash / Rebase (or OpLog restore) / Abandon"),
+        Line::from("  S / R / A (on Log)     : Dry-run Squash / Rebase / Abandon revision"),
         Line::from("  t / m (on Conflicts)   : Resolve `--take <side>` / `--mark-resolved`"),
+        Line::from(
+            "  R (on Oplog)           : Dry-run restore selected operation (`ord op restore`)",
+        ),
         Line::from("  u / U                  : Dry-run Undo (or Agent run undo) / Redo"),
         Line::from("  F / p / P / Y          : Remote Fetch / Pull / Push / Git Sync"),
         Line::from("  y / Ctrl+x             : Git Sync menu (worker) / Cancel Git remote"),

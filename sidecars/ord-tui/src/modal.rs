@@ -371,6 +371,9 @@ pub enum ConfirmAction {
     },
     Undo,
     Redo,
+    OpRestore {
+        op_id: String,
+    },
     ResolveTake {
         path: String,
         side: String,
@@ -397,9 +400,6 @@ pub enum ConfirmAction {
     Clean,
     StashDrop {
         target: String,
-    },
-    OpRestore {
-        op_id: String,
     },
     Pull {
         stack: bool,

@@ -17,12 +17,6 @@ impl App {
             .is_some_and(|id| self.in_flight.contains(&id))
     }
 
-    /// Returns `true` while an `ord op show` background request is pending or in flight.
-    pub fn is_op_detail_loading(&self) -> bool {
-        self.latest_op_detail_req
-            .is_some_and(|id| self.in_flight.contains(&id))
-    }
-
     /// Cancels any in-flight `ord git` background worker request with immediate user feedback.
     pub fn cancel_git_remote(&mut self) {
         if let Some(id) = self.latest_git_remote_req.take() {
@@ -405,71 +399,6 @@ impl App {
         }
     }
 
-    /// Runs `ord op restore <op_id> --dry-run --json` for the selected Operation Log entry.
-    pub fn preview_op_restore_selected(&mut self) {
-        let Some(op) = self.selected_op_log_entry() else {
-            self.set_info("no operation selected to restore");
-            return;
-        };
-        let op_id = op.op_id.clone();
-        self.preview_op_restore(op_id);
-    }
-
-    /// Runs `ord op restore <op_id> --dry-run --json` and opens a confirmation modal.
-    pub fn preview_op_restore(&mut self, op_id: String) {
-        match self.client.op_restore(&op_id, true) {
-            Ok(plan) => {
-                let mut lines = vec![
-                    format!(
-                        "Target op: {} ({})",
-                        short_id(&plan.target_op_id, 12),
-                        plan.target_op_type
-                    ),
-                    format!(
-                        "Resulting working copy: {}",
-                        short_id(&plan.working_copy, 12)
-                    ),
-                ];
-                if !plan.branches.is_empty() {
-                    lines.push("Branch changes:".to_owned());
-                    for b in &plan.branches {
-                        lines.push(format!("  - [{}] {}", b.status, b.name));
-                    }
-                }
-                if !plan.working_copy_changes.is_empty() {
-                    lines.push("Working-copy actions:".to_owned());
-                    for wc in &plan.working_copy_changes {
-                        lines.push(format!("  - [{}] {}", wc.action, wc.path));
-                    }
-                }
-                self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                    title: " Confirm Restore Operation ".to_owned(),
-                    header: format!("Dry-Run Preview: ord op restore {}", short_id(&op_id, 12)),
-                    lines,
-                    confirm_prompt:
-                        "Press [y] to execute `ord op restore --json`, or [n]/[Esc] to cancel."
-                            .to_owned(),
-                    scroll: 0,
-                    action: ConfirmAction::OpRestore { op_id },
-                }));
-            }
-            Err(err) => self.set_active_error(&err),
-        }
-    }
-
-    /// Dispatches `ord op show <selected> --stat --json` on the background worker pool.
-    pub fn request_selected_op_detail(&mut self) {
-        let Some(op) = self.selected_op_log_entry() else {
-            self.op_detail = None;
-            self.latest_op_detail_req = None;
-            self.worker.cancel_slot(CancelSlot::OpShow);
-            return;
-        };
-        let op_id = op.op_id.clone();
-        let id = self.dispatch(RequestKind::OpShow { op_id });
-        self.latest_op_detail_req = Some(id);
-    }
-
     pub(crate) fn submit_ops_prompt(&mut self, prompt: TextPromptModal) {
         let trimmed = prompt.input.trim().to_owned();
         match prompt.action {
@@ -660,18 +589,6 @@ impl App {
                     Err(err) => self.set_active_error(&err),
                 }
             }
-            ConfirmAction::OpRestore { op_id } => match self.client.op_restore(&op_id, false) {
-                Ok(res) => {
-                    let new_op = res.op_id.as_deref().unwrap_or("-");
-                    self.invalidate_and_refresh_active();
-                    self.set_info(format!(
-                        "restored repo to op {} (new op {})",
-                        short_id(&res.target_op_id, 12),
-                        short_id(new_op, 12)
-                    ));
-                }
-                Err(err) => self.set_active_error(&err),
-            },
             _ => {}
         }
     }
