@@ -72,6 +72,7 @@ try:
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
     from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer
+    from docs.prototypes.prototype_site_audit import audit_site_assets
     from docs.prototypes.prototype_content_audit import (
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
         audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
@@ -90,6 +91,7 @@ except ModuleNotFoundError:
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS, audit_cli_family_prototype_coverage, run_cli_only_audit,
     )
     from prototype_dag_viewer_audit import audit_html_dag_viewer  # type: ignore[import-not-found,no-redef]
+    from prototype_site_audit import audit_site_assets  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
         audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
@@ -852,62 +854,42 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     readme_anchor_report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
     dag_viewer_report = audit_html_dag_viewer(SUITE_CLUTTER_PATTERNS)
+    site_report = audit_site_assets(external_cdn_patterns=EXTERNAL_CDN_PATTERNS)
     honesty_hits.extend(audit_distribution_honesty(PROTOTYPE_DIR))
 
     passed = (
-        len(legacy_hits) == 0
-        and len(honesty_hits) == 0
-        and len(clutter_hits) == 0
-        and len(missing_views) == 0
-        and len(a11y_errors) == 0
-        and bool(home_report["passed"])
-        and bool(contrast_report["passed"])
-        and bool(crypto_report["passed"])
-        and bool(cli_report["passed"])
-        and bool(cli_family_report["passed"])
-        and bool(readme_anchor_report["passed"])
-        and bool(walkthrough_report["passed"])
-        and bool(dag_viewer_report["passed"])
+        len(legacy_hits) == 0 and len(honesty_hits) == 0 and len(clutter_hits) == 0
+        and len(missing_views) == 0 and len(a11y_errors) == 0
+        and bool(home_report["passed"]) and bool(contrast_report["passed"])
+        and bool(crypto_report["passed"]) and bool(cli_report["passed"])
+        and bool(cli_family_report["passed"]) and bool(readme_anchor_report["passed"])
+        and bool(walkthrough_report["passed"]) and bool(dag_viewer_report["passed"])
+        and bool(site_report["passed"])
     )
 
     return {
         "passed": passed,
         "core_view_prototype_coverage": {
-            "covered": len(covered_views),
-            "total": len(CORE_VIEWS),
+            "covered": len(covered_views), "total": len(CORE_VIEWS),
             "percent": round(100.0 * len(covered_views) / len(CORE_VIEWS), 1),
-            "views": covered_views,
-            "missing": missing_views,
+            "views": covered_views, "missing": missing_views,
         },
-        "home_workbench": home_report,
-        "token_contrast": contrast_report,
-        "forbidden_crypto": crypto_report,
-        "cli_commands": cli_report,
-        "cli_family_prototype_coverage": cli_family_report,
-        "readme_anchors": readme_anchor_report,
-        "walkthrough": walkthrough_report,
-        "html_dag_viewer": dag_viewer_report,
-        "legacy_naming_count": len(legacy_hits),
-        "legacy_naming_hits": legacy_hits,
-        "honesty_violation_count": len(honesty_hits),
-        "honesty_violations": honesty_hits,
-        "decorative_clutter_count": len(clutter_hits),
-        "decorative_clutter_hits": clutter_hits,
-        "a11y_error_count": len(a11y_errors),
-        "a11y_errors": a11y_errors,
-        "contrast_error_count": contrast_report["error_count"],
-        "contrast_errors": contrast_report["errors"],
-        "crypto_violation_count": crypto_report["violation_count"],
-        "crypto_violations": crypto_report["violations"],
-        "cli_error_count": cli_report["error_count"],
-        "cli_errors": cli_report["errors"],
+        "home_workbench": home_report, "token_contrast": contrast_report,
+        "forbidden_crypto": crypto_report, "cli_commands": cli_report,
+        "cli_family_prototype_coverage": cli_family_report, "readme_anchors": readme_anchor_report,
+        "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "site_audit": site_report,
+        "legacy_naming_count": len(legacy_hits), "legacy_naming_hits": legacy_hits,
+        "honesty_violation_count": len(honesty_hits), "honesty_violations": honesty_hits,
+        "decorative_clutter_count": len(clutter_hits), "decorative_clutter_hits": clutter_hits,
+        "a11y_error_count": len(a11y_errors), "a11y_errors": a11y_errors,
+        "contrast_error_count": contrast_report["error_count"], "contrast_errors": contrast_report["errors"],
+        "crypto_violation_count": crypto_report["violation_count"], "crypto_violations": crypto_report["violations"],
+        "cli_error_count": cli_report["error_count"], "cli_errors": cli_report["errors"],
         "cli_family_uncategorized_count": cli_family_report["uncategorized_count"],
-        "readme_anchor_error_count": readme_anchor_report["error_count"],
-        "readme_anchor_errors": readme_anchor_report["errors"],
-        "staging_violation_count": home_report["staging_violation_count"],
-        "staging_violations": home_report["staging_violations"],
-        "walkthrough_error_count": walkthrough_report["error_count"],
-        "walkthrough_errors": walkthrough_report["errors"],
+        "readme_anchor_error_count": readme_anchor_report["error_count"], "readme_anchor_errors": readme_anchor_report["errors"],
+        "staging_violation_count": home_report["staging_violation_count"], "staging_violations": home_report["staging_violations"],
+        "walkthrough_error_count": walkthrough_report["error_count"], "walkthrough_errors": walkthrough_report["errors"],
+        "site_error_count": site_report["error_count"], "site_errors": site_report["errors"],
     }
 
 
@@ -982,7 +964,8 @@ def main(argv: list[str] | None = None) -> int:
             f"cli={report['cli_error_count']}, "
             f"anchors={report['readme_anchor_error_count']}, "
             f"staging={report['staging_violation_count']}, "
-            f"walkthrough={report['walkthrough_error_count']}"
+            f"walkthrough={report['walkthrough_error_count']}, "
+            f"site={report['site_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 
