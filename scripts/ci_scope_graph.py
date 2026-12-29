@@ -333,6 +333,9 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "scripts/prune_target_cache.py",
     "scripts/prune_target_cache_units.py",
     "scripts/cargo-env.sh",
+    "scripts/cargo-tee-active-units.sh",
+    "scripts/cargo-tee-active-units.cmd",
+    "scripts/cargo_tee_active_units.py",
     "scripts/sccache-probe.ps1",
     "scripts/aws-lc-prefix.py",
     "scripts/aws_lc_prefix.py",
@@ -769,7 +772,7 @@ def resolve_lane_name(lane: str) -> str:
 
 
 def collect_lane_cache_inputs(repo_root: Path, lane: str) -> list[Path]:
-    """Return sorted repo-relative Cargo manifest/config/build-script inputs in `lane`'s transitive closure."""
+    """Return sorted repo-relative Cargo manifest/config inputs in `lane`'s transitive closure."""
     canonical = resolve_lane_name(lane)
     member_dir_to_pkg, closures = load_workspace_closures(repo_root)
     pkg_to_member_dir = {pkg: member_dir for member_dir, pkg in member_dir_to_pkg.items()}
@@ -783,17 +786,15 @@ def collect_lane_cache_inputs(repo_root: Path, lane: str) -> list[Path]:
 
     for pkg in sorted(roots | non_root_deps):
         member_rel = Path(pkg_to_member_dir[pkg])
-        member_abs = repo_root / member_rel
-        for crate_rel in ("Cargo.toml", "build.rs"):
-            candidate = member_abs / crate_rel
-            if candidate.is_file():
-                inputs.add(member_rel / crate_rel)
+        candidate = repo_root / member_rel / "Cargo.toml"
+        if candidate.is_file():
+            inputs.add(member_rel / "Cargo.toml")
 
     return sorted(inputs, key=lambda p: p.as_posix())
 
 
 def compute_lane_cache_hash(repo_root: Path, lane: str) -> str:
-    """Compute a deterministic SHA-256 content hash over `lane`'s manifest and build-script closure."""
+    """Compute a deterministic SHA-256 content hash over `lane`'s manifest closure."""
     digest = hashlib.sha256()
     for rel_path in collect_lane_cache_inputs(repo_root, lane):
         posix_rel = rel_path.as_posix()
