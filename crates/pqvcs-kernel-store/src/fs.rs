@@ -46,12 +46,12 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
 pub use batch_pack::BatchPackConfig;
 use loose::read_object;
-#[doc(hidden)]
-pub use loose::read_object_from;
 pub use loose::{
     decode_loose_bytes as decode_loose_object_bytes, decode_loose_sha384_bytes,
     decode_loose_sha384_hex, materialize_decoded_sha384_dir,
 };
+#[doc(hidden)]
+pub use loose::{encode_loose_bytes_with_enabled, read_object_from};
 pub use loose_counter::LooseObjectStats;
 #[cfg(debug_assertions)]
 use sync_pool::MAX_SYNC_WORKERS;
