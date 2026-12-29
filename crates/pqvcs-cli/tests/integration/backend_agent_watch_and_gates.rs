@@ -3,8 +3,10 @@
 //! `ord git push`, `ord pr create`, and `ord pr merge`.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -72,7 +74,7 @@ fn agent_watch_streams_live_deltas_and_flags_out_of_scope_before_run_end() {
     let ready_file = signal_dir.join("ready");
     let stop_file = signal_dir.join("stop");
 
-    let agent_child = watch_child_command(
+    let mut agent_child = watch_child_command(
         &ord,
         "edit-then-wait",
         &["--scope", "allowed/**", "--on-scope-violation", "keep"],
@@ -92,16 +94,98 @@ fn agent_watch_streams_live_deltas_and_flags_out_of_scope_before_run_end() {
     assert!(ready_file.exists(), "agent child did not become ready");
 
     // Start `ord agent watch --interval 25ms --stat --json` while the run is active.
-    let watch_child = ord
+    let mut watch_child = ord
         .command(["agent", "watch", "--interval", "25ms", "--stat", "--json"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
 
-    // Give the watcher enough time to complete at least one live poll before RUN_END.
-    thread::sleep(Duration::from_millis(250));
+    let watch_stdout = watch_child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader_handle = thread::spawn(move || {
+        let mut reader = BufReader::new(watch_stdout);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if tx.send(std::mem::take(&mut line)).is_err() {
+                break;
+            }
+        }
+    });
+
+    // Stream NDJSON lines until both live change events arrive, then release the agent child.
+    let watch_deadline = Instant::now() + Duration::from_secs(10);
+    let mut streamed_lines = Vec::new();
+    let mut saw_allowed = false;
+    let mut saw_denied = false;
+    while !(saw_allowed && saw_denied) {
+        let remaining = watch_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let _ = fs::write(&stop_file, b"stop");
+            let _ = watch_child.kill();
+            let _ = watch_child.wait();
+            let _ = agent_child.wait();
+            panic!(
+                "timed out waiting for live change events from `ord agent watch`; observed:\n{}",
+                streamed_lines.concat()
+            );
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(line) => {
+                if line.contains("\"event\":\"change\"")
+                    && line.contains("\"path\":\"allowed/ok.txt\"")
+                {
+                    saw_allowed = true;
+                }
+                if line.contains("\"event\":\"change\"") && line.contains("\"path\":\"denied.txt\"")
+                {
+                    saw_denied = true;
+                }
+                streamed_lines.push(line);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = fs::write(&stop_file, b"stop");
+                let _ = watch_child.kill();
+                let _ = watch_child.wait();
+                let _ = agent_child.wait();
+                panic!(
+                    "timed out waiting for live change events from `ord agent watch`; observed:\n{}",
+                    streamed_lines.concat()
+                );
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
     fs::write(&stop_file, b"stop").unwrap();
+
+    // Drain remaining lines (including the final `ended` event) within the bounded deadline.
+    loop {
+        let remaining = watch_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            let _ = watch_child.kill();
+            let _ = watch_child.wait();
+            let _ = agent_child.wait();
+            panic!(
+                "timed out waiting for `ord agent watch` to exit after stop; observed:\n{}",
+                streamed_lines.concat()
+            );
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(line) => streamed_lines.push(line),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = watch_child.kill();
+                let _ = watch_child.wait();
+                let _ = agent_child.wait();
+                panic!(
+                    "timed out waiting for `ord agent watch` to exit after stop; observed:\n{}",
+                    streamed_lines.concat()
+                );
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    reader_handle.join().unwrap();
 
     let watch_out = watch_child.wait_with_output().unwrap();
     let agent_out = agent_child.wait_with_output().unwrap();
@@ -113,7 +197,7 @@ fn agent_watch_streams_live_deltas_and_flags_out_of_scope_before_run_end() {
     // Agent exits non-zero because denied.txt is out of scope.
     assert!(!agent_out.status.success());
 
-    let out_text = stdout(&watch_out);
+    let out_text = streamed_lines.concat();
     let lines: Vec<&str> = out_text.lines().collect();
     assert!(
         lines.len() >= 2,
