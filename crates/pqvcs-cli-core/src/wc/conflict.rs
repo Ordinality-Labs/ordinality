@@ -27,9 +27,8 @@ use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::wc::merge::{self, MergeOutcome};
-
+pub mod hunks;
 mod preview;
-
 use preview::{decimal_digits, format_bounded_multi, push_merged_window};
 
 /// The marker text that opens the current side (undo-run origin), without a line ending.
@@ -954,6 +953,7 @@ fn strip_crlf(line: &[u8]) -> &[u8] {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     line.strip_suffix(b"\r").unwrap_or(line)
 }
-
+#[cfg(test)]
+mod hunks_tests;
 #[cfg(test)]
 mod tests;

@@ -189,6 +189,7 @@ pub enum RequestKind {
     ResolveTakeDryRun {
         path: String,
         side: String,
+        hunk: Option<usize>,
     },
     UndoOpDryRun,
     RedoOpDryRun,
@@ -238,6 +239,7 @@ pub enum RequestKind {
     ResolveTake {
         path: String,
         side: String,
+        hunk: Option<usize>,
     },
     ResolveMarkResolved {
         path: String,
@@ -434,6 +436,7 @@ pub enum WorkerPayload {
     ResolveTakeDryRun {
         path: String,
         side: String,
+        hunk: Option<usize>,
         result: Result<ResolveApplyData, ClientError>,
     },
     UndoOpDryRun(Result<UndoOpData, ClientError>),
@@ -478,6 +481,7 @@ pub enum WorkerPayload {
     ResolveTake {
         path: String,
         side: String,
+        hunk: Option<usize>,
         result: Result<ResolveApplyData, ClientError>,
     },
     ResolveMarkResolved {

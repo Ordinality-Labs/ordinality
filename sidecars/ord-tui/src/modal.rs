@@ -305,7 +305,7 @@ pub enum PickerAction {
     SwitchBranch,
     SwitchDirtyStrategy { target: String },
     DeleteBranch,
-    ResolveTakeSide { path: String },
+    ResolveTakeSide { path: String, hunk: Option<usize> },
     PullMode,
     PushMode,
     PrCreateMode,
@@ -370,6 +370,7 @@ pub enum ConfirmAction {
     ResolveTake {
         path: String,
         side: String,
+        hunk: Option<usize>,
     },
     ResolveMarkResolved {
         path: String,

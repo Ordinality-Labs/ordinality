@@ -120,6 +120,14 @@ export interface ResolveSideSummary {
   detail?: string | null;
 }
 
+export interface ResolveHunkInfo {
+  index: number;
+  kind: string;
+  start_line: number;
+  end_line: number;
+  available_sides: string[];
+}
+
 export interface ResolveConflict {
   path: string;
   kind: string;
@@ -128,6 +136,7 @@ export interface ResolveConflict {
   modified_on_disk?: boolean;
   multi_sided?: boolean;
   hunk_count?: number | null;
+  hunks?: ResolveHunkInfo[];
   sides?: ResolveSideSummary[];
   current?: string | null;
   base?: string | null;
@@ -156,6 +165,7 @@ export interface ResolveExtractData {
 export interface ResolveActionDetail {
   path: string;
   action: string;
+  hunk?: number | null;
 }
 
 export type ResolveAppliedEntry = ResolveActionDetail;
@@ -194,6 +204,10 @@ export interface ResolveApplyData {
   op_id?: string | null;
   resolved_revision: string;
   created_revisions: string[];
+  hunk?: number | null;
+  remaining_hunks?: number | null;
+  conflict_open?: boolean;
+  ready_to_mark_resolved?: boolean;
   resolved: ResolveAppliedEntry[];
   replayed_descendants?: number;
   replay_conflicts?: ResolveReplayConflict[];

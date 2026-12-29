@@ -629,28 +629,25 @@ export class OrdClient {
   public resolveTake(
     side: string,
     paths: string[],
-    options?: { revision?: string; dryRun?: boolean }
+    options?: { revision?: string; hunk?: number; dryRun?: boolean }
   ): Promise<ResolveApplyData>;
   public resolveTake(
     paths: string[],
     side: string,
-    options?: { revision?: string; dryRun?: boolean }
+    options?: { revision?: string; hunk?: number; dryRun?: boolean }
   ): Promise<ResolveApplyData>;
   public resolveTake(
     first: string | string[],
     second: string[] | string,
-    options?: { revision?: string; dryRun?: boolean }
+    options?: { revision?: string; hunk?: number; dryRun?: boolean }
   ): Promise<ResolveApplyData> {
     const side = Array.isArray(first) ? (second as string) : first;
     const paths = Array.isArray(first) ? first : (second as string[]);
     const args = ["resolve"];
-    if (options?.revision) {
-      args.push("-r", options.revision);
-    }
+    if (options?.revision) args.push("-r", options.revision);
     args.push("--take", side);
-    if (options?.dryRun) {
-      args.push("--dry-run");
-    }
+    if (options?.hunk !== undefined) args.push("--hunk", String(options.hunk));
+    if (options?.dryRun) args.push("--dry-run");
     args.push("--", ...paths);
     return this.callJson<ResolveApplyData>(args);
   }

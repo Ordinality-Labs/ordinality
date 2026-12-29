@@ -242,11 +242,12 @@ pub(crate) fn execute_request(
                 result,
             },
         ),
-        RequestKind::ResolveTakeDryRun { path, side } => map_cancelled(
-            client.resolve_take_cancellable(path, side, true, handle),
+        RequestKind::ResolveTakeDryRun { path, side, hunk } => map_cancelled(
+            client.resolve_take_cancellable(path, side, *hunk, true, handle),
             |result| WorkerPayload::ResolveTakeDryRun {
                 path: path.clone(),
                 side: side.clone(),
+                hunk: *hunk,
                 result,
             },
         ),
@@ -360,11 +361,12 @@ pub(crate) fn execute_request(
                 result,
             },
         ),
-        RequestKind::ResolveTake { path, side } => map_cancelled(
-            client.resolve_take_cancellable(path, side, false, handle),
+        RequestKind::ResolveTake { path, side, hunk } => map_cancelled(
+            client.resolve_take_cancellable(path, side, *hunk, false, handle),
             |result| WorkerPayload::ResolveTake {
                 path: path.clone(),
                 side: side.clone(),
+                hunk: *hunk,
                 result,
             },
         ),
