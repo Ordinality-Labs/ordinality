@@ -655,3 +655,138 @@ fn corrupt_pack_and_index_do_not_fall_back_to_loose_copies() {
         Err(KernelError::Integrity(ref got)) if *got == id2
     ));
 }
+
+#[test]
+fn fs_store_and_batch_get_batch_with_bytes_cover_staged_loose_packed_and_errors() {
+    let dir = TestDir::new("fs-get-batch-with-bytes");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    // 6 chunks x 32 KiB = 192 KiB (>= PARALLEL_MIN_BYTES, <= 16 items) to exercise
+    // the byte-hinted parallel path in FsStore and FsStoreBatch.
+    let large_objects: Vec<Vec<u8>> = (0..6)
+        .map(|i| encoded_blob(&vec![(i as u8).wrapping_add(1); 32 << 10]))
+        .collect();
+    let large_refs: Vec<&[u8]> = large_objects.iter().map(Vec::as_slice).collect();
+    let large_total: usize = large_objects.iter().map(Vec::len).sum();
+
+    // 20 small objects (< PARALLEL_MIN_BYTES total, > 16 items) to exercise the
+    // fallback to count-based parallel dispatch.
+    let small_objects: Vec<Vec<u8>> = (0..20)
+        .map(|i| encoded_blob(format!("small-hint-{i}").as_bytes()))
+        .collect();
+    let small_refs: Vec<&[u8]> = small_objects.iter().map(Vec::as_slice).collect();
+    let small_total: usize = small_objects.iter().map(Vec::len).sum();
+
+    // Empty and single-item fast paths.
+    assert!(store
+        .get_batch_with_bytes(&[], large_total)
+        .unwrap()
+        .is_empty());
+
+    // 1. Staged reads via FsStoreBatch::get_batch_with_bytes.
+    let batch = store.batch();
+    assert!(batch
+        .get_batch_with_bytes(&[], large_total)
+        .unwrap()
+        .is_empty());
+    let large_ids = batch.put_batch(&large_refs).unwrap();
+    let small_ids = batch.put_batch(&small_refs).unwrap();
+    let large_id_refs: Vec<&ObjectId> = large_ids.iter().collect();
+    let small_id_refs: Vec<&ObjectId> = small_ids.iter().collect();
+
+    assert_eq!(
+        batch
+            .get_batch_with_bytes(&[&large_ids[0]], large_objects[0].len())
+            .unwrap(),
+        vec![large_objects[0].clone()]
+    );
+    assert_eq!(
+        batch
+            .get_batch_with_bytes(&large_id_refs, large_total)
+            .unwrap(),
+        large_objects
+    );
+    assert_eq!(
+        batch
+            .get_batch_with_bytes(&small_id_refs, small_total)
+            .unwrap(),
+        small_objects
+    );
+
+    // Deterministic lowest-index NotFound on FsStoreBatch.
+    let missing_a = ObjectId::of_encoded(HashAlgorithm::Sha384, b"missing-batch-a");
+    let missing_b = ObjectId::of_encoded(HashAlgorithm::Sha384, b"missing-batch-b");
+    let err = batch
+        .get_batch_with_bytes(
+            &[&large_ids[0], &missing_a, &large_ids[1], &missing_b],
+            large_total,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, KernelError::NotFound(ref id) if *id == missing_a),
+        "expected first missing id {missing_a}, got {err:?}"
+    );
+    batch.finish().unwrap();
+
+    // 2. Committed loose reads via FsStore::get_batch_with_bytes.
+    assert_eq!(
+        store
+            .get_batch_with_bytes(&[&large_ids[0]], large_objects[0].len())
+            .unwrap(),
+        vec![large_objects[0].clone()]
+    );
+    assert_eq!(
+        store
+            .get_batch_with_bytes(&large_id_refs, large_total)
+            .unwrap(),
+        large_objects
+    );
+    assert_eq!(
+        store
+            .get_batch_with_bytes(&small_id_refs, small_total)
+            .unwrap(),
+        small_objects
+    );
+
+    // 3. Packed reads (with loose copies removed) via both FsStore and FsStoreBatch.
+    store.pack_objects(&large_ids).unwrap();
+    store.remove_loose_objects(&large_ids).unwrap();
+    assert_eq!(
+        store
+            .get_batch_with_bytes(&large_id_refs, large_total)
+            .unwrap(),
+        large_objects
+    );
+
+    let mixed_batch = store.batch();
+    let staged_extra = encoded_blob(&vec![0xAB; 32 << 10]);
+    let staged_extra_id = mixed_batch.put(&staged_extra).unwrap();
+    let mut mixed_ids = large_id_refs.clone();
+    mixed_ids.push(&staged_extra_id);
+    mixed_ids.push(&small_ids[0]);
+    let mut mixed_expected = large_objects.clone();
+    mixed_expected.push(staged_extra);
+    mixed_expected.push(small_objects[0].clone());
+    assert_eq!(
+        mixed_batch
+            .get_batch_with_bytes(&mixed_ids, large_total + (32 << 10))
+            .unwrap(),
+        mixed_expected
+    );
+    drop(mixed_batch);
+
+    // 4. Deterministic lowest-index Integrity error on FsStore::get_batch_with_bytes.
+    for idx in [2, 11] {
+        let path = store.object_path(&small_ids[idx]);
+        let mut corrupt = small_objects[idx].clone();
+        *corrupt.last_mut().unwrap() ^= 0xFF;
+        fs::write(&path, &corrupt).unwrap();
+    }
+    let err = store
+        .get_batch_with_bytes(&small_id_refs, large_total)
+        .unwrap_err();
+    assert!(
+        matches!(err, KernelError::Integrity(ref id) if *id == small_ids[2]),
+        "expected integrity error for index 2, got {err:?}"
+    );
+}
