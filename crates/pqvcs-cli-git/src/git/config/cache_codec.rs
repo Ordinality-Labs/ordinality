@@ -38,7 +38,7 @@ pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 #[doc(hidden)]
 pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "9");
+    line(&mut out, "format", "10");
     line(
         &mut out,
         "version",
@@ -84,6 +84,11 @@ pub fn render_cache(cache: &Cache) -> String {
         &mut out,
         "editor",
         &render_option_bytes(&cache.config.editor),
+    );
+    line(
+        &mut out,
+        "commit_template",
+        &render_option_path(&cache.config.commit_template),
     );
     line(
         &mut out,
@@ -280,6 +285,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut name = None;
     let mut email = None;
     let mut editor = None;
+    let mut commit_template = None;
     let mut excludes_file = None;
     let mut attributes_file = None;
     let mut attributes_file_exists = None;
@@ -316,7 +322,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "9")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "10")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "git_dir" => {
@@ -331,6 +337,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "name" => set_once(&mut name, parse_option_bytes(value)?)?,
             "email" => set_once(&mut email, parse_option_bytes(value)?)?,
             "editor" => set_once(&mut editor, parse_option_bytes(value)?)?,
+            "commit_template" => set_once(&mut commit_template, parse_option_path(value)?)?,
             "excludes_file" => set_once(&mut excludes_file, parse_option_path(value)?)?,
             "attributes_file" => set_once(&mut attributes_file, parse_option_path(value)?)?,
             "attributes_file_exists" => {
@@ -426,6 +433,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             name: name?,
             email: email?,
             editor: editor?,
+            commit_template: commit_template?,
             excludes_file: excludes_file?,
             attributes_file: attributes_file?,
             attributes_file_exists: attributes_file_exists?,

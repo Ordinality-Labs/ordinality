@@ -1,5 +1,8 @@
 use std::io;
+use std::path::PathBuf;
 
+use super::super::local_metadata::{LocalMetadataFailure, LocalMetadataReport};
+use super::local_metadata::local_metadata_repair_prompt;
 use super::{run_repair_confirmation, CliError, RunContext};
 
 struct PanicReader;
@@ -93,4 +96,23 @@ fn repair_confirmation_blocks_prompt_when_non_interactive_env_or_agent_run() {
         &mut out,
     )
     .unwrap());
+}
+
+#[test]
+fn local_metadata_repair_prompt_warns_for_corrupt_rebase_state() {
+    let report = LocalMetadataReport {
+        rebase_state_corrupt: Some(LocalMetadataFailure {
+            path: PathBuf::from(".ord/rebase-state"),
+            reason: "corrupt rebase-state: missing schema header".to_owned(),
+            display: "corrupt local metadata .ord/rebase-state: corrupt rebase-state: missing schema header".to_owned(),
+        }),
+        ..LocalMetadataReport::default()
+    };
+    let prompt = local_metadata_repair_prompt(&report);
+    assert!(prompt.contains(".ord/rebase-state"), "{prompt}");
+    assert!(
+        prompt.contains("cannot restore the pre-rebase view automatically"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("ord status"), "{prompt}");
 }
