@@ -172,7 +172,7 @@ The only commands excluded from `--json` support are:
 
 - `ord split`;
 - `ord file show` (writes raw verified file bytes) and `ord completions` (writes raw shell completion scripts);
-- `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|watch|review|policy|checkpoint|rollback|close>` support `--json`);
+- `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|watch|review|policy|checkpoint|rollback|compare|promote|close>` support `--json`);
 - `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|remote|mapping|setup-signing|sparse>` support `--json`);
 - `ord proof protect` (`ord proof <create|warrant|show|verify>` support `--json`);
 - `ord hosted <enroll|unenroll|trust-publisher|disable-sync|enable-sync>` (`ord hosted <preview|status|policy-import>`, plus `login`/`policy-pull`/`proof-push`/`sync-status` when built with `hosted-client`, support `--json`);
@@ -210,7 +210,7 @@ Exit statuses across the CLI are:
 - `3`: `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
 - `74` (`EX_IOERR`): I/O error while reading inputs in `ord proof verify` in human (non-`--json`) mode.
 
-`ord agent -- <command>...` is an exception after a child command has successfully launched: it exits with the child command's status (or `1` if the child died from a signal) so callers can distinguish child failures. Before the child launches, and for `ord agent <list|show|diff|policy|close|watch|review|checkpoint|rollback>`, `ord agent` uses the standard `0`/`1`/`2` rules.
+`ord agent -- <command>...` is an exception after a child command has successfully launched: it exits with the child command's status (or `1` if the child died from a signal) so callers can distinguish child failures. Before the child launches, and for `ord agent <list|show|diff|compare|promote|policy|close|watch|review|checkpoint|rollback>`, `ord agent` uses the standard `0`/`1`/`2` rules.
 
 ## Command reference
 
@@ -555,9 +555,9 @@ ord: the agent run's delegation expired; recording no end operation
 
 Do not treat agent attribution as containment. The agent key is in the environment of the agent's process tree. A process running as the same OS user can also read your device key file. Local agent attribution is cooperative in this preview. Real containment needs a sandbox without access to the key directory.
 
-### `ord agent` subcommands: `list`, `show`, `diff`, `policy`, `close`, `watch`, `review`, `checkpoint`, and `rollback`
+### `ord agent` subcommands: `list`, `show`, `diff`, `policy`, `close`, `watch`, `review`, `checkpoint`, `rollback`, `compare`, and `promote`
 
-In addition to running a child command, `ord agent` provides nine subcommands (`list`, `show`, `diff`, `policy`, `watch`, and `checkpoint list` are read-only under a shared read lock with no working-copy snapshot; `close`, `checkpoint`, and `rollback` acquire an exclusive write lock; `review` prompts lock-free before acquiring a write lock unless `-n`/`--dry-run` is passed):
+In addition to running a child command, `ord agent` provides eleven subcommands (`list`, `show`, `diff`, `policy`, `watch`, `checkpoint list`, and `compare` are read-only under a shared read lock with no working-copy snapshot; `close`, `checkpoint`, `rollback`, and `promote` acquire an exclusive write lock unless `-n`/`--dry-run` is passed; `review` prompts lock-free before acquiring a write lock unless `-n`/`--dry-run` is passed):
 
 - `ord agent list [-n <count>] [--status <active|ended|closed|dead>] [--failed] [--json]`: lists recorded agent runs newest first. Use `-n <count>` to limit results, `--status` to filter by lifecycle status (`active`, `ended`, `closed`, or `dead`), `--failed` to show only runs that exited with a non-zero exit code, and `--json` for `ordinality.cli.v1` output.
 - `ord agent show <Run_ID prefix> [--stat] [--patch] [--json]`: shows metadata, delegation details, lifecycle status, recorded checkpoints, and changed files for a single agent run identified by a unique `Run_ID` hex prefix. Pass `--stat` for per-file change kinds and line counts, `--patch` for unified diffs, and `--json` for `ordinality.cli.v1` output.
@@ -568,6 +568,8 @@ In addition to running a child command, `ord agent` provides nine subcommands (`
 - `ord agent review <Run_ID prefix> [--exclude <path>...] [--save] [-m | --message <text>] [-n | --dry-run] [--json] [<path>...]`: interactively reviews files and hunks changed by a finished agent run with a keep-oriented prompt (`y`, `n`, `s`, `e`, `u`, `q`), reverts rejected changes via a Device-signed `UNDO_RUN` operation (3-way merging or recording conflicts if later human edits exist), and optionally records a Device-signed `SAVE` revision when `--save` or `-m`/`--message` is supplied. Pass `-n`/`--dry-run` (optionally with `--json`) to preview reviewable files and change counts without modifying the repository or working copy.
 - `ord agent checkpoint <name> [-m | --message <text>] [--json]` / `ord agent checkpoint list [--json]`: inside an active agent run, saves a named local checkpoint under `.ord/runs/<run_id>/checkpoints` referencing a standard snapshot (or the current run operation when clean) without creating saved revisions in the DAG. Use `list` (optionally with `--run` for another run) to inspect recorded checkpoints.
 - `ord agent rollback (<name> | --to-start) [--run <prefix>] [-n | --dry-run] [-f | --force] [--json]`: restores the working copy to a named checkpoint or to the run's `run start` state by appending a forward operation-restore record. Pass `--dry-run` to preview the file diff without mutating disk or operation-log state.
+- `ord agent compare <Run_ID prefix> <Run_ID prefix>... [--stat] [--patch] [--path <path>...] [--json]`: compares two or more recorded agent runs side by side under a shared read lock without modifying `.ord/` or the working copy. Resolves each run's actual workspace working-copy tree, reports status, exit codes, timeout state, duration, checkpoints, base-view alignment, diffstats, and file overlap (shared vs. unique paths), and emits deterministic `ordinality.cli.v1` JSON when `--json` is passed.
+- `ord agent promote <Run_ID prefix> [--save] [-m | --message <text>] [--discard <Run_ID prefix>...] [-n | --dry-run] [-f | --force] [--json]`: applies a finished winning agent run's output tree to the current workspace with a forward Device-signed `OP_RESTORE` transaction (optionally recording a Device-signed `SAVE` revision when `--save` or `-m`/`--message` is supplied, and marking losing runs discarded in local `.ord/runs/<run_id>/metadata` via `--discard` without mutating signed history or deleting secondary workspaces). Pass `-n`/`--dry-run` to preview writes, removals, and discard targets without acquiring a write lock or modifying `.ord/`.
 
 ### Ctrl-C and the run closed case
 
@@ -809,7 +811,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `auto_pack_loose_objects`: resets to `256`;
   - `auto_pack_loose_bytes`: resets to `33554432` (32 MiB).
 
-Layered user preferences (`core.editor`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 #### Local resolution cache (`.ord/resolution-cache/`)
 
@@ -984,6 +986,7 @@ Switches the active local branch (tracked in local-only `.ord/head`) or detaches
 Flags and forms:
 
 - `ord switch <branch>`: switches to an existing local branch `<branch>` and attaches `.ord/head` (and colocated Git `HEAD`) to it. Refuses without mutating `.ord/`, `.git/`, or working-copy files if unsaved edits exist unless `--carry` or `--discard` is passed.
+- `ord switch -`: toggles back to the most recent prior attached branch recorded in local `.ord/head` history that still exists in the current view.
 - `-c` / `--create` (mutually exclusive with `--detach`): creates a new local branch `<target>` at `<revision>` (defaults to `@-`; `@` is refused) and switches to it.
 - `-r <revision>` / `--revision <revision>` (requires `-c`/`--create`): starting revision when creating a new branch with `-c`/`--create` (defaults to `@-`).
 - `--track <upstream>` (requires `-c`/`--create`): validates `<upstream>` in a colocated Git repository and configures `branch.<target>.remote` and `branch.<target>.merge` in `.git/config` (previewed without mutating disk state under `-n` / `--dry-run`). `ord undo` restores the signed branch and `.ord/head`, but does not revert `.git/config` tracking edits.
@@ -995,6 +998,34 @@ Flags and forms:
 - `--json`: emits the `ordinality.cli.v1` envelope (`"command":"switch"`) including `carried_edits`, `orphaned_change_id`, `orphaned_revision`, and `conflicts`.
 
 In colocated Git repositories, `ord switch` updates `.git/HEAD` and `refs/heads/*` directly without leaving spurious `refs/ord/parked/*` refs. Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
+
+### `ord next [<offset>] [--conflict] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+
+Steps the working-copy parent (`@-`) forward along a linear stack of direct child revisions in the active view graph (default offset `1`; zero or negative offsets are rejected). Re-attaches `.ord/head` when the target revision is a unique local branch tip, or detaches `HEAD` when zero or multiple branches point to it. Refuses without mutating `.ord/` or the working copy when there is no child revision or when a fork has multiple children (printing up to five candidate revisions and suggesting `ord switch --detach <rev>`).
+
+Flags:
+
+- `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
+- `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted descendant along a linear path.
+- `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
+- `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
+- `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.
+- `-f` / `--force`: allows stepping during an active Git merge/rebase or onto a branch checked out in another workspace.
+- `--json`: emits the `ordinality.cli.v1` envelope (`"command":"next"`).
+
+### `ord prev [<offset>] [--conflict] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+
+Steps the working-copy parent (`@-`) backward along a linear stack of parent revisions (default offset `1`; zero or negative offsets are rejected). Re-attaches `.ord/head` when the target revision is a unique local branch tip, or detaches `HEAD` when zero or multiple branches point to it. Refuses without mutating `.ord/` or the working copy when at a root commit or when a merge commit has multiple parents (printing up to five candidate parents and suggesting `ord switch --detach <rev>`).
+
+Flags:
+
+- `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
+- `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted ancestor along a linear path.
+- `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
+- `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
+- `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.
+- `-f` / `--force`: allows stepping during an active Git merge/rebase or onto a branch checked out in another workspace.
+- `--json`: emits the `ordinality.cli.v1` envelope (`"command":"prev"`).
 
 ### `ord stash <push | list | show | apply | pop | drop | clear>`
 
