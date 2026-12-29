@@ -18,6 +18,7 @@ use super::binary::Git;
 use super::config::{self, GitConfig, RefStorage};
 use super::convert::{self, AttributeScratch, Cleaned, FilterReusePolicy, FilterState};
 use super::drift::{ref_for_branch, ref_for_tag};
+use super::import::tree_budget::TreeBudgetCache;
 use super::mapping::Mapping;
 use super::objects::{
     check_object_type_or_loose, commit_body, parse_tree, read_blob_source, tree_body, CatFile,
@@ -36,10 +37,13 @@ use pqvcs_cli_core::CliError;
 
 mod types;
 
-use types::{below, join, mode, DeferredEntry, LeafOutcome, PendingClean};
+use types::{
+    below, expect_type, join, mode, parent_dir, record_tree_budget_stats, DeferredEntry,
+    LeafOutcome, PendingClean,
+};
 pub use types::{ExportReport, ExportedCommit};
 #[doc(hidden)]
-pub use types::{ExportStatHints, VerifiedExportStat};
+pub use types::{ExportStatHints, ParentDir, VerifiedExportStat};
 
 /// Plans ref targets and writes saved Revisions and their records (steps 1 and 2).
 /// Steps 3 to 6 are in `sync.rs`; this function changes no refs, index or Operations.
@@ -112,6 +116,8 @@ pub struct Exporter<'a, S: SignerProvider + ?Sized> {
     pub objects: Objects<'a>,
     #[doc(hidden)]
     pub attrs_loader: AttributesLoader,
+    #[doc(hidden)]
+    pub budget_cache: TreeBudgetCache,
     #[doc(hidden)]
     pub scratch: AttributeScratch,
     #[doc(hidden)]
@@ -278,6 +284,7 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
         let mut trees = TreeBuilder::new(
             &mut self.objects,
             &mut self.attrs_loader,
+            &mut self.budget_cache,
             &attrs,
             parent_attrs.as_deref(),
             &filter_policy,
@@ -434,16 +441,6 @@ pub struct Objects<'a> {
     pub verified_types: HashMap<GitId, GitObjectType>,
 }
 
-fn expect_type(actual: GitObjectType, expected: GitObjectType) -> Result<(), CliError> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(CliError::GitData(
-            "unexpected Git object type during export",
-        ))
-    }
-}
-
 impl Objects<'_> {
     fn exists(&mut self, id: &GitId, expected: GitObjectType) -> Result<bool, CliError> {
         if id.format() != self.cfg.object_format {
@@ -509,17 +506,11 @@ mod foreign;
 
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
-pub struct ParentDir {
-    ord: Option<ObjectId>,
-    git: GitId,
-}
-
-#[doc(hidden)]
-#[allow(missing_debug_implementations)]
 pub struct TreeBuilder<'a, 'repo> {
     #[doc(hidden)]
     pub objects: &'a mut Objects<'repo>,
     attrs_loader: &'a mut AttributesLoader,
+    budget_cache: &'a mut TreeBudgetCache,
     attrs: &'a Attributes,
     parent_attrs: Option<&'a Attributes>,
     same_tree_attrs: bool,
@@ -539,6 +530,7 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
     pub fn new(
         objects: &'a mut Objects<'repo>,
         attrs_loader: &'a mut AttributesLoader,
+        budget_cache: &'a mut TreeBudgetCache,
         attrs: &'a Attributes,
         parent_attrs: Option<&'a Attributes>,
         filter_policy: &'a FilterReusePolicy,
@@ -550,6 +542,7 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
         Self {
             objects,
             attrs_loader,
+            budget_cache,
             attrs,
             parent_attrs,
             same_tree_attrs,
@@ -855,6 +848,7 @@ impl TreeBuilder<'_, '_> {
                     .objects
                     .writer
                     .write(GitObjectType::Tree, &tree_body(&entries)?)?;
+                record_tree_budget_stats(self.budget_cache, &id, &entries);
                 if let Some(parent) = stack.last_mut() {
                     let name = frame
                         .parent_name
@@ -933,6 +927,7 @@ impl TreeBuilder<'_, '_> {
                 .objects
                 .writer
                 .write(GitObjectType::Tree, &tree_body(&entries)?)?;
+            record_tree_budget_stats(self.budget_cache, &id, &entries);
             resolved_trees.push(id);
         }
         resolved_trees
@@ -1044,16 +1039,6 @@ impl TreeBuilder<'_, '_> {
             self.objects.writer.write(GitObjectType::Blob, &body)?,
         ))
     }
-}
-
-fn parent_dir(ord: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
-    let git = git.filter(|entry| entry.mode & 0o170000 == mode(EntryKind::Directory))?;
-    Some(ParentDir {
-        ord: ord
-            .filter(|entry| entry.kind == EntryKind::Directory)
-            .map(|entry| entry.target.clone()),
-        git: git.id.clone(),
-    })
 }
 
 #[doc(hidden)]

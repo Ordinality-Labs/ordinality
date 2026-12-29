@@ -14,6 +14,7 @@ use super::super::attributes::AttributesLoader;
 use super::super::binary::Git;
 use super::super::config::GitConfig;
 use super::super::convert::{self, AttributeScratch, FilterState};
+use super::super::import::tree_budget::TreeBudgetCache;
 use super::super::mapping::Mapping;
 use super::super::objects::{CatFile, LooseWriter};
 use super::super::refs::{self, GitState};
@@ -124,6 +125,8 @@ pub(crate) fn stage_export_with_batch(
         None => TreeCache::new(batch),
     };
     let mut tree_summary_cache = TreeSummaryCache::load(repo);
+    let mut budget_cache = TreeBudgetCache::new();
+    tree_summary_cache.seed_git_budget_cache(&mut budget_cache);
     let mut attrs_loader = AttributesLoader::new(repo, cfg);
     tree_summary_cache.seed_attrs_loader(&mut attrs_loader);
     if let Some(snapshot) = snapshot_tree {
@@ -148,6 +151,7 @@ pub(crate) fn stage_export_with_batch(
             verified_types: HashMap::new(),
         },
         attrs_loader,
+        budget_cache,
         scratch: AttributeScratch::new(repo, cfg),
         filter_state: FilterState::load(repo),
         driver_fingerprints: convert::compute_driver_fingerprints(repo.root(), cfg),
@@ -189,6 +193,7 @@ pub(crate) fn stage_export_with_batch(
         }
     }
     exporter.filter_state.save_best_effort(repo);
+    tree_summary_cache.merge_git_budget_cache(&exporter.budget_cache);
     tree_summary_cache.merge_attrs_loader(&exporter.attrs_loader);
     tree_summary_cache.save_best_effort(repo);
     report
