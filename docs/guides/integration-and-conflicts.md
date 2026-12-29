@@ -268,7 +268,7 @@ Ambiguous, multi-owner, binary, newly created, deleted, out-of-scope, remote-tra
 
 ---
 
-### `ord fix [-s <revset> | -r <revset>] [--include-unchanged-files] [--tool <name>] [-n|--dry-run] [--force]`
+### `ord fix [-s <revset> | -r <revset>] [--include-unchanged-files] [--tool <name>] [-n|--dry-run] [--force] [--json]`
 
 Runs configured stdin-to-stdout formatters across matching regular files in mutable revisions, rebases non-targeted descendants, updates the working copy, and syncs colocated Git refs in one atomic `op_type::REBASE` operation.
 
@@ -280,7 +280,7 @@ Arguments and flags:
 - `--tool <name>`: run only the named configured formatter tool(s) (repeatable).
 - `-n` / `--dry-run`: preview planned formatting changes under a shared read lock without modifying `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the working copy.
 - `--force`: allow fixing while a colocated Git operation is in progress.
-- `--json`: emit a single `ordinality.cli.v1` envelope with `data.schema` set to `pqvcs/fix/v1` listing rewritten revisions, formatted files, cache statistics, and any formatter errors.
+- `--json`: emit a single `ordinality.cli.v1` envelope (`"command":"fix"`) with `data.schema` set to `pqvcs/fix/v1` and fields `dry_run`, `noop`, `op_id`, `tools_used`, `cache_hits`, `tool_invocations`, `formatted_file_count`, `rewritten_count`, `error_count`, `rewritten_revisions`, `errors`, and `conflicts`.
 
 Formatter tools are configured via layered preferences (`ord config set`):
 
