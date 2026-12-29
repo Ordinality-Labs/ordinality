@@ -178,9 +178,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            docs/prototypes/*|.github/workflows/check.yml)
-                prototype_browser=true
-                ;;
+            docs/prototypes/*|.github/workflows/check.yml) prototype_browser=true ;;
         esac
         if [[ "$mode" == "codeql" ]]; then
             case "$path" in
@@ -223,6 +221,8 @@ classify_paths() {
                     linux_rust=true; path_rust=true; rust_compile=true ;;
                 scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|.config/nextest-archive-bins.txt)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
+                crates/pqvcs-build-firewall/src/regular_file.rs|crates/pqvcs-cli-mutate/src/commands/resolve/extract.rs|crates/pqvcs-cli-mutate/src/commands/resolve/tests/hfs_alias.rs|crates/pqvcs-cli-wc/src/wc/checkout.rs|crates/pqvcs-cli-wc/src/wc/checkout/plan.rs|crates/pqvcs-cli-wc/src/wc/checkout/tests.rs|crates/pqvcs-cli-wc/src/wc/materialize.rs|crates/pqvcs-cli-wc/src/wc/materialize/tests.rs|crates/pqvcs-cli/tests/integration/cli_bisect.rs|crates/pqvcs-cli/tests/integration/prop_unmaterialized.rs|crates/pqvcs-cli/tests/integration/unit_repo.rs|crates/pqvcs-keystore/src/signer.rs|crates/pqvcs-sign/src/oidc_pkce.rs)
+                    linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 scripts/check.ps1)
                     windows_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/sccache-probe.ps1|.config/windows-shard-weights.json|actions/configure-windows-lld-link/action.yml)
@@ -246,9 +246,7 @@ classify_paths() {
         case "$path" in
             sidecars/sentry-telemetry/Cargo.toml|sidecars/sentry-telemetry/Cargo.lock|sidecars/ord-tui/Cargo.toml|sidecars/ord-tui/Cargo.lock|sidecars/license-portal/Cargo.toml|sidecars/license-portal/Cargo.lock|sidecars/ord-mcp/Cargo.toml|sidecars/ord-mcp/Cargo.lock) ;;
             Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|deny.toml|supply-chain/*|crates/pqvcs-build-firewall/*|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml)
-                deps=true
-                path_deps=true
-                ;;
+                deps=true; path_deps=true ;;
         esac
         case "$path" in
             actions/sign/*.md) ;;
