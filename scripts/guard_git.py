@@ -161,16 +161,6 @@ def collect_deleted_targets(
     return deleted
 
 
-def collect_deleted_paths(
-    repo_root: Path,
-    rev_ranges: list[str],
-) -> list[str] | None:
-    targets = collect_deleted_targets(repo_root, rev_ranges)
-    if targets is None:
-        return None
-    return list(dict.fromkeys(rel_path for _, rel_path in targets))
-
-
 def read_commit_blob(repo_root: Path, rev: str, rel_path: str) -> bytes | None:
     proc = git_run(["show", f"{rev}:{rel_path}"], cwd=repo_root, check=False)
     if proc.returncode != 0:
