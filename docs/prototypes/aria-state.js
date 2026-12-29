@@ -395,8 +395,8 @@
       return null;
     }
     var id = typeof overlayId === 'string' && overlayId ? overlayId : details.id || 'details-overlay';
-    function onToggle() {
-      syncOverlay(id, Boolean(details.open), {
+    function entry() {
+      return {
         panel: details,
         returnFocusEl: summary,
         isOpen: function () {
@@ -409,11 +409,38 @@
             details.open = false;
           }
         },
-      });
+      };
     }
-    details.addEventListener('toggle', onToggle);
+    function syncNow() {
+      syncOverlay(id, Boolean(details.open), entry());
+    }
+    function onSummaryClick() {
+      if (typeof Promise === 'function') {
+        Promise.resolve().then(syncNow);
+      } else {
+        setTimeout(syncNow, 0);
+      }
+    }
+    function onFocusIn() {
+      if (details.open && findOverlayIndex(id) === -1) {
+        syncNow();
+      }
+    }
+    details.addEventListener('toggle', syncNow);
+    details.addEventListener('focusin', onFocusIn);
+    if (summary) {
+      summary.addEventListener('click', onSummaryClick);
+    }
+    if (details.open) {
+      syncNow();
+    }
     return {
       remove: function () {
+        details.removeEventListener('toggle', syncNow);
+        details.removeEventListener('focusin', onFocusIn);
+        if (summary) {
+          summary.removeEventListener('click', onSummaryClick);
+        }
         removeOverlay(id);
       },
     };
