@@ -142,10 +142,175 @@ class CheckFeatureParityTests(unittest.TestCase):
             self.assertEqual(rc_ok, 0)
             self.assertIn("Workspace feature parity check passed", stdout.getvalue())
 
+    def test_find_unforwarded_internal_defaults_rejects_missing_forwarding(self) -> None:
+        metadata = {
+            "workspace_members": [
+                "path+file:///repo/crates/pqvcs-kernel#0.1.0",
+                "path+file:///repo/crates/pqvcs-new-crate#0.1.0",
+                "path+file:///repo/crates/pqvcs-ok-crate#0.1.0",
+                "path+file:///repo/crates/pqvcs-opt-crate#0.1.0",
+                "path+file:///repo/crates/pqvcs-explicit-crate#0.1.0",
+                "path+file:///repo/crates/pqvcs-dev-only#0.1.0",
+                "path+file:///repo/crates/pqvcs-no-default#0.1.0",
+            ],
+            "packages": [
+                {
+                    "id": "path+file:///repo/crates/pqvcs-kernel#0.1.0",
+                    "name": "pqvcs-kernel",
+                    "features": {"default": ["mldsa-context"], "mldsa-context": []},
+                    "dependencies": [],
+                },
+                {
+                    "id": "path+file:///repo/crates/pqvcs-no-default#0.1.0",
+                    "name": "pqvcs-no-default",
+                    "features": {},
+                    "dependencies": [],
+                },
+                {
+                    "id": "path+file:///repo/crates/pqvcs-new-crate#0.1.0",
+                    "name": "pqvcs-new-crate",
+                    "features": {},
+                    "dependencies": [
+                        {
+                            "name": "pqvcs-kernel",
+                            "source": None,
+                            "kind": None,
+                            "uses_default_features": False,
+                            "features": [],
+                        },
+                        {
+                            "name": "pqvcs-no-default",
+                            "source": None,
+                            "kind": None,
+                            "uses_default_features": False,
+                            "features": [],
+                        },
+                    ],
+                },
+                {
+                    "id": "path+file:///repo/crates/pqvcs-ok-crate#0.1.0",
+                    "name": "pqvcs-ok-crate",
+                    "features": {
+                        "default": ["mldsa-context", "pqvcs-kernel/default"],
+                        "mldsa-context": ["pqvcs-kernel/mldsa-context"],
+                    },
+                    "dependencies": [
+                        {
+                            "name": "pqvcs-kernel",
+                            "source": None,
+                            "kind": None,
+                            "uses_default_features": False,
+                            "features": [],
+                        }
+                    ],
+                },
+                {
+                    "id": "path+file:///repo/crates/pqvcs-opt-crate#0.1.0",
+                    "name": "pqvcs-opt-crate",
+                    "features": {"default": ["pqvcs-kernel?/default"]},
+                    "dependencies": [
+                        {
+                            "name": "pqvcs-kernel",
+                            "source": None,
+                            "kind": None,
+                            "optional": True,
+                            "uses_default_features": False,
+                            "features": [],
+                        }
+                    ],
+                },
+                {
+                    "id": "path+file:///repo/crates/pqvcs-explicit-crate#0.1.0",
+                    "name": "pqvcs-explicit-crate",
+                    "features": {},
+                    "dependencies": [
+                        {
+                            "name": "pqvcs-kernel",
+                            "source": None,
+                            "kind": None,
+                            "uses_default_features": False,
+                            "features": ["default"],
+                        }
+                    ],
+                },
+                {
+                    "id": "path+file:///repo/crates/pqvcs-dev-only#0.1.0",
+                    "name": "pqvcs-dev-only",
+                    "features": {},
+                    "dependencies": [
+                        {
+                            "name": "pqvcs-kernel",
+                            "source": None,
+                            "kind": "dev",
+                            "uses_default_features": False,
+                            "features": [],
+                        }
+                    ],
+                },
+            ],
+        }
+        violations = CHECKER.find_unforwarded_internal_defaults(metadata)
+        self.assertEqual(
+            violations,
+            [
+                CHECKER.UnforwardedInternalDefault(
+                    member="pqvcs-new-crate",
+                    dependency="pqvcs-kernel",
+                    dep_key="pqvcs-kernel",
+                )
+            ],
+        )
+        self.assertIn("pqvcs-new-crate", violations[0].format_error())
+        self.assertIn("pqvcs-kernel/default", violations[0].format_error())
+
+    def test_main_internal_forwarding_only_rejects_unforwarded_crate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            meta_path = Path(tmp) / "meta.json"
+            meta_path.write_text(
+                json.dumps(
+                    {
+                        "workspace_members": ["id-kernel", "id-bad"],
+                        "packages": [
+                            {
+                                "id": "id-kernel",
+                                "name": "pqvcs-kernel",
+                                "features": {"default": ["mldsa-context"]},
+                                "dependencies": [],
+                            },
+                            {
+                                "id": "id-bad",
+                                "name": "pqvcs-bad",
+                                "features": {},
+                                "dependencies": [
+                                    {
+                                        "name": "pqvcs-kernel",
+                                        "source": None,
+                                        "kind": None,
+                                        "uses_default_features": False,
+                                        "features": [],
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                rc = CHECKER.main(
+                    ["--metadata-path", str(meta_path), "--internal-forwarding-only"]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("pqvcs-bad", stderr.getvalue())
+            self.assertIn("pqvcs-kernel/default", stderr.getvalue())
+
     def test_check_sh_invokes_feature_parity_guard_in_ci_static(self) -> None:
         check_sh = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
         self.assertIn("scripts/check-feature-parity.py", check_sh)
         self.assertIn("scripts/test_check_feature_parity.py", check_sh)
+        check_ps1 = (ROOT / "scripts" / "check.ps1").read_text(encoding="utf-8")
+        self.assertIn("scripts/check-feature-parity.py", check_ps1)
 
 
 if __name__ == "__main__":

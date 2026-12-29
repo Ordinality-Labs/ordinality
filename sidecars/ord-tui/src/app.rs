@@ -215,6 +215,9 @@ pub struct App {
     pub(crate) latest_rehearse_req: Option<RequestId>,
     pub(crate) latest_undo_dry_run_req: Option<RequestId>,
     pub(crate) latest_undo_confirm_req: Option<RequestId>,
+    pub(crate) latest_modal_read_req: Option<RequestId>,
+    pub(crate) active_write_mutation: Option<RequestId>,
+    pub spinner_tick: u64,
     pub(crate) selection_debounce: Duration,
     pub(crate) pending_blame_debounce: Option<(String, Instant)>,
     pub(crate) pending_agent_debounce: Option<(String, Instant)>,
@@ -301,6 +304,9 @@ impl App {
             latest_rehearse_req: None,
             latest_undo_dry_run_req: None,
             latest_undo_confirm_req: None,
+            latest_modal_read_req: None,
+            active_write_mutation: None,
+            spinner_tick: 0,
             selection_debounce: SELECTION_DEBOUNCE,
             pending_blame_debounce: None,
             pending_agent_debounce: None,
@@ -346,6 +352,11 @@ impl App {
     pub fn is_rehearse_loading(&self) -> bool {
         self.latest_rehearse_req
             .is_some_and(|id| self.in_flight.contains(&id))
+    }
+
+    /// Returns `true` while a write mutation is actively running in the background.
+    pub fn has_active_write_mutation(&self) -> bool {
+        self.active_write_mutation.is_some()
     }
 
     /// Terminates and reaps all active background child processes cleanly.
@@ -461,31 +472,11 @@ impl App {
         self.refresh_tab(self.active_tab);
     }
 
-    /// Ensures `Tab::Status` holds up-to-date data synchronously before checking dirty-state guards.
-    pub(crate) fn ensure_status_loaded_sync(&mut self) -> bool {
-        if self.tab_states[Tab::Status.index()] == TabLoadState::Loaded {
-            return true;
-        }
-        match self.client.status() {
-            Ok(data) => {
-                self.pane_error_counts[Tab::Status.index()] = 0;
-                self.status = data;
-                self.clamp_selection(Tab::Status);
-                self.tab_states[Tab::Status.index()] = TabLoadState::Loaded;
-                self.loaded_tabs[Tab::Status.index()] = true;
-                true
-            }
-            Err(err) => {
-                self.set_active_error(&err);
-                false
-            }
-        }
-    }
-
     /// Marks all tabs dirty and refreshes the currently active tab in the background.
     pub fn refresh_all(&mut self) {
         self.invalidate_and_refresh_active();
     }
+
     /// Triggers a read-only dry-run preview for `ord undo --run <selected>` in the background.
     pub fn preview_undo_selected_run(&mut self) {
         let Some(run) = self.selected_agent_run() else {
@@ -493,13 +484,25 @@ impl App {
             return;
         };
         let run_id = run.run_id.clone();
-        let id = self.dispatch(RequestKind::UndoDryRun { run_id });
+        let id = self.dispatch_modal_read(
+            RequestKind::UndoDryRun {
+                run_id: run_id.clone(),
+            },
+            " Loading Agent Undo Preview ",
+            format!("Running `ord undo --run {run_id} --dry-run`..."),
+        );
         self.latest_undo_dry_run_req = Some(id);
     }
 
     pub(crate) fn dispatch_undo_run_confirm(&mut self, run_id: String) {
-        let id = self.dispatch(RequestKind::UndoConfirm { run_id });
-        self.latest_undo_confirm_req = Some(id);
+        let label = format!("Running `ord undo --run {run_id} --yes`...");
+        if let Some(id) = self.dispatch_write_mutation(
+            RequestKind::UndoConfirm { run_id },
+            " Undoing Agent Run ",
+            label,
+        ) {
+            self.latest_undo_confirm_req = Some(id);
+        }
     }
     /// Handles a single keyboard event.
     pub fn handle_key(&mut self, key: KeyEvent) {
