@@ -66,6 +66,13 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync_perf",
         "test_workflow_concurrency",
     ),
+    ".github/workflows/spannercg-scip-index.yml": (
+        "test_check_action_pins",
+        "test_stitch_loop_sync_hardening",
+        "test_workflow_cache_keys",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/ISSUE_TEMPLATE.md": ("test_storefront_audit",),
     ".github/workflows/pages.yml": (
         "test_check_book_links",

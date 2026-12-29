@@ -356,6 +356,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
             ".github/workflows/release.yml": 1,
             ".github/workflows/nightly.yml": 2,
             ".github/workflows/bencher.yml": 1,
+            ".github/workflows/spannercg-scip-index.yml": 1,
             "actions/compare-repro-records/action.yml": 1,
         },
     )
