@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -134,6 +135,7 @@ fn license_cache_verifies_once_across_logins_and_revalidates_on_disk_changes() {
         expires_at_ms: now_ms + 86_400_000,
         grace_window_ms: 86_400_000,
         entitlements: EnterpriseEntitlement::all_set(),
+        extra_quotas: BTreeMap::new(),
     };
     write_signed_license(
         &out.license_file,
@@ -182,6 +184,7 @@ fn license_cache_verifies_once_across_logins_and_revalidates_on_disk_changes() {
         expires_at_ms: now_ms + 86_400_000,
         grace_window_ms: 86_400_000,
         entitlements: EnterpriseEntitlement::all_set(),
+        extra_quotas: BTreeMap::new(),
     };
     write_signed_license(&alt_license, &alt_issuer, &wrong_issuer, alt_payload);
 
