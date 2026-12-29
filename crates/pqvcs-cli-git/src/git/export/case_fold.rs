@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
-use super::{escape, fold_key, ExportReport, GitId};
+use super::{escape, ExportReport, GitId, NameFolding};
+use crate::git::refs::fold_ref_key;
 
 fn df_collides(a: &[u8], b: &[u8]) -> bool {
     (a.starts_with(b) && a.get(b.len()) == Some(&b'/'))
@@ -10,6 +11,23 @@ fn df_collides(a: &[u8], b: &[u8]) -> bool {
 
 fn case_only_df_collides(a: &[u8], a_folded: &[u8], b: &[u8], b_folded: &[u8]) -> bool {
     df_collides(a_folded, b_folded) && !df_collides(a, b)
+}
+
+fn collision_kind(folding: NameFolding) -> &'static str {
+    if folding.case {
+        "case collision"
+    } else {
+        "normalization collision"
+    }
+}
+
+fn backend_description(folding: NameFolding) -> &'static str {
+    match (folding.case, folding.normalization.insensitive()) {
+        (true, true) => "case- and normalization-insensitive Git files ref backend",
+        (true, false) => "case-insensitive Git files ref backend",
+        (false, true) => "normalization-insensitive Git files ref backend",
+        (false, false) => "Git files ref backend",
+    }
 }
 
 /// Folded-key index over ref names that preserves insertion order so collision
@@ -90,7 +108,10 @@ pub(super) fn filter_case_colliding_refs(
     branches: &mut BTreeMap<Vec<u8>, Option<GitId>>,
     deletions: &BTreeSet<Vec<u8>>,
     report: &mut ExportReport,
+    folding: NameFolding,
 ) {
+    let kind = collision_kind(folding);
+    let backend = backend_description(folding);
     let mut surviving_observed = FoldedRefIndex::default();
     for (order, name) in report
         .observed
@@ -99,7 +120,7 @@ pub(super) fn filter_case_colliding_refs(
         .filter(|name| !deletions.contains(*name))
         .enumerate()
     {
-        surviving_observed.insert(order, name.clone(), fold_key(name));
+        surviving_observed.insert(order, name.clone(), fold_ref_key(folding, name));
     }
     let is_surviving_observed =
         |name: &[u8]| report.observed.refs.contains_key(name) && !deletions.contains(name);
@@ -107,7 +128,10 @@ pub(super) fn filter_case_colliding_refs(
     let mut groups: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
     for (name, target) in branches.iter() {
         if target.is_some() {
-            groups.entry(fold_key(name)).or_default().push(name.clone());
+            groups
+                .entry(fold_ref_key(folding, name))
+                .or_default()
+                .push(name.clone());
         }
     }
     let mut skipped: Vec<(Vec<u8>, String)> = Vec::new();
@@ -126,7 +150,7 @@ pub(super) fn filter_case_colliding_refs(
                 skipped.push((
                     name.clone(),
                     format!(
-                        "skipped {}: case collision with {} on case-insensitive Git files ref backend",
+                        "skipped {}: {kind} with {} on {backend}",
                         escape(name),
                         escape(&winner)
                     ),
@@ -138,13 +162,13 @@ pub(super) fn filter_case_colliding_refs(
                 surviving_observed.find_earliest_collision(&winner, &folded, true)
         {
             skipped.push((
-                    winner.clone(),
-                    format!(
-                        "skipped {}: case collision with existing ref {} on case-insensitive Git files ref backend",
-                        escape(&winner),
-                        escape(existing)
-                    ),
-                ));
+                winner.clone(),
+                format!(
+                    "skipped {}: {kind} with existing ref {} on {backend}",
+                    escape(&winner),
+                    escape(existing)
+                ),
+            ));
             continue;
         }
         survivors.push((winner, folded));
@@ -162,7 +186,7 @@ pub(super) fn filter_case_colliding_refs(
             skipped.push((
                 name.clone(),
                 format!(
-                    "skipped {}: case collision with {} on case-insensitive Git files ref backend",
+                    "skipped {}: {kind} with {} on {backend}",
                     escape(&name),
                     escape(winner)
                 ),

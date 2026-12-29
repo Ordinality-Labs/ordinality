@@ -265,6 +265,7 @@ fn compute_duplicate(
     }
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     let destinations = if args.destination.is_empty() {
         None
@@ -387,6 +388,10 @@ fn compute_duplicate(
     // duplicated revision so conflicts appear in `ord resolve --list` and
     // `ord undo` restores the prior working copy and View in one step.
     let next_view = view.with_workspace_revision(repo.workspace_name().as_bytes(), last_created)?;
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(DuplicatePlan {
         old_wc_tree: old_wc_change.tree,

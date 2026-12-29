@@ -61,10 +61,12 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "clean": "Untracked working-copy file removal utility; terminal-first cleanup command.",
     "completions": "Shell completion script generator for bash, zsh, fish, and PowerShell; terminal-only utility.",
     "duplicate": "Revision duplication with new Change_IDs; terminal-first history utility.",
+    "fetch": "Remote Git fetch transport; non-UI transport sync command.",
     "fix": "Configured code formatter runner across mutable revision stacks; terminal-first formatting utility.",
     "gc": "Loose object packing and repository garbage collection; low-level maintenance CLI utility.",
     "merge": "Multi-parent merge revision creation; deferred until multi-parent graph merge UX is modeled.",
     "pick": "Visible compatibility alias for `ord cherry-pick`; covered via ord cherry-pick.",
+    "push": "Remote Git push transport; covered via ord git push in Git Bridge prototype controls.",
     "show": "Single-revision metadata and diff printer; represented inline by Working Copy and Action Log views.",
 }
 
@@ -77,6 +79,7 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "git fetch": "Remote Git fetch transport; non-UI transport sync command.",
     "git lfs": "Git LFS pointer management; filesystem-level CLI utility.",
     "git pull": "Remote Git pull transport; non-UI transport sync command.",
+    "git remote": "Remote repository URL management; terminal-first configuration utility.",
     "git setup-signing": "Local Git GPG/SSH config helper; terminal-first setup command.",
     "git sparse": "Git sparse-checkout management; covered via ord sparse in prototype workbench controls.",
     "git submodule": "Nested Git submodule management; filesystem-level CLI utility.",
