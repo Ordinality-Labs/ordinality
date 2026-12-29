@@ -137,12 +137,12 @@ pub fn remote_revoke_user(
     })
 }
 
-/// Exports SIEM JSONL audit logs remotely via `GET /v1/admin/audit`.
+/// Exports SIEM JSONL audit logs remotely via `GET /v1/admin/audit?format=jsonl`.
 pub fn remote_export_audit(
     cfg: &RemoteAdminClientConfig,
     output_path: Option<&Path>,
 ) -> Result<String, String> {
-    let (status, resp) = send_admin_json(cfg, "GET", "/v1/admin/audit", None)?;
+    let (status, resp) = send_admin_json(cfg, "GET", "/v1/admin/audit?format=jsonl", None)?;
     if status != 200 {
         return Err(format_remote_error(status, &resp));
     }
