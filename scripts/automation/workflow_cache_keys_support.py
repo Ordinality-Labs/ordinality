@@ -33,6 +33,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "windows_secondary_no_default_build",
         "macos_build",
         "macos_clippy",
+        "macos_pr_core_build",
         "macos_secondary",
     )
     for job_name in target_cache_jobs:
@@ -205,11 +206,13 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "windows_pr_core_build",
         "macos_build",
         "macos_clippy",
+        "macos_pr_core_build",
         "macos_secondary",
     }
     expected_save_jobs = expected_restore_jobs - {
         "windows_pr_core_build",
         "windows_e5",
+        "macos_pr_core_build",
         "linux_ord_tui",
         "linux_vscode_extension",
     }

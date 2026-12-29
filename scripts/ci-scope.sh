@@ -223,6 +223,8 @@ classify_paths() {
                     linux_rust=true; path_rust=true; rust_compile=true ;;
                 scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|.config/nextest-archive-bins.txt)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
+                crates/pqvcs-platform-signers/*|crates/pqvcs-keystore/*|crates/pqvcs-cli-core/*|crates/pqvcs-cli-wc/*|crates/pqvcs-cli-git/*)
+                    linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 scripts/check.ps1|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py)
                     windows_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 scripts/sccache-probe.ps1|.config/windows-shard-weights.json|actions/configure-windows-lld-link/action.yml)
@@ -491,7 +493,7 @@ map_failed_job_to_flags() {
         "check (windows)"|windows) saw_windows_gate_failure=true ;;
         "check (macos FaultInjection)") force_macos_fault=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos NoDefaultBackend)") force_macos_no_default=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
-        "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard|"check (macos extra checks)"|macos_extra_checks) force_rust=true; force_macos_rust=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (macos build)"|macos_build|"check (macos clippy)"|macos_clippy|"check (macos shard "*|macos_shard|"check (macos pr core build)"|macos_pr_core_build|"check (macos pr core shard "*|macos_pr_core_shard|"check (macos extra checks)"|macos_extra_checks) force_rust=true; force_macos_rust=true; saw_macos_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (macos apple silicon)"|macos) saw_macos_gate_failure=true ;;
         "prune target caches"|prune_target_caches|"prune target caches (dry-run)"|prune_target_caches_dry_run) force_cache_pruning=true; saw_mapped_leaf_failure=true ;;
         *) return 1 ;;

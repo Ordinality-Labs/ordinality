@@ -22,7 +22,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             re.findall(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$", workflow_text.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
         )
         self.assertEqual(parsed_jobs, regex_jobs)
-        self.assertEqual(len(parsed_jobs), 41)
+        self.assertEqual(len(parsed_jobs), 43)
 
         mapped_jobs = set(wf_diff.CHECK_WORKFLOW_JOB_SCOPE_MAP)
         actual_jobs = set(parsed_jobs)
@@ -314,6 +314,21 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
         self.assertEqual(mac_out["macos_specific"], "true")
         self.assertEqual(mac_out["linux_rust"], "false")
         self.assertEqual(mac_out["windows_rust"], "false")
+
+        # macos_pr_core_build edit enables macos_rust without macos_specific or Linux/Windows.
+        mac_core_head = self._commit_workflow_edit(
+            repo, base_sha, "pr-macos-core", self._inject_comment_in_job(workflow_text, "macos_pr_core_build")
+        )
+        mac_core_out = self.run_gha_mode(
+            repo,
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": mac_core_head},
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(mac_core_out["macos_rust"], "true")
+        self.assertEqual(mac_core_out["macos_specific"], "false")
+        self.assertEqual(mac_core_out["linux_rust"], "false")
+        self.assertEqual(mac_core_out["windows_rust"], "false")
 
     def test_header_gate_and_unmapped_job_edits_fail_closed(self) -> None:
         repo, base_sha, workflow_text = self._init_check_workflow_workspace_repo()

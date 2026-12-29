@@ -946,6 +946,8 @@ class CiScopeGhaEventsTest(CiScopeGhaMainPushMixin, CiScopeGhaEventsCancelledMix
             ("macos_clippy", ["check (macos clippy)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
             ("macos_build", ["check (macos build)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
             ("macos_shard", ["check (macos shard 1)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
+            ("macos_pr_core_build", ["check (macos pr core build)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
+            ("macos_pr_core_shard", ["check (macos pr core shard 1/2)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
             ("macos_fault", ["check (macos FaultInjection)", "check (macos apple silicon)"], {"fault", "macos_fault", "docs_static"}),
             ("macos_no_default", ["check (macos NoDefaultBackend)", "check (macos apple silicon)"], {"no_default", "macos_no_default", "docs_static"}),
             ("windows_no_default", ["check (windows NoDefaultTests)", "check (windows)"], {"no_default", "windows_no_default", "docs_static"}),

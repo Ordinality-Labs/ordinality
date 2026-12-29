@@ -1,6 +1,7 @@
 import os
 import re
 import subprocess
+import tomllib
 
 from ci_scope_test_support import BASH, CHECK_WORKFLOW, ROOT, git
 
@@ -107,6 +108,12 @@ class CiScopeMacosContractsMixin:
             ("scripts/onramp-action-test.sh\n", "false"),
             ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
+            (".config/nextest-archive-bins.txt\n", "true"),
+            ("crates/pqvcs-platform-signers/src/lib.rs\n", "true"),
+            ("crates/pqvcs-keystore/src/lib.rs\n", "true"),
+            ("crates/pqvcs-cli-core/src/ops.rs\n", "true"),
+            ("crates/pqvcs-cli-wc/src/lib.rs\n", "true"),
+            ("crates/pqvcs-cli-git/src/lib.rs\n", "true"),
             (".config/linux-shard-weights.json\n", "false"),
             ("crates/pqvcs-cli/src/main.rs\n", "false"),
             ("README.md\n", "false"),
@@ -118,6 +125,8 @@ class CiScopeMacosContractsMixin:
 
         macos_build_body = self._extract_check_workflow_job_body(workflow_text, "macos_build")
         macos_clippy_body = self._extract_check_workflow_job_body(workflow_text, "macos_clippy")
+        macos_pr_core_build_body = self._extract_check_workflow_job_body(workflow_text, "macos_pr_core_build")
+        macos_pr_core_shard_body = self._extract_check_workflow_job_body(workflow_text, "macos_pr_core_shard")
         macos_secondary_body = self._extract_check_workflow_job_body(workflow_text, "macos_secondary")
         macos_shard_body = self._extract_check_workflow_job_body(workflow_text, "macos_shard")
         self.assertNotIn("  macos_extra_checks:\n", workflow_text)
@@ -126,6 +135,8 @@ class CiScopeMacosContractsMixin:
         for macos_runner_body in (
             macos_build_body,
             macos_clippy_body,
+            macos_pr_core_build_body,
+            macos_pr_core_shard_body,
             macos_secondary_body,
             macos_shard_body,
         ):
@@ -136,20 +147,49 @@ class CiScopeMacosContractsMixin:
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')",
             macos_build_body,
         )
-        macos_tested_crates = (
-            "pqvcs-path-guard", "pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign",
-            "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli-runtime",
-            "pqvcs-cli-hosted", "pqvcs-cli-engine", "pqvcs-cli-proof",
-            "pqvcs-cli-rehearse", "pqvcs-cli-agent", "pqvcs-cli-inspect",
-            "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-wire", "pqvcs-wire-proofs",
-            "pqvcs-proof-verifier", "pqvcs-hosted-client", "pqvcs-test-git-shim",
+        cargo_manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        default_member_crates = tuple(
+            member.split("/", 1)[1] for member in cargo_manifest["workspace"]["default-members"]
         )
+        self.assertEqual(len(default_member_crates), 36)
+        workflow_header = workflow_text.split("\njobs:\n", 1)[0]
+        self.assertEqual(workflow_text.count("MACOS_TESTED_PACKAGES:"), 1)
+        self.assertIn("MACOS_TESTED_PACKAGES:", workflow_header)
+        self.assertIn("MACOS_PR_CORE_PACKAGES:", workflow_header)
+        tested_block_match = re.search(
+            r"^  MACOS_TESTED_PACKAGES: >-\n((?:    -p [A-Za-z0-9_-]+\n)+)",
+            workflow_header,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(tested_block_match, "missing shared MACOS_TESTED_PACKAGES block in workflow env")
+        assert tested_block_match is not None
+        tested_pkgs = set(re.findall(r"-p ([A-Za-z0-9_-]+)", tested_block_match.group(1)))
+        for crate in (*default_member_crates, "pqvcs-test-git-shim"):
+            self.assertIn(crate, tested_pkgs)
+
+        pr_core_block_match = re.search(
+            r"^  MACOS_PR_CORE_PACKAGES: >-\n((?:    -p [A-Za-z0-9_-]+\n)+)",
+            workflow_header,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(pr_core_block_match, "missing shared MACOS_PR_CORE_PACKAGES block in workflow env")
+        assert pr_core_block_match is not None
+        pr_core_pkgs = set(re.findall(r"-p ([A-Za-z0-9_-]+)", pr_core_block_match.group(1)))
+        for crate in (
+            "pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign",
+            "pqvcs-cli-core", "pqvcs-cli-bridge-api", "pqvcs-cli-wc",
+            "pqvcs-cli-git", "pqvcs-cli", "pqvcs-wire", "pqvcs-wire-proofs",
+            "pqvcs-proof-verifier", "pqvcs-platform-signers", "pqvcs-test-git-shim",
+        ):
+            self.assertIn(crate, pr_core_pkgs)
+
         for job_body, subcmd, targets_flags, suffix in (
             (macos_build_body, "cargo build", "--lib --bins --tests", ""),
             (macos_clippy_body, "cargo clippy", "--lib --bins --tests --examples", " -- -D warnings"),
         ):
             self.assertNotIn("--workspace --all-targets", job_body)
-            self.assertIn("MACOS_TESTED_PACKAGES:", job_body)
+            self.assertNotIn("MACOS_TESTED_PACKAGES:", job_body)
+            self.assertIn('"$MACOS_TESTED_PACKAGES"', job_body)
             self.assertIn(
                 f'{subcmd} --locked "${{macos_pkgs[@]}}" {targets_flags} --message-format=json-render-diagnostics{suffix} >> "$CARGO_ACTIVE_UNITS_FILE"',
                 job_body,
@@ -158,8 +198,49 @@ class CiScopeMacosContractsMixin:
                 f'{subcmd} --locked "${{macos_pkgs[@]}}" {targets_flags}{suffix}',
                 job_body,
             )
-            for crate in macos_tested_crates:
-                self.assertIn(f"-p {crate}", job_body)
+
+        macos_pr_core_if = (
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' "
+            "&& github.event_name == 'pull_request' "
+            "&& !contains(github.event.pull_request.labels.*.name, 'full-ci') "
+            "&& needs.scope.outputs.macos_specific != 'true'"
+        )
+        for token in (
+            "name: check (macos pr core build)",
+            "needs: [scope]",
+            macos_pr_core_if,
+            "ORD_BUILD_COMMIT: ci-build",
+            "rust-target-macosbuild-",
+            '"$MACOS_PR_CORE_PACKAGES"',
+            "cargo nextest archive --archive-file \"${RUNNER_TEMP}/macos-pr-core-archive.tar.zst\"",
+            "macos-pr-core-list.json",
+            "name: macos-pr-core-archive",
+            "compression-level: 0",
+            "retention-days: 1",
+        ):
+            self.assertIn(token, macos_pr_core_build_body)
+        self.assertNotIn("- name: Save target cache", macos_pr_core_build_body)
+
+        for token in (
+            "name: check (macos pr core shard ${{ matrix.shard }}/2)",
+            "needs: [scope, macos_pr_core_build]",
+            macos_pr_core_if,
+            "shard: [1, 2]",
+            "fail-fast: false",
+            "PROPTEST_CASES: 32",
+            "name: macos-pr-core-archive",
+            "scripts/automation/macos_weighted_shard.py",
+            "--shard-count 2",
+            "cargo-nextest nextest run",
+            "--profile ci-weighted-shard",
+        ):
+            self.assertIn(token, macos_pr_core_shard_body)
+        for forbidden in (
+            "cargo nextest run",
+            "rust-target-",
+            "./actions/setup-rust-toolchain",
+        ):
+            self.assertNotIn(forbidden, macos_pr_core_shard_body)
         self.assertNotIn("--examples", macos_build_body)
         self.assertNotIn(
             'cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"',
@@ -295,7 +376,7 @@ class CiScopeMacosContractsMixin:
         for snippet in (
             "name: check (macos apple silicon)",
             "runs-on: ubuntu-latest",
-            "needs: [scope, macos_build, macos_clippy, macos_shard, macos_secondary]",
+            "needs: [scope, macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary]",
             "if: always()",
         ):
             self.assertIn(snippet, macos_body)
@@ -330,6 +411,8 @@ class CiScopeMacosContractsMixin:
             "FULL_CI": "false",
             "MACOS_BUILD_RESULT": "success",
             "MACOS_CLIPPY_RESULT": "success",
+            "MACOS_PR_CORE_BUILD_RESULT": "skipped",
+            "MACOS_PR_CORE_SHARD_RESULT": "skipped",
             "MACOS_SHARD_RESULT": "success",
             "MACOS_SECONDARY_RESULT": "success",
         }
@@ -343,13 +426,15 @@ class CiScopeMacosContractsMixin:
             ("non_rust_skipped_passes", {"SCOPE_MACOS_RUST": "false", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
             ("draft_skip_passes", {"EVENT_NAME": "pull_request", "SCOPE_SKIP": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
             ("missing_flags_fail_closed", {"SCOPE_FAULT": "", "SCOPE_NO_DEFAULT": ""}, 1),
-            ("pr_routine_clippy_pass", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
-            ("pr_routine_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
-            ("pr_routine_clippy_failed_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "failure", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
-            ("pr_cache_pruning_skipped_build_passes", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
-            ("pr_cache_pruning_pass", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
-            ("pr_cache_pruning_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
-            ("pr_cache_pruning_fail", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "failure", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_routine_core_pass", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_PR_CORE_BUILD_RESULT": "success", "MACOS_PR_CORE_SHARD_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
+            ("pr_routine_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_PR_CORE_BUILD_RESULT": "success", "MACOS_PR_CORE_SHARD_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_routine_clippy_failed_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "failure", "MACOS_PR_CORE_BUILD_RESULT": "success", "MACOS_PR_CORE_SHARD_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_routine_core_build_skipped_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_PR_CORE_BUILD_RESULT": "skipped", "MACOS_PR_CORE_SHARD_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_routine_core_build_failed_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_PR_CORE_BUILD_RESULT": "failure", "MACOS_PR_CORE_SHARD_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_routine_core_shard_failed_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_PR_CORE_BUILD_RESULT": "success", "MACOS_PR_CORE_SHARD_RESULT": "failure", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_cache_pruning_core_pass", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_PR_CORE_BUILD_RESULT": "success", "MACOS_PR_CORE_SHARD_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
+            ("pr_cache_pruning_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_PR_CORE_BUILD_RESULT": "success", "MACOS_PR_CORE_SHARD_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_cache_pruning_fail", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "failure", "MACOS_CLIPPY_RESULT": "success", "MACOS_PR_CORE_BUILD_RESULT": "success", "MACOS_PR_CORE_SHARD_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
             ("pr_full_ci_pass", {"EVENT_NAME": "pull_request", "FULL_CI": "true"}, 0),
             ("pr_full_ci_skipped_fails", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "MACOS_SHARD_RESULT": "skipped"}, 1),
             ("pr_full_ci_build_skipped_fails", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "MACOS_BUILD_RESULT": "skipped"}, 1),
