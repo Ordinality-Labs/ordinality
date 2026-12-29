@@ -32,14 +32,17 @@ class CiScopeMacosContractsMixin:
                 out = self.run_classify_stdin(paths, mode="check", include_metadata=True)
                 self.assertEqual(out["macos_rust"], expected_macos_rust)
 
-        for smoke_path in (
+        for cli_smoke_path in (
             "scripts/agent-workflows-doc-smoke.sh",
             "scripts/tutorial-doc-smoke.sh",
             "docs/guides/tutorial.md",
+            "scripts/site_try_smoke.py",
+            "site/try.html",
+            "site/docs.html",
         ):
-            with self.subTest(cli_smoke_path=smoke_path):
+            with self.subTest(cli_smoke_path=cli_smoke_path):
                 smoke_out = self.run_classify_stdin(
-                    f"{smoke_path}\n",
+                    f"{cli_smoke_path}\n",
                     mode="check",
                     include_metadata=True,
                 )
@@ -74,12 +77,12 @@ class CiScopeMacosContractsMixin:
                         "deps": "false",
                     },
                 )
-        self.assertEqual(
-            self.classify_graph_in_process(
-                ["crates/pqvcs-bench/src/lib.rs", "scripts/agent-workflows-doc-smoke.sh"]
-            ),
-            {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
-        )
+                self.assertEqual(
+                    self.classify_graph_in_process(
+                        ["crates/pqvcs-bench/src/lib.rs", cli_smoke_path]
+                    ),
+                    {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
+                )
 
         # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
         repo, base_sha = self.init_repo()
