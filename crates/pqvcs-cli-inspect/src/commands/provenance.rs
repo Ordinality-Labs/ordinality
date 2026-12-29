@@ -845,7 +845,7 @@ mod tests {
                 run_id: vec![0xaa; 16],
                 key_id: agent_key,
                 workload: Some(b"local:bot_*[1]".to_vec()),
-                delegator: DelegatorTrust::default(),
+                delegator: super::DelegatorTrust::default(),
                 revisions: vec![RevisionInfo {
                     op_position: 2,
                     change_id_prefix: "tuvwxyzl".to_owned(),
