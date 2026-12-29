@@ -137,7 +137,8 @@ impl LooseWriter {
         }
     }
 
-    /// Writes an object and returns its ID without replacing an existing object.
+    /// Writes an object and returns its ID without replacing a valid existing
+    /// object (zero-length or corrupt colliding files are atomically replaced).
     pub fn write(&self, ty: GitObjectType, body: &[u8]) -> Result<GitId, CliError> {
         let id = git_object_id(self.format, ty, body);
         let mut state = self.state.borrow_mut();
