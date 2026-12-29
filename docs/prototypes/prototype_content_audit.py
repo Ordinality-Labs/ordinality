@@ -59,6 +59,7 @@ CLI_COMMAND_DIRS: tuple[Path, ...] = (
     REPO_ROOT / "crates" / "pqvcs-cli-mutate" / "src" / "commands",
     REPO_ROOT / "crates" / "pqvcs-cli-proof" / "src" / "commands",
     REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "commands",
+    REPO_ROOT / "crates" / "pqvcs-cli-runtime" / "src" / "commands",
 )
 
 HOME_STAGING_PATTERNS = (

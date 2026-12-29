@@ -115,7 +115,9 @@ fn html_renders_svg_clusters_edges_controls_and_is_deterministic() {
     assert!(html1.contains("class=\"run-cluster\" data-run=\"11223344\""));
     assert!(html1.contains("Agent run aabbccdd (2 revs)"));
     assert!(html1.contains("Agent run 11223344 (1 rev)"));
-    assert!(html1.contains("class=\"dag-edge\""));
+    assert!(html1.contains("class=\"dag-edge "));
+    assert!(html1.contains("class=\"dag-edge lane-color-0\""));
+    assert!(html1.contains("class=\"dag-edge run-accent-0\""));
     assert!(html1.contains("id=\"run-filter\""));
     assert!(html1.contains("id=\"match-count\""));
     assert!(html1.contains("5 / 5 shown"));
@@ -412,6 +414,14 @@ fn html_meets_wcag_aa_contrast_and_theme_aware_accents_in_both_themes() {
         ("--run-pill-bg-3", "--bg"),
         ("--run-pill-bg-4", "--bg"),
         ("--run-pill-bg-5", "--bg"),
+        ("--lane-color-0", "--bg"),
+        ("--lane-color-1", "--bg"),
+        ("--lane-color-2", "--bg"),
+        ("--lane-color-3", "--bg"),
+        ("--lane-color-4", "--bg"),
+        ("--lane-color-5", "--bg"),
+        ("--compare-accent", "--bg"),
+        ("--compare-accent", "--compare-bg"),
         ("--card-link", "--bg"),
         ("--card-border-regular", "--bg"),
         ("--card-border-regular", "--card-bg"),
@@ -456,6 +466,10 @@ fn html_meets_wcag_aa_contrast_and_theme_aware_accents_in_both_themes() {
         ".controls select:focus-visible",
         ".controls input:focus-visible",
         ".controls button:focus-visible",
+        ".conflict-chip:focus-visible",
+        ".legend-btn:focus-visible",
+        ".filter-pill:focus-visible",
+        ".range-clear-btn:focus-visible",
         ".copy-btn:focus-visible",
         ".parent-btn:focus-visible",
         ".badge.run:focus-visible",
@@ -480,4 +494,158 @@ fn html_meets_wcag_aa_contrast_and_theme_aware_accents_in_both_themes() {
         !html.contains("fill=\"#ffffff\""),
         "SVG must not hardcode inline white fills on run-cluster pills"
     );
+    assert!(
+        !html.contains("stroke=\"#"),
+        "SVG edges and glyphs must use theme-aware CSS classes instead of literal hex stroke attributes"
+    );
+    assert!(
+        !html.contains("fill=\"#"),
+        "SVG glyphs and pills must use theme-aware CSS classes instead of literal hex fill attributes"
+    );
+}
+
+#[test]
+fn html_exposes_accessible_svg_interactive_filters_range_compare_and_resolve_action() {
+    let nodes = rich_nodes();
+    let html = render_html(&nodes);
+
+    // Requirement 1 & 2: accessible SVG group, node aria-pressed, and zoom aria-labels.
+    assert!(
+        html.contains("role=\"group\" aria-label=\"Ordinality revision DAG\""),
+        "#dag-svg must use role=\"group\" so screen readers can reach child node buttons"
+    );
+    assert!(
+        !html.contains("role=\"img\""),
+        "#dag-svg must not hide interactive child buttons behind role=\"img\""
+    );
+    assert!(html.contains("role=\"button\" aria-pressed=\"false\""));
+    assert!(html.contains("setAttribute('aria-pressed', isSelected ? 'true' : 'false')"));
+    assert!(html.contains(
+        "id=\"zoom-out\" type=\"button\" title=\"Zoom out (-)\" aria-label=\"Zoom out\""
+    ));
+    assert!(html.contains(
+        "id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\" aria-label=\"Reset zoom, 100%\""
+    ));
+    assert!(html
+        .contains("id=\"zoom-in\" type=\"button\" title=\"Zoom in (+)\" aria-label=\"Zoom in\""));
+    assert!(html.contains("id=\"zoom-fit\" type=\"button\" title=\"Fit graph to viewport (f)\" aria-label=\"Fit graph to viewport\""));
+
+    // Requirement 3: interactive topbar conflict toggle, #run-filter conflicts option, and legend toggles.
+    assert!(html.contains(
+        "id=\"conflict-filter\" type=\"button\" class=\"conflict-chip\" aria-pressed=\"false\""
+    ));
+    assert!(html.contains("1 conflict</button>"));
+    assert!(html.contains("<option value=\"conflicts\">Conflicts only</option>"));
+    for kind in ["working-copy", "agent", "conflicted", "regular"] {
+        assert!(
+            html.contains(&format!(
+                "class=\"legend-btn\" data-kind=\"{kind}\" aria-pressed=\"false\""
+            )),
+            "missing interactive legend toggle for {kind}"
+        );
+    }
+
+    // Requirement 4: clickable signer and ref filter pills in detail panel.
+    assert!(html.contains("function makeFilterPill("));
+    assert!(html.contains("'Filter by signer '"));
+    assert!(html.contains("'Filter by branch '"));
+    assert!(html.contains("'Filter by tag '"));
+    assert!(html.contains("'Filter by remote '"));
+
+    // Requirement 5 & 6: Shift+click/keyboard range comparison and ord resolve --show action.
+    assert!(html.contains("function handleNodeActivate("));
+    assert!(html.contains("e.shiftKey"));
+    assert!(html.contains("id = 'range-compare-banner'"));
+    assert!(html.contains("'Range Compare: '"));
+    assert!(html.contains("'ord resolve --show '"));
+    assert!(html.contains("'ord range-diff '"));
+    assert!(html.contains("'ord rebase -s ' + safeChange + ' -d ' + safeChangeB"));
+    assert!(html.contains("function clearCompare("));
+}
+
+#[test]
+fn html_satisfies_wcag_aria_heading_shortcut_and_reflow_invariants() {
+    // Empty state must render <h1> before <h2>.
+    let empty_html = render_html(&[]);
+    let empty_h1 = empty_html
+        .find("<h1 class=\"brand-title\">Ordinality DAG Viewer</h1>")
+        .expect("empty state must include <h1 class=\"brand-title\">");
+    let empty_h2 = empty_html
+        .find("<h2>No revisions to display</h2>")
+        .expect("empty state must include <h2>");
+    assert!(empty_h1 < empty_h2, "<h1> must precede <h2> in empty state");
+
+    // Populated state including truncated long description (> MAX_SVG_DESC_CHARS).
+    let mut nodes = rich_nodes();
+    let long_desc = "a".repeat(90);
+    nodes.push(ExportNode {
+        id: id(b"long_desc_node"),
+        parents: vec![],
+        change_prefix: "pppppppp".to_owned(),
+        rev_prefix: "1234567890ab".to_owned(),
+        description: long_desc,
+        signer: "you 1234567890ab".to_owned(),
+        timestamp: "2025-06-15T10:00:00Z".to_owned(),
+        branches: vec![],
+        tags: vec![],
+        remotes: vec![],
+        run_id: None,
+        kind: NodeKind::Regular,
+        has_conflict: false,
+    });
+    let html = render_html(&nodes);
+
+    // SC 1.3.1: <h1> precedes <h2> in populated state.
+    let h1_pos = html
+        .find("<h1 class=\"brand-title\">Ordinality DAG Viewer</h1>")
+        .expect("populated state must include <h1 class=\"brand-title\">");
+    let h2_pos = html
+        .find("<h2>Revision Details</h2>")
+        .expect("populated state must include <h2>");
+    assert!(h1_pos < h2_pos, "<h1> must precede <h2> in populated state");
+
+    // SC 4.1.2: #dag-svg uses role="group" (never role="img") around focusable .dag-node buttons.
+    assert!(
+        html.contains("id=\"dag-svg\"")
+            && html.contains("role=\"group\" aria-label=\"Ordinality revision DAG\"")
+    );
+    assert!(!html.contains("role=\"img\" aria-label=\"Ordinality revision DAG\""));
+
+    // SC 4.1.2: .dag-node buttons expose aria-pressed and selectNode updates it.
+    assert!(html.contains("role=\"button\" aria-pressed=\"false\""));
+    assert!(
+        html.contains("allNodes[i].setAttribute('aria-pressed', isSelected ? 'true' : 'false');")
+    );
+
+    // SC 2.5.3: decorative @ and ! glyphs are aria-hidden="true", and .dag-node aria-label matches exact visible card text.
+    assert!(html.contains("class=\"glyph-text glyph-text-wc\" aria-hidden=\"true\""));
+    assert!(html.contains("class=\"glyph-text glyph-text-conflict\" aria-hidden=\"true\""));
+    assert!(html.contains(
+        "aria-label=\"kkkkkkkk aaaaaaaaaaaa [main] [tag:v2.0] [origin/main] merge parallel agent runs\""
+    ));
+    assert!(html.contains("aria-label=\"nnnnnnnn eeeeeeeeeeee [tag:v1.0] (no description)\""));
+    let expected_trunc = format!("{}…", "a".repeat(69));
+    assert!(html.contains(&format!(
+        "aria-label=\"pppppppp 1234567890ab {expected_trunc}\""
+    )));
+
+    // SC 4.1.2 / SC 2.4.6 / SC 2.5.3: descriptive zoom button aria-labels and dynamic sync.
+    assert!(html.contains(
+        "id=\"zoom-out\" type=\"button\" title=\"Zoom out (-)\" aria-label=\"Zoom out\""
+    ));
+    assert!(html
+        .contains("id=\"zoom-in\" type=\"button\" title=\"Zoom in (+)\" aria-label=\"Zoom in\""));
+    assert!(html.contains("id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\" aria-label=\"Reset zoom, 100%\""));
+    assert!(html.contains("btnReset.setAttribute('aria-label', 'Reset zoom, ' + pct);"));
+
+    // SC 2.1.4: #shortcuts-toggle button gates single-character shortcuts while keeping arrows/Escape active.
+    assert!(html.contains("id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\">Keys: On</button>"));
+    assert!(html.contains("if (!shortcutsEnabled) return;"));
+    assert!(html.contains("e.key === 'ArrowDown'"));
+    assert!(html.contains("e.key === 'ArrowUp'"));
+
+    // SC 1.4.10: 320px header reflow CSS rules.
+    assert!(html.contains(".brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; flex-wrap: wrap; min-width: 0; max-width: 100%; }"));
+    assert!(html.contains(".controls input { width: min(230px, 100%); max-width: 100%; }"));
+    assert!(!html.contains(".stats, .match-count {\n  font-size: 12px; font-weight: 500; color: var(--muted); background: var(--surface-subtle);\n  border: 1px solid var(--border); padding: 3px 9px; border-radius: var(--radius-sm); white-space: nowrap;"));
 }

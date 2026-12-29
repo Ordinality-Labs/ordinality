@@ -23,6 +23,7 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use pqvcs_cli_core::error::CliError;
@@ -410,6 +411,14 @@ pub trait BridgeProvider: Debug + Send + Sync {
     /// Strictly read-only variant of [`Self::git_wc_rules`].
     fn git_wc_rules_read_only(&self, repo: &Repo) -> Result<GitWcRules, CliError>;
 
+    /// Strictly read-only variant of [`Self::git_wc_rules`] that reuses and
+    /// populates `ctx` without writing `.ord/git/config-cache`.
+    fn git_wc_rules_read_only_with_context(
+        &self,
+        repo: &Repo,
+        ctx: Option<&mut BridgeContext>,
+    ) -> Result<GitWcRules, CliError>;
+
     /// Reads all paths currently tracked in a colocated Git index without
     /// mutating `.ord` or `.git` state.
     fn colocated_tracked_paths_read_only(&self, repo: &Repo) -> Result<Vec<Vec<u8>>, CliError>;
@@ -481,6 +490,12 @@ pub trait BridgeProvider: Debug + Send + Sync {
     /// Reads the colocated Git `core.editor` configuration, if available.
     fn read_colocated_git_editor(&self, repo: &Repo) -> Option<String>;
 
+    /// Reads the colocated Git `commit.template` path, if available (read-only).
+    fn read_colocated_git_commit_template(&self, repo: &Repo) -> Option<PathBuf>;
+
+    /// Reads the colocated Git `user.name` and `user.email` identity, if available (read-only).
+    fn read_colocated_git_identity(&self, repo: &Repo) -> Option<(Option<String>, Option<String>)>;
+
     /// Returns remote-tracking branches from the latest `GitSyncRecord` mapped
     /// to Revisions.
     fn current_remote_branches(
@@ -543,8 +558,17 @@ pub fn git_wc_rules(repo: &Repo, ctx: Option<&mut BridgeContext>) -> Result<GitW
 
 /// Strictly read-only variant of [`git_wc_rules`].
 pub fn git_wc_rules_read_only(repo: &Repo) -> Result<GitWcRules, CliError> {
+    git_wc_rules_read_only_with_context(repo, None)
+}
+
+/// Strictly read-only variant of [`git_wc_rules`] that reuses and populates
+/// `ctx` without writing `.ord/git/config-cache`.
+pub fn git_wc_rules_read_only_with_context(
+    repo: &Repo,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<GitWcRules, CliError> {
     if let Some(p) = provider() {
-        return p.git_wc_rules_read_only(repo);
+        return p.git_wc_rules_read_only_with_context(repo, ctx);
     }
     if !fallback_is_colocated(repo) {
         return Ok(GitWcRules {
@@ -710,6 +734,16 @@ pub fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> 
 /// Reads the colocated Git `core.editor` configuration, if available.
 pub fn read_colocated_git_editor(repo: &Repo) -> Option<String> {
     provider().and_then(|p| p.read_colocated_git_editor(repo))
+}
+
+/// Reads the colocated Git `commit.template` path, if available (read-only).
+pub fn read_colocated_git_commit_template(repo: &Repo) -> Option<PathBuf> {
+    provider().and_then(|p| p.read_colocated_git_commit_template(repo))
+}
+
+/// Reads the colocated Git `user.name` and `user.email` identity, if available (read-only).
+pub fn read_colocated_git_identity(repo: &Repo) -> Option<(Option<String>, Option<String>)> {
+    provider().and_then(|p| p.read_colocated_git_identity(repo))
 }
 
 /// Returns remote-tracking branches from the latest `GitSyncRecord`, mapped to

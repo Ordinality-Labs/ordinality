@@ -8,10 +8,10 @@
 //! whitespace, and removes the temporary directory on drop.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_core::private_fs;
 use pqvcs_cli_runtime::RunContext;
 use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::history::ChangeId;
@@ -48,7 +48,7 @@ impl TempEditorDir {
             let nonce = ChangeId::random()?.render();
             let dir_name = format!("ord-edit-{}-{nonce}", std::process::id());
             let candidate = base_tmp.join(dir_name);
-            match create_private_dir(&candidate) {
+            match private_fs::create_private_dir(&candidate) {
                 Ok(()) => return Ok(Self { path: candidate }),
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(source) => {
@@ -75,46 +75,8 @@ impl Drop for TempEditorDir {
     }
 }
 
-#[cfg(unix)]
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().mode(0o700).create(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    fs::create_dir(path)
-}
-
-#[cfg(unix)]
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    file.write_all(bytes).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-#[cfg(not(unix))]
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    file.write_all(bytes).map_err(|source| CliError::Io {
+    private_fs::write_private_file(path, bytes).map_err(|source| CliError::Io {
         path: path.to_path_buf(),
         source,
     })
@@ -354,83 +316,15 @@ fn parse_editor_command(raw: &str, source_label: &str) -> Result<EditorCommand, 
     })
 }
 
-/// Splits an editor command string into tokens without invoking a shell.
-/// Supports single quotes, double quotes, and backslash escapes before quotes,
-/// spaces, or backslashes (preserving Windows path separators like `C:\foo`).
+/// Splits an editor command string into tokens without invoking a shell,
+/// delegating to the platform-aware shared tokenizer in `pqvcs-cli-core`.
 fn tokenize_command(input: &str, var_name: &str) -> Result<Vec<String>, CliError> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-            continue;
+    pqvcs_cli_core::command_tokens::tokenize_command(input).map_err(|err| match err {
+        pqvcs_cli_core::command_tokens::CommandTokenizeError::UnterminatedSingleQuote
+        | pqvcs_cli_core::command_tokens::CommandTokenizeError::UnterminatedDoubleQuote => {
+            CliError::Editor(format!("unterminated quote in {var_name}"))
         }
-        if in_double {
-            match ch {
-                '"' => in_double = false,
-                '\\' => match chars.peek().copied() {
-                    Some('"' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                },
-                _ => current.push(ch),
-            }
-            continue;
-        }
-        match ch {
-            '\'' => {
-                in_single = true;
-                in_token = true;
-            }
-            '"' => {
-                in_double = true;
-                in_token = true;
-            }
-            '\\' => {
-                in_token = true;
-                match chars.peek().copied() {
-                    Some(next) if next.is_whitespace() || matches!(next, '"' | '\'' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                }
-            }
-            c if c.is_whitespace() => {
-                if in_token {
-                    tokens.push(std::mem::take(&mut current));
-                    in_token = false;
-                }
-            }
-            _ => {
-                in_token = true;
-                current.push(ch);
-            }
-        }
-    }
-
-    if in_single || in_double {
-        return Err(CliError::Editor(format!(
-            "unterminated quote in {var_name}"
-        )));
-    }
-    if in_token {
-        tokens.push(current);
-    }
-    Ok(tokens)
+    })
 }
 
 /// Truncates at [`SCISSOR_LINE`], strips `#` comment lines, and trims

@@ -1,7 +1,7 @@
 //! Pre-export baseline capture and verification for settling `.ord/git/ref-state-cache`.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -142,14 +142,31 @@ pub(crate) fn refresh_after_export(
     git_dir: &Path,
     common_dir: &Path,
     object_format: ObjectFormat,
+    raw_tag_oids: &BTreeMap<Vec<u8>, GitId>,
     mode: ExportRefreshMode<'_>,
 ) {
     match mode {
         ExportRefreshMode::Scanned => {
-            refresh_after_write_with_settled(repo, idx, git_dir, common_dir, object_format, true);
+            refresh_after_write_with_settled(
+                repo,
+                idx,
+                git_dir,
+                common_dir,
+                object_format,
+                Some(raw_tag_oids),
+                true,
+            );
         }
         ExportRefreshMode::Unsettled => {
-            refresh_after_write_with_settled(repo, idx, git_dir, common_dir, object_format, false);
+            refresh_after_write_with_settled(
+                repo,
+                idx,
+                git_dir,
+                common_dir,
+                object_format,
+                Some(raw_tag_oids),
+                false,
+            );
         }
         ExportRefreshMode::Derived {
             baseline,
@@ -169,6 +186,7 @@ pub(crate) fn refresh_after_export(
                     git_dir,
                     common_dir,
                     object_format,
+                    Some(&actual_state.raw_tag_oids),
                     false,
                 );
                 return;
@@ -182,6 +200,7 @@ pub(crate) fn refresh_after_export(
                 object_format,
                 git_dir,
                 common_dir,
+                &actual_state.raw_tag_oids,
                 true,
             ) else {
                 let _ = fs::remove_file(cache_path(repo));

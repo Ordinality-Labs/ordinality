@@ -46,6 +46,7 @@ use crate::tlog::{
 use crate::verify_output::{write_verified_fields, write_verified_human};
 
 mod batch;
+mod bundle;
 pub(crate) mod cache;
 #[cfg(test)]
 use batch::size_hint;
@@ -122,11 +123,14 @@ pub struct VerifyArgs {
     #[arg(long = "revocation-authority", value_name = "KEY_ID", value_parser = parse_key_id)]
     pub revocation_authorities: Vec<KeyId>,
     /// The signature file (default: FILE.pqsig; one input only).
-    #[arg(long, value_name = "S", conflicts_with = "sig_dir")]
+    #[arg(long, value_name = "S", conflicts_with_all = ["sig_dir", "bundle"])]
     pub sig: Option<PathBuf>,
     /// Look for .pqsig files in this directory instead of next to each file.
-    #[arg(long, value_name = "D", conflicts_with = "sig")]
+    #[arg(long, value_name = "D", conflicts_with_all = ["sig", "bundle"])]
     pub sig_dir: Option<PathBuf>,
+    /// Single-file offline verification bundle (`<FILE>.pqbundle`; one input only).
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["sig", "sig_dir"])]
+    pub bundle: Option<PathBuf>,
     /// Also require this digest, as sha384:<hex> or sha512:<hex> (one input only).
     #[arg(long, value_name = "D", value_parser = parse_digest)]
     pub digest: Option<ArtifactDigest>,
@@ -558,6 +562,9 @@ fn verify_one_inner(
     args: &VerifyArgs,
     parallelism_override: Option<usize>,
 ) -> FileVerifyOutcome {
+    if let Some(bundle_path) = &args.bundle {
+        return self::bundle::verify_one_bundle(input, bundle_path, ctx, args);
+    }
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
     let has_tlog_anchor = ctx.tlog_key.is_some() || ctx.tlog_root.is_some();
@@ -786,6 +793,13 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
             clap::Error::raw(
                 clap::error::ErrorKind::ArgumentConflict,
                 "--tlog-proof can be used only with one file\n",
+            )
+            .exit();
+        }
+        if args.bundle.is_some() {
+            clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--bundle can be used only with one file\n",
             )
             .exit();
         }

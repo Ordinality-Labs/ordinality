@@ -88,6 +88,8 @@ pub struct GitConfig {
     pub email: Option<Vec<u8>>,
     /// The configured commit editor (`core.editor`), if set.
     pub editor: Option<Vec<u8>>,
+    /// The configured commit message template (`commit.template`), if set.
+    pub commit_template: Option<PathBuf>,
     /// The global excludes file to read, if any.
     pub excludes_file: Option<PathBuf>,
     /// The global attributes file, if configured.
@@ -239,20 +241,21 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
 
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
-    read_with_discovery(git, repo, true)
+    read_with_discovery(git, repo, true, true)
 }
 
 /// Reads the effective Git configuration immediately after `ord` created a
 /// fresh local `.git` directory with `git init`, skipping the redundant
 /// `git rev-parse --absolute-git-dir` ownership discovery probe.
 pub(crate) fn read_after_init(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
-    read_with_discovery(git, repo, false)
+    read_with_discovery(git, repo, false, true)
 }
 
-fn read_with_discovery(
+pub(crate) fn read_with_discovery(
     git: &Git,
     repo: &Repo,
     check_discovery: bool,
+    write_cache_on_miss: bool,
 ) -> Result<GitConfig, CliError> {
     super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = config_cache_path(repo);
@@ -263,6 +266,9 @@ fn read_with_discovery(
     {
         super::colocate::validate_supported_layout(&cache.config)?;
         return Ok(cache.config);
+    }
+    if !write_cache_on_miss {
+        return read_uncached_for(git, Some(repo));
     }
     read_fresh(git, repo, &cache_path, binary, check_discovery)
 }
@@ -602,6 +608,7 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         name: None,
         email: None,
         editor: None,
+        commit_template: None,
         excludes_file: default_config_file("ignore"),
         attributes_file: default_config_file("attributes"),
         attributes_file_exists: true,
@@ -696,11 +703,10 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         } else if key == b"user.email" {
             config.email = Some(entry.value.clone());
         } else if key == b"core.editor" {
-            if entry.has_value && !entry.value.is_empty() {
-                config.editor = Some(entry.value.clone());
-            } else {
-                config.editor = None;
-            }
+            config.editor =
+                (entry.has_value && !entry.value.is_empty()).then(|| entry.value.clone());
+        } else if key == b"commit.template" {
+            config.commit_template = optional_config_path(entry)?;
         } else if key == b"core.excludesfile" {
             config.excludes_file = optional_config_path(entry)?;
         } else if key == b"core.attributesfile" {

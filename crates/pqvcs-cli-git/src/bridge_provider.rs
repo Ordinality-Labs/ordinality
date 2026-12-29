@@ -20,7 +20,9 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::bridge_context::{git_wc_rules, git_wc_rules_read_only, BridgeContextGitExt};
+use crate::bridge_context::{
+    git_wc_rules, git_wc_rules_read_only, git_wc_rules_read_only_with_context, BridgeContextGitExt,
+};
 use crate::git::colocate;
 use crate::git::config::{self, FoundGitConfig};
 use crate::git::drift;
@@ -229,6 +231,14 @@ impl BridgeProvider for GitBridgeProvider {
         git_wc_rules_read_only(repo)
     }
 
+    fn git_wc_rules_read_only_with_context(
+        &self,
+        repo: &Repo,
+        ctx: Option<&mut BridgeContext>,
+    ) -> Result<GitWcRules, CliError> {
+        git_wc_rules_read_only_with_context(repo, ctx)
+    }
+
     fn colocated_tracked_paths_read_only(&self, repo: &Repo) -> Result<Vec<Vec<u8>>, CliError> {
         index::colocated_tracked_paths_read_only(repo)
     }
@@ -406,6 +416,28 @@ impl BridgeProvider for GitBridgeProvider {
         String::from_utf8(bytes).ok()
     }
 
+    fn read_colocated_git_commit_template(&self, repo: &Repo) -> Option<std::path::PathBuf> {
+        if !colocate::is_colocated(repo) {
+            return None;
+        }
+        let Ok(FoundGitConfig::Ready(_, git_config)) = config::find_and_read_read_only(repo) else {
+            return None;
+        };
+        git_config.commit_template
+    }
+
+    fn read_colocated_git_identity(&self, repo: &Repo) -> Option<(Option<String>, Option<String>)> {
+        if !colocate::is_colocated(repo) {
+            return None;
+        }
+        let Ok(FoundGitConfig::Ready(_, git_config)) = config::find_and_read_read_only(repo) else {
+            return None;
+        };
+        let name = git_config.name.and_then(|b| String::from_utf8(b).ok());
+        let email = git_config.email.and_then(|b| String::from_utf8(b).ok());
+        Some((name, email))
+    }
+
     fn current_remote_branches(
         &self,
         repo: &Repo,
@@ -415,6 +447,9 @@ impl BridgeProvider for GitBridgeProvider {
         let Some(latest_sync_id) = idx.git_syncs().last() else {
             return Ok(BTreeMap::new());
         };
+        if let Some(reader) = mapping::open_cache_reader(repo, idx, None)? {
+            return Ok(reader.remote_branches().clone());
+        }
         let latest_sync =
             GitSyncRecord::decode(&store.get(latest_sync_id)?).map_err(KernelError::from)?;
         if !latest_sync
