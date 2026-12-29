@@ -15,7 +15,7 @@ use clap::{ArgAction, ArgGroup, Args};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ConflictOrigin, View};
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -32,12 +32,14 @@ use crate::revset;
 use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge;
 use pqvcs_cli_engine::commands::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, descendants_of_target_cached,
     ensure_no_existing_conflicts, format_conflict_summary, format_dry_run_conflicts, load_change,
-    load_change_cached, load_current_view, parents_tree, reachable_children_cached,
-    resolve_revisions, resolve_single, rev_prefix, topo_sort_cached,
+    load_change_cached, load_current_view, reachable_children_cached, resolve_revisions,
+    resolve_single, rev_prefix, topo_sort_cached,
+};
+pub(crate) use pqvcs_cli_engine::commands::integrate::{
+    replay_revision, replay_revision_with_cache,
 };
 use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
 
@@ -431,6 +433,7 @@ fn compute_rebase(
         ));
     }
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     for dest_id in &destinations {
         let dest_change = load_change_cached(store, dest_id, &mut changes)?;
@@ -617,6 +620,9 @@ fn compute_rebase(
 
     auto_resolved_paths.sort();
     auto_resolved_paths.dedup();
+    if !args.dry_run {
+        cache.persist_local_stats(repo);
+    }
     build_rebase_plan(
         repo,
         store,
@@ -761,64 +767,6 @@ fn replay_set(
     }
     Ok(())
 }
-
-pub(crate) fn replay_revision(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    old_id: &ObjectId,
-    old_change: &Change,
-    new_parents: Vec<ObjectId>,
-    now: u64,
-) -> Result<(ObjectId, Vec<Vec<u8>>), CliError> {
-    let (new_id, conflicts, _) =
-        replay_revision_with_cache(cache, hash_alg, old_id, old_change, new_parents, now, None)?;
-    Ok((new_id, conflicts))
-}
-
-#[allow(clippy::type_complexity)]
-pub(crate) fn replay_revision_with_cache(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    old_id: &ObjectId,
-    old_change: &Change,
-    new_parents: Vec<ObjectId>,
-    now: u64,
-    resolution_cache: Option<&ResolutionCache>,
-) -> Result<(ObjectId, Vec<Vec<u8>>, Vec<Vec<u8>>), CliError> {
-    let old_parent_tree =
-        parents_tree(cache, hash_alg, &old_change.parents, ConflictOrigin::Rebase)?.tree;
-    let new_parent_res = parents_tree(cache, hash_alg, &new_parents, ConflictOrigin::Rebase)?;
-    let (new_tree, conflicts, auto_resolved) = if old_parent_tree == new_parent_res.tree {
-        (
-            old_change.tree.clone(),
-            new_parent_res.conflicts,
-            Vec::new(),
-        )
-    } else {
-        let merged = tree_merge::merge_trees_with_resolution_cache(
-            cache,
-            hash_alg,
-            &old_parent_tree,
-            &new_parent_res.tree,
-            &old_change.tree,
-            ConflictOrigin::Rebase,
-            resolution_cache,
-        )?;
-        (merged.tree, merged.conflicts, merged.auto_resolved)
-    };
-
-    let new_change = Change {
-        id: old_change.id,
-        parents: new_parents,
-        predecessors: vec![old_id.clone()],
-        tree: new_tree,
-        description: old_change.description.clone(),
-        time: now,
-    };
-    let new_id = cache.store().put(&new_change.encode()?)?;
-    Ok((new_id, conflicts, auto_resolved))
-}
-
 fn format_rebase_summary(
     rebased_count: usize,
     auto_resolved_paths: &[Vec<u8>],

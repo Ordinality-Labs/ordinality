@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pqvcs_cli_core::head::LocalHead;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
 use pqvcs_kernel::history::View;
@@ -109,19 +109,20 @@ pub(super) fn target_head(
     git: &GitId,
     desired_head: Option<&DesiredHead>,
     local_head: Option<&LocalHead>,
-    ignorecase: bool,
+    folding: NameFolding,
 ) -> HeadState {
     let points_to_head = |name: &[u8]| branches.get(name).and_then(Option::as_ref) == Some(git);
     let resolve_branch = |name: &[u8]| -> Option<Vec<u8>> {
         if points_to_head(name) {
             return Some(name.to_vec());
         }
-        if !ignorecase {
+        if !folding.any() {
             return None;
         }
-        let wanted = fold_key(name);
+        let wanted = refs::fold_ref_key(folding, name);
         branches.iter().find_map(|(branch, target)| {
-            (target.as_ref() == Some(git) && fold_key(branch) == wanted).then(|| branch.clone())
+            (target.as_ref() == Some(git) && refs::fold_ref_key(folding, branch) == wanted)
+                .then(|| branch.clone())
         })
     };
     if let Some(desired) = desired_head {
