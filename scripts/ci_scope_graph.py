@@ -182,6 +182,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/install-ord.sh",
     "scripts/prune-gha-target-caches.py",
     "scripts/prune_gha_target_caches.py",
+    "scripts/prune_gha_api.py",
     "scripts/stitch_loop_sync.py",
     "scripts/update-windows-shard-weights.py",
     "scripts/update_windows_shard_weights.py",
@@ -756,15 +757,49 @@ def collect_lane_cache_inputs(repo_root: Path, lane: str) -> list[Path]:
     return sorted(inputs, key=lambda p: p.as_posix())
 
 
+def _hash_repo_files(repo_root: Path, rel_paths: Iterable[Path]) -> str:
+    digest = hashlib.sha256()
+    for rel_path in rel_paths:
+        file_hash = hashlib.sha256((repo_root / rel_path).read_bytes()).hexdigest()
+        digest.update(f"{rel_path.as_posix()}\0{file_hash}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
 def compute_lane_cache_hash(repo_root: Path, lane: str) -> str:
     """Compute a deterministic SHA-256 content hash over `lane`'s manifest closure."""
-    digest = hashlib.sha256()
-    for rel_path in collect_lane_cache_inputs(repo_root, lane):
-        posix_rel = rel_path.as_posix()
-        data = (repo_root / rel_path).read_bytes()
-        file_hash = hashlib.sha256(data).hexdigest()
-        digest.update(f"{posix_rel}\0{file_hash}\n".encode("utf-8"))
-    return digest.hexdigest()
+    return _hash_repo_files(repo_root, collect_lane_cache_inputs(repo_root, lane))
+
+
+def collect_binary_closure_inputs(repo_root: Path, root_crate: str) -> list[Path]:
+    """Return sorted repo-relative files in `root_crate`'s non-dev transitive closure."""
+    crate_name = root_crate.strip()
+    if not crate_name:
+        raise ValueError("Binary closure root crate must be non-empty")
+    member_dir_to_pkg, closures = load_workspace_closures(repo_root, roots=(crate_name,), include_root_dev=False)
+    pkg_to_member_dir = {pkg: member_dir for member_dir, pkg in member_dir_to_pkg.items()}
+    roots, non_root_deps = closures["custom"]
+    closure_pkgs = roots | non_root_deps
+    inputs: set[Path] = {Path(r) for r in ("rust-toolchain.toml", "Cargo.toml", "Cargo.lock", ".cargo/config.toml") if (repo_root / r).is_file()}
+    for pkg in sorted(closure_pkgs):
+        member_dir = repo_root / pkg_to_member_dir[pkg]
+        if not member_dir.is_dir():
+            raise ValueError(f"Missing workspace crate directory: {pkg_to_member_dir[pkg]}")
+        for walk_root, dirnames, filenames in os.walk(member_dir):
+            dirnames.sort()
+            inputs.update((Path(walk_root) / f).relative_to(repo_root) for f in sorted(filenames))
+    for pat, target_crates in COMPILE_EMBEDDED_FIXTURE_PATTERNS:
+        if any(crate in closure_pkgs for crate in target_crates):
+            candidates = repo_root.glob(pat) if any(c in pat for c in "*?[") else (repo_root / pat,)
+            inputs.update(
+                rel for c in candidates if c.is_file()
+                and not _matches_any((rel := c.relative_to(repo_root)).as_posix(), CRATE_FIXTURE_EXCLUDE_PATTERNS)
+            )
+    return sorted(inputs, key=lambda p: p.as_posix())
+
+
+def compute_binary_closure_hash(repo_root: Path, root_crate: str) -> str:
+    """Compute a deterministic SHA-256 hash over `root_crate`'s non-dev binary closure."""
+    return _hash_repo_files(repo_root, collect_binary_closure_inputs(repo_root, root_crate))
 
 
 class StaticClippyPlan(NamedTuple):
@@ -939,12 +974,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Classify secondary CI lanes from Cargo workspace dependency closures.")
     parser.add_argument("--repo-root", default=".", help="Path to the repository root containing Cargo.toml (default: .)")
     parser.add_argument("--lane-cache-hash", default="", help="Print a SHA-256 content hash over the specified secondary lane's transitive crate dependency closure.")
+    parser.add_argument("--binary-closure-hash", default="", help="Print a SHA-256 content hash over the specified root crate's non-dev binary closure.")
     parser.add_argument("--worker-plan", action="store_true", help="Also emit worker scoping plan entries (FAIL_CLOSED, RUN_CLIPPY, CLIPPY_FAULT, CLIPPY_NO_DEFAULT, CLIPPY_CRATE, CRATE, EXISTING, WILDCARD).")
     parser.add_argument("--check-workflow-scoped", action="store_true", help="Treat .github/workflows/check.yml as already diff-scoped instead of failing closed.")
     args = parser.parse_args(argv)
     repo_root = Path(args.repo_root)
     if args.lane_cache_hash:
         print(compute_lane_cache_hash(repo_root, args.lane_cache_hash))
+        return 0
+    if args.binary_closure_hash:
+        print(compute_binary_closure_hash(repo_root, args.binary_closure_hash))
         return 0
     raw_paths = sys.stdin.read().splitlines()
     graph = load_workspace_graph(repo_root)
