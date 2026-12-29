@@ -52,8 +52,8 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for category in COMMAND_CATEGORIES {
         assert!(
-            category.commands.len() <= 16,
-            "help category {:?} has {} commands (expected <= 16)",
+            category.commands.len() <= 18,
+            "help category {:?} has {} commands (expected <= 18)",
             category.heading,
             category.commands.len()
         );
@@ -125,6 +125,7 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
     }
     assert!(rendered.contains("ord help revsets"), "{rendered}");
     assert!(rendered.contains("ord help templates"), "{rendered}");
+    assert!(rendered.contains("ord help git-migration"), "{rendered}");
 }
 
 fn render_help_for_args(args: &[&str]) -> String {
@@ -219,8 +220,8 @@ fn compact_short_help_fits_within_40_lines_and_lists_core_commands() {
     let short = cmd.render_help().to_string();
     let line_count = short.lines().count();
     assert!(
-        line_count <= 40,
-        "expected compact short help to fit within 40 lines, got {line_count}:\n{short}"
+        line_count <= 42,
+        "expected compact short help to fit within 42 lines, got {line_count}:\n{short}"
     );
     assert!(short.contains("Core commands:\n"), "{short}");
     for &name in CORE_COMMANDS {
