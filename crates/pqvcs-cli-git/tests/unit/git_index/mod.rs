@@ -369,6 +369,7 @@ mod dirc_codec;
 mod dirc_prune;
 mod dirc_single_pass;
 mod dirc_v3_sparse;
+mod dirc_v4;
 mod part_1;
 mod part_2;
 #[cfg(unix)]
