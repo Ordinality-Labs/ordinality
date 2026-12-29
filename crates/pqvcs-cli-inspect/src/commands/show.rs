@@ -19,17 +19,23 @@ use pqvcs_kernel::KernelError;
 use super::diff::{
     diff_planned_entry, plan_tree_diffs, render_patches_with_layout, render_stat_entries_styled,
     render_stat_summary_styled, write_diff_files, write_diff_summary, write_diff_summary_counts,
-    DiffDetail, DiffOptions, PatchLayout, PatchRenderMode, SyntaxChoice,
-    DEFAULT_SIDE_BY_SIDE_WIDTH,
+    DiffDetail, DiffOptions, OverflowChoice, PatchLayout, PatchRenderMode, SideBySideOverflow,
+    SyntaxChoice, DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 use super::integrate::load_change;
 use super::log::{format_time, hex_prefix, prefix, warn_unreadable_key, Listing};
 use super::save::{paths_for_repo, print_snapshot_warnings};
+use super::sig_verify::{
+    render_sig_badge, render_trust_badge, write_trust_and_sig_json, OpSigVerifier, SigStatus,
+};
 use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
-use crate::prefs::{resolve_diff_context, resolve_diff_syntax};
+use crate::prefs::{
+    resolve_diff_context, resolve_diff_layout, resolve_diff_side_by_side_overflow,
+    resolve_diff_syntax, DiffLayoutMode, DiffSideBySideOverflowMode,
+};
 use crate::repo::LockMode;
 use crate::revset;
 use crate::term::{format_timestamp, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
@@ -58,12 +64,29 @@ pub struct ShowArgs {
     #[arg(
         short = 'y',
         long = "side-by-side",
-        conflicts_with_all = ["stat", "word_diff"]
+        conflicts_with_all = ["unified", "stat", "word_diff"]
     )]
     pub side_by_side: bool,
-    /// Target terminal width in columns for `--side-by-side` output (defaults to `COLUMNS`, terminal width, or 80).
-    #[arg(long = "width", value_name = "COLS", requires = "side_by_side")]
+    /// Show changes in single-column unified layout (overrides `diff.layout=side-by-side`).
+    #[arg(
+        long = "unified",
+        conflicts_with_all = ["side_by_side", "stat", "word_diff"]
+    )]
+    pub unified: bool,
+    /// Target terminal width in columns for side-by-side output (defaults to `COLUMNS`, terminal width, or 80).
+    #[arg(
+        long = "width",
+        value_name = "COLS",
+        conflicts_with_all = ["unified", "stat", "word_diff"]
+    )]
     pub width: Option<usize>,
+    /// Control how long lines overflow side-by-side panes (`wrap` or `truncate`; defaults to `diff.side_by_side_overflow` or `wrap`).
+    #[arg(
+        long = "overflow",
+        value_name = "MODE",
+        conflicts_with_all = ["unified", "stat", "word_diff"]
+    )]
+    pub(crate) overflow: Option<OverflowChoice>,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
     #[arg(
         short = 'M',
@@ -84,6 +107,9 @@ pub struct ShowArgs {
         value_parser = clap::value_parser!(u8).range(0..=100)
     )]
     pub find_copies: Option<u8>,
+    /// Cryptographically verify the creator operation signature and agent delegation chain.
+    #[arg(long = "show-signature")]
+    pub show_signature: bool,
     /// Limit diff output to these file or directory paths.
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -96,6 +122,28 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let prefs = ctx.layered_preferences(Some(repo.dir()))?;
     let context = resolve_diff_context(args.context, &prefs)?;
     let syntax_mode = resolve_diff_syntax(args.syntax.map(SyntaxChoice::into_mode), &prefs)?;
+    let explicit_layout = if args.side_by_side {
+        Some(DiffLayoutMode::SideBySide)
+    } else if args.unified {
+        Some(DiffLayoutMode::Unified)
+    } else {
+        None
+    };
+    let layout_pref = resolve_diff_layout(explicit_layout, &prefs)?;
+    let overflow_pref =
+        resolve_diff_side_by_side_overflow(args.overflow.map(OverflowChoice::into_mode), &prefs)?;
+    if args.width.is_some() && layout_pref != DiffLayoutMode::SideBySide {
+        return Err(KernelError::InvalidParams(
+            "--width requires --side-by-side or diff.layout=side-by-side",
+        )
+        .into());
+    }
+    if args.overflow.is_some() && layout_pref != DiffLayoutMode::SideBySide {
+        return Err(KernelError::InvalidParams(
+            "--overflow requires --side-by-side or diff.layout=side-by-side",
+        )
+        .into());
+    }
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let rev_expr = args.revision.as_deref().unwrap_or("@");
@@ -151,6 +199,9 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let creator = idx.creator(&to_id);
     let signer_key_id = creator.map(|op| hex::encode(op.signer.as_bytes()));
     let agent_run = creator.and_then(|op| op.run.as_deref()).map(hex::encode);
+    let mut sig_verifier = OpSigVerifier::default();
+    let trust_and_sig =
+        sig_verifier.evaluate(&repo, &idx, listing.trust(), creator, args.show_signature);
 
     let branches: Vec<String> = effective_view
         .branches()
@@ -208,6 +259,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                     obj.field_str("signer", &signer);
                     obj.field_opt_str("signer_key_id", signer_key_id.as_deref());
                     obj.field_opt_str("agent_run", agent_run.as_deref());
+                    write_trust_and_sig_json(obj, &trust_and_sig);
                     obj.field_opt_str("tag", (!tag_clean.is_empty()).then_some(tag_clean));
                     obj.field_array("branches", |arr| {
                         for branch in &branches {
@@ -273,6 +325,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_str("signer", &signer);
                 obj.field_opt_str("signer_key_id", signer_key_id.as_deref());
                 obj.field_opt_str("agent_run", agent_run.as_deref());
+                write_trust_and_sig_json(obj, &trust_and_sig);
                 obj.field_opt_str("tag", (!tag_clean.is_empty()).then_some(tag_clean));
                 obj.field_array("branches", |arr| {
                     for branch in &branches {
@@ -350,7 +403,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         style.header("Date:"),
         style.timestamp(&format_timestamp(time, time_mode, now_ms))
     );
-    let signer_line = if tag_clean.is_empty() {
+    let mut signer_line = if tag_clean.is_empty() {
         style.signer(&signer)
     } else {
         format!(
@@ -359,7 +412,64 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             style.warning(&format!("[{tag_clean}]"))
         )
     };
+    let trust_badge = render_trust_badge(&trust_and_sig.trust, style, !args.show_signature);
+    if !trust_badge.is_empty() {
+        signer_line.push(' ');
+        signer_line.push_str(&trust_badge);
+    }
+    if let Some(ref sig_status) = trust_and_sig.signature {
+        let sig_badge = render_sig_badge(sig_status, style);
+        if !sig_badge.is_empty() {
+            signer_line.push(' ');
+            signer_line.push_str(&sig_badge);
+        }
+    }
     let _ = writeln!(header, "{} {signer_line}", style.header("Signer:"));
+    if let Some(ref sig_status) = trust_and_sig.signature {
+        match sig_status {
+            SigStatus::Verified {
+                algorithm,
+                delegated_by,
+                ..
+            } => {
+                if let Some(del) = delegated_by {
+                    let _ = writeln!(
+                        header,
+                        "{} {} {} (delegated by {})",
+                        style.header("Signature:"),
+                        style.ok("[verified]"),
+                        algorithm,
+                        hex_prefix(del.as_bytes(), HEX_PREFIX),
+                    );
+                } else {
+                    let _ = writeln!(
+                        header,
+                        "{} {} {}",
+                        style.header("Signature:"),
+                        style.ok("[verified]"),
+                        algorithm,
+                    );
+                }
+            }
+            SigStatus::Invalid { reason } => {
+                let _ = writeln!(
+                    header,
+                    "{} {} {}",
+                    style.header("Signature:"),
+                    style.warning("[invalid]"),
+                    escape(reason.as_bytes()),
+                );
+            }
+            SigStatus::Unsigned => {
+                let _ = writeln!(
+                    header,
+                    "{} {}",
+                    style.header("Signature:"),
+                    style.dim("[unsigned]"),
+                );
+            }
+        }
+    }
     if let Some(op) = creator
         && let Some(run) = &op.run
     {
@@ -398,12 +508,21 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let render_mode = PatchRenderMode::from_context(ctx);
-    let patch_layout = if args.side_by_side {
+    let use_side_by_side = args.side_by_side
+        || (layout_pref == DiffLayoutMode::SideBySide
+            && !args.word_diff
+            && !args.unified
+            && render_mode != PatchRenderMode::Raw);
+    let patch_layout = if use_side_by_side {
         let width = args
             .width
             .or_else(crate::term::terminal_columns)
             .unwrap_or(DEFAULT_SIDE_BY_SIDE_WIDTH);
-        PatchLayout::SideBySide { width }
+        let overflow = match overflow_pref {
+            DiffSideBySideOverflowMode::Wrap => SideBySideOverflow::Wrap,
+            DiffSideBySideOverflowMode::Truncate => SideBySideOverflow::Truncate,
+        };
+        PatchLayout::SideBySide { width, overflow }
     } else if args.word_diff {
         PatchLayout::WordDiff
     } else {

@@ -4,6 +4,7 @@ mod cli_bridge_config_repair;
 mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;
+mod cli_git_message_composer;
 mod cli_git_push;
 mod cli_git_remote_and_top_level;
 mod cli_git_reshape;

@@ -29,6 +29,7 @@ use crate::keys::LazySigner;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use pqvcs_cli_engine::commands::integrate::{
@@ -300,26 +301,13 @@ pub(super) fn record_and_emit_rebase_plan(
             });
     }
 
-    let mut out = format!(
-        "rebased {} {}\n",
-        plan.rebased_count,
-        if plan.rebased_count == 1 {
-            "revision"
-        } else {
-            "revisions"
-        }
-    );
-    for path in &plan.auto_resolved_paths {
-        out.push_str(&format!(
-            "auto-resolved {} from cache\n",
-            crate::display::escape(path)
-        ));
-    }
+    let style = ctx.presentation().style();
+    let mut out = format_rebase_summary(plan.rebased_count, &plan.auto_resolved_paths, style);
     if !plan.conflicted_revs.is_empty() {
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
             next_wc,
-            ctx.presentation().style(),
+            style,
         ));
     }
 
@@ -385,22 +373,9 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             return write_stdout(ctx, &out);
         }
 
-        let mut out = format!(
-            "would rebase {} {}\n",
-            plan.rebased_count,
-            if plan.rebased_count == 1 {
-                "revision"
-            } else {
-                "revisions"
-            }
-        );
         let style = ctx.presentation().style();
-        for path in &plan.auto_resolved_paths {
-            out.push_str(&format!(
-                "would auto-resolve {} from cache\n",
-                crate::display::escape(path)
-            ));
-        }
+        let mut out =
+            format_rebase_dry_run_summary(plan.rebased_count, &plan.auto_resolved_paths, style);
         out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
@@ -793,3 +768,49 @@ fn replay_set(
     }
     Ok(())
 }
+fn format_rebase_summary(
+    rebased_count: usize,
+    auto_resolved_paths: &[Vec<u8>],
+    style: Style,
+) -> String {
+    let noun = if rebased_count == 1 {
+        "revision"
+    } else {
+        "revisions"
+    };
+    let mut out = format!("{} {rebased_count} {noun}\n", style.ok("rebased"));
+    for path in auto_resolved_paths {
+        out.push_str(&format!(
+            "{} {} {}\n",
+            style.ok("auto-resolved"),
+            style.path(&crate::display::escape(path)),
+            style.dim("from cache"),
+        ));
+    }
+    out
+}
+
+fn format_rebase_dry_run_summary(
+    rebased_count: usize,
+    auto_resolved_paths: &[Vec<u8>],
+    style: Style,
+) -> String {
+    let noun = if rebased_count == 1 {
+        "revision"
+    } else {
+        "revisions"
+    };
+    let mut out = format!("{} {rebased_count} {noun}\n", style.dim("would rebase"));
+    for path in auto_resolved_paths {
+        out.push_str(&format!(
+            "{} {} {}\n",
+            style.ok("would auto-resolve"),
+            style.path(&crate::display::escape(path)),
+            style.dim("from cache"),
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

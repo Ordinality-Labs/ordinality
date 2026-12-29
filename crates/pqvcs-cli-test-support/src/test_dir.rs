@@ -6,8 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A directory under the test temp root, unique to this process and call,
-/// removed on drop.
-pub struct TestDir(PathBuf);
+/// removed on drop unless created via [`TestDir::persistent`].
+pub struct TestDir {
+    path: PathBuf,
+    remove_on_drop: bool,
+}
 
 impl TestDir {
     fn alloc_path(root: PathBuf, name: &str) -> PathBuf {
@@ -18,13 +21,26 @@ impl TestDir {
         p
     }
 
+    /// Wraps an existing persistent or externally managed directory (such as a
+    /// cross-process template cache entry) without deleting it when dropped.
+    pub(crate) fn persistent(path: PathBuf) -> Self {
+        pqvcs_cli::register_runtime_hooks();
+        Self {
+            path,
+            remove_on_drop: false,
+        }
+    }
+
     /// Creates a unique directory removed on drop. On Linux, places it under
     /// `/dev/shm` when `/dev/shm` exists and is writable unless
     /// `ORD_TEST_DISK_TMP` is set, falling back to [`std::env::temp_dir`].
     pub fn new(name: &str) -> Self {
         let p = Self::alloc_path(pqvcs_cli::test_tmp::temp_root(), name);
         if std::fs::create_dir_all(&p).is_ok() {
-            return Self(p);
+            return Self {
+                path: p,
+                remove_on_drop: true,
+            };
         }
         Self::new_on_disk(name)
     }
@@ -34,7 +50,10 @@ impl TestDir {
     pub fn new_on_disk(name: &str) -> Self {
         let p = Self::alloc_path(std::env::temp_dir(), name);
         std::fs::create_dir_all(&p).unwrap();
-        Self(p)
+        Self {
+            path: p,
+            remove_on_drop: true,
+        }
     }
 
     /// Creates a directory for fixture files the test or its child processes
@@ -44,19 +63,24 @@ impl TestDir {
     pub fn new_executable(name: &str) -> Self {
         let p = Self::alloc_path(pqvcs_cli::test_tmp::executable_root(), name);
         if std::fs::create_dir_all(&p).is_ok() {
-            return Self(p);
+            return Self {
+                path: p,
+                remove_on_drop: true,
+            };
         }
         Self::new_on_disk(name)
     }
 
     /// The directory.
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.path
     }
 }
 
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if self.remove_on_drop {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
     }
 }
