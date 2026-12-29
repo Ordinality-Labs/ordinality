@@ -238,12 +238,8 @@ pub(super) fn walk_dir_task(
             }
         }) {
             Ok(Some(c)) => {
-                let mut cloned = (*local_rules).clone();
-                if rel.is_empty() {
-                    cloned.add_file(b"", &c);
-                    local_rules = Arc::new(cloned);
-                } else if cloned.push_scope(rel, &c) {
-                    local_rules = Arc::new(cloned);
+                if let Some(scoped) = local_rules.with_scope(rel, &c) {
+                    local_rules = Arc::new(scoped);
                 }
             }
             Ok(None) => {}
