@@ -10,6 +10,7 @@ pub mod cherry_pick;
 pub mod clean;
 pub mod describe;
 pub mod duplicate;
+pub mod fix;
 pub mod git;
 pub(crate) mod git_notices;
 pub mod init;
