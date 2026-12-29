@@ -80,9 +80,13 @@ class HelperDispatcher:
                 resolved, Path(cache_path_str)
             )
         if graph is None:
-            member_dir_to_pkg, closures = _graph_mod.load_workspace_closures(resolved)
+            member_dir_to_pkg, closures, reverse_deps_with_dev = (
+                _graph_mod._load_workspace_graph_data(resolved)
+            )
             graph = _WorkspaceGraph(
-                member_dir_to_pkg=member_dir_to_pkg, closures=closures
+                member_dir_to_pkg=member_dir_to_pkg,
+                closures=closures,
+                reverse_deps_with_dev=reverse_deps_with_dev,
             )
 
         member_dirs = tuple(sorted(graph.member_dir_to_pkg))
@@ -160,6 +164,14 @@ class HelperDispatcher:
         appliance_container = _graph_mod.classify_appliance_container_for_graph(
             graph, paths, check_workflow_scoped=scoped
         )
+        static_clippy = _graph_mod.compute_static_clippy_plan_for_graph(
+            graph, paths, check_workflow_scoped=scoped
+        )
+        static_pkgs = (
+            "workspace"
+            if (static_clippy.fail_closed or not static_clippy.packages)
+            else ",".join(static_clippy.packages)
+        )
         return {
             "ok": True,
             "fault": bool(lanes["fault"]),
@@ -171,6 +183,12 @@ class HelperDispatcher:
             "ord_tui": bool(visual_tool_lanes["ord_tui"]),
             "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
             "appliance_container": bool(appliance_container),
+            "static_clippy_packages": static_pkgs,
+            "no_default_clippy": bool(static_clippy.no_default_clippy),
+            "sign_https_clippy": bool(static_clippy.sign_https_clippy),
+            "firewall_provenance_clippy": bool(
+                static_clippy.firewall_provenance_clippy
+            ),
         }
 
     @staticmethod
