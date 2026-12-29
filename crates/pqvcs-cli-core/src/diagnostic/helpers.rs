@@ -1,3 +1,5 @@
+//! Formatting helpers shared by CLI diagnostic renderers.
+
 use std::io::ErrorKind;
 use std::path::Path;
 

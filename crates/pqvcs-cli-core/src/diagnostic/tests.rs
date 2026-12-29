@@ -616,6 +616,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         ("AgentGcForce", CliError::AgentGcForce, true),
+        ("AgentCleanForce", CliError::AgentCleanForce, true),
         (
             "GcBlocked",
             CliError::GcBlocked("gc refused: found 1 blocking orphan item(s)".to_owned()),

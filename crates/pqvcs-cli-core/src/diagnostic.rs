@@ -158,6 +158,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched",
             "run 'ord doctor' or re-run 'ord gc --force' outside the agent run",
         ),
+        CliError::AgentCleanForce => CliDiagnostic::with_hint(
+            "refusing 'ord clean --force' inside an agent run; kept all working-copy files untouched",
+            "use 'ord clean --dry-run' to preview or re-run 'ord clean --force' outside the agent run",
+        ),
         CliError::GcBlocked(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord doctor' to inspect blocking items, or re-run 'ord gc --force' outside an agent run",

@@ -1,44 +1,64 @@
 //! Text redaction helpers for `ord bugreport`.
 //!
-//! Redacts repository paths, home directories, custom `PQVCS_KEY_DIR` paths,
-//! PEM/armored key blocks, `Secret_Key_Text` lines, bearer/prefixed tokens,
-//! URL credentials, and secret key-value assignments.
+//! Redacts repository paths, home directories, custom `ORD_KEY_DIR` /
+//! `PQVCS_KEY_DIR` / resolved key-store paths, PEM/armored key blocks,
+//! `Secret_Key_Text` lines, bearer/prefixed tokens, URL credentials, and
+//! secret key-value assignments.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// Redacts home directories, repository absolute paths, environment tokens,
-/// credentials, and key material from diagnostic text.
-pub(crate) fn redact_text(input: &str, extra_paths: &[PathBuf]) -> String {
+use pqvcs_keystore::DEVICE_KEY_DIR_VARS;
+
+/// Redacts home directories, repository absolute paths, key-store paths,
+/// environment tokens, credentials, and key material from diagnostic text.
+pub(crate) fn redact_text(input: &str, extra_paths: &[PathBuf], key_dir: Option<&Path>) -> String {
     let mut out = input.to_owned();
 
-    // 1. Redact explicit repository / extra paths (longest first so nested paths match cleanly).
-    let mut paths: Vec<String> = extra_paths
-        .iter()
-        .filter_map(|p| p.to_str().map(str::to_owned))
-        .filter(|s| !s.is_empty())
-        .collect();
-    paths.sort_by_key(|a| std::cmp::Reverse(a.len()));
-    for path in &paths {
-        out = out.replace(path, "<REPO>");
-        let forward = path.replace('\\', "/");
-        if forward != *path {
-            out = out.replace(&forward, "<REPO>");
-        }
-    }
-
-    // 2. Redact explicit PQVCS_KEY_DIR path if configured.
-    if let Ok(key_dir) = pqvcs_cli_core::env::var("PQVCS_KEY_DIR") {
-        let trimmed = key_dir.trim_end_matches(['/', '\\']);
-        if !trimmed.is_empty() && trimmed != "/" {
-            out = out.replace(trimmed, "<KEY_DIR>");
-            let forward = trimmed.replace('\\', "/");
-            if forward != trimmed {
-                out = out.replace(&forward, "<KEY_DIR>");
+    // 1. Collect explicit repository paths (`<REPO>`) and key-store paths (`<KEY_DIR>`),
+    // sorting longest-first so nested paths redact cleanly.
+    let mut path_replacements: Vec<(String, &'static str)> = Vec::new();
+    for path in extra_paths {
+        if let Some(s) = path.to_str() {
+            let trimmed = s.trim_end_matches(['/', '\\']);
+            if !trimmed.is_empty() && trimmed != "/" {
+                path_replacements.push((trimmed.to_owned(), "<REPO>"));
             }
         }
     }
 
-    // 3. Redact current environment home directories.
+    if let Some(dir) = key_dir
+        && let Some(s) = dir.to_str()
+    {
+        let trimmed = s.trim_end_matches(['/', '\\']);
+        if !trimmed.is_empty() && trimmed != "/" {
+            path_replacements.push((trimmed.to_owned(), "<KEY_DIR>"));
+        }
+    }
+
+    for var in DEVICE_KEY_DIR_VARS {
+        if let Some(value) = pqvcs_cli_core::env::var_os(var)
+            && let Some(s) = value.to_str()
+        {
+            let trimmed = s.trim_end_matches(['/', '\\']);
+            if !trimmed.is_empty() && trimmed != "/" {
+                path_replacements.push((trimmed.to_owned(), "<KEY_DIR>"));
+            }
+        }
+    }
+
+    path_replacements.sort_by(|a, b| {
+        b.0.len()
+            .cmp(&a.0.len())
+            .then_with(|| a.1.cmp(b.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    path_replacements.dedup_by(|a, b| a.0 == b.0);
+
+    for (path, placeholder) in &path_replacements {
+        replace_path_variants(&mut out, path, placeholder);
+    }
+
+    // 2. Redact current environment home directories.
     for var in ["HOME", "USERPROFILE"] {
         if let Ok(home) = pqvcs_cli_core::env::var(var)
             && !home.is_empty()
@@ -46,26 +66,42 @@ pub(crate) fn redact_text(input: &str, extra_paths: &[PathBuf]) -> String {
         {
             let trimmed = home.trim_end_matches(['/', '\\']);
             if !trimmed.is_empty() {
-                out = out.replace(trimmed, "<HOME>");
-                let forward = trimmed.replace('\\', "/");
-                if forward != trimmed {
-                    out = out.replace(&forward, "<HOME>");
-                }
+                replace_path_variants(&mut out, trimmed, "<HOME>");
             }
         }
     }
 
-    // 4. Redact generic OS home directory prefixes (`/home/<user>`, `/Users/<user>`, `C:\Users\<user>`).
+    // 3. Redact generic OS home directory prefixes (`/home/<user>`, `/Users/<user>`, `C:\Users\<user>`).
     out = redact_home_patterns(&out);
 
-    // 5. Redact PEM / armored key blocks and Secret_Key_Text markers.
+    // 4. Redact PEM / armored key blocks and Secret_Key_Text markers.
     out = redact_pem_blocks(&out);
     out = redact_secret_key_lines(&out);
 
-    // 6. Redact common tokens, Bearer headers, AWS keys, URL credentials, and secret assignments.
+    // 5. Redact common tokens, Bearer headers, AWS keys, URL credentials, and secret assignments.
     out = redact_tokens_and_secrets(&out);
 
     out
+}
+
+fn replace_path_variants(out: &mut String, path: &str, placeholder: &str) {
+    let display_escaped = pqvcs_cli_core::display::escape(path.as_bytes());
+    if display_escaped != path {
+        let json_double_escaped = display_escaped.replace('\\', "\\\\");
+        if json_double_escaped != display_escaped {
+            *out = out.replace(&json_double_escaped, placeholder);
+        }
+        *out = out.replace(&display_escaped, placeholder);
+    }
+    let backslash_escaped = path.replace('\\', "\\\\");
+    if backslash_escaped != path && backslash_escaped != display_escaped {
+        *out = out.replace(&backslash_escaped, placeholder);
+    }
+    *out = out.replace(path, placeholder);
+    let forward = path.replace('\\', "/");
+    if forward != path {
+        *out = out.replace(&forward, placeholder);
+    }
 }
 
 fn redact_home_patterns(input: &str) -> String {
@@ -89,22 +125,35 @@ fn redact_home_patterns(input: &str) -> String {
                 continue;
             }
         }
-        // Windows drive home path: `X:\Users\<user>` or `X:/Users/<user>`
+        // Windows drive home path: `X:\Users\<user>`, `X:\\Users\\<user>`, or `X:/Users/<user>`
         if bytes.get(i).is_some_and(u8::is_ascii_alphabetic)
             && bytes.get(i.saturating_add(1)) == Some(&b':')
         {
             let after_drive = &input[i.saturating_add(2)..];
-            if let Some(after) = after_drive
-                .strip_prefix("\\Users\\")
-                .or_else(|| after_drive.strip_prefix("/Users/"))
-            {
+            let matched = after_drive
+                .strip_prefix("\\\\Users\\\\")
+                .map(|after| (9usize, after))
+                .or_else(|| {
+                    after_drive
+                        .strip_prefix("\\Users\\")
+                        .map(|after| (7usize, after))
+                })
+                .or_else(|| {
+                    after_drive
+                        .strip_prefix("/Users/")
+                        .map(|after| (7usize, after))
+                });
+            if let Some((prefix_len, after)) = matched {
                 let user_len = after
                     .bytes()
                     .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
                     .count();
                 if user_len > 0 {
                     result.push_str("<HOME>");
-                    i = i.saturating_add(2 + 7).saturating_add(user_len);
+                    i = i
+                        .saturating_add(2)
+                        .saturating_add(prefix_len)
+                        .saturating_add(user_len);
                     continue;
                 }
             }
@@ -290,44 +339,4 @@ fn redact_secret_assignments(input: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn redact_text_scrubs_home_and_repo_paths() {
-        let repo = PathBuf::from("/tmp/ord-secret-project");
-        let raw = "repo=/tmp/ord-secret-project/src/main.rs home=/home/alice/.config/ord win=C:\\Users\\bob\\repo mac=/Users/alice/work";
-        let clean = redact_text(raw, &[repo]);
-        assert!(!clean.contains("ord-secret-project"), "{clean}");
-        assert!(!clean.contains("/home/alice"), "{clean}");
-        assert!(!clean.contains("C:\\Users\\bob"), "{clean}");
-        assert!(!clean.contains("/Users/alice"), "{clean}");
-        assert!(clean.contains("<REPO>/src/main.rs"), "{clean}");
-        assert!(clean.contains("<HOME>/.config/ord"), "{clean}");
-        assert!(clean.contains("<HOME>\\repo"), "{clean}");
-        assert!(clean.contains("<HOME>/work"), "{clean}");
-    }
-
-    #[test]
-    fn redact_text_scrubs_keys_and_tokens() {
-        let pem_begin = format!("-----{} {}-----", "BEGIN", "PRIVATE KEY");
-        let pem_end = format!("-----{} {}-----", "END", "PRIVATE KEY");
-        let pem_body = ["SYNTHETIC", "TEST", "PEM", "BODY", "0123456789"].join("");
-        let secret_key_line = format!("Secret_Key_Text: pqvcs/{}/v1/test000", "secretkey");
-        let bearer_tok = format!("{}.payload.sig", "eyJhbGciOiJIUzI1NiJ9");
-        let gh_tok = format!("{}_{}", "ghp", "1234567890abcdefghijklmnopqrstuvwxyz");
-        let raw = format!(
-            "{pem_begin}\n{pem_body}\n{pem_end}\n{secret_key_line}\nAuthorization: Bearer {bearer_tok}\ntoken={gh_tok}\nGH_TOKEN=super_secret_value\nurl=https://alice:hunter2@github.com/Ordinality-Labs/ordinality.git\n"
-        );
-        let clean = redact_text(&raw, &[]);
-        assert!(!clean.contains(&pem_body), "{clean}");
-        assert!(!clean.contains("pqvcs/secretkey/v1/test000"), "{clean}");
-        assert!(!clean.contains("eyJhbGciOiJIUzI1NiJ9"), "{clean}");
-        assert!(!clean.contains("ghp_1234567890"), "{clean}");
-        assert!(!clean.contains("super_secret_value"), "{clean}");
-        assert!(!clean.contains("hunter2"), "{clean}");
-        assert!(clean.contains("<REDACTED_KEY>"), "{clean}");
-        assert!(clean.contains("Bearer <REDACTED_TOKEN>"), "{clean}");
-        assert!(clean.contains("https://<REDACTED>@github.com"), "{clean}");
-    }
-}
+mod tests;

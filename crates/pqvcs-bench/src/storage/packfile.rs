@@ -50,6 +50,16 @@ impl PackfileSuiteConfig {
             objects_per_group: DEFAULT_OBJECTS_PER_GROUP,
         }
     }
+
+    pub(crate) fn small(seed: u64) -> Self {
+        Self {
+            seed,
+            warmup_trials: 0,
+            trials: 1,
+            pack_groups: 3,
+            objects_per_group: 8,
+        }
+    }
 }
 
 /// Measurements for one packfile benchmark operation.
@@ -245,14 +255,6 @@ fn measure_consolidate_packs(
         latency_ns,
         throughput_mib_s: throughput_mib_s(uncompressed_bytes, latency_ns.median),
     })
-}
-
-/// Runs the packfile suite with standard parameters.
-pub(crate) fn run_packfile_suite(
-    seed: u64,
-    scratch: &Path,
-) -> Result<Vec<PackfileBenchReport>, BenchError> {
-    run_packfile_suite_with_config(&PackfileSuiteConfig::standard(seed), scratch)
 }
 
 /// Runs the packfile suite with an explicit configuration.

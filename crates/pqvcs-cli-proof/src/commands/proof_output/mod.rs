@@ -531,8 +531,11 @@ pub(crate) fn format_verify_refusal_styled(
     )
 }
 
-/// Formats an `ord proof verify` refusal with an optional actionable `next_action` override
+/// Formats an `ord proof verify` refusal with an optional actionable `next_action_detail` hint
 /// (for example when signer trust anchors are missing or empty).
+///
+/// JSON output always keeps the canonical machine token from `refusal.next_action()` in
+/// `"next_action"` and carries the optional prose hint in `"next_action_detail"`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn format_verify_refusal_with_next_action_styled(
     refusal: &PccRefusal,
@@ -542,11 +545,10 @@ pub(crate) fn format_verify_refusal_with_next_action_styled(
     version: ProofVersion,
     json: bool,
     style: Style,
-    next_action_override: Option<&str>,
+    next_action_detail: Option<&str>,
 ) -> String {
     if json {
         let path_text = refusal.path.as_deref().map(String::from_utf8_lossy);
-        let json_next_action = next_action_override.unwrap_or_else(|| refusal.next_action());
         let write_fields = |obj: &mut JsonObject<'_, String>| {
             obj.field_str("contract", VERIFY_CONTRACT);
             obj.field_bool("accepted", false);
@@ -560,7 +562,10 @@ pub(crate) fn format_verify_refusal_with_next_action_styled(
                     write_sorted_scope(arr, expected_scope.unwrap_or(&[]));
                 });
             }
-            obj.field_str("next_action", json_next_action);
+            obj.field_str("next_action", refusal.next_action());
+            if let Some(detail) = next_action_detail {
+                obj.field_str("next_action_detail", detail);
+            }
             obj.field_object("evidence", |ev| {
                 write_evidence_map(ev, refusal_evidence_statuses(refusal.field));
             });
@@ -587,8 +592,8 @@ pub(crate) fn format_verify_refusal_with_next_action_styled(
         if let Some(path) = &path_text {
             let _ = write!(message, " (path: {path})");
         }
-        if let Some(hint) = next_action_override {
-            let _ = write!(message, " ({hint})");
+        if let Some(detail) = next_action_detail {
+            let _ = write!(message, " ({detail})");
         }
         return pqvcs_kernel::json::error_envelope_stream(
             json::SCHEMA,
@@ -616,7 +621,7 @@ pub(crate) fn format_verify_refusal_with_next_action_styled(
         out,
         "{} {}",
         style.header("next action:"),
-        next_action_override.unwrap_or_else(|| human_refusal_next_action(refusal)),
+        next_action_detail.unwrap_or_else(|| human_refusal_next_action(refusal)),
     );
     out
 }
