@@ -9,7 +9,7 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
   - `codeql-rust-target-<os>-<arch>-*`
   - `action-build`: `ord-verify-proof-build-<os>-<arch>-*`,
     `ord-verify-proof-target-<os>-<arch>-*`, `pqvcs-sign-build-<os>-<arch>-*`,
-    and `pqvcs-build-firewall-<os>-<arch>-*`
+    `pqvcs-sign-target-<os>-<arch>-*`, and `pqvcs-build-firewall-<os>-<arch>-*`
   - `cargo-deny-advisory-db-<os>-<arch>-*`
   - `sentry-sidecar`: `sentry-sidecar-target-<os>-<arch>-*` and
     `sentry-sidecar-cargo-registry-<os>-<arch>-*`
@@ -107,7 +107,7 @@ V0_RUST_KEY_RE = re.compile(
 CARGO_REGISTRY_PACKED_KEY_RE = re.compile(r"^(cargo-registry-packed-[^-]+-[^-]+)-")
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
 ACTION_BUILD_KEY_RE = re.compile(
-    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-build-firewall)-[^-]+-[^-]+)-"
+    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-"
 )
 ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
 SENTRY_SIDECAR_KEY_RE = re.compile(
@@ -226,6 +226,7 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
             "ord-verify-proof-target-",
             "pqvcs-sign-build-",
             "pqvcs-sign-deps-",
+            "pqvcs-sign-target-",
             "pqvcs-build-firewall-",
         )
     ):
