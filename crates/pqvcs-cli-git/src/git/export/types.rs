@@ -7,12 +7,34 @@ use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::{ForeignEntry, GitId, GitObjectType, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind, TreeEntry};
+use pqvcs_kernel::KernelError;
 
 use super::super::import::tree_budget::TreeBudgetCache;
 use super::super::index::dirc::StatFields;
 use super::super::index::ResetTarget;
 use super::super::objects::GitTreeEntry;
 use super::super::refs::{GitState, RefUpdate};
+
+#[derive(Debug)]
+#[doc(hidden)]
+pub enum BuildError {
+    Cli(CliError),
+    Missing(String),
+}
+
+impl From<CliError> for BuildError {
+    fn from(error: CliError) -> Self {
+        match error {
+            CliError::Kernel(KernelError::NotFound(id)) => Self::Missing(format!(
+                "ord object {} is missing",
+                hex::encode(id.digest())
+            )),
+            other => Self::Cli(other),
+        }
+    }
+}
+
+pub(super) type BuildResult<T> = Result<T, BuildError>;
 
 pub(super) struct PendingClean {
     pub(super) path: Vec<u8>,
