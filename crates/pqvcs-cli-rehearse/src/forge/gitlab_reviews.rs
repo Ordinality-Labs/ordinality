@@ -4,8 +4,8 @@ use pqvcs_kernel::json::JsonValue as Value;
 
 use crate::error::CliError;
 use crate::forge::{
-    parse_forge_json, CheckStatus, ForgeTarget, InlineComment, InlineThread, ResolveThreadRequest,
-    ReviewEntry, ReviewFeedback, ThreadReplyRequest, TopLevelComment,
+    parse_forge_json, ForgeTarget, InlineComment, InlineThread, ResolveThreadRequest, ReviewEntry,
+    ReviewFeedback, ThreadReplyRequest, TopLevelComment,
 };
 
 pub(crate) fn build_approvals_api_args(target: &ForgeTarget, number: u64) -> Vec<String> {
@@ -34,9 +34,11 @@ pub(crate) fn build_discussions_api_args(target: &ForgeTarget, number: u64) -> V
     args
 }
 
-pub(crate) fn build_reply_thread_args(
+pub(crate) fn build_discussion_reply_args(
     target: &ForgeTarget,
-    request: &ThreadReplyRequest,
+    number: u64,
+    discussion_id: &str,
+    body: &str,
 ) -> Vec<String> {
     let mut args = vec!["api".to_owned()];
     if let Some(host) = target.host.as_deref() {
@@ -46,13 +48,41 @@ pub(crate) fn build_reply_thread_args(
     let encoded_repo = target.repo.replace('/', "%2F");
     args.extend([
         format!(
-            "projects/{encoded_repo}/merge_requests/{}/discussions/{}/notes",
-            request.number, request.thread_id
+            "projects/{encoded_repo}/merge_requests/{number}/discussions/{discussion_id}/notes"
         ),
         "--method".to_owned(),
         "POST".to_owned(),
         "-f".to_owned(),
-        format!("body={}", request.body),
+        format!("body={body}"),
+    ]);
+    args
+}
+
+pub(crate) fn build_reply_thread_args(
+    target: &ForgeTarget,
+    request: &ThreadReplyRequest,
+) -> Vec<String> {
+    build_discussion_reply_args(target, request.number, &request.thread_id, &request.body)
+}
+
+pub(crate) fn build_discussion_resolve_args(
+    target: &ForgeTarget,
+    number: u64,
+    discussion_id: &str,
+    resolved: bool,
+) -> Vec<String> {
+    let mut args = vec!["api".to_owned()];
+    if let Some(host) = target.host.as_deref() {
+        args.push("--hostname".to_owned());
+        args.push(host.to_owned());
+    }
+    let encoded_repo = target.repo.replace('/', "%2F");
+    args.extend([
+        format!("projects/{encoded_repo}/merge_requests/{number}/discussions/{discussion_id}"),
+        "--method".to_owned(),
+        "PUT".to_owned(),
+        "-F".to_owned(),
+        format!("resolved={resolved}"),
     ]);
     args
 }
@@ -61,24 +91,7 @@ pub(crate) fn build_resolve_thread_args(
     target: &ForgeTarget,
     request: &ResolveThreadRequest,
 ) -> Vec<String> {
-    let mut args = vec!["api".to_owned()];
-    if let Some(host) = target.host.as_deref() {
-        args.push("--hostname".to_owned());
-        args.push(host.to_owned());
-    }
-    let encoded_repo = target.repo.replace('/', "%2F");
-    let resolved_value = if request.resolved { "true" } else { "false" };
-    args.extend([
-        format!(
-            "projects/{encoded_repo}/merge_requests/{}/discussions/{}",
-            request.number, request.thread_id
-        ),
-        "--method".to_owned(),
-        "PUT".to_owned(),
-        "-F".to_owned(),
-        format!("resolved={resolved_value}"),
-    ]);
-    args
+    build_discussion_resolve_args(target, request.number, &request.thread_id, request.resolved)
 }
 
 pub(crate) fn build_job_trace_args(target: &ForgeTarget, job_id: &str) -> Vec<String> {
@@ -91,7 +104,6 @@ pub(crate) fn build_job_trace_args(target: &ForgeTarget, job_id: &str) -> Vec<St
     args.push(format!("projects/{encoded_repo}/jobs/{job_id}/trace"));
     args
 }
-
 pub(crate) fn parse_gitlab_reviews(
     approvals_stdout: &str,
     discussions_stdout: &str,
@@ -316,89 +328,4 @@ pub(crate) fn extract_gitlab_job_id_from_url(url: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn normalize_gitlab_check_bucket(status: &str) -> String {
-    match status.to_ascii_lowercase().as_str() {
-        "success" | "passed" | "manual" => "pass".to_owned(),
-        "failed" | "error" => "fail".to_owned(),
-        "skipped" => "skipping".to_owned(),
-        "canceled" | "cancelled" => "cancel".to_owned(),
-        _ => "pending".to_owned(),
-    }
-}
-
-pub(crate) fn parse_mr_checks_json(stdout: &str) -> Result<Vec<CheckStatus>, CliError> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let value = parse_forge_json(trimmed)?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| CliError::Forge("glab mr view JSON was not an object".to_owned()))?;
-    let pipeline = obj
-        .get("head_pipeline")
-        .or_else(|| obj.get("pipeline"))
-        .and_then(Value::as_object);
-    let Some(pipeline) = pipeline else {
-        return Ok(Vec::new());
-    };
-
-    let pipeline_id = extract_gitlab_id(pipeline);
-    if let Some(jobs) = pipeline.get("jobs").and_then(Value::as_array)
-        && !jobs.is_empty()
-    {
-        let mut checks = Vec::with_capacity(jobs.len());
-        for job in jobs {
-            let Some(job_obj) = job.as_object() else {
-                continue;
-            };
-            let raw_state = job_obj
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            let url = job_obj
-                .get("web_url")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let job_id =
-                extract_gitlab_id(job_obj).or_else(|| extract_gitlab_job_id_from_url(&url));
-            checks.push(CheckStatus {
-                name: job_obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("job")
-                    .to_owned(),
-                state: raw_state.to_ascii_uppercase(),
-                bucket: normalize_gitlab_check_bucket(raw_state),
-                url,
-                job_id,
-                run_id: pipeline_id.clone(),
-            });
-        }
-        return Ok(checks);
-    }
-
-    let raw_state = pipeline
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let name = match pipeline.get("id").and_then(Value::as_u64) {
-        Some(id) => format!("pipeline #{id}"),
-        None => "pipeline".to_owned(),
-    };
-    Ok(vec![CheckStatus {
-        name,
-        state: raw_state.to_ascii_uppercase(),
-        bucket: normalize_gitlab_check_bucket(raw_state),
-        url: pipeline
-            .get("web_url")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        job_id: None,
-        run_id: pipeline_id,
-    }])
 }

@@ -322,6 +322,10 @@ pub(crate) fn parse_pr_checks(stdout: &str) -> Result<Vec<CheckStatus>, CliError
                 url,
                 job_id,
                 run_id,
+                required: obj
+                    .get("required")
+                    .or_else(|| obj.get("isRequired"))
+                    .and_then(Value::as_bool),
             });
         }
         return Ok(checks);
@@ -360,6 +364,7 @@ pub(crate) fn parse_pr_checks(stdout: &str) -> Result<Vec<CheckStatus>, CliError
                 url,
                 job_id,
                 run_id,
+                required: None,
             });
         }
     }

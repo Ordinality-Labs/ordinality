@@ -9,21 +9,20 @@ use super::render::{
     sanitize_multiline_comment, style_review_decision, style_review_state_badge,
     style_thread_status_badge,
 };
+use super::resolve::resolve_pr_number;
 use super::{resolve_target_releasing_lock, ForgeOverrideArgs, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::forge::{
-    adapter_for, validate_pr_number, InlineThread, ReviewEntry, ReviewFeedback, TopLevelComment,
-};
+use crate::forge::{adapter_for, InlineThread, ReviewEntry, ReviewFeedback, TopLevelComment};
 use crate::json::{self, Json};
 use crate::term::Style;
 
 /// Arguments of `ord pr comments`.
 #[derive(Debug, Args)]
 pub struct PrCommentsArgs {
-    /// Pull request or merge request number.
+    /// Pull request or merge request number (inferred from current branch when omitted).
     #[arg(value_name = "NUMBER")]
-    pub number: u64,
+    pub number: Option<u64>,
     /// Show only unresolved inline review threads.
     #[arg(long)]
     pub unresolved: bool,
@@ -33,17 +32,17 @@ pub struct PrCommentsArgs {
 }
 
 pub(super) fn comments(args: &PrCommentsArgs, ctx: &RunContext) -> Result<(), CliError> {
-    validate_pr_number(args.number)?;
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
-    let feedback = adapter.reviews(&target, args.number)?;
+    let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
+    let feedback = adapter.reviews(&target, number)?;
 
     if ctx.is_json() {
         let mut fields = vec![
             ("forge", Json::text(target.kind.as_str())),
             ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(args.number)),
+            ("number", Json::Number(number)),
             ("unresolved_only", Json::Bool(args.unresolved)),
         ];
         fields.extend(reviews_json_fields(&feedback, args.unresolved));
@@ -57,7 +56,7 @@ pub(super) fn comments(args: &PrCommentsArgs, ctx: &RunContext) -> Result<(), Cl
             style.header(&format!(
                 "{} #{} review feedback ({}):",
                 target.kind.short_label(),
-                args.number,
+                number,
                 escape(target.repo_arg().as_bytes())
             ))
         );
@@ -160,11 +159,18 @@ pub(super) fn append_reviews_human(
                 None => style.path(&path),
             };
             let status_badge = style_thread_status_badge(style, thread.is_resolved);
-            let id_suffix = match thread.id.as_deref().filter(|s| !s.is_empty()) {
-                Some(id) => format!(" (thread: {})", escape(id.as_bytes())),
-                None => String::new(),
-            };
-            let _ = writeln!(out, "  {loc} {status_badge}{id_suffix}");
+            match thread.id.as_deref().filter(|s| !s.is_empty()) {
+                Some(id) => {
+                    let _ = writeln!(
+                        out,
+                        "  {loc} {status_badge} {}",
+                        style.dim(&format!("(id: {})", escape(id.as_bytes())))
+                    );
+                }
+                None => {
+                    let _ = writeln!(out, "  {loc} {status_badge}");
+                }
+            }
             for comment in &thread.comments {
                 let author = style_author(style, &comment.author);
                 let _ = write!(out, "    {author}: ");

@@ -11,6 +11,7 @@ use pqvcs_cli_engine::commands::{open_index_read_only, RunContext};
 use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_remote_trunk};
 
 use super::render::{sanitize_multiline, style_check_badge, style_pr_id};
+use super::resolve::resolve_pr_number;
 use super::stack::{collect_ordered_stack, StackEntry};
 use super::stack_status::CheckBucketSummary;
 use super::sync::select_best_pr;
@@ -20,8 +21,7 @@ use crate::error::CliError;
 use crate::forge::parallel::{run_bounded_parallel, DEFAULT_FORGE_CONCURRENCY};
 use crate::forge::remote::resolve_from_git;
 use crate::forge::{
-    adapter_for, validate_branch_name, validate_pr_number, validate_remote_name, CheckStatus,
-    ForgeAdapter, ForgeTarget,
+    adapter_for, validate_branch_name, validate_remote_name, CheckStatus, ForgeAdapter, ForgeTarget,
 };
 use crate::git::binary::Git;
 use crate::json::{self, Json};
@@ -45,12 +45,8 @@ pub(crate) const CHECKS_TIMEOUT_EXIT_CODE: u8 = 124;
 /// Arguments of `ord pr checks`.
 #[derive(Debug, Args)]
 pub struct PrChecksArgs {
-    /// Pull request or merge request number (required unless `--stack` is passed).
-    #[arg(
-        value_name = "NUMBER",
-        required_unless_present = "stack",
-        conflicts_with = "stack"
-    )]
+    /// Pull request or merge request number (inferred from current branch when omitted; conflicts with `--stack`).
+    #[arg(value_name = "NUMBER", conflicts_with = "stack")]
     pub number: Option<u64>,
     /// Aggregate CI checks for every branch in the local stack in bottom-to-top order.
     #[arg(long, conflicts_with = "number")]
@@ -67,6 +63,12 @@ pub struct PrChecksArgs {
     /// Maximum wait time in seconds when `--watch` is enabled (default 1800s).
     #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WATCH_TIMEOUT_SECS)]
     pub timeout: u64,
+    /// Stop watching immediately as soon as any check fails (used with `--watch`).
+    #[arg(long)]
+    pub fail_fast: bool,
+    /// Only show and evaluate required checks.
+    #[arg(long)]
+    pub required: bool,
     /// Fetch bounded failure logs for checks in the `fail` bucket.
     #[arg(long)]
     pub failed_logs: bool,
@@ -163,15 +165,13 @@ pub(crate) fn truncate_log_output(raw: &str, max_bytes: usize) -> BoundedLog {
 }
 
 fn checks_single(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let number = args.number.ok_or_else(|| {
-        CliError::Forge("pass a pull/merge request <NUMBER> or --stack".to_owned())
-    })?;
-    validate_pr_number(number)?;
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
+    let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
 
-    let (items, watch_outcome) = poll_until_settled(args, || adapter.checks(&target, number))?;
+    let (items, watch_outcome) =
+        poll_until_settled(args, || adapter.checks(&target, number, args.required))?;
     let summary = CheckBucketSummary::from_checks(&items);
     let enriched = attach_failed_logs(
         adapter.as_ref(),
@@ -279,7 +279,7 @@ fn checks_stack(args: &PrChecksArgs, ctx: &RunContext) -> Result<(), CliError> {
             let Some(number) = *num_opt else {
                 return Ok(Vec::new());
             };
-            adapter.checks(&target, number)
+            adapter.checks(&target, number, args.required)
         })
     })?;
 
@@ -435,8 +435,9 @@ where
                 },
             ));
         }
+        let has_failed = items.iter().any(is_failed_check_bucket);
         let has_pending = items.iter().any(|c| c.bucket == "pending");
-        if !has_pending {
+        if (args.fail_fast && has_failed) || !has_pending {
             return Ok((
                 items,
                 WatchOutcome {
@@ -487,10 +488,13 @@ where
                 },
             ));
         }
+        let has_failed = all_items
+            .iter()
+            .any(|list| list.iter().any(is_failed_check_bucket));
         let has_pending = all_items
             .iter()
             .any(|list| list.iter().any(|c| c.bucket == "pending"));
-        if !has_pending {
+        if (args.fail_fast && has_failed) || !has_pending {
             return Ok((
                 all_items,
                 WatchOutcome {
@@ -514,6 +518,13 @@ where
         let remaining = timeout.saturating_sub(elapsed);
         thread::sleep(interval.min(remaining));
     }
+}
+
+fn is_failed_check_bucket(check: &CheckStatus) -> bool {
+    matches!(
+        check.bucket.trim().to_ascii_lowercase().as_str(),
+        "fail" | "failed" | "failure" | "error" | "timed_out" | "action_required" | "cancel"
+    )
 }
 
 fn attach_failed_logs(

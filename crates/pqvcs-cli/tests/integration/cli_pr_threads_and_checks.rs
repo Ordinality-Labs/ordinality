@@ -83,7 +83,7 @@ exit 1
             .unwrap();
         assert!(gh_human_out.status.success(), "{gh_human_out:?}");
         let gh_human = stdout(&gh_human_out);
-        assert!(gh_human.contains("(thread: PRRT_kwDO_abc)"), "{gh_human}");
+        assert!(gh_human.contains("(id: PRRT_kwDO_abc)"), "{gh_human}");
 
         // GitLab
         let gl_ord =
@@ -126,7 +126,7 @@ exit 1
             .unwrap();
         assert!(gl_human_out.status.success(), "{gl_human_out:?}");
         let gl_human = stdout(&gl_human_out);
-        assert!(gl_human.contains("(thread: disc-abc123)"), "{gl_human}");
+        assert!(gl_human.contains("(id: disc-abc123)"), "{gl_human}");
     }
 
     #[test]

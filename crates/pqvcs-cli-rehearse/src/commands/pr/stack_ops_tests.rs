@@ -29,6 +29,7 @@ fn check(name: &str, bucket: &str) -> CheckStatus {
         url: String::new(),
         job_id: None,
         run_id: None,
+        required: None,
     }
 }
 
