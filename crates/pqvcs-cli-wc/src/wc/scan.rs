@@ -556,8 +556,7 @@ use batch::PendingSmallFile;
 use batch::SMALL_BATCH_MAX_FILES;
 use input::{ScanInput, ScopeMatch};
 use paths::{
-    ancestors, folded_path_key, has_key_under, keys_under, os_bytes, resolve_include_path,
-    shown_path,
+    ancestors, folded_path_key, has_key_under, keys_under, resolve_include_path, shown_path,
 };
 #[cfg(test)]
 use paths::{iter_under, under};

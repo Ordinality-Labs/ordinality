@@ -77,6 +77,9 @@ class FileSizeRatchetTests(unittest.TestCase):
         return returncode, stdout_buf.getvalue(), stderr_buf.getvalue()
 
     def test_repo_tree_passes_ratchet_with_check_slack(self) -> None:
+        self.assertEqual(self.mod.DEFAULT_MAX_LINES, 800)
+        baseline_max, _, _, _ = self.mod.load_baseline(self.mod.DEFAULT_BASELINE)
+        self.assertEqual(baseline_max, 800)
         rc, stdout, stderr = self._run_cli(["--check-slack"])
         self.assertEqual(
             rc,
@@ -89,6 +92,9 @@ class FileSizeRatchetTests(unittest.TestCase):
 
     def test_classify_source_categories(self) -> None:
         self.assertEqual(self.mod.classify_source("crates/demo/src/lib.rs"), "production")
+        self.assertEqual(self.mod.classify_source("crates/demo/build.rs"), "production")
+        self.assertEqual(self.mod.classify_source("crates/demo/examples/bench.rs"), "production")
+        self.assertEqual(self.mod.classify_source("crates/demo/benches/perf.rs"), "production")
         self.assertEqual(self.mod.classify_source("scripts/tool.py"), "production")
         self.assertEqual(self.mod.classify_source("docs/m4/reader.py"), "production")
 
@@ -99,11 +105,8 @@ class FileSizeRatchetTests(unittest.TestCase):
         self.assertEqual(self.mod.classify_source("scripts/automation/test_big.py"), "test")
         self.assertEqual(self.mod.classify_source("docs/m5/contract_test.py"), "test")
 
-        self.assertEqual(self.mod.DEFAULT_MAX_LINES, 800)
-        self.assertEqual(self.mod.classify_source("crates/demo/build.rs"), "production")
-        self.assertEqual(self.mod.classify_source("crates/demo/examples/bench.rs"), "production")
-        self.assertEqual(self.mod.classify_source("crates/demo/benches/perf.rs"), "production")
         self.assertIsNone(self.mod.classify_source("crates/demo/other.rs"))
+        self.assertIsNone(self.mod.classify_source("crates/demo/misc/helper.rs"))
         self.assertIsNone(self.mod.classify_source("README.md"))
         self.assertIsNone(self.mod.classify_source("docs/m2/README.md"))
 
@@ -112,10 +115,10 @@ class FileSizeRatchetTests(unittest.TestCase):
         self.assertEqual(self.mod.classify_source("scripts/check.ps1"), "production")
         self.assertEqual(self.mod.classify_source("scripts/experiment-2/lib.sh"), "production")
         self.assertEqual(self.mod.classify_source("docs/prototypes/app.js"), "production")
-        self.assertEqual(self.mod.classify_source("docs/prototypes/app.mjs"), "production")
-        self.assertEqual(self.mod.classify_source("docs/prototypes/app.cjs"), "production")
-        self.assertEqual(self.mod.classify_source("docs/prototypes/app.jsx"), "production")
-        self.assertEqual(self.mod.classify_source("docs/prototypes/app.tsx"), "production")
+        self.assertEqual(self.mod.classify_source("docs/prototypes/worker.mjs"), "production")
+        self.assertEqual(self.mod.classify_source("docs/prototypes/config.cjs"), "production")
+        self.assertEqual(self.mod.classify_source("docs/prototypes/view.jsx"), "production")
+        self.assertEqual(self.mod.classify_source("docs/prototypes/view.tsx"), "production")
         self.assertEqual(self.mod.classify_source("docs/prototypes/styles.css"), "production")
         self.assertEqual(self.mod.classify_source("docs/prototypes/index.html"), "production")
         self.assertEqual(self.mod.classify_source(".opencode/plugin/entire.ts"), "production")
@@ -128,9 +131,9 @@ class FileSizeRatchetTests(unittest.TestCase):
         self.assertEqual(
             self.mod.classify_source("editors/vscode/test/extensionRuntime.test.mjs"), "test"
         )
-        self.assertEqual(self.mod.classify_source("editors/vscode/test/helper.spec.cjs"), "test")
-        self.assertEqual(self.mod.classify_source("docs/prototypes/app.test.jsx"), "test")
-        self.assertEqual(self.mod.classify_source("docs/prototypes/app.spec.tsx"), "test")
+        self.assertEqual(self.mod.classify_source("editors/vscode/test/util.test.cjs"), "test")
+        self.assertEqual(self.mod.classify_source("docs/prototypes/view.test.jsx"), "test")
+        self.assertEqual(self.mod.classify_source("docs/prototypes/view.spec.tsx"), "test")
         self.assertEqual(self.mod.classify_source(".opencode/plugin/entire.spec.ts"), "test")
 
         self.assertIsNone(self.mod.classify_source("crates/demo/script.sh"))
@@ -142,15 +145,20 @@ class FileSizeRatchetTests(unittest.TestCase):
         self.assertEqual(
             self.mod.classify_source("sidecars/sentry-telemetry/src/telemetry.rs"), "production"
         )
+        self.assertEqual(self.mod.classify_source("sidecars/ord-tui/build.rs"), "production")
+        self.assertEqual(
+            self.mod.classify_source("sidecars/ord-tui/examples/demo.rs"), "production"
+        )
+        self.assertEqual(
+            self.mod.classify_source("sidecars/ord-tui/benches/render.rs"), "production"
+        )
         self.assertEqual(self.mod.classify_source("sidecars/ord-tui/src/app/tests.rs"), "test")
         self.assertEqual(self.mod.classify_source("sidecars/ord-tui/src/ui_tests.rs"), "test")
         self.assertEqual(
             self.mod.classify_source("sidecars/ord-tui/src/ui/tests/helper.rs"), "test"
         )
         self.assertEqual(self.mod.classify_source("sidecars/ord-tui/tests/integration.rs"), "test")
-        self.assertEqual(self.mod.classify_source("sidecars/ord-tui/build.rs"), "production")
-        self.assertEqual(self.mod.classify_source("sidecars/ord-tui/examples/demo.rs"), "production")
-        self.assertEqual(self.mod.classify_source("sidecars/ord-tui/benches/perf.rs"), "production")
+        self.assertIsNone(self.mod.classify_source("sidecars/ord-tui/other.rs"))
 
         self.assertEqual(
             self.mod.classify_source("editors/vscode/src/providers.ts"), "production"
@@ -261,27 +269,29 @@ class FileSizeRatchetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             baseline = self._write_baseline(root, {}, {})
+            self._write_lines(root / "crates" / "demo" / "src" / "within_limit.rs", 800)
             self._write_lines(root / "crates" / "demo" / "src" / "oversized.rs", 801)
-            self._write_lines(root / "crates" / "demo" / "examples" / "oversized.rs", 801)
-            self._write_lines(root / "crates" / "demo" / "benches" / "oversized.rs", 801)
+            self._write_lines(root / "crates" / "demo" / "examples" / "bench.rs", 801)
+            self._write_lines(root / "crates" / "demo" / "benches" / "perf.rs", 801)
             self._write_lines(root / "crates" / "demo" / "build.rs", 801)
             self._write_lines(root / "scripts" / "oversized.py", 801)
             self._write_lines(
-                root / "editors" / "vscode" / "test" / "oversized.test.mjs", 801
+                root / "editors" / "vscode" / "test" / "extensionRuntime.test.mjs", 801
             )
 
             res = self.mod.check_ratchet(root, baseline)
-            self.assertEqual(res.prod_checked, 5)
+            self.assertEqual(res.prod_checked, 6)
             self.assertEqual(res.test_checked, 1)
             self.assertEqual(len(res.violations), 6)
             joined = "\n".join(res.violations)
+            self.assertNotIn("within_limit.rs", joined)
             for rel in (
                 "crates/demo/src/oversized.rs",
-                "crates/demo/examples/oversized.rs",
-                "crates/demo/benches/oversized.rs",
+                "crates/demo/examples/bench.rs",
+                "crates/demo/benches/perf.rs",
                 "crates/demo/build.rs",
                 "scripts/oversized.py",
-                "editors/vscode/test/oversized.test.mjs",
+                "editors/vscode/test/extensionRuntime.test.mjs",
             ):
                 self.assertIn(f"{rel}: 801 lines exceeds the 800-line limit", joined)
 
@@ -844,15 +854,18 @@ class FileSizeRatchetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             tracked_files = [
-                "crates/alpha/build.rs",
                 "crates/alpha/src/lib.rs",
                 "crates/alpha/src/nested/mod.rs",
                 "crates/alpha/src/nested/tests.rs",
                 "crates/alpha/tests/integration.rs",
+                "crates/alpha/build.rs",
+                "crates/alpha/examples/demo.rs",
+                "crates/alpha/benches/perf.rs",
                 "sidecars/tui/src/ui.rs",
                 "scripts/tool.py",
                 "scripts/automation/test_tool.py",
                 "docs/prototypes/app.js",
+                "editors/vscode/test/extensionRuntime.test.mjs",
                 ".opencode/plugin/entire.ts",
             ]
             ignored_files = [

@@ -19,10 +19,10 @@ Fails when:
 
 Tracked source files covered:
   - Production files:
-      * Rust files under `{crates,sidecars}/*/{src,examples,benches}/**/*.rs`
-        and crate-level `{crates,sidecars}/*/build.rs`, excluding dedicated
-        test files (`tests.rs`, `*_tests.rs`, or files inside any `tests/`
-        directory).
+      * Rust files under `crates/*/{src,examples,benches}/**/*.rs`,
+        `sidecars/*/{src,examples,benches}/**/*.rs`, and crate/sidecar-level
+        `{crates,sidecars}/*/build.rs` excluding dedicated test files
+        (`tests.rs`, `*_tests.rs`, or files inside any `tests/` directory).
       * Python files under `scripts/`, `docs/`, `.opencode/`, `editors/`,
         `infra/`, and `actions/` excluding unit test files (`test_*.py` or
         `*_test.py`).
