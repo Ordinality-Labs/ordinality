@@ -116,6 +116,10 @@ const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
         "mutates device/trust keystores during key export, trust, rotate, and revoke tests",
     ),
     (
+        "cli_key_prefix.rs",
+        "mutates device/trust keystores during key prefix label, trust, untrust, and revoke tests",
+    ),
+    (
         "cli_recovery_bugreport.rs",
         "verifies `ORD_KEY_DIR` redaction in bugreport output",
     ),
@@ -139,6 +143,10 @@ const WORKFLOW_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
     (
         "cli_integrate.rs",
         "interactive merge TTY abort test with isolated harness directory",
+    ),
+    (
+        "cli_pr_trust.rs",
+        "tests `ord pr check` signer trust-gating with an isolated device keystore",
     ),
     (
         "cli_rebase_splice_interactive.rs",
