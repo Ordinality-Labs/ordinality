@@ -282,6 +282,185 @@
     };
   }
 
+  var overlayStack = [];
+  var overlayKeydownBound = false;
+
+  function moveFocusWithFallback(target) {
+    if (!target) {
+      return null;
+    }
+    if (global.OrdFocusManager && typeof global.OrdFocusManager.moveFocusSafely === 'function') {
+      var moved = global.OrdFocusManager.moveFocusSafely([target]);
+      if (moved) {
+        return moved;
+      }
+    }
+    if (typeof target.focus === 'function') {
+      try {
+        target.focus();
+        return target;
+      } catch (_err) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function findOverlayIndex(id) {
+    for (var i = 0; i < overlayStack.length; i += 1) {
+      if (overlayStack[i].id === id) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function removeOverlay(id) {
+    var idx = findOverlayIndex(id);
+    if (idx !== -1) {
+      overlayStack.splice(idx, 1);
+      return true;
+    }
+    return false;
+  }
+
+  function handleOverlayEscape(event) {
+    if (event.key !== 'Escape' || overlayStack.length === 0) {
+      return;
+    }
+    for (var i = overlayStack.length - 1; i >= 0; i -= 1) {
+      var entry = overlayStack[i];
+      var currentlyOpen = typeof entry.isOpen === 'function' ? Boolean(entry.isOpen()) : true;
+      if (!currentlyOpen) {
+        overlayStack.splice(i, 1);
+        continue;
+      }
+      event.preventDefault();
+      if (typeof event.stopImmediatePropagation === 'function') {
+        event.stopImmediatePropagation();
+      }
+      overlayStack.splice(i, 1);
+      var doc = global.document;
+      var activeEl = doc ? doc.activeElement : null;
+      var panelEl = resolveElement(entry.panel);
+      var returnFocusEl = resolveElement(entry.returnFocusEl);
+      var wasFocusInside = Boolean(panelEl && activeEl && panelEl.contains(activeEl));
+      var shouldRestore =
+        entry.restoreFocus === 'always' ||
+        (entry.restoreFocus !== false && (!panelEl || wasFocusInside));
+      if (typeof entry.close === 'function') {
+        entry.close({ reason: 'escape', restoreFocus: shouldRestore });
+      }
+      if (shouldRestore && returnFocusEl) {
+        moveFocusWithFallback(returnFocusEl);
+      }
+      return;
+    }
+  }
+
+  function ensureOverlayEscapeListener() {
+    if (overlayKeydownBound || !global.document) {
+      return;
+    }
+    global.document.addEventListener('keydown', handleOverlayEscape);
+    overlayKeydownBound = true;
+  }
+
+  function pushOverlay(entry) {
+    if (!entry || !entry.id) {
+      return null;
+    }
+    ensureOverlayEscapeListener();
+    removeOverlay(entry.id);
+    overlayStack.push(entry);
+    return entry;
+  }
+
+  function syncOverlay(id, isOpen, entry) {
+    if (!id) {
+      return false;
+    }
+    if (isOpen) {
+      var opts = entry ? Object.assign({ id: id }, entry) : { id: id };
+      pushOverlay(opts);
+      return true;
+    }
+    return removeOverlay(id);
+  }
+
+  function bindDetailsOverlay(detailsEl, summaryEl, closeFn, overlayId) {
+    var details = resolveElement(detailsEl);
+    var summary = resolveElement(summaryEl);
+    if (!details) {
+      return null;
+    }
+    var id = typeof overlayId === 'string' && overlayId ? overlayId : details.id || 'details-overlay';
+    function entry() {
+      return {
+        panel: details,
+        returnFocusEl: summary,
+        isOpen: function () {
+          return Boolean(details.open);
+        },
+        close: function () {
+          if (typeof closeFn === 'function') {
+            closeFn(false);
+          } else {
+            details.open = false;
+          }
+        },
+      };
+    }
+    function syncNow() {
+      syncOverlay(id, Boolean(details.open), entry());
+    }
+    function onSummaryClick() {
+      if (typeof Promise === 'function') {
+        Promise.resolve().then(syncNow);
+      } else {
+        setTimeout(syncNow, 0);
+      }
+    }
+    function onFocusIn() {
+      if (details.open && findOverlayIndex(id) === -1) {
+        syncNow();
+      }
+    }
+    details.addEventListener('toggle', syncNow);
+    details.addEventListener('focusin', onFocusIn);
+    if (summary) {
+      summary.addEventListener('click', onSummaryClick);
+    }
+    if (details.open) {
+      syncNow();
+    }
+    return {
+      remove: function () {
+        details.removeEventListener('toggle', syncNow);
+        details.removeEventListener('focusin', onFocusIn);
+        if (summary) {
+          summary.removeEventListener('click', onSummaryClick);
+        }
+        removeOverlay(id);
+      },
+    };
+  }
+
+  function getOverlayStack() {
+    return overlayStack.map(function (entry) {
+      return entry.id;
+    });
+  }
+
+  function dispatchOverlayClose(id) {
+    if (!global.document || typeof global.CustomEvent !== 'function') {
+      return;
+    }
+    global.document.dispatchEvent(
+      new global.CustomEvent('ord:overlay-close', { detail: { id: id } })
+    );
+  }
+
   function bindMobileNavDrawer(options) {
     var opts = options || {};
     var trigger = resolveElement(opts.trigger);
@@ -291,6 +470,7 @@
     var desktopAnchor = resolveElement(opts.desktopAnchor);
     var desktopParent = desktopAnchor ? desktopAnchor.parentNode : null;
     var setOverlayOpen = opts.setOverlayOpen;
+    var overlayId = typeof opts.overlayId === 'string' && opts.overlayId ? opts.overlayId : 'mobile-nav-drawer';
     var desktopBreakpoint =
       typeof opts.desktopBreakpoint === 'number' && opts.desktopBreakpoint > 0
         ? opts.desktopBreakpoint
@@ -308,9 +488,18 @@
     }
     function open() {
       setOverlayOpen(panel, trigger, true, { initialFocusEl: initialFocusEl });
+      pushOverlay({
+        id: overlayId,
+        panel: panel,
+        returnFocusEl: trigger,
+        isOpen: isOpen,
+        close: close,
+      });
     }
     function close() {
+      removeOverlay(overlayId);
       if (!isOpen()) return;
+      dispatchOverlayClose(overlayId);
       setOverlayOpen(panel, trigger, false);
     }
     function closeNestedOverlays(container) {
@@ -422,6 +611,11 @@
     syncRangeValueText: syncRangeValueText,
     bindStickyMobileMenu: bindStickyMobileMenu,
     bindMobileNavDrawer: bindMobileNavDrawer,
+    pushOverlay: pushOverlay,
+    removeOverlay: removeOverlay,
+    syncOverlay: syncOverlay,
+    bindDetailsOverlay: bindDetailsOverlay,
+    getOverlayStack: getOverlayStack,
     diffLineStatusLabel: diffLineStatusLabel,
   };
 })(window);

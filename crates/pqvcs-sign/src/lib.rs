@@ -44,6 +44,7 @@ pub(crate) mod setup_ci;
 pub mod sign;
 pub(crate) mod sign_plan;
 pub(crate) mod sshsig;
+pub(crate) mod style;
 pub mod tlog;
 pub(crate) mod verify;
 pub(crate) mod verify_output;

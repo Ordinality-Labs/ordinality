@@ -706,10 +706,15 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
     fi
 
     if [[ "$can_diff" == true ]]; then
+        is_shallow=false
+        if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
+            is_shallow=true
+        fi
+
         if [[ "${EVENT_NAME:-}" == "pull_request" ]]; then
             changed="$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" 2>/dev/null || true)"
         else
-            if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if [[ "$is_shallow" != true ]] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
                 if git remote get-url origin >/dev/null 2>&1; then
                     git fetch --no-tags --filter=blob:none origin "$BASE_SHA" >/dev/null 2>&1 || true
                 fi
@@ -717,7 +722,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
             if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
                 if git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA" 2>/dev/null; then
                     changed="$(git diff --name-only --no-renames "$BASE_SHA..$HEAD_SHA" 2>/dev/null || true)"
-                elif [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" != "true" ]]; then
+                elif [[ "$is_shallow" != true ]]; then
                     can_diff=false
                 fi
             fi
@@ -727,6 +732,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         # Ask GitHub for the comparison between the event's exact base and head commits;
         # unlike the pull-request files endpoint, this cannot drift to a newer head on rerun.
         compare_truncated=false
+        compare_failed=false
         if [[ "$can_diff" == true && -z "$changed" ]]; then
             if [[ -n "$repo" ]] && command -v gh >/dev/null 2>&1; then
                 if [[ "${EVENT_NAME:-}" == "push" ]]; then
@@ -734,20 +740,26 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
                 else
                     compare_jq='.files[] | [(.filename // ""), (.previous_filename // "")] | @tsv'
                 fi
-                if api_rows="$(gh api "repos/${repo}/compare/${BASE_SHA}...${HEAD_SHA}" --jq "$compare_jq" 2>/dev/null)" && [[ -n "$api_rows" ]]; then
-                    file_count="$(printf '%s\n' "$api_rows" | grep -c . || true)"
-                    # The compare endpoint truncates its file list at 300 entries.
-                    # Fall back to an on-demand treeless git fetch when the ceiling is reached.
-                    if [[ "$file_count" -gt 0 && "$file_count" -lt 300 ]]; then
-                        changed="$(printf '%s\n' "$api_rows" | tr '\t' '\n')"
-                    elif [[ "$file_count" -ge 300 ]]; then
-                        compare_truncated=true
+                if api_rows="$(gh api "repos/${repo}/compare/${BASE_SHA}...${HEAD_SHA}" --jq "$compare_jq" 2>/dev/null)"; then
+                    if [[ -n "$api_rows" ]]; then
+                        file_count="$(printf '%s\n' "$api_rows" | grep -c . || true)"
+                        # The compare endpoint truncates its file list at 300 entries.
+                        # Fall back to an on-demand treeless git fetch when the ceiling is reached.
+                        if [[ "$file_count" -gt 0 && "$file_count" -lt 300 ]]; then
+                            changed="$(printf '%s\n' "$api_rows" | tr '\t' '\n')"
+                        elif [[ "$file_count" -ge 300 ]]; then
+                            compare_truncated=true
+                        fi
                     fi
+                else
+                    compare_failed=true
                 fi
+            else
+                compare_failed=true
             fi
         fi
 
-        if [[ "$can_diff" == true && -z "$changed" && "$compare_truncated" == true ]]; then
+        if [[ "$can_diff" == true && -z "$changed" && ( "$compare_truncated" == true || ( "$is_shallow" == true && "$compare_failed" == true ) ) ]]; then
             changed="$(fetch_treeless_diff "$BASE_SHA" "$HEAD_SHA" "${EVENT_NAME:-}" || true)"
         fi
     fi

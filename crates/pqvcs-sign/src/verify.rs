@@ -31,7 +31,7 @@ use crate::oidc::{
     DEFAULT_GITHUB_OIDC_ISSUER,
 };
 use crate::oidc_jwks::read_bounded_utf8;
-use crate::output::{BatchOut, OutputMode};
+use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::{
     open_regular_file, open_regular_file_with_metadata, read_regular_file_bounded,
     read_signature_regular_file,
@@ -852,17 +852,27 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
 
     if let [single] = args.files.as_slice() {
         let (sig_path, v, attested, tlog) = verify_one(single, &ctx, args)?;
-        return match mode {
-            OutputMode::Human => {
+        return match mode.format() {
+            OutputFormat::Human => {
+                let style = mode.stdout_style();
                 let mut out = BatchOut::default();
-                write_verified_human(&mut out, single, &v, attested.as_ref(), tlog.as_ref(), args);
+                write_verified_human(
+                    &mut out,
+                    single,
+                    &v,
+                    attested.as_ref(),
+                    tlog.as_ref(),
+                    args,
+                    style,
+                );
                 out.line(format_args!(
-                    "Pin the digest and the key, not the .pqsig file."
+                    "{}",
+                    style.dim("Pin the digest and the key, not the .pqsig file.")
                 ));
                 out.finish()
             }
-            OutputMode::Quiet => Ok(()),
-            OutputMode::Json => json::write_success_stream("verify", |w| {
+            OutputFormat::Quiet => Ok(()),
+            OutputFormat::Json => json::write_success_stream("verify", |w| {
                 w.object(|obj| {
                     write_verified_fields(
                         obj,
@@ -896,28 +906,31 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
     );
     let mut json_files: Vec<VerifiedJsonEntry<'_>> = Vec::new();
 
+    let style = mode.stdout_style();
+    let err_style = mode.stderr_style();
     for (input, outcome) in args.files.iter().zip(outcomes) {
         match outcome {
             Ok((sig_path, v, attested, tlog)) => {
                 verified_paths.push(input.clone());
-                match mode {
-                    OutputMode::Human => write_verified_human(
+                match mode.format() {
+                    OutputFormat::Human => write_verified_human(
                         &mut out,
                         input,
                         &v,
                         attested.as_ref(),
                         tlog.as_ref(),
                         args,
+                        style,
                     ),
-                    OutputMode::Json => {
+                    OutputFormat::Json => {
                         json_files.push((input.as_path(), sig_path, v, attested, tlog))
                     }
-                    OutputMode::Quiet => {}
+                    OutputFormat::Quiet => {}
                 }
             }
             Err(e) => {
                 if !mode.is_json() {
-                    errln!("NOT VERIFIED {}: {e}", input.display());
+                    errln!("{} {}: {e}", err_style.err("NOT VERIFIED"), input.display());
                 }
                 failed.push((input.clone(), e));
             }
@@ -931,15 +944,16 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         });
     }
 
-    match mode {
-        OutputMode::Human => {
+    match mode.format() {
+        OutputFormat::Human => {
             out.line(format_args!(
-                "Pin the digest and the key, not the .pqsig file."
+                "{}",
+                style.dim("Pin the digest and the key, not the .pqsig file.")
             ));
             out.finish()
         }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => json::write_success_stream("verify", |w| {
+        OutputFormat::Quiet => Ok(()),
+        OutputFormat::Json => json::write_success_stream("verify", |w| {
             w.object(|obj| {
                 obj.field_bool("verified", true);
                 obj.field_array("files", |arr| {
