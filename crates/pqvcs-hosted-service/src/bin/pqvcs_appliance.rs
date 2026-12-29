@@ -26,6 +26,9 @@ use pqvcs_hosted_service::license::{
     current_time_ms, inspect_license_file_with_usage, DeploymentMode,
 };
 
+#[path = "pqvcs_appliance/saml_cli.rs"]
+mod saml_cli;
+
 fn main() {
     if let Err(err) = run() {
         eprintln!("error: {err}");
@@ -40,7 +43,8 @@ Subcommands:\n\
   bootstrap        Provision single-tenant appliance config, TLS/PQ keys, enrollment bundle, and PostgreSQL schema\n\
   repo-add         Register an additional repository under an existing single-tenant appliance\n\
   oidc-configure   Configure OIDC JWT verification (JWKs) and group-to-HostedGrant RBAC mappings\n\
-  oidc-serve       Run the TLS 1.3 HTTPS OIDC token-exchange endpoint for `ord hosted login`\n\
+  saml-configure   Configure native SAML 2.0 Service Provider (IdP certs, ACS URL, group RBAC mappings)\n\
+  oidc-serve       Run the TLS 1.3 HTTPS OIDC/SAML/Admin/SCIM endpoint for `ord hosted login`\n\
   user-revoke      Revoke a user's per-user mTLS credentials by OIDC subject, identity, or leaf digest\n\
   audit-export     Export the tamper-evident SIEM JSONL audit log\n\
   policy-publish   Sign and publish a HostedPolicyRelease to the appliance over mTLS\n\
@@ -75,6 +79,7 @@ fn run() -> Result<(), String> {
         "bootstrap" => run_bootstrap(&args[1..]),
         "repo-add" => run_repo_add(&args[1..]),
         "oidc-configure" => run_oidc_configure(&args[1..]),
+        "saml-configure" => saml_cli::run_saml_configure(&args[1..]),
         "oidc-serve" => run_oidc_serve(&args[1..]),
         "user-revoke" => run_user_revoke(&args[1..]),
         "audit-export" => run_audit_export(&args[1..]),
@@ -790,7 +795,7 @@ fn run_oidc_serve(args: &[String]) -> Result<(), String> {
         server = server.with_siem_push(siem_cfg);
     }
     let addr = server.local_addr()?;
-    println!("Appliance TLS 1.3 HTTPS server listening on https://{addr} (/v1/oidc/exchange, /v1/admin/*, /scim/v2/*)");
+    println!("Appliance TLS 1.3 HTTPS server listening on https://{addr} (/v1/oidc/exchange, /v1/saml/*, /v1/admin/*, /scim/v2/*)");
     let stop = AtomicBool::new(false);
     server.serve_loop(&stop);
     Ok(())
