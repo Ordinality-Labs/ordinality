@@ -882,3 +882,113 @@ fn sync_dirs_default_bounded_and_mut_ref_forwarding() {
     assert_eq!(inner.sync_dirs_batches, vec![vec![d0, d1]]);
     assert!(inner.sync_dir_paths.is_empty());
 }
+
+#[test]
+fn verify_bounded_object_equals_handles_match_short_trailing_and_mismatch() {
+    let path = test_path();
+    let opts = BoundedReadOptions::new(4, Some(16));
+    let mut storage = ScriptedStorage::new(usize::MAX);
+    storage.push_bytes(b"abcd");
+    storage.push_bytes(b"ef");
+    storage.push_bytes(b"");
+    assert_eq!(
+        verify_bounded_object_equals(&mut storage, &path, opts, b"abcdef"),
+        Ok(true)
+    );
+    assert_eq!(storage.seen_calls, vec![(0, 4), (4, 4), (6, 4)]);
+
+    let mut short = ScriptedStorage::new(usize::MAX);
+    short.push_bytes(b"abc");
+    let mut short_opts = BoundedReadOptions::new(4, Some(16));
+    short_opts.stop_on_short_read = true;
+    assert_eq!(
+        verify_bounded_object_equals(&mut short, &path, short_opts, b"abcdef"),
+        Ok(false)
+    );
+
+    let mut trailing_same = ScriptedStorage::new(usize::MAX);
+    trailing_same.push_bytes(b"abcdef!");
+    let wide = BoundedReadOptions::new(8, Some(16));
+    assert_eq!(
+        verify_bounded_object_equals(&mut trailing_same, &path, wide, b"abcdef"),
+        Ok(false)
+    );
+
+    let mut trailing_next = ScriptedStorage::new(usize::MAX);
+    trailing_next.push_bytes(b"abcd");
+    trailing_next.push_bytes(b"ef!");
+    assert_eq!(
+        verify_bounded_object_equals(&mut trailing_next, &path, opts, b"abcdef"),
+        Ok(false)
+    );
+
+    let mut trailing_empty = ScriptedStorage::new(usize::MAX);
+    trailing_empty.push_bytes(b"x");
+    assert_eq!(
+        verify_bounded_object_equals(&mut trailing_empty, &path, opts, b""),
+        Ok(false)
+    );
+
+    let mut mismatch = ScriptedStorage::new(usize::MAX);
+    mismatch.push_bytes(b"abcd");
+    mismatch.push_bytes(b"eXgh");
+    mismatch.push_err(StorageFailure::Busy);
+    assert_eq!(
+        verify_bounded_object_equals(&mut mismatch, &path, opts, b"abcdefghijkl"),
+        Ok(false)
+    );
+    assert_eq!(mismatch.seen_calls, vec![(0, 4), (4, 4)]);
+}
+
+#[test]
+fn verify_bounded_object_equals_handles_halving_not_found_and_bounds_errors() {
+    let path = test_path();
+    let opts = BoundedReadOptions::new(4, Some(16));
+    let mut halving = ScriptedStorage::new(usize::MAX);
+    halving.push_err(StorageFailure::BoundsExceeded);
+    halving.push_bytes(b"ab");
+    halving.push_bytes(b"cd");
+    halving.push_bytes(b"");
+    let mut halve_opts = opts;
+    halve_opts.halve_on_bounds_exceeded = true;
+    assert_eq!(
+        verify_bounded_object_equals(&mut halving, &path, halve_opts, b"abcd"),
+        Ok(true)
+    );
+    assert_eq!(halving.seen_calls, vec![(0, 4), (0, 2), (2, 2), (4, 2)]);
+
+    let mut nf_start = ScriptedStorage::new(usize::MAX);
+    nf_start.push_err(StorageFailure::NotFound);
+    assert_eq!(
+        verify_bounded_object_equals(&mut nf_start, &path, opts, b"abcd"),
+        Err(BoundedReadError::NotFoundAtStart)
+    );
+
+    let mut nf_mid = ScriptedStorage::new(usize::MAX);
+    nf_mid.push_bytes(b"ab");
+    nf_mid.push_err(StorageFailure::NotFound);
+    let two = BoundedReadOptions::new(2, Some(16));
+    assert_eq!(
+        verify_bounded_object_equals(&mut nf_mid, &path, two, b"abcd"),
+        Err(BoundedReadError::NotFoundMidRead)
+    );
+
+    let mut too_big = ScriptedStorage::new(usize::MAX);
+    too_big.push_bytes(b"abcd");
+    too_big.push_bytes(b"ef");
+    let lim = BoundedReadOptions::new(4, Some(5));
+    assert_eq!(
+        verify_bounded_object_equals(&mut too_big, &path, lim, b"abcd"),
+        Err(BoundedReadError::SizeLimitExceeded { bytes_read: 4 })
+    );
+
+    let mut zero_storage = ScriptedStorage::new(0);
+    let mut zero_opts = BoundedReadOptions::new(4, Some(0));
+    zero_opts.clamp_to_adapter_max = true;
+    zero_opts.stop_at_limit = true;
+    assert_eq!(
+        verify_bounded_object_equals(&mut zero_storage, &path, zero_opts, b""),
+        Ok(true)
+    );
+    assert!(zero_storage.seen_calls.is_empty());
+}

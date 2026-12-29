@@ -90,6 +90,15 @@ class CiScopeToolchainContractsMixin:
                         "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'\n",
                         job_body,
                     )
+                elif job_name == "macos_shard":
+                    self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
+                    self.assertEqual(job_body.count("actions/cache/restore@"), 1)
+                    self.assertIn(
+                        "      - name: Restore Homebrew Bash 4+ cache\n"
+                        "        id: homebrew_bash_cache\n"
+                        "        if: matrix.shard == 4 && runner.environment == 'github-hosted'\n",
+                        job_body,
+                    )
                 else:
                     self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
                     self.assertNotIn("actions/cache/restore@", job_body)

@@ -89,7 +89,7 @@ pub(crate) fn load_witness_trust_anchors(path: &Path) -> Result<WitnessTrustAnch
         .map_err(|err| CliError::Proof(format!("invalid witness trust anchors: {err:?}")))
 }
 
-fn validate_read_only(path: &Path) -> Result<(), CliError> {
+pub(crate) fn validate_read_only(path: &Path) -> Result<(), CliError> {
     let metadata = fs::metadata(path).map_err(|source| CliError::Io {
         path: path.to_path_buf(),
         source,
@@ -276,29 +276,6 @@ fn increment_files_seen(
     Ok(())
 }
 
-fn parse_object_id_hex(name: &str) -> Option<[u8; 48]> {
-    let mut object_id = [0u8; 48];
-    hex::decode_to_slice(name, &mut object_id).ok()?;
-    Some(object_id)
-}
-
-fn candidate_object_id(path: &Path) -> Option<[u8; 48]> {
-    let name = path.file_name()?.to_str()?;
-    if name.len() == 96 {
-        return parse_object_id_hex(name);
-    }
-    if name.len() == 94 {
-        let shard = path.parent()?.file_name()?.to_str()?;
-        if shard.len() == 2 {
-            let mut full = String::with_capacity(96);
-            full.push_str(shard);
-            full.push_str(name);
-            return parse_object_id_hex(&full);
-        }
-    }
-    None
-}
-
 fn verify_object_candidate(
     path: &Path,
     expected_id: &[u8; 48],
@@ -349,7 +326,6 @@ fn resolve_objects_from_roots_with_budget(
     budget: ObjectRootBudget,
 ) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
     let mut objects = BTreeMap::new();
-    let mut remaining = required.clone();
     let mut files_seen = 0usize;
     let mut total_bytes = 0u64;
 
@@ -380,7 +356,6 @@ fn resolve_objects_from_roots_with_budget(
                     &mut total_bytes,
                 )? {
                     objects.insert(object_id.to_vec(), object_bytes);
-                    remaining.remove(object_id);
                     found = true;
                     break;
                 }
@@ -391,119 +366,10 @@ fn resolve_objects_from_roots_with_budget(
         }
     }
 
-    if remaining.is_empty() {
-        return Ok(objects);
-    }
-
-    let mut pending = roots.to_vec();
-    while let Some(path) = pending.pop() {
-        if remaining.is_empty() {
-            break;
-        }
-        for entry in fs::read_dir(&path).map_err(|source| CliError::Io {
-            path: path.clone(),
-            source,
-        })? {
-            let entry = entry.map_err(|source| CliError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            let child = entry.path();
-            let metadata = fs::symlink_metadata(&child).map_err(|source| CliError::Io {
-                path: child.clone(),
-                source,
-            })?;
-            if metadata.is_dir() {
-                pending.push(child);
-            } else if metadata.is_file() {
-                increment_files_seen(&mut files_seen, budget.max_files, &child)?;
-                if let Some(object_id) = candidate_object_id(&child)
-                    && remaining.contains(&object_id)
-                {
-                    let raw_bytes = read_object_root_file(
-                        &child,
-                        budget.max_file_bytes,
-                        total_bytes,
-                        budget.max_total_bytes,
-                    )?;
-                    if let Some(object_bytes) = decode_object_root_bytes(
-                        &child,
-                        &object_id,
-                        raw_bytes,
-                        budget.max_file_bytes,
-                        budget.max_total_bytes,
-                        &mut total_bytes,
-                    )? {
-                        objects.insert(object_id.to_vec(), object_bytes);
-                        remaining.remove(&object_id);
-                        if remaining.is_empty() {
-                            return Ok(objects);
-                        }
-                    }
-                }
-            }
-        }
-    }
     Ok(objects)
 }
 
-fn objects_from_roots_with_budget(
-    roots: &[PathBuf],
-    budget: ObjectRootBudget,
-) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
-    let mut objects = BTreeMap::new();
-    let mut pending = roots.to_vec();
-    let mut files_seen = 0usize;
-    let mut total_bytes = 0u64;
-    while let Some(path) = pending.pop() {
-        for entry in fs::read_dir(&path).map_err(|source| CliError::Io {
-            path: path.clone(),
-            source,
-        })? {
-            let entry = entry.map_err(|source| CliError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            let child = entry.path();
-            let metadata = fs::symlink_metadata(&child).map_err(|source| CliError::Io {
-                path: child.clone(),
-                source,
-            })?;
-            if metadata.is_dir() {
-                pending.push(child);
-            } else if metadata.is_file() {
-                increment_files_seen(&mut files_seen, budget.max_files, &child)?;
-                if let Some(object_id) = candidate_object_id(&child) {
-                    let raw_bytes = read_object_root_file(
-                        &child,
-                        budget.max_file_bytes,
-                        total_bytes,
-                        budget.max_total_bytes,
-                    )?;
-                    if let Some(object_bytes) = decode_object_root_bytes(
-                        &child,
-                        &object_id,
-                        raw_bytes,
-                        budget.max_file_bytes,
-                        budget.max_total_bytes,
-                        &mut total_bytes,
-                    )? {
-                        objects.insert(object_id.to_vec(), object_bytes);
-                    }
-                }
-            }
-        }
-    }
-    Ok(objects)
-}
-
-pub(crate) fn objects_from_roots(
-    roots: &[PathBuf],
-) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
-    objects_from_roots_with_budget(roots, ObjectRootBudget::default())
-}
-
-fn resolve_objects_from_roots(
+pub(crate) fn resolve_objects_from_roots(
     roots: &[PathBuf],
     required: &BTreeSet<[u8; 48]>,
 ) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, CliError> {
@@ -777,220 +643,4 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let path = crate::test_tmp::temp_root()
-                .join(format!("pqvcs-proof-verify-{}-{name}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn write_object(dir: &Path, body: &[u8]) -> [u8; 48] {
-        let id = pqvcs_wire_proofs::change_proof::sha384(body);
-        fs::write(dir.join(hex::encode(id)), body).unwrap();
-        id
-    }
-
-    #[test]
-    fn proof_verify_output_shape_is_stable() {
-        let refusal = PccRefusal::new(RefusalCode::PccSchemaUnsupported, "header.schema");
-        let output = proof_output::format_verify_refusal_styled(
-            &refusal,
-            None,
-            None,
-            None,
-            ProofVersion::V1,
-            true,
-            crate::term::Style::plain(),
-        );
-        assert!(output.contains("\"schema\":\"ordinality.cli.v1\""));
-        assert!(output.contains("\"ok\":false"));
-        assert!(output.contains("\"kind\":\"proof_refused\""));
-        assert!(output.contains("ERR_PCC_SCHEMA_UNSUPPORTED"));
-        assert!(output.contains("\"cause\":null"));
-        assert!(output.ends_with('\n'));
-    }
-
-    #[test]
-    fn candidate_object_id_accepts_flat_and_sharded_layouts() {
-        let digest = pqvcs_wire_proofs::change_proof::sha384(b"hello");
-        let hex_digest = hex::encode(digest);
-        let flat = PathBuf::from("/tmp/root").join(&hex_digest);
-        assert_eq!(candidate_object_id(&flat), Some(digest));
-
-        let (shard, rest) = hex_digest.split_at(2);
-        let sharded = PathBuf::from("/tmp/repo/.ord/objects/sha384")
-            .join(shard)
-            .join(rest);
-        assert_eq!(candidate_object_id(&sharded), Some(digest));
-    }
-
-    #[test]
-    fn object_ids_from_roots_rejects_when_file_count_budget_exceeded() {
-        let dir = TempDir::new("file-count");
-        let id1 = write_object(&dir.0, b"alpha");
-        let id2 = write_object(&dir.0, b"beta");
-        let id3 = write_object(&dir.0, b"gamma");
-        let required = BTreeSet::from([id1, id2, id3]);
-        let err = resolve_objects_from_roots_with_budget(
-            std::slice::from_ref(&dir.0),
-            &required,
-            ObjectRootBudget {
-                max_file_bytes: 1024,
-                max_files: 2,
-                max_total_bytes: 1024,
-            },
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("file count exceeds budget"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn object_ids_from_roots_rejects_when_total_byte_budget_exceeded() {
-        let dir = TempDir::new("total-bytes");
-        let id1 = write_object(&dir.0, &[1u8; 20]);
-        let id2 = write_object(&dir.0, &[2u8; 20]);
-        let required = BTreeSet::from([id1, id2]);
-        let err = resolve_objects_from_roots_with_budget(
-            std::slice::from_ref(&dir.0),
-            &required,
-            ObjectRootBudget {
-                max_file_bytes: 32,
-                max_files: 10,
-                max_total_bytes: 32,
-            },
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("total bytes exceed budget"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn object_ids_from_roots_accepts_within_budget_and_counts_all_files() {
-        let dir = TempDir::new("within-and-nonhex");
-        let id1 = write_object(&dir.0, b"one");
-        let id2 = write_object(&dir.0, b"two");
-        let required = BTreeSet::from([id1, id2]);
-        let found = resolve_objects_from_roots_with_budget(
-            std::slice::from_ref(&dir.0),
-            &required,
-            ObjectRootBudget {
-                max_file_bytes: 16,
-                max_files: 2,
-                max_total_bytes: 6,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            object_ids(&found),
-            BTreeSet::from([id1.to_vec(), id2.to_vec()])
-        );
-
-        // Non-hex files are counted against max_files when a fallback walk is triggered.
-        fs::write(dir.0.join("notes.txt"), b"x").unwrap();
-        let missing_id = pqvcs_wire_proofs::change_proof::sha384(b"missing");
-        let err = resolve_objects_from_roots_with_budget(
-            std::slice::from_ref(&dir.0),
-            &BTreeSet::from([missing_id]),
-            ObjectRootBudget {
-                max_file_bytes: 16,
-                max_files: 2,
-                max_total_bytes: 64,
-            },
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("file count exceeds budget"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn read_repo_config_returns_none_when_missing_and_rejects_oversized() {
-        let dir = TempDir::new("repo-config");
-        assert!(read_repo_config(&dir.0).unwrap().is_none());
-
-        let ord_dir = dir.0.join(".ord");
-        fs::create_dir_all(&ord_dir).unwrap();
-        fs::write(
-            ord_dir.join("config"),
-            vec![b'a'; (MAX_REPO_CONFIG_BYTES + 1) as usize],
-        )
-        .unwrap();
-        assert!(matches!(
-            read_repo_config(&dir.0),
-            Err(CliError::Config { ref key, ref value }) if key == "config" && value == "too large"
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn auxiliary_loaders_reject_fifos_and_symlinks_without_blocking() {
-        use std::os::unix::fs::symlink;
-
-        let dir = TempDir::new("unix-nonregular");
-        let regular = dir.0.join("regular");
-        fs::write(&regular, b"data").unwrap();
-
-        let fifo = dir.0.join("input.fifo");
-        crate::mkfifo_for_test(&fifo, "0600");
-        let link = dir.0.join("input.link");
-        symlink(&regular, &link).unwrap();
-
-        // Witness trust anchors reject FIFO and symlink without blocking.
-        assert!(matches!(
-            load_witness_trust_anchors(&fifo),
-            Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
-        ));
-        assert!(matches!(
-            load_witness_trust_anchors(&link),
-            Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
-        ));
-
-        // Object root reader rejects FIFO and symlink without blocking.
-        assert!(matches!(
-            read_object_root_file(&fifo, 1024, 0, 1024),
-            Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
-        ));
-        assert!(matches!(
-            read_object_root_file(&link, 1024, 0, 1024),
-            Err(CliError::Io { .. })
-        ));
-
-        // `.ord/config` rejects FIFO and symlink without blocking.
-        let repo = dir.0.join("repo");
-        let ord_dir = repo.join(".ord");
-        fs::create_dir_all(&ord_dir).unwrap();
-        let cfg = ord_dir.join("config");
-        crate::mkfifo_for_test(&cfg, "0600");
-        assert!(matches!(
-            read_repo_config(&repo),
-            Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
-        ));
-        fs::remove_file(&cfg).unwrap();
-
-        symlink(&regular, &cfg).unwrap();
-        assert!(matches!(
-            read_repo_config(&repo),
-            Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
-        ));
-    }
-}
+mod tests;
