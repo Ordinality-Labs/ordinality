@@ -310,499 +310,675 @@
     );
   }
 
-  var FEEDBACK_BANNER_IDS = [
-    'resolver-save-feedback',
-    'proof-verify-feedback',
-    'rehearsal-feedback',
-    'agent-action-feedback',
-    'opdiff-feedback',
-    'key-trust-feedback',
-    'hosted-sync-feedback',
-    'hosted-policy-feedback',
-    'proof-run-status'
+  /* ── Centralized Reactive Store & Pub-Sub Event Bus ───────────────────── */
+  var MORE_VIEW_IDS = [
+    'rehearsal-matrix',
+    'agent-guardrails',
+    'op-diff-evolog',
+    'key-trust-blame',
+    'hosted-policy-gates'
   ];
 
-  var APP_CACHE_KEYS = [
-    'activeRevId',
-    'data',
-    'nextActionLogId',
-    'selectedConflictId',
-    'selectedHunkIndex',
-    'resolverProofStatus',
-    'selectedBridgeId',
-    'selectedBridgeRefFilter',
-    'selectedBridgeFilePath',
-    'selectedTreeSide',
-    'bridgeInspectorMode',
-    'selectedProofId',
-    'trustedSigners',
-    'proofFaults',
-    'proofScopeInputs',
-    'proofDirty',
-    'proofVerifications',
-    'proofHighlightKey',
-    'selectedLogActor',
-    'selectedDelegationNode',
-    'selectedOpId',
-    'actionLogFilter',
-    'actionLogNode',
-    'actionLogSelectedId',
-    'actionLogFileIndex',
-    'actionLogDryRunOpen',
-    'actionLogUndoConfirmed',
-    'actionLogVerifyCount',
-    'rehearsalSelectedPair',
-    'rehearsalLastCmd',
-    'rehearsalLastJson',
-    'rehearsalJsonExpanded',
-    'revealedFields',
-    'agentStatusFilter',
-    'selectedAgentRun',
-    'agentPaneMode',
-    'agentScopeFilter',
-    'selectedAgentProfile',
-    'selectedOpLogId',
-    'selectedOpDiffRange',
-    'opDiffReversed',
-    'opDiffBranchFilter',
-    'selectedEvologRev',
-    'evologWcFilter',
-    'focusedEvologRev',
-    'selectedBlameFile',
-    'selectedBlameRev',
-    'blameSignerFilter',
-    'selectedProvenanceRevset',
-    'selectedKeyShortId',
-    'keyLabelDraft',
-    'keyRevokeReasonDraft',
-    'keyManifestDryRun',
-    'keyRotateCounter',
-    'selectedHostedPreset',
-    'selectedHostedRelease',
-    'hostedDisabledItems',
-    'hostedClientMode',
-    'hostedApproveDigestInput',
-    'activeWorkspaceName',
-    'sparsePatterns',
-    'bisectActive'
-  ];
+  function createWorkbenchStore() {
+    var appState = null;
+    var hooks = {};
+    var listeners = {};
+    var keyedListeners = {};
+    var unreadImpacts = {};
+    var impactedBundles = {};
+    var impactedActionIds = {};
+    var impactedOpIds = {};
+    var signerMeta = {};
+    var lastRevocationBanner = null;
+    var pendingViews = {};
+    var rafId = null;
 
-  var appStateCache = Object.create(null);
-  var appBaselines = Object.create(null);
-  var prStateCache = Object.create(null);
-  var prBaselines = Object.create(null);
-  var wcDirtyCounts = Object.create(null);
-  var prDirtyCounts = Object.create(null);
-  var appDirtyCounts = Object.create(null);
-  var repoActiveWorkspace = Object.create(null);
-
-  function deepClone(val) {
-    return val === undefined ? undefined : JSON.parse(JSON.stringify(val));
-  }
-
-  function makeCacheKey(repoId, workspaceName) {
-    return String(repoId || 'my-team/app-repo@main') + '::' + String(workspaceName || 'default');
-  }
-
-  function snapshotBanners() {
-    var out = {};
-    FEEDBACK_BANNER_IDS.forEach(function (id) {
-      var el = document.getElementById(id);
-      if (!el) return;
-      out[id] = {
-        text: el.textContent || '',
-        hidden: el.classList.contains('is-hidden')
-      };
-    });
-    return out;
-  }
-
-  function restoreBanners(bannerMap) {
-    var map = bannerMap || {};
-    FEEDBACK_BANNER_IDS.forEach(function (id) {
-      var el = document.getElementById(id);
-      if (!el) return;
-      var saved = map[id];
-      if (saved) {
-        el.textContent = saved.text || '';
-        if (id === 'proof-run-status') {
-          el.classList.toggle('is-hidden', Boolean(saved.hidden || !saved.text));
-        }
-      } else {
-        el.textContent = '';
-        if (id === 'proof-run-status') {
-          el.classList.add('is-hidden');
-        }
-      }
-    });
-  }
-
-  function clearAllBanners() {
-    FEEDBACK_BANNER_IDS.forEach(function (id) {
-      var el = document.getElementById(id);
-      if (!el) return;
-      el.textContent = '';
-      if (id === 'proof-run-status') {
-        el.classList.add('is-hidden');
-      }
-    });
-  }
-
-  function buildAppDirtyFingerprint(state) {
-    if (!state || !state.data) return {};
-    var d = state.data;
-    var banners = snapshotBanners();
-    var nonEmptyBanners = {};
-    FEEDBACK_BANNER_IDS.forEach(function (id) {
-      if (banners[id] && banners[id].text && banners[id].text.trim()) {
-        nonEmptyBanners[id] = banners[id].text.trim();
-      }
-    });
-    return {
-      conflicts: JSON.stringify(d.conflicts || []),
-      actionLog: JSON.stringify(d.actionLog || []),
-      bridgeRevisions: JSON.stringify(d.bridgeRevisions || []),
-      proofs: JSON.stringify({
-        trustedSigners: state.trustedSigners || {},
-        proofFaults: state.proofFaults || {},
-        proofScopeInputs: state.proofScopeInputs || {},
-        proofVerifications: state.proofVerifications || {}
-      }),
-      rehearsal: JSON.stringify(d.rehearsal || {}),
-      agentGuardrails: JSON.stringify({
-        data: d.agentGuardrails || {},
-        profile: state.selectedAgentProfile || ''
-      }),
-      opDiffEvolog: JSON.stringify(d.opDiffEvolog || {}),
-      keyTrustBlame: JSON.stringify(d.keyTrustBlame || {}),
-      hostedPolicy: JSON.stringify({
-        data: d.hostedPolicy || {},
-        disabled: state.hostedDisabledItems || {},
-        preset: state.selectedHostedPreset || ''
-      }),
-      banners: JSON.stringify(nonEmptyBanners)
-    };
-  }
-
-  function countAppDirtyDomains(repoId, workspaceName, state) {
-    var key = makeCacheKey(repoId, workspaceName);
-    var base = appBaselines[key];
-    if (!base) return 0;
-    var curr = buildAppDirtyFingerprint(state);
-    var count = 0;
-    var domains = [
-      'conflicts',
-      'actionLog',
-      'bridgeRevisions',
-      'proofs',
-      'rehearsal',
-      'agentGuardrails',
-      'opDiffEvolog',
-      'keyTrustBlame',
-      'hostedPolicy'
-    ];
-    domains.forEach(function (k) {
-      if (curr[k] !== base[k]) count += 1;
-    });
-    if (count === 0 && curr.banners !== base.banners) {
-      count = 1;
+    function on(eventType, handler) {
+      if (typeof handler !== 'function') return function () {};
+      if (!listeners[eventType]) listeners[eventType] = [];
+      listeners[eventType].push(handler);
+      return function () { off(eventType, handler); };
     }
-    return count;
-  }
-
-  function registerAppBaseline(repoId, workspaceName, state) {
-    var key = makeCacheKey(repoId, workspaceName);
-    appBaselines[key] = buildAppDirtyFingerprint(state);
-    appDirtyCounts[key] = 0;
-    repoActiveWorkspace[repoId] = workspaceName || 'default';
-  }
-
-  function saveStateSnapshot(repoId, workspaceName, state) {
-    if (!repoId || !state || !state.data) return;
-    var wsName = workspaceName || state.activeWorkspaceName || 'default';
-    var key = makeCacheKey(repoId, wsName);
-    var slice = {};
-    APP_CACHE_KEYS.forEach(function (k) {
-      if (Object.prototype.hasOwnProperty.call(state, k)) {
-        slice[k] = deepClone(state[k]);
-      }
-    });
-    slice.activeWorkspaceName = wsName;
-    appStateCache[key] = {
-      repoId: repoId,
-      workspaceName: wsName,
-      slice: slice,
-      banners: snapshotBanners()
-    };
-    appDirtyCounts[key] = countAppDirtyDomains(repoId, wsName, state);
-    repoActiveWorkspace[repoId] = wsName;
-  }
-
-  function getStateSnapshot(repoId, workspaceName) {
-    var key = makeCacheKey(repoId, workspaceName);
-    var entry = appStateCache[key];
-    if (!entry) return null;
-    return {
-      repoId: entry.repoId,
-      workspaceName: entry.workspaceName,
-      slice: deepClone(entry.slice),
-      banners: deepClone(entry.banners)
-    };
-  }
-
-  function getRepoWorkspace(repoId) {
-    return repoActiveWorkspace[repoId] || 'default';
-  }
-
-  function setRepoWorkspace(repoId, workspaceName) {
-    if (repoId) repoActiveWorkspace[repoId] = workspaceName || 'default';
-  }
-
-  function savePrSnapshot(repoId, workspaceName, snapshot) {
-    if (!repoId || !snapshot) return;
-    var key = makeCacheKey(repoId, workspaceName);
-    prStateCache[key] = deepClone(snapshot);
-  }
-
-  function getPrSnapshot(repoId, workspaceName) {
-    var key = makeCacheKey(repoId, workspaceName);
-    var entry = prStateCache[key];
-    return entry ? deepClone(entry) : null;
-  }
-
-  function registerPrBaseline(repoId, workspaceName, forgesData) {
-    var key = makeCacheKey(repoId, workspaceName);
-    if (!prBaselines[key]) {
-      prBaselines[key] = JSON.stringify(forgesData || {});
+    function off(eventType, handler) {
+      if (!listeners[eventType]) return;
+      listeners[eventType] = listeners[eventType].filter(function (fn) { return fn !== handler; });
     }
-  }
-
-  function updatePrDirty(repoId, workspaceName, forgesData) {
-    var key = makeCacheKey(repoId, workspaceName);
-    if (!prBaselines[key]) {
-      prBaselines[key] = JSON.stringify(forgesData || {});
+    function subscribe(key, eventType, handler) {
+      var mapKey = String(key) + '::' + String(eventType);
+      if (keyedListeners[mapKey]) off(eventType, keyedListeners[mapKey]);
+      keyedListeners[mapKey] = handler;
+      return on(eventType, handler);
     }
-    var dirty = JSON.stringify(forgesData || {}) !== prBaselines[key] ? 1 : 0;
-    prDirtyCounts[key] = dirty;
-    refreshDirtyBadgesFromDom(repoId, workspaceName);
-  }
+    function emit(eventType, payload) {
+      var run = function (fn) { try { fn(payload, eventType); } catch (_err) {} };
+      (listeners[eventType] || []).slice().forEach(run);
+      (listeners['*'] || []).slice().forEach(run);
+    }
 
-  function setWorkingCopyDirty(repoId, workspaceName, dirtyCount) {
-    var key = makeCacheKey(repoId, workspaceName);
-    wcDirtyCounts[key] = Math.max(0, Number(dirtyCount) || 0);
-    refreshDirtyBadgesFromDom(repoId, workspaceName);
-  }
-
-  function clearRepoCache(repoId) {
-    var prefix = String(repoId || '') + '::';
-    [appStateCache, appBaselines, prStateCache, prBaselines, wcDirtyCounts, prDirtyCounts, appDirtyCounts].forEach(
-      function (map) {
-        Object.keys(map).forEach(function (k) {
-          if (k.indexOf(prefix) === 0) delete map[k];
+    function resolveKeyAliases(key, data) {
+      var aliases = [];
+      if (!key) return aliases;
+      if (key.label) aliases.push(key.label);
+      if (key.short_id) aliases.push(key.short_id);
+      var bundles = (data && data.proofBundles) || [];
+      var trustedMap = (data && data.trustedSigners) || {};
+      var allSigners = Object.keys(trustedMap);
+      bundles.forEach(function (b) {
+        if (b && b.signer && allSigners.indexOf(b.signer) === -1) allSigners.push(b.signer);
+      });
+      var keys = (data && data.keyTrustBlame && data.keyTrustBlame.keys) || [];
+      var exactLabels = {};
+      keys.forEach(function (k) {
+        if (k.label) exactLabels[k.label] = true;
+      });
+      if (key.active_device) {
+        allSigners.forEach(function (s) {
+          if (!exactLabels[s] && s.indexOf('human-') === 0 && aliases.indexOf(s) === -1) {
+            aliases.push(s);
+          }
         });
-      }
-    );
-    delete repoActiveWorkspace[repoId];
-  }
-
-  function clearAllCaches() {
-    [
-      appStateCache,
-      appBaselines,
-      prStateCache,
-      prBaselines,
-      wcDirtyCounts,
-      prDirtyCounts,
-      appDirtyCounts,
-      repoActiveWorkspace
-    ].forEach(function (map) {
-      Object.keys(map).forEach(function (k) {
-        delete map[k];
-      });
-    });
-  }
-
-  function getWorkspaceEditCount(repoId, workspaceName) {
-    var key = makeCacheKey(repoId, workspaceName);
-    return (wcDirtyCounts[key] || 0) + (appDirtyCounts[key] || 0) + (prDirtyCounts[key] || 0);
-  }
-
-  function getRepoEditCount(repoId) {
-    var prefix = String(repoId || '') + '::';
-    var keys = Object.create(null);
-    [wcDirtyCounts, appDirtyCounts, prDirtyCounts].forEach(function (map) {
-      Object.keys(map).forEach(function (k) {
-        if (k.indexOf(prefix) === 0) keys[k] = true;
-      });
-    });
-    var total = 0;
-    Object.keys(keys).forEach(function (k) {
-      total += (wcDirtyCounts[k] || 0) + (appDirtyCounts[k] || 0) + (prDirtyCounts[k] || 0);
-    });
-    return total;
-  }
-
-  function refreshDirtyBadgesFromDom(repoId, workspaceName, activeRevId) {
-    var activeRepo = repoId;
-    if (!activeRepo) {
-      var repoSel = document.getElementById('repo-selector');
-      activeRepo = repoSel && repoSel.value ? repoSel.value : 'my-team/app-repo@main';
-    }
-    var activeWs = workspaceName || getRepoWorkspace(activeRepo);
-    var revClean = String(activeRevId || '').replace(/^#/, '');
-    if (!revClean && global.OrdWorkingCopy && typeof global.OrdWorkingCopy.getState === 'function') {
-      var wcState = global.OrdWorkingCopy.getState();
-      if (wcState && wcState.revId) revClean = String(wcState.revId).replace(/^#/, '');
-    }
-
-    var repoEdits = getRepoEditCount(activeRepo);
-    var wsEdits = getWorkspaceEditCount(activeRepo, activeWs);
-
-    var repoBadge = document.getElementById('repo-dirty-badge');
-    var repoSelEl = document.getElementById('repo-selector');
-    if (repoBadge) {
-      if (repoEdits > 0) {
-        repoBadge.textContent = repoEdits === 1 ? '1 edit' : repoEdits + ' edits';
-        repoBadge.hidden = false;
-      } else {
-        repoBadge.textContent = '';
-        repoBadge.hidden = true;
-      }
-    }
-    if (repoSelEl) {
-      repoSelEl.setAttribute('data-dirty', repoEdits > 0 ? 'true' : 'false');
-    }
-
-    var wsBadge = document.getElementById('workspace-dirty-badge');
-    var wsBtn = document.getElementById('workspace-selector');
-    if (wsBadge) {
-      if (wsEdits > 0) {
-        wsBadge.textContent = (revClean ? '#' + revClean + ' \u00b7 ' : '') + 'edited';
-        wsBadge.hidden = false;
-      } else {
-        wsBadge.textContent = '';
-        wsBadge.hidden = true;
-      }
-    }
-    if (wsBtn) {
-      wsBtn.setAttribute('data-dirty', wsEdits > 0 ? 'true' : 'false');
-    }
-
-    var syncedTag = document.getElementById('synced-workspace-tag');
-    if (syncedTag) {
-      syncedTag.textContent = 'Synced: ws ' + activeWs + (revClean ? ' (#' + revClean + ')' : '');
-    }
-  }
-
-  function syncViewContextBadges(state) {
-    if (!state) return;
-    var wsName = state.activeWorkspaceName || 'default';
-    var revClean = String(state.activeRevId || '').replace(/^#/, '');
-    var label = 'ws: ' + wsName + (revClean ? ' (#' + revClean + ')' : '');
-    var panels = document.querySelectorAll('.view-panel[data-view-panel]');
-    panels.forEach(function (panel) {
-      var viewId = panel.getAttribute('data-view-panel');
-      panel.setAttribute('data-active-workspace', wsName);
-      if (revClean) panel.setAttribute('data-active-rev', revClean);
-      if (viewId === 'working-copy') return;
-      var chip = panel.querySelector('.view-ws-context');
-      if (!chip) {
-        var host =
-          panel.querySelector('.panel-header, .card-header, .view-header, .resolver-header, .al-header, .bridge-header') ||
-          panel.firstElementChild;
-        if (host) {
-          chip = document.createElement('span');
-          chip.className = 'view-ws-context';
-          chip.setAttribute('data-purpose', 'view-workspace-context');
-          host.appendChild(chip);
+      } else if (!key.archived) {
+        var shortPrefix = String(key.short_id || '').slice(0, 6);
+        bundles.forEach(function (b) {
+          if (
+            b &&
+            b.signer &&
+            !exactLabels[b.signer] &&
+            shortPrefix &&
+            String(b.bundleId || '').indexOf(shortPrefix) !== -1 &&
+            aliases.indexOf(b.signer) === -1
+          ) {
+            aliases.push(b.signer);
+          }
+        });
+        if (aliases.length === 2 && key.trusted) {
+          allSigners.forEach(function (s) {
+            if (!exactLabels[s] && s.indexOf('agent-') === 0 && aliases.indexOf(s) === -1) {
+              aliases.push(s);
+            }
+          });
         }
       }
-      if (chip) {
-        chip.textContent = label;
-      }
-    });
-  }
-
-  function updateHeaderIndicators(state) {
-    if (!state) return;
-    var repoId = state.repoId || 'my-team/app-repo@main';
-    var wsName = state.activeWorkspaceName || 'default';
-    var key = makeCacheKey(repoId, wsName);
-    if (!appBaselines[key]) {
-      registerAppBaseline(repoId, wsName, state);
-    } else {
-      appDirtyCounts[key] = countAppDirtyDomains(repoId, wsName, state);
+      return aliases;
     }
-    refreshDirtyBadgesFromDom(repoId, wsName, state.activeRevId);
-    syncViewContextBadges(state);
-  }
 
-  function hydratePrRepoState(state, repoId, opts, helpers) {
-    var targetWs = opts.workspaceName || getRepoWorkspace(repoId);
-    var repoData = helpers.resolveRepoFixture(state.allData, repoId);
-    if (state.repoId === repoData.repoId && state.workspaceName === targetWs && !opts.force) return false;
-    if (!opts.skipSave) {
-      savePrSnapshot(state.repoId, state.workspaceName || 'default', {
-        forges: helpers.getRepoData().forges,
-        forge: state.forge,
-        selectedNumber: state.selectedNumber,
-        opts: state.opts,
-        previewMode: state.previewMode,
-        lastOutput: state.lastOutput
+    function findKeyForSigner(signerId) {
+      if (!appState || !appState.data || !appState.data.keyTrustBlame) return null;
+      var keys = appState.data.keyTrustBlame.keys || [];
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (k.short_id === signerId || k.label === signerId) return k;
+        var aliases = resolveKeyAliases(k, appState.data);
+        if (aliases.indexOf(signerId) !== -1) return k;
+      }
+      return null;
+    }
+
+    function syncSignerTrustFromState() {
+      signerMeta = {};
+      if (!appState || !appState.data) return;
+      var data = appState.data;
+      if (!appState.trustedSigners) appState.trustedSigners = {};
+      var keys = (data.keyTrustBlame && data.keyTrustBlame.keys) || [];
+      keys.forEach(function (k) {
+        var aliases = resolveKeyAliases(k, data);
+        var entry = {
+          trusted: Boolean(k.trusted) && !k.revoked,
+          revoked: Boolean(k.revoked),
+          reason: k.revocation_reason || null,
+          keyShortId: k.short_id,
+          keyLabel: k.label,
+          aliases: aliases,
+          syncedFromKeyTrust: false
+        };
+        aliases.forEach(function (alias) {
+          signerMeta[alias] = entry;
+          if (Object.prototype.hasOwnProperty.call(appState.trustedSigners, alias)) {
+            appState.trustedSigners[alias] = entry.trusted;
+          }
+        });
       });
     }
-    state.repoId = repoData.repoId;
-    state.workspaceName = targetWs;
-    var cached = !opts.force ? getPrSnapshot(repoData.repoId, targetWs) : null;
-    if (cached) {
-      repoData.forges = cached.forges;
-      var prKey = makeCacheKey(repoData.repoId, targetWs);
-      var isPrDirty = Boolean(prDirtyCounts[prKey]);
-      state.forge = isPrDirty ? cached.forge : (repoData.defaultForge || 'github');
-      state.selectedNumber = isPrDirty ? cached.selectedNumber : helpers.getForge().defaultId;
-      state.opts = cached.opts || state.opts;
-      state.previewMode = isPrDirty ? (cached.previewMode || 'create') : 'create';
-      state.lastOutput = cached.lastOutput || '';
-    } else {
-      var pristineRepo = helpers.resolveRepoFixture(deepClone(global.ORD_PR_FIXTURES), repoData.repoId);
-      repoData.forges = pristineRepo.forges;
-      state.forge = repoData.defaultForge || 'github';
-      state.selectedNumber = helpers.getForge().defaultId;
-      state.previewMode = 'create';
-      state.lastOutput = '';
-      registerPrBaseline(repoData.repoId, targetWs, repoData.forges);
+
+    function getSignerStatus(signerId) {
+      if (signerMeta[signerId]) return signerMeta[signerId];
+      var trusted = appState && appState.trustedSigners && Object.prototype.hasOwnProperty.call(appState.trustedSigners, signerId)
+        ? Boolean(appState.trustedSigners[signerId])
+        : true;
+      return { trusted: trusted, revoked: false, reason: null, keyShortId: null, keyLabel: signerId, aliases: [signerId], syncedFromKeyTrust: false };
     }
-    state.openComposerIdx = null;
-    state.editOpen = false;
-    return { cached: Boolean(cached), repoData: repoData };
+    function isSignerTrusted(signerId) { return Boolean(getSignerStatus(signerId).trusted); }
+
+    function markViewImpact(viewName, severity) {
+      if (!viewName) return;
+      if (appState && appState.activeView === viewName) return;
+      var cur = unreadImpacts[viewName] || { count: 0, severity: 'info' };
+      cur.count += 1;
+      if (severity === 'danger') cur.severity = 'danger';
+      unreadImpacts[viewName] = cur;
+      syncNavImpactBadges(appState ? appState.activeView : '');
+      emit('impact:changed', { unreadImpacts: unreadImpacts });
+    }
+
+    function clearViewImpact(viewName) {
+      if (!viewName || !unreadImpacts[viewName]) return;
+      delete unreadImpacts[viewName];
+      syncNavImpactBadges(appState ? appState.activeView : viewName);
+      emit('impact:changed', { unreadImpacts: unreadImpacts });
+    }
+
+    function syncNavImpactBadges(activeView) {
+      var tabs = document.querySelectorAll('.unified-header .nav-tab[data-view]');
+      tabs.forEach(function (tab) {
+        var view = tab.getAttribute('data-view');
+        var impact = unreadImpacts[view];
+        var existing = tab.querySelector('.nav-impact-badge');
+        if (impact && impact.count > 0 && view !== activeView) {
+          if (!existing) {
+            existing = document.createElement('span');
+            existing.className = 'nav-impact-badge';
+            tab.appendChild(existing);
+          }
+          existing.textContent = String(impact.count);
+          existing.setAttribute('data-impact-count', String(impact.count));
+          existing.setAttribute(
+            'aria-label',
+            impact.count + (impact.count === 1 ? ' cross-view update' : ' cross-view updates')
+          );
+          existing.classList.toggle('is-danger', impact.severity === 'danger');
+        } else if (existing) {
+          existing.remove();
+        }
+      });
+
+      var moreSummary = document.querySelector('#more-views-menu > .more-views-summary');
+      if (moreSummary) {
+        var totalMore = 0;
+        var hasDanger = false;
+        MORE_VIEW_IDS.forEach(function (v) {
+          if (v !== activeView && unreadImpacts[v] && unreadImpacts[v].count > 0) {
+            totalMore += unreadImpacts[v].count;
+            if (unreadImpacts[v].severity === 'danger') hasDanger = true;
+          }
+        });
+        var existingMore = moreSummary.querySelector('.nav-impact-badge');
+        if (totalMore > 0) {
+          if (!existingMore) {
+            existingMore = document.createElement('span');
+            existingMore.className = 'nav-impact-badge';
+            moreSummary.appendChild(existingMore);
+          }
+          existingMore.textContent = String(totalMore);
+          existingMore.setAttribute('data-impact-count', String(totalMore));
+          existingMore.setAttribute(
+            'aria-label',
+            totalMore + (totalMore === 1 ? ' More Views update' : ' More Views updates')
+          );
+          existingMore.classList.toggle('is-danger', hasDanger);
+        } else if (existingMore) {
+          existingMore.remove();
+        }
+      }
+    }
+
+    function scheduleRender(views) {
+      (views || []).forEach(function (v) {
+        pendingViews[v] = true;
+      });
+      if (rafId !== null) return;
+      var run = function () {
+        rafId = null;
+        flushPendingRenders();
+      };
+      if (typeof global.requestAnimationFrame === 'function') {
+        rafId = global.requestAnimationFrame(run);
+      } else {
+        rafId = global.setTimeout(run, 0);
+      }
+    }
+
+    function flushPendingRenders(onlyView) {
+      if (onlyView) {
+        if (!pendingViews[onlyView]) return;
+        delete pendingViews[onlyView];
+        if (typeof hooks.renderView === 'function') hooks.renderView(onlyView);
+        return;
+      }
+      var list = Object.keys(pendingViews);
+      pendingViews = {};
+      list.forEach(function (v) {
+        if (typeof hooks.renderView === 'function') hooks.renderView(v);
+      });
+    }
+
+    function defaultHumanNode() {
+      var tree = (appState && appState.data && appState.data.actionLogTree) || [];
+      var found = tree.find(function (n) {
+        return n && n.kind === 'human';
+      });
+      return found ? found.id : 'human:dan';
+    }
+
+    function activeDeviceLabel() {
+      var keys =
+        (appState &&
+          appState.data &&
+          appState.data.keyTrustBlame &&
+          appState.data.keyTrustBlame.keys) ||
+        [];
+      var active = keys.find(function (k) {
+        return k.active_device;
+      });
+      return active ? active.label : 'workstation-primary';
+    }
+
+    function mutateSignerKey(action, payload) {
+      if (!appState || !appState.data) return null;
+      var opts = payload || {};
+      var sourceView = opts.sourceView || appState.activeView || 'key-trust-blame';
+      var key = opts.key || findKeyForSigner(opts.shortId || opts.signerId);
+      var signerIds = [];
+      if (key) {
+        signerIds = resolveKeyAliases(key, appState.data);
+      } else if (opts.signerId) {
+        signerIds = [opts.signerId];
+      }
+
+      if (action === 'revoke' && key) {
+        key.revoked = true;
+        key.trusted = false;
+        key.scope = 'none';
+        key.revocation_reason = opts.reason || key.revocation_reason || 'lost-device';
+      } else if (action === 'untrust') {
+        if (key) {
+          key.trusted = false;
+          key.scope = 'none';
+        }
+      } else if (action === 'trust') {
+        if (key && !key.revoked) {
+          key.trusted = true;
+          key.scope = opts.scope || 'local';
+        }
+      }
+
+      var trustedVal =
+        action === 'revoke' || action === 'untrust'
+          ? false
+          : action === 'trust'
+            ? true
+            : key
+              ? Boolean(key.trusted) && !key.revoked
+              : true;
+      var revokedVal = action === 'revoke' || Boolean(key && key.revoked);
+      var reasonVal = revokedVal ? (opts.reason || (key && key.revocation_reason) || 'lost-device') : null;
+
+      var metaEntry = {
+        trusted: trustedVal,
+        revoked: revokedVal,
+        reason: reasonVal,
+        keyShortId: key ? key.short_id : opts.shortId || null,
+        keyLabel: key ? key.label : opts.signerId || '',
+        aliases: signerIds,
+        syncedFromKeyTrust: sourceView === 'key-trust-blame'
+      };
+
+      signerIds.forEach(function (alias) {
+        signerMeta[alias] = metaEntry;
+        appState.trustedSigners[alias] = trustedVal;
+      });
+
+      var affectedBundles = [];
+      (appState.data.proofBundles || []).forEach(function (b) {
+        if (signerIds.indexOf(b.signer) !== -1) {
+          affectedBundles.push(b.bundleId);
+          delete appState.proofVerifications[b.bundleId];
+          delete appState.resolverProofStatus[b.bundleId];
+          if (sourceView === 'key-trust-blame') {
+            appState.proofDirty[b.bundleId] = false;
+            impactedBundles[b.bundleId] = {
+              reason: reasonVal,
+              action: action,
+              signer: b.signer
+            };
+          } else {
+            appState.proofDirty[b.bundleId] = true;
+          }
+        }
+      });
+
+      if (sourceView === 'key-trust-blame' && affectedBundles.length > 0 && (action === 'revoke' || action === 'untrust')) {
+        var primaryBundle = (appState.data.proofBundles || []).find(function (b) {
+          return b.bundleId === affectedBundles[0];
+        });
+        lastRevocationBanner = {
+          action: action,
+          signer: primaryBundle ? primaryBundle.signer : metaEntry.keyLabel,
+          keyLabel: metaEntry.keyLabel,
+          keyShortId: metaEntry.keyShortId,
+          reason: reasonVal || 'untrusted locally',
+          bundleIds: affectedBundles.slice()
+        };
+      } else if (action === 'trust' && lastRevocationBanner && signerIds.indexOf(lastRevocationBanner.signer) !== -1) {
+        lastRevocationBanner = null;
+      }
+
+      var actionEntry = null;
+      if (typeof hooks.recordActionLogEntry === 'function') {
+        var targetLabel = key ? key.label : opts.signerId || 'signer';
+        var shortLabel = key ? key.short_id : opts.shortId || targetLabel;
+        var title =
+          action === 'revoke'
+            ? 'Signer Key Revoked'
+            : action === 'rotate'
+              ? 'Device Key Rotated'
+              : action === 'import'
+                ? 'Signer Manifest Imported'
+                : trustedVal
+                  ? 'Signer Key Trusted'
+                  : 'Signer Key Untrusted';
+        var verb =
+          action === 'revoke'
+            ? 'revoked signer key'
+            : action === 'rotate'
+              ? 'rotated device key to'
+              : action === 'import'
+                ? 'imported signer manifest'
+                : trustedVal
+                  ? 'trusted signer key'
+                  : 'untrusted signer key';
+        var summaryText =
+          targetLabel +
+          (action === 'revoke' && reasonVal ? ' (' + reasonVal + ')' : ' (' + shortLabel + ')');
+        actionEntry = hooks.recordActionLogEntry({
+          title: title,
+          actor: 'human',
+          node: defaultHumanNode(),
+          paths: ['.ord/trust'],
+          proofId: affectedBundles[0] || undefined,
+          summary: verb + ' ' + summaryText,
+          summaryHtml:
+            '<span class="actor-human">Key Trust</span> ' +
+            escapeHtml(verb) +
+            ' <span class="summary-mono">' +
+            escapeHtml(summaryText) +
+            '</span>',
+          impacted: true,
+          skipRender: true
+        });
+        if (actionEntry) impactedActionIds[actionEntry.id] = true;
+      }
+
+      if (sourceView !== 'offline-proofs' && (affectedBundles.length > 0 || action === 'revoke' || action === 'untrust' || action === 'trust')) {
+        markViewImpact('offline-proofs', action === 'revoke' || !trustedVal ? 'danger' : 'info');
+      }
+      if (sourceView !== 'action-log' && actionEntry) {
+        markViewImpact('action-log', 'info');
+      }
+      if (sourceView !== 'key-trust-blame' && key) {
+        markViewImpact('key-trust-blame', 'info');
+      }
+
+      var viewsToRender = ['action-log', 'offline-proofs', 'conflict-resolver'];
+      if (sourceView !== 'key-trust-blame') viewsToRender.push('key-trust-blame');
+      scheduleRender(viewsToRender);
+
+      var eventPayload = {
+        action: action,
+        key: key,
+        signerIds: signerIds,
+        trusted: trustedVal,
+        revoked: revokedVal,
+        reason: reasonVal,
+        affectedBundles: affectedBundles,
+        actionEntry: actionEntry,
+        sourceView: sourceView
+      };
+      emit('signer-trust:changed', eventPayload);
+      return eventPayload;
+    }
+
+    function getHostedSyncStatus() {
+      var st =
+        appState &&
+        appState.data &&
+        appState.data.hostedPolicy &&
+        appState.data.hostedPolicy.status;
+      return {
+        syncEnabled: st ? Boolean(st.sync_enabled) : true,
+        enrolled: st ? Boolean(st.enrolled) : true,
+        target: st ? st.target : 'refs/heads/main',
+        activePolicyVersion: st ? st.active_policy_version : 1
+      };
+    }
+
+    function setHostedSyncEnabled(enabled, meta) {
+      if (!appState || !appState.data || !appState.data.hostedPolicy) return null;
+      var opts = meta || {};
+      var sourceView = opts.sourceView || appState.activeView || 'hosted-policy-gates';
+      var st = appState.data.hostedPolicy.status;
+      st.sync_enabled = Boolean(enabled);
+      if (opts.enrolled !== undefined) {
+        st.enrolled = Boolean(opts.enrolled);
+      }
+      var actionEntry = null;
+      if (typeof hooks.recordActionLogEntry === 'function') {
+        var stateLabel = st.sync_enabled ? 'Hosted Sync Enabled' : 'Hosted Sync Disabled';
+        var desc = st.sync_enabled
+          ? 'enabled hosted transfer sync gate for ' + st.target
+          : 'disabled hosted transfer sync gate (local-only mode) for ' + st.target;
+        actionEntry = hooks.recordActionLogEntry({
+          title: stateLabel,
+          actor: 'human',
+          node: defaultHumanNode(),
+          paths: ['.ord/hosted-policy.toml'],
+          summary: desc,
+          summaryHtml:
+            '<span class="actor-human">Hosted Policy</span> ' +
+            escapeHtml(desc),
+          impacted: true,
+          skipRender: true
+        });
+        if (actionEntry) impactedActionIds[actionEntry.id] = true;
+      }
+
+      markViewImpact('pr-workbench', st.sync_enabled ? 'info' : 'danger');
+      markViewImpact('agent-guardrails', st.sync_enabled ? 'info' : 'danger');
+      if (sourceView !== 'action-log' && actionEntry) {
+        markViewImpact('action-log', 'info');
+      }
+
+      scheduleRender(['action-log', 'agent-guardrails']);
+
+      var payload = Object.assign(getHostedSyncStatus(), {
+        actionEntry: actionEntry,
+        sourceView: sourceView
+      });
+      emit('hosted-policy:sync-changed', payload);
+      return payload;
+    }
+
+    function dispatchWorkingCopyHunk(payload) {
+      if (!appState || !appState.data) return null;
+      var opts = payload || {};
+      var isRestore = opts.action === 'restore';
+      var filePath = opts.filePath || 'src/auth/token.rs';
+      var hunkHeader = opts.hunkHeader || '@@ hunk @@';
+      var sourceView = opts.sourceView || 'working-copy';
+
+      var actionEntry = null;
+      if (typeof hooks.recordActionLogEntry === 'function') {
+        var title = isRestore ? 'Hunk Restored' : 'Hunk Reverted';
+        var verb = isRestore ? 'restored hunk in' : 'reverted hunk in';
+        actionEntry = hooks.recordActionLogEntry({
+          title: title,
+          actor: 'human',
+          node: defaultHumanNode(),
+          paths: [filePath],
+          summary: (isRestore ? 'Restored hunk ' : 'Reverted hunk ') + hunkHeader + ' in ' + filePath,
+          summaryHtml:
+            '<span class="actor-human">Working Copy</span> ' +
+            escapeHtml(verb) +
+            ' <span class="summary-mono">' +
+            escapeHtml(filePath) +
+            '</span>',
+          impacted: true,
+          skipRender: true
+        });
+        if (actionEntry) impactedActionIds[actionEntry.id] = true;
+      }
+
+      var opRecord = null;
+      if (appState.data.opDiffEvolog && Array.isArray(appState.data.opDiffEvolog.operations)) {
+        var opId = 'op_' + (actionEntry ? actionEntry.id : Date.now().toString(16).slice(-4)) + (isRestore ? 'rs' : 'rv');
+        opRecord = {
+          op_id: opId,
+          op_type: isRestore ? 'restore_hunk' : 'revert_hunk',
+          timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          signer: activeDeviceLabel(),
+          working_copy: actionEntry ? actionEntry.changeId : 'ord-change-wc',
+          description: (isRestore ? 'restore hunk ' : 'revert hunk ') + hunkHeader + ' in ' + filePath,
+          impacted: true
+        };
+        appState.data.opDiffEvolog.operations.unshift(opRecord);
+        impactedOpIds[opId] = true;
+      }
+
+      if (sourceView !== 'action-log' && actionEntry) {
+        markViewImpact('action-log', 'info');
+      }
+      if (sourceView !== 'op-diff-evolog' && opRecord) {
+        markViewImpact('op-diff-evolog', 'info');
+      }
+
+      scheduleRender(['action-log', 'op-diff-evolog']);
+
+      var eventPayload = {
+        action: isRestore ? 'restore' : 'revert',
+        filePath: filePath,
+        hunkHeader: hunkHeader,
+        hunkId: opts.hunkId || null,
+        revId: opts.revId || null,
+        actionEntry: actionEntry,
+        opRecord: opRecord,
+        sourceView: sourceView
+      };
+      emit('working-copy:hunk-mutated', eventPayload);
+      return eventPayload;
+    }
+
+    function init(nextState, nextHooks) {
+      appState = nextState;
+      if (nextHooks) hooks = nextHooks;
+      unreadImpacts = {};
+      impactedBundles = {};
+      impactedActionIds = {};
+      impactedOpIds = {};
+      lastRevocationBanner = null;
+      pendingViews = {};
+      if (rafId !== null) {
+        if (typeof global.cancelAnimationFrame === 'function') global.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      syncSignerTrustFromState();
+      syncNavImpactBadges(appState ? appState.activeView : '');
+    }
+
+    function reset(nextState, meta) {
+      init(nextState, hooks);
+      emit('store:reset', Object.assign({ repoId: nextState ? nextState.repoId : '' }, meta || {}));
+    }
+
+    return {
+      init: init,
+      reset: reset,
+      on: on,
+      off: off,
+      subscribe: subscribe,
+      emit: emit,
+      getSignerStatus: getSignerStatus,
+      isSignerTrusted: isSignerTrusted,
+      mutateSignerKey: mutateSignerKey,
+      getHostedSyncStatus: getHostedSyncStatus,
+      setHostedSyncEnabled: setHostedSyncEnabled,
+      dispatchWorkingCopyHunk: dispatchWorkingCopyHunk,
+      markViewImpact: markViewImpact,
+      clearViewImpact: clearViewImpact,
+      syncNavImpactBadges: syncNavImpactBadges,
+      flushPendingRenders: flushPendingRenders,
+      isBundleImpacted: function (bundleId) { return Boolean(impactedBundles[bundleId]); },
+      isActionImpacted: function (actionId) { return Boolean(impactedActionIds[actionId]); },
+      isOpImpacted: function (opId) { return Boolean(impactedOpIds[opId]); },
+      getRevocationBanner: function (bundleId) {
+        if (!lastRevocationBanner) return null;
+        return !bundleId || lastRevocationBanner.bundleIds.indexOf(bundleId) !== -1 ? lastRevocationBanner : null;
+      },
+      getUnreadImpacts: function () { return JSON.parse(JSON.stringify(unreadImpacts)); }
+    };
+  }
+
+  var workbenchStore = createWorkbenchStore();
+
+  function renderOfflineProofSyncBanner(bundle, switchViewFn) {
+    var metaEl = document.getElementById('proof-detail-meta');
+    if (!metaEl || !metaEl.parentNode) return;
+    var existing = document.getElementById('proof-sync-banner');
+    var banner = bundle ? workbenchStore.getRevocationBanner(bundle.bundleId) : null;
+    if (!banner) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (!existing) {
+      existing = document.createElement('div');
+      existing.id = 'proof-sync-banner';
+      existing.className = 'proof-sync-banner';
+      existing.setAttribute('role', 'status');
+      metaEl.parentNode.insertBefore(existing, metaEl);
+    }
+    var verb = banner.action === 'revoke' ? 'revoked' : 'untrusted';
+    existing.innerHTML =
+      '<span class="proof-sync-banner-text">Synced from Key Trust &amp; Blame: signer <code class="mono">' +
+      escapeHtml(banner.signer) +
+      '</code> ' +
+      escapeHtml(verb) +
+      ' (' +
+      escapeHtml(banner.reason) +
+      ')</span>' +
+      '<button type="button" class="link-btn proof-sync-banner-link" id="proof-sync-view-action-log">View in Action Log</button>';
+    var linkBtn = document.getElementById('proof-sync-view-action-log');
+    if (linkBtn && typeof switchViewFn === 'function') {
+      linkBtn.addEventListener('click', function () {
+        switchViewFn('action-log');
+      });
+    }
+  }
+
+  function syncPrLifecycleGate(lifecycleBar, syncBtn) {
+    if (!lifecycleBar) return;
+    var status = workbenchStore.getHostedSyncStatus();
+    var pill = document.getElementById('pr-sync-gate-status');
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.id = 'pr-sync-gate-status';
+      lifecycleBar.appendChild(pill);
+    }
+    pill.className = 'pr-sync-gate-pill ' + (status.syncEnabled ? 'is-enabled' : 'is-local-only');
+    pill.textContent = status.syncEnabled ? 'Sync Gate: Enabled' : 'Sync Gate: Local-Only';
+    if (syncBtn) {
+      syncBtn.title = status.syncEnabled
+        ? 'Preview stacked branch sync'
+        : 'Hosted transfer sync disabled in Hosted Policy (local-only mode)';
+      syncBtn.classList.toggle('is-sync-gated', !status.syncEnabled);
+    }
   }
 
   global.OrdShellBus = {
-    FEEDBACK_BANNER_IDS: FEEDBACK_BANNER_IDS,
     cloneRepoFixtures: cloneRepoFixtures,
     syncSelectOptions: syncSelectOptions,
     buildRepoSelections: buildRepoSelections,
     renderActionLogRepoStructure: renderActionLogRepoStructure,
     formatCliLogOutput: formatCliLogOutput,
-    snapshotBanners: snapshotBanners,
-    restoreBanners: restoreBanners,
-    clearAllBanners: clearAllBanners,
-    registerAppBaseline: registerAppBaseline,
-    saveStateSnapshot: saveStateSnapshot,
-    getStateSnapshot: getStateSnapshot,
-    getRepoWorkspace: getRepoWorkspace,
-    setRepoWorkspace: setRepoWorkspace,
-    savePrSnapshot: savePrSnapshot,
-    getPrSnapshot: getPrSnapshot,
-    registerPrBaseline: registerPrBaseline,
-    updatePrDirty: updatePrDirty,
-    hydratePrRepoState: hydratePrRepoState,
-    setWorkingCopyDirty: setWorkingCopyDirty,
-    clearRepoCache: clearRepoCache,
-    clearAllCaches: clearAllCaches,
-    getWorkspaceEditCount: getWorkspaceEditCount,
-    getRepoEditCount: getRepoEditCount,
-    refreshDirtyBadgesFromDom: refreshDirtyBadgesFromDom,
-    updateHeaderIndicators: updateHeaderIndicators
+    store: workbenchStore,
+    renderOfflineProofSyncBanner: renderOfflineProofSyncBanner,
+    syncPrLifecycleGate: syncPrLifecycleGate
   };
 })(window);
