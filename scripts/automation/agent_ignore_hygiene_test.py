@@ -122,7 +122,6 @@ SITE_SEARCHABLE_SOURCE_PATHS: tuple[str, ...] = (
     "site/build.mjs",
     "site/handler.mjs",
     "site/site.js",
-    "site/limit.js",
     "site/site.css",
     "site/home.html",
     "site/docs.html",
@@ -366,21 +365,45 @@ class AgentIgnoreHygieneMixin:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(oversized)
 
-            # Non-media site source under 200 KiB and small media under 16 KiB stay allowed.
+            # Non-media site source under 200 KiB, small media under 16 KiB, and
+            # untracked Worker build outputs under site/dist/ stay allowed.
             css_file = tmp_root / "site" / "site.css"
             css_file.write_bytes(b"a" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 4096))
             small_img = tmp_root / "site" / "thumb.jpg"
             small_img.write_bytes(b"b" * 1024)
+            built_worker = tmp_root / "site" / "dist" / "worker.mjs"
+            built_worker.parent.mkdir(parents=True, exist_ok=True)
+            built_worker.write_bytes(b"c" * (MAX_UNIGNORED_DOCS_BYTES + 1024))
 
+            # Searchable package manifests (e.g. editors/vscode/package.json) use the 200 KiB
+            # source cap, whereas non-manifest JSON payloads under editors/ still hit 16 KiB.
+            manifest = tmp_root / "editors" / "vscode" / "package.json"
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_bytes(b"{}" + b" " * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1024))
+            editor_dump = tmp_root / "editors" / "vscode" / "schema-dump.json"
+            editor_dump.write_bytes(oversized)
+            huge_manifest = tmp_root / "editors" / "other" / "package.json"
+            huge_manifest.parent.mkdir(parents=True, exist_ok=True)
+            huge_manifest.write_bytes(b"x" * (MAX_UNIGNORED_DOCS_BYTES + 1))
+
+            expected_offenders = sorted(
+                [(rel, len(oversized)) for rel in flagged_rel_paths]
+                + [
+                    ("editors/vscode/schema-dump.json", len(oversized)),
+                    ("editors/other/package.json", MAX_UNIGNORED_DOCS_BYTES + 1),
+                ]
+            )
             self.assertEqual(
                 find_large_unignored_data_files(tmp_root, []),
-                [(rel, len(oversized)) for rel in sorted(flagged_rel_paths)],
+                expected_offenders,
             )
             self.assertEqual(
                 find_large_unignored_data_files(
                     tmp_root,
                     [
                         "docs/**/*.pdf",
+                        "editors/other/package.json",
+                        "editors/vscode/schema-dump.json",
                         "scripts/*-baseline.json",
                         "site/**/*.jpg",
                         "site/**/*.png",

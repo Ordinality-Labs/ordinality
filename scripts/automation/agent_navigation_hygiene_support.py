@@ -49,6 +49,8 @@ HYGIENE_PRUNED_DIRS = frozenset(
     {
         ".git",
         ".worktrees",
+        ".wrangler",
+        "dist",
         "node_modules",
         "target",
         "__pycache__",
