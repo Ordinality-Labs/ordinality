@@ -687,6 +687,9 @@ class CiScopeWorkflowContractsTest(
             "scripts/prune_target_cache.py",
             "scripts/prune_target_cache_units.py",
             "scripts/cargo-env.sh",
+            "scripts/cargo-tee-active-units.sh",
+            "scripts/cargo-tee-active-units.cmd",
+            "scripts/cargo_tee_active_units.py",
             "scripts/sccache-probe.ps1",
             "scripts/aws-lc-prefix.py",
             "scripts/aws_lc_prefix.py",
@@ -701,14 +704,8 @@ class CiScopeWorkflowContractsTest(
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
         for ci_cfg_path in expected_ci_config_paths:
             with self.subTest(ci_config_allowlist_path=ci_cfg_path):
-                self.assertFalse(
-                    graph._matches_any(ci_cfg_path, graph.NON_RUST_ALLOWLIST_PATTERNS),
-                    f"{ci_cfg_path} must stay disjoint from NON_RUST_ALLOWLIST_PATTERNS",
-                )
-                self.assertFalse(
-                    graph._matches_any(ci_cfg_path, graph.FAIL_CLOSED_PATTERNS),
-                    f"{ci_cfg_path} must stay disjoint from FAIL_CLOSED_PATTERNS",
-                )
+                self.assertFalse(graph._matches_any(ci_cfg_path, graph.NON_RUST_ALLOWLIST_PATTERNS), f"{ci_cfg_path} must stay disjoint from NON_RUST_ALLOWLIST_PATTERNS")
+                self.assertFalse(graph._matches_any(ci_cfg_path, graph.FAIL_CLOSED_PATTERNS), f"{ci_cfg_path} must stay disjoint from FAIL_CLOSED_PATTERNS")
                 scoped = self.run_classify_stdin(f"{ci_cfg_path}\n", mode="check", include_metadata=True)
                 self.assertEqual(scoped["rust"], "true")
                 self.assertEqual(

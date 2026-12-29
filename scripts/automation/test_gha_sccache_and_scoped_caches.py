@@ -446,7 +446,7 @@ cat "{caches_file.as_posix()}"
         check_sh = CHECK_SH.read_text(encoding="utf-8")
         self.assertNotIn("prune_nextest_archive.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
         self.assertIn("load_ci_archive_target_args", check_sh)
@@ -462,6 +462,13 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(run_hash(ROOT, "NoDefaultBackend"), run_hash(ROOT, "NoDefaultTests"))
         self.assertEqual(run_hash(ROOT, "FaultInjection"), run_hash(ROOT, "FaultTests"))
         self.assertEqual(run_hash(ROOT, "E5"), run_hash(ROOT, "e5"))
+        for lane in ("NoDefaultBackend", "FaultInjection", "E5"):
+            lane_inputs = graph_mod.collect_lane_cache_inputs(ROOT, lane)
+            self.assertTrue(lane_inputs, f"expected non-empty cache inputs for {lane}")
+            self.assertFalse(
+                any(path.name == "build.rs" for path in lane_inputs),
+                f"{lane} cache inputs must omit build.rs",
+            )
 
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp) / "lane_hash_ws"
@@ -553,31 +560,44 @@ cat "{caches_file.as_posix()}"
             self.assertEqual(run_hash(ws, "FaultInjection"), base_fault)
             self.assertEqual(run_hash(ws, "E5"), base_e5)
 
-            # In-closure build.rs edit in transitive dependency (pqvcs-kernel) rotates Fault and NoDefault, not E5.
-            (ws / "crates" / "pqvcs-kernel" / "build.rs").write_text(
-                'fn main() { println!("cargo:rustc-cfg=updated"); }\n', encoding="utf-8"
-            )
-            after_kernel_build_fault = run_hash(ws, "FaultInjection")
-            after_kernel_build_no_default = run_hash(ws, "NoDefaultBackend")
-            self.assertNotEqual(after_kernel_build_fault, base_fault)
-            self.assertNotEqual(after_kernel_build_no_default, after_sign_manifest_no_default)
+            # In-closure build.rs edits must leave all secondary lane hashes unchanged.
+            for crate, body in (
+                ("pqvcs-kernel", 'fn main() { println!("cargo:rustc-cfg=updated"); }\n'),
+                ("pqvcs-sign", 'fn main() { println!("cargo:rustc-cfg=sign"); }\n'),
+                ("pqvcs-e5-test-adapter", 'fn main() { println!("cargo:rustc-cfg=e5"); }\n'),
+            ):
+                (ws / "crates" / crate / "build.rs").write_text(body, encoding="utf-8")
+            self.assertEqual(run_hash(ws, "FaultInjection"), base_fault)
+            self.assertEqual(run_hash(ws, "FaultTests"), base_fault_tests)
+            self.assertEqual(run_hash(ws, "NoDefaultBackend"), after_sign_manifest_no_default)
+            self.assertEqual(run_hash(ws, "NoDefaultTests"), after_sign_manifest_no_default)
             self.assertEqual(run_hash(ws, "E5"), base_e5)
 
-            # In-closure manifest/build.rs edit in E5-only crate rotates E5 only.
-            (ws / "crates" / "pqvcs-e5-test-adapter" / "build.rs").write_text(
-                'fn main() { println!("cargo:rustc-cfg=e5"); }\n', encoding="utf-8"
+            # In-closure manifest edit in transitive dependency (pqvcs-kernel) rotates Fault and NoDefault, not E5.
+            (ws / "crates" / "pqvcs-kernel" / "Cargo.toml").write_text(
+                '[package]\nname = "pqvcs-kernel"\nversion = "0.2.0"\nedition = "2021"\n', encoding="utf-8"
             )
-            after_e5_build = run_hash(ws, "E5")
-            self.assertNotEqual(after_e5_build, base_e5)
-            self.assertEqual(run_hash(ws, "FaultInjection"), after_kernel_build_fault)
-            self.assertEqual(run_hash(ws, "NoDefaultBackend"), after_kernel_build_no_default)
+            after_kernel_manifest_fault = run_hash(ws, "FaultInjection")
+            after_kernel_manifest_no_default = run_hash(ws, "NoDefaultBackend")
+            self.assertNotEqual(after_kernel_manifest_fault, base_fault)
+            self.assertNotEqual(after_kernel_manifest_no_default, after_sign_manifest_no_default)
+            self.assertEqual(run_hash(ws, "E5"), base_e5)
+
+            # In-closure manifest edit in E5-only crate rotates E5 only.
+            (ws / "crates" / "pqvcs-e5-test-adapter" / "Cargo.toml").write_text(
+                '[package]\nname = "pqvcs-e5-test-adapter"\nversion = "0.2.0"\nedition = "2021"\n', encoding="utf-8"
+            )
+            after_e5_manifest = run_hash(ws, "E5")
+            self.assertNotEqual(after_e5_manifest, base_e5)
+            self.assertEqual(run_hash(ws, "FaultInjection"), after_kernel_manifest_fault)
+            self.assertEqual(run_hash(ws, "NoDefaultBackend"), after_kernel_manifest_no_default)
 
             # Workspace Cargo.toml, Cargo.lock, and .cargo/config.toml edits rotate all lanes.
             (ws / "Cargo.lock").write_text("# lock v2\n", encoding="utf-8")
             after_lock_fault = run_hash(ws, "FaultInjection")
             after_lock_e5 = run_hash(ws, "E5")
-            self.assertNotEqual(after_lock_fault, after_kernel_build_fault)
-            self.assertNotEqual(after_lock_e5, after_e5_build)
+            self.assertNotEqual(after_lock_fault, after_kernel_manifest_fault)
+            self.assertNotEqual(after_lock_e5, after_e5_manifest)
 
             (ws / ".cargo" / "config.toml").write_text("[build]\njobs = 4\n", encoding="utf-8")
             after_cfg_fault = run_hash(ws, "FaultInjection")

@@ -184,7 +184,7 @@ class CiScopeMacosContractsMixin:
             self.assertIn(crate, pr_core_pkgs)
 
         for job_body, subcmd, targets_flags, suffix in (
-            (macos_build_body, "cargo build", "--lib --bins --tests", ""),
+            (macos_build_body, "cargo build", '"${macos_target_args[@]}"', ""),
             (macos_clippy_body, "cargo clippy", "--lib --bins --tests --examples", " -- -D warnings"),
         ):
             self.assertNotIn("--workspace --all-targets", job_body)
@@ -210,9 +210,12 @@ class CiScopeMacosContractsMixin:
             "needs: [scope]",
             macos_pr_core_if,
             "ORD_BUILD_COMMIT: ci-build",
+            "CARGO_PROFILE_DEV_STRIP: symbols",
+            "CARGO_PROFILE_TEST_STRIP: symbols",
             "rust-target-macosbuild-",
             '"$MACOS_PR_CORE_PACKAGES"',
-            "cargo nextest archive --archive-file \"${RUNNER_TEMP}/macos-pr-core-archive.tar.zst\"",
+            'macos_pr_core_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pr_core_pkgs[@]}")"',
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
             "macos-pr-core-list.json",
             "name: macos-pr-core-archive",
             "compression-level: 0",
@@ -242,6 +245,14 @@ class CiScopeMacosContractsMixin:
         ):
             self.assertNotIn(forbidden, macos_pr_core_shard_body)
         self.assertNotIn("--examples", macos_build_body)
+        self.assertIn(
+            'macos_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"',
+            macos_build_body,
+        )
+        self.assertIn(
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            macos_build_body,
+        )
         self.assertNotIn(
             'cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"',
             macos_build_body,
