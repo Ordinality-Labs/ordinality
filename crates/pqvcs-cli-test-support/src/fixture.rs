@@ -713,6 +713,7 @@ fn make_writable(path: &Path) {
         if let Ok(meta) = fs::metadata(path) {
             let mut perms = meta.permissions();
             if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
                 perms.set_readonly(false);
                 let _ = fs::set_permissions(path, perms);
             }

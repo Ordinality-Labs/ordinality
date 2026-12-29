@@ -257,6 +257,7 @@ fn set_tree_writable(root: &Path) -> io::Result<()> {
         if let Ok(meta) = fs::symlink_metadata(root) {
             let mut perms = meta.permissions();
             if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
                 perms.set_readonly(false);
                 let _ = fs::set_permissions(root, perms);
             }
@@ -280,6 +281,7 @@ fn set_tree_writable(root: &Path) -> io::Result<()> {
                     if let Ok(meta) = fs::metadata(&path) {
                         let mut perms = meta.permissions();
                         if perms.readonly() {
+                            #[allow(clippy::permissions_set_readonly_false)]
                             perms.set_readonly(false);
                             let _ = fs::set_permissions(&path, perms);
                         }
