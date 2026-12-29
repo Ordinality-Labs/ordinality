@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use super::*;
+use super::{armor_signature, dearmor_signature, StatusSink, PGP_BEGIN, PGP_END};
 
 #[test]
 fn armor_and_dearmor_round_trip() {

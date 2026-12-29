@@ -1,4 +1,15 @@
-use super::*;
+#[cfg(unix)]
+use super::debug_entry;
+use super::{
+    bridge_marked, cached_index_tree, capture_staged_with, capture_with_write_tree_output,
+    commit_file, empty_tree, find_git, fs, git_ok, head_id, head_tree, in_progress, init_scratch,
+    is_index_temp_name, is_lock_contention, isolate_git_env, logging_git, ls_files_t, mark_with,
+    output_text, parse_ls_files_t, reset_to_head, reset_with, retry_pending_reset, run_git,
+    snapshot_index, sparse_paths, status_porcelain, test_config, write_tree, CaptureOutcome,
+    CliError, EnvGuard, HashAlgorithm, MarkOutcome, ObjectFormat, OwnedIndexLock, Path,
+    PendingReset, Profile, Repo, ResetOutcome, ResetPlan, ResetTarget, Scratch, TempIndex, FAST,
+    INDEX_LOCK_OWNER_MAGIC,
+};
 
 #[test]
 fn in_progress_reports_each_marker() {
