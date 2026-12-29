@@ -36,6 +36,7 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
         .contains_key(b"refs/tags/light-second".as_slice()));
 
     // Repack all objects so `first` is no longer loose and not referenced by any branch.
+    // PackStore verifies packed commits in-process even without Mapping.
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
     let without_mapping = read_files_state_with_mapping(
         &scratch.git_dir(),
@@ -46,10 +47,25 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
         None,
     )
     .unwrap();
-    assert!(
-        matches!(without_mapping, FastRead::Fallback),
-        "packed tag to unmapped packed commit must fall back, got {without_mapping:?}"
+    let FastRead::State(without_mapping_state) = without_mapping else {
+        panic!(
+            "packed tag to unmapped packed commit must stay on fast path, got {without_mapping:?}"
+        );
+    };
+    assert_eq!(
+        ref_get(&without_mapping_state.refs, b"refs/tags/ann-first"),
+        Some(&first)
     );
+    assert!(without_mapping_state
+        .raw_tag_oids
+        .contains_key(b"refs/tags/ann-first".as_slice()));
+    assert_eq!(
+        ref_get(&without_mapping_state.refs, b"refs/tags/light-second"),
+        Some(&second)
+    );
+    assert!(!without_mapping_state
+        .raw_tag_oids
+        .contains_key(b"refs/tags/light-second".as_slice()));
 
     // With Mapping knowing `first`, the fast path succeeds again.
     let mut mapping = Mapping::empty();

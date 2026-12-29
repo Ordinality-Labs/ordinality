@@ -71,7 +71,7 @@ MISSING_CLI_WARNING_MARKERS: tuple[str, ...] = (
 
 
 def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[str]:
-    """Validate bounded timeouts, async tool/stop hooks, SessionStart hygiene, and silent fallback."""
+    """Validate bounded timeouts, async tool/stop/prompt hooks, SessionStart hygiene, and silent fallback."""
     if not isinstance(payload, dict):
         return [f"{source}: top-level hook config must be an object"]
 
@@ -89,6 +89,7 @@ def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[s
             event_lower = event_name.lower()
             is_session_start = event_lower == "sessionstart"
             is_stop_hook = event_lower in CLAUDE_STOP_HOOK_EVENTS_LOWER
+            is_prompt_submit = event_lower == "userpromptsubmit"
             sync_session_start_count = 0
 
             for idx, entry in enumerate(entries):
@@ -157,6 +158,12 @@ def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[s
                         )
 
                     if supports_async and is_stop_hook and hook.get("async") is not True:
+                        violations.append(
+                            f"{source}: {loc} {event_name} hook must set 'async': true "
+                            f"(got {hook.get('async')!r})"
+                        )
+
+                    if supports_async and is_prompt_submit and hook.get("async") is not True:
                         violations.append(
                             f"{source}: {loc} {event_name} hook must set 'async': true "
                             f"(got {hook.get('async')!r})"
@@ -278,6 +285,19 @@ class AgentHookHygieneMixin:
                                         "command": "sh -c 'exit 0'",
                                         "async": True,
                                         "timeout": 30,
+                                    }
+                                ],
+                            }
+                        ],
+                        "UserPromptSubmit": [
+                            {
+                                "matcher": "",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "sh -c 'exit 0'",
+                                        "async": True,
+                                        "timeout": 10,
                                     }
                                 ],
                             }
@@ -655,6 +675,49 @@ class AgentHookHygieneMixin:
                     }
                 },
             ),
+            (
+                "synchronous UserPromptSubmit hook in claude config",
+                ".claude/settings.json",
+                {
+                    "hooks": {
+                        "UserPromptSubmit": [
+                            {
+                                "matcher": "",
+                                "hooks": [
+                                    {"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "synchronous UserPromptSubmit hook in factory config",
+                ".factory/settings.json",
+                {
+                    "hooks": {
+                        "UserPromptSubmit": [
+                            {
+                                "matcher": "",
+                                "hooks": [
+                                    {"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "synchronous UserPromptSubmit hook in agents config",
+                ".agents/hooks.json",
+                {
+                    "entire": {
+                        "UserPromptSubmit": [
+                            {"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}
+                        ]
+                    }
+                },
+            ),
         )
         for label, source, payload in regressions:
             with self.subTest(regression=label):
@@ -781,6 +844,19 @@ class AgentHookHygieneMixin:
                         ],
                     }
                 ],
+                "UserPromptSubmit": [
+                    {
+                        "matcher": "",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 10,
+                            }
+                        ],
+                    }
+                ],
             }
         }
         self.assertEqual(find_claude_hook_hygiene_violations(base_payload, "clean.json"), [])
@@ -826,6 +902,10 @@ class AgentHookHygieneMixin:
         sync_subagent_stop = json.loads(json.dumps(base_payload))
         del sync_subagent_stop["hooks"]["SubagentStop"][0]["hooks"][0]["async"]
         regressions.append(("synchronous SubagentStop hook", sync_subagent_stop))
+
+        sync_prompt_submit = json.loads(json.dumps(base_payload))
+        del sync_prompt_submit["hooks"]["UserPromptSubmit"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous UserPromptSubmit hook", sync_prompt_submit))
 
         slow_stop = json.loads(json.dumps(base_payload))
         slow_stop["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 120
