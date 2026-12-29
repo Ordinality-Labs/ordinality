@@ -96,6 +96,9 @@ class CheckPs1ActiveUnitsTest(
     def test_check_ps1_declares_named_active_units_parameter_and_recorder(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn('[string]$ActiveUnitsFile = ""', text)
+        self.assertIn('[string]$ScopeE5 = "true"', text)
+        self.assertIn('throw "-ScopeE5 requires -CiBuild."', text)
+        self.assertIn('if ($ScopeE5 -ne "false") {', text)
         self.assertIn("function Record-CargoJsonUnits", text)
 
     def test_check_ps1_clippy_bypasses_rustc_wrapper_while_preserving_build_wrapper(self) -> None:
