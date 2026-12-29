@@ -15,7 +15,7 @@ use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::super::mapping::Mapping;
-use super::loose_commit::{inspect_loose_tag_object, loose_object_is_commit, LooseTagTarget};
+use super::loose_commit::{inspect_tag_object, object_is_commit, LazyPackStore, LooseTagTarget};
 use super::{
     byte_lines, find_folded_ref, is_managed_ref_name, os_bytes, packed_refs, parse_git_id,
     valid_ref_name, FastRead, GitState, LooseRefBudget, MAX_REF_FILE_BYTES,
@@ -261,10 +261,11 @@ fn is_verified_commit(
     id: &GitId,
     known_commits: &HashSet<GitId>,
     mapping: Option<&Mapping>,
+    packs: &mut LazyPackStore<'_>,
 ) -> bool {
     known_commits.contains(id)
         || mapping.is_some_and(|m| m.revision_for_git(id).is_some())
-        || loose_object_is_commit(git_dir, id)
+        || object_is_commit(git_dir, id, packs)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -302,16 +303,18 @@ fn resolve_and_verify_tags(
         }));
     }
 
+    let mut packs = LazyPackStore::new(git_dir, format);
+
     for (ref_name, id) in loose_tags {
         let (commit_id, raw_tag_oid) = if known_commits.contains(&id)
             || mapping.is_some_and(|m| m.revision_for_git(&id).is_some())
         {
             (id, None)
         } else {
-            match inspect_loose_tag_object(git_dir, format, &id) {
+            match inspect_tag_object(git_dir, format, &id, &mut packs) {
                 Some(LooseTagTarget::Commit) => (id, None),
                 Some(LooseTagTarget::PeeledCommit(peeled)) => {
-                    if !is_verified_commit(git_dir, &peeled, &known_commits, mapping) {
+                    if !is_verified_commit(git_dir, &peeled, &known_commits, mapping, &mut packs) {
                         return Ok(true);
                     }
                     (peeled, Some(id))
@@ -347,7 +350,7 @@ fn resolve_and_verify_tags(
         ))
         .take_while(|(name, _)| name.starts_with(b"refs/tags/"))
     {
-        if !is_verified_commit(git_dir, id, &known_commits, mapping) {
+        if !is_verified_commit(git_dir, id, &known_commits, mapping, &mut packs) {
             return Ok(true);
         }
         known_commits.insert(id.clone());
