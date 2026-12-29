@@ -61,6 +61,21 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+export function resolveExecInvocation(
+  executablePath: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+  execPath: string = process.execPath
+): { command: string; args: string[] } {
+  if (platform === "win32" && /\.(?:m|c)?js$/i.test(executablePath)) {
+    return {
+      command: execPath,
+      args: [executablePath, ...args],
+    };
+  }
+  return { command: executablePath, args };
+}
+
 export class OrdClientError extends Error {
   public readonly kind: string;
   public readonly hint?: string;
@@ -193,10 +208,11 @@ export class OrdClient {
       "--json",
       ...args,
     ];
+    const invocation = resolveExecInvocation(this.executablePath, fullArgs);
     try {
       const { stdout, stderr } = await execFileAsync(
-        this.executablePath,
-        fullArgs,
+        invocation.command,
+        invocation.args,
         {
           maxBuffer: 16 * 1024 * 1024,
           env: this.env ?? process.env,
@@ -242,11 +258,16 @@ export class OrdClient {
       "--",
       relPath,
     ];
+    const invocation = resolveExecInvocation(this.executablePath, fullArgs);
     try {
-      const { stdout } = await execFileAsync(this.executablePath, fullArgs, {
-        maxBuffer: 16 * 1024 * 1024,
-        env: this.env ?? process.env,
-      });
+      const { stdout } = await execFileAsync(
+        invocation.command,
+        invocation.args,
+        {
+          maxBuffer: 16 * 1024 * 1024,
+          env: this.env ?? process.env,
+        }
+      );
       return stdout;
     } catch {
       return "";
