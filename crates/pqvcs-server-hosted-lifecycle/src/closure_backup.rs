@@ -61,7 +61,6 @@ pub const RESTORE_HEAD_TAG: &[u8] = b"CRH1";
 pub const MAX_BACKUP_BUNDLE_BYTES: usize = 16_777_216;
 /// Largest accepted mutable head object.
 pub const MAX_BACKUP_HEAD_BYTES: usize = 4096;
-const READ_CHUNK_BYTES: usize = 65_536;
 
 fn native_hash(alg: HashAlg) -> NativeHash {
     match alg {
@@ -1347,15 +1346,9 @@ impl<S: StorageFs> ClosureBackupStore<S> {
         path: &StoragePath,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, ClosureBackupError> {
-        use pqvcs_server_foundation::storage::{
-            read_bounded_object, BoundedReadError, BoundedReadOptions, OutOfRangePolicy,
-        };
-        let chunk_bytes = READ_CHUNK_BYTES.min(max_bytes.saturating_add(1)).max(1);
-        let mut options = BoundedReadOptions::new(chunk_bytes, Some(max_bytes));
-        options.clamp_to_adapter_max = true;
-        options.out_of_range = OutOfRangePolicy::EofAfterStart;
-        match read_bounded_object(&mut self.storage, path, options) {
-            Ok(output) => Ok(Some(output.bytes)),
+        use pqvcs_server_foundation::storage::BoundedReadError;
+        match self.storage.read_object_bounded(path, 0, max_bytes, false) {
+            Ok(bytes) => Ok(Some(bytes)),
             Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => Ok(None),
             Err(BoundedReadError::ZeroReadBound) => {
                 Err(ClosureBackupError::Storage(StorageFailure::BoundsExceeded))
