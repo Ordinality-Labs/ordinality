@@ -186,6 +186,13 @@ impl RevocationManifest {
         self.entries.push(entry);
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_entry_for_test(entry: RevocationEntry) -> Self {
+        let mut manifest = Self::default();
+        manifest.push_verified(entry);
+        manifest
+    }
+
     fn to_json(&self) -> Json {
         let items = self
             .entries
