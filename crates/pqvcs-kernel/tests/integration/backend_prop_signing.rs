@@ -10,7 +10,9 @@ use crate::strategies;
 
 use pqvcs_kernel::crypto::{verify_signature, KeyPair, Profile, Signature};
 use pqvcs_kernel::KernelError;
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert, prop_assert_eq, prop_assert_ne, prop_assume, proptest, ProptestConfig,
+};
 use reference::encoding::{encode_record, Field};
 use reference::keys as spec;
 use strategies::{any_signed_for, hash_algorithm, signed_case, AnySigned};
