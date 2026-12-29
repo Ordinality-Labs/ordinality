@@ -5,8 +5,10 @@ use std::thread;
 use std::time::Duration;
 
 use crate::cli_git_colocate::git_ok;
-use crate::git_commands::{run_ord, setup_colocated_with_bare_remote};
-use pqvcs_cli_test_support::git::git_stdin;
+use crate::git_commands::run_ord;
+use pqvcs_cli_test_support::git::{
+    colocated_with_bare_origin, colocated_with_save_repo, git_stdin,
+};
 
 fn snapshot_tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
@@ -29,7 +31,7 @@ fn snapshot_tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 #[test]
 fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactive_commands_warn() {
-    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("stale-gating-100-refs");
+    let (ord, _bare) = colocated_with_bare_origin("stale-gating-100-refs");
 
     fs::write(ord.work().join("note.txt"), b"hello world\n").unwrap();
     let save = run_ord(&ord, &["save", "-m", "initial"]);
@@ -156,7 +158,7 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
 
 #[test]
 fn status_on_unsaved_colocated_repo_does_not_rewrite_ref_state_cache_while_save_refreshes_it() {
-    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("status-nowrite-ref-cache");
+    let ord = colocated_with_save_repo("status-nowrite-ref-cache");
 
     fs::write(ord.work().join("note.txt"), b"initial\n").unwrap();
     let save = run_ord(&ord, &["save", "-m", "initial"]);
@@ -214,7 +216,7 @@ fn status_on_unsaved_colocated_repo_does_not_rewrite_ref_state_cache_while_save_
 
 #[test]
 fn updating_and_deleting_peeled_annotated_tag_after_settled_cache_hit_import_succeeds() {
-    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("annotated-tag-cache-hit");
+    let ord = colocated_with_save_repo("annotated-tag-cache-hit");
 
     fs::write(
         ord.work().join("annotated_tag_test.txt"),
@@ -291,7 +293,7 @@ fn updating_and_deleting_peeled_annotated_tag_after_settled_cache_hit_import_suc
 
 #[test]
 fn save_and_branch_create_write_settled_ref_state_cache_for_readonly_status_and_log() {
-    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("settled-export-cache");
+    let ord = colocated_with_save_repo("settled-export-cache");
 
     fs::write(ord.work().join("note.txt"), b"initial\n").unwrap();
     let save1 = run_ord(&ord, &["save", "-m", "initial"]);
