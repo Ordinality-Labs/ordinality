@@ -817,24 +817,27 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
 
     script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
     py_bin="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
-    check_workflow_scoped=false
+    check_workflow_scoped=false; check_workflow_changed=false; wf_scope_automation_all=false
     if [[ -z "$changed" ]]; then
         set_fail_closed_scope_defaults
     else
         classify_input="$changed"
-        if [[ "$mode" == "check" && "$can_diff" == true ]] && printf '%s\n' "$changed" | grep -Fxq ".github/workflows/check.yml"; then
-            _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$BASE_SHA"; _j_base="$_esc_out"
-            _json_esc "$HEAD_SHA"; _j_head="$_esc_out"; _json_esc "${EVENT_NAME:-}"; _j_ev="$_esc_out"
-            if _helper_call "{\"op\":\"workflow_diff\",\"repo_root\":\"${_j_root}\",\"base_sha\":\"${_j_base}\",\"head_sha\":\"${_j_head}\",\"event_name\":\"${_j_ev}\"}"; then
-                wf_fail_closed=true
-                while IFS='=' read -r k v; do
-                    [[ -z "$k" ]] && continue
-                    if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
-                    elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then printf -v "force_${k}" '%s' true; fi
-                done <<< "$_helper_kv"
-                if [[ "$wf_fail_closed" == "false" ]]; then
-                    check_workflow_scoped=true
-                    classify_input="$(printf '%s\n' "$changed" | grep -Fxv ".github/workflows/check.yml" || true)"
+        if printf '%s\n' "$changed" | grep -Fxq ".github/workflows/check.yml"; then
+            check_workflow_changed=true
+            if [[ "$mode" == "check" && "$can_diff" == true ]]; then
+                _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$BASE_SHA"; _j_base="$_esc_out"
+                _json_esc "$HEAD_SHA"; _j_head="$_esc_out"; _json_esc "${EVENT_NAME:-}"; _j_ev="$_esc_out"
+                if _helper_call "{\"op\":\"workflow_diff\",\"repo_root\":\"${_j_root}\",\"base_sha\":\"${_j_base}\",\"head_sha\":\"${_j_head}\",\"event_name\":\"${_j_ev}\"}"; then
+                    wf_fail_closed=true
+                    while IFS='=' read -r k v; do
+                        [[ -z "$k" ]] && continue
+                        if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"
+                        elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then printf -v "wf_scope_${k}" '%s' true; fi
+                    done <<< "$_helper_kv"
+                    if [[ "$wf_fail_closed" == "false" ]]; then
+                        check_workflow_scoped=true
+                        classify_input="$(printf '%s\n' "$changed" | grep -Fxv ".github/workflows/check.yml" || true)"
+                    fi
                 fi
             fi
         fi
@@ -848,8 +851,8 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
             docs_static prototype_browser actions action_pins automation m8_lab cache_pruning \
             sign_action verify_proof_action action_cold sentry_sidecar ord_tui vscode_extension \
             pulumi appliance_container; do
-            _force_var="force_${_flag}"
-            [[ "${!_force_var}" == true ]] && printf -v "$_flag" '%s' true
+            _force_var="force_${_flag}"; _wf_var="wf_scope_${_flag}"
+            [[ "${!_force_var}" == true || ( "$check_workflow_scoped" == true && "${!_wf_var:-}" == true ) ]] && printf -v "$_flag" '%s' true
         done
         if [[ "$linux_rust" == true || "$windows_rust" == true || "$macos_rust" == true ]]; then
             rust=true
@@ -872,12 +875,12 @@ fi
 if [[ "$mode" == "check" ]]; then
     script_dir="${script_dir:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
     py_bin="${py_bin:-$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)}"
-    check_workflow_scoped="${check_workflow_scoped:-false}"
+    check_workflow_scoped="${check_workflow_scoped:-false}"; check_workflow_changed="${check_workflow_changed:-false}"; wf_scope_automation_all="${wf_scope_automation_all:-false}"
     if [[ "$automation" != "true" ]]; then
         automation_modules=""
     else
         automation_modules="all"
-        if [[ "$can_scope_secondary" == true && "$force_automation" != true && -n "$changed" ]]; then
+        if [[ "$can_scope_secondary" == true && "$force_automation" != true && "$wf_scope_automation_all" != true && ( "$check_workflow_changed" != true || "$check_workflow_scoped" == true ) && -n "$changed" ]]; then
             _json_esc "$changed"; _j_paths="$_esc_out"
             if _helper_call "{\"op\":\"automation_modules\",\"paths_text\":\"${_j_paths}\"}"; then
                 parsed_auto=""
@@ -928,8 +931,8 @@ if [[ "$mode" == "check" ]]; then
             ord_tui=true; vscode_extension=true; appliance_container=true
         fi
     fi
-    [[ "$force_e5" == true ]] && e5=true
-    [[ "$force_doctest" == true ]] && doctest=true
+    [[ "$force_e5" == true || ( "$check_workflow_scoped" == true && "${wf_scope_e5:-}" == true ) ]] && e5=true
+    [[ "$force_doctest" == true || ( "$check_workflow_scoped" == true && "${wf_scope_doctest:-}" == true ) ]] && doctest=true
 
     linux_fault=false; linux_no_default=false
     windows_fault=false; windows_no_default=false
@@ -937,12 +940,12 @@ if [[ "$mode" == "check" ]]; then
     [[ "$gha_linux_rust" == "true" ]] && { linux_fault="$fault"; linux_no_default="$no_default"; }
     [[ "$gha_windows_rust" == "true" ]] && { windows_fault="$fault"; windows_no_default="$no_default"; }
     [[ "$gha_macos_rust" == "true" ]] && { macos_fault="$fault"; macos_no_default="$no_default"; }
-    [[ "$force_linux_fault" == true ]] && linux_fault=true
-    [[ "$force_linux_no_default" == true ]] && linux_no_default=true
-    [[ "$force_windows_fault" == true ]] && windows_fault=true
-    [[ "$force_windows_no_default" == true ]] && windows_no_default=true
-    [[ "$force_macos_fault" == true ]] && macos_fault=true
-    [[ "$force_macos_no_default" == true ]] && macos_no_default=true
+    [[ "$force_linux_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_linux_fault:-}" == true ) ]] && linux_fault=true
+    [[ "$force_linux_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_linux_no_default:-}" == true ) ]] && linux_no_default=true
+    [[ "$force_windows_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_windows_fault:-}" == true ) ]] && windows_fault=true
+    [[ "$force_windows_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_windows_no_default:-}" == true ) ]] && windows_no_default=true
+    [[ "$force_macos_fault" == true || ( "$check_workflow_scoped" == true && "${wf_scope_macos_fault:-}" == true ) ]] && macos_fault=true
+    [[ "$force_macos_no_default" == true || ( "$check_workflow_scoped" == true && "${wf_scope_macos_no_default:-}" == true ) ]] && macos_no_default=true
     [[ "$linux_fault" == "true" || "$windows_fault" == "true" || "$macos_fault" == "true" ]] && fault=true
     [[ "$linux_no_default" == "true" || "$windows_no_default" == "true" || "$macos_no_default" == "true" ]] && no_default=true
 
