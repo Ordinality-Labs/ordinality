@@ -21,13 +21,16 @@ use pqvcs_kernel::KernelError;
 
 use super::log::{
     device_key, hex_prefix, prefix, print_paged, read_workload, warn_unreadable_key, Listing,
-    CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX,
+    CHANGE_PREFIX, HEX_PREFIX,
 };
+pub use super::provenance_output::write_report_json;
+use super::provenance_trust::{enforce_trust_policy, DelegatorTrust};
+pub use super::provenance_trust::{evaluate_trust_policy, TrustPolicy};
 use super::verify::{self, Summary as VerifySummary};
 use super::RunContext;
-use crate::display::{escape, escape_cow};
+use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, JsonArray, JsonObject, JsonSink};
+use crate::json;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -69,6 +72,15 @@ pub struct ProvenanceArgs {
         conflicts_with = "json"
     )]
     pub format: ProvenanceFormat,
+    /// Fail with exit code 1 if any human signer or agent delegator in the revset is untrusted or revoked.
+    #[arg(long)]
+    pub require_trusted: bool,
+    /// Fail with exit code 1 if any human signer or agent delegator in the revset is revoked.
+    #[arg(long)]
+    pub fail_on_revoked: bool,
+    /// Evaluate only the repository-local trust store without loading the user-global key store.
+    #[arg(long)]
+    pub local_trust_only: bool,
 }
 
 /// Per-revision metadata included in a [`ProvenanceReport`].
@@ -108,7 +120,7 @@ pub struct HumanGroup {
 }
 
 impl HumanGroup {
-    fn trust_status(&self) -> &'static str {
+    pub(crate) fn trust_status(&self) -> &'static str {
         if self.revoked {
             "revoked"
         } else if self.trusted {
@@ -128,6 +140,8 @@ pub struct AgentGroup {
     pub key_id: KeyId,
     /// Optional workload label from the delegation record.
     pub workload: Option<Vec<u8>>,
+    /// Authorizing device delegator trust and revocation status.
+    pub delegator: DelegatorTrust,
     /// Revisions signed by this agent run (newest first).
     pub revisions: Vec<RevisionInfo>,
     /// Repository-relative paths changed by this agent run.
@@ -176,7 +190,8 @@ impl ProvenanceReport {
 pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliError> {
     let is_json = ctx.is_json() || args.format == ProvenanceFormat::Json;
     let repo = ctx.open_repo(LockMode::Read)?;
-    let verification = verify::verify_repo(&repo)?;
+    let verification =
+        verify::verify_repo_with_progress(&repo, args.local_trust_only, &mut |_, _| {})?;
     let mut warnings = Vec::new();
     if let Some(warning) = verify::tail_warning(&verification.report) {
         if is_json {
@@ -190,7 +205,9 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     } else {
         super::open_index_read_only(&repo)?
     };
-    let you = if is_json {
+    let you = if args.local_trust_only {
+        None
+    } else if is_json {
         match crate::keys::device_key_store().and_then(|store| device_key(&repo, &store)) {
             Ok(key) => key.map(|(id, _)| id),
             Err(e) => {
@@ -203,11 +220,23 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     } else {
         warn_unreadable_key(&repo, ctx)
     };
-    let mut listing = Listing::open(&repo, &idx, |_| you)?;
+    let mut listing = if args.local_trust_only {
+        Listing::open_local_trust(&repo, &idx)?
+    } else {
+        Listing::open(&repo, &idx, |_| you)?
+    };
     let selected = revset::resolve_set(&repo, &idx, &args.revset, &mut listing)?;
 
     let mut report = collect_report(&repo, &idx, you, &args.revset, &selected, verification)?;
     report.warnings = warnings;
+
+    enforce_trust_policy(
+        &report,
+        TrustPolicy {
+            require_trusted: args.require_trusted,
+            fail_on_revoked: args.fail_on_revoked,
+        },
+    )?;
 
     if is_json {
         json::print_success_stream(ctx, "provenance", |w| {
@@ -233,6 +262,7 @@ pub fn collect_provenance_for_revset(
     ctx: &RunContext,
     revset_expr: &str,
     verification: VerifySummary,
+    local_trust_only: bool,
 ) -> Result<
     (
         ProvenanceReport,
@@ -242,7 +272,9 @@ pub fn collect_provenance_for_revset(
     CliError,
 > {
     let mut warnings = Vec::new();
-    let you = if ctx.is_json() {
+    let you = if local_trust_only {
+        None
+    } else if ctx.is_json() {
         match crate::keys::device_key_store().and_then(|store| device_key(repo, &store)) {
             Ok(key) => key.map(|(id, _)| id),
             Err(e) => {
@@ -255,7 +287,11 @@ pub fn collect_provenance_for_revset(
     } else {
         warn_unreadable_key(repo, ctx)
     };
-    let mut listing = Listing::open(repo, idx, |_| you)?;
+    let mut listing = if local_trust_only {
+        Listing::open_local_trust(repo, idx)?
+    } else {
+        Listing::open(repo, idx, |_| you)?
+    };
     let selected = revset::resolve_set(repo, idx, revset_expr, &mut listing)?;
     let mut report = collect_report(repo, idx, you, revset_expr, &selected, verification)?;
     report.warnings.extend(warnings.iter().cloned());
@@ -277,6 +313,14 @@ pub fn collect_report(
         .iter()
         .filter(|s| matches!(s.kind, verify::SignerKind::Device))
         .map(|s| (s.key_id, s))
+        .collect();
+    let agent_trust: HashMap<&[u8], &verify::VerifiedSigner> = verification
+        .signers
+        .iter()
+        .filter_map(|s| match &s.kind {
+            verify::SignerKind::Agent { run } => Some((run.as_slice(), s)),
+            verify::SignerKind::Device => None,
+        })
         .collect();
     let mut tree_cache = TreeCache::new(repo.store());
     let mut change_cache: HashMap<ObjectId, Change> = HashMap::with_capacity(selected.len());
@@ -315,12 +359,20 @@ pub fn collect_report(
                     found
                 }
             };
+            let trust_info = agent_trust.get(run_id.as_slice());
             let entry = agent_map
                 .entry(run_id.clone())
                 .or_insert_with(|| AgentGroup {
                     run_id: run_id.clone(),
                     key_id: op.signer,
                     workload,
+                    delegator: DelegatorTrust {
+                        key_id: trust_info.and_then(|s| s.delegator),
+                        label: trust_info.and_then(|s| s.label.clone()),
+                        trusted: trust_info.is_some_and(|s| s.trusted),
+                        revoked: trust_info.is_some_and(|s| s.revoked),
+                        revocation_reason: trust_info.and_then(|s| s.revocation_reason.clone()),
+                    },
                     revisions: Vec::new(),
                     changed_files: BTreeSet::new(),
                 });
@@ -556,9 +608,26 @@ fn render_text_styled(report: &ProvenanceReport, style: Style) -> String {
                 .workload
                 .as_deref()
                 .map_or_else(|| style.dim("(workload unknown)"), escape);
+            let trust_badge = if group.delegator.revoked {
+                match &group.delegator.revocation_reason {
+                    Some(r) => style.warning(&format!("[revoked: {}]", escape(r.as_bytes()))),
+                    None => style.warning("[revoked]"),
+                }
+            } else if group.delegator.trusted {
+                style.ok("[trusted]")
+            } else {
+                style.dim("[untrusted]")
+            };
+            let delegator_part = group.delegator.key_id.map_or_else(String::new, |dk| {
+                let dp = style.revision_id_unique(&hex_prefix(dk.as_bytes(), HEX_PREFIX));
+                match &group.delegator.label {
+                    Some(l) => format!(", delegator {} ({dp})", escape(l.as_bytes())),
+                    None => format!(", delegator {dp}"),
+                }
+            });
             let _ = writeln!(
                 out,
-                "  - run {run_hex} (key {key_prefix}, workload {workload}, {} {}, {} {})",
+                "  - run {run_hex} {trust_badge} (key {key_prefix}{delegator_part}, workload {workload}, {} {}, {} {})",
                 group.revisions.len(),
                 rev_word(group.revisions.len()),
                 group.changed_files.len(),
@@ -682,9 +751,24 @@ fn render_markdown(report: &ProvenanceReport) -> String {
                 .workload
                 .as_deref()
                 .map_or_else(|| "(workload unknown)".to_owned(), escape_markdown);
+            let del_status = if group.delegator.revoked {
+                match &group.delegator.revocation_reason {
+                    Some(r) => format!("revoked: {}", escape_markdown(r.as_bytes())),
+                    None => "revoked".to_owned(),
+                }
+            } else {
+                group.delegator.trust_status().to_owned()
+            };
+            let del_part = group.delegator.key_id.map_or_else(String::new, |dk| {
+                let dp = hex_prefix(dk.as_bytes(), HEX_PREFIX);
+                match &group.delegator.label {
+                    Some(l) => format!(", delegator {} `{dp}`", escape_markdown(l.as_bytes())),
+                    None => format!(", delegator `{dp}`"),
+                }
+            });
             let _ = writeln!(
                 out,
-                "- **run `{run_hex}`** (key `{key_prefix}`, workload {workload}) — {} {}, {} {}",
+                "- **run `{run_hex}`** (key `{key_prefix}`{del_part}, {del_status}, workload {workload}) — {} {}, {} {}",
                 group.revisions.len(),
                 rev_word(group.revisions.len()),
                 group.changed_files.len(),
@@ -716,104 +800,6 @@ fn render_markdown(report: &ProvenanceReport) -> String {
     out
 }
 
-fn write_revisions_json<S: JsonSink>(arr: &mut JsonArray<'_, S>, revisions: &[RevisionInfo]) {
-    for rev in revisions {
-        arr.object(|obj| {
-            obj.field_str("change_id_prefix", &rev.change_id_prefix);
-            obj.field_str("revision_prefix", &rev.revision_prefix);
-            obj.field_str("revision_id", &rev.revision_id);
-            obj.field_str("description", &escape_cow(&rev.description));
-        });
-    }
-}
-
-fn write_paths_json<S: JsonSink>(arr: &mut JsonArray<'_, S>, paths: &BTreeSet<Vec<u8>>) {
-    for path in paths {
-        arr.str(&escape_cow(path));
-    }
-}
-
-fn to_u64(n: usize) -> u64 {
-    u64::try_from(n).unwrap_or(u64::MAX)
-}
-
-/// Writes a [`ProvenanceReport`] into a JSON object under the `ordinality.cli.v1` schema.
-pub fn write_report_json<S: JsonSink>(w: &mut JsonObject<'_, S>, report: &ProvenanceReport) {
-    w.field_str("revset", &escape_cow(report.revset.as_bytes()));
-    w.field_object("verification", |obj| {
-        obj.field_str("status", "verified");
-        obj.field_u64("operations", report.verification.operations);
-        obj.field_u64("signers", to_u64(report.verification.signers.len()));
-        obj.field_u64("objects", report.verification.objects);
-        obj.field_u64("unknown_kind_objects", report.verification.not_decoded);
-        obj.field_u64(
-            "unrecovered_tail_bytes",
-            report.verification.report.unrecovered_tail_bytes,
-        );
-    });
-    w.field_array("warnings", |arr| {
-        for warning in &report.warnings {
-            arr.str(warning);
-        }
-    });
-    w.field_str("advisory_note", ADVISORY_NOTE);
-    w.field_object("summary", |obj| {
-        obj.field_u64("total_revisions", to_u64(report.total_revisions()));
-        obj.field_u64("human_revisions", to_u64(report.human_revision_count()));
-        obj.field_u64("agent_revisions", to_u64(report.agent_revision_count()));
-        obj.field_u64("human_signers", to_u64(report.human_signers.len()));
-        obj.field_u64("agent_runs", to_u64(report.agent_runs.len()));
-    });
-    w.field_array("human_signers", |arr| {
-        for group in &report.human_signers {
-            arr.object(|obj| {
-                obj.field_str("key_id", &hex::encode(group.key_id.as_bytes()));
-                obj.field_str(
-                    "key_id_prefix",
-                    &hex_prefix(group.key_id.as_bytes(), HEX_PREFIX),
-                );
-                obj.field_bool("is_local_device", group.is_you);
-                obj.field_opt_str("label", group.label.as_deref());
-                obj.field_bool("trusted", group.trusted);
-                obj.field_bool("revoked", group.revoked);
-                obj.field_opt_str("revocation_reason", group.revocation_reason.as_deref());
-                obj.field_str("trust_status", group.trust_status());
-                obj.field_u64("revision_count", to_u64(group.revisions.len()));
-                obj.field_array("changed_files", |files| {
-                    write_paths_json(files, &group.changed_files);
-                });
-                obj.field_array("revisions", |revs| {
-                    write_revisions_json(revs, &group.revisions);
-                });
-            });
-        }
-    });
-    w.field_array("agent_runs", |arr| {
-        for group in &report.agent_runs {
-            arr.object(|obj| {
-                obj.field_str("run_id", &hex::encode(&group.run_id));
-                obj.field_str("run_id_prefix", &hex_prefix(&group.run_id, RUN_PREFIX));
-                obj.field_str("key_id", &hex::encode(group.key_id.as_bytes()));
-                obj.field_str(
-                    "key_id_prefix",
-                    &hex_prefix(group.key_id.as_bytes(), HEX_PREFIX),
-                );
-                match group.workload.as_deref() {
-                    Some(workload) => obj.field_str("workload", &escape_cow(workload)),
-                    None => obj.field_null("workload"),
-                }
-                obj.field_u64("revision_count", to_u64(group.revisions.len()));
-                obj.field_array("changed_files", |files| {
-                    write_paths_json(files, &group.changed_files);
-                });
-                obj.field_array("revisions", |revs| {
-                    write_revisions_json(revs, &group.revisions);
-                });
-            });
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -822,8 +808,7 @@ mod tests {
     fn sample_report() -> ProvenanceReport {
         let human_key = KeyId::from_slice(&[0x11; 48]).unwrap();
         let agent_key = KeyId::from_slice(&[0x22; 48]).unwrap();
-        let mut human_files = BTreeSet::new();
-        human_files.insert(b"src/main.rs".to_vec());
+        let human_files = BTreeSet::from([b"src/main.rs".to_vec()]);
         let mut agent_files = BTreeSet::new();
         agent_files.insert(b"docs/[evil](http://x)_*`a`.md".to_vec());
         ProvenanceReport {
@@ -860,6 +845,7 @@ mod tests {
                 run_id: vec![0xaa; 16],
                 key_id: agent_key,
                 workload: Some(b"local:bot_*[1]".to_vec()),
+                delegator: DelegatorTrust::default(),
                 revisions: vec![RevisionInfo {
                     op_position: 2,
                     change_id_prefix: "tuvwxyzl".to_owned(),
