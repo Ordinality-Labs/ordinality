@@ -11,6 +11,7 @@ use pqvcs_kernel::KernelError;
 use pqvcs_kernel_store::FsStore;
 
 use crate::commands::file_diff;
+use crate::commands::sig_verify::write_trust_and_sig_json;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
@@ -117,7 +118,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
-        for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
+        for (name, rev) in self.git_remote_branches()? {
             remote_map.entry(rev).or_default().push(escape(&name));
         }
 
@@ -161,6 +162,13 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         let creator = self.idx.creator(id);
                         let signer_key_id = creator.map(|op| hex::encode(op.signer.as_bytes()));
                         let agent_run = creator.and_then(|op| op.run.as_deref()).map(hex::encode);
+                        let trust_and_sig = self.sig_verifier.evaluate(
+                            self.repo,
+                            self.idx,
+                            &self.trust,
+                            creator,
+                            query.show_signature,
+                        );
                         let is_wc = working_copy == Some(id);
                         let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
                         let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
@@ -189,6 +197,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                             item.field_str("signer", &signer);
                             item.field_opt_str("signer_key_id", signer_key_id.as_deref());
                             item.field_opt_str("agent_run", agent_run.as_deref());
+                            write_trust_and_sig_json(item, &trust_and_sig);
                             item.field_opt_str("tag", (!tag_clean.is_empty()).then_some(tag_clean));
                             item.field_str("description", &escape(&change.description));
                             item.field_bool("working_copy", is_wc);

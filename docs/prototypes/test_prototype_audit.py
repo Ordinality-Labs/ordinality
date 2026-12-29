@@ -103,6 +103,8 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(report["staging_violation_count"], 0)
         self.assertGreater(report["cli_commands"]["checked_command_count"], 0)
         self.assertIn("tokens.css", ASSET_FILES)
+        self.assertTrue({"pr-workbench.css", "workbench-controls.css"}.issubset(APP_STYLE_FILES))
+        self.assertTrue({"pr-workbench.js", "hunk-selection.js"}.issubset(APP_SCRIPT_FILES))
         with patch("docs.prototypes.prototype_audit.audit", return_value=self._shipped_audit_report):
             self.assertEqual(main(["--json"]), 0)
 
@@ -129,6 +131,8 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertFalse(
             is_core_view_covered("cli-command-drawer", 'id="cli-drawer"', interactive_html, "")
         )
+        self.assertFalse(is_core_view_covered("demo", 'data-view-panel="demo"', '<section data-view-panel="demo"><p>Static</p></section>', ""))
+        self.assertTrue(is_core_view_covered("demo", 'data-view-panel="demo"', '<section data-view-panel="demo"><button>Go</button></section>', ""))
 
     def test_rejects_each_decorative_clutter_class(self) -> None:
         cases = [
@@ -985,10 +989,10 @@ class PrototypeAuditTest(unittest.TestCase):
 
 
 try:
-    from docs.prototypes.test_prototype_audit_parity import PrototypeAuditParityTest
+    from docs.prototypes.test_prototype_audit_parity import PrototypeAuditParityTest, PrototypeSiteAuditTest
     from docs.prototypes.test_run_browser_tests import RunBrowserTestsTest
 except ModuleNotFoundError:
-    from test_prototype_audit_parity import PrototypeAuditParityTest  # type: ignore[import-not-found,no-redef]  # noqa: F401
+    from test_prototype_audit_parity import PrototypeAuditParityTest, PrototypeSiteAuditTest  # type: ignore[import-not-found,no-redef]  # noqa: F401
     from test_run_browser_tests import RunBrowserTestsTest  # type: ignore[import-not-found,no-redef]  # noqa: F401
 
 

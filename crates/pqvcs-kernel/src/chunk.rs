@@ -32,9 +32,8 @@ pub mod small_blob;
 
 use cdc::{CdcConfig, ReaderCdc, SliceCdc};
 use pipeline::{
-    hash_chunk, peek_owned_chunks, peek_slice_chunks, prepare_encoded_chunk, run_pipelined_chunks,
-    run_pipelined_owned_chunks_pooled, slice_chunk, store_chunks_serial, store_owned_chunks_serial,
-    store_reader_chunks_serial,
+    hash_chunk, peek_slice_chunks, run_pipelined_chunks, slice_chunk, store_chunks_serial,
+    store_reader_chunks_parallel, store_reader_chunks_serial,
 };
 pub use reader::{open_file, read_file_prefix, FileReader};
 pub use small_blob::{read_blob_from_reader, read_small_file_blob, SmallFileBlob};
@@ -289,41 +288,7 @@ pub fn store_file_reader_with_prefix<R: io::Read>(
     let chunks = if available <= 1 {
         store_reader_chunks_serial(target, alg, &mut cdc)?
     } else {
-        let mut owned_cdc = (&mut cdc).map(map_reader_chunk);
-        let (peeked, worker_count, hit_eof) =
-            peek_owned_chunks(&mut owned_cdc, available, u64::from(params.max))?;
-        if peeked.is_empty() {
-            Vec::new()
-        } else if peeked.len() == 1 && hit_eof {
-            let mut iter = peeked.into_iter();
-            let Some((first_encoded, first_len)) = iter.next() else {
-                return Err(KernelError::InvalidParams("missing peeked chunk"));
-            };
-            let id = put_with(target, alg, &first_encoded)?;
-            vec![(id, first_len)]
-        } else if worker_count <= 1 {
-            let iter = peeked
-                .into_iter()
-                .map(Ok)
-                .chain((&mut cdc).map(map_reader_chunk));
-            store_owned_chunks_serial(target, alg, iter)?
-        } else {
-            let mut peeked_iter = peeked.into_iter();
-            run_pipelined_owned_chunks_pooled(
-                target,
-                alg,
-                |take_buf| {
-                    if let Some(item) = peeked_iter.next() {
-                        return Some(Ok(item));
-                    }
-                    cdc.next_chunk_into(take_buf())
-                        .transpose()
-                        .map(map_reader_chunk)
-                },
-                worker_count,
-                |_, encoded| Ok(prepare_encoded_chunk(alg, encoded)),
-            )?
-        }
+        store_reader_chunks_parallel(target, alg, &mut cdc, available)?
     };
     let total_length = chunks.iter().try_fold(0u64, |acc, (_, len)| {
         acc.checked_add(*len).ok_or(KernelError::InvalidParams(
@@ -478,7 +443,8 @@ fn read_manifest_file(
                 };
                 remaining = rest;
                 let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
-                let fetched = store.get_batch(&ids)?;
+                let window_bytes = window_total_bytes(window);
+                let fetched = store.get_batch_with_bytes(&ids, window_bytes)?;
                 if fetched.len() != window.len() {
                     return Err(bad());
                 }
@@ -495,10 +461,20 @@ fn read_manifest_file(
     }
 }
 
+pub(super) fn window_total_bytes(window: &[(ObjectId, u64)]) -> usize {
+    window.iter().fold(0usize, |acc, (_, len)| {
+        acc.saturating_add(usize::try_from(*len).unwrap_or(usize::MAX))
+    })
+}
+
 fn non_file_object_error(kind: ObjectKind) -> KernelError {
     match kind {
         ObjectKind::Chunk => KernelError::InvalidParams("object is a chunk, not a file"),
-        ObjectKind::Tree | ObjectKind::Change | ObjectKind::View | ObjectKind::Conflict => {
+        ObjectKind::Tree
+        | ObjectKind::Change
+        | ObjectKind::View
+        | ObjectKind::Tag
+        | ObjectKind::Conflict => {
             KernelError::InvalidParams("object is a history object, not a file")
         }
         ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => {
@@ -548,7 +524,8 @@ fn read_manifest_to_writer<W: io::Write>(
                 };
                 remaining = rest;
                 let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
-                let fetched = store.get_batch(&ids)?;
+                let window_bytes = window_total_bytes(window);
+                let fetched = store.get_batch_with_bytes(&ids, window_bytes)?;
                 if fetched.len() != window.len() {
                     return Err(bad());
                 }
@@ -648,9 +625,13 @@ pub fn read_file(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, Kern
             read_manifest_file(store, id, &manifest)
         }
         ObjectKind::Chunk => Err(KernelError::InvalidParams("object is a chunk, not a file")),
-        ObjectKind::Tree | ObjectKind::Change | ObjectKind::View | ObjectKind::Conflict => Err(
-            KernelError::InvalidParams("object is a history object, not a file"),
-        ),
+        ObjectKind::Tree
+        | ObjectKind::Change
+        | ObjectKind::View
+        | ObjectKind::Tag
+        | ObjectKind::Conflict => Err(KernelError::InvalidParams(
+            "object is a history object, not a file",
+        )),
         ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => Err(
             KernelError::InvalidParams("object is a Git bridge object, not a file"),
         ),

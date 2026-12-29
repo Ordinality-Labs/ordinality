@@ -15,9 +15,10 @@ use pqvcs_kernel::KernelError;
 
 use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
-use super::config::{self, GitConfig, RefStorage};
+use super::config::{self, GitConfig};
 use super::convert::{self, AttributeScratch, Cleaned, FilterReusePolicy, FilterState};
 use super::drift::{ref_for_branch, ref_for_tag};
+use super::import::tree_budget::TreeBudgetCache;
 use super::mapping::Mapping;
 use super::objects::{
     check_object_type_or_loose, commit_body, parse_tree, read_blob_source, tree_body, CatFile,
@@ -30,7 +31,7 @@ use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::conflict;
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::wc::tree::{TreeBudget, TreeCache};
 use pqvcs_cli_core::CliError;
 
@@ -38,10 +39,13 @@ mod types;
 
 #[doc(hidden)]
 pub use types::BuildError;
-use types::{below, join, mode, BuildResult, DeferredEntry, LeafOutcome, PendingClean};
+use types::{
+    below, expect_type, join, mode, parent_dir, record_tree_budget_stats, BuildResult,
+    DeferredEntry, LeafOutcome, PendingClean,
+};
 pub use types::{ExportReport, ExportedCommit};
 #[doc(hidden)]
-pub use types::{ExportStatHints, VerifiedExportStat};
+pub use types::{ExportStatHints, ParentDir, VerifiedExportStat};
 
 /// Plans ref targets and writes saved Revisions and their records (steps 1 and 2).
 /// Steps 3 to 6 are in `sync.rs`; this function changes no refs, index or Operations.
@@ -60,6 +64,8 @@ pub(crate) mod batch;
 #[doc(hidden)]
 pub use batch::export_with_config;
 pub(crate) use batch::{flush_export_batch_and_writer, stage_export_with_batch};
+#[doc(hidden)]
+pub use types::plan_refs;
 
 fn load_from<T: Canonical>(store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&store.get(id)?).map_err(KernelError::from)?)
@@ -93,6 +99,8 @@ pub struct Exporter<'a, S: SignerProvider + ?Sized> {
     pub objects: Objects<'a>,
     #[doc(hidden)]
     pub attrs_loader: AttributesLoader,
+    #[doc(hidden)]
+    pub budget_cache: TreeBudgetCache,
     #[doc(hidden)]
     pub scratch: AttributeScratch,
     #[doc(hidden)]
@@ -259,6 +267,7 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
         let mut trees = TreeBuilder::new(
             &mut self.objects,
             &mut self.attrs_loader,
+            &mut self.budget_cache,
             &attrs,
             parent_attrs.as_deref(),
             &filter_policy,
@@ -415,16 +424,6 @@ pub struct Objects<'a> {
     pub verified_types: HashMap<GitId, GitObjectType>,
 }
 
-fn expect_type(actual: GitObjectType, expected: GitObjectType) -> Result<(), CliError> {
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(CliError::GitData(
-            "unexpected Git object type during export",
-        ))
-    }
-}
-
 impl Objects<'_> {
     fn exists(&mut self, id: &GitId, expected: GitObjectType) -> Result<bool, CliError> {
         if id.format() != self.cfg.object_format {
@@ -490,17 +489,11 @@ mod foreign;
 
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
-pub struct ParentDir {
-    ord: Option<ObjectId>,
-    git: GitId,
-}
-
-#[doc(hidden)]
-#[allow(missing_debug_implementations)]
 pub struct TreeBuilder<'a, 'repo> {
     #[doc(hidden)]
     pub objects: &'a mut Objects<'repo>,
     attrs_loader: &'a mut AttributesLoader,
+    budget_cache: &'a mut TreeBudgetCache,
     attrs: &'a Attributes,
     parent_attrs: Option<&'a Attributes>,
     same_tree_attrs: bool,
@@ -520,6 +513,7 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
     pub fn new(
         objects: &'a mut Objects<'repo>,
         attrs_loader: &'a mut AttributesLoader,
+        budget_cache: &'a mut TreeBudgetCache,
         attrs: &'a Attributes,
         parent_attrs: Option<&'a Attributes>,
         filter_policy: &'a FilterReusePolicy,
@@ -531,6 +525,7 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
         Self {
             objects,
             attrs_loader,
+            budget_cache,
             attrs,
             parent_attrs,
             same_tree_attrs,
@@ -836,6 +831,7 @@ impl TreeBuilder<'_, '_> {
                     .objects
                     .writer
                     .write(GitObjectType::Tree, &tree_body(&entries)?)?;
+                record_tree_budget_stats(self.budget_cache, &id, &entries);
                 if let Some(parent) = stack.last_mut() {
                     let name = frame
                         .parent_name
@@ -914,6 +910,7 @@ impl TreeBuilder<'_, '_> {
                 .objects
                 .writer
                 .write(GitObjectType::Tree, &tree_body(&entries)?)?;
+            record_tree_budget_stats(self.budget_cache, &id, &entries);
             resolved_trees.push(id);
         }
         resolved_trees
@@ -1039,16 +1036,6 @@ impl TreeBuilder<'_, '_> {
     }
 }
 
-fn parent_dir(ord: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
-    let git = git.filter(|entry| entry.mode & 0o170000 == mode(EntryKind::Directory))?;
-    Some(ParentDir {
-        ord: ord
-            .filter(|entry| entry.kind == EntryKind::Directory)
-            .map(|entry| entry.target.clone()),
-        git: git.id.clone(),
-    })
-}
-
 #[doc(hidden)]
 pub const MAIN_REF: &[u8] = b"refs/heads/main";
 
@@ -1062,8 +1049,7 @@ fn planned<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[doc(hidden)]
-pub fn plan_refs(
+pub(crate) fn plan_refs_with_tags(
     repo: &Repo,
     idx: &OpIndex,
     mapping: &Mapping,
@@ -1071,6 +1057,7 @@ pub fn plan_refs(
     view: &View,
     head_parent: Option<&ObjectId>,
     resolved: &Resolved,
+    tag_git_oids: &BTreeMap<Vec<u8>, GitId>,
     desired_head: Option<&DesiredHead>,
     report: &mut ExportReport,
 ) -> Result<(), CliError> {
@@ -1114,9 +1101,9 @@ pub fn plan_refs(
         .cloned()
         .collect();
     let deletions = repository_deletion_intent(repo, idx, mapping, &candidates)?;
-    let ignorecase = matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase;
-    if ignorecase {
-        filter_case_colliding_refs(&mut desired_refs, &deletions, report);
+    let folding = super::refs::files_name_folding(cfg);
+    if folding.any() {
+        filter_case_colliding_refs(&mut desired_refs, &deletions, report, folding);
         for (name, target) in &mut branches {
             if desired_refs.get(name).is_none_or(Option::is_none) {
                 *target = None;
@@ -1124,19 +1111,7 @@ pub fn plan_refs(
         }
     }
     let mut updates = Vec::new();
-    for (name, target) in &desired_refs {
-        if let Some(git) = target {
-            let observed_commit = report.observed.refs.get(name);
-            if observed_commit != Some(git) {
-                let old = report.observed.raw_ref_oid(name).cloned();
-                updates.push(RefUpdate {
-                    name: name.clone(),
-                    old,
-                    new: Some(git.clone()),
-                });
-            }
-        }
-    }
+    types::push_desired_ref_updates(&desired_refs, tag_git_oids, report, &mut updates);
     updates.extend(deletions.into_iter().map(|name| RefUpdate {
         old: report.observed.raw_ref_oid(&name).cloned(),
         name,
@@ -1161,7 +1136,7 @@ pub fn plan_refs(
                     git,
                     desired_head,
                     local_head.as_ref(),
-                    ignorecase,
+                    folding,
                 )),
                 Some(git.clone()),
             ),

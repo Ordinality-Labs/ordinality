@@ -964,6 +964,7 @@ dependencies = [
  "unicode-width",
  "windows-sys 0.61.2",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]
@@ -1707,6 +1708,7 @@ dependencies = [
  "pqvcs-sign-test-support",
  "proptest",
  "rcgen",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "thiserror",

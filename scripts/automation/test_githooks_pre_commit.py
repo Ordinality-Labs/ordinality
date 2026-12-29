@@ -15,6 +15,7 @@ try:
     from scripts.automation.githooks_parallel_test import ParallelPreCommitHooksMixin
     from scripts.automation.githooks_rustfmt_test import RustfmtPreCommitHooksMixin
     from scripts.automation.githooks_visual_tools_test import PreCommitVisualToolsHooksMixin
+    from scripts.automation.githooks_workflow_diff_test import PreCommitWorkflowDiffHooksMixin
     from scripts.automation.githooks_test_support import (
         GitHooksTestBase,
         NOREPLY_EMAIL,
@@ -38,6 +39,7 @@ except ModuleNotFoundError:
     from githooks_parallel_test import ParallelPreCommitHooksMixin
     from githooks_rustfmt_test import RustfmtPreCommitHooksMixin
     from githooks_visual_tools_test import PreCommitVisualToolsHooksMixin
+    from githooks_workflow_diff_test import PreCommitWorkflowDiffHooksMixin
     from githooks_test_support import (
         GitHooksTestBase,
         NOREPLY_EMAIL,
@@ -63,6 +65,7 @@ class PreCommitHooksTest(
     ParallelPreCommitHooksMixin,
     RustfmtPreCommitHooksMixin,
     PreCommitVisualToolsHooksMixin,
+    PreCommitWorkflowDiffHooksMixin,
     GitHooksTestBase,
 ):
     def test_pre_commit_classifies_the_source_path_of_a_staged_rename(self):

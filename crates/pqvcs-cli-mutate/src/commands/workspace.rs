@@ -72,7 +72,11 @@ pub struct WorkspaceAddArgs {
 
 /// Arguments of `ord workspace list`.
 #[derive(Debug, Args)]
-pub struct WorkspaceListArgs {}
+pub struct WorkspaceListArgs {
+    /// Inspect active agent runs, dirty counts, conflicts, and stale state for each workspace (read-only).
+    #[arg(long)]
+    pub status: bool,
+}
 
 /// Arguments of `ord workspace forget`.
 #[derive(Debug, Args)]
@@ -307,7 +311,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
 }
 
-fn list(_args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let Some(view_id) = idx.current_view() else {
@@ -333,6 +337,10 @@ fn list(_args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
         let name = String::from_utf8_lossy(name_bytes).into_owned();
         let current = active_name.as_bytes() == name_bytes.as_slice();
         entries.push((name, rev.clone(), current));
+    }
+
+    if args.status {
+        return super::workspace_status::list_with_status(&repo, &idx, &entries, ctx);
     }
 
     if ctx.is_json() {

@@ -2,9 +2,10 @@
 //! caching for `ord fix`.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use pqvcs_cli_core::prefs::FixToolConfig;
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -71,18 +72,52 @@ impl FormatterCache {
     }
 }
 
-/// Expands optional `$path` / `{path}` placeholders in tool arguments.
-fn expand_tool_argv(command: &[String], path: &str) -> Vec<String> {
-    command
-        .iter()
-        .map(|arg| {
-            if arg == "$path" || arg == "{path}" {
-                path.to_owned()
-            } else {
-                arg.replace("$path", path).replace("{path}", path)
+/// Expands optional `$path` / `{path}` placeholders in tool arguments (never
+/// the executable token `command[0]`).
+pub(super) fn expand_tool_argv(command: &[String], path: &str) -> Vec<String> {
+    let Some((program, args)) = command.split_first() else {
+        return Vec::new();
+    };
+    let mut argv = Vec::with_capacity(command.len());
+    argv.push(program.clone());
+    for arg in args {
+        argv.push(expand_tool_arg(arg, path));
+    }
+    argv
+}
+
+/// Expands `$path` and `{path}` in a single left-to-right pass, prefixing `./`
+/// when a leading-hyphen path is substituted at the start of an argument.
+fn expand_tool_arg(arg: &str, path: &str) -> String {
+    if !arg.contains("$path") && !arg.contains("{path}") {
+        return arg.to_owned();
+    }
+
+    let mut out = String::with_capacity(arg.len());
+    let mut rest = arg;
+    let mut at_start = true;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("$path") {
+            if at_start && path.starts_with('-') {
+                out.push_str("./");
             }
-        })
-        .collect()
+            out.push_str(path);
+            rest = after;
+            at_start = false;
+        } else if let Some(after) = rest.strip_prefix("{path}") {
+            if at_start && path.starts_with('-') {
+                out.push_str("./");
+            }
+            out.push_str(path);
+            rest = after;
+            at_start = false;
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
+            at_start = false;
+        }
+    }
+    out
 }
 
 /// Executes a formatter as a stdin-to-stdout pipe process without invoking a
@@ -95,9 +130,19 @@ fn execute_pipe_tool(argv: &[String], input: &[u8], work_dir: &Path) -> ToolRunO
         };
     };
 
-    let mut child = match Command::new(program)
+    let mut command =
+        match pqvcs_cli_core::executable::command_for_script(OsStr::new(program), Some(work_dir)) {
+            Ok(command) => command,
+            Err(err) => {
+                return ToolRunOutcome::Failed {
+                    exit_code: None,
+                    stderr: format!("failed to spawn '{program}': {err}"),
+                };
+            }
+        };
+
+    let mut child = match command
         .args(args)
-        .current_dir(work_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

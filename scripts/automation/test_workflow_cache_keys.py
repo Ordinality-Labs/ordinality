@@ -20,6 +20,7 @@ try:
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_target_cache_strip_state_contract,
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
     )
@@ -43,6 +44,7 @@ except ModuleNotFoundError:
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp,
         assert_target_cache_encodes_aws_lc_prefix_state,
+        assert_target_cache_strip_state_contract,
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
     )
@@ -348,12 +350,13 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 15,
+            ".github/workflows/check.yml": 16,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
             ".github/workflows/release.yml": 1,
             ".github/workflows/nightly.yml": 2,
             ".github/workflows/bencher.yml": 1,
+            ".github/workflows/spannercg-scip-index.yml": 1,
             "actions/compare-repro-records/action.yml": 1,
         },
     )
@@ -361,6 +364,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     check_text = texts_by_rel[".github/workflows/check.yml"]
     save_producers = {"linux_static", "macos_build"}
     readonly_consumers = {
+        "linux_appliance_container",
         "linux_conformance_static",
         "linux_build",
         "linux_e5",
@@ -678,6 +682,16 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertLess(analyze_idx, prune_idx)
         self.assertLess(prune_idx, save_idx)
 
+        analyze_rust_body = extract_workflow_job_body(text, "analyze_rust")
+        self.assertIn("cache_saved: ${{ steps.save_target_cache.outcome == 'success' }}", analyze_rust_body)
+        self.assertIn("- name: Save CodeQL Rust extraction target cache\n        id: save_target_cache", analyze_rust_body)
+        prune_caches_body = extract_workflow_job_body(text, "prune_caches")
+        self.assertIn(
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' "
+            "&& needs.analyze_rust.result != 'skipped' && needs.analyze_rust.outputs.cache_saved == 'true'",
+            prune_caches_body,
+        )
+
     def test_validator_catches_drifted_rust_cache_and_old_actions_cache_pins(self) -> None:
         drifted_yaml = (
             "jobs:\n"
@@ -808,7 +822,6 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             for token in (
                 "CARGO_INCREMENTAL: 0", "CARGO_PROFILE_DEV_DEBUG: 0", f"uses: {CARGO_REGISTRY_CACHE_ACTION}",
                 "uses: ./actions/setup-ci-tools",
-                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
                 "uses: ./actions/export-gha-cache-env", "run: scripts/sccache-probe.sh", "run: sccache --show-stats",
                 "uses: ./actions/restore-aws-lc-prefix", 'build-from-source: "true"',
             ):
@@ -817,6 +830,8 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 "Swatinem/rust-cache", "cargo run ", "cargo build ", "$PWD/target/debug/ord",
                 "Restore target cache", "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
                 "python3 scripts/prune-target-cache.py --restore-mtimes --target target",
+                "- name: Configure mold",
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
             ):
                 self.assertNotIn(forbidden, body)
             if job_name == "linux_sign_action":
@@ -833,7 +848,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
                 )
                 self.assertEqual(body.count(save_if), 3)
-                for step_name in ("Setup pinned Rust toolchain", "Setup CI tools", "Cache Cargo registry and tools", "Configure mold", "Export GitHub Actions cache env", "Configure sccache", "Restore AWS-LC static prefix", "Restore verify-proof target cache"):
+                for step_name in ("Setup pinned Rust toolchain", "Setup CI tools", "Cache Cargo registry and tools", "Export GitHub Actions cache env", "Configure sccache", "Restore AWS-LC static prefix", "Restore verify-proof target cache"):
                     m = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", body, flags=re.MULTILINE | re.DOTALL)
                     self.assertTrue(m is not None and "needs.scope.outputs.linux_rust != 'true'" in m.group(1), f"{step_name} must be gated on linux_rust != 'true'")
                 next_step = "- name: Prepare bootstrap placeholder for source-build"
@@ -870,6 +885,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
 
     def test_target_cache_keys_and_saves_enforce_aws_lc_prefix_state(self) -> None:
         assert_target_cache_encodes_aws_lc_prefix_state(self)
+
+    def test_target_cache_strip_state_keys_and_lane_parity(self) -> None:
+        assert_target_cache_strip_state_contract(self)
 
     def test_target_cache_keys_encode_linker_rustflags_hash(self) -> None:
         assert_target_cache_encodes_linker_rustflags_hash(self)

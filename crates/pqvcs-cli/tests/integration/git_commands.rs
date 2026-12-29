@@ -15,11 +15,11 @@ use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::git_ok;
 #[cfg(unix)]
-use crate::cli_git_colocate::{ord_command, GitProbe};
+use crate::cli_git_colocate::GitProbe;
 use pqvcs_cli_test_support::git::{
-    append_git_config, colocated_repo, colocated_with_bare_remote, colocated_with_save_repo,
-    disable_git_maintenance_at, git_executable, init_git, isolate_git, ok_ord_in_process,
-    RepoTemplate,
+    append_git_config, colocated_repo, colocated_with_bare_origin, colocated_with_bare_remote,
+    colocated_with_save_repo, disable_git_maintenance_at, git_executable, init_git, isolate_git,
+    ok_ord_in_process, RepoTemplate,
 };
 use pqvcs_cli_test_support::{binary, shared_keys, OrdHarness};
 
@@ -665,7 +665,7 @@ fn unmanaged_symbolic_head_sync_and_save_in_reftable_repo() {
     assert_unmanaged_symbolic_head_flow("git-unmanaged-head-reftable", "reftable");
 }
 
-fn git_in(dir: &std::path::Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+pub(crate) fn git_in(dir: &std::path::Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
     let mut command = Command::new(git_executable());
     command.current_dir(dir).args(args);
     isolate_git(&mut command, ord);
@@ -1064,7 +1064,7 @@ fn concurrent_reads_succeed_while_fetch_and_push_block_on_slow_remote() {
 #[cfg(unix)]
 #[test]
 fn remote_fetch_and_push_preserve_stderr_on_exit_zero() {
-    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("git-stderr-passthrough");
+    let (ord, _bare) = colocated_with_bare_origin("git-stderr-passthrough");
     let real_git = pqvcs_cli::git::binary::find_on_path().expect("git binary on PATH");
     let wrapper = ord.work().parent().unwrap().join("banner-git-wrapper.sh");
     let script = format!(
@@ -1094,10 +1094,12 @@ fn remote_fetch_and_push_preserve_stderr_on_exit_zero() {
         pqvcs_cli_test_support::lib_fixture::shell_quote(&real_git)
     );
     write_unix_git_wrapper(&wrapper, &script);
+    let env = [("ORD_GIT", Some(wrapper.as_os_str()))];
+    let run = |a: &[&str]| {
+        pqvcs_cli_test_support::git::run_ord_in_process_with_env(&ord, &ord.work(), a, &env)
+    };
 
-    let mut fetch_cmd = ord_command(&ord, &["git", "fetch"]);
-    fetch_cmd.env("ORD_GIT", &wrapper);
-    let fetch_out = fetch_cmd.output().unwrap();
+    let fetch_out = run(&["git", "fetch"]);
     assert!(fetch_out.status.success(), "{fetch_out:?}");
     let fetch_stderr = String::from_utf8_lossy(&fetch_out.stderr);
     assert!(
@@ -1107,11 +1109,9 @@ fn remote_fetch_and_push_preserve_stderr_on_exit_zero() {
 
     git_ok(&ord, &["checkout", "-q", "-b", "feat-banner"]);
     fs::write(ord.work().join("banner.txt"), b"banner\n").unwrap();
-    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "banner commit"]);
+    ok_ord_in_process(&ord, &["save", "-m", "banner commit"]);
 
-    let mut push_cmd = ord_command(&ord, &["git", "push", "-u", "origin", "feat-banner"]);
-    push_cmd.env("ORD_GIT", &wrapper);
-    let push_out = push_cmd.output().unwrap();
+    let push_out = run(&["git", "push", "-u", "origin", "feat-banner"]);
     assert!(push_out.status.success(), "{push_out:?}");
     let push_stderr = String::from_utf8_lossy(&push_out.stderr);
     assert!(
@@ -1122,7 +1122,7 @@ fn remote_fetch_and_push_preserve_stderr_on_exit_zero() {
 
 #[test]
 fn git_push_stack_excludes_trunk_by_default_and_supports_dry_run_and_include_trunk() {
-    let (ord, bare, _peer) = setup_colocated_with_bare_remote("git-stack-trunk-and-dry-run");
+    let (ord, bare) = colocated_with_bare_origin("git-stack-trunk-and-dry-run");
     let bare_main_before =
         String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
             .unwrap()
@@ -1220,7 +1220,7 @@ fn git_push_stack_excludes_trunk_by_default_and_supports_dry_run_and_include_tru
 
 #[test]
 fn git_push_stack_excludes_custom_remote_head_trunk() {
-    let (ord, bare, _peer) = setup_colocated_with_bare_remote("git-stack-custom-trunk");
+    let (ord, bare) = colocated_with_bare_origin("git-stack-custom-trunk");
 
     // Create a custom `develop` trunk branch on origin and point `refs/remotes/origin/HEAD` at it.
     git_ok(&ord, &["checkout", "-q", "-b", "develop"]);

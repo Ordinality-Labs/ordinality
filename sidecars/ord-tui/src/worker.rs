@@ -2,17 +2,24 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::client::{ClientError, OrdClient, ProcessHandle, SwitchOptions};
+use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::model::{
     AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
-    BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, ProofShowData,
-    RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData, ResolveListData, RestoreData,
-    SaveData, SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData,
+    BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, OpLogData,
+    OpRestoreData, OpShowData, ProofShowData, RebaseData, RedoOpData, RehearsePlanData,
+    ResolveApplyData, ResolveListData, ResolveShowData, RestoreData, SaveData, SquashData,
+    StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, WatchEvent, WorkspaceListData,
+};
+use crate::model_remote::{
+    GitFetchData, GitPushData, GitSyncData, PrCheckoutData, PrChecksData, PrCommentsData,
+    PrCreateData, PrListData, PrReadinessData, PrReadyData, PrStackStatusData, PrStatusData,
+    PrSyncData, PrViewData, PullData,
 };
 
 /// Number of background worker threads executing `ord --json` subprocesses concurrently.
@@ -33,13 +40,26 @@ pub enum CancelSlot {
     Blame,
     Evolog,
     Conflicts,
+    ConflictShow,
     Agents,
     AgentShow,
     Verify,
     ProofShow,
     RehearsePlan,
+    OpLog,
+    OpShow,
     UndoDryRun,
     UndoConfirm,
+    Workspaces,
+    RemoteSync,
+    PrStatus,
+    PrStackStatus,
+    PrList,
+    PrDetail,
+    PrChecks,
+    PrComments,
+    PrCheck,
+    PrAction,
     ModalRead,
     ModalDryRun,
     WriteMutation,
@@ -73,6 +93,9 @@ pub enum RequestKind {
         target: String,
     },
     Conflicts,
+    ConflictShow {
+        path: String,
+    },
     Agents,
     AgentShow {
         run_id: String,
@@ -82,11 +105,67 @@ pub enum RequestKind {
         path: PathBuf,
     },
     RehearsePlan,
+    OpLog {
+        limit: usize,
+    },
+    OpShow {
+        op_id: String,
+    },
     UndoDryRun {
         run_id: String,
     },
     UndoConfirm {
         run_id: String,
+    },
+    Workspaces,
+    GitFetch {
+        prune: bool,
+    },
+    Pull {
+        stack: bool,
+        dry_run: bool,
+    },
+    GitPush {
+        dry_run: bool,
+        force_with_lease: bool,
+    },
+    GitSync,
+    PrStatus,
+    PrStackStatus,
+    PrList {
+        state: String,
+        limit: usize,
+    },
+    PrView {
+        number: u64,
+    },
+    PrChecks {
+        number: u64,
+    },
+    PrComments {
+        number: u64,
+    },
+    PrCheck {
+        stack: bool,
+    },
+    PrCreate {
+        title: Option<String>,
+        stack: bool,
+        draft: bool,
+        push: bool,
+        dry_run: bool,
+    },
+    PrSync {
+        dry_run: bool,
+    },
+    PrCheckout {
+        number: u64,
+        dry_run: bool,
+    },
+    PrReady {
+        number: u64,
+        undo: bool,
+        dry_run: bool,
     },
     // Modal read-only loads (5 calls)
     DescribePrefill,
@@ -113,6 +192,9 @@ pub enum RequestKind {
     },
     UndoOpDryRun,
     RedoOpDryRun,
+    OpRestoreDryRun {
+        op_id: String,
+    },
     SwitchDryRun {
         target: String,
         carry: bool,
@@ -173,6 +255,9 @@ pub enum RequestKind {
     },
     UndoOp,
     RedoOp,
+    OpRestore {
+        op_id: String,
+    },
 }
 
 impl RequestKind {
@@ -186,13 +271,31 @@ impl RequestKind {
             Self::Blame { .. } => CancelSlot::Blame,
             Self::Evolog { .. } => CancelSlot::Evolog,
             Self::Conflicts => CancelSlot::Conflicts,
+            Self::ConflictShow { .. } => CancelSlot::ConflictShow,
             Self::Agents => CancelSlot::Agents,
             Self::AgentShow { .. } => CancelSlot::AgentShow,
             Self::Verify => CancelSlot::Verify,
             Self::ProofShow { .. } => CancelSlot::ProofShow,
             Self::RehearsePlan => CancelSlot::RehearsePlan,
+            Self::OpLog { .. } => CancelSlot::OpLog,
+            Self::OpShow { .. } => CancelSlot::OpShow,
             Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
             Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
+            Self::Workspaces => CancelSlot::Workspaces,
+            Self::GitFetch { .. } | Self::Pull { .. } | Self::GitPush { .. } | Self::GitSync => {
+                CancelSlot::RemoteSync
+            }
+            Self::PrStatus => CancelSlot::PrStatus,
+            Self::PrStackStatus => CancelSlot::PrStackStatus,
+            Self::PrList { .. } => CancelSlot::PrList,
+            Self::PrView { .. } => CancelSlot::PrDetail,
+            Self::PrChecks { .. } => CancelSlot::PrChecks,
+            Self::PrComments { .. } => CancelSlot::PrComments,
+            Self::PrCheck { .. } => CancelSlot::PrCheck,
+            Self::PrCreate { .. }
+            | Self::PrSync { .. }
+            | Self::PrCheckout { .. }
+            | Self::PrReady { .. } => CancelSlot::PrAction,
             Self::DescribePrefill
             | Self::BranchList { .. }
             | Self::LogRevsetFilter { .. }
@@ -202,6 +305,7 @@ impl RequestKind {
             | Self::ResolveTakeDryRun { .. }
             | Self::UndoOpDryRun
             | Self::RedoOpDryRun
+            | Self::OpRestoreDryRun { .. }
             | Self::SwitchDryRun { .. }
             | Self::SquashDryRun { .. }
             | Self::RebaseDryRun { .. }
@@ -218,7 +322,8 @@ impl RequestKind {
             | Self::Rebase { .. }
             | Self::Abandon { .. }
             | Self::UndoOp
-            | Self::RedoOp => CancelSlot::WriteMutation,
+            | Self::RedoOp
+            | Self::OpRestore { .. } => CancelSlot::WriteMutation,
         }
     }
 }
@@ -246,11 +351,14 @@ pub enum WorkerPayload {
         result: Result<EvologData, ClientError>,
     },
     Conflicts(Result<ResolveListData, ClientError>),
+    ConflictShow(Result<ResolveShowData, ClientError>),
     Agents(Result<AgentListData, ClientError>),
     AgentShow(Result<AgentShowData, ClientError>),
     Verify(Result<VerifyData, ClientError>),
     ProofShow(Result<ProofShowData, ClientError>),
     RehearsePlan(Result<RehearsePlanData, ClientError>),
+    OpLog(Result<OpLogData, ClientError>),
+    OpShow(Result<OpShowData, ClientError>),
     UndoDryRun {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
@@ -258,6 +366,49 @@ pub enum WorkerPayload {
     UndoConfirm {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
+    },
+    Workspaces(Result<WorkspaceListData, ClientError>),
+    GitFetch(Result<GitFetchData, ClientError>),
+    Pull {
+        stack: bool,
+        dry_run: bool,
+        result: Result<PullData, ClientError>,
+    },
+    GitPush {
+        dry_run: bool,
+        force_with_lease: bool,
+        result: Result<GitPushData, ClientError>,
+    },
+    GitSync(Result<GitSyncData, ClientError>),
+    PrStatus(Result<PrStatusData, ClientError>),
+    PrStackStatus(Result<PrStackStatusData, ClientError>),
+    PrList(Result<PrListData, ClientError>),
+    PrView(Result<PrViewData, ClientError>),
+    PrChecks(Result<PrChecksData, ClientError>),
+    PrComments(Result<PrCommentsData, ClientError>),
+    PrCheck(Result<PrReadinessData, ClientError>),
+    PrCreate {
+        title: Option<String>,
+        stack: bool,
+        draft: bool,
+        push: bool,
+        dry_run: bool,
+        result: Result<PrCreateData, ClientError>,
+    },
+    PrSync {
+        dry_run: bool,
+        result: Result<PrSyncData, ClientError>,
+    },
+    PrCheckout {
+        number: u64,
+        dry_run: bool,
+        result: Result<PrCheckoutData, ClientError>,
+    },
+    PrReady {
+        number: u64,
+        undo: bool,
+        dry_run: bool,
+        result: Result<PrReadyData, ClientError>,
     },
     DescribePrefill(Result<LogData, ClientError>),
     BranchList {
@@ -287,6 +438,10 @@ pub enum WorkerPayload {
     },
     UndoOpDryRun(Result<UndoOpData, ClientError>),
     RedoOpDryRun(Result<RedoOpData, ClientError>),
+    OpRestoreDryRun {
+        op_id: String,
+        result: Result<OpRestoreData, ClientError>,
+    },
     SwitchDryRun {
         target: String,
         carry: bool,
@@ -337,8 +492,20 @@ pub enum WorkerPayload {
     Abandon(Result<AbandonData, ClientError>),
     UndoOp(Result<UndoOpData, ClientError>),
     RedoOp(Result<RedoOpData, ClientError>),
+    OpRestore(Result<OpRestoreData, ClientError>),
     /// Request was superseded or cancelled before completing.
     Skipped,
+}
+
+/// Incremental message emitted by the background `ord agent watch --all --json` stream.
+#[derive(Debug)]
+pub enum WatchStreamMessage {
+    /// One parsed NDJSON watch event from `ord agent watch --all --json`.
+    Event(WatchEvent),
+    /// The watch stream exited cleanly (e.g., all active runs ended or none were active).
+    Ended,
+    /// The watch stream terminated with an error.
+    Error(ClientError),
 }
 
 /// Response sent from the background worker pool back to the UI thread.
@@ -373,12 +540,18 @@ struct Coordinator {
 pub struct WorkerHandle {
     coordinator: Option<Arc<Coordinator>>,
     rx: Receiver<WorkerResponse>,
+    watch_client: Option<OrdClient>,
+    watch_handle: Mutex<Option<Arc<ProcessHandle>>>,
+    watch_generation: AtomicU64,
+    watch_tx: Sender<(u64, WatchStreamMessage)>,
+    watch_rx: Receiver<(u64, WatchStreamMessage)>,
 }
 
 impl WorkerHandle {
     /// Spawns a pool of [`WORKER_POOL_SIZE`] background worker threads backed by `client`.
     pub fn spawn(client: OrdClient) -> Self {
         let (resp_tx, resp_rx) = mpsc::channel::<WorkerResponse>();
+        let (watch_tx, watch_rx) = mpsc::channel::<(u64, WatchStreamMessage)>();
         let coordinator = Arc::new(Coordinator::default());
 
         for idx in 0..WORKER_POOL_SIZE {
@@ -393,15 +566,86 @@ impl WorkerHandle {
         Self {
             coordinator: Some(coordinator),
             rx: resp_rx,
+            watch_client: Some(client),
+            watch_handle: Mutex::new(None),
+            watch_generation: AtomicU64::new(0),
+            watch_tx,
+            watch_rx,
         }
     }
 
     /// Creates a disconnected worker handle for offline unit tests.
     pub fn disconnected() -> Self {
         let (_resp_tx, resp_rx) = mpsc::channel::<WorkerResponse>();
+        let (watch_tx, watch_rx) = mpsc::channel::<(u64, WatchStreamMessage)>();
         Self {
             coordinator: None,
             rx: resp_rx,
+            watch_client: None,
+            watch_handle: Mutex::new(None),
+            watch_generation: AtomicU64::new(0),
+            watch_tx,
+            watch_rx,
+        }
+    }
+
+    /// Starts (or restarts) a dedicated cancellable `ord agent watch --all --json` stream.
+    /// Any previously running watch stream is terminated cleanly first.
+    pub fn start_watch_stream(&self, interval: &str) -> bool {
+        let Some(client) = self.watch_client.clone() else {
+            return false;
+        };
+        let generation = self.watch_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let handle = ProcessHandle::new();
+        let prev = {
+            let mut guard = self.watch_handle.lock().unwrap_or_else(|e| e.into_inner());
+            guard.replace(Arc::clone(&handle))
+        };
+        if let Some(old) = prev {
+            old.terminate_and_reap();
+        }
+        let tx = self.watch_tx.clone();
+        let interval_owned = interval.to_owned();
+        let _ = thread::Builder::new()
+            .name("ord-tui-watch".to_owned())
+            .spawn(move || {
+                let res =
+                    client.stream_agent_watch_all_cancellable(&interval_owned, &handle, |event| {
+                        let _ = tx.send((generation, WatchStreamMessage::Event(event)));
+                    });
+                match res {
+                    Ok(()) => {
+                        let _ = tx.send((generation, WatchStreamMessage::Ended));
+                    }
+                    Err(ClientError::Cancelled { .. }) => {}
+                    Err(err) => {
+                        let _ = tx.send((generation, WatchStreamMessage::Error(err)));
+                    }
+                }
+            });
+        true
+    }
+
+    /// Terminates and reaps any active `ord agent watch --all --json` child process.
+    pub fn stop_watch_stream(&self) {
+        self.watch_generation.fetch_add(1, Ordering::SeqCst);
+        let prev = {
+            let mut guard = self.watch_handle.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(old) = prev {
+            old.terminate_and_reap();
+        }
+    }
+
+    /// Non-blocking poll for the next watch stream message from the active stream generation.
+    pub fn try_recv_watch(&self) -> Result<WatchStreamMessage, TryRecvError> {
+        let current_generation = self.watch_generation.load(Ordering::SeqCst);
+        loop {
+            let (generation, msg) = self.watch_rx.try_recv()?;
+            if generation == current_generation {
+                return Ok(msg);
+            }
         }
     }
 
@@ -451,6 +695,7 @@ impl WorkerHandle {
 
     /// Shuts down the worker pool, terminating and reaping all active child processes cleanly.
     pub fn shutdown(&self) {
+        self.stop_watch_stream();
         let Some(coord) = &self.coordinator else {
             return;
         };
@@ -513,7 +758,7 @@ fn worker_loop(client: OrdClient, coord: Arc<Coordinator>, resp_tx: Sender<Worke
         let payload = if job.handle.is_cancelled() {
             WorkerPayload::Skipped
         } else {
-            execute_request(&client, &job.req, &job.handle)
+            crate::worker_exec::execute_request(&client, &job.req, &job.handle)
         };
 
         {
@@ -538,281 +783,5 @@ fn worker_loop(client: OrdClient, coord: Arc<Coordinator>, resp_tx: Sender<Worke
         {
             break;
         }
-    }
-}
-
-fn map_cancelled<T>(
-    result: Result<T, ClientError>,
-    wrap: impl FnOnce(Result<T, ClientError>) -> WorkerPayload,
-) -> WorkerPayload {
-    match result {
-        Err(ClientError::Cancelled { .. }) => WorkerPayload::Skipped,
-        other => wrap(other),
-    }
-}
-
-fn execute_request(
-    client: &OrdClient,
-    req: &WorkerRequest,
-    handle: &Arc<ProcessHandle>,
-) -> WorkerPayload {
-    match &req.kind {
-        RequestKind::Status => {
-            map_cancelled(client.status_cancellable(handle), WorkerPayload::Status)
-        }
-        RequestKind::Log { revset, limit } => map_cancelled(
-            client.log_revset_cancellable(revset.as_deref(), *limit, handle),
-            WorkerPayload::Log,
-        ),
-        RequestKind::Diff { rev, path, label } => map_cancelled(
-            client.diff_cancellable(rev.as_deref(), path.as_deref(), handle),
-            |result| WorkerPayload::Diff {
-                label: label.clone(),
-                result,
-            },
-        ),
-        RequestKind::Files => {
-            map_cancelled(client.file_list_cancellable(handle), WorkerPayload::Files)
-        }
-        RequestKind::Blame { path } => {
-            map_cancelled(client.blame_cancellable(path, handle), WorkerPayload::Blame)
-        }
-        RequestKind::Evolog { target } => {
-            map_cancelled(client.evolog_cancellable(target, handle), |result| {
-                WorkerPayload::Evolog {
-                    target: target.clone(),
-                    result,
-                }
-            })
-        }
-        RequestKind::Conflicts => map_cancelled(
-            client.conflicts_cancellable(handle),
-            WorkerPayload::Conflicts,
-        ),
-        RequestKind::Agents => {
-            map_cancelled(client.agent_list_cancellable(handle), WorkerPayload::Agents)
-        }
-        RequestKind::AgentShow { run_id } => map_cancelled(
-            client.agent_show_cancellable(run_id, handle),
-            WorkerPayload::AgentShow,
-        ),
-        RequestKind::Verify => {
-            map_cancelled(client.verify_cancellable(handle), WorkerPayload::Verify)
-        }
-        RequestKind::ProofShow { path } => map_cancelled(
-            client.proof_show_cancellable(path, handle),
-            WorkerPayload::ProofShow,
-        ),
-        RequestKind::RehearsePlan => map_cancelled(
-            client.rehearse_plan_cancellable(handle),
-            WorkerPayload::RehearsePlan,
-        ),
-        RequestKind::UndoDryRun { run_id } => map_cancelled(
-            client.undo_run_dry_run_cancellable(run_id, handle),
-            |result| WorkerPayload::UndoDryRun {
-                run_id: run_id.clone(),
-                result,
-            },
-        ),
-        RequestKind::UndoConfirm { run_id } => map_cancelled(
-            client.undo_run_confirm_cancellable(run_id, handle),
-            |result| WorkerPayload::UndoConfirm {
-                run_id: run_id.clone(),
-                result,
-            },
-        ),
-        RequestKind::DescribePrefill => map_cancelled(
-            client.log_revset_cancellable(Some("@"), 1, handle),
-            WorkerPayload::DescribePrefill,
-        ),
-        RequestKind::BranchList { purpose } => {
-            map_cancelled(client.branch_list_cancellable(handle), |result| {
-                WorkerPayload::BranchList {
-                    purpose: *purpose,
-                    result,
-                }
-            })
-        }
-        RequestKind::LogRevsetFilter { revset, limit } => map_cancelled(
-            client.log_revset_cancellable(revset.as_deref(), *limit, handle),
-            |result| WorkerPayload::LogRevsetFilter {
-                revset: revset.clone(),
-                result,
-            },
-        ),
-        RequestKind::SwitchStatusCheck { target } => {
-            map_cancelled(client.status_cancellable(handle), |result| {
-                WorkerPayload::SwitchStatusCheck {
-                    target: target.clone(),
-                    result,
-                }
-            })
-        }
-        RequestKind::RestoreDryRun { path } => map_cancelled(
-            client.restore_cancellable(Some(path), None, true, handle),
-            |result| WorkerPayload::RestoreDryRun {
-                path: path.clone(),
-                result,
-            },
-        ),
-        RequestKind::ResolveMarkResolvedDryRun { path } => map_cancelled(
-            client.resolve_mark_resolved_cancellable(path, true, handle),
-            |result| WorkerPayload::ResolveMarkResolvedDryRun {
-                path: path.clone(),
-                result,
-            },
-        ),
-        RequestKind::ResolveTakeDryRun { path, side } => map_cancelled(
-            client.resolve_take_cancellable(path, side, true, handle),
-            |result| WorkerPayload::ResolveTakeDryRun {
-                path: path.clone(),
-                side: side.clone(),
-                result,
-            },
-        ),
-        RequestKind::UndoOpDryRun => map_cancelled(
-            client.undo_cancellable(true, handle),
-            WorkerPayload::UndoOpDryRun,
-        ),
-        RequestKind::RedoOpDryRun => map_cancelled(
-            client.redo_cancellable(true, handle),
-            WorkerPayload::RedoOpDryRun,
-        ),
-        RequestKind::SwitchDryRun {
-            target,
-            carry,
-            discard,
-        } => {
-            let options = SwitchOptions {
-                create: false,
-                detach: false,
-                carry: *carry,
-                discard: *discard,
-                dry_run: true,
-            };
-            map_cancelled(
-                client.switch_cancellable(target, options, handle),
-                |result| WorkerPayload::SwitchDryRun {
-                    target: target.clone(),
-                    carry: *carry,
-                    discard: *discard,
-                    result,
-                },
-            )
-        }
-        RequestKind::SquashDryRun { source, into } => map_cancelled(
-            client.squash_cancellable(Some(source), Some(into), None, None, true, handle),
-            |result| WorkerPayload::SquashDryRun {
-                source: source.clone(),
-                into: into.clone(),
-                result,
-            },
-        ),
-        RequestKind::RebaseDryRun {
-            revision,
-            destination,
-        } => map_cancelled(
-            client.rebase_cancellable(destination, Some(revision), true, handle),
-            |result| WorkerPayload::RebaseDryRun {
-                revision: revision.clone(),
-                destination: destination.clone(),
-                result,
-            },
-        ),
-        RequestKind::AbandonDryRun {
-            revision,
-            short_change_id,
-        } => map_cancelled(
-            client.abandon_cancellable(revision, true, handle),
-            |result| WorkerPayload::AbandonDryRun {
-                revision: revision.clone(),
-                short_change_id: short_change_id.clone(),
-                result,
-            },
-        ),
-        RequestKind::Save { message } => map_cancelled(
-            client.save_cancellable(message, false, handle),
-            WorkerPayload::Save,
-        ),
-        RequestKind::Describe { revision, message } => map_cancelled(
-            client.describe_cancellable(revision.as_deref(), message, false, handle),
-            WorkerPayload::Describe,
-        ),
-        RequestKind::BranchCreate { name, revision } => map_cancelled(
-            client.branch_create_cancellable(name, revision.as_deref(), handle),
-            WorkerPayload::BranchCreate,
-        ),
-        RequestKind::BranchDelete { name } => map_cancelled(
-            client.branch_delete_cancellable(name, handle),
-            WorkerPayload::BranchDelete,
-        ),
-        RequestKind::Switch {
-            target,
-            carry,
-            discard,
-        } => {
-            let options = SwitchOptions {
-                create: false,
-                detach: false,
-                carry: *carry,
-                discard: *discard,
-                dry_run: false,
-            };
-            map_cancelled(
-                client.switch_cancellable(target, options, handle),
-                |result| WorkerPayload::Switch {
-                    target: target.clone(),
-                    result,
-                },
-            )
-        }
-        RequestKind::Restore { path } => map_cancelled(
-            client.restore_cancellable(Some(path), None, false, handle),
-            |result| WorkerPayload::Restore {
-                path: path.clone(),
-                result,
-            },
-        ),
-        RequestKind::ResolveTake { path, side } => map_cancelled(
-            client.resolve_take_cancellable(path, side, false, handle),
-            |result| WorkerPayload::ResolveTake {
-                path: path.clone(),
-                side: side.clone(),
-                result,
-            },
-        ),
-        RequestKind::ResolveMarkResolved { path } => map_cancelled(
-            client.resolve_mark_resolved_cancellable(path, false, handle),
-            |result| WorkerPayload::ResolveMarkResolved {
-                path: path.clone(),
-                result,
-            },
-        ),
-        RequestKind::Squash { source, into } => map_cancelled(
-            client.squash_cancellable(Some(source), Some(into), None, None, false, handle),
-            WorkerPayload::Squash,
-        ),
-        RequestKind::Rebase {
-            revision,
-            destination,
-        } => map_cancelled(
-            client.rebase_cancellable(destination, Some(revision), false, handle),
-            |result| WorkerPayload::Rebase {
-                destination: destination.clone(),
-                result,
-            },
-        ),
-        RequestKind::Abandon { revision } => map_cancelled(
-            client.abandon_cancellable(revision, false, handle),
-            WorkerPayload::Abandon,
-        ),
-        RequestKind::UndoOp => map_cancelled(
-            client.undo_cancellable(false, handle),
-            WorkerPayload::UndoOp,
-        ),
-        RequestKind::RedoOp => map_cancelled(
-            client.redo_cancellable(false, handle),
-            WorkerPayload::RedoOp,
-        ),
     }
 }

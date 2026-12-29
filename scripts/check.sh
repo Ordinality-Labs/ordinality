@@ -4,7 +4,7 @@
 # in step. Usage (from anywhere):
 #   scripts/check.sh [--with-debuginfo] [--compile-only] [features]
 #   scripts/check.sh [--with-debuginfo] --worker <nextest args...>
-#   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
+#   scripts/check.sh --ci-build --archive-file <path> [--scope-e5 <true|false>] [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-static [--scope-linux-rust <true|false>] [--scope-fault <true|false>] [--scope-no-default <true|false>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-doctests [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals|E5> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
@@ -22,6 +22,7 @@
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build, --ci-shard, or --ci-lane ProductionRefusals
 #   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
 #   --evidence-dir   directory for serialized qualification lane evidence JSON files
+#   --scope-e5       whether to build pqvcs-e5-test-adapter in --ci-build (default: true; fails closed on omitted/invalid values)
 #   --scope-linux-rust whether to run Rust static checks in --ci-static (default: true; exits non-zero on omitted/invalid values)
 #   --scope-fault    whether to run cargo clippy (fault-injection) in --ci-static (default: true; fails closed on omitted/invalid values)
 #   --scope-no-default whether to run cargo clippy (no default features) in --ci-static (default: true; fails closed on omitted/invalid values)
@@ -52,6 +53,8 @@ firewall_graph_json=
 evidence_dir=
 active_units_file=
 active_units_file_set=0
+ci_build_scope_e5="true"
+ci_build_scope_e5_set=0
 ci_static_scope_linux_rust="true"
 ci_static_scope_linux_rust_set=0
 ci_static_scope_fault="true"
@@ -113,34 +116,16 @@ else
                 shift
                 ;;
             --ci-shard)
-                if [[ $# -lt 2 || -z "${2:-}" ]]; then
-                    echo "--ci-shard requires a shard index from 1 to 2." >&2
-                    exit 2
-                fi
-                ci_shard="$2"
-                shift 2
-                ;;
-            --ci-shard=*)
-                ci_shard="${1#--ci-shard=}"
-                shift
-                ;;
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then echo "--ci-shard requires a shard index from 1 to 2." >&2; exit 2; fi
+                ci_shard="$2"; shift 2 ;;
+            --ci-shard=*) ci_shard="${1#--ci-shard=}"; shift ;;
             --archive-file)
-                if [[ $# -lt 2 || -z "${2:-}" ]]; then
-                    echo "--archive-file requires a path." >&2
-                    exit 2
-                fi
-                archive_file="$(resolve_path "$2")"
-                shift 2
-                ;;
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then echo "--archive-file requires a path." >&2; exit 2; fi
+                archive_file="$(resolve_path "$2")"; shift 2 ;;
             --archive-file=*)
                 val="${1#--archive-file=}"
-                if [[ -z "$val" ]]; then
-                    echo "--archive-file requires a path." >&2
-                    exit 2
-                fi
-                archive_file="$(resolve_path "$val")"
-                shift
-                ;;
+                if [[ -z "$val" ]]; then echo "--archive-file requires a path." >&2; exit 2; fi
+                archive_file="$(resolve_path "$val")"; shift ;;
             --test-list-json)
                 if [[ $# -lt 2 || -z "${2:-}" ]]; then
                     echo "--test-list-json requires a path." >&2
@@ -192,6 +177,11 @@ else
                 evidence_dir="$(resolve_path "$val")"
                 shift
                 ;;
+            --scope-e5)
+                if [[ $# -lt 2 ]]; then echo "--scope-e5 requires a value argument." >&2; exit 2; fi
+                ci_build_scope_e5_set=1; ci_build_scope_e5="${2:-}"; shift 2 ;;
+            --scope-e5=*)
+                ci_build_scope_e5_set=1; ci_build_scope_e5="${1#--scope-e5=}"; shift ;;
             --scope-linux-rust)
                 if [[ $# -lt 2 ]]; then echo "--scope-linux-rust requires true or false." >&2; exit 2; fi
                 ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${2:-}"; shift 2 ;;
@@ -290,6 +280,7 @@ if [[ -n "$ci_build" && -z "$archive_file" ]]; then
     echo "--ci-build requires --archive-file <path>." >&2
     exit 2
 fi
+if [[ "$ci_build_scope_e5_set" -eq 1 && -z "$ci_build" ]]; then echo "--scope-e5 requires --ci-build." >&2; exit 2; fi
 if [[ ( "$ci_static_scope_linux_rust_set" -eq 1 || "$ci_static_scope_fault_set" -eq 1 || "$ci_static_scope_no_default_set" -eq 1 ) && -z "$ci_static" ]]; then
     echo "--scope-linux-rust, --scope-fault, and --scope-no-default require --ci-static." >&2
     exit 2
@@ -858,29 +849,7 @@ ci_archive_exclude_args=(
     --exclude pqvcs-e5-test-adapter
     --exclude pqvcs-feature-qualification-adapter
 )
-ci_archive_bin_allowlist_file=".config/nextest-archive-bins.txt"
-ci_archive_target_args=(--lib --tests)
-
-load_ci_archive_target_args() {
-    ci_archive_target_args=(--lib --tests)
-    if [[ ! -f "$ci_archive_bin_allowlist_file" ]]; then
-        echo "Missing archive binary allowlist: $ci_archive_bin_allowlist_file" >&2
-        exit 1
-    fi
-    local raw_bin_line bin_name
-    while IFS= read -r raw_bin_line || [[ -n "$raw_bin_line" ]]; do
-        bin_name="${raw_bin_line%%#*}"
-        bin_name="${bin_name#"${bin_name%%[![:space:]]*}"}"
-        bin_name="${bin_name%"${bin_name##*[![:space:]]}"}"
-        if [[ -n "$bin_name" ]]; then
-            ci_archive_target_args+=(--bin "$bin_name")
-        fi
-    done < "$ci_archive_bin_allowlist_file"
-    if [[ "${#ci_archive_target_args[@]}" -le 2 ]]; then
-        echo "Archive binary allowlist is empty: $ci_archive_bin_allowlist_file" >&2
-        exit 1
-    fi
-}
+ci_archive_target_args=(--tests)
 
 generate_precomputed_test_list() {
     local out_path="$1"
@@ -904,7 +873,6 @@ if [[ -n "$ci_build" ]]; then
         exit 1
     fi
     mkdir -p "$(dirname "$archive_file")"
-    load_ci_archive_target_args
     if [[ -n "$active_units_file" ]]; then
         mkdir -p "$(dirname "$active_units_file")"; tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"; real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"; [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]] && real_cargo="$(command -v cargo)"
         step "cargo nextest archive" env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$active_units_file" cargo-nextest nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
@@ -912,10 +880,16 @@ if [[ -n "$ci_build" ]]; then
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
+    adapter_build_args=(-p pqvcs-feature-qualification-adapter)
+    adapter_build_label="pqvcs-feature-qualification-adapter"
+    if [[ "$ci_build_scope_e5" != "false" ]]; then
+        adapter_build_args+=(-p pqvcs-e5-test-adapter)
+        adapter_build_label+=", pqvcs-e5-test-adapter"
+    fi
     if [[ -n "$active_units_file" ]]; then
-        record_cargo_json_units "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
+        record_cargo_json_units "cargo build ($adapter_build_label)" cargo build --locked --message-format=json-render-diagnostics "${adapter_build_args[@]}"
     else
-        step "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
+        step "cargo build ($adapter_build_label)" cargo build --locked "${adapter_build_args[@]}"
     fi
     if [[ -n "$firewall_graph_json" ]]; then
         step "generate precomputed firewall graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json"
@@ -996,7 +970,7 @@ if [[ -n "$ci_static" ]]; then
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" -m unittest scripts/test_check_fmt.py; fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --check-slack --receipt-path "$static_wildcard_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_audit.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
@@ -1014,7 +988,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py
-        if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$firewall_bin" --metadata-path "$static_metadata_json" .; bg_pool_launch "$worker_b_jobs" "$static_tmp/feature_parity" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" scripts/check-feature-parity.py --metadata-path "$static_metadata_json"; fi
+        if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$firewall_bin" --metadata-path "$static_metadata_json" .; bg_pool_launch "$worker_b_jobs" "$static_tmp/feature_parity" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" scripts/check-feature-parity.py --metadata-path "$static_metadata_json"; bg_pool_launch "$worker_b_jobs" "$static_tmp/third_party_notice" "$python" scripts/update-third-party-notice.py --check; fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
@@ -1080,7 +1054,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "archive binary allowlist" "$static_tmp/archive_bin_allowlist" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
     flush_bg_step "visibility ratchet" "$static_tmp/visibility_ratchet" || bg_rc=$?
-    if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?; flush_bg_step "workspace feature parity" "$static_tmp/feature_parity" || bg_rc=$?; fi
+    if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?; flush_bg_step "workspace feature parity" "$static_tmp/feature_parity" || bg_rc=$?; flush_bg_step "third-party NOTICE freshness" "$static_tmp/third_party_notice" || bg_rc=$?; fi
     flush_bg_step "M4 wire table check" "$static_tmp/wire_m4" || bg_rc=$?
     flush_bg_step "M7 wire table check" "$static_tmp/wire_m7" || bg_rc=$?
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "conformance suites (docs/m4)" "$static_tmp/conformance_m4" || bg_rc=$?; fi
@@ -1279,9 +1253,9 @@ if (( ${#worker_tests[@]} )); then
     worker_existing_files=()
     worker_wildcard_files=()
     worker_clippy_pkg_args=()
-
     if [[ -n "$worker_changed_files_file" && -f "$worker_changed_files_file" && -r "$worker_changed_files_file" ]]; then
-        if worker_plan_out="$("$python" scripts/ci-scope-graph.py --repo-root . --worker-plan < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
+        worker_wf_args=(); [[ "${ORD_WORKER_CHECK_WORKFLOW_SCOPED:-0}" == "1" ]] && worker_wf_args=(--check-workflow-scoped)
+        if worker_plan_out="$("$python" scripts/ci-scope-graph.py --repo-root . --worker-plan ${worker_wf_args[@]+"${worker_wf_args[@]}"} < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
             scope_fault=""; scope_no_default=""; worker_fail_closed=1
             plan_run_clippy=""; plan_clippy_fault=""; plan_clippy_no_default=""
             while IFS= read -r plan_line; do
@@ -1378,7 +1352,7 @@ if (( ${#worker_tests[@]} )); then
                 fi
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/fmt" "$python" scripts/check_fmt.py ${worker_static_args[@]+"${worker_static_args[@]}"}
-                [[ "$worker_run_wildcard" -eq 1 ]] && bg_pool_launch "$worker_bg_jobs" "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py ${worker_wildcard_args[@]+"${worker_wildcard_args[@]}"}
+                [[ "$worker_run_wildcard" -eq 1 ]] && bg_pool_launch "$worker_bg_jobs" "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --check-slack ${worker_wildcard_args[@]+"${worker_wildcard_args[@]}"}
                 [[ "$worker_skip_naming_guard" -eq 0 ]] && bg_pool_launch "$worker_bg_jobs" "$worker_tmp/legacy_names" "$python" scripts/naming-guard.py ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py ${worker_static_args[@]+"${worker_static_args[@]}"}
@@ -1531,7 +1505,7 @@ local_static_jobs="$(bg_job_limit)"
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$local_static_metadata_json" --verify-parity --parity-receipt "$local_static_fmt_receipt"
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$local_static_python_imports_receipt"
-    bg_pool_launch "$local_static_jobs" "$local_static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$local_static_wildcard_receipt"
+    bg_pool_launch "$local_static_jobs" "$local_static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --check-slack --receipt-path "$local_static_wildcard_receipt"
     if [[ -z "$compile_only" ]]; then
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/legacy_names" "$python" scripts/naming-guard.py
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack

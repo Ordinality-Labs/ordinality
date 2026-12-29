@@ -3,7 +3,12 @@ use pqvcs_kernel::crypto::jws::{sha256_digest, Ed25519SigningKey};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::hash::HashAlgorithm;
 
-use super::*;
+use super::{
+    convert_rekor_response_to_proof, derive_rekor_key_id, encode_standard, parse_json,
+    parse_rekor_public_key_pem, parse_sigstore_checkpoint, rekor_log_id_for_public_key,
+    rekor_set_payload, rekor_spki_der, rfc6962_leaf_hash, verify_rekor_proof_json, Canonical, Json,
+    JsonValue, REKOR_ALG_ECDSA_P256, REKOR_ALG_ED25519, REKOR_PROOF_SCHEMA,
+};
 
 fn make_signed_pqsig() -> (Vec<u8>, String, String) {
     let kp = KeyPair::generate(Profile::Default).unwrap();

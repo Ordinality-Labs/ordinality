@@ -1,17 +1,19 @@
 //! Output types produced when planning a Git export.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use pqvcs_kernel::git::{ForeignEntry, GitId, HeadState};
+use pqvcs_cli_core::wc::tree::TreeStats;
+use pqvcs_cli_core::CliError;
+use pqvcs_kernel::git::{ForeignEntry, GitId, GitObjectType, HeadState};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::EntryKind;
+use pqvcs_kernel::history::{check_entry_name, EntryKind, TreeEntry};
 use pqvcs_kernel::KernelError;
 
+use super::super::import::tree_budget::TreeBudgetCache;
 use super::super::index::dirc::StatFields;
 use super::super::index::ResetTarget;
 use super::super::objects::GitTreeEntry;
 use super::super::refs::{GitState, RefUpdate};
-use pqvcs_cli_core::CliError;
 
 #[derive(Debug)]
 #[doc(hidden)]
@@ -121,6 +123,71 @@ pub(super) fn mode(kind: EntryKind) -> u64 {
     }
 }
 
+pub(super) fn expect_type(actual: GitObjectType, expected: GitObjectType) -> Result<(), CliError> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(CliError::GitData(
+            "unexpected Git object type during export",
+        ))
+    }
+}
+
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct ParentDir {
+    pub(super) ord: Option<ObjectId>,
+    pub(super) git: GitId,
+}
+
+pub(super) fn parent_dir(ord: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
+    let git = git.filter(|entry| entry.mode & 0o170000 == mode(EntryKind::Directory))?;
+    Some(ParentDir {
+        ord: ord
+            .filter(|entry| entry.kind == EntryKind::Directory)
+            .map(|entry| entry.target.clone()),
+        git: git.id.clone(),
+    })
+}
+
+/// Computes and records bottom-up Git [`TreeStats`] for `id` in `budget_cache`
+/// for both `skip_invalid_names = true` and `false` whenever every child
+/// directory's stats are already known. Fails closed (skips insertion) if any
+/// child directory is missing from `budget_cache` or if limits are exceeded.
+pub(super) fn record_tree_budget_stats(
+    budget_cache: &mut TreeBudgetCache,
+    id: &GitId,
+    entries: &[GitTreeEntry],
+) {
+    for skip_invalid_names in [true, false] {
+        if budget_cache.contains_key(&(id.clone(), skip_invalid_names)) {
+            continue;
+        }
+        let mut stats = TreeStats::default();
+        let mut complete = true;
+        for entry in entries {
+            let valid = !skip_invalid_names || check_entry_name(&entry.name).is_ok();
+            let child = if entry.mode == 0o040000 && valid {
+                let Some(&child_stats) = budget_cache.get(&(entry.id.clone(), skip_invalid_names))
+                else {
+                    complete = false;
+                    break;
+                };
+                Some(child_stats)
+            } else {
+                None
+            };
+            if stats.add_entry(entry.name.len(), child).is_err() {
+                complete = false;
+                break;
+            }
+        }
+        if complete && stats.check_at(0, 0).is_ok() {
+            budget_cache.insert((id.clone(), skip_invalid_names), stats);
+        }
+    }
+}
+
 /// A Git commit and its stored record, ready to be named by the sync step.
 #[derive(Debug)]
 pub struct ExportedCommit {
@@ -139,6 +206,10 @@ pub struct ExportReport {
     pub observed: GitState,
     /// Changed branch and parked refs, before Git-side drift filtering.
     pub updates: Vec<RefUpdate>,
+    /// Peeled commit IDs for annotated tag ref updates whose `RefUpdate::new`
+    /// points to a Git tag object ID rather than a commit ID.
+    #[doc(hidden)]
+    pub peeled_targets: BTreeMap<Vec<u8>, GitId>,
     /// The target HEAD, or `None` to leave HEAD alone.
     pub head: Option<HeadState>,
     /// The commit `HEAD` is intended to resolve to, or `None` when unborn or
@@ -154,4 +225,67 @@ pub struct ExportReport {
     /// exported bytes.
     #[doc(hidden)]
     pub verified_stats: Option<ExportStatHints>,
+}
+
+pub(super) fn push_desired_ref_updates(
+    desired_refs: &BTreeMap<Vec<u8>, Option<GitId>>,
+    tag_git_oids: &BTreeMap<Vec<u8>, GitId>,
+    report: &mut ExportReport,
+    updates: &mut Vec<RefUpdate>,
+) {
+    for (name, target) in desired_refs {
+        let Some(git) = target else {
+            continue;
+        };
+        if let Some(tag_git) = tag_git_oids.get(name) {
+            if report.observed.raw_ref_oid(name) != Some(tag_git) {
+                let old = report.observed.raw_ref_oid(name).cloned();
+                updates.push(RefUpdate {
+                    name: name.clone(),
+                    old,
+                    new: Some(tag_git.clone()),
+                });
+                report.peeled_targets.insert(name.clone(), git.clone());
+            }
+        } else {
+            let observed_commit = report.observed.refs.get(name);
+            let demoted_annotated = report.observed.raw_tag_oids.contains_key(name);
+            if observed_commit != Some(git) || demoted_annotated {
+                let old = report.observed.raw_ref_oid(name).cloned();
+                updates.push(RefUpdate {
+                    name: name.clone(),
+                    old,
+                    new: Some(git.clone()),
+                });
+            }
+        }
+    }
+}
+
+/// Computes the ref and HEAD updates needed to match `view`.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn plan_refs(
+    repo: &pqvcs_cli_core::repo::Repo,
+    idx: &pqvcs_cli_core::ops::OpIndex,
+    mapping: &super::super::mapping::Mapping,
+    cfg: &super::super::config::GitConfig,
+    view: &pqvcs_kernel::history::View,
+    head_parent: Option<&pqvcs_kernel::hash::ObjectId>,
+    resolved: &std::collections::HashMap<pqvcs_kernel::hash::ObjectId, Result<GitId, String>>,
+    desired_head: Option<&super::DesiredHead>,
+    report: &mut ExportReport,
+) -> Result<(), pqvcs_cli_core::error::CliError> {
+    super::plan_refs_with_tags(
+        repo,
+        idx,
+        mapping,
+        cfg,
+        view,
+        head_parent,
+        resolved,
+        &BTreeMap::new(),
+        desired_head,
+        report,
+    )
 }

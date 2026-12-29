@@ -78,6 +78,13 @@ pub fn is_hfs_repository_alias(name: &[u8]) -> bool {
     pqvcs_path_guard::is_hfs_repository_alias(name)
 }
 
+/// Returns whether `name` is any repository alias of `.ord` or `.git`,
+/// combining [`pqvcs_path_guard::is_repository_alias`] and
+/// [`pqvcs_path_guard::is_hfs_repository_alias`].
+pub fn is_any_repository_alias(name: &[u8]) -> bool {
+    pqvcs_path_guard::is_any_repository_alias(name)
+}
+
 /// Returns whether the stem of `segment` before its first `.` or `:` (with
 /// trailing ASCII spaces trimmed) is a Windows reserved device name.
 ///

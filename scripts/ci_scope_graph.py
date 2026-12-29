@@ -61,8 +61,10 @@ except ModuleNotFoundError:
 COMPILE_EMBEDDED_FIXTURE_PATTERNS = _fixture_patterns.COMPILE_EMBEDDED_FIXTURE_PATTERNS
 CRATE_FIXTURE_EXCLUDE_PATTERNS = _fixture_patterns.CRATE_FIXTURE_EXCLUDE_PATTERNS
 CRATE_FIXTURE_PATTERNS = _fixture_patterns.CRATE_FIXTURE_PATTERNS
+CROSS_CRATE_VECTOR_PATTERNS = _fixture_patterns.CROSS_CRATE_VECTOR_PATTERNS
 SINGLE_CRATE_FIXTURE_PATTERNS = _fixture_patterns.SINGLE_CRATE_FIXTURE_PATTERNS
 _is_compile_embedded_fixture = _fixture_patterns._is_compile_embedded_fixture
+_match_cross_crate_vector_consumers = _fixture_patterns._match_cross_crate_vector_consumers
 _match_fixture_crates = _fixture_patterns._match_fixture_crates
 _match_single_crate_fixture = _fixture_patterns._match_single_crate_fixture
 
@@ -165,6 +167,7 @@ FAIL_CLOSED_PATTERNS = (
     "scripts/ci_scope_graph.py",
     "scripts/ci_scope_graph_cache.py",
     "scripts/ci_scope_fixture_patterns.py",
+    "scripts/ci_scope_helper.py",
     "scripts/ci_scope_workflow_diff.py",
     CHECK_WORKFLOW_PATH,
 )
@@ -210,6 +213,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".ignore",
     "scripts/.ignore",
     ".spannercgignore",
+    "spannercg.json",
     ".mergify.yml",
     ".githooks/*",
     "scripts/guard_git.py",
@@ -228,6 +232,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/install-ord.sh",
     "scripts/prune-gha-target-caches.py",
     "scripts/prune_gha_target_caches.py",
+    "scripts/prune_gha_api.py",
     "scripts/stitch_loop_sync.py",
     "scripts/update-windows-shard-weights.py",
     "scripts/update_windows_shard_weights.py",
@@ -303,6 +308,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "packaging/homebrew/*",
     "pyproject.toml",
     "scripts/__init__.py",
+    "scripts/build-appliance-binaries.sh",
     "scripts/render-homebrew-formula.py",
     "scripts/render_homebrew_formula.py",
     "scripts/fetch-release-binary.sh",
@@ -316,6 +322,8 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check_feature_parity.py",
     "scripts/test_check_feature_parity.py",
     "scripts/agent-workflows-doc-smoke.sh",
+    "scripts/site_try_smoke.py",
+    "scripts/tutorial-doc-smoke.sh",
     "sidecars/ord-mcp/*",
     "sidecars/ord-tui/*",
     "sidecars/sentry-telemetry/*",
@@ -704,26 +712,12 @@ def classify_secondary_lanes_for_graph(
     )
 
 
-def classify_secondary_lanes(
-    repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
-) -> dict[str, bool]:
-    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
-    return classify_secondary_lanes_for_graph(resolved_graph, paths, check_workflow_scoped=check_workflow_scoped)
-
-
 def classify_action_lanes_for_graph(
     graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False
 ) -> dict[str, bool]:
     return _classify_lanes_for_graph(
         graph, paths, ("sign_action", "verify_proof_action"), check_workflow_scoped=check_workflow_scoped
     )
-
-
-def classify_action_lanes(
-    repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
-) -> dict[str, bool]:
-    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
-    return classify_action_lanes_for_graph(resolved_graph, paths, check_workflow_scoped=check_workflow_scoped)
 
 
 def classify_visual_tool_lanes_for_graph(
@@ -781,30 +775,57 @@ def collect_lane_cache_inputs(repo_root: Path, lane: str) -> list[Path]:
     pkg_to_member_dir = {pkg: member_dir for member_dir, pkg in member_dir_to_pkg.items()}
     roots, non_root_deps = closures[canonical]
 
-    inputs: set[Path] = set()
-    for global_rel in ("Cargo.toml", "Cargo.lock", ".cargo/config.toml"):
-        candidate = repo_root / global_rel
-        if candidate.is_file():
-            inputs.add(Path(global_rel))
-
+    inputs: set[Path] = {Path(r) for r in ("Cargo.toml", "Cargo.lock", ".cargo/config.toml") if (repo_root / r).is_file()}
     for pkg in sorted(roots | non_root_deps):
         member_rel = Path(pkg_to_member_dir[pkg])
-        candidate = repo_root / member_rel / "Cargo.toml"
-        if candidate.is_file():
+        if (repo_root / member_rel / "Cargo.toml").is_file():
             inputs.add(member_rel / "Cargo.toml")
-
     return sorted(inputs, key=lambda p: p.as_posix())
+
+
+def _hash_repo_files(repo_root: Path, rel_paths: Iterable[Path]) -> str:
+    digest = hashlib.sha256()
+    for rel_path in rel_paths:
+        file_hash = hashlib.sha256((repo_root / rel_path).read_bytes()).hexdigest()
+        digest.update(f"{rel_path.as_posix()}\0{file_hash}\n".encode("utf-8"))
+    return digest.hexdigest()
 
 
 def compute_lane_cache_hash(repo_root: Path, lane: str) -> str:
     """Compute a deterministic SHA-256 content hash over `lane`'s manifest closure."""
-    digest = hashlib.sha256()
-    for rel_path in collect_lane_cache_inputs(repo_root, lane):
-        posix_rel = rel_path.as_posix()
-        data = (repo_root / rel_path).read_bytes()
-        file_hash = hashlib.sha256(data).hexdigest()
-        digest.update(f"{posix_rel}\0{file_hash}\n".encode("utf-8"))
-    return digest.hexdigest()
+    return _hash_repo_files(repo_root, collect_lane_cache_inputs(repo_root, lane))
+
+
+def collect_binary_closure_inputs(repo_root: Path, root_crate: str) -> list[Path]:
+    """Return sorted repo-relative files in `root_crate`'s non-dev transitive closure."""
+    crate_name = root_crate.strip()
+    if not crate_name:
+        raise ValueError("Binary closure root crate must be non-empty")
+    member_dir_to_pkg, closures = load_workspace_closures(repo_root, roots=(crate_name,), include_root_dev=False)
+    pkg_to_member_dir = {pkg: member_dir for member_dir, pkg in member_dir_to_pkg.items()}
+    roots, non_root_deps = closures["custom"]
+    closure_pkgs = roots | non_root_deps
+    inputs: set[Path] = {Path(r) for r in ("rust-toolchain.toml", "Cargo.toml", "Cargo.lock", ".cargo/config.toml") if (repo_root / r).is_file()}
+    for pkg in sorted(closure_pkgs):
+        member_dir = repo_root / pkg_to_member_dir[pkg]
+        if not member_dir.is_dir():
+            raise ValueError(f"Missing workspace crate directory: {pkg_to_member_dir[pkg]}")
+        for walk_root, dirnames, filenames in os.walk(member_dir):
+            dirnames.sort()
+            inputs.update((Path(walk_root) / f).relative_to(repo_root) for f in sorted(filenames))
+    for pat, target_crates in COMPILE_EMBEDDED_FIXTURE_PATTERNS:
+        if any(crate in closure_pkgs for crate in target_crates):
+            candidates = repo_root.glob(pat) if any(c in pat for c in "*?[") else (repo_root / pat,)
+            inputs.update(
+                rel for c in candidates if c.is_file()
+                and not _matches_any((rel := c.relative_to(repo_root)).as_posix(), CRATE_FIXTURE_EXCLUDE_PATTERNS)
+            )
+    return sorted(inputs, key=lambda p: p.as_posix())
+
+
+def compute_binary_closure_hash(repo_root: Path, root_crate: str) -> str:
+    """Compute a deterministic SHA-256 hash over `root_crate`'s non-dev binary closure."""
+    return _hash_repo_files(repo_root, collect_binary_closure_inputs(repo_root, root_crate))
 
 
 class WorkerPlan(NamedTuple):
@@ -879,8 +900,15 @@ def compute_worker_plan(
                 and parts[0] == "crates"
                 and (resolved_root / "crates" / parts[1] / "Cargo.toml").is_file()
             ):
-                changed_crates.add(parts[1])
-                clippy_crates.add(parts[1])
+                scoped_crates = {parts[1], *_match_cross_crate_vector_consumers(path)}
+                if any(
+                    not (resolved_root / "crates" / crate / "Cargo.toml").is_file()
+                    for crate in scoped_crates
+                ):
+                    fail_closed = True
+                    break
+                changed_crates.update(scoped_crates)
+                clippy_crates.update(scoped_crates)
                 compile_paths.append(path)
             else:
                 fail_closed = True
@@ -911,12 +939,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Classify secondary CI lanes from Cargo workspace dependency closures.")
     parser.add_argument("--repo-root", default=".", help="Path to the repository root containing Cargo.toml (default: .)")
     parser.add_argument("--lane-cache-hash", default="", help="Print a SHA-256 content hash over the specified secondary lane's transitive crate dependency closure.")
+    parser.add_argument("--binary-closure-hash", default="", help="Print a SHA-256 content hash over the specified root crate's non-dev binary closure.")
     parser.add_argument("--worker-plan", action="store_true", help="Also emit worker scoping plan entries (FAIL_CLOSED, RUN_CLIPPY, CLIPPY_FAULT, CLIPPY_NO_DEFAULT, CLIPPY_CRATE, CRATE, EXISTING, WILDCARD).")
     parser.add_argument("--check-workflow-scoped", action="store_true", help="Treat .github/workflows/check.yml as already diff-scoped instead of failing closed.")
+    parser.add_argument("--serve-json", action="store_true", help="Serve JSON-line workflow_diff, automation_modules, and graph_scope requests over stdio.")
+    parser.add_argument("--serve-tcp", default="", help="Serve JSON-line requests over a localhost TCP address (HOST:PORT).")
+    parser.add_argument("--auth-token", default="", help="Optional authentication token required for JSON-line helper requests.")
     args = parser.parse_args(argv)
+    if args.serve_json or args.serve_tcp:
+        try:
+            from scripts import ci_scope_helper as _helper_mod
+        except ModuleNotFoundError:
+            import ci_scope_helper as _helper_mod
+        return _helper_mod.serve_tcp(args.serve_tcp, auth_token=args.auth_token) if args.serve_tcp else _helper_mod.serve_stdio(auth_token=args.auth_token)
     repo_root = Path(args.repo_root)
     if args.lane_cache_hash:
         print(compute_lane_cache_hash(repo_root, args.lane_cache_hash))
+        return 0
+    if args.binary_closure_hash:
+        print(compute_binary_closure_hash(repo_root, args.binary_closure_hash))
         return 0
     raw_paths = sys.stdin.read().splitlines()
     graph = load_workspace_graph(repo_root)
@@ -925,33 +966,22 @@ def main(argv: list[str] | None = None) -> int:
     action_lanes = classify_action_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     visual_tool_lanes = classify_visual_tool_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
     appliance_container = classify_appliance_container_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
-    for key in ("fault", "no_default", "e5", "doctest"):
-        print(f"{key}={'true' if lanes[key] else 'false'}")
-    for key in ("sign_action", "verify_proof_action"):
-        print(f"{key}={'true' if action_lanes[key] else 'false'}")
-    for key in ("ord_tui", "vscode_extension"):
-        print(f"{key}={'true' if visual_tool_lanes[key] else 'false'}")
+    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action")), (visual_tool_lanes, ("ord_tui", "vscode_extension"))):
+        for key in keys:
+            print(f"{key}={'true' if mapping[key] else 'false'}")
     print(f"appliance_container={'true' if appliance_container else 'false'}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths, check_workflow_scoped=scoped)
-        print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
+        print(f"FAIL_CLOSED={int(plan.fail_closed)}")
         if not plan.fail_closed:
-            if plan.run_clippy and plan.compile_paths:
-                clippy_lanes = _classify_lanes_for_graph(graph, list(plan.compile_paths), ("fault", "no_default_clippy"), check_workflow_scoped=scoped)
-                clippy_fault, clippy_no_default = clippy_lanes["fault"], clippy_lanes["no_default_clippy"]
-            else:
-                clippy_fault, clippy_no_default = False, False
-            print(f"RUN_CLIPPY={'1' if plan.run_clippy else '0'}")
-            print(f"CLIPPY_FAULT={'1' if clippy_fault else '0'}")
-            print(f"CLIPPY_NO_DEFAULT={'1' if clippy_no_default else '0'}")
-            for crate in plan.clippy_crates:
-                print(f"CLIPPY_CRATE={crate}")
-            for crate in plan.crates:
-                print(f"CRATE={crate}")
-            for item in plan.existing_files:
-                print(f"EXISTING={item}")
-            for item in plan.wildcard_files:
-                print(f"WILDCARD={item}")
+            clippy_lanes = (
+                _classify_lanes_for_graph(graph, list(plan.compile_paths), ("fault", "no_default_clippy"), check_workflow_scoped=scoped)
+                if plan.run_clippy and plan.compile_paths else {"fault": False, "no_default_clippy": False}
+            )
+            print(f"RUN_CLIPPY={int(plan.run_clippy)}\nCLIPPY_FAULT={int(clippy_lanes['fault'])}\nCLIPPY_NO_DEFAULT={int(clippy_lanes['no_default_clippy'])}")
+            for prefix, items in (("CLIPPY_CRATE", plan.clippy_crates), ("CRATE", plan.crates), ("EXISTING", plan.existing_files), ("WILDCARD", plan.wildcard_files)):
+                for item in items:
+                    print(f"{prefix}={item}")
     return 0
 
 

@@ -8,10 +8,13 @@ use std::path::Path;
 use clap::Command as ClapCommand;
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use clap_complete::CompleteEnv;
+use pqvcs_cli_agent::commands::agent::{read_run_checkpoints, CheckpointEntry};
 use pqvcs_cli_core::helpers::{load_change_from_store, load_view};
+use pqvcs_cli_core::keys::AGENT_RUN_VAR;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::prefs::PrefKey;
 use pqvcs_cli_core::repo::{LockProbeStatus, Repo};
+use pqvcs_cli_engine::commands::log_helpers::type_name as op_type_name;
 use pqvcs_cli_inspect::commands::config::storage_key_catalog;
 use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use pqvcs_kernel::encoding::Canonical;
@@ -37,11 +40,20 @@ pub(super) use self::templates::complete_templates_in_dir;
 /// large repositories stay bounded and responsive.
 pub(crate) const MAX_RECENT_REVISIONS: usize = 32;
 
+/// Maximum number of recent operations returned during operation-ID completion.
+pub(crate) const MAX_RECENT_OPS: usize = 32;
+
+/// Maximum number of trailing operation log entries scanned for operation-ID completion.
+const MAX_RECENT_OP_SCAN: usize = 4096;
+
 /// Maximum number of recent agent runs returned during run-ID completion.
 pub(crate) const MAX_RECENT_RUNS: usize = 32;
 
 /// Maximum number of trailing operation log entries scanned for run-ID completion.
 const MAX_RECENT_RUN_OPS: usize = 4096;
+
+/// Maximum number of local checkpoints returned during checkpoint completion.
+pub(crate) const MAX_RECENT_CHECKPOINTS: usize = 32;
 
 /// Maximum character length of a revision description shown in completion help.
 const MAX_HELP_DESC_CHARS: usize = 48;
@@ -173,24 +185,111 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             ArgValueCompleter::new(complete_revisions),
         ),
         "undo" => {
+            let sub = with_arg_completer(sub, "op", ArgValueCompleter::new(complete_ops));
             let sub = with_arg_completer(sub, "run", ArgValueCompleter::new(complete_runs));
             with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
         }
-        "agent" => sub.mut_subcommands(|nested| match nested.get_name() {
-            "show" | "diff" => {
-                with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs))
+        "op" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "show" | "restore" => {
+                with_arg_completer(nested, "op", ArgValueCompleter::new(complete_ops))
             }
+            "diff" => with_args_completer(
+                nested,
+                &["from", "to"],
+                ArgValueCompleter::new(complete_ops),
+            ),
             _ => nested,
         }),
+        "agent" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "show" | "diff" | "review" | "close" => {
+                with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs))
+            }
+            "compare" | "watch" => {
+                with_arg_completer(nested, "runs", ArgValueCompleter::new(complete_runs))
+            }
+            "promote" => with_args_completer(
+                nested,
+                &["run", "discard"],
+                ArgValueCompleter::new(complete_runs),
+            ),
+            "rollback" => {
+                let nested =
+                    with_arg_completer(nested, "run", ArgValueCompleter::new(complete_runs));
+                with_arg_completer(nested, "name", ArgValueCompleter::new(complete_checkpoints))
+            }
+            "checkpoint" => nested.mut_subcommands(|leaf| match leaf.get_name() {
+                "list" => with_arg_completer(leaf, "run", ArgValueCompleter::new(complete_runs)),
+                _ => leaf,
+            }),
+            _ => nested,
+        }),
+        "blame" => with_args_completer(
+            sub,
+            &["revision", "ignore_revs"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "file" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "annotate" => with_args_completer(
+                nested,
+                &["revision", "ignore_revs"],
+                ArgValueCompleter::new(complete_revisions),
+            ),
+            "show" | "list" | "search" => with_arg_completer(
+                nested,
+                "revision",
+                ArgValueCompleter::new(complete_revisions),
+            ),
+            _ => nested,
+        }),
+        "restore" => with_arg_completer(sub, "from", ArgValueCompleter::new(complete_revisions)),
+        "resolve" | "who" => {
+            with_arg_completer(sub, "revision", ArgValueCompleter::new(complete_revisions))
+        }
+        "range-diff" => with_args_completer(
+            sub,
+            &["revision", "specs"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "bisect" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "start" => with_args_completer(
+                nested,
+                &["bad", "good"],
+                ArgValueCompleter::new(complete_revisions),
+            ),
+            "good" | "bad" => with_arg_completer(
+                nested,
+                "revision",
+                ArgValueCompleter::new(complete_revisions),
+            ),
+            "skip" => with_arg_completer(
+                nested,
+                "revisions",
+                ArgValueCompleter::new(complete_revisions),
+            ),
+            _ => nested,
+        }),
+        "absorb" => with_args_completer(
+            sub,
+            &["from", "into"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
+        "provenance" => {
+            with_arg_completer(sub, "revset", ArgValueCompleter::new(complete_revisions))
+        }
         "workspace" => sub.mut_subcommands(|nested| match nested.get_name() {
             "add" => with_arg_completer(
                 nested,
                 "revision",
                 ArgValueCompleter::new(complete_revisions),
             ),
-            "forget" => {
+            "forget" | "root" | "remove" => {
                 with_arg_completer(nested, "name", ArgValueCompleter::new(complete_workspaces))
             }
+            "rename" => with_arg_completer(
+                nested,
+                "old_name",
+                ArgValueCompleter::new(complete_workspaces),
+            ),
             _ => nested,
         }),
         "config" => sub.mut_subcommands(|nested| match nested.get_name() {
@@ -622,6 +721,153 @@ pub(crate) fn complete_runs_in_dir(cwd: &Path, current: &OsStr) -> Vec<Completio
             "agent run"
         };
         out.push(CompletionCandidate::new(value).help(Some(help.into())));
+    }
+    out
+}
+
+/// Completes `@` and recent operation IDs from the operation index without
+/// blocking on `.ord/lock`, bounded by [`MAX_RECENT_OP_SCAN`] and
+/// [`MAX_RECENT_OPS`].
+fn complete_ops(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Some(cwd) = completion_cwd() else {
+        return Vec::new();
+    };
+    complete_ops_in_dir(&cwd, current)
+}
+
+pub(crate) fn complete_ops_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = current.to_str() else {
+        return Vec::new();
+    };
+    let Ok((repo, lock_status)) = Repo::open_read_only_nonblocking(cwd) else {
+        return Vec::new();
+    };
+    if lock_status != LockProbeStatus::Available {
+        return Vec::new();
+    }
+    let Ok((idx, _report)) = OpIndex::open_read_only(&repo) else {
+        return Vec::new();
+    };
+    if idx.ops().is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    if "@".starts_with(prefix) {
+        out.push(CompletionCandidate::new("@").help(Some("latest operation".into())));
+    }
+
+    let mut op_count: usize = 0;
+    for op in idx.ops().iter().rev().take(MAX_RECENT_OP_SCAN) {
+        if op_count >= MAX_RECENT_OPS {
+            break;
+        }
+        let full_hex = hex::encode(op.op_id.digest());
+        let value = if prefix.len() > HEX_PREFIX {
+            full_hex.as_str()
+        } else {
+            full_hex.get(..HEX_PREFIX).unwrap_or(&full_hex)
+        };
+        if !value.starts_with(prefix) {
+            continue;
+        }
+        let kind = op_type_name(op.op_type);
+        let help = if op.undone {
+            format!("{kind} (undone)")
+        } else {
+            kind
+        };
+        out.push(CompletionCandidate::new(value).help(Some(help.into())));
+        op_count = op_count.saturating_add(1);
+    }
+    out
+}
+
+fn active_agent_run_from_env() -> Option<[u8; 16]> {
+    let raw = pqvcs_cli_core::env::var_os(AGENT_RUN_VAR)?
+        .into_string()
+        .ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let decoded = hex::decode(trimmed).ok()?;
+    <[u8; 16]>::try_from(decoded.as_slice()).ok()
+}
+
+/// Completes local agent checkpoint names stored under
+/// `.ord/runs/<run_id>/checkpoints` in read-only, non-blocking mode.
+///
+/// Resolves candidate runs from `ORD_AGENT_RUN` when active, or otherwise from
+/// recent `RUN_START` operations via `OpIndex::open_read_only`.
+fn complete_checkpoints(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Some(cwd) = completion_cwd() else {
+        return Vec::new();
+    };
+    complete_checkpoints_in_dir(&cwd, current)
+}
+
+pub(crate) fn complete_checkpoints_in_dir(cwd: &Path, current: &OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = current.to_str() else {
+        return Vec::new();
+    };
+    let Ok((repo, lock_status)) = Repo::open_read_only_nonblocking(cwd) else {
+        return Vec::new();
+    };
+    if lock_status != LockProbeStatus::Available {
+        return Vec::new();
+    }
+    let Ok((idx, _report)) = OpIndex::open_read_only(&repo) else {
+        return Vec::new();
+    };
+
+    let candidate_runs: Vec<[u8; 16]> = if let Some(active_run) = active_agent_run_from_env() {
+        vec![active_run]
+    } else {
+        let mut seen_runs: HashSet<[u8; 16]> = HashSet::new();
+        let mut runs = Vec::new();
+        for op in idx.ops().iter().rev().take(MAX_RECENT_RUN_OPS) {
+            if runs.len() >= MAX_RECENT_RUNS {
+                break;
+            }
+            if op.op_type != op_type::RUN_START {
+                continue;
+            }
+            let Some(run) = op.run.as_deref().and_then(|r| <[u8; 16]>::try_from(r).ok()) else {
+                continue;
+            };
+            if seen_runs.insert(run) {
+                runs.push(run);
+            }
+        }
+        runs
+    };
+
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for run in candidate_runs {
+        if out.len() >= MAX_RECENT_CHECKPOINTS {
+            break;
+        }
+        let run_prefix = hex_prefix(&run, RUN_PREFIX);
+        let checkpoints: Vec<CheckpointEntry> = read_run_checkpoints(&repo, &run);
+        for cp in checkpoints.into_iter().rev() {
+            if out.len() >= MAX_RECENT_CHECKPOINTS {
+                break;
+            }
+            if !cp.name.starts_with(prefix) || !seen_names.insert(cp.name.clone()) {
+                continue;
+            }
+            let summary = cp
+                .message
+                .as_deref()
+                .and_then(|m| summarize_description(m.as_bytes()));
+            let help = match summary {
+                Some(desc) => format!("checkpoint ({run_prefix}): {desc}"),
+                None => format!("checkpoint ({run_prefix})"),
+            };
+            out.push(CompletionCandidate::new(cp.name).help(Some(help.into())));
+        }
     }
     out
 }

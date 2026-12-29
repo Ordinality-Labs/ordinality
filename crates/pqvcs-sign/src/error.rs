@@ -169,12 +169,18 @@ pub enum ToolError {
     /// Transparency log submission, checkpoint, or Merkle inclusion proof verification failed.
     #[error("transparency log verification failed: {0}")]
     TlogVerification(String),
-    /// A pluggable signer backend (native OS keychain on macOS Keychain / Linux Secret Service / Windows Credential Manager, native PKCS#11 via `cryptoki` or `PQVCS_PKCS11_HELPER`, or native HTTPS / proxy / helper cloud KMS) failed.
+    /// A pluggable signer backend (native OS keychain on macOS Keychain / Linux Secret Service / Windows Credential Manager, native PKCS#11 via `cryptoki` with `--features pkcs11` or `PQVCS_PKCS11_HELPER`, or native HTTPS / proxy / helper cloud KMS) failed.
     #[error("signer backend failed: {0}")]
     SignerBackend(String),
     /// A Git signing or verification operation failed.
     #[error("git-signer: {0}")]
     GitSigner(String),
+    /// A `.pqbundle` file is unreadable, oversized, malformed, or incompatible.
+    #[error("bundle error: {0}")]
+    Bundle(String),
+    /// DSSE or in-toto attestation creation or verification failed.
+    #[error("attestation verification failed: {0}")]
+    Attestation(String),
 }
 
 impl ToolError {
@@ -209,6 +215,8 @@ impl ToolError {
             Self::TlogVerification(_) => "tlog_verification_failed",
             Self::SignerBackend(_) => "signer_backend_error",
             Self::GitSigner(_) => "git_signer_error",
+            Self::Bundle(_) => "bundle_error",
+            Self::Attestation(_) => "attestation_error",
         }
     }
 

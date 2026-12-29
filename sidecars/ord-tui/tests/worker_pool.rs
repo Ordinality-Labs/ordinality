@@ -583,3 +583,227 @@ fn stale_proof_and_waves_responses_are_discarded_by_generation_id() {
     );
     assert_eq!(app.rehearse.as_ref().map(|r| r.totals.candidates), Some(7));
 }
+
+#[cfg(unix)]
+#[test]
+fn oplog_debounces_selection_and_cancels_pending_op_show_on_tab_switch() {
+    let base = std::env::temp_dir().join(format!("ord-tui-oplog-debounce-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).expect("create temp dir");
+
+    let log_file = base.join("calls.log");
+    let stub = base.join("ord-oplog-debounce.sh");
+
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "{log}"
+last=""
+for arg in "$@"; do
+  last="$arg"
+done
+for arg in "$@"; do
+  case "$arg" in
+    status)
+      printf '%s\n' '{{"schema":"ordinality.cli.v1","command":"status","ok":true,"data":{{"working_copy":"wc1","working_copy_prefix":"wc1","changes":[],"conflicts":[],"warnings":[]}}}}'
+      exit 0
+      ;;
+    op)
+      for sub in "$@"; do
+        if [ "$sub" = "log" ]; then
+          printf '%s\n' '{{"schema":"ordinality.cli.v1","command":"op log","ok":true,"data":{{"operations":[{{"op_id":"op-0","position":5,"time":1,"timestamp":"t0","op_type":"save","signer":"alice","signer_key_id":"k1","output_view":"v0","created":[],"undone":false}},{{"op_id":"op-1","position":4,"time":1,"timestamp":"t1","op_type":"save","signer":"alice","signer_key_id":"k1","output_view":"v1","created":[],"undone":false}},{{"op_id":"op-2","position":3,"time":1,"timestamp":"t2","op_type":"save","signer":"alice","signer_key_id":"k1","output_view":"v2","created":[],"undone":false}},{{"op_id":"op-3","position":2,"time":1,"timestamp":"t3","op_type":"save","signer":"alice","signer_key_id":"k1","output_view":"v3","created":[],"undone":false}},{{"op_id":"op-4","position":1,"time":1,"timestamp":"t4","op_type":"save","signer":"alice","signer_key_id":"k1","output_view":"v4","created":[],"undone":false}}]}}}}'
+          exit 0
+        elif [ "$sub" = "show" ]; then
+          printf '{{"schema":"ordinality.cli.v1","command":"op show","ok":true,"data":{{"op_id":"%s","position":1,"time":1,"timestamp":"t","op_type":"save","signer":"alice","signer_key_id":"k1","output_view":"v","created":[],"undone":false,"created_revisions":[],"working_copy":{{"before":null,"after":"wc1","changed":false}},"branches":[]}}}}\n' "$last"
+          exit 0
+        fi
+      done
+      ;;
+  esac
+done
+exit 1
+"#,
+        log = log_file.display()
+    );
+    write_executable(&stub, &script);
+
+    let read_calls = |needle: &str| -> Vec<String> {
+        fs::read_to_string(&log_file)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains(needle))
+            .map(str::to_owned)
+            .collect()
+    };
+
+    let client = OrdClient::new(stub, base.clone(), "5s".to_owned());
+    let mut app = App::new(client, None);
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+
+    app.select_tab(Tab::Oplog);
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+    assert_eq!(app.oplog_selected, 0);
+    assert_eq!(read_calls("op show").len(), 1);
+    assert_eq!(
+        app.oplog_detail.as_ref().map(|d| d.entry.op_id.as_str()),
+        Some("op-0")
+    );
+
+    // Rapid 4x Down debounces to a single final `ord op show` for op-4.
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(app.oplog_selected, 4);
+    assert!(app.is_oplog_detail_loading());
+    assert!(!app.poll_worker());
+    assert_eq!(read_calls("op show").len(), 1);
+
+    std::thread::sleep(SELECTION_DEBOUNCE + Duration::from_millis(40));
+    assert!(app.poll_worker());
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+
+    let show_calls = read_calls("op show");
+    assert_eq!(
+        show_calls.len(),
+        2,
+        "expected initial op show + 1 debounced final op show, got: {show_calls:?}"
+    );
+    assert!(show_calls[1].contains("op-4"));
+    assert_eq!(
+        app.oplog_detail.as_ref().map(|d| d.entry.op_id.as_str()),
+        Some("op-4")
+    );
+
+    // Moving selection and immediately switching away from Tab::Oplog cancels the pending timer.
+    app.handle_key(key(KeyCode::Up));
+    assert_eq!(app.oplog_selected, 3);
+    assert!(app.is_oplog_detail_loading());
+    app.select_tab(Tab::Status);
+    assert!(!app.is_oplog_detail_loading());
+
+    std::thread::sleep(SELECTION_DEBOUNCE + Duration::from_millis(40));
+    assert!(!app.poll_worker());
+    assert_eq!(
+        read_calls("op show").len(),
+        2,
+        "switching away from Tab::Oplog must cancel pending debounced op show"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn conflicts_preview_debounces_cancels_on_empty_filter_and_fetches_immediately_on_enter() {
+    let base =
+        std::env::temp_dir().join(format!("ord-tui-conflict-preview-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).expect("create temp dir");
+
+    let call_log = base.join("calls.log");
+    let stub = base.join("ord-conflicts.sh");
+
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "{log}"
+sub=""
+mode=""
+path=""
+after_dd=0
+for arg in "$@"; do
+  if [ "$after_dd" -eq 1 ]; then
+    path="$arg"
+    break
+  fi
+  case "$arg" in
+    --) after_dd=1 ;;
+    status|resolve) sub="$arg" ;;
+    --list|--show) mode="$arg" ;;
+  esac
+done
+case "$sub:$mode" in
+  status:)
+    printf '%s\n' '{{"schema":"ordinality.cli.v1","command":"status","ok":true,"data":{{"working_copy":"wc1","working_copy_prefix":"wc1","changes":[],"conflicts":[],"warnings":[]}}}}'
+    ;;
+  resolve:--list)
+    printf '%s\n' '{{"schema":"ordinality.cli.v1","command":"resolve","ok":true,"data":{{"schema":"pqvcs/resolve/v1","mode":"list","revision":"rev1","is_working_copy":true,"conflicts":[{{"path":"c0.rs","kind":"text","origin":"merge","multi_sided":false,"modified_on_disk":false,"hunk_count":1,"sides":[{{"role":"add","label":"ours","kind":"file","detail":"10 bytes"}}]}},{{"path":"c1.rs","kind":"text","origin":"merge","multi_sided":false,"modified_on_disk":false,"hunk_count":1,"sides":[]}},{{"path":"c2.rs","kind":"text","origin":"merge","multi_sided":false,"modified_on_disk":false,"hunk_count":2,"sides":[]}},{{"path":"-dash.rs","kind":"binary","origin":"rebase","multi_sided":false,"modified_on_disk":true,"hunk_count":null,"sides":[]}}]}}}}'
+    ;;
+  resolve:--show)
+    printf '{{"schema":"ordinality.cli.v1","command":"resolve","ok":true,"data":{{"schema":"pqvcs/resolve/v1","mode":"show","revision":"rev1","is_working_copy":true,"conflicts":[{{"path":"%s","kind":"text","origin":"merge","multi_sided":false,"modified_on_disk":false,"hunk_count":1,"sides":[{{"role":"add","label":"ours","kind":"file","detail":"10 bytes"}}],"preview":"preview for %s"}}]}}}}\n' "$path" "$path"
+    ;;
+  *)
+    printf '%s\n' '{{"schema":"ordinality.cli.v1","command":"unknown","ok":true,"data":{{}}}}'
+    ;;
+esac
+"#,
+        log = call_log.display()
+    );
+    write_executable(&stub, &script);
+
+    let read_calls = |needle: &str| -> Vec<String> {
+        fs::read_to_string(&call_log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains(needle))
+            .map(str::to_owned)
+            .collect()
+    };
+
+    let client = OrdClient::new(stub, base.clone(), "5s".to_owned());
+    let mut app = App::new(client, None);
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+
+    app.select_tab(Tab::Conflicts);
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+    assert_eq!(app.conflict_selected, 0);
+    assert_eq!(read_calls("resolve --show --").len(), 1);
+    assert_eq!(
+        app.conflict_preview.as_ref().map(|p| p.path.as_str()),
+        Some("c0.rs")
+    );
+
+    // Rapid 3x Down reaches `-dash.rs` with no immediate subprocess spawn.
+    for _ in 0..3 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(app.conflict_selected, 3);
+    assert!(app.is_conflict_preview_loading());
+    assert!(!app.poll_worker());
+    assert_eq!(
+        read_calls("resolve --show --").len(),
+        1,
+        "no resolve --show subprocess should spawn before debounce window elapses"
+    );
+
+    std::thread::sleep(SELECTION_DEBOUNCE + Duration::from_millis(40));
+    assert!(app.poll_worker());
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+
+    let show_calls = read_calls("resolve --show --");
+    assert_eq!(show_calls.len(), 2, "got calls: {show_calls:?}");
+    assert!(show_calls[1].contains("resolve --show -- -dash.rs"));
+    assert_eq!(
+        app.conflict_preview.as_ref().map(|p| p.path.as_str()),
+        Some("-dash.rs")
+    );
+
+    // Enter triggers immediate fetch without waiting for debounce.
+    app.handle_key(key(KeyCode::Up));
+    assert!(app.is_conflict_preview_loading());
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.wait_for_idle(Duration::from_secs(5)));
+    assert_eq!(read_calls("resolve --show --").len(), 3);
+    assert_eq!(
+        app.conflict_preview.as_ref().map(|p| p.path.as_str()),
+        Some("c2.rs")
+    );
+
+    // Filtering out all conflicts clears conflict_preview and cancels pending fetches.
+    app.handle_key(key(KeyCode::Char('/')));
+    for ch in "zzz-no-match".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    assert!(app.conflict_preview.is_none());
+    assert!(!app.is_conflict_preview_loading());
+
+    let _ = fs::remove_dir_all(&base);
+}

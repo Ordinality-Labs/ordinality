@@ -753,26 +753,9 @@ pub(crate) fn orphan_counts_json(report: &OrphanReport) -> Json {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{render, OrphanClass, OrphanReport, PathBuf, Style, WorkingCopyMetadataStatus};
     use crate::commands::orphan::{OrphanItem, RecoveryGuidance};
-
-    fn strip_ansi(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut bytes = s.bytes().peekable();
-        while let Some(b) = bytes.next() {
-            if b == 0x1b && bytes.peek() == Some(&b'[') {
-                bytes.next();
-                for c in bytes.by_ref() {
-                    if (0x40..=0x7e).contains(&c) {
-                        break;
-                    }
-                }
-            } else {
-                out.push(b as char);
-            }
-        }
-        out
-    }
+    use crate::term::strip_ansi;
 
     #[test]
     fn render_clean_and_orphan_reports_preserve_strip_ansi_and_avoid_double_escaping() {

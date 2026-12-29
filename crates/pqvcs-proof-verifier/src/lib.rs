@@ -146,18 +146,16 @@ impl BoundedKeyCache {
 }
 
 /// Kernel-backed [`ProofSignatureVerifier`] supporting strict, interim, and RFC
-/// composite algorithms with a bounded [`ParsedVerifyKey`] cache and persistent
-/// worker pool.
+/// composite algorithms with a bounded [`ParsedVerifyKey`] cache and a lazily
+/// initialized persistent worker pool for multi-item batches.
 pub(crate) struct KernelProofSignatureVerifier {
     cache: RwLock<BoundedKeyCache>,
-    pool: &'static VerifyWorkerPool,
 }
 
 impl fmt::Debug for KernelProofSignatureVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KernelProofSignatureVerifier")
             .field("cache_len", &self.cache_len())
-            .field("worker_count", &self.pool.worker_count())
             .finish()
     }
 }
@@ -169,8 +167,9 @@ impl Default for KernelProofSignatureVerifier {
 }
 
 impl KernelProofSignatureVerifier {
-    /// Creates a new verifier with [`DEFAULT_KEY_CACHE_CAPACITY`] and the
-    /// process-global bounded persistent worker pool.
+    /// Creates a new verifier with [`DEFAULT_KEY_CACHE_CAPACITY`]; the
+    /// process-global persistent worker pool is initialized lazily on the
+    /// first multi-item batch dispatch.
     pub(crate) fn new() -> Self {
         Self::with_cache_capacity(DEFAULT_KEY_CACHE_CAPACITY)
     }
@@ -180,7 +179,6 @@ impl KernelProofSignatureVerifier {
     pub(crate) fn with_cache_capacity(capacity: usize) -> Self {
         Self {
             cache: RwLock::new(BoundedKeyCache::new(capacity)),
-            pool: VerifyWorkerPool::global(),
         }
     }
 
@@ -293,11 +291,26 @@ impl ProofSignatureVerifier for KernelProofSignatureVerifier {
             return results;
         }
 
+        if prepared.len() == 1
+            && let Some(entry) = prepared.first()
+        {
+            if let Some(slot) = results.get_mut(entry.orig_index) {
+                *slot = VerifyWorkerPool::verify_one(
+                    &entry.parsed,
+                    entry.payload,
+                    entry.alg,
+                    entry.signature,
+                )
+                .map_err(|_| SignatureVerificationRefusal::Invalid);
+            }
+            return results;
+        }
+
         let tasks: Vec<VerifyTask<'_>> = prepared
             .iter()
             .map(|entry| VerifyTask::new(&entry.parsed, entry.payload, entry.alg, entry.signature))
             .collect();
-        let outcomes = self.pool.verify_batch(&tasks);
+        let outcomes = VerifyWorkerPool::global().verify_batch(&tasks);
 
         for (entry, outcome) in prepared.iter().zip(outcomes) {
             if let Some(slot) = results.get_mut(entry.orig_index) {

@@ -138,14 +138,15 @@ def validate_spannercg_block(
             errors.append(
                 f"spannercg.status reports non-ready indexing state {status!r}; expected a ready state such as 'ready'"
             )
-    if expected_commit_sha and "commit_sha" in spannercg and spannercg["commit_sha"] is not None:
-        actual_sha = spannercg["commit_sha"]
-        if not isinstance(actual_sha, str) or not actual_sha.strip():
-            errors.append("spannercg.commit_sha must be a non-empty string when present")
-        elif actual_sha.strip().lower() != expected_commit_sha.strip().lower():
-            errors.append(
-                f"spannercg.commit_sha mismatch (stale index): expected {expected_commit_sha.strip()!r}, got {actual_sha.strip()!r}"
-            )
+    for sha_field in ("commit_sha", "indexed_commit_sha"):
+        if sha_field in spannercg:
+            actual_sha = spannercg[sha_field]
+            if not isinstance(actual_sha, str) or not actual_sha.strip():
+                errors.append(f"spannercg.{sha_field} must be a non-empty string when present")
+            elif expected_commit_sha and actual_sha.strip().lower() != expected_commit_sha.strip().lower():
+                errors.append(
+                    f"spannercg.{sha_field} mismatch (stale index): expected {expected_commit_sha.strip()!r}, got {actual_sha.strip()!r}"
+                )
     stats = spannercg.get("stats")
     sources = (spannercg, stats) if isinstance(stats, dict) else (spannercg,)
     has_metric = any(
@@ -174,6 +175,24 @@ def validate_spannercg_block(
         errors.append(
             "spannercg.references_resolved_pct must be a number greater than 0 and at most 100"
         )
+    for pct_field in ("compiler_verified_pct", "scip_coverage_pct"):
+        if pct_field in spannercg and spannercg[pct_field] is not None:
+            pct_val = spannercg[pct_field]
+            if not (
+                isinstance(pct_val, (int, float))
+                and not isinstance(pct_val, bool)
+                and math.isfinite(pct_val)
+                and 0 <= pct_val <= 100
+            ):
+                errors.append(f"spannercg.{pct_field} must be a number between 0 and 100 when present")
+    if "unresolved_refs" in spannercg and spannercg["unresolved_refs"] is not None:
+        unres = spannercg["unresolved_refs"]
+        if not (isinstance(unres, int) and not isinstance(unres, bool) and unres >= 0):
+            errors.append("spannercg.unresolved_refs must be a non-negative integer when present")
+    if "top_unresolved_refs" in spannercg and spannercg["top_unresolved_refs"] is not None:
+        top_unres = spannercg["top_unresolved_refs"]
+        if not isinstance(top_unres, list):
+            errors.append("spannercg.top_unresolved_refs must be a list when present")
     return errors
 
 
@@ -771,81 +790,3 @@ def collect_ord_cli(
     else:
         rel_binary = os.path.basename(binary)
     return {"available": True, "binary": rel_binary, "version": version_env, "status": status_env}
-
-
-def parse_args_argparse(
-    argv: list[str] | None, *, default_repo_root: Callable[[], str | os.PathLike[str]]
-) -> Any:
-    import argparse
-    from pathlib import Path
-
-    default_root = Path(default_repo_root())
-    parser = argparse.ArgumentParser(
-        description="Build and validate Ordinality Stitch context snapshots and check doc drift."
-    )
-    subparsers = parser.add_subparsers(dest="command", required=True)
-    check_cmd = subparsers.add_parser(
-        "check", help="Run offline context-doc drift and snapshot contract checks."
-    )
-    check_cmd.add_argument("--repo-root", type=Path, default=default_root)
-    ws_map_cmd = subparsers.add_parser(
-        "workspace-map",
-        help="Emit workspace member names, crate paths, and local path dependencies as JSON offline.",
-    )
-    ws_map_cmd.add_argument("--repo-root", type=Path, default=default_root)
-    ws_map_cmd.add_argument(
-        "--compact",
-        action="store_true",
-        help="Emit compact single-line JSON with no extra whitespace.",
-    )
-    build_cmd = subparsers.add_parser(
-        "build", help="Build and validate an ordinality.stitch.snapshot.v1 JSON payload."
-    )
-    build_cmd.add_argument("--repo-root", type=Path, default=default_root)
-    build_cmd.add_argument(
-        "--spannercg-json",
-        type=Path,
-        default=None,
-        help="Path to a JSON file containing the spannercg status block.",
-    )
-    build_cmd.add_argument(
-        "--ord-bin",
-        type=str,
-        default=None,
-        help="Path to the ord binary to invoke for version/status JSON.",
-    )
-    build_cmd.add_argument(
-        "--allow-dirty",
-        action="store_true",
-        help="Allow building a snapshot from a dirty working tree.",
-    )
-    build_cmd.add_argument(
-        "--allow-missing-spannercg",
-        action="store_true",
-        help="Allow omitting the spannercg status block (for local debugging only).",
-    )
-    build_cmd.add_argument(
-        "--compact",
-        action="store_true",
-        help="Emit compact single-line JSON with no extra whitespace, summarize crates by count/sha256, prune empty optional status/git fields, cap git.recent_commits to 5 entries, and omit directory index sample lists.",
-    )
-    build_cmd.add_argument(
-        "--recent-commits",
-        type=int,
-        default=None,
-        help="Maximum number of recent commits to include in git.recent_commits (default: 5 with --compact, 20 otherwise).",
-    )
-    build_cmd.add_argument(
-        "--output",
-        type=Path,
-        default=None,
-        help="Write JSON output to this path instead of stdout.",
-    )
-    validate_cmd = subparsers.add_parser(
-        "validate", help="Validate an existing ordinality.stitch.snapshot.v1 JSON file."
-    )
-    validate_cmd.add_argument("snapshot", type=Path)
-    validate_cmd.add_argument("--repo-root", type=Path, default=None)
-    validate_cmd.add_argument("--allow-dirty", action="store_true")
-    validate_cmd.add_argument("--allow-missing-spannercg", action="store_true")
-    return parser.parse_args(argv)

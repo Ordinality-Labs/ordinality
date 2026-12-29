@@ -8,29 +8,43 @@
 //! agent proof warrants.
 
 use std::fmt::Write as _;
+use std::io::BufRead;
 
+use pqvcs_cli_engine::commands::integrate::{format_dry_run_conflicts, load_change};
+use pqvcs_cli_engine::commands::message;
 use pqvcs_cli_engine::commands::undo_helpers::warn_dry_run_preflight;
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::KernelError;
 
-use super::super::integrate::load_change;
 use super::super::RunContext;
+use super::amend::stage_amend_with_replay;
 use super::paths::build_scoped_tree;
 use super::template::diff_trees;
 use super::{
     attached_sync_point_branch, branch_to_move, empty_tree_id, paths_for_repo,
     print_snapshot_warnings, write_stdout, SaveArgs, CHANGE_PREFIX_CHARS, SAVE_JSON_SCHEMA,
 };
-use crate::display::escape;
+use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
 use crate::repo::LockMode;
 
 /// Executes `ord save --dry-run` under [`LockMode::Read`].
-pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(super) fn save_dry_run(
+    args: &SaveArgs,
+    ctx: &RunContext,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
+    if args.no_rebase && !args.amend {
+        return Err(KernelError::InvalidParams("--no-rebase requires --amend").into());
+    }
+    args.message.validate(args.patch, "ord save -p/--patch")?;
+    let explicit_message = message::read_message_source(&args.message, ctx, input)?;
     let repo = ctx.open_repo(LockMode::Read)?;
     super::super::bisect::refuse_bisect_in_progress(&repo)?;
+    let trailers = message::resolve_trailers(&args.message, &repo)?;
     let idx = super::super::open_index_read_only(&repo)?;
     if !ctx.is_json() {
         warn_dry_run_preflight(&repo, &idx, "ord save", ctx)?;
@@ -44,8 +58,12 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
         print_snapshot_warnings(ctx, &scan.report);
     }
 
-    let (view, current) = match &scan.changed {
-        Some((snap_view, snap_rev)) => (snap_view.clone(), load_change(&overlay, snap_rev)?),
+    let (view, working_copy_rev, current) = match &scan.changed {
+        Some((snap_view, snap_rev)) => (
+            snap_view.clone(),
+            snap_rev.clone(),
+            load_change(&overlay, snap_rev)?,
+        ),
         None => {
             let view_id = idx
                 .current_view()
@@ -54,15 +72,26 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
                     "save needs the init operation first",
                 ))?;
             let view = load_view(&overlay, &view_id)?;
-            let current = load_change(&overlay, repo.workspace_working_copy(&view)?)?;
-            (view, current)
+            let working_copy_rev = repo.workspace_working_copy(&view)?.clone();
+            let current = load_change(&overlay, &working_copy_rev)?;
+            (view, working_copy_rev, current)
         }
     };
 
     let empty_tree = empty_tree_id(&repo)?;
     let attached = attached_sync_point_branch(&repo, &idx)?;
 
-    let (action, verb, saved_change_id, diff, description, moved_branch) = if args.amend {
+    let (
+        action,
+        verb,
+        saved_change_id,
+        diff,
+        description,
+        target_branch,
+        moved_branches,
+        replayed_descendants,
+        conflicted_revs,
+    ) = if args.amend {
         let prev_rev = current
             .parents
             .first()
@@ -78,8 +107,12 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
             &current.tree,
             &save_paths,
         )?;
-        let description = match &args.message {
-            Some(msg) => msg.as_bytes().to_vec(),
+        let description = match &explicit_message {
+            Some(msg) => message::compose_message(msg, &trailers).into_bytes(),
+            None if !trailers.is_empty() => {
+                let prev = String::from_utf8_lossy(&prev_change.description);
+                message::compose_message(&prev, &trailers).into_bytes()
+            }
             None => prev_change.description.clone(),
         };
         let unchanged = amended_tree == prev_change.tree && description == prev_change.description;
@@ -97,14 +130,32 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
             &amended_tree,
             &empty_tree,
         )?;
-        let moved_branch = branch_to_move(&view, Some(&prev_rev), &attached);
+        let target_branch = branch_to_move(&view, Some(&prev_rev), &attached);
+        let staged = stage_amend_with_replay(
+            &overlay,
+            repo.config().hash,
+            repo.workspace_name().as_bytes(),
+            &view,
+            &working_copy_rev,
+            &prev_rev,
+            &prev_change,
+            amended_tree,
+            &current.tree,
+            description.clone(),
+            &attached,
+            args.no_rebase,
+            SystemClock.now(),
+        )?;
         (
             "amend",
             "would amend",
             prev_change.id,
             diff,
             description,
-            moved_branch,
+            target_branch,
+            staged.moved_branches,
+            staged.replayed_revisions.len(),
+            staged.conflicted_revs,
         )
     } else {
         let parent_tree = current
@@ -118,15 +169,23 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
             return Err(CliError::NothingToSave);
         }
         let diff = diff_trees(&overlay, Some(base_tree), &saved_tree, &empty_tree)?;
-        let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
-        let moved_branch = branch_to_move(&view, current.parents.first(), &attached);
+        let description = match &explicit_message {
+            Some(msg) => message::compose_message(msg, &trailers).into_bytes(),
+            None if !trailers.is_empty() => message::compose_message("", &trailers).into_bytes(),
+            None => Vec::new(),
+        };
+        let target_branch = branch_to_move(&view, current.parents.first(), &attached);
+        let moved_branches = target_branch.iter().cloned().collect();
         (
             "save",
             "would save",
             current.id,
             diff,
             description,
-            moved_branch,
+            target_branch,
+            moved_branches,
+            0,
+            Vec::new(),
         )
     };
 
@@ -139,7 +198,7 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
                 obj.field_str("action", action);
                 obj.field_str("change_id", &saved_change_id.render());
                 obj.field_str("description", &String::from_utf8_lossy(&description));
-                match &moved_branch {
+                match &target_branch {
                     Some(name) => obj.field_str("target_branch", &String::from_utf8_lossy(name)),
                     None => obj.field_null("target_branch"),
                 }
@@ -168,6 +227,24 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
                         arr.str(&warning.to_string());
                     }
                 });
+                obj.field_u64("replayed_descendants", replayed_descendants as u64);
+                obj.field_array("moved_branches", |arr| {
+                    for name in &moved_branches {
+                        arr.str(&String::from_utf8_lossy(name));
+                    }
+                });
+                obj.field_array("conflicts", |arr| {
+                    for (_, paths) in &conflicted_revs {
+                        arr.object(|item| {
+                            item.field_null("revision");
+                            item.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&utf8_or_escape(p));
+                                }
+                            });
+                        });
+                    }
+                });
             });
         });
         return write_stdout(ctx, &out);
@@ -192,7 +269,19 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
         out.push_str(&escape(&description));
     }
     out.push('\n');
-    if let Some(name) = &moved_branch {
+    if replayed_descendants > 0 {
+        let line = format!(
+            "would replay {} {}",
+            replayed_descendants,
+            if replayed_descendants == 1 {
+                "descendant"
+            } else {
+                "descendants"
+            }
+        );
+        let _ = writeln!(out, "{}", style.dim(&line));
+    }
+    for name in &moved_branches {
         let _ = writeln!(out, "would move branch {}", escape(name));
     }
     for path in &diff.added {
@@ -203,6 +292,9 @@ pub(super) fn save_dry_run(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliE
     }
     for path in &diff.deleted {
         let _ = writeln!(out, "{} {}", style.deleted("D"), escape(path));
+    }
+    if !conflicted_revs.is_empty() {
+        out.push_str(&format_dry_run_conflicts(&conflicted_revs, style));
     }
     ctx.print_human(&out)
 }

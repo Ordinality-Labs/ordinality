@@ -4,23 +4,231 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     import argparse
-    import os
     import threading
     from collections.abc import Callable, Mapping, Sequence
     from typing import Any
 
-DEFAULT_TIMEOUT_SECONDS = 30.0
-DEFAULT_MAX_RETRIES = 3
-DEFAULT_RETRY_BASE_DELAY_S = 0.5
-DEFAULT_RETRY_MAX_DELAY_S = 15.0
-DEFAULT_WAIT_FOR_INDEX_SECONDS = 0.0
-DEFAULT_POLL_INTERVAL_SECONDS = 5.0
-RETRYABLE_HTTP_STATUSES = frozenset({429})
+_HTTP_MODULE: Any = None
+_HTTP_EXPORTS = frozenset(
+    {
+        "KeepAliveConnectionPool",
+        "_should_use_urllib_fallback",
+        "compute_retry_delay",
+        "get_http_pool",
+        "http_json_request",
+        "is_retryable_http_status",
+        "parse_retry_after",
+    }
+)
+
+
+def _import_http() -> Any:
+    global _HTTP_MODULE
+    if _HTTP_MODULE is not None:
+        return _HTTP_MODULE
+    if not __package__:
+        try:
+            from automation import stitch_loop_sync_http
+        except ModuleNotFoundError:
+            pass
+        else:
+            _HTTP_MODULE = stitch_loop_sync_http
+            return _HTTP_MODULE
+    try:
+        from scripts.automation import stitch_loop_sync_http
+    except ModuleNotFoundError:
+        try:
+            from automation import stitch_loop_sync_http
+        except ModuleNotFoundError:
+            import stitch_loop_sync_http
+    _HTTP_MODULE = stitch_loop_sync_http
+    return _HTTP_MODULE
+
+
+def close_http_pool() -> None:
+    if _HTTP_MODULE is not None:
+        _HTTP_MODULE.close_http_pool()
+
+
+def __getattr__(name: str) -> Any:
+    if name in _HTTP_EXPORTS:
+        return getattr(_import_http(), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _is_commit_hex(value: str) -> bool:
+    return len(value) in (40, 64) and all(ch in "0123456789abcdefABCDEF" for ch in value)
+
+
+def _read_text_stripped(path: str) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return None
+
+
+def _read_packed_ref(packed_refs_path: str, ref_name: str) -> str | None:
+    text = _read_text_stripped(packed_refs_path)
+    if not text:
+        return None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped and stripped[0] not in ("#", "^"):
+            parts = stripped.split(None, 1)
+            if len(parts) == 2 and parts[1] == ref_name and _is_commit_hex(parts[0]):
+                return parts[0]
+    return None
+
+
+def resolve_commit_sha_fast(repo_root: str) -> str | None:
+    git_entry = os.path.join(repo_root, ".git")
+    if os.path.isdir(git_entry):
+        git_dir = git_entry
+    elif os.path.isfile(git_entry):
+        pointer = _read_text_stripped(git_entry) or ""
+        raw_dir = pointer[7:].strip() if pointer.startswith("gitdir:") else ""
+        if not raw_dir:
+            return None
+        git_dir = raw_dir if os.path.isabs(raw_dir) else os.path.join(repo_root, raw_dir)
+        if not os.path.isdir(git_dir):
+            return None
+    else:
+        return None
+
+    common_dir = git_dir
+    raw_common = _read_text_stripped(os.path.join(git_dir, "commondir"))
+    if raw_common:
+        cand = raw_common if os.path.isabs(raw_common) else os.path.normpath(os.path.join(git_dir, raw_common))
+        if os.path.isdir(cand):
+            common_dir = cand
+
+    current = _read_text_stripped(os.path.join(git_dir, "HEAD"))
+    if current is None:
+        return None
+    search_dirs = (git_dir,) if common_dir == git_dir else (git_dir, common_dir)
+    packed_dirs = (common_dir,) if common_dir == git_dir else (common_dir, git_dir)
+    for _ in range(6):
+        if _is_commit_hex(current):
+            return current
+        if not current.startswith("ref:"):
+            return None
+        ref_name = current[4:].strip()
+        ref_parts = ref_name.split("/")
+        if not ref_name or any(part in ("", ".", "..") for part in ref_parts):
+            return None
+        resolved_next = next(
+            (val for d in search_dirs if (val := _read_text_stripped(os.path.join(d, *ref_parts))) is not None),
+            None,
+        )
+        if resolved_next is not None:
+            current = resolved_next
+            continue
+        for base_dir in packed_dirs:
+            packed_sha = _read_packed_ref(os.path.join(base_dir, "packed-refs"), ref_name)
+            if packed_sha is not None:
+                return packed_sha
+        return None
+    return None
+
+
+def _coerce_finite_number(val: Any) -> float | int | None:
+    import math
+
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+        return val
+    return None
+
+
+def _coerce_non_negative_int(val: Any) -> int | None:
+    if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+        return val
+    return None
+
+
+def _normalize_top_unresolved_refs(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in raw:
+        if isinstance(item, dict):
+            name = item.get("name")
+            count = _coerce_non_negative_int(item.get("count"))
+            if isinstance(name, str) and name.strip() and count is not None:
+                result.append({"name": name.strip(), "count": count})
+        elif isinstance(item, str) and item.strip():
+            result.append({"name": item.strip(), "count": 1})
+    return result
+
+
+def extract_references_resolved_pct(spannercg: Mapping[str, Any]) -> float | int | None:
+    if spannercg.get("references_resolved_pct") is not None:
+        val = _coerce_finite_number(spannercg.get("references_resolved_pct"))
+        if val is not None:
+            return val
+    stats = spannercg.get("stats")
+    if isinstance(stats, dict):
+        val = _coerce_finite_number(stats.get("references_resolved_pct"))
+        if val is not None:
+            return val
+    return None
+
+
+def extract_spannercg_quality_metrics(spannercg: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract optional SCIP quality diagnostics from a normalized or legacy SpannerCG block."""
+    stats = spannercg.get("stats") if isinstance(spannercg.get("stats"), dict) else {}
+    quality = spannercg.get("quality") if isinstance(spannercg.get("quality"), dict) else {}
+
+    def _pick(snake_key: str, camel_key: str) -> Any:
+        for src, key in (
+            (spannercg, snake_key),
+            (stats, snake_key),
+            (quality, camel_key),
+            (spannercg, camel_key),
+        ):
+            if src.get(key) is not None:
+                return src.get(key)
+        return None
+
+    return {
+        "compiler_verified_pct": _coerce_finite_number(_pick("compiler_verified_pct", "compilerVerifiedPct")),
+        "scip_coverage_pct": _coerce_finite_number(_pick("scip_coverage_pct", "scipCoveragePct")),
+        "unresolved_refs": _coerce_non_negative_int(_pick("unresolved_refs", "unresolvedRefs")),
+        "top_unresolved_refs": _normalize_top_unresolved_refs(_pick("top_unresolved_refs", "topUnresolvedRefs")),
+    }
+
+
+def write_telemetry_and_summary(
+    telemetry: dict[str, Any],
+    *,
+    telemetry_out: str | os.PathLike[str] | None,
+    step_summary: str | os.PathLike[str] | None,
+    secrets: Sequence[str],
+    redact_fn: Callable[[str, Sequence[str]], str],
+) -> None:
+    import json
+
+    line = redact_fn(json.dumps(telemetry, separators=(",", ":")), secrets)
+    if telemetry_out is not None:
+        out_path = os.fspath(telemetry_out)
+        parent = os.path.dirname(out_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    if step_summary is not None:
+        sum_path = os.fspath(step_summary)
+        parent = os.path.dirname(sum_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        summary_md = redact_fn(render_step_summary(telemetry), secrets)
+        with open(sum_path, "a", encoding="utf-8") as handle:
+            handle.write(summary_md)
+    sys.stdout.write(line + "\n")
 
 
 def is_placeholder_url(
@@ -82,41 +290,30 @@ def validate_live_spannercg_env(
         )
 
 
-def is_retryable_http_status(code: int) -> bool:
-    return code in RETRYABLE_HTTP_STATUSES or 500 <= code < 600
+def validate_stitch_api_url(
+    stitch_url: str, *, hosts: frozenset[str], suffixes: tuple[str, ...], error_cls: type[Exception]
+) -> None:
+    """Validate that STITCH_API_URL is a non-empty, non-placeholder https:// endpoint."""
+    from urllib.parse import urlparse
 
-
-def parse_retry_after(headers: Any, max_delay: float) -> float | None:
-    if headers is None:
-        return None
-    raw = headers.get("Retry-After")
-    if raw is None:
-        return None
+    cleaned = stitch_url.strip()
     try:
-        parsed = float(str(raw).strip())
-    except (TypeError, ValueError):
-        return None
-    import math
-
-    if not math.isfinite(parsed) or parsed < 0:
-        return None
-    return min(parsed, max_delay)
-
-
-def compute_retry_delay(
-    attempt: int,
-    *,
-    base_delay: float,
-    max_delay: float,
-    headers: Any = None,
-) -> float:
-    retry_after = parse_retry_after(headers, max_delay)
-    if retry_after is not None:
-        return retry_after
-    import random
-
-    capped = min(base_delay * (2**attempt), max_delay)
-    return min(max_delay, capped * (0.5 + 0.5 * random.random()))
+        parsed = urlparse(cleaned)
+    except ValueError:
+        parsed = None
+    if not cleaned:
+        reason = "missing STITCH_API_URL for --update publishing"
+    elif parsed is None or parsed.scheme.lower() != "https" or not parsed.hostname:
+        reason = "STITCH_API_URL must be a valid https:// URL with a hostname"
+    elif is_placeholder_url(cleaned, hosts=hosts, suffixes=suffixes):
+        reason = "STITCH_API_URL is still set to a placeholder host"
+    else:
+        return
+    raise error_cls(
+        f"{reason}; configure a verified https:// endpoint in Pulumi ESC "
+        "(infra/pulumi/esc/ordinality-dev.yaml) or GitHub Actions secrets/variables "
+        "(see infra/pulumi/README.md)."
+    )
 
 
 def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
@@ -132,367 +329,16 @@ def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
         "spannercg.project must be a non-empty string",
         "spannercg.status must be a non-empty string",
         "spannercg.commit_sha must be a non-empty string",
+        "spannercg.indexed_commit_sha must be a non-empty string",
     )
     if any(err.startswith(fatal_prefixes) for err in errors):
         return False
     return any(
         err.startswith("spannercg.status reports non-ready indexing state")
         or err.startswith("spannercg.commit_sha mismatch")
+        or err.startswith("spannercg.indexed_commit_sha mismatch")
         for err in errors
     )
-
-
-class KeepAliveConnectionPool:
-    """Thread-safe, host-keyed keep-alive pool backed by stdlib http.client."""
-
-    def __init__(self, *, max_idle_per_host: int = 4) -> None:
-        self._max_idle_per_host = max(1, max_idle_per_host)
-        self._lock: Any = None
-        self._idle: dict[tuple[str, str, int, int], list[Any]] = {}
-        self._default_ssl_context: Any = None
-
-    def _get_lock(self) -> Any:
-        if self._lock is None:
-            import threading
-
-            self._lock = threading.Lock()
-        return self._lock
-
-    def _get_ssl_context(self, ssl_context: Any) -> Any:
-        if ssl_context is not None:
-            return ssl_context
-        if self._default_ssl_context is None:
-            import ssl
-
-            self._default_ssl_context = ssl.create_default_context()
-        return self._default_ssl_context
-
-    def acquire(
-        self,
-        scheme: str,
-        host: str,
-        port: int,
-        timeout: float,
-        *,
-        ssl_context: Any = None,
-    ) -> tuple[Any, bool]:
-        key = (scheme, host, port, id(ssl_context))
-        lock = self._get_lock()
-        with lock:
-            bucket = self._idle.get(key)
-            if bucket:
-                conn = bucket.pop()
-                conn.timeout = timeout
-                sock = getattr(conn, "sock", None)
-                if sock is not None:
-                    try:
-                        sock.settimeout(timeout)
-                    except OSError:
-                        pass
-                return conn, True
-
-        import http.client
-
-        if scheme == "https":
-            ctx = self._get_ssl_context(ssl_context)
-            return http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx), False
-        return http.client.HTTPConnection(host, port, timeout=timeout), False
-
-    def release(
-        self,
-        scheme: str,
-        host: str,
-        port: int,
-        conn: Any,
-        *,
-        ssl_context: Any = None,
-    ) -> None:
-        key = (scheme, host, port, id(ssl_context))
-        lock = self._get_lock()
-        evicted: Any = None
-        with lock:
-            bucket = self._idle.setdefault(key, [])
-            if len(bucket) < self._max_idle_per_host:
-                bucket.append(conn)
-            else:
-                evicted = conn
-        if evicted is not None:
-            self.discard(evicted)
-
-    def discard(self, conn: Any) -> None:
-        if conn is None:
-            return
-        try:
-            conn.close()
-        except Exception:
-            pass
-
-    def close_all(self) -> None:
-        if self._lock is None and not self._idle:
-            return
-        lock = self._get_lock()
-        to_close: list[Any] = []
-        with lock:
-            for bucket in self._idle.values():
-                to_close.extend(bucket)
-            self._idle.clear()
-        for conn in to_close:
-            self.discard(conn)
-
-
-_DEFAULT_HTTP_POOL: KeepAliveConnectionPool | None = None
-
-
-def get_http_pool() -> KeepAliveConnectionPool:
-    global _DEFAULT_HTTP_POOL
-    if _DEFAULT_HTTP_POOL is None:
-        _DEFAULT_HTTP_POOL = KeepAliveConnectionPool()
-    return _DEFAULT_HTTP_POOL
-
-
-def close_http_pool() -> None:
-    if _DEFAULT_HTTP_POOL is not None:
-        _DEFAULT_HTTP_POOL.close_all()
-
-
-def _is_urllib_urlopen_patched() -> bool:
-    mod = sys.modules.get("urllib.request")
-    if mod is None:
-        return False
-    urlopen_fn = getattr(mod, "urlopen", None)
-    return not (
-        type(urlopen_fn).__name__ == "function"
-        and getattr(urlopen_fn, "__module__", None) == "urllib.request"
-        and getattr(urlopen_fn, "__name__", None) == "urlopen"
-    )
-
-
-def _has_http_proxy_env(scheme: str) -> bool:
-    keys = ("all_proxy", "ALL_PROXY")
-    if scheme == "https":
-        keys = ("https_proxy", "HTTPS_PROXY", *keys)
-    elif scheme == "http":
-        keys = ("http_proxy", "HTTP_PROXY", *keys)
-    return any(os.environ.get(key, "").strip() for key in keys)
-
-
-def _should_use_urllib_fallback(scheme: str, parsed_url: Any) -> bool:
-    if scheme not in ("http", "https"):
-        return True
-    if not parsed_url.hostname or parsed_url.username is not None or parsed_url.password is not None:
-        return True
-    if _is_urllib_urlopen_patched():
-        return True
-    if _has_http_proxy_env(scheme):
-        return True
-    return False
-
-
-def _send_pooled_http_request(
-    *,
-    pool: KeepAliveConnectionPool,
-    scheme: str,
-    host: str,
-    port: int,
-    target: str,
-    method: str,
-    payload: bytes | None,
-    req_headers: dict[str, str],
-    timeout: float,
-    ssl_context: Any,
-) -> tuple[int, str, Any]:
-    import http.client
-
-    stale_exc_types = (
-        http.client.RemoteDisconnected,
-        http.client.BadStatusLine,
-        ConnectionResetError,
-        BrokenPipeError,
-    )
-    pooled_headers = dict(req_headers)
-    if not any(k.lower() == "connection" for k in pooled_headers):
-        pooled_headers["Connection"] = "keep-alive"
-
-    for _ in range(2):
-        conn, reused = pool.acquire(scheme, host, port, timeout, ssl_context=ssl_context)
-        try:
-            conn.request(method, target, body=payload, headers=pooled_headers)
-            resp = conn.getresponse()
-            raw_bytes = resp.read()
-            status = resp.status
-            resp_headers = resp.headers
-            will_close = getattr(resp, "will_close", True)
-        except stale_exc_types:
-            pool.discard(conn)
-            if reused:
-                continue
-            raise
-        except Exception:
-            pool.discard(conn)
-            raise
-        if will_close:
-            pool.discard(conn)
-        else:
-            pool.release(scheme, host, port, conn, ssl_context=ssl_context)
-        return status, raw_bytes.decode("utf-8", errors="replace"), resp_headers
-
-    raise http.client.RemoteDisconnected("stale keep-alive connection closed")
-
-
-def http_json_request(
-    url: str,
-    *,
-    payload: bytes | None = None,
-    headers: Mapping[str, str] | None = None,
-    method: str = "POST",
-    timeout: float = DEFAULT_TIMEOUT_SECONDS,
-    secrets: Sequence[str] | None = None,
-    secrets_lock: threading.Lock | None = None,
-    max_retries: int = DEFAULT_MAX_RETRIES,
-    retry_base_delay: float = DEFAULT_RETRY_BASE_DELAY_S,
-    retry_max_delay: float = DEFAULT_RETRY_MAX_DELAY_S,
-    on_retry: Callable[[], None] | None = None,
-    sleep_fn: Callable[[float], None] | None = None,
-    sync_error_cls: type[RuntimeError],
-    redact_fn: Callable[[str, Sequence[str]], str],
-    snapshot_secrets_fn: Callable[[Sequence[str] | None, threading.Lock | None], tuple[str, ...]],
-    pool: KeepAliveConnectionPool | None = None,
-    ssl_context: Any = None,
-) -> dict[str, Any]:
-    import http.client
-    import json
-    from urllib.parse import urlsplit
-
-    req_headers = {"Accept": "application/json", "User-Agent": "ordinality-stitch-loop-sync/1"}
-    if payload is not None:
-        req_headers["Content-Type"] = "application/json"
-    if headers:
-        req_headers.update(headers)
-    retries = max(0, max_retries)
-    sleeper = sleep_fn if sleep_fn is not None else time.sleep
-    raw = ""
-
-    parsed_url = urlsplit(url)
-    scheme = (parsed_url.scheme or "").lower()
-    use_urllib = _should_use_urllib_fallback(scheme, parsed_url)
-
-    if use_urllib:
-        import urllib.error
-        import urllib.request
-
-        for attempt in range(retries + 1):
-            req = urllib.request.Request(url, data=payload, headers=req_headers, method=method)
-            retry_headers: Any = None
-            retryable = False
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    raw = resp.read().decode("utf-8")
-                break
-            except urllib.error.HTTPError as exc:
-                body = ""
-                try:
-                    body = exc.read().decode("utf-8", errors="replace").strip()
-                except Exception:
-                    body = ""
-                detail = f" ({body[:240]})" if body else ""
-                secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
-                err_msg = redact_fn(f"HTTP {exc.code} from {url}{detail}", secret_snapshot)
-                retryable = is_retryable_http_status(exc.code)
-                retry_headers = getattr(exc, "headers", None)
-            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
-                secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
-                detail = exc.reason if isinstance(exc, urllib.error.URLError) else (str(exc) or type(exc).__name__)
-                err_msg = redact_fn(f"network error contacting {url}: {detail}", secret_snapshot)
-                retryable = True
-
-            if attempt < retries and retryable:
-                delay = compute_retry_delay(
-                    attempt,
-                    base_delay=retry_base_delay,
-                    max_delay=retry_max_delay,
-                    headers=retry_headers,
-                )
-                if on_retry is not None:
-                    on_retry()
-                sys.stderr.write(
-                    redact_fn(
-                        f"warning: transient {err_msg}; retrying ({attempt + 1}/{retries}) in {delay:.2f}s\n",
-                        secret_snapshot,
-                    )
-                )
-                sleeper(delay)
-                continue
-            raise sync_error_cls(err_msg) from None
-    else:
-        active_pool = pool if pool is not None else get_http_pool()
-        host = parsed_url.hostname or ""
-        port = parsed_url.port or (443 if scheme == "https" else 80)
-        target = parsed_url.path or "/"
-        if parsed_url.query:
-            target = f"{target}?{parsed_url.query}"
-
-        for attempt in range(retries + 1):
-            retry_headers = None
-            retryable = False
-            try:
-                status, body_text, resp_headers = _send_pooled_http_request(
-                    pool=active_pool,
-                    scheme=scheme,
-                    host=host,
-                    port=port,
-                    target=target,
-                    method=method,
-                    payload=payload,
-                    req_headers=req_headers,
-                    timeout=timeout,
-                    ssl_context=ssl_context,
-                )
-                if 200 <= status < 300:
-                    raw = body_text
-                    break
-                body_clean = body_text.strip()
-                detail = f" ({body_clean[:240]})" if body_clean else ""
-                secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
-                err_msg = redact_fn(f"HTTP {status} from {url}{detail}", secret_snapshot)
-                retryable = is_retryable_http_status(status)
-                retry_headers = resp_headers
-            except (http.client.HTTPException, TimeoutError, OSError) as exc:
-                secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
-                detail = str(exc) or type(exc).__name__
-                err_msg = redact_fn(f"network error contacting {url}: {detail}", secret_snapshot)
-                retryable = True
-
-            if attempt < retries and retryable:
-                delay = compute_retry_delay(
-                    attempt,
-                    base_delay=retry_base_delay,
-                    max_delay=retry_max_delay,
-                    headers=retry_headers,
-                )
-                if on_retry is not None:
-                    on_retry()
-                sys.stderr.write(
-                    redact_fn(
-                        f"warning: transient {err_msg}; retrying ({attempt + 1}/{retries}) in {delay:.2f}s\n",
-                        secret_snapshot,
-                    )
-                )
-                sleeper(delay)
-                continue
-            raise sync_error_cls(err_msg) from None
-
-    if not raw.strip():
-        return {}
-    secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise sync_error_cls(
-            redact_fn(f"invalid JSON response from {url}: {exc.msg}", secret_snapshot)
-        ) from None
-    if not isinstance(parsed, dict):
-        raise sync_error_cls(redact_fn(f"expected JSON object response from {url}", secret_snapshot))
-    return parsed
 
 
 def exchange_github_oidc_for_gcp_token(
@@ -501,7 +347,7 @@ def exchange_github_oidc_for_gcp_token(
     timeout: float,
     secrets: list[str],
     secrets_lock: threading.Lock | None = None,
-    max_retries: int = DEFAULT_MAX_RETRIES,
+    max_retries: int,
     on_retry: Callable[[], None] | None = None,
     http_request_fn: Callable[..., dict[str, Any]],
     add_secret_fn: Callable[[list[str], str, threading.Lock | None], None],
@@ -593,7 +439,7 @@ def publish_snapshot_to_stitch(
     timeout: float,
     secrets: Sequence[str],
     secrets_lock: threading.Lock | None = None,
-    max_retries: int = DEFAULT_MAX_RETRIES,
+    max_retries: int,
     on_retry: Callable[[], None] | None = None,
     http_request_fn: Callable[..., dict[str, Any]],
 ) -> dict[str, Any]:
@@ -615,10 +461,30 @@ def publish_snapshot_to_stitch(
     )
 
 
+def _format_optional_pct(value: Any) -> str:
+    num = _coerce_finite_number(value)
+    return f"{num}%" if num is not None else "n/a"
+
+
+def _format_top_unresolved_refs(raw: Any, *, limit: int = 5) -> str:
+    items = _normalize_top_unresolved_refs(raw)
+    if not items:
+        return "`none`"
+    rendered = []
+    for entry in items[:limit]:
+        safe_name = str(entry["name"]).replace("`", "'").replace("|", "/")
+        rendered.append(f"`{safe_name}` ({entry['count']})")
+    if len(items) > limit:
+        rendered.append(f"+{len(items) - limit} more")
+    return ", ".join(rendered)
+
+
 def render_step_summary(telemetry: Mapping[str, Any]) -> str:
     """Render a concise Markdown summary suitable for `$GITHUB_STEP_SUMMARY`."""
     status = str(telemetry.get("status", "unknown"))
     badge = "PASS" if status == "ok" else "FAIL"
+    unresolved_refs = _coerce_non_negative_int(telemetry.get("unresolved_refs"))
+    unresolved_display = str(unresolved_refs) if unresolved_refs is not None else "n/a"
     lines = [
         f"## Stitch Loop Sync ({badge})",
         "",
@@ -626,10 +492,15 @@ def render_step_summary(telemetry: Mapping[str, Any]) -> str:
         "| --- | --- |",
         f"| Mode | `{telemetry.get('mode', 'unknown')}` |",
         f"| Commit SHA | `{telemetry.get('commit_sha', 'unknown')}` |",
+        f"| Indexed Commit SHA | `{telemetry.get('indexed_commit_sha') or 'n/a'}` |",
         f"| Published | `{telemetry.get('published', False)}` |",
         f"| SpannerCG Status | `{telemetry.get('spannercg_status', 'unknown')}` |",
         f"| SpannerCG Polling | `attempts={telemetry.get('spannercg_poll_attempts', 0)}, wait={telemetry.get('spannercg_wait_s', 0.0):.3f}s` |",
         f"| References Resolved | `{telemetry.get('references_resolved_pct', 'n/a')}%` |",
+        f"| Compiler Verified | `{_format_optional_pct(telemetry.get('compiler_verified_pct'))}` |",
+        f"| SCIP Coverage | `{_format_optional_pct(telemetry.get('scip_coverage_pct'))}` |",
+        f"| Unresolved References | `{unresolved_display}` |",
+        f"| Top Unresolved References | {_format_top_unresolved_refs(telemetry.get('top_unresolved_refs'))} |",
         f"| Snapshot Bytes | `{telemetry.get('payload_bytes', 0)}` |",
         f"| HTTP Retries | `{telemetry.get('http_retries', 0)}` |",
         f"| Total Turnaround | `{telemetry.get('total_turnaround_s', 0.0):.3f}s` |",
@@ -646,17 +517,130 @@ def render_step_summary(telemetry: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+class _ParsedArgs:
+    def __init__(self, **kwargs: Any) -> None:
+        self.__dict__.update(kwargs)
+
+
+# Single declarative CLI flag table driving both `fast_parse_args` and `build_parser`.
+# Tuple fields: (flag, dest, kind, default_or_key, help_text)
+# kind: "mode" | "bool_opt" | "bool" | "path" | "str" | "float" | "int"
+_CLI_FLAG_SPECS: tuple[tuple[str, str, str, Any, str], ...] = (
+    ("--update", "update", "mode", False, "Validate SpannerCG status, build snapshot, and publish to Stitch."),
+    ("--dry-run", "dry_run", "mode", False, "Validate SpannerCG status and build/validate snapshot without publishing (default)."),
+    ("--compact", "compact", "bool_opt", True, "Build compact single-line snapshot JSON (default: --compact)."),
+    ("--telemetry-out", "telemetry_out", "path", None, "Write structured timing and health JSON to this path."),
+    ("--step-summary", "step_summary", "path", None, "Append a Markdown summary table to this path (e.g. $GITHUB_STEP_SUMMARY)."),
+    ("--spannercg-json", "spannercg_json", "path", None, "Optional local SpannerCG status JSON file (skips live SpannerCG query)."),
+    ("--snapshot-out", "snapshot_out", "path", None, "Optional output path for the built snapshot JSON."),
+    ("--repo-root", "repo_root", "path", "repo_root", "Repository root directory."),
+    ("--commit-sha", "commit_sha", "str", None, "Target commit SHA (defaults to git HEAD)."),
+    ("--ord-bin", "ord_bin", "str", None, "Optional path to the ord binary forwarded to stitch_snapshot.py."),
+    ("--allow-dirty", "allow_dirty", "bool", False, "Allow building a snapshot from a dirty working tree (local debugging only)."),
+    ("--timeout", "timeout", "float", "default_timeout", "HTTP timeout in seconds for SpannerCG and Stitch requests."),
+    ("--max-retries", "max_retries", "int", "default_max_retries", "Maximum retry attempts for transient HTTP 429/5xx and network errors."),
+    ("--wait-for-index-seconds", "wait_for_index_seconds", "float", "default_wait_for_index_seconds", "Maximum seconds to poll SpannerCG while indexing catches up (default: 0, fail fast)."),
+    ("--poll-interval-seconds", "poll_interval_seconds", "float", "default_poll_interval_seconds", "Maximum seconds between SpannerCG readiness polls when --wait-for-index-seconds > 0."),
+    (
+        "--initial-poll-interval-seconds",
+        "initial_poll_interval_seconds",
+        "float",
+        "default_initial_poll_interval_seconds",
+        "Optional initial seconds before doubling up to --poll-interval-seconds (defaults to --poll-interval-seconds for fixed-interval polling).",
+    ),
+    ("--skip-doc-drift-check", "skip_doc_drift_check", "bool", False, "Skip context doc-drift checks during snapshot build (when preflight already ran)."),
+)
+
+
+def _resolve_flag_default(default_or_key: Any, dynamic_defaults: Mapping[str, Any]) -> Any:
+    if isinstance(default_or_key, str) and default_or_key in dynamic_defaults:
+        return dynamic_defaults[default_or_key]
+    return default_or_key
+
+
+def fast_parse_args(
+    argv: list[str],
+    *,
+    repo_root: str | os.PathLike[str],
+    default_timeout: float,
+    default_max_retries: int,
+    default_wait_for_index_seconds: float,
+    default_poll_interval_seconds: float,
+    default_initial_poll_interval_seconds: float | None = None,
+) -> _ParsedArgs | None:
+    if any(tok in ("-h", "--help", "--") for tok in argv):
+        return None
+    dynamic_defaults = {
+        "repo_root": repo_root,
+        "default_timeout": default_timeout,
+        "default_max_retries": default_max_retries,
+        "default_wait_for_index_seconds": default_wait_for_index_seconds,
+        "default_poll_interval_seconds": default_poll_interval_seconds,
+        "default_initial_poll_interval_seconds": default_initial_poll_interval_seconds,
+    }
+    converters: dict[str, Any] = {"path": str, "str": str, "float": float, "int": int}
+    ns: dict[str, Any] = {}
+    bool_flags: dict[str, tuple[str, bool]] = {}
+    val_flags: dict[str, tuple[str, Any]] = {}
+    for flag, dest, kind, default_or_key, _help_text in _CLI_FLAG_SPECS:
+        ns[dest] = _resolve_flag_default(default_or_key, dynamic_defaults)
+        if kind in ("mode", "bool"):
+            bool_flags[flag] = (dest, True)
+        elif kind == "bool_opt":
+            bool_flags[flag] = (dest, True)
+            bool_flags[f"--no-{flag[2:]}"] = (dest, False)
+        else:
+            val_flags[flag] = (dest, converters[kind])
+    idx = 0
+    while idx < len(argv):
+        tok = argv[idx]
+        if tok in bool_flags:
+            dest, val = bool_flags[tok]
+            ns[dest] = val
+            idx += 1
+        elif ("=" in tok and tok.startswith("--")) or tok in val_flags:
+            if "=" in tok and tok.startswith("--"):
+                flag, raw_val, step = *tok.split("=", 1), 1
+            else:
+                if idx + 1 >= len(argv):
+                    return None
+                flag, raw_val, step = tok, argv[idx + 1], 2
+            if flag not in val_flags:
+                return None
+            dest, conv = val_flags[flag]
+            try:
+                ns[dest] = conv(raw_val)
+            except ValueError:
+                return None
+            idx += step
+        else:
+            return None
+    if ns["update"] and ns["dry_run"]:
+        return None
+    return _ParsedArgs(**ns)
+
+
 def build_parser(
     *,
     repo_root: str | os.PathLike[str],
-    default_timeout: float = DEFAULT_TIMEOUT_SECONDS,
-    default_max_retries: int = DEFAULT_MAX_RETRIES,
-    default_wait_for_index_seconds: float = DEFAULT_WAIT_FOR_INDEX_SECONDS,
-    default_poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+    default_timeout: float,
+    default_max_retries: int,
+    default_wait_for_index_seconds: float,
+    default_poll_interval_seconds: float,
     default_initial_poll_interval_seconds: float | None = None,
 ) -> argparse.ArgumentParser:
     import argparse
     from pathlib import Path
+
+    dynamic_defaults = {
+        "repo_root": Path(repo_root),
+        "default_timeout": default_timeout,
+        "default_max_retries": default_max_retries,
+        "default_wait_for_index_seconds": default_wait_for_index_seconds,
+        "default_poll_interval_seconds": default_poll_interval_seconds,
+        "default_initial_poll_interval_seconds": default_initial_poll_interval_seconds,
+    }
+    type_map: dict[str, Any] = {"path": Path, "str": str, "float": float, "int": int}
     parser = argparse.ArgumentParser(
         description=(
             "Orchestrate SpannerCG status checks, offline stitch_snapshot.py "
@@ -664,107 +648,20 @@ def build_parser(
         )
     )
     mode_group = parser.add_mutually_exclusive_group()
-    mode_group.add_argument(
-        "--update",
-        action="store_true",
-        help="Validate SpannerCG status, build snapshot, and publish to Stitch.",
-    )
-    mode_group.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Validate SpannerCG status and build/validate snapshot without publishing (default).",
-    )
-    parser.add_argument(
-        "--compact",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Build compact single-line snapshot JSON (default: --compact).",
-    )
-    parser.add_argument(
-        "--telemetry-out",
-        type=Path,
-        default=None,
-        help="Write structured timing and health JSON to this path.",
-    )
-    parser.add_argument(
-        "--step-summary",
-        type=Path,
-        default=None,
-        help="Append a Markdown summary table to this path (e.g. $GITHUB_STEP_SUMMARY).",
-    )
-    parser.add_argument(
-        "--spannercg-json",
-        type=Path,
-        default=None,
-        help="Optional local SpannerCG status JSON file (skips live SpannerCG query).",
-    )
-    parser.add_argument(
-        "--snapshot-out",
-        type=Path,
-        default=None,
-        help="Optional output path for the built snapshot JSON.",
-    )
-    parser.add_argument(
-        "--repo-root",
-        type=Path,
-        default=Path(repo_root),
-        help="Repository root directory.",
-    )
-    parser.add_argument(
-        "--commit-sha",
-        type=str,
-        default=None,
-        help="Target commit SHA (defaults to git HEAD).",
-    )
-    parser.add_argument(
-        "--ord-bin",
-        type=str,
-        default=None,
-        help="Optional path to the ord binary forwarded to stitch_snapshot.py.",
-    )
-    parser.add_argument(
-        "--allow-dirty",
-        action="store_true",
-        help="Allow building a snapshot from a dirty working tree (local debugging only).",
-    )
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=default_timeout,
-        help="HTTP timeout in seconds for SpannerCG and Stitch requests.",
-    )
-    parser.add_argument(
-        "--max-retries",
-        type=int,
-        default=default_max_retries,
-        help="Maximum retry attempts for transient HTTP 429/5xx and network errors.",
-    )
-    parser.add_argument(
-        "--wait-for-index-seconds",
-        type=float,
-        default=default_wait_for_index_seconds,
-        help="Maximum seconds to poll SpannerCG while indexing catches up (default: 0, fail fast).",
-    )
-    parser.add_argument(
-        "--poll-interval-seconds",
-        type=float,
-        default=default_poll_interval_seconds,
-        help="Maximum seconds between SpannerCG readiness polls when --wait-for-index-seconds > 0.",
-    )
-    parser.add_argument(
-        "--initial-poll-interval-seconds",
-        type=float,
-        default=default_initial_poll_interval_seconds,
-        help=(
-            "Optional initial seconds before doubling up to --poll-interval-seconds "
-            "(defaults to --poll-interval-seconds for fixed-interval polling)."
-        ),
-    )
-    parser.add_argument(
-        "--skip-doc-drift-check",
-        action="store_true",
-        help="Skip context doc-drift checks during snapshot build (when preflight already ran).",
-    )
+    for flag, _dest, kind, default_or_key, help_text in _CLI_FLAG_SPECS:
+        default_val = _resolve_flag_default(default_or_key, dynamic_defaults)
+        if kind == "mode":
+            mode_group.add_argument(flag, action="store_true", help=help_text)
+        elif kind == "bool":
+            parser.add_argument(flag, action="store_true", help=help_text)
+        elif kind == "bool_opt":
+            parser.add_argument(
+                flag, action=argparse.BooleanOptionalAction, default=default_val, help=help_text
+            )
+        else:
+            parser.add_argument(
+                flag, type=type_map[kind], default=default_val, help=help_text
+            )
     return parser
 
 
@@ -798,6 +695,38 @@ def load_spannercg_ignore_file(
             if line.strip() and not line.strip().startswith("#")
         ]
     return rel_path, patterns
+
+
+def load_spannercg_project_config(
+    repo_root: str | os.PathLike[str],
+    *,
+    sync_error_cls: type[RuntimeError],
+) -> tuple[str, list[str]]:
+    """Validate and load root `spannercg.json` `exclude` patterns for CLI-mode sync."""
+    import json
+
+    resolved_root = os.path.realpath(os.fspath(repo_root))
+    config_path = os.path.join(resolved_root, "spannercg.json")
+    if not os.path.isfile(config_path):
+        raise sync_error_cls(f"root spannercg.json not found: {config_path}")
+    try:
+        with open(config_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except json.JSONDecodeError as exc:
+        raise sync_error_cls(f"invalid JSON in spannercg.json: {exc.msg}") from None
+    if not isinstance(payload, dict):
+        raise sync_error_cls("spannercg.json must contain a JSON object")
+    exclude = payload.get("exclude")
+    if not isinstance(exclude, list) or not exclude:
+        raise sync_error_cls("spannercg.json must define a non-empty 'exclude' array of strings")
+    patterns: list[str] = []
+    for idx, entry in enumerate(exclude):
+        if not isinstance(entry, str) or not entry.strip():
+            raise sync_error_cls(
+                f"spannercg.json 'exclude'[{idx}] must be a non-empty pattern string"
+            )
+        patterns.append(entry.strip())
+    return "spannercg.json", patterns
 
 
 def normalize_spannercg_cli_status(
@@ -846,12 +775,25 @@ def normalize_spannercg_cli_status(
         val = scale.get(key)
         if isinstance(val, int) and not isinstance(val, bool):
             normalized[key] = val
-    ref_pct = quality.get("refResolutionPct")
-    if isinstance(ref_pct, (int, float)) and not isinstance(ref_pct, bool):
+    ref_pct = _coerce_finite_number(quality.get("refResolutionPct"))
+    if ref_pct is not None:
         normalized["references_resolved_pct"] = ref_pct
+    compiler_verified_pct = _coerce_finite_number(quality.get("compilerVerifiedPct"))
+    if compiler_verified_pct is not None:
+        normalized["compiler_verified_pct"] = compiler_verified_pct
+    scip_coverage_pct = _coerce_finite_number(quality.get("scipCoveragePct"))
+    if scip_coverage_pct is not None:
+        normalized["scip_coverage_pct"] = scip_coverage_pct
+    unresolved_refs = _coerce_non_negative_int(quality.get("unresolvedRefs"))
+    if unresolved_refs is not None:
+        normalized["unresolved_refs"] = unresolved_refs
+    if isinstance(quality.get("topUnresolvedRefs"), list):
+        normalized["top_unresolved_refs"] = _normalize_top_unresolved_refs(quality.get("topUnresolvedRefs"))
     head_sha = freshness.get("headShaFull")
-    if isinstance(head_sha, str) and head_sha.strip():
-        normalized["indexed_commit_sha"] = head_sha.strip()
+    if isinstance(head_sha, str):
+        cleaned_sha = head_sha.strip()
+        normalized["commit_sha"] = cleaned_sha
+        normalized["indexed_commit_sha"] = cleaned_sha
     graph_db = identity.get("graphDatabase")
     if isinstance(graph_db, str) and graph_db.strip():
         normalized["graph_database"] = graph_db.strip()

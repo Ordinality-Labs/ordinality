@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    blob, collect_object_files, config, convert, entry, export_with_config, fs, get, git_hex, load,
+    loose_object_exists, mapping, op_type, parse_commit_body, record, rehydrate_commits, store,
+    take_export_git_tree_reads, tree, AttributeScratch, AttributesLoader, CliError, Conflict,
+    ConflictOrigin, ConflictSide, EntryKind, Exporter, FilterState, GitSyncRecord, HashMap,
+    HeadState, KernelError, ObjectId, Objects, Scratch, TreeEntry, View, FORMAT,
+};
+#[cfg(unix)]
+use super::{EnvGuard, Git};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 #[test]
 fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
@@ -53,6 +63,7 @@ fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
                 verified_types: HashMap::new(),
             },
             attrs_loader: AttributesLoader::new(&scratch.fixture.repo, &cfg),
+            budget_cache: HashMap::new(),
             scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
             filter_state: FilterState::load(&scratch.fixture.repo),
             driver_fingerprints: convert::compute_driver_fingerprints(

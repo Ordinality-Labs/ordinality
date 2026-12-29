@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    encode_chunk, hash_chunk, io, manifest_of, prepare_chunk, read_file, run_pipelined_chunks,
+    store_file, store_file_reader, ChunkerParams, FileManifest, HashAlgorithm, KernelError,
+    ObjectId, ObjectStore, ShortReader, CHUNKER_ID, MAX_BATCH_CHUNKS,
+};
 use super::{filler, MIB};
 use pqvcs_kernel::chunk::cdc::{CdcConfig, ReaderCdc};
 use pqvcs_kernel::chunk::map_reader_chunk;
@@ -6,6 +10,7 @@ use pqvcs_kernel::chunk::pipeline::{
     peek_owned_chunks, peek_slice_chunks, prepare_encoded_chunk, run_pipelined_owned_chunks,
     store_owned_chunks_serial,
 };
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::object::{chunk_header, CHUNK_HEADER_LEN};
 use pqvcs_kernel::store::MemoryStore;
 
@@ -860,7 +865,9 @@ fn store_file_reader_duplicate_heavy_streams_and_fs_batch_reclaim_buffers() {
     }
     assert_eq!(read_file(&mem, &expected_id).unwrap(), dup_heavy);
 
-    // Direct put_prepared_batch_reclaim leaves MemoryStore on the default no-reclaim implementation.
+    // Direct put_prepared_batch_reclaim returns no reclaimed buffers for fresh
+    // inserts (MemoryStore takes ownership) and returns cleared buffers with
+    // preserved capacity for duplicate objects already in the map.
     let make_prepared = || {
         (0..4usize)
             .map(|i| prepare_chunk(HashAlgorithm::Sha384, &vec![i as u8 + 1; 4_096]).unwrap())
@@ -869,4 +876,15 @@ fn store_file_reader_duplicate_heavy_streams_and_fs_batch_reclaim_buffers() {
     let (mem_ids, mem_reclaimed) = mem.put_prepared_batch_reclaim(make_prepared()).unwrap();
     assert_eq!(mem_ids.len(), 4);
     assert!(mem_reclaimed.is_empty());
+
+    let (dup_ids, dup_reclaimed) = mem.put_prepared_batch_reclaim(make_prepared()).unwrap();
+    assert_eq!(dup_ids, mem_ids);
+    assert_eq!(dup_reclaimed.len(), 4);
+    for buf in &dup_reclaimed {
+        assert!(buf.is_empty(), "reclaimed buffer must be cleared");
+        assert!(
+            buf.capacity() >= 4_096,
+            "reclaimed buffer must retain capacity"
+        );
+    }
 }

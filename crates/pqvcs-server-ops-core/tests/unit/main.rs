@@ -11,6 +11,7 @@ mod legal_hold_order;
 mod locator;
 mod merge;
 mod merge_conflict;
+mod merge_v2;
 mod policy_receipt;
 mod redacted;
 mod redaction;

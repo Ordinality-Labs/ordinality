@@ -3,6 +3,9 @@
 pub mod agent_scope;
 pub mod apply_core;
 mod bridge_finish;
+pub mod message;
+#[cfg(test)]
+mod message_tests;
 pub mod remote_gate;
 /// Active-bisect guard and random-bytes helper shared by CLI command crates.
 pub mod bisect {
@@ -237,6 +240,7 @@ pub mod log_helpers;
 pub mod mergetool;
 pub mod rebase_state;
 pub mod restore_paths;
+pub mod run_meta;
 pub mod save_helpers;
 pub mod shelve_store;
 pub mod undo_engine;
@@ -344,6 +348,16 @@ impl<S: SignerProvider + ?Sized> SignerProvider for DynSignerAdapter<'_, S> {
     }
 }
 
+/// Controls whether pre-command preparation refuses when `.ord/rebase-state`
+/// indicates an active interactive rebase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RebaseInProgressPolicy {
+    /// Refuse commands while an interactive rebase is paused (default).
+    Refuse,
+    /// Permit pause-compatible commands during an active interactive rebase.
+    Allow,
+}
+
 /// Pre-snapshot recovery and colocated Git import run before scanning the
 /// working copy (M3 design.md, "Architecture"): retry Pending_Paths, resume a
 /// pending Checkout, resume a colocated Git export, close dead Agent_Runs
@@ -363,6 +377,29 @@ pub fn prepare_before_snapshot(
         key_store,
         ExportResumePolicy::Strict,
         GitUnavailablePolicy::WarnAndContinue,
+        RebaseInProgressPolicy::Refuse,
+        close_dead_runs_via_hook,
+    )
+    .map(|(_, ctx)| ctx)
+}
+
+/// Same as [`prepare_before_snapshot`], allowing pause-compatible commands
+/// (`ord resolve`, `ord restore`, `ord file untrack`) to run while an
+/// interactive rebase is paused.
+pub fn prepare_before_snapshot_allowing_rebase(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    key_store: &(impl KeyStoreProvider + ?Sized),
+) -> Result<BridgeContext, CliError> {
+    prepare_before_snapshot_with_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        ExportResumePolicy::Strict,
+        GitUnavailablePolicy::WarnAndContinue,
+        RebaseInProgressPolicy::Allow,
         close_dead_runs_via_hook,
     )
     .map(|(_, ctx)| ctx)
@@ -384,11 +421,13 @@ pub fn prepare_before_snapshot_for_recovery(
         key_store,
         ExportResumePolicy::AllowRecoverySupersede,
         GitUnavailablePolicy::WarnAndContinue,
+        RebaseInProgressPolicy::Refuse,
         close_dead_runs_via_hook,
     )
     .map(|(_, ctx)| ctx)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_before_import_with_policy<S, K, F>(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -396,6 +435,7 @@ fn prepare_before_import_with_policy<S, K, F>(
     key_store: &K,
     resume_policy: ExportResumePolicy,
     unavailable_policy: GitUnavailablePolicy,
+    rebase_policy: RebaseInProgressPolicy,
     close_dead_runs: F,
 ) -> Result<(bool, BridgeContext), CliError>
 where
@@ -404,6 +444,9 @@ where
     F: FnOnce(&Repo, &mut OpIndex, &K, &S) -> Result<(), CliError>,
 {
     bisect::refuse_bisect_in_progress(repo)?;
+    if rebase_policy == RebaseInProgressPolicy::Refuse {
+        rebase_state::refuse_rebase_in_progress(repo)?;
+    }
     let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
     if wc::checkout::resume_report(repo, idx, signer)?.is_some() {
         cached_state = None;
@@ -436,6 +479,7 @@ where
     Ok((colocated, ctx))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_before_snapshot_with_policy<S, K, F>(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -443,6 +487,7 @@ fn prepare_before_snapshot_with_policy<S, K, F>(
     key_store: &K,
     resume_policy: ExportResumePolicy,
     unavailable_policy: GitUnavailablePolicy,
+    rebase_policy: RebaseInProgressPolicy,
     close_dead_runs: F,
 ) -> Result<(ImportSummary, BridgeContext), CliError>
 where
@@ -457,6 +502,7 @@ where
         key_store,
         resume_policy,
         unavailable_policy,
+        rebase_policy,
         close_dead_runs,
     )?;
     let dyn_signer = DynSignerAdapter(signer);
@@ -488,6 +534,7 @@ fn prepare_with_snapshot_policy<S, K, F>(
     include: &[Vec<u8>],
     resume_policy: ExportResumePolicy,
     unavailable_policy: GitUnavailablePolicy,
+    rebase_policy: RebaseInProgressPolicy,
     check_portability: bool,
     retain_snapshot_tree: bool,
     close_dead_runs: F,
@@ -504,6 +551,7 @@ where
         key_store,
         resume_policy,
         unavailable_policy,
+        rebase_policy,
         close_dead_runs,
     )?;
     if !colocated {
@@ -638,6 +686,33 @@ pub fn prepare(
         include,
         ExportResumePolicy::Strict,
         GitUnavailablePolicy::WarnAndContinue,
+        RebaseInProgressPolicy::Refuse,
+        true,
+        true,
+        close_dead_runs_via_hook,
+    )?;
+    Ok((report, ctx))
+}
+
+/// Same pre-command preparation as [`prepare`], allowing pause-compatible
+/// commands (`ord rebase --continue`, `ord rebase --abort`, `ord describe`,
+/// `ord file track`) to proceed while an interactive rebase is paused.
+pub fn prepare_allowing_rebase(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    key_store: &(impl KeyStoreProvider + ?Sized),
+    include: &[Vec<u8>],
+) -> Result<(SnapshotReport, BridgeContext), CliError> {
+    let (report, _, ctx) = prepare_with_snapshot_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        include,
+        ExportResumePolicy::Strict,
+        GitUnavailablePolicy::WarnAndContinue,
+        RebaseInProgressPolicy::Allow,
         true,
         true,
         close_dead_runs_via_hook,
@@ -648,7 +723,7 @@ pub fn prepare(
 /// Same pre-command preparation as [`prepare`], tailored for `ord status`:
 /// skips the snapshot's `portability_warnings` pass because `collect_status`
 /// computes full-repository portability warnings once over the working-copy
-/// tree.
+/// tree, and allows running while an interactive rebase is paused.
 pub fn prepare_for_status(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -663,6 +738,7 @@ pub fn prepare_for_status(
         &[],
         ExportResumePolicy::Strict,
         GitUnavailablePolicy::WarnAndContinue,
+        RebaseInProgressPolicy::Allow,
         false,
         true,
         close_dead_runs_via_hook,
@@ -689,6 +765,7 @@ pub fn prepare_for_recovery(
         include,
         ExportResumePolicy::AllowRecoverySupersede,
         GitUnavailablePolicy::WarnAndContinue,
+        RebaseInProgressPolicy::Refuse,
         true,
         true,
         close_dead_runs_via_hook,
@@ -713,6 +790,7 @@ pub fn prepare_sync(
         &[],
         ExportResumePolicy::Strict,
         unavailable_policy,
+        RebaseInProgressPolicy::Refuse,
         true,
         true,
         close_dead_runs_via_hook,

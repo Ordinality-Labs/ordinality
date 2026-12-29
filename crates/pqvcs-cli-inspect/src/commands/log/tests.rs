@@ -1,5 +1,8 @@
 use super::format::format_stat_bar;
-use super::*;
+use super::{
+    format_time, hex_prefix, prefix, resolve_render_options, type_name, GraphStyle, GraphStyleArg,
+    RenderOptions, Style,
+};
 
 #[test]
 fn times_are_utc_dates() {

@@ -7,7 +7,13 @@ import unittest
 from pathlib import Path
 
 try:
-    from docs.prototypes.prototype_audit import SUITE_CLUTTER_PATTERNS, audit_walkthrough_pages
+    from docs.prototypes.prototype_audit import (
+        SUITE_CLUTTER_PATTERNS,
+        audit_target_size_rules,
+        audit_walkthrough_pages,
+        discover_prototype_files,
+        is_core_view_covered,
+    )
     from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer
     from docs.prototypes.prototype_content_audit import (
         audit_cli_commands,
@@ -15,13 +21,24 @@ try:
         extract_ord_commands_from_text,
     )
 except ModuleNotFoundError:
-    from prototype_audit import SUITE_CLUTTER_PATTERNS, audit_walkthrough_pages  # type: ignore[import-not-found,no-redef]
+    from prototype_audit import (  # type: ignore[import-not-found,no-redef]
+        SUITE_CLUTTER_PATTERNS,
+        audit_target_size_rules,
+        audit_walkthrough_pages,
+        discover_prototype_files,
+        is_core_view_covered,
+    )
     from prototype_dag_viewer_audit import audit_html_dag_viewer  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         audit_cli_commands,
         audit_distribution_honesty,
         extract_ord_commands_from_text,
     )
+
+try:
+    from docs.prototypes.test_prototype_site_audit import PrototypeSiteAuditTest  # noqa: F401
+except ModuleNotFoundError:
+    from test_prototype_site_audit import PrototypeSiteAuditTest  # type: ignore[import-not-found,no-redef]  # noqa: F401
 
 
 PROTOTYPES_DIR = Path(__file__).resolve().parent
@@ -163,6 +180,8 @@ class PrototypeAuditParityTest(unittest.TestCase):
         self.assertEqual(shipped["focus_error_count"], 0)
         self.assertEqual(shipped["contrast_error_count"], 0)
         self.assertEqual(shipped["token_error_count"], 0)
+        self.assertEqual(shipped["aria_error_count"], 0)
+        self.assertEqual(shipped["a11y_error_count"], 0)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -187,6 +206,93 @@ class PrototypeAuditParityTest(unittest.TestCase):
             self.assertGreaterEqual(bad_report["rgba_count"], 1)
             self.assertGreaterEqual(bad_report["focus_error_count"], 1)
             self.assertGreaterEqual(bad_report["token_error_count"], 2)
+            self.assertGreaterEqual(bad_report["a11y_error_count"], 1)
+
+    def test_html_dag_viewer_rejects_svg_dark_contrast_and_role_img_interactive_children(self) -> None:
+        shipped_assets = (
+            PROTOTYPES_DIR.parents[1]
+            / "crates"
+            / "pqvcs-cli-inspect"
+            / "src"
+            / "commands"
+            / "log_export_html"
+            / "assets.rs"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bad_html = tmp / "log_export_html.rs"
+            bad_html.write_text(
+                'const LANE_COLORS: [&str; 2] = ["#1e293b", "#059669"];\n'
+                'const RUN_ACCENTS: [&str; 2] = ["#9a3412", "#facc15"];\n'
+                'let s = "<svg id=\\"dag-svg\\" role=\\"img\\" aria-label=\\"DAG\\">";\n'
+                'let n = "<g class=\\"dag-node\\" tabindex=\\"0\\" role=\\"button\\">";\n',
+                encoding="utf-8",
+            )
+            report = audit_html_dag_viewer(
+                SUITE_CLUTTER_PATTERNS, assets_rs=shipped_assets, html_rs=bad_html
+            )
+            self.assertFalse(report["passed"])
+            # LANE_COLORS[0] fails dark --bg, RUN_ACCENTS[0] fails dark --bg, RUN_ACCENTS[1] fails white pill text.
+            self.assertGreaterEqual(report["contrast_error_count"], 3, report["contrast_errors"])
+            joined_contrast = "\n".join(report["contrast_errors"])  # type: ignore[arg-type]
+            self.assertIn("LANE_COLORS[0]", joined_contrast)
+            self.assertIn("RUN_ACCENTS[0]", joined_contrast)
+            self.assertIn("RUN_ACCENTS[1]", joined_contrast)
+            self.assertEqual(report["aria_error_count"], 1, report["aria_errors"])
+            self.assertIn('role="img"', report["aria_errors"][0])  # type: ignore[index]
+
+    def test_auto_discovery_passive_panel_and_checkbox_target_size_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "b.css").write_text("", encoding="utf-8")
+            (tmp / "a.css").write_text("", encoding="utf-8")
+            (tmp / "z.js").write_text("", encoding="utf-8")
+            (tmp / "m.js").write_text("", encoding="utf-8")
+            self.assertEqual(discover_prototype_files(tmp, "*.css"), ("a.css", "b.css"))
+            self.assertEqual(discover_prototype_files(tmp, "*.js"), ("m.js", "z.js"))
+
+        good_tokens = ":root { --target-size-min: 24px; }\n"
+        base_styles = (
+            ".code-line-picker { min-width: var(--target-size-min); min-height: var(--target-size-min); }\n"
+            ".json-field-btn { min-height: var(--target-size-min); }\n"
+        )
+        shrunk_checkbox_css = (
+            base_styles
+            + '.pr-option-label input[type="checkbox"] { width: 15px; height: 15px; }\n'
+            + ".hunk-select-checkbox { width: 14px; height: 14px; }\n"
+        )
+        errors = audit_target_size_rules(good_tokens, shrunk_checkbox_css)
+        joined = "\n".join(errors)
+        self.assertEqual(len(errors), 4, errors)
+        self.assertIn('.pr-option-label input[type="checkbox"]', joined)
+        self.assertIn(".hunk-select-checkbox", joined)
+
+        fixed_checkbox_css = (
+            base_styles
+            + '.pr-option-label input[type="checkbox"] { width: var(--target-size-min, 24px); height: var(--target-size-min, 24px); }\n'
+            + ".hunk-select-checkbox { width: var(--target-size-min, 24px); height: var(--target-size-min, 24px); }\n"
+        )
+        self.assertEqual(audit_target_size_rules(good_tokens, fixed_checkbox_css), [])
+
+        # Passive data-view-panel without interactive controls or JS binding must fail.
+        passive_panel = '<section data-view-panel="pr-workbench"><div id="pr-workbench-root"></div></section>'
+        self.assertFalse(is_core_view_covered("pr-workbench", 'data-view-panel="pr-workbench"', passive_panel, ""))
+        self.assertFalse(
+            is_core_view_covered(
+                "pr-workbench",
+                'data-view-panel="pr-workbench"',
+                passive_panel,
+                "var el = document.getElementById('pr-workbench-root'); el.textContent = 'static';",
+            )
+        )
+        self.assertTrue(
+            is_core_view_covered(
+                "pr-workbench",
+                'data-view-panel="pr-workbench"',
+                passive_panel,
+                "var el = document.getElementById('pr-workbench-root'); el.innerHTML = '<button>Merge</button>';",
+            )
+        )
 
 
 if __name__ == "__main__":
