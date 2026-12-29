@@ -1,9 +1,11 @@
-//! `ord redo [--force] [-n|--dry-run]` — reverse the latest active undo.
+//! `ord redo [--force] [-n|--dry-run] [--stat] [-p|--patch]` — reverse the latest active undo.
 
 use clap::Args;
 
+use super::diff::PatchRenderMode;
 use crate::commands::dry_run::{
-    compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields,
+    compute_wc_diff, render_dry_run_preview, render_tree_diff_preview, run_dry_run,
+    write_wc_diff_fields,
 };
 use crate::commands::save::write_stdout;
 use crate::commands::undo::{
@@ -23,6 +25,12 @@ pub struct RedoArgs {
     /// Show what redo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Show per-file diffstat for the redo preview or summary.
+    #[arg(long)]
+    pub stat: bool,
+    /// Show unified patches for the redo preview or summary.
+    #[arg(short = 'p', long)]
+    pub patch: bool,
 }
 
 /// Reverses the latest active `ord undo` operation, restoring its prior view
@@ -31,7 +39,14 @@ pub fn redo(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return redo_dry_run(args, ctx);
     }
-    apply_undo_operation(UndoTargetKind::Redo, args.force, ctx.is_json(), ctx)
+    apply_undo_operation(
+        UndoTargetKind::Redo,
+        args.force,
+        args.stat,
+        args.patch,
+        ctx.is_json(),
+        ctx,
+    )
 }
 
 /// Read-only preview of `ord redo --dry-run`. Opens under the shared lock and
@@ -74,13 +89,19 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         let (target_id, target_type) = redo_target_label(state.idx, &target);
         let header = format!("would redo {target_id} ({target_type})");
-        let out = render_dry_run_preview(
-            state.overlay,
-            &header,
-            &from,
-            &to,
-            ctx.presentation().style(),
-        )?;
+        let style = ctx.presentation().style();
+        let mut out = render_dry_run_preview(state.overlay, &header, &from, &to, style)?;
+        if args.stat || args.patch {
+            out.push_str(&render_tree_diff_preview(
+                state.overlay,
+                &from,
+                &to,
+                args.stat,
+                args.patch,
+                style,
+                PatchRenderMode::from_context(ctx),
+            )?);
+        }
         ctx.print_human(&out)
     })
 }
