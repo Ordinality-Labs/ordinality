@@ -571,3 +571,5 @@ export interface OpRestoreData {
   checkout?: CheckoutSummary;
   branches: BranchDelta[];
 }
+
+export * from "./remoteTypes";
