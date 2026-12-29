@@ -139,3 +139,105 @@ fn run_in_process_json_help_and_version_stay_non_errors_on_stdout() {
     assert!(version.stderr.is_empty());
     assert!(String::from_utf8_lossy(&version.stdout).contains("ord "));
 }
+
+#[test]
+fn curated_git_verb_hints_cover_top_level_and_ord_git_with_color_and_json_rules() {
+    use pqvcs_cli_core::env::EnvGuard;
+
+    let mut env = EnvGuard::new();
+    env.remove("NO_COLOR");
+    env.remove("TERM");
+    env.remove("CLICOLOR");
+    env.remove("CLICOLOR_FORCE");
+
+    let cwd = std::env::temp_dir();
+
+    let expected_mappings = [
+        ("commit", "ord save -m \"<message>\""),
+        ("add", "snapshots working-copy edits automatically"),
+        ("rm", "ord file untrack <path>"),
+        ("mv", "move or rename files normally"),
+        ("grep", "ord file search <pattern>"),
+        ("reset", "ord restore <path>"),
+        ("worktree", "ord workspace"),
+        ("remote", "ord git remote"),
+        ("reflog", "ord op log"),
+        ("cherry", "ord cherry-pick <rev>"),
+    ];
+
+    for (verb, expected_hint) in expected_mappings {
+        // Top-level unknown Git verb.
+        let top = run_in_process(&cwd, [verb]);
+        assert_eq!(top.exit_code, 2, "expected exit code 2 for `ord {verb}`");
+        assert!(top.stdout.is_empty());
+        let stderr = String::from_utf8(top.stderr).unwrap();
+        assert!(
+            !stderr.contains('\x1b'),
+            "non-TTY stderr for `ord {verb}` must have zero ANSI bytes: {stderr:?}"
+        );
+        assert!(
+            stderr.contains(&format!("unrecognized subcommand '{verb}'")),
+            "missing unrecognized subcommand header for `ord {verb}`: {stderr}"
+        );
+        assert!(
+            stderr.contains(expected_hint),
+            "missing curated hint {expected_hint:?} for `ord {verb}`: {stderr}"
+        );
+        assert!(
+            stderr.contains("ord help git-migration"),
+            "missing git-migration pointer for `ord {verb}`: {stderr}"
+        );
+        assert!(
+            !stderr.contains("bugreport") && !stderr.contains("a similar subcommand exists"),
+            "must not fall back to raw clap edit-distance guess for `ord {verb}`: {stderr}"
+        );
+
+        // Nested `ord git <verb>` (for verbs that are not valid `ord git` subcommands).
+        if verb != "remote" {
+            let nested = run_in_process(&cwd, ["git", verb]);
+            assert_eq!(
+                nested.exit_code, 2,
+                "expected exit code 2 for `ord git {verb}`"
+            );
+            assert!(nested.stdout.is_empty());
+            let nested_stderr = String::from_utf8(nested.stderr).unwrap();
+            assert!(
+                nested_stderr.contains(expected_hint),
+                "missing curated hint {expected_hint:?} for `ord git {verb}`: {nested_stderr}"
+            );
+            assert!(nested_stderr.contains("ord help git-migration"));
+        }
+    }
+
+    // --color=always emits ANSI, while --color=never / NO_COLOR / TERM=dumb emit zero ANSI bytes.
+    let always = run_in_process(&cwd, ["--color=always", "commit"]);
+    assert_eq!(always.exit_code, 2);
+    let always_stderr = String::from_utf8(always.stderr).unwrap();
+    assert!(always_stderr.contains('\x1b'));
+    assert!(always_stderr.contains("ord save -m"));
+
+    let never = run_in_process(&cwd, ["--color=never", "commit"]);
+    assert_eq!(never.exit_code, 2);
+    assert!(!String::from_utf8(never.stderr).unwrap().contains('\x1b'));
+
+    env.set("NO_COLOR", "1");
+    let no_color = run_in_process(&cwd, ["grep"]);
+    assert_eq!(no_color.exit_code, 2);
+    assert!(!String::from_utf8(no_color.stderr).unwrap().contains('\x1b'));
+    env.remove("NO_COLOR");
+
+    env.set("TERM", "dumb");
+    let dumb = run_in_process(&cwd, ["remote"]);
+    assert_eq!(dumb.exit_code, 2);
+    assert!(!String::from_utf8(dumb.stderr).unwrap().contains('\x1b'));
+    env.remove("TERM");
+
+    // --json preserves ordinality.cli.v1 error envelope with curated hint in message.
+    let json_commit = run_in_process(&cwd, ["--json", "commit"]);
+    assert_eq!(json_commit.exit_code, 2);
+    assert!(json_commit.stdout.is_empty());
+    assert_json_error_envelope(&json_commit.stderr, "ord", "invalid_usage");
+    let json_text = String::from_utf8(json_commit.stderr).unwrap();
+    assert!(json_text.contains("ord save -m"));
+    assert!(json_text.contains("ord help git-migration"));
+}

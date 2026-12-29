@@ -27,7 +27,9 @@ import {
   REV_SCHEME,
   StatusTreeProvider,
 } from "./providers";
+import { PrTreeProvider } from "./prProvider";
 import { registerRecoveryCommands } from "./recoveryCommands";
+import { registerRemoteCommands } from "./remoteCommands";
 import { registerScmCommands } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
 
@@ -162,6 +164,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   const agentsProvider = new AgentsTreeProvider(() => getClient());
   const proofProvider = new ProofTreeProvider(() => getClient(), getActiveRoot);
+  const prProvider = new PrTreeProvider(() => getClient());
   const inlineBlame = new InlineBlameController(
     vscode,
     (uri) => workspaceManager.getRepoRootForUri(uri),
@@ -197,12 +200,14 @@ export function activate(context: vscode.ExtensionContext): void {
     refreshWorkingCopyViews();
     refreshHistoryViews();
     proofProvider.refresh();
+    prProvider.resetToOffline();
   };
 
   refreshWorkspaceFolders = (): void => {
     refreshWorkingCopyViews();
     refreshHistoryViews();
     proofProvider.refresh();
+    prProvider.resetToOffline();
   };
 
   const refreshRepositoryMutation = (repoRoot?: string): void => {
@@ -264,6 +269,12 @@ export function activate(context: vscode.ExtensionContext): void {
       refreshAll: refreshRepositoryMutation,
       inlineBlame,
     }),
+    ...registerRemoteCommands({
+      workspaceManager,
+      getClient,
+      refreshAll: refreshRepositoryMutation,
+      prProvider,
+    }),
     vscode.window.registerTreeDataProvider("ordinality.status", statusProvider),
     vscode.window.registerTreeDataProvider("ordinality.log", logProvider),
     vscode.window.registerTreeDataProvider("ordinality.evolog", evologProvider),
@@ -274,6 +285,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.window.registerTreeDataProvider("ordinality.agents", agentsProvider),
     vscode.window.registerTreeDataProvider("ordinality.proof", proofProvider),
+    vscode.window.registerTreeDataProvider("ordinality.prs", prProvider),
 
     vscode.commands.registerCommand("ordinality.refresh", refreshManual),
 
