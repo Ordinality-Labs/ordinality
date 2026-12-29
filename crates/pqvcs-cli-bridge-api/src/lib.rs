@@ -684,12 +684,15 @@ pub fn has_git_in_progress(repo: &Repo) -> Result<bool, CliError> {
     Err(unregistered_provider_error())
 }
 
-/// Returns whether `.ord/git/export-pending` exists for `repo`.
+/// Returns whether `<workspace_dir>/git/export-pending` exists for `repo`.
 pub fn has_pending_export(repo: &Repo) -> bool {
     if let Some(p) = provider() {
         p.has_pending_export(repo)
     } else {
-        repo.dir().join("git").join("export-pending").exists()
+        repo.workspace_dir()
+            .join("git")
+            .join("export-pending")
+            .exists()
     }
 }
 
