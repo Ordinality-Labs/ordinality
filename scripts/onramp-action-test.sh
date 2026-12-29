@@ -537,6 +537,30 @@ group_validate_only() {
         exit 1
     fi
     check "verify-proof validate-only rejects missing jq on PATH" grep -q "required tool 'jq' is not executable on PATH" "$log"
+
+    for valid_profile in "" "release" "release-dist"; do
+        use_readonly_workspace "$ro_ws" "validate-only-sign-build-profile-${valid_profile:-default}"
+        run_validate_only INPUT_BUILD_PROFILE="$valid_profile" > "$log" 2>&1 || { cat "$log"; exit 1; }
+        check "sign validate-only accepts build-profile='${valid_profile:-<empty>}'" test ! -e "$ws/dist/random.bin.pqsig"
+
+        env -u ORD_BIN PATH="$tmp/path-jq-only" GITHUB_WORKSPACE="$ws" INPUT_FILES='dist/random.bin' INPUT_TRUST_ANCHORS='dist' INPUT_BUILD_PROFILE="$valid_profile" \
+            "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1 || { cat "$log"; exit 1; }
+        check "verify-proof validate-only accepts build-profile='${valid_profile:-<empty>}'" test -f "$ws/dist/random.bin"
+    done
+
+    use_readonly_workspace "$ro_ws" validate-only-sign-invalid-build-profile
+    if run_validate_only INPUT_BUILD_PROFILE="dev" > "$log" 2>&1; then
+        echo "FAILED: sign validate-only rejects invalid build-profile" >&2
+        exit 1
+    fi
+    check "sign validate-only rejects invalid build-profile" grep -q "build-profile must be release or release-dist, not 'dev'" "$log"
+
+    if env -u ORD_BIN PATH="$tmp/path-jq-only" GITHUB_WORKSPACE="$ws" INPUT_FILES='dist/random.bin' INPUT_TRUST_ANCHORS='dist' INPUT_BUILD_PROFILE="release-debug" \
+        "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1; then
+        echo "FAILED: verify-proof validate-only rejects invalid build-profile" >&2
+        exit 1
+    fi
+    check "verify-proof validate-only rejects invalid build-profile" grep -q "build-profile must be release or release-dist, not 'release-debug'" "$log"
 }
 
 # 10. Failures.
