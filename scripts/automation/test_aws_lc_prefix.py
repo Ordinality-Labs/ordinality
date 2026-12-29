@@ -358,6 +358,149 @@ class AwsLcPrefixTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("sibling DLL", msg)
 
+    def test_windows_compiler_detection_uses_single_vswhere_json_query_and_preserves_key(self) -> None:
+        import os
+        from unittest import mock
+
+        pf_x86 = self.root / "ProgramFilesX86"
+        vswhere = pf_x86 / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        vswhere.parent.mkdir(parents=True, exist_ok=True)
+        vswhere.write_bytes(b"fake-vswhere")
+
+        vs_install = self.root / "VS2022"
+        (vs_install / "VC" / "Tools" / "MSVC" / "14.42.34433").mkdir(parents=True, exist_ok=True)
+        (vs_install / "VC" / "Tools" / "MSVC" / "14.43.34808").mkdir(parents=True, exist_ok=True)
+
+        payload = json.dumps(
+            [
+                {
+                    "installationVersion": "17.13.35825.156",
+                    "installationPath": str(vs_install),
+                }
+            ]
+        )
+        calls: list[list[str]] = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, stdout=payload, stderr="")
+
+        with (
+            mock.patch.dict(os.environ, {"ProgramFiles(x86)": str(pf_x86)}, clear=False),
+            mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run),
+            mock.patch.object(self.mod.shutil, "which", return_value=None),
+        ):
+            detected = self.mod.detect_compiler_version("windows")
+
+        self.assertEqual(detected, "vs=17.13.35825.156; msvc=14.43.34808")
+        self.assertEqual(len(calls), 1, "vswhere.exe must be invoked exactly once")
+        self.assertEqual(
+            calls[0],
+            [str(vswhere), "-latest", "-products", "*", "-format", "json"],
+        )
+
+        # Cache key must be identical to the explicit legacy compiler string.
+        from_detected = self.mod.compute_cache_key(
+            cargo_lock=self.cargo_lock,
+            cargo_toml=self.cargo_toml,
+            runner_os="Windows",
+            runner_arch="X64",
+            compiler_version=detected,
+        )
+        from_expected = self.mod.compute_cache_key(
+            cargo_lock=self.cargo_lock,
+            cargo_toml=self.cargo_toml,
+            runner_os="Windows",
+            runner_arch="X64",
+            compiler_version="vs=17.13.35825.156; msvc=14.43.34808",
+        )
+        self.assertEqual(from_detected["key"], from_expected["key"])
+
+    def test_verify_fast_checks_archive_size_and_falls_back_to_sha256_when_missing(self) -> None:
+        from unittest import mock
+
+        archive_bytes = b"!<arch>\nfake-aws-lc-archive-fast-mode\n"
+        target_dir, cargo_home = self._create_fake_build(
+            layout="nested",
+            target_os="windows",
+            archive_bytes=archive_bytes,
+        )
+        prefix = self.root / "prefix_fast"
+        self.mod.extract_prefix(
+            prefix=prefix,
+            target_dir=target_dir,
+            profile="debug",
+            cargo_lock=self.cargo_lock,
+            cargo_home=cargo_home,
+            repo_root=self.root,
+            target_os="windows",
+            target_arch="x64",
+            build_if_missing=False,
+        )
+
+        manifest_path = prefix / self.mod.MANIFEST_FILENAME
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["archive_size"], len(archive_bytes))
+
+        # 1. --fast mode succeeds without hashing the archive.
+        with mock.patch.object(
+            self.mod.hashlib, "sha256", side_effect=AssertionError("fast verify must not hash")
+        ):
+            rc_fast = self.mod.main(
+                [
+                    "verify",
+                    "--prefix",
+                    str(prefix),
+                    "--cargo-lock",
+                    str(self.cargo_lock),
+                    "--os",
+                    "Windows",
+                    "--arch",
+                    "X64",
+                    "--fast",
+                ]
+            )
+        self.assertEqual(rc_fast, 0)
+
+        # 2. --fast mode rejects archive size mismatch.
+        (prefix / "lib" / "crypto.lib").write_bytes(archive_bytes + b"extra")
+        ok_size, msg_size = self.mod.verify_prefix(
+            prefix=prefix,
+            cargo_lock=self.cargo_lock,
+            target_os="windows",
+            target_arch="x64",
+            fast=True,
+        )
+        self.assertFalse(ok_size)
+        self.assertIn("archive size mismatch", msg_size)
+
+        # 3. Legacy manifest without archive_size falls back to full SHA-256 even with --fast.
+        (prefix / "lib" / "crypto.lib").write_bytes(archive_bytes)
+        manifest.pop("archive_size")
+        manifest_path.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+
+        ok_legacy, _ = self.mod.verify_prefix(
+            prefix=prefix,
+            cargo_lock=self.cargo_lock,
+            target_os="windows",
+            target_arch="x64",
+            fast=True,
+        )
+        self.assertTrue(ok_legacy)
+
+        # Same-length corruption on legacy manifest must be caught by SHA-256 fallback.
+        corrupted_same_len = b"X" * len(archive_bytes)
+        (prefix / "lib" / "crypto.lib").write_bytes(corrupted_same_len)
+        ok_corrupt, msg_corrupt = self.mod.verify_prefix(
+            prefix=prefix,
+            cargo_lock=self.cargo_lock,
+            target_os="windows",
+            target_arch="x64",
+            fast=True,
+        )
+        self.assertFalse(ok_corrupt)
+        self.assertIn("archive SHA-256 mismatch", msg_corrupt)
+
     def test_real_repo_cargo_lock_cache_key_cli(self) -> None:
         proc = subprocess.run(
             [
@@ -395,8 +538,10 @@ class AwsLcPrefixTest(unittest.TestCase):
             "scripts/aws-lc-prefix.py",
             "cache-key",
             "verify",
+            "--fast",
             "--allow-missing",
             "shell: bash",
+            "shell: cmd",
             "shell: pwsh",
             "sleep 5",
             "sleep 10",
