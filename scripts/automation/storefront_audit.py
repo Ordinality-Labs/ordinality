@@ -13,8 +13,9 @@ deleting remote branches (strictly GET/HEAD requests only):
   returns HTTP 200
 - Automatic head branch deletion on merge (delete_branch_on_merge=true)
 - Community profile health_percentage == 100 with CODE_OF_CONDUCT.md detected
-- Latest completed main-branch workflow conclusions for check.yml, codeql.yml,
-  and repro.yml
+- Latest deciding main-branch workflow conclusions for check.yml, codeql.yml,
+  and repro.yml (runs superseded by a newer push are skipped, not treated as
+  red)
 - Remote branch count against a configurable threshold, with an optional
   read-only dry-run branch candidate report for manual maintainer sign-off
 - Open automation bot pull request backlog count against a configurable threshold
@@ -37,6 +38,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+try:
+    from scripts.automation import storefront_workflow_runs
+except ModuleNotFoundError:
+    import storefront_workflow_runs  # type: ignore[no-redef]
 
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_API_URL = "https://api.github.com"
@@ -63,11 +69,10 @@ EXPECTED_CURATED_TOPICS: tuple[str, ...] = (
     "local-first",
 )
 
-REQUIRED_MAIN_WORKFLOWS: tuple[str, ...] = (
-    "check.yml",
-    "codeql.yml",
-    "repro.yml",
-)
+# Main-branch workflow run badge audit, kept in its own module (file-size ratchet);
+# re-exported here so existing callers keep using storefront_audit.
+REQUIRED_MAIN_WORKFLOWS = storefront_workflow_runs.REQUIRED_MAIN_WORKFLOWS
+find_workflow_badge_drift = storefront_workflow_runs.find_workflow_badge_drift
 
 STATIC_EXCLUDED_BRANCHES: frozenset[str] = frozenset(
     {"main", "stitch/pr-assets", "gh-pages"}
@@ -544,31 +549,6 @@ def find_community_health_drift(profile_data: dict[str, Any]) -> list[str]:
     return drift
 
 
-def find_workflow_badge_drift(
-    workflow_runs: dict[str, list[dict[str, Any]]],
-    *,
-    required_workflows: tuple[str, ...] = REQUIRED_MAIN_WORKFLOWS,
-) -> list[str]:
-    """Audit latest completed main-branch workflow runs for README badge health."""
-    drift: list[str] = []
-    for workflow in required_workflows:
-        runs = workflow_runs.get(workflow, [])
-        if not runs:
-            drift.append(
-                f"workflow({workflow}): no completed runs found on branch 'main'"
-            )
-            continue
-        latest = runs[0]
-        conclusion = latest.get("conclusion")
-        run_id = latest.get("id")
-        if conclusion != "success":
-            drift.append(
-                f"workflow({workflow}): latest completed main run {run_id} concluded as "
-                f"{conclusion!r}, expected 'success'"
-            )
-    return drift
-
-
 def find_branch_count_drift(
     branches: list[dict[str, Any]],
     *,
@@ -880,8 +860,7 @@ def main(argv: list[str] | None = None) -> int:
         workflow_runs: dict[str, list[dict[str, Any]]] = {}
         for wf in REQUIRED_MAIN_WORKFLOWS:
             wf_data, _ = github_api_get_json(
-                f"{base}/repos/{args.repo}/actions/workflows/{wf}/runs"
-                "?branch=main&status=completed&per_page=1",
+                f"{base}/repos/{args.repo}/{storefront_workflow_runs.main_workflow_runs_path(wf)}",
                 token=token,
             )
             runs = wf_data.get("workflow_runs") if isinstance(wf_data, dict) else []
