@@ -48,7 +48,7 @@ rustix.workspace = true
 
 [dev-dependencies]
 pqvcs-hosted-store-test-support.workspace = true
-pqvcs-kernel-store.workspace = true
+pqvcs-kernel-store = { workspace = true, features = ["default"] }
 pqvcs-server-ops-core.workspace = true
 pqvcs-server-proofs-core.workspace = true
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
