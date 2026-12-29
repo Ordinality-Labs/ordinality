@@ -20,7 +20,9 @@ use super::{
     TRAILER_LEN,
 };
 use crate::fs::{create_dirs_durably, create_temp, sync_dir};
-use pqvcs_kernel::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
+use pqvcs_kernel::atomic_rename::{
+    atomic_publish_file, rename_with_retry, AtomicPublishOptions, AtomicPublishSyncMode,
+};
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::log::combine_prefix_crc;
@@ -759,6 +761,25 @@ pub(super) fn publish_index_file(
     alg: HashAlgorithm,
     index_entries: &[IndexEntry],
 ) -> Result<u64, KernelError> {
+    publish_index_file_with_sync(
+        idx_path,
+        alg,
+        index_entries,
+        AtomicPublishSyncMode::SyncData,
+        true,
+    )
+}
+
+/// Serializes `index_entries` (which must already be sorted by digest) and
+/// atomically publishes the `.idx` file using explicit file-sync and
+/// parent-directory-sync settings.
+pub(super) fn publish_index_file_with_sync(
+    idx_path: &Path,
+    alg: HashAlgorithm,
+    index_entries: &[IndexEntry],
+    file_sync: AtomicPublishSyncMode,
+    sync_parent_dir: bool,
+) -> Result<u64, KernelError> {
     let count_u32 = u32::try_from(index_entries.len())
         .map_err(|_| KernelError::InvalidParams("too many objects for one packfile"))?;
     let digest_len_u8 =
@@ -800,7 +821,10 @@ pub(super) fn publish_index_file(
     atomic_publish_file(
         idx_path,
         &idx_bytes_buf,
-        AtomicPublishOptions::default().with_temp_prefix(".tmp"),
+        AtomicPublishOptions::default()
+            .with_temp_prefix(".tmp")
+            .with_file_sync(file_sync)
+            .with_sync_parent_dir(sync_parent_dir),
     )
     .map_err(io::Error::from)?;
 
@@ -935,6 +959,8 @@ pub fn write_v1_pack(
 }
 
 mod streaming;
+#[cfg(target_os = "linux")]
+pub(crate) use streaming::FinalizedPack;
 pub(crate) use streaming::StreamingPackWriter;
 
 #[cfg(test)]
