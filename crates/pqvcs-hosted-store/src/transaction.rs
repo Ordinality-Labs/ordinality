@@ -9,7 +9,7 @@
 //! qualification evidence.
 
 #[cfg(feature = "postgres")]
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
@@ -694,7 +694,7 @@ fn validate_commit_store(commit: &CommitInput) -> Result<(), StorageFailure> {
     if commit.quota.len() > MAX_QUOTA_CHARGES {
         return Err(StorageFailure::BoundsExceeded);
     }
-    let mut resources = BTreeSet::new();
+    let mut resources = std::collections::BTreeSet::new();
     for charge in &commit.quota {
         check_id(&charge.resource)?;
         if charge.amount == 0 || charge.limit < charge.amount {
@@ -728,7 +728,7 @@ fn validate_objects_store(
     if objects.len() > MAX_TRANSACTION_OBJECTS {
         return Err(StorageFailure::BoundsExceeded);
     }
-    let mut paths = BTreeSet::new();
+    let mut paths = std::collections::BTreeSet::new();
     for object in objects {
         check_file(&object.path)?;
         if object.bytes.len() > max_object_bytes {
