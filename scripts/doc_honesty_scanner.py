@@ -143,25 +143,42 @@ PLATFORM_NEGATION_RE = re.compile(
 # multi-user landing service).
 UNSHIPPED_HW_KEY_RE = re.compile(r"\b(?:HSMs?|YubiKeys?|PKCS#?11|hardware-backed\s+keys?)\b", re.IGNORECASE)
 HW_KEY_QUALIFICATION_RE = re.compile(
-    r"(?:\bexternal\b[^.\n]{0,60}\b(?:helper|bridge)\b|\bexternal-helper\b"
-    r"|\bPQVCS_PKCS11_HELPER\b|\bno\s+native\b[^.\n]{0,60}\b(?:PKCS#?11|HSM)\b)",
+    r"(?:\bcryptoki\b|\bnative\s+PKCS#?11\b|\bPKCS#?11\s+module\s+loading\b"
+    r"|\bexternal\b[^.\n]{0,60}\b(?:helper|bridge)\b|\bPQVCS_PKCS11_HELPER\b)",
     re.IGNORECASE,
 )
 UNQUALIFIED_CLOUD_KMS_RE = re.compile(
-    r"(?:\bcloud\s+KMS\b|\b(?:awskms|gcpkms|azurekms)://|\bHTTPS\s+KMS\b)", re.IGNORECASE
+    r"(?:\bcloud\s+KMS\b|\b(?:awskms|gcpkms|azurekms)://|\bHTTPS\s+KMS\b)", re.IGNORECASE,
 )
 CLOUD_KMS_QUALIFICATION_RE = re.compile(
-    r"(?:\bPQVCS_KMS_(?:HELPER|ENDPOINT)\b|\bcustom\s+HTTPS\b[^.\n]{0,60}\b(?:bridge|proxy)\b"
-    r"|\bexternal\b[^.\n]{0,40}\b(?:helper|bridge|cloud\s+KMS)\b|\bexternal(?:-helper)?/HTTPS-proxy\b"
-    r"|\bHTTPS[- ]proxy\b|\bno\s+native\s+cloud\s+(?:KMS\s+)?SDKs?\b"
-    r"|\brather\s+than\s+native\b[^.\n]{0,60}\bSDKs?\b|\bnot\s+a\s+native\s+cloud\s+SDK\b)",
+    r"(?:\bhttps-transport\b|\bnative\s+HTTPS\b[^.\n]{0,60}\b(?:cloud\s+)?KMS\b"
+    r"|\bPQVCS_KMS_(?:HELPER|ENDPOINT)\b|\bcustom\s+HTTPS\b[^.\n]{0,60}\b(?:bridge|proxy)\b"
+    r"|\bexternal\b[^.\n]{0,40}\b(?:helper|bridge|cloud\s+KMS)\b|\bHTTPS[- ]proxy\b)",
     re.IGNORECASE,
 )
 UNQUALIFIED_KEYCHAIN_RE = re.compile(r"(?:\bOS\s+keychain\b|\boperating-system\s+keychain\b)", re.IGNORECASE)
 KEYCHAIN_QUALIFICATION_RE = re.compile(
-    r"(?:\bmacOS\s+and\s+Linux\s+only\b|\bmacOS/Linux\s+only\b|\bUnix-only\b"
-    r"|\bno\s+native\s+Windows\b[^.\n]{0,40}\bkeychain\b|\bunsupported\s+on\s+Windows\b"
-    r"|\bexternal\s+helper\s+on\s+Windows\b|\bWindows\s+Credential\s+Manager\b)",
+    r"(?:\bWindows\s+Credential\s+Manager\b|\bmacOS/Linux/Windows\b)",
+    re.IGNORECASE,
+)
+# Inverse staleness claims for shipped native signer backends.
+STALE_UNIX_ONLY_KEYCHAIN_RE = re.compile(
+    r"(?:\bUnix-only\b[^.\n]{0,40}`?(?:(?:OS|operating-system)\s+|os-)?keychain`?"
+    r"|`?(?:(?:OS|operating-system)\s+|os-)?keychain`?[^.\n]{0,80}\b(?:Unix-only|macOS(?:\s+and\s+|/)Linux\s+only|unsupported\s+on\s+Windows|external\s+helper\s+on\s+Windows)\b"
+    r"|\bno\s+native\s+Windows\b[^.\n]{0,40}\b(?:OS\s+)?keychain\b)",
+    re.IGNORECASE,
+)
+STALE_NO_NATIVE_PKCS11_RE = re.compile(
+    r"(?:\bno\s+native\b[^.\n]{0,60}\b(?:PKCS#?11|HSM)\b"
+    r"|\bdoes\s+not\s+ship\s+native\b[^.\n]{0,60}\b(?:PKCS#?11|HSM)\b"
+    r"|\bexternal-helper\s+`?pkcs11`?)",
+    re.IGNORECASE,
+)
+STALE_NO_NATIVE_CLOUD_KMS_RE = re.compile(
+    r"(?:\bno\s+native\s+cloud\s+(?:KMS\s+)?SDKs?\b"
+    r"|\brather\s+than\s+native\b[^.\n]{0,60}\b(?:cloud\s+)?SDKs?\b"
+    r"|\bnot\s+a\s+native\s+cloud\s+SDK\b"
+    r"|\bexternal(?:-helper)?/HTTPS-proxy\s+`?cloud-kms`?)",
     re.IGNORECASE,
 )
 UNSHIPPED_CERT_RE = re.compile(r"\b(?:SOC\s*2|ISO\s*27001|FedRAMP|Common\s+Criteria)\b", re.IGNORECASE)
@@ -268,7 +285,7 @@ WORKFLOW_DISPATCH_EQ_RE = re.compile(
 HONESTY_PREFILTER_KEYWORDS = (
     "cnsa", "fips", "notarized", "macos", "silicon", "apple-darwin", "prebuilt",
     "homebrew", "brew", "source-only", "preview", "binaries", "--port", "hsm",
-    "yubikey", "pkcs", "hardware-backed", "kms", "keychain", "soc", "27001",
+    "yubikey", "pkcs", "hardware-backed", "kms", "keychain", "sdk", "soc", "27001",
     "fedramp", "criteria", "daemon", "landing", "hosted", "never", "local-only",
 )
 
@@ -587,14 +604,31 @@ def _scan_signer_backend_claims(
         if not has_negation and not CLOUD_KMS_QUALIFICATION_RE.search(joined) and not in_non_goal_section:
             lineno = _first_matching_line(block, UNQUALIFIED_CLOUD_KMS_RE)
             violations.append(
-                f"{rel_path}:{lineno}: unqualified cloud KMS claim without disclosing external helper or custom HTTPS proxy bridge"
+                f"{rel_path}:{lineno}: unqualified cloud KMS claim without disclosing native HTTPS (--features https-transport), custom HTTPS proxy, or external helper details"
             )
 
     if UNQUALIFIED_KEYCHAIN_RE.search(joined):
         if not has_negation and not KEYCHAIN_QUALIFICATION_RE.search(joined) and not in_non_goal_section:
             lineno = _first_matching_line(block, UNQUALIFIED_KEYCHAIN_RE)
             violations.append(
-                f"{rel_path}:{lineno}: unqualified cross-platform OS keychain claim without disclosing macOS/Linux-only or Windows limitation"
+                f"{rel_path}:{lineno}: unqualified cross-platform OS keychain claim without disclosing macOS/Linux/Windows Credential Manager support"
+            )
+
+    if not in_non_goal_section:
+        if STALE_UNIX_ONLY_KEYCHAIN_RE.search(joined):
+            lineno = _first_matching_line(block, STALE_UNIX_ONLY_KEYCHAIN_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: stale Unix-only OS keychain claim while native Windows Credential Manager support is shipped"
+            )
+        if STALE_NO_NATIVE_PKCS11_RE.search(joined):
+            lineno = _first_matching_line(block, STALE_NO_NATIVE_PKCS11_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: stale helper-only or no-native-driver PKCS#11 claim while native cryptoki PKCS#11 support is shipped"
+            )
+        if STALE_NO_NATIVE_CLOUD_KMS_RE.search(joined):
+            lineno = _first_matching_line(block, STALE_NO_NATIVE_CLOUD_KMS_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: stale no-native-SDK cloud KMS claim while native HTTPS cloud KMS signers are shipped"
             )
 
     return violations

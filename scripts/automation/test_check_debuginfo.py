@@ -307,7 +307,9 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
         self.assertIn('$env:CARGO_PROFILE_DEV_DEBUG = "0"', text)
         self.assertIn('$env:CARGO_PROFILE_TEST_DEBUG = "0"', text)
         self.assertIn("(?i)(?:^|\\s|=)/DEBUG(?::|\\s|$)", text)
+        self.assertIn("(?i)(?:^|\\s|=)/OPT(?::|\\s|$)", text)
         self.assertIn("-C link-arg=/DEBUG:NONE", text)
+        self.assertIn("-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF", text)
         self.assertIn("Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -ErrorAction SilentlyContinue", text)
         self.assertIn("Remove-Item Env:CARGO_PROFILE_DEV_DEBUG -ErrorAction SilentlyContinue", text)
         self.assertIn("Remove-Item Env:CARGO_PROFILE_TEST_DEBUG -ErrorAction SilentlyContinue", text)
@@ -417,14 +419,18 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
         self.assertFalse(post.get("test_present"), post)
         self.assertFalse(post.get("rustflags_present"), post)
 
-        # 2. CI default run (CI=true) exports 0 when unset, appends /DEBUG:NONE, and restores unset state in finally.
+        # 2. CI default run (CI=true) exports 0 when unset, appends /DEBUG:NONE and /OPT:NO{REF,ICF}, and restores unset state in finally.
         proc, calls, post = run_case(["-CiBuild", "-ArchiveFile", str(archive_path)], {"CI": "true"})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(calls)
         for rec in calls:
             self.assertEqual(rec["dev_debug"], "0", rec)
             self.assertEqual(rec["test_debug"], "0", rec)
-            self.assertEqual(rec["msvc_rustflags"], "-C link-arg=/DEBUG:NONE", rec)
+            self.assertEqual(
+                rec["msvc_rustflags"],
+                "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
+                rec,
+            )
         self.assertFalse(post.get("dev_present"), post)
         self.assertFalse(post.get("test_present"), post)
         self.assertFalse(post.get("rustflags_present"), post)
@@ -464,7 +470,7 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
         self.assertFalse(post.get("test_present"), post)
         self.assertFalse(post.get("rustflags_present"), post)
 
-        # 5. Pre-set rustflags without /DEBUG get /DEBUG:NONE appended in CI and restored in finally.
+        # 5. Pre-set rustflags without /DEBUG or /OPT get /DEBUG:NONE and /OPT:NO{REF,ICF} appended in CI and restored in finally.
         proc, calls, post = run_case(
             ["-CiBuild", "-ArchiveFile", str(archive_path)],
             {"CI": "true", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-C target-feature=+crt-static"},
@@ -474,7 +480,7 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
         for rec in calls:
             self.assertEqual(
                 rec["msvc_rustflags"],
-                "-C target-feature=+crt-static -C link-arg=/DEBUG:NONE",
+                "-C target-feature=+crt-static -C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
                 rec,
             )
         self.assertTrue(post.get("rustflags_present"), post)
@@ -491,6 +497,22 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
             self.assertEqual(rec["msvc_rustflags"], "-C link-arg=/debug:full", rec)
         self.assertTrue(post.get("rustflags_present"), post)
         self.assertEqual(post.get("rustflags"), "-C link-arg=/debug:full", post)
+
+        # 7. Pre-set /OPT flag (case-insensitive) is preserved without appending /OPT:NOREF or /OPT:NOICF in CI.
+        proc, calls, post = run_case(
+            ["-CiBuild", "-ArchiveFile", str(archive_path)],
+            {"CI": "true", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-C link-arg=/opt:ref"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(calls)
+        for rec in calls:
+            self.assertEqual(
+                rec["msvc_rustflags"],
+                "-C link-arg=/opt:ref -C link-arg=/DEBUG:NONE",
+                rec,
+            )
+        self.assertTrue(post.get("rustflags_present"), post)
+        self.assertEqual(post.get("rustflags"), "-C link-arg=/opt:ref", post)
 
 
 if __name__ == "__main__":
