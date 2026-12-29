@@ -3072,19 +3072,19 @@ fn run_with_coalesced(
         .retain_blobs(|id| ctx.remaining_blob_uses.contains_key(id));
 
     // Persist the parent directories of planned Step 4 mutations before
-    // touching the working copy so recovery flushes only directories that may
-    // have changed, not unchanged search-only ancestors.
-    let planned = ctx.planned_dirty_dirs(&removals, &empty_dirs, &writes, &actions)?;
+    // touching the working copy so recovery flushes only changed directories.
     if let Some(ref mut m) = marker {
         match &m.dirty {
             MarkerDirty::Legacy if mode == Mode::Resume => {}
+            MarkerDirty::Planned(_) if mode == Mode::Normal && !ctx.folding.any() => {}
             MarkerDirty::Legacy | MarkerDirty::Pending => {
+                let planned = ctx.planned_dirty_dirs(&removals, &empty_dirs, &writes, &actions)?;
                 m.dirty = MarkerDirty::Planned(planned);
                 write_marker(repo, m)?;
             }
             MarkerDirty::Planned(existing) => {
                 let mut merged = existing.clone();
-                merged.extend(planned);
+                merged.extend(ctx.planned_dirty_dirs(&removals, &empty_dirs, &writes, &actions)?);
                 if merged.len() > existing.len() {
                     m.dirty = MarkerDirty::Planned(merged);
                     write_marker(repo, m)?;
