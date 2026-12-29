@@ -7,11 +7,10 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 
-use super::jwks_cache::load_root_store;
+use super::jwks_cache::load_cached_tls13_client_config;
 use super::siem_forwarder::{SiemPushConfig, SinkTarget};
 
 const MAX_COLLECTOR_RESPONSE_BYTES: usize = 64 * 1024;
@@ -63,13 +62,7 @@ impl TlsClientCache {
         let needs_reload = self.config.is_none()
             || (self.ca_cert_file.is_some() && current_fp != self.ca_fingerprint);
         if needs_reload {
-            let roots = load_root_store(self.ca_cert_file.as_deref())?;
-            let tls_cfg = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(|err| format!("configure TLS 1.3 for SIEM sink: {err}"))?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            let arc = Arc::new(tls_cfg);
+            let arc = load_cached_tls13_client_config(self.ca_cert_file.as_deref())?;
             self.config = Some(Arc::clone(&arc));
             self.ca_fingerprint = current_fp;
             return Ok(arc);
