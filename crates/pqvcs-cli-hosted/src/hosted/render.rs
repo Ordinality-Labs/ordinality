@@ -309,24 +309,7 @@ mod tests {
     };
 
     use super::*;
-
-    fn strip_ansi(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut bytes = s.bytes().peekable();
-        while let Some(b) = bytes.next() {
-            if b == 0x1b && bytes.peek() == Some(&b'[') {
-                bytes.next();
-                for c in bytes.by_ref() {
-                    if (0x40..=0x7e).contains(&c) {
-                        break;
-                    }
-                }
-            } else {
-                out.push(b as char);
-            }
-        }
-        out
-    }
+    use crate::term::strip_ansi;
 
     fn sample_preview(target: Vec<u8>) -> EnrollmentPreview {
         let identity = HostedRepositoryIdentity::new(
