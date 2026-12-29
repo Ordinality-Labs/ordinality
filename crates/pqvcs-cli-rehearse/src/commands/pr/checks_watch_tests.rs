@@ -9,6 +9,8 @@ fn check(name: &str, bucket: &str) -> CheckStatus {
         state: bucket.to_ascii_uppercase(),
         bucket: bucket.to_owned(),
         url: String::new(),
+        job_id: None,
+        run_id: None,
         required: Some(true),
     }
 }

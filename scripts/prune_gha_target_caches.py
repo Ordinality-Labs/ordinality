@@ -9,7 +9,7 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
   - `codeql-rust-target-<os>-<arch>-*`
   - `action-build`: `ord-verify-proof-build-<os>-<arch>-*`,
     `ord-verify-proof-target-<os>-<arch>-*`, `pqvcs-sign-build-<os>-<arch>-*`,
-    and `pqvcs-build-firewall-<os>-<arch>-*`
+    `pqvcs-sign-target-<os>-<arch>-*`, and `pqvcs-build-firewall-<os>-<arch>-*`
   - `cargo-deny-advisory-db-<os>-<arch>-*`
   - `sentry-sidecar`: `sentry-sidecar-target-<os>-<arch>-*` and
     `sentry-sidecar-cargo-registry-<os>-<arch>-*`
@@ -17,8 +17,8 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
   - `aws-lc-prefix-[v<N>-]<os>-<arch>-<version>-*`
   - `aws-lc-primitive-boundary-<os>-<arch>-*`
   - `sccache-gha-<os>-<arch>-*` (age-only expiration + LRU cap)
-  - `index-<scope>-<version>*` (`buildkit-index`: Docker Buildx GHA manifest index keys; purged when `--buildkit-max-mib 0` [default], otherwise deduplicated per scope)
-  - `buildkit-*` (`buildkit-gha`: Docker Buildx GHA layer/cache-mount blobs; purged when `--buildkit-max-mib 0` [default], otherwise age-only expiration + LRU cap)
+  - `index-<scope>-*` (`buildkit-index`: Docker Buildx GHA manifest index keys; deduplicated per scope by default, or purged when `--buildkit-max-mib 0`)
+  - `buildkit-*` / `sha256:<hex>` / `blob-*-sha256:<hex>` (`buildkit-gha`: Docker Buildx GHA layer/cache-mount blobs; age-only expiration + LRU cap [default: 1024 MiB], or purged when `--buildkit-max-mib 0`)
 
 Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
 deletes all older superseded entries, and expires retained managed entries on
@@ -39,7 +39,7 @@ Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
 on `refs/heads/main` are never modified.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 200] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--buildkit-max-mib 1024] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 200] [--dry-run]
 """
 
 from __future__ import annotations
@@ -107,7 +107,7 @@ V0_RUST_KEY_RE = re.compile(
 CARGO_REGISTRY_PACKED_KEY_RE = re.compile(r"^(cargo-registry-packed-[^-]+-[^-]+)-")
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
 ACTION_BUILD_KEY_RE = re.compile(
-    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-build-firewall)-[^-]+-[^-]+)-"
+    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-"
 )
 ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
 SENTRY_SIDECAR_KEY_RE = re.compile(
@@ -131,7 +131,11 @@ AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
-BUILDKIT_INDEX_KEY_RE = re.compile(r"^index-(.+?)-\d+(?:-[^-#]+(?:#\d+)?|#\d+)?$")
+DEFAULT_BUILDKIT_MAX_MIB = 1024
+BUILDKIT_INDEX_KEY_RE = re.compile(r"^index-(.+?)-v?\d+(?:-[^-#]+(?:#\d+)?|#\d+)?$")
+BUILDKIT_INDEX_V2_KEY_RE = re.compile(r"^index-(.+?)(?:-[0-9a-f]{8,})?#\d+$|^index-(.+?)-[0-9a-f]{8,}$")
+BUILDKIT_INDEX_KNOWN_SCOPES = frozenset({"appliance-container", "buildkit"})
+BUILDKIT_BLOB_KEY_RE = re.compile(r"^(?:(?:blob|appliance-container|buildkit)(?:-[^:]+)?-)?(?:sha256:[0-9a-f]{64}|sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$")
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 
 # Cache families that store many distinct compilation-unit or layer-blob entries
@@ -226,6 +230,7 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
             "ord-verify-proof-target-",
             "pqvcs-sign-build-",
             "pqvcs-sign-deps-",
+            "pqvcs-sign-target-",
             "pqvcs-build-firewall-",
         )
     ):
@@ -256,8 +261,14 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
         return ("sccache-gha", match.group(1)) if match else None
     if cache_key.startswith("index-"):
         match = BUILDKIT_INDEX_KEY_RE.match(cache_key)
-        return ("buildkit-index", f"index-{match.group(1)}") if match else None
-    if cache_key.startswith("buildkit-") and len(cache_key) > len("buildkit-"):
+        if match:
+            return ("buildkit-index", f"index-{match.group(1)}")
+        v2_match = BUILDKIT_INDEX_V2_KEY_RE.match(cache_key)
+        if v2_match:
+            return ("buildkit-index", f"index-{v2_match.group(1) or v2_match.group(2)}")
+        scope = cache_key[len("index-") :]
+        return ("buildkit-index", f"index-{scope}") if scope in BUILDKIT_INDEX_KNOWN_SCOPES else None
+    if (cache_key.startswith("buildkit-") and len(cache_key) > len("buildkit-")) or BUILDKIT_BLOB_KEY_RE.match(cache_key):
         return ("buildkit-gha", "buildkit-")
     return None
 
@@ -331,7 +342,7 @@ def plan_cache_pruning(
     keep: int = 1,
     main_max_age_days: int = 5,
     sccache_max_mib: int = 512,
-    buildkit_max_mib: int = 0,
+    buildkit_max_mib: int = DEFAULT_BUILDKIT_MAX_MIB,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
     pr_max_mib: int = 512,
@@ -570,7 +581,7 @@ def select_superseded_caches(
     keep: int = 1,
     main_max_age_days: int = 5,
     sccache_max_mib: int = 512,
-    buildkit_max_mib: int = 0,
+    buildkit_max_mib: int = DEFAULT_BUILDKIT_MAX_MIB,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
     pr_max_mib: int = 512,
@@ -670,10 +681,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--buildkit-max-mib",
         type=int,
-        default=0,
+        default=DEFAULT_BUILDKIT_MAX_MIB,
         help=(
-            "Maximum retained MiB for target-ref buildkit-* caches after age expiry "
-            "(0 purges all buildkit-gha and buildkit-index entries; default: 0)."
+            "Maximum retained MiB for target-ref BuildKit GHA caches after age expiry "
+            f"(0 purges all buildkit-gha and buildkit-index entries; default: {DEFAULT_BUILDKIT_MAX_MIB})."
         ),
     )
     parser.add_argument(

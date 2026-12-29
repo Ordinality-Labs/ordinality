@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { ConflictCodeLensProvider } from "./conflictCodeLens";
 import {
   formatDescribeAppliedMessage,
   formatRebaseAppliedMessage,
@@ -170,10 +171,14 @@ export function activate(context: vscode.ExtensionContext): void {
     (uri) => workspaceManager.getRepoRootForUri(uri),
     getClient
   );
+  const conflictCodeLensProvider = new ConflictCodeLensProvider(vscode, (uri) =>
+    workspaceManager.getRepoRootForUri(uri)
+  );
 
   const refreshWorkingCopyViews = (): void => {
     statusProvider.refresh();
     conflictsProvider.refresh();
+    conflictCodeLensProvider.refresh();
   };
 
   const refreshHistoryViews = (): void => {
@@ -248,6 +253,15 @@ export function activate(context: vscode.ExtensionContext): void {
               fileDecorationProvider.setEnabled(enabled);
             }
           }),
+        ]
+      : []),
+    conflictCodeLensProvider,
+    ...(typeof vscode.languages?.registerCodeLensProvider === "function"
+      ? [
+          vscode.languages.registerCodeLensProvider(
+            { scheme: "file" },
+            conflictCodeLensProvider
+          ),
         ]
       : []),
     vscode.workspace.registerTextDocumentContentProvider(
