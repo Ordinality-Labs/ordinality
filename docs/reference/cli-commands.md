@@ -49,7 +49,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | --- | --- |
 | `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
 | `ord clean` | Preview or remove ignored and oversized untracked artifacts from the working copy (`--dry-run`, `--force`, `--ignored`, `--too-large`, `--json`). |
-| `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
+| `ord doctor` | Check local environment, repository health, stranded local work, interrupted operations, and stale locks (read-only by default; supports `--strict`, `--fix`, `-n`/`--dry-run`, and `--yes`). |
 | `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
 | `ord version` | Identify this Ordinality binary (supports `--json`). |
 | `ord completions` | Generate static or dynamic shell completion scripts (`bash`, `zsh`, `fish`, `powershell`) and Unix man pages (`--man-dir`) for `ord` or `ordinality`. |

@@ -788,6 +788,7 @@ def check_guide_subcommands_and_flags(
                     f"Visible subcommand `ord {cmd} {sub}` is missing from the `ord {cmd}` user guide documentation."
                 )
 
+    errors.extend(check_reverse_primary_flags(cmd_sections, commands))
     return errors
 
 
@@ -984,6 +985,6 @@ def extract_action_readme_io(readme_text: str) -> tuple[list[str], list[str]]:
 
 
 try:
-    from scripts.cli_docs_drift import check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_revsets_help_paths
+    from scripts.cli_docs_drift import REVERSE_FLAG_PARITY_COMMANDS, check_agent_exit_status_subcommands, check_agent_scope_violation_modes, check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_reverse_primary_flags, check_revsets_help_paths
 except ModuleNotFoundError:
-    from cli_docs_drift import check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_revsets_help_paths  # type: ignore[import-not-found,no-redef]
+    from cli_docs_drift import REVERSE_FLAG_PARITY_COMMANDS, check_agent_exit_status_subcommands, check_agent_scope_violation_modes, check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_reverse_primary_flags, check_revsets_help_paths  # type: ignore[import-not-found,no-redef]

@@ -13,7 +13,7 @@ Every integration command can be undone cleanly with `ord undo`.
 ### Locking and Git colocation behavior
 
 - `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, and mutating `ord resolve` modes (interactive mode on `@`, `--take`, `--mark-resolved`, and `--tool`) acquire an exclusive write lock, recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
-- `ord cherry-pick --dry-run`, `ord revert --dry-run`, `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve -r <rev>` (without a mutating mode flag) acquire a shared read lock, do not snapshot the working copy, and record no operations.
+- `ord merge --dry-run`, `ord cherry-pick --dry-run`, `ord revert --dry-run`, `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve -r <rev>` (without a mutating mode flag) acquire a shared read lock, do not snapshot the working copy, and record no operations.
 - In a colocated Git repository, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, and mutating `ord resolve` refuse to run while a Git operation (such as `git merge`, `git rebase`, or `git cherry-pick`) is in progress unless `--force` is passed.
 
 ---
@@ -49,16 +49,20 @@ If nothing needs rebasing, `ord rebase` prints `nothing to rebase`. Otherwise it
 
 ---
 
-### `ord merge <rev>... [-m <message>] [--no-ff] [--force]`
+### `ord merge <rev>... | --from-rehearsal <PATH> --wave <N> [--strict-all-candidates] [-m <message>] [--no-ff] [-f | --force] [-n | --dry-run]`
 
-Merges two or more revisions into a multi-parent change (or fast-forwards when merging a single descendant revision without `--no-ff`), preserving any conflicts as first-class tree entries.
+Merges two or more revisions into a multi-parent change (or fast-forwards when merging a single descendant revision without `--no-ff`), or lands a drift-verified wave from a saved `ord rehearse plan --json` file, preserving any conflicts as first-class tree entries.
 
 Arguments and flags:
 
-- `<rev>...`: one or more revisions to merge. Pass one revision to merge it into the current line of work, or two or more revisions to create an explicit multi-parent merge.
+- `<rev>...`: one or more revisions to merge. Pass one revision to merge it into the current line of work, or two or more revisions to create an explicit multi-parent merge (required unless `--from-rehearsal` is passed; conflicts with `--from-rehearsal`, `--wave`, and `--strict-all-candidates`).
+- `--from-rehearsal <PATH>`: land a verified wave from a saved `ord rehearse plan --json` file (requires `--wave`; conflicts with `<rev>...`).
+- `--wave <N>`: 1-indexed wave number to land from `--from-rehearsal` (requires `--from-rehearsal`; conflicts with `<rev>...`).
+- `--strict-all-candidates`: verify every candidate in the rehearsal plan for drift, not only the pinned base and target wave members (requires `--from-rehearsal`; conflicts with `<rev>...`).
 - `-m <message>` / `--message <message>`: description for the merge revision.
 - `--no-ff`: create a merge revision even when a fast-forward is possible.
-- `--force`: allow merging while a colocated Git operation is in progress.
+- `-f` / `--force`: allow merging while a colocated Git operation is in progress.
+- `-n` / `--dry-run`: show what `ord merge` would change under a shared read lock without modifying the repository or working copy.
 
 Example:
 

@@ -108,7 +108,7 @@ Read-only commands take a shared read lock, do not snapshot the working copy, an
 - `ord switch --dry-run`, `ord stash pop --dry-run`, `ord git pull --dry-run`, `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord op restore --dry-run`, `ord verify --repair --dry-run`, `ord apply --check`, `ord apply --dry-run`, and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
-`ord version`, `ord completions`, `ord doctor`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (`ord doctor` reads a repository read-only when present, and `ord proof verify` and `ord proof protect` can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
+`ord version`, `ord completions`, `ord doctor` (without `--fix`), `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (`ord doctor` reads a repository read-only by default when present and only modifies lock or workspace metadata with `--fix` without `--dry-run`; `ord proof verify` and `ord proof protect` can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
 
 Commands can run in a subdirectory. `ord` walks upward until it finds the nearest `.ord` directory.
 
@@ -210,7 +210,7 @@ Exit statuses across the CLI are:
 - `3`: `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
 - `74` (`EX_IOERR`): I/O error while reading inputs in `ord proof verify` in human (non-`--json`) mode.
 
-`ord agent -- <command>...` is an exception after a child command has successfully launched: it exits with the child command's status (or `1` if the child died from a signal) so callers can distinguish child failures. Before the child launches, and for `ord agent <list|show|diff|policy|close>`, `ord agent` uses the standard `0`/`1`/`2` rules.
+`ord agent -- <command>...` is an exception after a child command has successfully launched: it exits with the child command's status (or `1` if the child died from a signal) so callers can distinguish child failures. Before the child launches, and for `ord agent <list|show|diff|policy|close|watch|review|checkpoint|rollback>`, `ord agent` uses the standard `0`/`1`/`2` rules.
 
 ## Command reference
 
@@ -502,7 +502,7 @@ ord: nothing to redo
 
 Like `ord undo`, `ord redo` never deletes operations, revisions, or objects; it records a new signed undo operation targeting the undone step and clears its undo marks.
 
-### `ord agent [--profile <name>] [--name <name>] [--hours <h>] [--scope <glob>]... [--deny-path <glob>]... [-m <text>] [--no-default-deny] -- <command>...`
+### `ord agent [--profile <name>] [--name <name>] [--hours <h> | --ttl <duration>] [--timeout <duration>] [--on-scope-violation <revert|keep|prompt>] [--scope <glob>]... [--deny-path <glob>]... [-m <text>] [--no-default-deny] [--allow-expired-exit] -- <command>...`
 
 Runs one command, normally a coding agent, under a key made for that one run.
 
@@ -510,11 +510,15 @@ Flags and defaults:
 
 - `--profile <name>`: activate a named guardrail profile defined in user-global or repository-local preferences (`agent.profile.<name>.*`).
 - `--name <name>`: the workload becomes `local:<name>`. Defaults to the configured `agent.default_name` preference or `agent`. The name must be 1 to 64 printable ASCII bytes.
-- `--hours <h>`: the delegation lasts this many hours. Defaults to the configured `agent.default_hours` preference or `8`. The allowed range is 1 to 168.
+- `--hours <h>`: the delegation lasts this many hours (backward-compatible alias for `--ttl`; conflicts with `--ttl`). Defaults to the configured `agent.default_hours` preference or `8`. The allowed range is 1 to 168.
+- `--ttl <duration>`: how long the agent's delegation lasts, supporting `s`, `m`, and `h` units from `1s` to `168h` (conflicts with `--hours`; defaults to the configured preference or `8h`).
+- `--timeout <duration>`: maximum wall-clock runtime for the child command, supporting `s`, `m`, and `h` units (for example `30s`, `15m`, `2h`).
+- `--on-scope-violation <revert|keep|prompt>`: action when the run ends with out-of-scope edits (`revert`, `keep`, or `prompt`; defaults to the configured preference or `revert`). In `prompt` mode on an interactive terminal, prompts to approve under the local device key, revert, or keep on disk (falling back to `revert` when non-interactive).
 - `--scope <glob>`: allowed repository-relative path glob(s) (repeatable; defaults to the configured `agent.default_scope` preference or `**`).
 - `--deny-path <glob>`: denied repository-relative path glob(s) overriding `--scope` (repeatable; merged additively with configured `agent.deny_paths`).
 - `-m <text>` / `--message <text>`: optional human-readable description or task label for this agent run (1 to 4096 UTF-8 bytes).
 - `--no-default-deny`: clear inherited preference and profile deny paths for this run only.
+- `--allow-expired-exit`: preserve the child process exit status even if the delegation expires before the run closes.
 
 Example:
 
@@ -861,9 +865,19 @@ ord: verification failed at operation <position>: <reason>
 
 See [What `verify` proves](#what-verify-proves).
 
-### `ord doctor [--json]`
+### `ord doctor [--strict] [--fix [--dry-run] [--yes]] [--json]`
 
-Runs strictly read-only, non-blocking environment and repository health checks without acquiring an exclusive write lock, taking a snapshot, or modifying `.ord` (works both inside and outside an `.ord` repository):
+Runs strictly read-only, non-blocking environment and repository health checks by default without acquiring an exclusive write lock, taking a snapshot, or modifying `.ord` (works both inside and outside an `.ord` repository), with optional guarded auto-repair via `--fix`:
+
+Flags:
+
+- `--strict`: exit with status `1` if any check error or orphan item is found.
+- `--fix`: automatically repair safe, deterministic lock and workspace metadata issues.
+- `-n` / `--dry-run`: preview planned `ord doctor --fix` actions without modifying `.ord/` or `.git/` (requires `--fix`).
+- `--yes`: apply `ord doctor --fix` without asking for interactive confirmation (requires `--fix`).
+- `--json`: emit the `ordinality.cli.v1` envelope (`"command":"doctor"`, payload schema `"ordinality.doctor.v1"`).
+
+Checks performed:
 
 - Environment checks: `keystore` (device key store path via `PQVCS_KEY_DIR` or platform default), `repository` (read-only repository discovery, key store outside repo, and operation index health, or informational status outside a repository), `preferences` (user-global and repository-local preference validation plus `user.name`/`user.email` status), and `git` (Git binary availability and colocation status).
 - Repository orphan scan (when inside an `.ord` repository):
