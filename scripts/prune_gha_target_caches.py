@@ -15,6 +15,7 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
     `sentry-sidecar-cargo-registry-<os>-<arch>-*`
   - `ord-tui-target-<os>-<arch>-*`
   - `aws-lc-prefix-[v<N>-]<os>-<arch>-<version>-*`
+  - `aws-lc-primitive-boundary-<os>-<arch>-*`
   - `sccache-gha-<os>-<arch>-*` (age-only expiration + LRU cap)
   - `index-<scope>-<version>*` (`buildkit-index`: Docker Buildx GHA manifest index keys; purged when `--buildkit-max-mib 0` [default], otherwise deduplicated per scope)
   - `buildkit-*` (`buildkit-gha`: Docker Buildx GHA layer/cache-mount blobs; purged when `--buildkit-max-mib 0` [default], otherwise age-only expiration + LRU cap)
@@ -38,16 +39,14 @@ Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
 on `refs/heads/main` are never modified.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 200] [--dry-run]
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from collections import defaultdict
@@ -55,6 +54,50 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+
+try:
+    from scripts.prune_gha_api import (
+        COMMIT_SHA_RE,
+        DEFAULT_DELETE_DELAY_MS,
+        RateLimitCoordinator,
+        RetryPolicy,
+        _delete_cache_result,
+        _gh_bin,
+        _git_ref_api_path,
+        delete_cache,
+        fetch_pr_states,
+        get_pr_state,
+        get_ref_head_sha,
+        is_retryable_gh_error,
+        list_caches_raw,
+        list_open_pr_numbers,
+        parse_gh_api_response,
+        parse_retry_after_secs,
+        run_gh_api_with_retry,
+    )
+except ModuleNotFoundError:
+    from prune_gha_api import (
+        COMMIT_SHA_RE,
+        DEFAULT_DELETE_DELAY_MS,
+        RateLimitCoordinator,
+        RetryPolicy,
+        _delete_cache_result,
+        _gh_bin,
+        _git_ref_api_path,
+        delete_cache,
+        fetch_pr_states,
+        get_pr_state,
+        get_ref_head_sha,
+        is_retryable_gh_error,
+        list_caches_raw,
+        list_open_pr_numbers,
+        parse_gh_api_response,
+        parse_retry_after_secs,
+        run_gh_api_with_retry,
+    )
+
+DEFAULT_MAX_WORKERS = 2
+DEFAULT_MAX_DELETES = 200
 
 LANE_KEY_RE = re.compile(r"^(rust-target-[^-]+-[^-]+-[^-]+)-")
 V0_RUST_KEY_RE = re.compile(
@@ -79,10 +122,13 @@ AWS_LC_PREFIX_KEY_RE = re.compile(
     r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$",
     re.IGNORECASE,
 )
+AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(
+    r"^(aws-lc-primitive-boundary-(?:Linux|Windows|macOS)-[^-]+)-.+$",
+    re.IGNORECASE,
+)
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
 BUILDKIT_INDEX_KEY_RE = re.compile(r"^index-(.+?)-\d+(?:-[^-#]+(?:#\d+)?|#\d+)?$")
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
-COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 # Cache families that store many distinct compilation-unit or layer-blob entries
 # under one prefix and must be expired by inactivity age rather than `--keep N`.
@@ -112,6 +158,7 @@ FAMILY_ORDER = (
     "sentry-sidecar",
     "ord-tui-target",
     "aws-lc-prefix",
+    "aws-lc-primitive-boundary",
     "sccache-gha",
     "buildkit-index",
     "buildkit-gha",
@@ -190,6 +237,9 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("aws-lc-prefix-"):
         match = AWS_LC_PREFIX_KEY_RE.match(cache_key)
         return ("aws-lc-prefix", f"aws-lc-prefix-{match.group(1)}-{match.group(2)}") if match else None
+    if cache_key.startswith("aws-lc-primitive-boundary-"):
+        match = AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE.match(cache_key)
+        return ("aws-lc-primitive-boundary", match.group(1)) if match else None
     if cache_key.startswith("sccache/"):
         return ("sccache-gha", "sccache/")
     if cache_key.startswith("sccache-gha-"):
@@ -533,176 +583,30 @@ def select_superseded_caches(
     return plan.kept, [action.entry for action in plan.to_delete]
 
 
-def _gh_bin() -> str:
-    return shutil.which("gh") or "gh"
-
-
-def _git_ref_api_path(ref: str) -> str:
-    if ref.startswith("refs/"):
-        return ref[len("refs/") :]
-    if ref.startswith(("heads/", "tags/")):
-        return ref
-    return f"heads/{ref}"
-
-
-def get_ref_head_sha(repo: str, ref: str) -> str:
-    """Query GitHub API for the current commit SHA at `ref`."""
-    git_ref = _git_ref_api_path(ref)
-    proc = subprocess.run(
-        [
-            _gh_bin(),
-            "api",
-            f"repos/{repo}/git/ref/{git_ref}",
-            "--jq",
-            ".object.sha",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        err = proc.stderr.strip() or proc.stdout.strip()
-        raise RuntimeError(f"failed to resolve head SHA for {ref} in {repo}: {err}")
-    sha = proc.stdout.strip().lower()
-    if not COMMIT_SHA_RE.fullmatch(sha):
-        raise RuntimeError(
-            f"unexpected head SHA for {ref} in {repo}: {proc.stdout.strip()!r}"
-        )
-    return sha
-
-
-def list_caches(repo: str) -> list[dict[str, Any]]:
-    proc = subprocess.run(
-        [
-            _gh_bin(),
-            "api",
-            "--paginate",
-            f"repos/{repo}/actions/caches?per_page=100&sort=created_at&direction=desc",
-            "--jq",
-            ".actions_caches[]",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        err = proc.stderr.strip() or proc.stdout.strip()
-        raise RuntimeError(f"failed to list caches for {repo}: {err}")
-
-    caches: list[dict[str, Any]] = []
-    for line in proc.stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        caches.append(json.loads(line))
-    return _dedupe_caches_by_id(caches)
-
-
-def list_open_pr_numbers(repo: str) -> set[int] | None:
-    """List open pull request numbers in one paginated call, or `None` on failure."""
-    proc = subprocess.run(
-        [
-            _gh_bin(),
-            "api",
-            "--paginate",
-            f"repos/{repo}/pulls?state=open&per_page=100",
-            "--jq",
-            ".[].number",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return None
-    open_prs: set[int] = set()
-    for raw_line in proc.stdout.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            pr_num = int(line)
-        except ValueError:
-            return None
-        if pr_num <= 0:
-            return None
-        open_prs.add(pr_num)
-    return open_prs
-
-
-def get_pr_state(repo: str, pr_number: int) -> str | None:
-    """Query GitHub API for pull request state (`open`, `closed`, or `None` on unknown)."""
-    proc = subprocess.run(
-        [
-            _gh_bin(),
-            "api",
-            f"repos/{repo}/pulls/{pr_number}",
-            "--jq",
-            ".state",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        err = proc.stderr.strip() or proc.stdout.strip()
-        if "404" in err or "Not Found" in err:
-            return "closed"
-        return None
-    state = proc.stdout.strip().lower()
-    if state in ("open", "closed"):
-        return state
-    return None
-
-
-def fetch_pr_states(
+def list_caches(
     repo: str,
-    pr_numbers: list[int],
     *,
-    max_workers: int = 4,
-) -> dict[int, str | None]:
-    """Fetch pull request states in bulk, falling back to per-PR lookups on failure."""
-    if not pr_numbers:
-        return {}
-    open_prs = list_open_pr_numbers(repo)
-    if open_prs is not None:
-        return {pr_num: ("open" if pr_num in open_prs else "closed") for pr_num in pr_numbers}
-    worker_count = min(max(1, max_workers), len(pr_numbers))
-    if worker_count == 1:
-        return {pr_num: get_pr_state(repo, pr_num) for pr_num in pr_numbers}
-    with ThreadPoolExecutor(max_workers=worker_count) as executor:
-        futures = {pr_num: executor.submit(get_pr_state, repo, pr_num) for pr_num in pr_numbers}
-        return {pr_num: futures[pr_num].result() for pr_num in pr_numbers}
+    coordinator: RateLimitCoordinator | None = None,
+) -> list[dict[str, Any]]:
+    return _dedupe_caches_by_id(list_caches_raw(repo, coordinator=coordinator))
 
 
-def delete_cache(repo: str, cache_id: int) -> tuple[bool, str]:
-    proc = subprocess.run(
-        [
-            _gh_bin(),
-            "api",
-            "--method",
-            "DELETE",
-            f"repos/{repo}/actions/caches/{cache_id}",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+def select_deletions_for_run(
+    actions: list[PruneAction],
+    max_deletes: int,
+) -> tuple[list[PruneAction], list[PruneAction]]:
+    """Cap planned deletions to `max_deletes` (0 = unlimited), prioritizing largest then oldest."""
+    if max_deletes <= 0 or len(actions) <= max_deletes:
+        return list(actions), []
+
+    ranked = sorted(
+        actions,
+        key=lambda action: (
+            -int(action.entry.get("size_in_bytes") or 0),
+            _lru_sort_key(action.entry),
+        ),
     )
-    if proc.returncode == 0:
-        return True, ""
-    err = proc.stderr.strip() or proc.stdout.strip()
-    if "404" in err or "Not Found" in err:
-        return False, "already deleted (404)"
-    raise RuntimeError(f"failed to delete cache {cache_id} in {repo}: {err}")
-
-
-def _delete_cache_result(repo: str, cache_id: int) -> tuple[bool, str, str | None]:
-    """Delete a cache entry and return `(deleted, skip_reason, error_message)`."""
-    try:
-        ok, reason = delete_cache(repo, cache_id)
-        return ok, reason, None
-    except RuntimeError as exc:
-        return False, "", str(exc)
+    return ranked[:max_deletes], ranked[max_deletes:]
 
 
 def main(argv: list[str]) -> int:
@@ -711,7 +615,8 @@ def main(argv: list[str]) -> int:
             "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, "
             "codeql-rust-target-*, ord-verify-proof-build-*, pqvcs-sign-build-*, "
             "pqvcs-build-firewall-*, cargo-deny-advisory-db-*, sentry-sidecar-target-*, "
-            "sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
+            "sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, "
+            "aws-lc-primitive-boundary-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
             "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
@@ -775,8 +680,26 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--max-workers",
         type=int,
-        default=4,
-        help="Maximum concurrent gh api worker threads for PR lookups and deletions (default: 4).",
+        default=DEFAULT_MAX_WORKERS,
+        help=f"Maximum concurrent gh api worker threads for PR lookups and deletions (default: {DEFAULT_MAX_WORKERS}).",
+    )
+    parser.add_argument(
+        "--delete-delay-ms",
+        type=int,
+        default=DEFAULT_DELETE_DELAY_MS,
+        help=(
+            "Minimum delay in milliseconds between DELETE API requests across workers "
+            f"(0 to disable; default: {DEFAULT_DELETE_DELAY_MS})."
+        ),
+    )
+    parser.add_argument(
+        "--max-deletes",
+        type=int,
+        default=DEFAULT_MAX_DELETES,
+        help=(
+            "Maximum cache deletions to perform in a single run, prioritizing largest then oldest "
+            f"entries and deferring any remainder with exit code 0 (0 for unlimited; default: {DEFAULT_MAX_DELETES})."
+        ),
     )
     parser.add_argument(
         "--no-prune-stale-prs",
@@ -822,6 +745,14 @@ def main(argv: list[str]) -> int:
     if args.max_workers < 1:
         print("prune-gha-target-caches: error: --max-workers must be >= 1.", file=sys.stderr)
         return 2
+    if args.delete_delay_ms < 0:
+        print("prune-gha-target-caches: error: --delete-delay-ms must be >= 0.", file=sys.stderr)
+        return 2
+    if args.max_deletes < 0:
+        print("prune-gha-target-caches: error: --max-deletes must be >= 0.", file=sys.stderr)
+        return 2
+
+    coordinator = RateLimitCoordinator(delete_delay_secs=args.delete_delay_ms / 1000.0)
 
     now_dt: datetime | None = None
     if args.now:
@@ -845,7 +776,7 @@ def main(argv: list[str]) -> int:
             )
             return 2
         try:
-            current_head = get_ref_head_sha(args.repo, args.ref)
+            current_head = get_ref_head_sha(args.repo, args.ref, coordinator=coordinator)
         except RuntimeError as exc:
             print(f"prune-gha-target-caches: error: {exc}", file=sys.stderr)
             return 1
@@ -857,7 +788,7 @@ def main(argv: list[str]) -> int:
             return 0
 
     try:
-        caches = list_caches(args.repo)
+        caches = list_caches(args.repo, coordinator=coordinator)
     except RuntimeError as exc:
         print(f"prune-gha-target-caches: error: {exc}", file=sys.stderr)
         return 1
@@ -875,7 +806,12 @@ def main(argv: list[str]) -> int:
                 and (pr_num := extract_pr_number(entry.get("ref"))) is not None
             }
         )
-        pr_states = fetch_pr_states(args.repo, pr_numbers, max_workers=args.max_workers)
+        pr_states = fetch_pr_states(
+            args.repo,
+            pr_numbers,
+            max_workers=args.max_workers,
+            coordinator=coordinator,
+        )
 
     plan = plan_cache_pruning(
         caches,
@@ -909,8 +845,16 @@ def main(argv: list[str]) -> int:
             f"pruning {stats.delete_count} ({stats.delete_bytes / (1024 * 1024):.1f} MiB)"
         )
 
+    selected_deletes, deferred_deletes = select_deletions_for_run(plan.to_delete, args.max_deletes)
+    if deferred_deletes:
+        deferred_bytes = sum(int(a.entry.get("size_in_bytes") or 0) for a in deferred_deletes)
+        print(
+            f"prune-gha-target-caches: deferring {len(deferred_deletes)} planned deletion(s) "
+            f"({deferred_bytes / (1024 * 1024):.1f} MiB) to the next run (--max-deletes={args.max_deletes})."
+        )
+
     if args.dry_run:
-        for action in plan.to_delete:
+        for action in selected_deletes:
             entry = action.entry
             cache_id = int(entry["id"])
             key = entry.get("key", "<unknown>")
@@ -925,18 +869,29 @@ def main(argv: list[str]) -> int:
     deleted = 0
     skipped = 0
     errors: list[str] = []
-    if plan.to_delete:
-        worker_count = min(args.max_workers, len(plan.to_delete))
+    if selected_deletes:
+        worker_count = min(args.max_workers, len(selected_deletes))
         if worker_count == 1:
             results = [
-                (action, _delete_cache_result(args.repo, int(action.entry["id"])))
-                for action in plan.to_delete
+                (
+                    action,
+                    _delete_cache_result(args.repo, int(action.entry["id"]), coordinator=coordinator),
+                )
+                for action in selected_deletes
             ]
         else:
             with ThreadPoolExecutor(max_workers=worker_count) as executor:
                 submitted = [
-                    (action, executor.submit(_delete_cache_result, args.repo, int(action.entry["id"])))
-                    for action in plan.to_delete
+                    (
+                        action,
+                        executor.submit(
+                            _delete_cache_result,
+                            args.repo,
+                            int(action.entry["id"]),
+                            coordinator=coordinator,
+                        ),
+                    )
+                    for action in selected_deletes
                 ]
                 results = [(action, future.result()) for action, future in submitted]
 
@@ -968,6 +923,7 @@ def main(argv: list[str]) -> int:
     print(
         f"prune-gha-target-caches: deleted {deleted} cache(s)"
         + (f" ({skipped} already removed)" if skipped else "")
+        + (f", deferred {len(deferred_deletes)} to next run" if deferred_deletes else "")
         + "."
     )
     return 0
