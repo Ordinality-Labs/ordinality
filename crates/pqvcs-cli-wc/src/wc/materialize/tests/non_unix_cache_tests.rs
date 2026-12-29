@@ -9,7 +9,7 @@ use super::{
     case_folding, empty_tree, file_entry, make_temp_dir, materialize_tree_diff, tree_from_entries,
     Materializer,
 };
-use crate::wc::materialize::plan::fold_path_components;
+use crate::wc::materialize::plan::path_key_components;
 use crate::wc::portable::NameFolding;
 
 #[cfg(windows)]
@@ -130,7 +130,7 @@ fn non_unix_skip_removed_and_non_directory_ancestors_preserve_error_semantics() 
 
     // With skip_removed containing `blocker`, preflight succeeds without caching it.
     let mut removed = HashSet::new();
-    removed.insert(fold_path_components(b"blocker"));
+    removed.insert(path_key_components(b"blocker", NameFolding::default()));
     mat.preflight_check_path_ancestors(b"blocker/child.txt", Some(&removed))
         .unwrap();
     assert!(!mat.dir_cache.is_verified(b"blocker"));
@@ -214,7 +214,7 @@ fn windows_junction_ancestors_return_ancestor_blocked_error() {
     // by preflight, and materialize_tree_diff removes the junction without
     // touching the target directory's contents.
     let mut removed = HashSet::new();
-    removed.insert(fold_path_components(b"junc"));
+    removed.insert(path_key_components(b"junc", case_folding()));
     mat.preflight_check_path_ancestors(b"junc/child.txt", Some(&removed))
         .unwrap();
     assert!(!mat.dir_cache.is_verified(b"junc"));
