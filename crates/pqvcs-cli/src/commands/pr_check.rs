@@ -6,7 +6,7 @@
 //! verification (`pqvcs-cli-rehearse`) under `LockMode::Read` with zero
 //! repository mutations and zero network calls.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
 use pqvcs_cli_inspect::commands::provenance::{self, ProvenanceReport, TrustPolicy, ADVISORY_NOTE};
@@ -19,7 +19,6 @@ use pqvcs_cli_rehearse::commands::pr::{
 };
 use pqvcs_cli_rehearse::rehearse::{
     rehearse_branch_against, BranchRehearsalReport, CandidateState, Completion, PairClass,
-    DEFAULT_CAP_BYTES,
 };
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -128,38 +127,31 @@ pub fn pr_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
-/// Runs the local readiness preflight for `ord pr create --check` under `LockMode::Read`,
-/// releasing all repository locks before returning so `ord pr create` can safely invoke
-/// external `git`, `gh`, or `glab` subprocesses.
-pub fn preflight_for_create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let check_args = PrCheckArgs {
-        head: args.head.clone(),
-        stack: args.stack,
-        base: args.base.clone(),
-        against: Vec::new(),
-        compare: None,
-        predecessors: false,
-        require_proof: args.attach_proof || args.proof.is_some(),
-        proof: args.proof.clone(),
-        overlay_cap_mib: DEFAULT_CAP_BYTES >> 20,
-        remote: args.overrides.remote.clone(),
-        require_trusted: false,
-        fail_on_revoked: false,
-        local_trust_only: false,
-    };
+/// Runs the local readiness preflight for `ord pr create --check` under `LockMode::Read`
+/// and returns per-branch `(base_ref, head_ref)` provenance reports for reuse.
+pub fn preflight_for_create(
+    args: &PrCreateArgs,
+    ctx: &RunContext,
+) -> Result<BTreeMap<(String, String), ProvenanceReport>, CliError> {
+    let check_args = super::pr_provenance::preflight_check_args(args);
     let report = run_readiness_check(&check_args, ctx)?;
     if report.status == ReadinessStatus::Ready {
-        return Ok(());
+        return Ok(report
+            .branches
+            .into_iter()
+            .filter_map(|b| b.provenance.map(|p| ((b.base_ref, b.head_ref), p)))
+            .collect());
     }
-
     let summary = if report.reasons.is_empty() {
         format!("readiness status is {}", report.status.as_str())
     } else {
         report.reasons.join("; ")
     };
     if !ctx.is_json() {
-        let rendered = render_check_report_text(&report, ctx.presentation().style());
-        ctx.write_stderr(&rendered);
+        ctx.write_stderr(&render_check_report_text(
+            &report,
+            ctx.presentation().style(),
+        ));
     }
     Err(CliError::Forge(format!(
         "pr create aborted by --check ({}): {summary}",
