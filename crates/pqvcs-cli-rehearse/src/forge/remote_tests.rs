@@ -1,4 +1,5 @@
-use super::*;
+use super::remote::parse_remote_url;
+use super::{ForgeKind, ForgeTarget};
 
 #[test]
 fn parses_gitea_forgejo_and_azure_devops_urls() {

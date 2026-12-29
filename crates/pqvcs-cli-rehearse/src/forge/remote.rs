@@ -368,7 +368,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "remote_tests.rs"]
-mod extra_tests;

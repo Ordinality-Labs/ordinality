@@ -1,4 +1,7 @@
-use super::*;
+use std::fs;
+
+use super::templates::{load_pr_template, merge_body_and_template};
+use crate::forge::ForgeKind;
 
 #[test]
 fn loads_github_and_gitlab_templates() {

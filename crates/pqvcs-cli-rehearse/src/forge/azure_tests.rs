@@ -1,4 +1,8 @@
-use super::*;
+use super::azure::{parse_az_pr_list_json, AzureDevOpsAdapter};
+use super::{
+    CreateChangeRequest, ForgeAdapter, ForgeKind, ForgeTarget, MergeMethod, MergeRequestOptions,
+    PlannedForgeOp,
+};
 
 #[test]
 fn plans_az_commands_and_enforces_capabilities() {

@@ -118,7 +118,3 @@ pub(super) fn merge_body_and_template(body: String, template: Option<&str>) -> S
         (_, None) => body,
     }
 }
-
-#[cfg(test)]
-#[path = "templates_tests.rs"]
-mod tests;

@@ -788,7 +788,3 @@ fn build_merge_args(target: &ForgeTarget, options: &MergeRequestOptions) -> Vec<
     }
     args
 }
-
-#[cfg(test)]
-#[path = "gitlab_tests.rs"]
-mod tests;

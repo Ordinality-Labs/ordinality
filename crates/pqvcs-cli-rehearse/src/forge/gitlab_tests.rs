@@ -1,8 +1,11 @@
 //! Unit tests for GitLab list filters, create/edit metadata, thread actions, merge trains, and required checks.
 
-use super::*;
-use crate::forge::gitlab_parse::parse_mr_checks_json;
-use crate::forge::ListChangeRequestFilters;
+use super::gitlab::{build_list_args, GitLabAdapter};
+use super::gitlab_parse::{parse_mr_checks_json, parse_mr_list_json, parse_mr_view_json};
+use super::{
+    CreateChangeRequest, ForgeAdapter, ForgeTarget, ListChangeRequestFilters, MergeMethod,
+    MergeRequestOptions, PlannedForgeOp, ReviewAction, ReviewRequest,
+};
 
 #[test]
 fn builds_gitlab_list_args_with_all_filters() {

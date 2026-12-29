@@ -448,7 +448,7 @@ fn filter_summaries(items: &mut Vec<ChangeRequestSummary>, filters: &ListChangeR
     }
 }
 
-fn parse_tea_pr_list_json(stdout: &str) -> Result<Vec<ChangeRequestSummary>, CliError> {
+pub(super) fn parse_tea_pr_list_json(stdout: &str) -> Result<Vec<ChangeRequestSummary>, CliError> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
@@ -599,7 +599,3 @@ fn parse_tea_pr_view_json(stdout: &str) -> Result<ChangeRequestView, CliError> {
         is_draft: obj.get("draft").and_then(Value::as_bool).unwrap_or(false),
     })
 }
-
-#[cfg(test)]
-#[path = "tea_tests.rs"]
-mod tests;

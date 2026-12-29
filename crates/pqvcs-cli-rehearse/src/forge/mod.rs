@@ -7,17 +7,25 @@
 
 pub(crate) mod azure;
 #[cfg(test)]
+mod azure_tests;
+#[cfg(test)]
 mod failure_tests;
 pub(crate) mod github;
 pub(crate) mod gitlab;
 pub(crate) mod gitlab_parse;
 pub(crate) mod gitlab_reviews;
+#[cfg(test)]
+mod gitlab_tests;
 pub(crate) mod parallel;
 pub mod remote;
+#[cfg(test)]
+mod remote_tests;
 pub(crate) mod reviews;
 #[cfg(test)]
 mod reviews_tests;
 pub(crate) mod tea;
+#[cfg(test)]
+mod tea_tests;
 
 pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,

@@ -71,7 +71,7 @@ pub(super) fn resolve_pr_number(
     select_single_open_pr(&matches, target, &branch)
 }
 
-fn select_single_open_pr(
+pub(super) fn select_single_open_pr(
     matches: &[crate::forge::ChangeRequestSummary],
     target: &ForgeTarget,
     branch: &str,
@@ -100,7 +100,3 @@ fn select_single_open_pr(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "resolve_tests.rs"]
-mod tests;

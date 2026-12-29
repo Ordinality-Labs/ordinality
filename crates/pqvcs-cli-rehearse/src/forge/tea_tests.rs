@@ -1,4 +1,8 @@
-use super::*;
+use super::tea::{parse_tea_pr_list_json, TeaAdapter};
+use super::{
+    CreateChangeRequest, ForgeAdapter, ForgeKind, ForgeTarget, MergeMethod, MergeRequestOptions,
+    PlannedForgeOp,
+};
 
 #[test]
 fn plans_tea_commands_and_enforces_capabilities() {

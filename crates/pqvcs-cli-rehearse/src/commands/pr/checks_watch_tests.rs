@@ -1,4 +1,7 @@
-use super::*;
+use std::time::Duration;
+
+use super::checks_watch::watch_checks_loop;
+use crate::forge::CheckStatus;
 
 fn check(name: &str, bucket: &str) -> CheckStatus {
     CheckStatus {

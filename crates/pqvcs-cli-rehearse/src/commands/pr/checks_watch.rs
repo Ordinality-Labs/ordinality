@@ -97,7 +97,3 @@ where
         sleep(interval);
     }
 }
-
-#[cfg(test)]
-#[path = "checks_watch_tests.rs"]
-mod tests;

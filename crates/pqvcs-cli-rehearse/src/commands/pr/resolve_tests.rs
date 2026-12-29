@@ -1,5 +1,5 @@
-use super::*;
-use crate::forge::{ChangeRequestSummary, ForgeKind};
+use super::resolve::select_single_open_pr;
+use crate::forge::{ChangeRequestSummary, ForgeKind, ForgeTarget};
 
 fn summary(number: u64) -> ChangeRequestSummary {
     ChangeRequestSummary {

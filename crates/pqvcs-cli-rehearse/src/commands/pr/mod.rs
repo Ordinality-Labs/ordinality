@@ -7,12 +7,16 @@
 //! Repository locks are always released before invoking external forge CLIs.
 
 mod checks_watch;
+#[cfg(test)]
+mod checks_watch_tests;
 mod comments;
 mod create;
 mod lifecycle;
 mod proof;
 mod render;
 mod resolve;
+#[cfg(test)]
+mod resolve_tests;
 mod stack;
 mod stack_merge;
 #[cfg(test)]
@@ -23,6 +27,8 @@ mod stack_tests;
 mod sync;
 mod sync_render;
 mod templates;
+#[cfg(test)]
+mod templates_tests;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
