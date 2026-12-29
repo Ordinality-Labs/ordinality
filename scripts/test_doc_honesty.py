@@ -22,34 +22,36 @@ and FIPS 180-4) are explicitly allowed.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from scripts import doc_honesty_appliance as _appliance
-from scripts.doc_honesty_scanner import (
-    APPLE_SILICON_MACOS_RE,
-    BUG_REPORT_TEMPLATE_REL_PATH,
-    CNSA_NEGATION_RE,
-    CNSA_RE,
-    FIPS_NEGATION_RE,
-    PREVIEW_RELEASE_WORKFLOW_REL_PATH,
-    RELEASE_WORKFLOW_REL_PATH,
-    REPO,
-    extract_workflow_targets,
-    is_macos_ci_manual_only,
-    iter_issue_template_files,
-    iter_logical_blocks,
-    iter_public_markdown_files,
-    iter_rust_cli_files,
-    iter_spec_markdown_files,
-    repo_macos_ci_is_manual_only,
-    scan_markdown_text,
-    scan_repository,
-    scan_rust_cli_doc_comments,
-    scan_spec_paths,
-)
+try:
+    from scripts import doc_honesty_appliance as _appliance
+    from scripts.doc_honesty_scanner import (
+        APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
+        FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
+        RELEASE_WORKFLOW_REL_PATH, REPO, extract_workflow_targets, is_macos_ci_manual_only,
+        iter_issue_template_files, iter_logical_blocks, iter_public_markdown_files,
+        iter_rust_cli_files, iter_spec_markdown_files, repo_macos_ci_is_manual_only,
+        scan_markdown_text, scan_paths, scan_repository, scan_rust_cli_doc_comments,
+        scan_spec_paths,
+    )
+except ModuleNotFoundError:
+    import doc_honesty_appliance as _appliance  # type: ignore[import-not-found,no-redef]
+    from doc_honesty_scanner import (  # type: ignore[import-not-found,no-redef]
+        APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
+        FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
+        RELEASE_WORKFLOW_REL_PATH, REPO, extract_workflow_targets, is_macos_ci_manual_only,
+        iter_issue_template_files, iter_logical_blocks, iter_public_markdown_files,
+        iter_rust_cli_files, iter_spec_markdown_files, repo_macos_ci_is_manual_only,
+        scan_markdown_text, scan_paths, scan_repository, scan_rust_cli_doc_comments,
+        scan_spec_paths,
+    )
 
 
 class DocHonestyRepositoryTests(unittest.TestCase):
@@ -63,10 +65,17 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
             "docs/prototypes/README.md", "actions/sign/README.md", "actions/verify-proof/README.md",
             "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/sentry-telemetry/README.md",
+            "site/README.md",
         ):
             self.assertIn(Path(rel), files)
-        self.assertTrue((REPO / "docs/prototypes/TryIt.html").is_file())
-        self.assertTrue((REPO / "docs/prototypes/index.html").is_file())
+        for html_rel in (
+            "docs/prototypes/TryIt.html", "docs/prototypes/index.html",
+            "docs/prototypes/Home.html", "docs/prototypes/HowItWorks.html",
+            "site/home.html", "site/workflow.html", "site/try.html",
+            "site/docs.html", "site/status.html", "site/layout.html", "site/404.html",
+        ):
+            self.assertIn(Path(html_rel), PUBLIC_HTML_FILES)
+            self.assertTrue((REPO / html_rel).is_file(), html_rel)
         self.assertIn(BUG_REPORT_TEMPLATE_REL_PATH, iter_issue_template_files(REPO))
         rust_files = iter_rust_cli_files(REPO)
         for rel in (
@@ -792,10 +801,6 @@ class DocHonestySyntheticTests(unittest.TestCase):
             self.assertEqual(with_pf, without_pf, f"Prefilter mismatch on synthetic {rel}: {text!r}")
 
     def test_changed_file_cli_scans_only_requested_paths(self) -> None:
-        import subprocess
-        import sys
-        from scripts.doc_honesty_scanner import scan_paths
-
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for rel in (
@@ -844,8 +849,6 @@ class DocHonestySyntheticTests(unittest.TestCase):
             self.assertIn("CNSA 2.0", bad_proc.stderr)
 
     def test_demo_stdout_honesty_rejects_misleading_phrases_and_passes_on_repo(self) -> None:
-        from scripts.doc_honesty_scanner import scan_paths
-
         self.assertEqual(_appliance.scan_demo_contract_stdout(REPO), [])
         bad_text = "\n".join(
             [
@@ -894,8 +897,6 @@ class DocHonestySyntheticTests(unittest.TestCase):
             self.assertEqual(path_violations, repo_violations)
 
     def test_contact_email_domain_allowlist_and_license_commercial_scanning(self) -> None:
-        from scripts.doc_honesty_scanner import scan_paths
-
         good_doc = (
             "Contact `enterprise@ordinality.dev` for offline ML-DSA-87 Pilot trials.\n"
             "```sh\n"
@@ -937,6 +938,53 @@ class DocHonestySyntheticTests(unittest.TestCase):
             license_path_violations = scan_paths(root, ["LICENSE-COMMERCIAL"])
             self.assertEqual(len(license_path_violations), 1, license_path_violations)
             self.assertIn("LICENSE-COMMERCIAL:1:", license_path_violations[0])
+
+    def test_site_and_prototype_html_scanning_cnsa_negation_and_direct_invocation(self) -> None:
+        good_cnsa = (
+            "Neither the default composite profile (ML-DSA-87 + ECDSA P-384) "
+            "nor the strict ML-DSA-87 profile is CNSA 2.0 compliant, "
+            "and no FIPS-validated build or cryptographic certification is offered.\n"
+        )
+        self.assertEqual(scan_markdown_text("site/docs.html", good_cnsa), [])
+        self.assertEqual(len(scan_markdown_text("site/docs.html", "The strict profile is CNSA 2.0 compliant.\n")), 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel_dir in ("site", "docs/prototypes", ".github/workflows", "packaging/homebrew"):
+                (root / rel_dir).mkdir(parents=True)
+            (root / ".github/workflows/release.yml").write_text(
+                "target: x86_64-apple-darwin\n", encoding="utf-8"
+            )
+            (root / "packaging/homebrew/ordinality.rb.tmpl").write_text("# formula\n", encoding="utf-8")
+            (root / "site/status.html").write_text(
+                "<p>Ordinality is CNSA 2.0 compliant and has no prebuilt binaries.</p>\n", encoding="utf-8"
+            )
+            (root / "docs/prototypes/HowItWorks.html").write_text(
+                "<p>Intel macOS is not supported and no Homebrew formula is published.</p>\n", encoding="utf-8"
+            )
+            repo_violations = scan_repository(root)
+            for prefix, needle in (
+                ("site/status.html:1:", "CNSA 2.0"),
+                ("site/status.html:1:", "stale source-only"),
+                ("docs/prototypes/HowItWorks.html:1:", "Intel macOS"),
+                ("docs/prototypes/HowItWorks.html:1:", "no-Homebrew"),
+            ):
+                self.assertTrue(any(v.startswith(prefix) and needle in v for v in repo_violations), repo_violations)
+            self.assertEqual(
+                sorted(scan_paths(root, ["site/status.html", "docs/prototypes/HowItWorks.html"])),
+                sorted(repo_violations),
+            )
+
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        proc = subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "test_doc_honesty.py"), "DocHonestySyntheticTests.test_rejects_strict_cnsa_profile_label"],
+            cwd=str(REPO),
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
 ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)

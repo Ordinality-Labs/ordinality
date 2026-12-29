@@ -823,17 +823,46 @@ fn show_side_by_side_renders_two_columns_falls_back_narrow_and_preserves_json() 
     assert_eq!(json_sbs.status.code(), Some(0), "{}", stderr(&json_sbs));
     assert_eq!(stdout(&json_sbs), stdout(&json_plain));
 
-    // Conflicts and `--width` requirement.
+    // Conflicts and `--width`/`--overflow` requirement.
     for bad_args in [
         vec!["show", "-y", "--stat"],
         vec!["show", "-y", "--word-diff"],
+        vec!["show", "-y", "--unified"],
         vec!["show", "--width", "80"],
+        vec!["show", "--overflow", "truncate"],
     ] {
         let out = ord.run(bad_args.iter().copied());
         assert_ne!(
             out.status.code(),
             Some(0),
-            "expected clap conflict for {bad_args:?}"
+            "expected clap or runtime conflict for {bad_args:?}"
         );
     }
+
+    // Configure diff.layout = side-by-side: piped stdout stays raw unified, while
+    // `--color=always` activates side-by-side and accepts `--width`, and `--unified` overrides it.
+    let set_layout = ord.run(["config", "set", "--local", "diff.layout", "side-by-side"]);
+    assert_eq!(set_layout.status.code(), Some(0), "{}", stderr(&set_layout));
+
+    let piped = ord.run(["show", "@-"]);
+    assert_eq!(piped.status.code(), Some(0), "{}", stderr(&piped));
+    let piped_text = stdout(&piped);
+    assert!(piped_text.contains("-    let x = 1;\n"), "{piped_text}");
+    assert!(piped_text.contains("+    let x = 2;\n"), "{piped_text}");
+    assert!(!piped_text.contains(" | "), "{piped_text}");
+
+    let cfg_sbs = ord.run(["--color=always", "show", "@-", "--width", "84"]);
+    assert_eq!(cfg_sbs.status.code(), Some(0), "{}", stderr(&cfg_sbs));
+    assert_eq!(strip_ansi(&stdout(&cfg_sbs)), plain_text);
+
+    let unified_override = ord.run(["--color=always", "show", "@-", "--unified"]);
+    assert_eq!(
+        unified_override.status.code(),
+        Some(0),
+        "{}",
+        stderr(&unified_override)
+    );
+    let unified_text = strip_ansi(&stdout(&unified_override));
+    assert!(unified_text.contains("-    let x = 1;\n"), "{unified_text}");
+    assert!(!unified_text.contains(" | "), "{unified_text}");
 }
