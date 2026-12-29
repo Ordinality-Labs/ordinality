@@ -26,6 +26,65 @@ concurrency:
   group: check-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Shared Apple Silicon macOS package list: all 36 Cargo.toml default-members
+  # plus pqvcs-test-git-shim (helper binaries required by CLI archive shards).
+  MACOS_TESTED_PACKAGES: >-
+    -p pqvcs-path-guard
+    -p pqvcs-kernel
+    -p pqvcs-kernel-store
+    -p pqvcs-sign
+    -p pqvcs-cli-core
+    -p pqvcs-cli-bridge-api
+    -p pqvcs-cli-wc
+    -p pqvcs-cli-git
+    -p pqvcs-cli-runtime
+    -p pqvcs-cli-hosted
+    -p pqvcs-cli-engine
+    -p pqvcs-cli-proof
+    -p pqvcs-cli-rehearse
+    -p pqvcs-cli-agent
+    -p pqvcs-cli-inspect
+    -p pqvcs-cli-mutate
+    -p pqvcs-cli
+    -p pqvcs-hosted-client
+    -p pqvcs-platform-signers
+    -p pqvcs-keystore
+    -p pqvcs-server-error
+    -p pqvcs-wire
+    -p pqvcs-wire-proofs
+    -p pqvcs-proof-verifier
+    -p pqvcs-server-foundation
+    -p pqvcs-server-hosted-ops
+    -p pqvcs-server-hosted-runtime
+    -p pqvcs-server-identity
+    -p pqvcs-server-ops-core
+    -p pqvcs-server-proofs-change
+    -p pqvcs-server-proofs-core
+    -p pqvcs-server-proofs-custody
+    -p pqvcs-server-proofs-witness
+    -p pqvcs-hosted-store
+    -p pqvcs-hosted-net
+    -p pqvcs-hosted-service
+    -p pqvcs-test-git-shim
+  # Core package subset executed on standard non-full-ci pull requests.
+  MACOS_PR_CORE_PACKAGES: >-
+    -p pqvcs-path-guard
+    -p pqvcs-kernel
+    -p pqvcs-kernel-store
+    -p pqvcs-keystore
+    -p pqvcs-sign
+    -p pqvcs-cli-core
+    -p pqvcs-cli-bridge-api
+    -p pqvcs-cli-wc
+    -p pqvcs-cli-git
+    -p pqvcs-cli
+    -p pqvcs-wire
+    -p pqvcs-wire-proofs
+    -p pqvcs-proof-verifier
+    -p pqvcs-platform-signers
+    -p pqvcs-test-git-shim
+
 jobs:
   scope:
     name: check (scope)
@@ -5132,29 +5191,6 @@ jobs:
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
-      MACOS_TESTED_PACKAGES: >-
-        -p pqvcs-path-guard
-        -p pqvcs-kernel
-        -p pqvcs-kernel-store
-        -p pqvcs-keystore
-        -p pqvcs-sign
-        -p pqvcs-cli-core
-        -p pqvcs-cli-wc
-        -p pqvcs-cli-git
-        -p pqvcs-cli-runtime
-        -p pqvcs-cli-hosted
-        -p pqvcs-cli-engine
-        -p pqvcs-cli-proof
-        -p pqvcs-cli-rehearse
-        -p pqvcs-cli-agent
-        -p pqvcs-cli-inspect
-        -p pqvcs-cli-mutate
-        -p pqvcs-cli
-        -p pqvcs-wire
-        -p pqvcs-wire-proofs
-        -p pqvcs-proof-verifier
-        -p pqvcs-hosted-client
-        -p pqvcs-test-git-shim
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5303,7 +5339,7 @@ jobs:
   macos_clippy:
     name: check (macos clippy)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -5311,29 +5347,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
       ORD_BUILD_COMMIT: static-check
-      MACOS_TESTED_PACKAGES: >-
-        -p pqvcs-path-guard
-        -p pqvcs-kernel
-        -p pqvcs-kernel-store
-        -p pqvcs-keystore
-        -p pqvcs-sign
-        -p pqvcs-cli-core
-        -p pqvcs-cli-wc
-        -p pqvcs-cli-git
-        -p pqvcs-cli-runtime
-        -p pqvcs-cli-hosted
-        -p pqvcs-cli-engine
-        -p pqvcs-cli-proof
-        -p pqvcs-cli-rehearse
-        -p pqvcs-cli-agent
-        -p pqvcs-cli-inspect
-        -p pqvcs-cli-mutate
-        -p pqvcs-cli
-        -p pqvcs-wire
-        -p pqvcs-wire-proofs
-        -p pqvcs-proof-verifier
-        -p pqvcs-hosted-client
-        -p pqvcs-test-git-shim
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5399,6 +5412,173 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
+
+  macos_pr_core_build:
+    name: check (macos pr core build)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.macos_specific != 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
+      - name: Build macOS PR core crates on Apple Silicon
+        run: |
+          read -r -a macos_pr_core_pkgs <<< "$MACOS_PR_CORE_PACKAGES"
+          macos_pr_core_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pr_core_pkgs[@]}")"
+          macos_pr_core_target_args=(--lib --tests)
+          while IFS= read -r bin_name; do
+            if [[ -n "$bin_name" ]]; then
+              macos_pr_core_target_args+=(--bin "$bin_name")
+            fi
+          done <<< "$macos_pr_core_bins"
+          if [[ "${#macos_pr_core_target_args[@]}" -le 2 ]]; then
+            echo "Expected at least one allowlisted macOS PR core archive binary" >&2
+            exit 1
+          fi
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo build --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}" --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+          else
+            cargo build --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
+          fi
+      - name: Package macOS PR core nextest archive
+        run: |
+          read -r -a macos_pr_core_pkgs <<< "$MACOS_PR_CORE_PACKAGES"
+          macos_pr_core_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pr_core_pkgs[@]}")"
+          macos_pr_core_target_args=(--lib --tests)
+          while IFS= read -r bin_name; do
+            if [[ -n "$bin_name" ]]; then
+              macos_pr_core_target_args+=(--bin "$bin_name")
+            fi
+          done <<< "$macos_pr_core_bins"
+          if [[ "${#macos_pr_core_target_args[@]}" -le 2 ]]; then
+            echo "Expected at least one allowlisted macOS PR core archive binary" >&2
+            exit 1
+          fi
+          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
+          cargo nextest list --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-pr-core-list.json"
+          nextest_bin="$(command -v cargo-nextest)"
+          cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
+      - name: Upload macOS PR core nextest archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-pr-core-archive
+          path: |
+            ${{ runner.temp }}/macos-pr-core-archive.tar.zst
+            ${{ runner.temp }}/macos-pr-core-list.json
+            ${{ runner.temp }}/cargo-nextest
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Prune stale target artifacts
+        if: runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
+        run: |
+          python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --max-age-days 1 --dry-run
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  macos_pr_core_shard:
+    name: check (macos pr core shard ${{ matrix.shard }}/2)
+    needs: [scope, macos_pr_core_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.macos_specific != 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      CARGO_INCREMENTAL: 0
+      PROPTEST_CASES: 32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download macOS PR core nextest archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-pr-core-archive
+          path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ci-bin"
+          cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          chmod +x "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
+      - name: Compute weighted macOS PR core shard filter (shard ${{ matrix.shard }}/2)
+        run: |
+          python3 scripts/automation/macos_weighted_shard.py \
+            --test-list-json "${RUNNER_TEMP}/macos-pr-core-list.json" \
+            --weights-file .config/linux-shard-weights.json \
+            --shard "${{ matrix.shard }}" \
+            --shard-count 2 \
+            --base-config .config/nextest.toml \
+            --output-config "${RUNNER_TEMP}/macos-pr-core-shard-${{ matrix.shard }}-nextest.toml"
+      - name: Test macOS PR core crates (shard ${{ matrix.shard }}/2)
+        run: |
+          cargo-nextest nextest run \
+            --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" \
+            --workspace-remap . \
+            --config-file "${RUNNER_TEMP}/macos-pr-core-shard-${{ matrix.shard }}-nextest.toml" \
+            --profile ci-weighted-shard
 
   macos_secondary:
     name: check (macos ${{ matrix.lane }})
@@ -5816,7 +5996,7 @@ jobs:
 
   macos:
     name: check (macos apple silicon)
-    needs: [scope, macos_build, macos_clippy, macos_shard, macos_secondary]
+    needs: [scope, macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -5838,6 +6018,8 @@ jobs:
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           MACOS_BUILD_RESULT: ${{ needs.macos_build.result }}
           MACOS_CLIPPY_RESULT: ${{ needs.macos_clippy.result }}
+          MACOS_PR_CORE_BUILD_RESULT: ${{ needs.macos_pr_core_build.result }}
+          MACOS_PR_CORE_SHARD_RESULT: ${{ needs.macos_pr_core_shard.result }}
           MACOS_SHARD_RESULT: ${{ needs.macos_shard.result }}
           MACOS_SECONDARY_RESULT: ${{ needs.macos_secondary.result }}
         run: |
@@ -5850,6 +6032,8 @@ jobs:
           echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, macos_rust=$SCOPE_MACOS_RUST, macos_specific=$SCOPE_MACOS_SPECIFIC, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT, lanes=$MACOS_SECONDARY_LANES, event=$EVENT_NAME, full_ci=$FULL_CI)"
           echo "macos_build result: $MACOS_BUILD_RESULT"
           echo "macos_clippy result: $MACOS_CLIPPY_RESULT"
+          echo "macos_pr_core_build result: $MACOS_PR_CORE_BUILD_RESULT"
+          echo "macos_pr_core_shard result: $MACOS_PR_CORE_SHARD_RESULT"
           echo "macos_shard result: $MACOS_SHARD_RESULT"
           echo "macos_secondary result: $MACOS_SECONDARY_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
@@ -5859,6 +6043,8 @@ jobs:
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
+                  ( "$MACOS_PR_CORE_BUILD_RESULT" == "skipped" || "$MACOS_PR_CORE_BUILD_RESULT" == "success" ) &&
+                  ( "$MACOS_PR_CORE_SHARD_RESULT" == "skipped" || "$MACOS_PR_CORE_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
               echo "macOS checks were skipped for draft pull request."
@@ -5889,23 +6075,27 @@ jobs:
             fi
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
+                  ( "$MACOS_PR_CORE_BUILD_RESULT" == "skipped" || "$MACOS_PR_CORE_BUILD_RESULT" == "success" ) &&
+                  ( "$MACOS_PR_CORE_SHARD_RESULT" == "skipped" || "$MACOS_PR_CORE_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
                   "$macos_secondary_ok" == "true" ]]; then
               echo "macOS Rust checks were skipped because this run did not require macOS Rust checks."
               exit 0
             fi
-            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT)."
+            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT)."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
-                  ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
+                  "$MACOS_CLIPPY_RESULT" == "success" &&
+                  "$MACOS_PR_CORE_BUILD_RESULT" == "success" &&
+                  "$MACOS_PR_CORE_SHARD_RESULT" == "success" &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
-              echo "macOS checks skipped on non-full-ci, non-macos-specific pull request."
+              echo "macOS clippy and PR core build/shards passed; full build, shard, and secondary lanes skipped on standard pull request."
               exit 0
             fi
-            echo "Non-full-ci pull request had unexpected macOS job result."
+            echo "Standard pull request had unexpected macOS job result (clippy=$MACOS_CLIPPY_RESULT, pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT, build=$MACOS_BUILD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT)."
             exit 1
           fi
           for flag_pair in \
@@ -5929,6 +6119,16 @@ jobs:
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then
               echo "$job failed, was cancelled, or did not complete (result=$result)."
+              failed=1
+            fi
+          done
+          for pair in \
+            "macos_pr_core_build:$MACOS_PR_CORE_BUILD_RESULT" \
+            "macos_pr_core_shard:$MACOS_PR_CORE_SHARD_RESULT"; do
+            job="${pair%%:*}"
+            result="${pair#*:}"
+            if [[ "$result" != "skipped" && "$result" != "success" ]]; then
+              echo "$job failed or was cancelled (result=$result)."
               failed=1
             fi
           done
