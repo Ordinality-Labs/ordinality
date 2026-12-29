@@ -20,9 +20,9 @@ const expectedRoutes = [
   ['/status/', 'text/html; charset=utf-8', true],
   ['/robots.txt', 'text/plain; charset=utf-8', false],
   ['/sitemap.xml', 'application/xml; charset=utf-8', false],
+  ['/assets/tokens.css', 'text/css; charset=utf-8', false],
   ['/assets/site.css', 'text/css; charset=utf-8', false],
   ['/assets/site.js', 'text/javascript; charset=utf-8', false],
-  ['/assets/limit.js', 'text/javascript; charset=utf-8', false],
   ['/assets/ordinality-icon.svg', 'image/svg+xml; charset=utf-8', false],
   ['/assets/social.jpg', 'image/jpeg', false],
 ];
