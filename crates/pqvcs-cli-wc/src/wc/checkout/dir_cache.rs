@@ -1,10 +1,11 @@
 //! Directory-FD cache (Unix), ancestor verification cache (non-Unix),
 //! `fstat` fingerprints, and checkout test-probe counters.
 
+use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::collections::HashMap;
 #[cfg(any(not(unix), test))]
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 #[cfg(unix)]
 use std::ffi::OsStr;
 #[cfg(unix)]
@@ -27,10 +28,7 @@ use rustix::io::Errno;
 #[cfg(unix)]
 use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
 
-#[cfg(any(not(unix), test))]
 use super::descendant_bounds;
-#[cfg(unix)]
-use super::is_below;
 #[cfg(any(unix, windows))]
 use super::Disk;
 use super::NameFolding;
@@ -307,6 +305,7 @@ pub(crate) enum DirLookup<'a> {
 #[cfg(unix)]
 struct CachedDirFd {
     key: Vec<u8>,
+    folded_key: Vec<u8>,
     fd: OwnedFd,
     #[cfg(target_os = "linux")]
     dev: Option<u64>,
@@ -324,6 +323,10 @@ pub(crate) struct DirFdCache {
     #[cfg(target_os = "linux")]
     root_dev: Option<u64>,
     index: HashMap<Vec<u8>, usize>,
+    by_folded: BTreeMap<Vec<u8>, Vec<usize>>,
+    folding: NameFolding,
+    #[cfg(test)]
+    fold_key_calls: usize,
     slots: Vec<Option<CachedDirFd>>,
     free_slots: Vec<usize>,
     /// Most-recently-used slot.
@@ -335,7 +338,7 @@ pub(crate) struct DirFdCache {
 
 #[cfg(unix)]
 impl DirFdCache {
-    pub(crate) fn new(root: &Path, cap: usize) -> Result<Self, CliError> {
+    pub(crate) fn new(root: &Path, cap: usize, folding: NameFolding) -> Result<Self, CliError> {
         let root_fd = open(
             root,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -347,12 +350,40 @@ impl DirFdCache {
             #[cfg(target_os = "linux")]
             root_dev: None,
             index: HashMap::new(),
+            by_folded: BTreeMap::new(),
+            folding,
+            #[cfg(test)]
+            fold_key_calls: 0,
             slots: Vec::new(),
             free_slots: Vec::new(),
             head: None,
             tail: None,
             cap: cap.max(1),
         })
+    }
+
+    fn fold_key(&mut self, rel: &[u8]) -> Vec<u8> {
+        #[cfg(test)]
+        {
+            self.fold_key_calls = self.fold_key_calls.saturating_add(1);
+        }
+        self.folding.key(rel)
+    }
+
+    fn rebuild_index(&mut self, folding: NameFolding) {
+        self.folding = folding;
+        self.by_folded.clear();
+        for (idx, slot) in self.slots.iter_mut().enumerate() {
+            if let Some(entry) = slot.as_mut() {
+                #[cfg(test)]
+                {
+                    self.fold_key_calls = self.fold_key_calls.saturating_add(1);
+                }
+                let folded = self.folding.key(&entry.key);
+                entry.folded_key = folded.clone();
+                self.by_folded.entry(folded).or_default().push(idx);
+            }
+        }
     }
 
     /// Returns the cached `st_dev` for verified directory `dir` (`b""` for the
@@ -419,6 +450,16 @@ impl DirFdCache {
         self.index.contains_key(rel)
     }
 
+    #[cfg(test)]
+    pub(super) fn fold_key_calls(&self) -> usize {
+        self.fold_key_calls
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset_fold_key_calls(&mut self) {
+        self.fold_key_calls = 0;
+    }
+
     fn detach(&mut self, idx: usize) {
         let (prev, next) = {
             let Some(node) = self.slots.get_mut(idx).and_then(Option::as_mut) else {
@@ -474,6 +515,14 @@ impl DirFdCache {
         let node = self.slots.get_mut(idx).and_then(Option::take);
         if let Some(ref entry) = node {
             self.index.remove(&entry.key);
+            if let Some(bucket) = self.by_folded.get_mut(&entry.folded_key) {
+                if let Some(pos) = bucket.iter().position(|&i| i == idx) {
+                    bucket.swap_remove(pos);
+                }
+                if bucket.is_empty() {
+                    self.by_folded.remove(&entry.folded_key);
+                }
+            }
             self.free_slots.push(idx);
         }
         node
@@ -490,6 +539,7 @@ impl DirFdCache {
 
     fn clear(&mut self) {
         self.index.clear();
+        self.by_folded.clear();
         self.slots.clear();
         self.free_slots.clear();
         self.head = None;
@@ -514,8 +564,10 @@ impl DirFdCache {
                 break;
             }
         }
+        let folded_key = self.fold_key(&rel);
         let node = CachedDirFd {
             key: rel.clone(),
+            folded_key: folded_key.clone(),
             fd,
             #[cfg(target_os = "linux")]
             dev: None,
@@ -538,6 +590,7 @@ impl DirFdCache {
             idx
         };
         self.index.insert(rel, idx);
+        self.by_folded.entry(folded_key).or_default().push(idx);
         self.attach_head(idx);
     }
 
@@ -585,23 +638,18 @@ impl DirFdCache {
             self.clear();
             return;
         }
-        let to_remove: Vec<usize> = if !folding.any() {
-            self.index
-                .iter()
-                .filter(|(k, _)| k.as_slice() == rel || is_below(k, rel))
-                .map(|(_, &idx)| idx)
-                .collect()
-        } else {
-            let rel_key = folding.key(rel);
-            self.index
-                .iter()
-                .filter(|(k, _)| {
-                    let key = folding.key(k);
-                    key == rel_key || is_below(&key, &rel_key)
-                })
-                .map(|(_, &idx)| idx)
-                .collect()
-        };
+        if self.folding != folding {
+            self.rebuild_index(folding);
+        }
+        let rel_key = self.fold_key(rel);
+        let mut to_remove = Vec::new();
+        if let Some(exact) = self.by_folded.get(&rel_key) {
+            to_remove.extend_from_slice(exact);
+        }
+        let (start, end) = descendant_bounds(&rel_key);
+        for (_, slots) in self.by_folded.range(start..end) {
+            to_remove.extend_from_slice(slots);
+        }
         for idx in to_remove {
             self.remove_slot(idx);
         }
