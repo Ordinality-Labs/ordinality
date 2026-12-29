@@ -26,7 +26,6 @@ use super::integrate::{format_conflict_summary, load_change};
 use super::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::keys::{ensure_key_store_outside_repo, VerifiedKeyStore};
 use crate::ops::{record_batch_coalesced, CheckpointPolicy, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
@@ -41,7 +40,10 @@ mod patch;
 mod paths;
 mod template;
 
-use hooks::{maybe_compute_pre_save_changes, pre_save_changes_for_trees};
+use hooks::{
+    maybe_compute_pre_save_changes, pre_save_changes_for_trees, resolve_signer_kind,
+    resolve_signer_kind_with_cached,
+};
 
 #[cfg(test)]
 use format::format_save_confirmation;
@@ -954,37 +956,6 @@ fn save_with_terminal_and_input(
         }
     }
     Ok(())
-}
-
-fn resolve_signer_kind<'a>(
-    ctx: &RunContext,
-    repo: &Repo,
-    key_store: &'a KeyStore,
-) -> Result<(crate::hooks::SignerKind, VerifiedKeyStore<'a>), CliError> {
-    resolve_signer_kind_with_cached(ctx, repo, key_store, None)
-}
-
-fn resolve_signer_kind_with_cached<'a>(
-    ctx: &RunContext,
-    repo: &Repo,
-    key_store: &'a KeyStore,
-    cached: Option<VerifiedKeyStore<'a>>,
-) -> Result<(crate::hooks::SignerKind, VerifiedKeyStore<'a>), CliError> {
-    use crate::hooks::SignerKind;
-    let verified = match cached {
-        Some(verified) => {
-            verified.ensure_for_repo(repo.root())?;
-            verified
-        }
-        None => ensure_key_store_outside_repo(repo.root(), key_store)?,
-    };
-    let signer = ctx.lazy_signer_from_verified(repo, verified.clone(), SystemClock.now())?;
-    let kind = if signer.is_agent() {
-        SignerKind::Agent
-    } else {
-        SignerKind::Device
-    };
-    Ok((kind, verified))
 }
 
 mod commit;
