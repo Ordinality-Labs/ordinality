@@ -1,4 +1,4 @@
-//! In-process DIRC v2/v3 `skip-worktree` marking with lock-guarded
+//! In-process DIRC v2/v3/v4 `skip-worktree` marking with lock-guarded
 //! compare-and-swap and crash-safe `.ord/git/skip-worktree` ordering.
 
 use std::collections::HashSet;
@@ -22,13 +22,13 @@ use super::{in_progress, MarkOutcome};
 const MAX_CAS_RETRIES: usize = 4;
 
 /// Attempts to apply `mark` and `unmark` `skip_worktree` updates directly on a
-/// DIRC v2/v3 `.git/index` in process.
+/// DIRC v2/v3/v4 `.git/index` in process.
 ///
 /// Returns:
 /// - `Ok(Some(outcome))` when handled completely in process (`Applied`,
 ///   `Pending`, or `InProgress`).
 /// - `Ok(None)` when `.git/index` is missing, uses an unsupported layout or
-///   flag (`DIRC` v4, `"link"`, `"sdir"`, directory mode `0o040000`, non-zero
+///   flag (`"link"`, `"sdir"`, directory mode `0o040000`, non-zero
 ///   merge stage, `assume_valid`, `intent_to_add`), or concurrent CAS retries
 ///   were exhausted, signalling the caller to fall back to Git.
 pub(super) fn try_mark_in_process(
@@ -58,7 +58,11 @@ pub(super) fn try_mark_in_process(
             return Ok(None);
         };
 
-        let indexed: HashSet<&[u8]> = parsed.entries.iter().map(|entry| entry.path).collect();
+        let indexed: HashSet<&[u8]> = parsed
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_ref())
+            .collect();
         let indexed_mark: Vec<&[u8]> = mark
             .iter()
             .map(Vec::as_slice)
@@ -107,9 +111,9 @@ pub(super) fn try_mark_in_process(
         let mut changed = false;
         for entry in &parsed.entries {
             // `mark` wins when a path is in both lists.
-            let skip_worktree = if mark_set.contains(entry.path) {
+            let skip_worktree = if mark_set.contains(entry.path.as_ref()) {
                 true
-            } else if unmark_set.contains(entry.path) {
+            } else if unmark_set.contains(entry.path.as_ref()) {
                 false
             } else {
                 entry.skip_worktree
@@ -127,9 +131,11 @@ pub(super) fn try_mark_in_process(
         }
 
         let temp = if changed {
-            let Some((buf, _checksum)) =
-                dirc::serialize_dirc_with_checksum(validated.format, &entries)
-            else {
+            let Some((buf, _checksum)) = dirc::serialize_dirc_with_checksum(
+                validated.format,
+                &entries,
+                Some(validated.version),
+            ) else {
                 return Ok(None);
             };
             let temp = TempIndex::new(git.git_dir());
