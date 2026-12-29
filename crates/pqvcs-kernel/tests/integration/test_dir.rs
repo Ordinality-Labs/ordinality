@@ -3,8 +3,6 @@
 //! Test crates include this file with `mod test_dir;`. Cargo also builds it as
 //! its own (empty) test crate, which is harmless.
 
-#![allow(dead_code)]
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
