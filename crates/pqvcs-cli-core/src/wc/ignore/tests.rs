@@ -703,3 +703,116 @@ fn ignore_case_nested_dirs_walk_scope_excludes_and_non_ascii() {
     assert!(ignored(&non_ascii, "CAF\u{e9}"));
     assert!(!ignored(&non_ascii, "caf\u{c9}"));
 }
+
+#[test]
+fn git_excludes_resolves_linked_worktree_common_dir_and_rejects_bad_gitfiles() {
+    let dir = TestDir::new("wt-excludes");
+    let home = TestDir::new("wt-excludes-home");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, home.path());
+
+    // Build a valid linked Git worktree layout:
+    //   <main>/.git/
+    //     config
+    //     info/exclude
+    //     worktrees/wt1/
+    //       commondir -> ../..
+    //       gitdir    -> <wt>/.git
+    //   <wt>/.git     -> gitdir: <main>/.git/worktrees/wt1
+    let main_git = dir.path().join("main").join(".git");
+    let wt_git_dir = main_git.join("worktrees").join("wt1");
+    let wt_root = dir.path().join("wt1");
+    let wt_ord = wt_root.join(".ord");
+    fs::create_dir_all(main_git.join("info")).unwrap();
+    fs::create_dir_all(&wt_git_dir).unwrap();
+    fs::create_dir_all(wt_ord.join("git")).unwrap();
+
+    let custom_excludes = dir.path().join("shared-excludes");
+    fs::write(&custom_excludes, b"*.secret\n").unwrap();
+    fs::write(
+        main_git.join("config"),
+        format!(
+            "[core]\n\texcludesFile = {}\n",
+            custom_excludes.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    fs::write(main_git.join("info").join("exclude"), b"*.local\n").unwrap();
+    fs::write(wt_git_dir.join("commondir"), b"../..\n").unwrap();
+    fs::write(
+        wt_root.join(".git"),
+        format!("gitdir: {}\n", wt_git_dir.display()),
+    )
+    .unwrap();
+    fs::write(
+        wt_git_dir.join("gitdir"),
+        format!("{}\n", wt_root.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(wt_ord.join("git").join("config"), b"format = 1\n").unwrap();
+
+    let resolved = crate::git_dirs::resolve_git_dirs(&wt_root).unwrap();
+    assert!(resolved.is_linked_worktree);
+    assert_ne!(resolved.git_dir, resolved.common_dir);
+
+    // Verify lock_paths maps index.lock/HEAD.lock to git_dir and packed-refs.lock to common_dir.
+    let lock_paths = resolved.lock_paths();
+    assert_eq!(
+        lock_paths,
+        [
+            (
+                "index.lock",
+                resolved.git_dir.join("index.lock"),
+                resolved.git_dir.as_path(),
+            ),
+            (
+                "HEAD.lock",
+                resolved.git_dir.join("HEAD.lock"),
+                resolved.git_dir.as_path(),
+            ),
+            (
+                "packed-refs.lock",
+                resolved.common_dir.join("packed-refs.lock"),
+                resolved.common_dir.as_path(),
+            ),
+        ]
+    );
+
+    // git_excludes resolves common_dir/config for core.excludesFile and common_dir/info/exclude.
+    let excludes = git_excludes(&wt_root, &wt_ord).expect("linked worktree excludes");
+    assert_eq!(
+        excludes,
+        vec![
+            (
+                ExcludeSource::ExcludesFile,
+                PathBuf::from(custom_excludes.to_string_lossy().replace('\\', "/")),
+            ),
+            (ExcludeSource::InfoExclude, resolved.info_exclude_path()),
+        ]
+    );
+
+    // Malformed / submodule-like gitfile (no commondir) must be rejected.
+    let bad_root = dir.path().join("bad-wt");
+    let bad_ord = bad_root.join(".ord");
+    let bad_target = dir.path().join("bad-target");
+    fs::create_dir_all(&bad_target).unwrap();
+    fs::create_dir_all(bad_ord.join("git")).unwrap();
+    fs::write(
+        bad_root.join(".git"),
+        format!("gitdir: {}\n", bad_target.display()),
+    )
+    .unwrap();
+    fs::write(bad_ord.join("git").join("config"), b"format = 1\n").unwrap();
+    assert!(git_excludes(&bad_root, &bad_ord).is_none());
+
+    // Symlink `.git` must still be rejected.
+    #[cfg(unix)]
+    {
+        let sym_root = dir.path().join("sym-wt");
+        let sym_ord = sym_root.join(".ord");
+        fs::create_dir_all(sym_ord.join("git")).unwrap();
+        std::os::unix::fs::symlink(&main_git, sym_root.join(".git")).unwrap();
+        fs::write(sym_ord.join("git").join("config"), b"format = 1\n").unwrap();
+        assert!(git_excludes(&sym_root, &sym_ord).is_none());
+    }
+}

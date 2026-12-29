@@ -15,12 +15,12 @@ const pages = [
     "See what you and your coding agent changed, undo a single task and share a signed record of the work with a reviewer."],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file."],
-  ['/try/', 'try', "Try Ordinality | Build the CLI and verify a sample proof",
-    "Build Ordinality on Windows or Linux, save your first change and check a sample proof."],
+  ['/try/', 'try', "Try Ordinality | Container demo, source build and proof check",
+    "Try Ordinality 0.1.0 early developer preview on Linux, Windows or macOS via Docker, Codespaces or a local source build."],
   ['/docs/', 'docs', "Ordinality documentation | Guides, proofs and file formats",
-    "Find the local CLI and Git guides, explore agent attribution and proof verification, or read the signing and file format specifications."],
+    "Find the local CLI and Git guides, explore agent attribution and proof verification, or read the draft signing and file format specifications."],
   ['/status/', 'status', "Project status | Ordinality",
-    "See what you can try on Windows and Linux, from signed saves to agent history and change proofs."]
+    "Ordinality 0.1.0 early developer preview status, local features on Linux, Windows and macOS, and draft format and compliance limitations."]
 ];
 const layout = read('layout.html');
 const assets = {};

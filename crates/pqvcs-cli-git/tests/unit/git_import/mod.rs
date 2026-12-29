@@ -551,13 +551,14 @@ fn seed_special_wc_state(repo: &Repo, before: &BTreeMap<Vec<u8>, Entry>) -> Vec<
 
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
     let dirs = pqvcs_cli_git::git::colocate::resolve_git_dirs(repo.root()).ok()?;
-    match fast_files_state_with_mapping(repo, &dirs.git_dir, &dirs.common_dir, format, None, None) {
-        FastFilesRead::State(state) => Some(state),
+    match fast_files_state_with_mapping(repo, &dirs, format, None, None, None) {
+        FastFilesRead::State { state, .. } => Some(state),
         FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
     }
 }
 
 mod filter_reuse_tests;
+mod ignorecase_tests;
 mod lazy_tests;
 mod overlay_tree_tests;
 mod part_1;
