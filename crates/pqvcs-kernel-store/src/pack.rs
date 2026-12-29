@@ -1,7 +1,7 @@
 //! Draft compressed packfile and sorted index format (`.pack` / `.idx`).
 //!
 //! Files live under `<root>/objects/packs/` as pairs:
-//! - `pack-<32-hex>.pack` — header (`ORDPACK\x01` or `ORDPACK\x02`), sequential
+//! - `pack-<32-hex>.pack` — header (`ORDPACK\x01`, `ORDPACK\x02`, or `ORDPACK\x03`), sequential
 //!   compressed or intra-pack offset-delta object entries, CRC32C trailer.
 //! - `pack-<32-hex>.idx`  — header (`ORDPIDX\x01`), lexicographically sorted
 //!   object index, CRC32C trailer.
@@ -120,7 +120,7 @@ pub struct PackFileInfo {
     pub pack_path: PathBuf,
     /// Path to the `.idx` file.
     pub idx_path: PathBuf,
-    /// Packfile format version (`1` for `ORDPACK\x01`, `2` for `ORDPACK\x02`).
+    /// Packfile format version (`1` for `ORDPACK\x01`, `2` for `ORDPACK\x02`, `3` for `ORDPACK\x03`).
     pub format_version: u8,
     /// Hash algorithm recorded in the pack header.
     pub alg: HashAlgorithm,
@@ -631,8 +631,8 @@ fn lookup_in_index(idx_path: &Path, id: &ObjectId) -> Result<Option<LookupHit>, 
     Ok(load_index(idx_path)?.lookup(id)?)
 }
 
-/// Opens a `.pack` file and validates its 16-byte header magic (`ORDPACK\x01`
-/// or `ORDPACK\x02`) and hash algorithm once.
+/// Opens a `.pack` file and validates its 16-byte header magic (`ORDPACK\x01`,
+/// `ORDPACK\x02`, or `ORDPACK\x03`) and hash algorithm once.
 pub(super) fn open_verified_pack(
     pack_path: &Path,
     id: &ObjectId,
