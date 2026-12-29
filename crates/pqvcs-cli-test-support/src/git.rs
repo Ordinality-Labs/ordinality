@@ -76,7 +76,9 @@ mod probe;
 mod remote;
 mod template_cache;
 
-pub use config_cache::{rebase_config_cache, rebase_config_cache_paths};
+pub use config_cache::{
+    rebase_config_cache, rebase_config_cache_paths, rebase_config_cache_paths_with,
+};
 pub use disk_cache::{colocated_repo, colocated_with_save_repo, DISABLE_TEMPLATE_CACHE_ENV};
 pub use probe::GitProbe;
 pub use template_cache::SharedTemplateCache;

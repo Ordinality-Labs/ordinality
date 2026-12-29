@@ -7,6 +7,7 @@ mod backend_agent;
 mod backend_agent_scope;
 mod backend_agent_timeout_revert;
 mod backend_agent_watch_and_gates;
+mod backend_multi_workspace_supervision;
 mod backend_ops;
 mod backend_prop_agent;
 mod backend_prop_no_panic;
