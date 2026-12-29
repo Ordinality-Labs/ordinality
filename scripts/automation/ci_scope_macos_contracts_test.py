@@ -144,22 +144,27 @@ class CiScopeMacosContractsMixin:
             "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-wire", "pqvcs-wire-proofs",
             "pqvcs-proof-verifier", "pqvcs-hosted-client", "pqvcs-test-git-shim",
         )
-        for job_body, subcmd, suffix in (
-            (macos_build_body, "cargo build", ""),
-            (macos_clippy_body, "cargo clippy", " -- -D warnings"),
+        for job_body, subcmd, targets_flags, suffix in (
+            (macos_build_body, "cargo build", "--lib --bins --tests", ""),
+            (macos_clippy_body, "cargo clippy", "--lib --bins --tests --examples", " -- -D warnings"),
         ):
             self.assertNotIn("--workspace --all-targets", job_body)
             self.assertIn("MACOS_TESTED_PACKAGES:", job_body)
             self.assertIn(
-                f'{subcmd} --locked "${{macos_pkgs[@]}}" --lib --bins --tests --examples --message-format=json-render-diagnostics{suffix} >> "$CARGO_ACTIVE_UNITS_FILE"',
+                f'{subcmd} --locked "${{macos_pkgs[@]}}" {targets_flags} --message-format=json-render-diagnostics{suffix} >> "$CARGO_ACTIVE_UNITS_FILE"',
                 job_body,
             )
             self.assertIn(
-                f'{subcmd} --locked "${{macos_pkgs[@]}}" --lib --bins --tests --examples{suffix}',
+                f'{subcmd} --locked "${{macos_pkgs[@]}}" {targets_flags}{suffix}',
                 job_body,
             )
             for crate in macos_tested_crates:
                 self.assertIn(f"-p {crate}", job_body)
+        self.assertNotIn("--examples", macos_build_body)
+        self.assertNotIn(
+            'cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"',
+            macos_build_body,
+        )
         for token in (
             "cargo nextest archive", "cargo nextest list", "macos-nextest-list.json",
             "macos-pqvcs-sign-https-archive.tar.zst",

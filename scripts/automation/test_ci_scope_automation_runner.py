@@ -698,7 +698,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             (["scripts/privacy-guard.py"], ["test_file_size_ratchet", "test_githooks_guards", "test_privacy_guard"]),
             (["scripts/naming-guard.py"], ["test_file_size_ratchet", "test_githooks_guards", "test_naming_guard"]),
-            (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_file_size_ratchet", "test_prune_target_cache"]),
+            (["scripts/prune-target-cache.py"], ["test_cargo_tee_active_units", "test_check_ps1", "test_file_size_ratchet", "test_prune_target_cache"]),
             (["scripts/prune_target_cache_units.py"], ["test_check_ps1", "test_file_size_ratchet", "test_prune_target_cache"]),
             (["scripts/prune-gha-target-caches.py"], ["test_file_size_ratchet", "test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary", "test_file_size_ratchet"]),

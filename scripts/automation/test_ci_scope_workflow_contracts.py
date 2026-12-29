@@ -572,7 +572,10 @@ class CiScopeWorkflowContractsTest(
             "scripts/test_doc_honesty.py",
         )
         rust_coupled_static_script_paths = ("scripts/prune-target-cache.py", "scripts/prune_target_cache_units.py")
-        linux_rust_static_script_paths = ("scripts/check_fmt.py", "scripts/test_check_fmt.py")
+        linux_rust_static_script_paths = (
+            "scripts/check_fmt.py", "scripts/test_check_fmt.py",
+            "scripts/check-feature-parity.py", "scripts/check_feature_parity.py", "scripts/test_check_feature_parity.py",
+        )
 
         # Empty diff must fail open to static_scripts=true, linux_rust_static=true, cli_smoke=true, conformance_static=true, docs_static=true, and binary_replay=true as well.
         for mode in ("check", "codeql"):
