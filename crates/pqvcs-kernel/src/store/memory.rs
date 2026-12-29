@@ -1,5 +1,6 @@
 //! In-memory object store.
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{PoisonError, RwLock};
@@ -107,8 +108,16 @@ impl ObjectStore for MemoryStore {
         &self,
         objects: Vec<PreparedObject>,
     ) -> Result<Vec<ObjectId>, KernelError> {
+        let (ids, _reclaimed) = self.put_prepared_batch_reclaim(objects)?;
+        Ok(ids)
+    }
+
+    fn put_prepared_batch_reclaim(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
         if objects.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         for obj in &objects {
             if obj.id().alg() != self.alg {
@@ -118,13 +127,22 @@ impl ObjectStore for MemoryStore {
             }
         }
         let mut ids = Vec::with_capacity(objects.len());
+        let mut reclaimed = Vec::new();
         let mut store = self.objects.write().unwrap_or_else(PoisonError::into_inner);
         for obj in objects {
-            let (id, bytes) = obj.into_parts();
-            store.entry(id.clone()).or_insert(bytes);
+            let (id, mut bytes) = obj.into_parts();
+            match store.entry(id.clone()) {
+                Entry::Vacant(slot) => {
+                    slot.insert(bytes);
+                }
+                Entry::Occupied(_) => {
+                    bytes.clear();
+                    reclaimed.push(bytes);
+                }
+            }
             ids.push(id);
         }
-        Ok(ids)
+        Ok((ids, reclaimed))
     }
 
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
