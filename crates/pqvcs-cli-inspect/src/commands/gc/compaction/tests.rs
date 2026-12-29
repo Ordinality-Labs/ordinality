@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use pqvcs_kernel::hash::HashAlgorithm;
 
-use super::*;
+use super::{exceeds_waste_threshold, geometric_split_prefix, PackFileInfo};
 
 fn fake_pack(name: &str, object_count: u64, pack_bytes: u64, format_version: u8) -> PackFileInfo {
     PackFileInfo {
