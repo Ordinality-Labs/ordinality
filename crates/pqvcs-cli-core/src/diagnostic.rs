@@ -18,7 +18,8 @@ use crate::prefs::{PrefKey, STORAGE_KEY_NAMES};
 use helpers::{
     containing_dir, escape_path, escape_truncated, format_agent_scope_hint,
     format_agent_scope_summary, format_io_summary, format_not_conflicted, io_recovery_hint,
-    key_state_label, no_location_hint, profile_label, untrusted_signer_hint,
+    is_corrupt_shelf_message, key_state_label, no_location_hint, profile_label,
+    untrusted_signer_hint,
 };
 
 /// A structured, user-facing CLI diagnostic.
@@ -416,10 +417,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord branch list' or 'ord status' to inspect branches and working-copy state",
         ),
-        CliError::Shelve(msg) => CliDiagnostic::with_hint(
-            msg.clone(),
-            "run 'ord shelve list' or 'ord status' to inspect local shelves and working-copy edits",
-        ),
+        CliError::Shelve(msg) => {
+            let hint = if is_corrupt_shelf_message(msg) {
+                "run 'ord doctor' to inspect repository health, 'ord verify --repair' to back up .ord and remove damaged shelf entries, or 'ord stash drop <name> --force' to delete a corrupt legacy shelf directly"
+            } else {
+                "run 'ord stash list' or 'ord status' to inspect local stashes and working-copy edits"
+            };
+            CliDiagnostic::with_hint(msg.clone(), hint)
+        }
         CliError::Stash(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord stash list' or 'ord status' to inspect signed stashes and working-copy edits",
@@ -591,6 +596,9 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         }
         CliError::DoctorExit { exit_code } => {
             CliDiagnostic::summary_only(format!("doctor exited with status {exit_code}"))
+        }
+        CliError::ForgeExit { exit_code } => {
+            CliDiagnostic::summary_only(format!("forge command exited with status {exit_code}"))
         }
     }
 }

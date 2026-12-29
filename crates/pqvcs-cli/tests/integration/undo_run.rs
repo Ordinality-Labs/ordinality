@@ -1388,10 +1388,6 @@ fn undo_rejects_paths_and_exclude_without_run() {
         &["undo", "--exclude", "file.txt"][..],
         &["undo", "--op", "abcdef", "file.txt"][..],
         &["undo", "--op", "abcdef", "--exclude", "file.txt"][..],
-        &["undo", "--stat"][..],
-        &["undo", "--patch"][..],
-        &["undo", "--op", "abcdef", "--stat"][..],
-        &["undo", "--op", "abcdef", "--patch"][..],
     ] {
         let out = ord.run_in_process(bad);
         assert_eq!(

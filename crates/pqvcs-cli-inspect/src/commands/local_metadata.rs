@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use super::bridge_config::{
     inspect_bridge_config, BridgeConfigInspection, RepairableBridgeConfig, UnrepairableBridgeConfig,
 };
+use super::shelve_store;
+use crate::display::escape;
 use crate::error::CliError;
 use crate::git::sync as git_sync;
 use crate::repo::Repo;
@@ -80,6 +82,14 @@ pub(crate) struct CorruptWorkspaceRoot {
     pub(crate) failure: LocalMetadataFailure,
 }
 
+/// One damaged or stray entry under `.ord/shelves/` (or a non-directory `.ord/shelves`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CorruptShelfEntry {
+    pub(crate) file_name: String,
+    pub(crate) is_shelves_dir: bool,
+    pub(crate) failure: LocalMetadataFailure,
+}
+
 /// Unified read-only inspection report for all local metadata files under `.ord/`.
 #[derive(Debug, Default)]
 pub(crate) struct LocalMetadataReport {
@@ -88,9 +98,11 @@ pub(crate) struct LocalMetadataReport {
     pub(crate) checkout_pending: MarkerStatus,
     pub(crate) head_corrupt: Option<LocalMetadataFailure>,
     pub(crate) bisect_state_corrupt: Option<LocalMetadataFailure>,
+    pub(crate) rebase_state_corrupt: Option<LocalMetadataFailure>,
     pub(crate) git_export_pending: MarkerStatus,
     pub(crate) bridge_config: BridgeConfigInspection,
     pub(crate) workspace_roots_corrupt: Vec<CorruptWorkspaceRoot>,
+    pub(crate) shelves_corrupt: Vec<CorruptShelfEntry>,
 }
 
 impl LocalMetadataReport {
@@ -107,9 +119,11 @@ impl LocalMetadataReport {
             || self.checkout_pending.corrupt().is_some()
             || self.head_corrupt.is_some()
             || self.bisect_state_corrupt.is_some()
+            || self.rebase_state_corrupt.is_some()
             || self.git_export_pending.corrupt().is_some()
             || self.bridge_config_repairable().is_some()
             || !self.workspace_roots_corrupt.is_empty()
+            || !self.shelves_corrupt.is_empty()
     }
 
     /// Returns `true` when `.ord/wc-state.journal` has a truncated tail frame.
@@ -179,6 +193,9 @@ impl LocalMetadataReport {
         if let Some(ref fail) = self.bisect_state_corrupt {
             items.push(format!(".ord/bisect-state.json ({})", fail.display));
         }
+        if let Some(ref fail) = self.rebase_state_corrupt {
+            items.push(format!(".ord/rebase-state ({})", fail.display));
+        }
         if let Some(fail) = self.git_export_pending.corrupt() {
             items.push(format!(".ord/git/export-pending ({})", fail.display));
         }
@@ -190,6 +207,17 @@ impl LocalMetadataReport {
                 ".ord/workspaces/{}/root ({})",
                 entry.name, entry.failure.display
             ));
+        }
+        for entry in &self.shelves_corrupt {
+            if entry.is_shelves_dir {
+                items.push(format!(".ord/shelves ({})", entry.failure.display));
+            } else {
+                items.push(format!(
+                    ".ord/shelves/{} ({})",
+                    escape(entry.file_name.as_bytes()),
+                    entry.failure.display
+                ));
+            }
         }
         if let Some(WcStateIssue::Corrupt(ref fail)) = self.wc_state_issue {
             items.push(format!(".ord/wc-state ({})", fail.display));
@@ -239,10 +267,16 @@ impl LocalMetadataReport {
         if let Some(ref fail) = self.bisect_state_corrupt {
             out.push(fail);
         }
+        if let Some(ref fail) = self.rebase_state_corrupt {
+            out.push(fail);
+        }
         if let Some(fail) = self.git_export_pending.corrupt() {
             out.push(fail);
         }
         for entry in &self.workspace_roots_corrupt {
+            out.push(&entry.failure);
+        }
+        for entry in &self.shelves_corrupt {
             out.push(&entry.failure);
         }
         out
@@ -252,7 +286,7 @@ impl LocalMetadataReport {
 /// Inspects all local metadata files under `.ord/` strictly read-only:
 /// `.ord/wc-state`, `.ord/wc-state.journal`, `.ord/wc-rev`,
 /// `.ord/checkout-pending`, `.ord/head`, `.ord/bisect-state.json`,
-/// `.ord/git/export-pending`, and `.ord/workspaces/*/root`.
+/// `.ord/rebase-state`, `.ord/git/export-pending`, and `.ord/workspaces/*/root`.
 pub(crate) fn inspect_local_metadata(repo: &Repo) -> LocalMetadataReport {
     let mut report = LocalMetadataReport::default();
 
@@ -299,6 +333,13 @@ pub(crate) fn inspect_local_metadata(repo: &Repo) -> LocalMetadataReport {
         ));
     }
 
+    if let Err(err) = pqvcs_cli_engine::commands::rebase_state::load_state_optional(repo) {
+        report.rebase_state_corrupt = Some(LocalMetadataFailure::from_error(
+            repo.workspace_dir().join("rebase-state"),
+            err,
+        ));
+    }
+
     report.git_export_pending = match git_sync::validate_marker(repo) {
         Ok(false) => MarkerStatus::Absent,
         Ok(true) => MarkerStatus::Valid,
@@ -330,6 +371,32 @@ pub(crate) fn inspect_local_metadata(repo: &Repo) -> LocalMetadataReport {
                 },
             )
             .collect();
+    }
+
+    match shelve_store::scan_shelves(repo) {
+        Ok(scan) => {
+            report.shelves_corrupt = scan
+                .damaged
+                .into_iter()
+                .map(|entry| CorruptShelfEntry {
+                    file_name: entry.file_name,
+                    is_shelves_dir: entry.is_shelves_dir,
+                    failure: LocalMetadataFailure {
+                        path: entry.path,
+                        reason: entry.reason,
+                        display: entry.display,
+                    },
+                })
+                .collect();
+        }
+        Err(err) => {
+            let dir = shelve_store::shelves_dir(repo);
+            report.shelves_corrupt.push(CorruptShelfEntry {
+                file_name: shelve_store::SHELVES_DIR.to_owned(),
+                is_shelves_dir: true,
+                failure: LocalMetadataFailure::from_error(dir, err),
+            });
+        }
     }
 
     report

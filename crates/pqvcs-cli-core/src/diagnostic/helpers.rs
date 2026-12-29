@@ -67,6 +67,15 @@ pub(super) fn format_not_conflicted(path: &str, conflicted: &[String]) -> String
     }
 }
 
+pub(super) fn is_corrupt_shelf_message(msg: &str) -> bool {
+    msg.contains("damaged shelf")
+        || msg.contains("unsupported shelf manifest")
+        || msg.contains("is not valid UTF-8")
+        || msg.contains("exceeds maximum size")
+        || msg.contains("unexpected non-file entry in shelves")
+        || msg.contains("unexpected non-directory shelves path")
+}
+
 pub(super) fn untrusted_signer_hint(key_ids: &[String]) -> String {
     match key_ids.first() {
         Some(first) if key_ids.len() == 1 => {

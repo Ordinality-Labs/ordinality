@@ -33,23 +33,25 @@ fn parses_github_reviews_decision_comments_and_graphql_threads() {
                     "reviewThreads": {
                         "nodes": [
                             {
+                                "id": "PRRT_done_1",
                                 "isResolved": true,
                                 "path": "src/z.rs",
                                 "line": 10,
                                 "comments": {
                                     "nodes": [
-                                        {"author": {"login": "alice"}, "body": "Resolved nit", "createdAt": "2026-12-20T10:01:00Z"}
+                                        {"id": "PRRC_1", "author": {"login": "alice"}, "body": "Resolved nit", "createdAt": "2026-12-20T10:01:00Z"}
                                     ]
                                 }
                             },
                             {
+                                "id": "PRRT_open_2",
                                 "isResolved": false,
                                 "path": "src/a.rs",
                                 "line": 42,
                                 "comments": {
                                     "nodes": [
-                                        {"author": {"login": "alice"}, "body": "Guard empty input", "createdAt": "2026-12-20T10:02:00Z"},
-                                        {"author": {"login": "dev"}, "body": "Will fix", "createdAt": "2026-12-20T10:03:00Z"}
+                                        {"id": "PRRC_2", "author": {"login": "alice"}, "body": "Guard empty input", "createdAt": "2026-12-20T10:02:00Z"},
+                                        {"id": "PRRC_3", "author": {"login": "dev"}, "body": "Will fix", "createdAt": "2026-12-20T10:03:00Z"}
                                     ]
                                 }
                             }
@@ -61,10 +63,14 @@ fn parses_github_reviews_decision_comments_and_graphql_threads() {
     }"#;
     let threads = parse_pr_review_threads_json(threads_json).unwrap();
     assert_eq!(threads.len(), 2);
+    assert_eq!(threads[0].id.as_deref(), Some("PRRT_open_2"));
     assert_eq!(threads[0].path, "src/a.rs");
     assert_eq!(threads[0].line, Some(42));
     assert!(!threads[0].is_resolved);
     assert_eq!(threads[0].comments.len(), 2);
+    assert_eq!(threads[0].comments[0].id.as_deref(), Some("PRRC_2"));
+    assert_eq!(threads[0].comments[1].id.as_deref(), Some("PRRC_3"));
+    assert_eq!(threads[1].id.as_deref(), Some("PRRT_done_1"));
     assert_eq!(threads[1].path, "src/z.rs");
     assert!(threads[1].is_resolved);
 
@@ -144,6 +150,7 @@ fn parses_gitlab_approvals_and_discussions_filtering_system_notes() {
             "id": "diff-1",
             "notes": [
                 {
+                    "id": 101,
                     "system": false,
                     "author": {"username": "alice"},
                     "body": "Check overflow here",
@@ -153,6 +160,7 @@ fn parses_gitlab_approvals_and_discussions_filtering_system_notes() {
                     "position": {"new_path": "src/lib.rs", "new_line": 88}
                 },
                 {
+                    "id": 102,
                     "system": false,
                     "author": {"username": "dev"},
                     "body": "Switched to checked_add",
@@ -185,11 +193,15 @@ fn parses_gitlab_approvals_and_discussions_filtering_system_notes() {
     assert_eq!(feedback.comments.len(), 1);
     assert_eq!(feedback.comments[0].author, "bob");
     assert_eq!(feedback.threads.len(), 2);
+    assert_eq!(feedback.threads[0].id.as_deref(), Some("diff-2"));
     assert_eq!(feedback.threads[0].path, "README.md");
     assert_eq!(feedback.threads[0].line, Some(5));
     assert!(feedback.threads[0].is_resolved);
+    assert_eq!(feedback.threads[1].id.as_deref(), Some("diff-1"));
     assert_eq!(feedback.threads[1].path, "src/lib.rs");
     assert_eq!(feedback.threads[1].line, Some(88));
     assert!(!feedback.threads[1].is_resolved);
     assert_eq!(feedback.threads[1].comments.len(), 2);
+    assert_eq!(feedback.threads[1].comments[0].id.as_deref(), Some("101"));
+    assert_eq!(feedback.threads[1].comments[1].id.as_deref(), Some("102"));
 }

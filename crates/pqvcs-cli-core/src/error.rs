@@ -592,6 +592,14 @@ pub enum CliError {
         /// Doctor contract exit status.
         exit_code: u8,
     },
+    /// A forge command (such as `ord pr checks --watch`) that already printed
+    /// its report and exits with a deterministic non-zero status (for example,
+    /// 1 for failing checks or 124 on watch timeout).
+    #[error("forge command exited with status {exit_code}")]
+    ForgeExit {
+        /// Deterministic non-zero exit status.
+        exit_code: u8,
+    },
     /// A signed history bundle operation (`ord bundle`) failed.
     #[error("bundle error: {0}")]
     Bundle(String),
@@ -738,6 +746,7 @@ impl CliError {
             Self::JsonUnsupported { .. } => "json_unsupported",
             Self::RehearseExit { .. } => "rehearse_exit",
             Self::DoctorExit { .. } => "doctor_exit",
+            Self::ForgeExit { .. } => "forge_exit",
             Self::Bundle(_) => "bundle_error",
         }
     }

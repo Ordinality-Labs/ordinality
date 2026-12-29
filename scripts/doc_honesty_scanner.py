@@ -47,9 +47,14 @@ PUBLIC_DOC_FILES = tuple(
     Path(p)
     for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md", "LICENSE-COMMERCIAL")
 )
-PUBLIC_HTML_FILES = (
-    Path("docs/prototypes/TryIt.html"),
-    Path("docs/prototypes/index.html"),
+PUBLIC_HTML_FILES = tuple(
+    Path(p)
+    for p in (
+        "docs/prototypes/TryIt.html", "docs/prototypes/index.html",
+        "docs/prototypes/Home.html", "docs/prototypes/HowItWorks.html",
+        "site/home.html", "site/workflow.html", "site/try.html",
+        "site/docs.html", "site/status.html", "site/layout.html", "site/404.html",
+    )
 )
 APPLIANCE_README_REL_PATH = Path("deploy/appliance/README.md")
 PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
@@ -58,7 +63,7 @@ PUBLIC_DOC_DIRS = tuple(
     for p in (
         "docs/format-spec", "docs/onramp", "docs/guides", "docs/reference", "docs/prototypes",
         "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
-        "docs/m8", "docs/m9", "actions", "deploy", "examples", "infra", "sidecars",
+        "docs/m8", "docs/m9", "actions", "deploy", "examples", "infra", "sidecars", "site",
     )
 )
 RUST_CLI_DOC_DIRS = (Path("crates/pqvcs-sign/src"),)
@@ -82,7 +87,7 @@ FIPS_RE = re.compile(r"\bFIPS\b", re.IGNORECASE)
 
 # Explicit non-compliance phrasing for CNSA 2.0.
 CNSA_NEGATION_RE = re.compile(
-    r"(?:\bneither\b[^.\n]{0,160}\b(?:represented|treated|claimed)\s+as\s+CNSA\s*2\.0\b"
+    r"(?:\bneither\b[^.\n]{0,160}\b(?:(?:represented|treated|claimed)\s+as\s+CNSA\s*2\.0|(?:is|are)\s+CNSA\s*2\.0\s+compliant)\b"
     r"|\bnot\s+(?:represented|treated|claimed)\s+as\s+CNSA\s*2\.0\b"
     r"|\bno\s+(?:FIPS(?:\s+validation)?(?:,\s*|\s+or\s+))?CNSA\s*2\.0\s+compliance(?:\s+claim)?\b"
     r"|\bdo\s+not\s+claim\b[^.\n]{0,120}\bCNSA\s*2\.0\b)",
@@ -149,10 +154,13 @@ PLATFORM_NEGATION_RE = re.compile(
 # security certifications, unshipped `forge --port` server, or shipped daemon /
 # multi-user landing service).
 UNSHIPPED_HW_KEY_RE = re.compile(r"\b(?:HSMs?|YubiKeys?|PKCS#?11|hardware-backed\s+keys?)\b", re.IGNORECASE)
+NATIVE_PKCS11_CLAIM_RE = re.compile(r"(?:\bcryptoki\b|\bnative\s+`?pkcs#?11`?\b|\bPKCS#?11\s+module\s+loading\b)", re.IGNORECASE)
+PKCS11_FEATURE_QUALIFICATION_RE = re.compile(
+    r"(?:--features\s+(?:[a-z0-9_-]+,)*pkcs11\b|\b(?:opt-in\s+)?`?pkcs11`?\s+(?:Cargo\s+)?feature\b)", re.IGNORECASE,
+)
 HW_KEY_QUALIFICATION_RE = re.compile(
-    r"(?:\bcryptoki\b|\bnative\s+PKCS#?11\b|\bPKCS#?11\s+module\s+loading\b"
-    r"|\bexternal\b[^.\n]{0,60}\b(?:helper|bridge)\b|\bPQVCS_PKCS11_HELPER\b)",
-    re.IGNORECASE,
+    r"(?:\bexternal\b[^.\n]{0,60}\b(?:helper|bridge)\b|\bPQVCS_PKCS11_HELPER\b"
+    r"|--features\s+(?:[a-z0-9_-]+,)*pkcs11\b|\b(?:opt-in\s+)?`?pkcs11`?\s+(?:Cargo\s+)?feature\b)", re.IGNORECASE,
 )
 UNQUALIFIED_CLOUD_KMS_RE = re.compile(
     r"(?:\bcloud\s+KMS\b|\b(?:awskms|gcpkms|azurekms)://|\bHTTPS\s+KMS\b)", re.IGNORECASE,
@@ -291,7 +299,7 @@ WORKFLOW_DISPATCH_EQ_RE = re.compile(
 # blocks without any honesty keyword to skip the 15+ rule regexes safely.
 HONESTY_PREFILTER_KEYWORDS = (
     "cnsa", "fips", "notarized", "macos", "silicon", "apple-darwin", "prebuilt",
-    "homebrew", "brew", "source-only", "preview", "binaries", "--port", "hsm",
+    "homebrew", "brew", "source-only", "preview", "binaries", "--port", "hsm", "cryptoki",
     "yubikey", "pkcs", "hardware-backed", "kms", "keychain", "sdk", "soc", "27001",
     "fedramp", "criteria", "daemon", "landing", "hosted", "never", "local-only",
 )
@@ -600,12 +608,14 @@ def _scan_signer_backend_claims(
     violations: list[str] = []
     has_negation = bool(CAPABILITY_NEGATION_RE.search(joined))
 
-    if UNSHIPPED_HW_KEY_RE.search(joined):
+    if NATIVE_PKCS11_CLAIM_RE.search(joined):
+        if not has_negation and not PKCS11_FEATURE_QUALIFICATION_RE.search(joined) and not in_non_goal_section:
+            lineno = _first_matching_line(block, NATIVE_PKCS11_CLAIM_RE)
+            violations.append(f"{rel_path}:{lineno}: unqualified native cryptoki PKCS#11 claim without disclosing `--features pkcs11` requirement")
+    elif UNSHIPPED_HW_KEY_RE.search(joined):
         if not has_negation and not HW_KEY_QUALIFICATION_RE.search(joined) and not in_non_goal_section:
             lineno = _first_matching_line(block, UNSHIPPED_HW_KEY_RE)
-            violations.append(
-                f"{rel_path}:{lineno}: unqualified hardware-backed key, HSM, or PKCS#11 capability claim"
-            )
+            violations.append(f"{rel_path}:{lineno}: unqualified hardware-backed key, HSM, or PKCS#11 capability claim")
 
     if UNQUALIFIED_CLOUD_KMS_RE.search(joined):
         if not has_negation and not CLOUD_KMS_QUALIFICATION_RE.search(joined) and not in_non_goal_section:
