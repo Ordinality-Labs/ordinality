@@ -19,6 +19,7 @@ pub mod sanitize;
 #[cfg(test)]
 mod sanitize_tests;
 pub mod ui;
+mod ui_conflicts;
 pub mod ui_modals;
 mod ui_pr;
 mod ui_views;
