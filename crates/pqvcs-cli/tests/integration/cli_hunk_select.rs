@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use pqvcs_cli::commands::save::{save_with_terminal_and_input_for_test, SaveArgs};
 use pqvcs_cli::commands::split::{split_with_terminal_and_input_for_test, SplitArgs};
 use pqvcs_cli::commands::squash::{squash_with_terminal_and_input_for_test, SquashArgs};
-use pqvcs_cli::commands::RunContext;
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::{
@@ -35,7 +34,7 @@ fn save_patch_selects_individual_hunks_and_undo_restores() {
         .replacen("line 10\n", "LINE TEN\n", 1);
     write(&ord, "notes.txt", edited.as_bytes());
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SaveArgs {
         message: Some("save first hunk only".to_owned()),
@@ -102,7 +101,7 @@ fn save_patch_splits_compound_hunk_and_supports_whole_file_and_path_filter() {
     write(&ord, "added.txt", b"brand new\n");
     fs::remove_file(ord.work().join("remove_me.txt")).unwrap();
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
 
     // 1. Filter to `compound.txt`, split (`s`) the compound hunk, accept first sub-hunk (`y`), skip second (`n`).
@@ -173,7 +172,7 @@ fn split_patch_splits_revision_at_hunk_boundaries_and_replays_descendants() {
     ok(ord.run_in_process(["save", "-m", "descendant"]));
 
     // Split `@--` (the "both hunks" revision; `@` is empty working copy, `@-` is "descendant").
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SplitArgs {
         revision: Some("@--".to_owned()),
@@ -236,7 +235,7 @@ fn squash_patch_moves_only_selected_hunks_and_undo_restores() {
     write(&ord, "lib.txt", edited.as_bytes());
     ok(ord.run_in_process(["save", "-m", "source"]));
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
     let args = SquashArgs {
         revision: Some("@-".to_owned()),
@@ -377,7 +376,7 @@ fn crlf_manual_hunk_edit_succeeds_across_all_five_patch_commands() {
     write(&ord, "sample.txt", base);
     ok(ord.run_in_process(["save", "-m", "base crlf"]));
 
-    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let ctx = ord.run_context();
     let key_store = KeyStore::file(ord.key_dir());
 
     // 1. `ord save -p` pressing `e` with repo-local `core.editor` saving unchanged.
@@ -567,7 +566,7 @@ fn patch_selection_honors_colocated_git_core_editor_and_defers_missing_editor() 
         env.remove("EDITOR");
         env.set("PATH", "");
         env.set("ORD_CONFIG_HOME", empty_cfg.path().as_os_str());
-        let ctx = RunContext::resolve_from(&ord_no_ed.work(), &[], None).unwrap();
+        let ctx = ord_no_ed.run_context();
         let restore_args = RestoreArgs {
             from: None,
             patch: true,
@@ -607,7 +606,7 @@ fn patch_selection_honors_colocated_git_core_editor_and_defers_missing_editor() 
     ok(ord_git.run_in_process(["save", "-m", "base"]));
     write(&ord_git, "crlf.txt", b"x\r\nY\r\n");
 
-    let ctx = RunContext::resolve_from(&ord_git.work(), &[], None).unwrap();
+    let ctx = ord_git.run_context();
     let key_store = KeyStore::file(ord_git.key_dir());
     {
         let mut env = EnvGuard::new();

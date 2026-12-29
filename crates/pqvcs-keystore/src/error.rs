@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use pqvcs_kernel::KernelError;
 
+use crate::file::DEVICE_KEY_DIR_VAR;
+
 /// Why a key file was refused: it grants group or others access (Unix).
 pub const PERMISSIONS: &str = "is accessible by group or others; allow only its owner \
                                (chmod 600 for a key file, chmod 700 for its directory)";
@@ -28,9 +30,9 @@ pub const NO_ATOMIC_CREATE: &str = "can't be created safely: this volume has no 
 /// Why a key store operation failed.
 #[derive(thiserror::Error, Debug)]
 pub enum KeyStoreError {
-    /// No `PQVCS_KEY_DIR`, and no `LOCALAPPDATA` on Windows or
-    /// `XDG_DATA_HOME`/`HOME` elsewhere.
-    #[error("no place for device keys was found; set PQVCS_KEY_DIR to a directory")]
+    /// No `ORD_KEY_DIR` (or legacy `PQVCS_KEY_DIR`), and no `LOCALAPPDATA` on
+    /// Windows or `XDG_DATA_HOME`/`HOME` elsewhere.
+    #[error("no place for device keys was found; set {DEVICE_KEY_DIR_VAR} to a directory")]
     NoLocation,
     /// A stored entry exists but can't be read.
     #[error("key entry {entry} can't be read: {source}")]
