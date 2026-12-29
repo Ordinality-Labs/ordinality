@@ -16,6 +16,7 @@ use super::integrate::{
     format_conflict_summary, format_dry_run_conflicts, load_change, load_current_view,
     resolve_revisions, rev_prefix, select_before_tree,
 };
+use super::merge::resolve_active_base;
 use super::save::{
     attached_sync_point_branch, branch_to_move, id_prefix, print_snapshot_warnings, write_stdout,
 };
@@ -310,32 +311,6 @@ fn revert_dry_run(args: &RevertArgs, ctx: &RunContext) -> Result<(), CliError> {
     })
 }
 
-fn resolve_revert_base(
-    store: &dyn ObjectStore,
-    active_wc: &ObjectId,
-    wc_change: &Change,
-) -> Result<ObjectId, CliError> {
-    let parent_tree = match wc_change.parents.first() {
-        Some(p) => Some(load_change(store, p)?.tree),
-        None => None,
-    };
-    let wc_clean = wc_change.description.is_empty()
-        && wc_change.parents.len() == 1
-        && match &parent_tree {
-            Some(tree) => wc_change.tree == *tree,
-            None => wc_change.tree == empty_tree_id(store)?,
-        };
-    if wc_clean {
-        Ok(wc_change
-            .parents
-            .first()
-            .cloned()
-            .unwrap_or_else(|| active_wc.clone()))
-    } else {
-        Ok(active_wc.clone())
-    }
-}
-
 fn compute_inverse_tree(
     store: &dyn ObjectStore,
     cache: &mut TreeCache<'_>,
@@ -472,7 +447,7 @@ fn compute_revert(
         });
     }
 
-    let base_id = resolve_revert_base(store, &active_wc, &wc_change)?;
+    let base_id = resolve_active_base(store, &active_wc, &wc_change)?;
     let base_change = load_change(store, &base_id)?;
     ensure_no_existing_conflicts(
         &mut cache,

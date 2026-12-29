@@ -183,3 +183,40 @@ fn hfs_repository_alias_detects_control_bytes_unicode_folding_and_format_chars()
         );
     }
 }
+
+#[test]
+fn any_repository_alias_reexport_covers_all_alias_classes() {
+    for alias in [
+        ".ord",
+        ".git",
+        ".ORD",
+        ".GIT",
+        ".g\u{200c}it",
+        ".o\u{feff}rd",
+        ".g\u{0131}t",
+        ".git.",
+        ".ord ",
+        ".git:$DATA",
+        "ORD~1",
+        "GIT~1",
+    ] {
+        assert!(
+            is_any_repository_alias(alias.as_bytes()),
+            "expected unified repository alias match for {alias:?}"
+        );
+    }
+    for ordinary in [
+        b"README.md".as_slice(),
+        b".gitignore",
+        b".ordignore",
+        b"git",
+        b"ord",
+        b"ORD~",
+        b".g\xffit",
+    ] {
+        assert!(
+            !is_any_repository_alias(ordinary),
+            "expected non-alias for {ordinary:?}"
+        );
+    }
+}

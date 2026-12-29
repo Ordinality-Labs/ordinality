@@ -105,6 +105,22 @@ impl PackIndexSnapshot {
     pub fn lookup_uncompressed_len(&self, id: &ObjectId) -> Result<Option<u32>, KernelError> {
         Ok(self.merged.lookup_uncompressed_len(id))
     }
+
+    /// Returns every object ID in `reachable` that appears in at least one pack
+    /// listed in `superseded_pack_paths` and does not appear in any pack listed
+    /// in `retained_pack_paths`.
+    pub fn reachable_objects_exclusive_to_packs(
+        &self,
+        superseded_pack_paths: &HashSet<&Path>,
+        retained_pack_paths: &HashSet<&Path>,
+        reachable: &HashSet<ObjectId>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        self.merged.reachable_objects_exclusive_to_packs(
+            superseded_pack_paths,
+            retained_pack_paths,
+            reachable,
+        )
+    }
 }
 
 /// Validated read snapshot of published pack indexes bound to a [`PackCache`].
