@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 
 use clap::{Command as ClapCommand, CommandFactory, FromArgMatches};
 
@@ -182,6 +182,7 @@ fn shallow_root_and_scoped_key_errors_match_full_cli_byte_for_byte() {
 #[cfg(unix)]
 #[test]
 fn non_utf8_flag_tokens_match_full_cli_error_output() {
+    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
     let bad_flag = OsStr::from_bytes(b"--\xff").to_os_string();
