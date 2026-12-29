@@ -505,7 +505,7 @@ def resolve_ord_binary(repo_root: str | os.PathLike[str], ord_bin: str | None = 
     if ord_bin:
         return ord_bin
     root = os.fspath(repo_root)
-    for rel in ("target/debug/ord", "target/debug/ord.exe", "target/release/ord", "target/release/ord.exe"):
+    for rel in ("target/release/ord", "target/release/ord.exe", "target/debug/ord", "target/debug/ord.exe"):
         candidate = os.path.join(root, rel)
         if os.path.isfile(candidate):
             return candidate
@@ -514,6 +514,9 @@ def resolve_ord_binary(repo_root: str | os.PathLike[str], ord_bin: str | None = 
 
 def collect_ord_cli(repo_root: str | os.PathLike[str], ord_bin: str | None = None) -> dict[str, Any]:
     return _import_support().collect_ord_cli(repo_root, ord_bin, resolve_ord_fn=resolve_ord_binary, cleanup_procs_fn=_cleanup_procs)
+
+
+_DEFAULT_COLLECT_ORD_CLI = collect_ord_cli
 
 
 def validate_snapshot(
@@ -573,7 +576,9 @@ def build_snapshot(
     root = os.fspath(repo_root)
     index_rel_dirs = tuple(rel_dir for _, rel_dir in SNAPSHOT_INDEX_DIRS)
     log_args, ls_args = ("log", "-n", str(commit_limit), "--oneline"), ("ls-files", "-z", "--", *index_rel_dirs)
-    status_proc = log_proc = ls_proc = None
+    status_proc = log_proc = ls_proc = ord_version_proc = ord_status_proc = None
+    ord_binary: str | None = None
+    ord_started = False
     try:
         if collect_git_state is _DEFAULT_COLLECT_GIT_STATE:
             status_proc = _start_git(root, "status", "--porcelain=v2", "--branch")
@@ -584,6 +589,11 @@ def build_snapshot(
                 ls_proc = _start_git(root, *ls_args)
             except OSError:
                 ls_proc = None
+        if collect_ord_cli is _DEFAULT_COLLECT_ORD_CLI:
+            ord_binary, ord_version_proc, ord_status_proc = _import_support().start_ord_cli(
+                root, ord_bin, resolve_ord_fn=resolve_ord_binary, cleanup_procs_fn=_cleanup_procs
+            )
+            ord_started = True
         crates = parse_workspace_crates(root)
         doc_hashes = collect_doc_hashes(root)
         top_docs = _collect_top_docs(root)
@@ -592,7 +602,11 @@ def build_snapshot(
             if check_doc_drift
             else []
         )
-        ord_cli = collect_ord_cli(root, ord_bin=ord_bin)
+        ord_cli = (
+            _import_support().finish_ord_cli(root, ord_binary, ord_version_proc, ord_status_proc, cleanup_procs_fn=_cleanup_procs)
+            if ord_started
+            else collect_ord_cli(root, ord_bin=ord_bin)
+        )
         import datetime
         import json
 
@@ -625,7 +639,7 @@ def build_snapshot(
         if dir_indexes is None:
             dir_indexes = _index_directories(root, index_rel_dirs, include_sample=not compact)
     finally:
-        _cleanup_procs(status_proc, log_proc, ls_proc)
+        _cleanup_procs(status_proc, log_proc, ls_proc, ord_version_proc, ord_status_proc)
 
     payload: dict[str, Any] = {
         "schema": SNAPSHOT_SCHEMA, "collectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
