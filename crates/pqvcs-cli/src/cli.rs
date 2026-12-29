@@ -18,6 +18,9 @@ mod complete;
 #[cfg(test)]
 mod complete_tests;
 mod dispatch;
+mod early_error;
+#[cfg(test)]
+mod early_error_tests;
 mod fast_path;
 #[cfg(test)]
 mod fast_path_tests;
@@ -65,6 +68,7 @@ use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
+use crate::commands::fix::{self, FixArgs};
 use crate::commands::gc::{self, GcArgs};
 use crate::commands::git::{self, CloneArgs, GitCommand, PullArgs};
 use crate::commands::hosted::{self, HostedCommand};
@@ -240,6 +244,8 @@ enum Command {
     Squash(SquashArgs),
     /// Conservatively fold unambiguous hunks into their originating ancestor revisions.
     Absorb(AbsorbArgs),
+    /// Format matching files across mutable revisions in one signed operation.
+    Fix(FixArgs),
     /// Partition a revision into two sequential revisions by path.
     Split(SplitArgs),
     /// Remove revisions from the active history and reparent their children.
@@ -504,6 +510,7 @@ fn run_with_sinks(
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),
         Command::Absorb(a) => absorb::absorb(a, &ctx),
+        Command::Fix(a) => fix::fix(a, &ctx),
         Command::Split(a) => split::split(a, &ctx),
         Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),

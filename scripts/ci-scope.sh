@@ -145,7 +145,7 @@ classify_paths() {
         esac
         case "$path" in
             scripts/automation/*.md) ;;
-            scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_workflow_diff.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|docs/.ignore|scripts/.ignore|.github/badges/.ignore|crates/pqvcs-kernel/vectors/.ignore|.spannercgignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/config.toml|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|README.md|docs/README.md|docs/reference/cli-commands.md)
+            scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|Dockerfile|deploy/appliance/*|deploy/helm/*|rust-toolchain.toml|.githooks/*|scripts/check.sh|scripts/check.ps1|.config/linux-shard-weights.json|.config/windows-shard-weights.json|.config/nextest.toml|.config/nextest-archive-bins.txt|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_workflow_diff.py|scripts/sccache-probe.sh|scripts/sccache-probe.ps1|scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/rust_lexer.py|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/fetch-release-binary.sh|scripts/repro-record.ps1|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|packaging/homebrew/*|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|scripts/stitch_loop_sync.py|.mergify.yml|.github/workflows/*|.github/ISSUE_TEMPLATE.md|.github/codeql/codeql-config.yml|.github/hooks/entire.json|.agents/hooks.json|.claude/settings.json|.factory/settings.json|.cursor/hooks.json|.ignore|docs/.ignore|scripts/.ignore|.github/badges/.ignore|crates/pqvcs-kernel/vectors/.ignore|.spannercgignore|infra/pulumi/esc/ordinality-dev.yaml|actions/fetch-preview-binary.sh|actions/sign/action.yml|actions/sign/README.md|actions/verify-proof/action.yml|actions/verify-proof/README.md|docs/onramp/README.md|examples/ci/sign-release.yml|examples/ci/verify-proofs.yml|actions/setup-rust-toolchain/action.yml|actions/setup-ci-tools/action.yml|actions/cargo-registry-cache/action.yml|actions/restore-aws-lc-prefix/action.yml|actions/configure-windows-lld-link/action.yml|actions/export-gha-cache-env/*|.cargo/config.toml|Cargo.toml|book.toml|AGENTS.md|CLAUDE.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|.entire/stream-guide.md|.entire/agent-guide.md|docs/agent-context/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/*|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|README.md|docs/README.md|docs/reference/cli-commands.md)
                 automation=true
                 path_automation=true
                 ;;
@@ -233,7 +233,7 @@ classify_paths() {
                     sentry_sidecar=true ;;
                 scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py) ;;
                 .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|.githooks/*|.gitleaks.toml|book.toml|docs/*|site/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|deploy/appliance/*|deploy/helm/*|editors/vscode/*|sidecars/license-portal/*|sidecars/ord-tui/*|packaging/homebrew/*|pyproject.toml|Dockerfile|.dockerignore|.devcontainer/*|scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|scripts/m8_lab/*|LICENSE*|NOTICE|.gitignore|.gitattributes|.ignore|scripts/.ignore|.spannercgignore|.mergify.yml|\
-                scripts/__init__.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_workflow_diff.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/fetch-release-binary.sh|scripts/install-hooks.*|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/onramp-action-test.sh|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|scripts/sccache-probe.sh|scripts/stitch_loop_sync.py|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|\
+                scripts/__init__.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_workflow_diff.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/fetch-release-binary.sh|scripts/install-hooks.*|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/onramp-action-test.sh|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|scripts/sccache-probe.sh|scripts/stitch_loop_sync.py|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
                 scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py|scripts/verifier-admission-checkpoint.*|\
                 examples/ci/*|examples/parallel-agents-demo/*|actions/compare-repro-records/*|actions/fetch-preview-binary.sh|actions/sign/*|actions/verify-proof/*|deny.toml|supply-chain/*) ;;
@@ -262,15 +262,15 @@ classify_paths() {
             actions/sign/*|actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml) action_cold=true ;;
         esac
         case "$path" in sidecars/sentry-telemetry/*|rust-toolchain.toml|.github/workflows/check.yml) sentry_sidecar=true ;; esac
-        case "$path" in crates/pqvcs-cli/tests/*|crates/pqvcs-cli/benches/*|crates/pqvcs-cli/examples/*) ;; sidecars/ord-tui/*|crates/pqvcs-cli/*|rust-toolchain.toml|.github/workflows/check.yml) ord_tui=true ;; esac
+        case "$path" in crates/pqvcs-cli/tests/*|crates/pqvcs-cli/benches/*|crates/pqvcs-cli/examples/*) ;; sidecars/ord-tui/*|crates/pqvcs-cli/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml) ord_tui=true ;; esac
         case "$path" in
             crates/pqvcs-cli-test-support/*) ;;
-            editors/vscode/*|rust-toolchain.toml|.github/workflows/check.yml) vscode_extension=true ;;
+            editors/vscode/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml) vscode_extension=true ;;
             crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then vscode_extension=true; fi ;;
         esac
         case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
         case "$path" in
-            deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.lock|.github/workflows/check.yml|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
+            deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
         esac
 
         local crate_names=""
@@ -706,10 +706,15 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
     fi
 
     if [[ "$can_diff" == true ]]; then
+        is_shallow=false
+        if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
+            is_shallow=true
+        fi
+
         if [[ "${EVENT_NAME:-}" == "pull_request" ]]; then
             changed="$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" 2>/dev/null || true)"
         else
-            if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            if [[ "$is_shallow" != true ]] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
                 if git remote get-url origin >/dev/null 2>&1; then
                     git fetch --no-tags --filter=blob:none origin "$BASE_SHA" >/dev/null 2>&1 || true
                 fi
@@ -717,7 +722,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
             if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
                 if git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA" 2>/dev/null; then
                     changed="$(git diff --name-only --no-renames "$BASE_SHA..$HEAD_SHA" 2>/dev/null || true)"
-                elif [[ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" != "true" ]]; then
+                elif [[ "$is_shallow" != true ]]; then
                     can_diff=false
                 fi
             fi
@@ -727,6 +732,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         # Ask GitHub for the comparison between the event's exact base and head commits;
         # unlike the pull-request files endpoint, this cannot drift to a newer head on rerun.
         compare_truncated=false
+        compare_failed=false
         if [[ "$can_diff" == true && -z "$changed" ]]; then
             if [[ -n "$repo" ]] && command -v gh >/dev/null 2>&1; then
                 if [[ "${EVENT_NAME:-}" == "push" ]]; then
@@ -734,20 +740,26 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
                 else
                     compare_jq='.files[] | [(.filename // ""), (.previous_filename // "")] | @tsv'
                 fi
-                if api_rows="$(gh api "repos/${repo}/compare/${BASE_SHA}...${HEAD_SHA}" --jq "$compare_jq" 2>/dev/null)" && [[ -n "$api_rows" ]]; then
-                    file_count="$(printf '%s\n' "$api_rows" | grep -c . || true)"
-                    # The compare endpoint truncates its file list at 300 entries.
-                    # Fall back to an on-demand treeless git fetch when the ceiling is reached.
-                    if [[ "$file_count" -gt 0 && "$file_count" -lt 300 ]]; then
-                        changed="$(printf '%s\n' "$api_rows" | tr '\t' '\n')"
-                    elif [[ "$file_count" -ge 300 ]]; then
-                        compare_truncated=true
+                if api_rows="$(gh api "repos/${repo}/compare/${BASE_SHA}...${HEAD_SHA}" --jq "$compare_jq" 2>/dev/null)"; then
+                    if [[ -n "$api_rows" ]]; then
+                        file_count="$(printf '%s\n' "$api_rows" | grep -c . || true)"
+                        # The compare endpoint truncates its file list at 300 entries.
+                        # Fall back to an on-demand treeless git fetch when the ceiling is reached.
+                        if [[ "$file_count" -gt 0 && "$file_count" -lt 300 ]]; then
+                            changed="$(printf '%s\n' "$api_rows" | tr '\t' '\n')"
+                        elif [[ "$file_count" -ge 300 ]]; then
+                            compare_truncated=true
+                        fi
                     fi
+                else
+                    compare_failed=true
                 fi
+            else
+                compare_failed=true
             fi
         fi
 
-        if [[ "$can_diff" == true && -z "$changed" && "$compare_truncated" == true ]]; then
+        if [[ "$can_diff" == true && -z "$changed" && ( "$compare_truncated" == true || ( "$is_shallow" == true && "$compare_failed" == true ) ) ]]; then
             changed="$(fetch_treeless_diff "$BASE_SHA" "$HEAD_SHA" "${EVENT_NAME:-}" || true)"
         fi
     fi
@@ -842,6 +854,8 @@ if [[ "$mode" == "check" ]]; then
                 if graph_out="$(printf '%s\n' "$changed" | "$py_bin" "$graph_helper" "${graph_args[@]}" 2>/dev/null)"; then
                     parsed_fault=""; parsed_no_default=""; parsed_e5=""; parsed_doctest=""
                     parsed_sign_action=""; parsed_verify_proof_action=""
+                    parsed_ord_tui=""; parsed_vscode_extension=""
+                    parsed_appliance_container=""
                     while IFS='=' read -r k v; do
                         v="${v%$'\r'}"
                         case "$k" in
@@ -851,6 +865,9 @@ if [[ "$mode" == "check" ]]; then
                             doctest) parsed_doctest="$v" ;;
                             sign_action) parsed_sign_action="$v" ;;
                             verify_proof_action) parsed_verify_proof_action="$v" ;;
+                            ord_tui) parsed_ord_tui="$v" ;;
+                            vscode_extension) parsed_vscode_extension="$v" ;;
+                            appliance_container) parsed_appliance_container="$v" ;;
                         esac
                     done <<< "$graph_out"
                     if [[ ( "$parsed_fault" == "true" || "$parsed_fault" == "false" ) &&
@@ -858,11 +875,17 @@ if [[ "$mode" == "check" ]]; then
                           ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) &&
                           ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) &&
                           ( "$parsed_sign_action" == "true" || "$parsed_sign_action" == "false" ) &&
-                          ( "$parsed_verify_proof_action" == "true" || "$parsed_verify_proof_action" == "false" ) ]]; then
+                          ( "$parsed_verify_proof_action" == "true" || "$parsed_verify_proof_action" == "false" ) &&
+                          ( "$parsed_ord_tui" == "true" || "$parsed_ord_tui" == "false" ) &&
+                          ( "$parsed_vscode_extension" == "true" || "$parsed_vscode_extension" == "false" ) &&
+                          ( "$parsed_appliance_container" == "true" || "$parsed_appliance_container" == "false" ) ]]; then
                         fault="$parsed_fault"; no_default="$parsed_no_default"
                         e5="$parsed_e5"; doctest="$parsed_doctest"
                         [[ "$parsed_sign_action" == "true" ]] && sign_action=true
                         [[ "$parsed_verify_proof_action" == "true" ]] && verify_proof_action=true
+                        [[ "$parsed_ord_tui" == "true" ]] && ord_tui=true
+                        [[ "$parsed_vscode_extension" == "true" ]] && vscode_extension=true
+                        [[ "$parsed_appliance_container" == "true" ]] && appliance_container=true
                         graph_scoped=true
                     fi
                 fi
@@ -870,6 +893,7 @@ if [[ "$mode" == "check" ]]; then
         fi
         if [[ "$graph_scoped" != true ]]; then
             sign_action=true; verify_proof_action=true; action_cold=true
+            ord_tui=true; vscode_extension=true; appliance_container=true
         fi
     fi
     [[ "$force_e5" == true ]] && e5=true

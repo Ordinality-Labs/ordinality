@@ -243,7 +243,9 @@ where
 {
     #[cfg(target_os = "linux")]
     {
-        if super::super::sync::same_filesystem(repo.dir(), git.common_dir()) {
+        if super::super::sync::same_filesystem(repo.dir(), git.common_dir())
+            && (!has_hook || super::super::sync::same_filesystem(repo.dir(), repo.workspace_dir()))
+        {
             let has_git_objects = writer.as_ref().is_some_and(LooseWriter::has_pending_work);
             let has_extra = has_git_objects || has_hook;
             let used_syncfs = batch.finish_with_same_mount_publish(has_extra, || {

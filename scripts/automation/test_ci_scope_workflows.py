@@ -342,9 +342,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("automation: ${{ steps.scope.outputs.automation }}", scope_body)
         self.assertIn("automation_modules: ${{ steps.scope.outputs.automation_modules }}", scope_body)
         self.assertIn("m8_lab: ${{ steps.scope.outputs.m8_lab }}", scope_body)
-        self.assertIn("fetch-depth: 0", scope_body)
+        self.assertIn("fetch-depth: 1", scope_body)
         self.assertIn("filter: blob:none", scope_body)
-        self.assertNotIn("fetch-depth: 1", scope_body)
+        self.assertNotIn("fetch-depth: 0", scope_body)
         self.assertNotIn(
             "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}",
             scope_body,
@@ -608,7 +608,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn('echo "::add-mask::$key"', sign_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_body)
         self.assertIn('"$pqvcs_sign_bin" keygen --profile default --out "$keygen_file"', sign_body)
-        self.assertIn("PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign", sign_body)
+        self.assertIn("PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release/pqvcs-sign", sign_body)
         self.assertIn("bash scripts/onramp-action-test.sh default", sign_body)
         self.assertIn("bash scripts/onramp-action-test.sh strict", sign_body)
         self.assertNotIn("cargo run", sign_body)
@@ -656,9 +656,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             if line.strip()
         }
         self.assertEqual(perm_lines, {"actions: read", "contents: read"})
-        self.assertIn("fetch-depth: 0", job_body)
+        self.assertIn("fetch-depth: 1", job_body)
         self.assertIn("filter: blob:none", job_body)
-        self.assertNotIn("fetch-depth: 1", job_body)
+        self.assertNotIn("fetch-depth: 0", job_body)
 
         step_match = re.search(
             r"^      - name: Classify changed paths\n(.*?)(?=^      - |\Z)",

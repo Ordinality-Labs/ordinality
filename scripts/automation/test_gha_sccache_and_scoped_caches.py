@@ -445,7 +445,7 @@ cat "{caches_file.as_posix()}"
         check_sh = CHECK_SH.read_text(encoding="utf-8")
         self.assertNotIn("prune_nextest_archive.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
         self.assertIn("load_ci_archive_target_args", check_sh)
@@ -478,7 +478,8 @@ cat "{caches_file.as_posix()}"
                 "pqvcs-server-ops-core", "pqvcs-server-ops-workflows", "pqvcs-server-proofs",
                 "pqvcs-server-proofs-aux", "pqvcs-server-proofs-change", "pqvcs-server-proofs-core",
                 "pqvcs-server-proofs-custody", "pqvcs-server-proofs-witness",
-                "pqvcs-server-qualification", "pqvcs-unrelated",
+                "pqvcs-server-qualification", "pqvcs-m8-production-service",
+                "pqvcs-hosted-service", "pqvcs-unrelated",
             ]
             members_toml = ", ".join(f'"crates/{m}"' for m in members)
             (ws / "Cargo.toml").write_text(
