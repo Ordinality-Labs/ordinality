@@ -506,7 +506,10 @@ fn parse_packet<'a>(value: &'a Value) -> Result<M5HandoffPacket<'a>, AdapterErro
     })
 }
 
-fn verify_m5_handoff_capability_value(
+/// Evaluates one already-parsed M5 handoff packet value against exact
+/// externally supplied freeze object IDs, returning the build/evidence
+/// capability input derived from that validated packet.
+pub fn verify_m5_handoff_capability_value(
     value: &Value,
     commit: &str,
     tree: &str,
@@ -516,8 +519,9 @@ fn verify_m5_handoff_capability_value(
         .map_err(AdapterError::M5Handoff)
 }
 
-#[cfg(test)]
-fn verify_m5_handoff_packet_value(
+/// Evaluates one already-parsed M5 handoff packet value against exact
+/// externally supplied freeze object IDs.
+pub fn verify_m5_handoff_packet_value(
     value: &Value,
     commit: &str,
     tree: &str,
