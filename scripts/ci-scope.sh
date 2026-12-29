@@ -215,17 +215,17 @@ classify_paths() {
                 docs/m7/wire-vectors/README.md) ;;
                 docs/m4/operations-guide.md)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
-                scripts/check.sh|scripts/cargo-tee-active-units.sh)
+                scripts/check.sh)
                     linux_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
                 docs/onramp/format.md|docs/onramp/schemas/*|docs/format-spec/*|docs/m2/format.md|docs/m3/format.md|docs/m4/approved-wire-table.json|docs/m4/standalone-format/*.json|docs/m5/demo_contract.py|docs/harness_common.py|docs/m6/local_baseline.py|docs/m7/wire-tables.json|docs/m7/wire-vectors/*|docs/m7/roster-transition-vectors/*|docs/m9/schemas/*)
                     linux_rust=true; path_rust=true; path_local_rust=true ;;
-                scripts/cargo-env.sh|.config/linux-shard-weights.json|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py)
+                scripts/cargo-env.sh|scripts/cargo-tee-active-units.sh|.config/linux-shard-weights.json|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py)
                     linux_rust=true; path_rust=true; rust_compile=true ;;
                 scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|.config/nextest-archive-bins.txt)
                     linux_rust=true; windows_rust=true; macos_rust=true; macos_specific=true; path_rust=true; rust_compile=true ;;
-                scripts/check.ps1|scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py)
+                scripts/check.ps1)
                     windows_rust=true; path_rust=true; path_local_rust=true; rust_compile=true ;;
-                scripts/sccache-probe.ps1|.config/windows-shard-weights.json|actions/configure-windows-lld-link/action.yml)
+                scripts/cargo-tee-active-units.cmd|scripts/cargo_tee_active_units.py|scripts/sccache-probe.ps1|.config/windows-shard-weights.json|actions/configure-windows-lld-link/action.yml)
                     windows_rust=true; path_rust=true; rust_compile=true ;;
                 .config/nextest.toml|scripts/generate-firewall-graph.py|scripts/generate_firewall_graph.py|actions/cargo-registry-cache/*|actions/export-gha-cache-env/*|actions/restore-aws-lc-prefix/*|actions/setup-ci-tools/*|actions/setup-rust-toolchain/*)
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; rust_compile=true ;;
