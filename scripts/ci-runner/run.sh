@@ -14,6 +14,7 @@
 set -euo pipefail
 once= build_only= warm_cache= if_stale=
 wait_timeout_arg=
+wait_timeout_set=
 usage() {
   echo "usage: $0 [--once] [--build-only | --warm-cache [--if-stale]] [--wait-timeout SECS]" >&2
   exit 2
@@ -27,10 +28,12 @@ while [[ $# -gt 0 ]]; do
     --wait-timeout)
       [[ $# -ge 2 ]] || usage
       wait_timeout_arg="$2"
+      wait_timeout_set=1
       shift 2
       ;;
     --wait-timeout=*)
       wait_timeout_arg="${1#--wait-timeout=}"
+      wait_timeout_set=1
       shift
       ;;
     *) usage ;;
@@ -44,16 +47,25 @@ if [[ -n "$warm_cache" && ( -n "$once$build_only" || "${ORD_CACHE:-1}" = 0 ) ]];
   echo "--warm-cache requires caching enabled and no other flags" >&2
   exit 2
 fi
-warm_wait_timeout="${wait_timeout_arg:-${ORD_WARM_WAIT_TIMEOUT:-300}}"
-refresh_wait_timeout="${wait_timeout_arg:-${ORD_CACHE_REFRESH_WAIT_TIMEOUT:-60}}"
+if [[ -n "$wait_timeout_set" ]]; then
+  warm_wait_timeout="$wait_timeout_arg"
+  refresh_wait_timeout="$wait_timeout_arg"
+else
+  warm_wait_timeout="${ORD_WARM_WAIT_TIMEOUT:-300}"
+  refresh_wait_timeout="${ORD_CACHE_REFRESH_WAIT_TIMEOUT:-60}"
+fi
 refresh_check_interval="${ORD_REFRESH_CHECK_INTERVAL:-5}"
 main_poll_interval="${ORD_MAIN_POLL_INTERVAL:-60}"
-for timeout_val in "$warm_wait_timeout" "$refresh_wait_timeout" "$main_poll_interval"; do
-  if [[ ! "$timeout_val" =~ ^[0-9]+$ ]]; then
-    echo "timeout/interval must be a non-negative integer: $timeout_val" >&2
+for timeout_val in "$warm_wait_timeout" "$refresh_wait_timeout"; do
+  if [[ ! "$timeout_val" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "wait timeout must be a non-negative number: $timeout_val" >&2
     exit 2
   fi
 done
+if [[ ! "$main_poll_interval" =~ ^[0-9]+$ ]]; then
+  echo "main poll interval must be a non-negative integer: $main_poll_interval" >&2
+  exit 2
+fi
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="${ORD_REPO:-}"
@@ -153,7 +165,7 @@ cache_is_stale() {
 
 flock_x_bounded() {
   local fd="$1" timeout="$2"
-  if [[ "$timeout" -eq 0 ]]; then
+  if [[ "$timeout" =~ ^0+(\.0+)?$ ]]; then
     flock -xn "$fd"
   else
     flock -x -w "$timeout" "$fd"
