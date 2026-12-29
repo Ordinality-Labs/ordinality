@@ -14,8 +14,8 @@
 > as described in `SECURITY.md`.
 >
 > **Questions and preview feedback:** For general usage questions or evaluation
-> feedback, use `SUPPORT.md` or
-> [GitHub Discussions](https://github.com/Ordinality-Labs/ordinality/discussions).
+> feedback, see [SUPPORT.md](https://github.com/Ordinality-Labs/ordinality/blob/main/SUPPORT.md) or
+> [GitHub Issues](https://github.com/Ordinality-Labs/ordinality/issues/new/choose).
 
 ## Summary
 
