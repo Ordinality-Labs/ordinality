@@ -1212,6 +1212,19 @@ jobs:
             find "$canary_dir" -mindepth 1 >&2
             exit 1
           fi
+      - name: Run tutorial doc smoke test (with ORD_KEY_DIR canary)
+        shell: bash
+        run: |
+          set -euo pipefail
+          canary_dir="$(mktemp -d "${TMPDIR:-/tmp}/ord-key-canary.XXXXXX")"
+          trap 'rm -rf "$canary_dir"' EXIT
+          chmod 700 "$canary_dir"
+          ORD_KEY_DIR="$canary_dir" bash scripts/tutorial-doc-smoke.sh --ord "$ORD_BIN"
+          if [[ -n "$(find "$canary_dir" -mindepth 1 -print -quit)" ]]; then
+            echo "error: scripts/tutorial-doc-smoke.sh leaked files into inherited ORD_KEY_DIR:" >&2
+            find "$canary_dir" -mindepth 1 >&2
+            exit 1
+          fi
       - name: Run parallel agents demo (with ORD_KEY_DIR canary)
         shell: bash
         run: |
@@ -5094,7 +5107,7 @@ jobs:
   macos_clippy:
     name: check (macos clippy)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -5688,10 +5701,10 @@ jobs:
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
-                  "$MACOS_CLIPPY_RESULT" == "success" &&
+                  ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
-              echo "macOS clippy passed; build, shard, and secondary lanes skipped on non-full-ci pull request."
+              echo "macOS checks skipped on non-full-ci, non-macos-specific pull request."
               exit 0
             fi
             echo "Non-full-ci pull request had unexpected macOS job result."

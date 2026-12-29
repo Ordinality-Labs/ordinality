@@ -103,7 +103,7 @@ CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "windows_pr_core_shard": ("windows_rust",),
     "windows": None,
     "macos_build": ("macos_rust", "macos_specific"),
-    "macos_clippy": ("macos_rust",),
+    "macos_clippy": ("macos_rust", "macos_specific"),
     "macos_secondary": ("macos_specific", "macos_fault", "macos_no_default"),
     "macos_shard": ("macos_rust", "macos_specific"),
     "macos": None,
