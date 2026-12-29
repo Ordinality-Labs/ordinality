@@ -3,11 +3,12 @@
 //! Checks small signed histories against the real Git object store, refs and
 //! porcelain, using the signed View, immutable Trees and working bytes as inputs.
 
+mod state_codec;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
-use std::sync::OnceLock;
 
 use pqvcs_cli::git::objects::{parse_tree, tree_body, GitTreeEntry, LooseWriter};
 use pqvcs_cli::keys::device_signer;
@@ -31,9 +32,11 @@ use proptest::prelude::*;
 
 use pqvcs_cli_test_support::git::{
     cat_file_batch, git_ok, ok_ord_in_process, read_loose_objects_in_process,
-    read_refs_in_process_or_git, sync_records, RepoTemplate,
+    read_refs_in_process_or_git, sync_records,
 };
 use pqvcs_cli_test_support::{self as common, load, OrdHarness};
+
+use self::state_codec::ExportTemplates;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const MAIN: &str = "refs/heads/main";
@@ -898,41 +901,6 @@ fn build_synced_template_state(ord: &OrdHarness, seeded: bool) -> OracleState {
     oracle.check("initial sync");
     write_static_fixtures(ord);
     oracle.into_state()
-}
-
-struct ExportTemplates {
-    unseeded: (RepoTemplate, OracleState),
-    seeded: OnceLock<(RepoTemplate, OracleState)>,
-}
-
-impl ExportTemplates {
-    fn new() -> Self {
-        let mut state = None;
-        let repo = RepoTemplate::new("git-export-template-unseeded", |ord| {
-            state = Some(build_synced_template_state(ord, false));
-        });
-        Self {
-            unseeded: (repo, state.expect("unseeded template state")),
-            seeded: OnceLock::new(),
-        }
-    }
-
-    fn instantiate(&self, seeded: bool) -> (OrdHarness, OracleState) {
-        let (template, state) = if seeded {
-            self.seeded.get_or_init(|| {
-                let mut seeded_state = None;
-                let seeded_repo = RepoTemplate::sharing_keys(
-                    "git-export-template-seeded",
-                    self.unseeded.0.ord(),
-                    |ord| seeded_state = Some(build_synced_template_state(ord, true)),
-                );
-                (seeded_repo, seeded_state.expect("seeded template state"))
-            })
-        } else {
-            &self.unseeded
-        };
-        (template.instantiate("git-export"), state.clone())
-    }
 }
 
 /// Runs one case in `ord` starting from a pre-synced template with static
