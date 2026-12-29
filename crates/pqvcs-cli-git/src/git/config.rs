@@ -12,7 +12,8 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::binary::{Git, Unavailable};
 use super::MAX_GIT_CONFIG_BYTES;
-use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::repo::{normalization_probe, Repo};
+use pqvcs_cli_core::wc::portable::Normalization;
 use pqvcs_cli_core::CliError;
 
 mod cache_codec;
@@ -72,6 +73,8 @@ pub struct GitConfig {
     pub symlinks: bool,
     /// Whether Git treats paths as case-insensitive.
     pub ignorecase: bool,
+    /// Unicode normalization rule probed on the Git common directory.
+    pub normalization: Normalization,
     /// The configured commit identity name, if set.
     pub name: Option<Vec<u8>>,
     /// The configured commit identity email, if set.
@@ -341,6 +344,7 @@ fn probe_uncached_with_binary(
     );
     config.attributes_file_exists = attributes_file_exists;
     config.info_attributes_exists = info_attributes_exists;
+    config.normalization = probe_ref_normalization(git.common_dir(), config.ref_storage);
     super::colocate::validate_supported_layout(&config)?;
     Ok(ProbedConfig {
         cache: Cache {
@@ -452,8 +456,16 @@ fn read_uncached_for(git: &Git, repo: Option<&Repo>) -> Result<GitConfig, CliErr
         .is_some_and(|file| stat_key(&git.work_tree().join(file)).is_ok());
     config.info_attributes_exists =
         stat_key(&git.common_dir().join("info").join("attributes")).is_ok();
+    config.normalization = probe_ref_normalization(git.common_dir(), config.ref_storage);
     super::colocate::validate_supported_layout(&config)?;
     Ok(config)
+}
+
+fn probe_ref_normalization(common_dir: &Path, ref_storage: RefStorage) -> Normalization {
+    if !matches!(ref_storage, RefStorage::Files) {
+        return Normalization::None;
+    }
+    normalization_probe(common_dir).unwrap_or(Normalization::None)
 }
 
 /// One NUL-terminated origin/key/value pair in `git config -z` output.
@@ -579,6 +591,7 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         eol: Eol::Native,
         symlinks: true,
         ignorecase: false,
+        normalization: Normalization::None,
         name: None,
         email: None,
         editor: None,

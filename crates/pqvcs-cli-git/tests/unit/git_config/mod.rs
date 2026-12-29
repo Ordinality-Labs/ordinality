@@ -120,6 +120,7 @@ fn sample_cache() -> Cache {
             eol: Eol::Native,
             symlinks: true,
             ignorecase: false,
+            normalization: pqvcs_cli_core::wc::portable::Normalization::None,
             name: None,
             email: None,
             editor: None,
