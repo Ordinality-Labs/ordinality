@@ -19,14 +19,12 @@ export default {
       return new Response(null, { status: 308, headers });
     }
     const head = request.method === 'HEAD';
-    if (!Object.hasOwn(data, pathname)) {
-      return new Response(head ? null : 'Not found', { status: 404, headers });
-    }
-    const [type, payload] = data[pathname];
+    const found = pathname !== '/404.html' && Object.hasOwn(data, pathname);
+    const [type, payload] = found ? data[pathname] : data['/404.html'];
     headers.set('Content-Type', type);
     headers.set('Cache-Control', 'no-cache');
     const body = head ? null : new Response(Uint8Array.from(atob(payload), ch => ch.charCodeAt(0)))
       .body.pipeThrough(new DecompressionStream('gzip'));
-    return new Response(body, { headers });
+    return new Response(body, { status: found ? 200 : 404, headers });
   }
 };

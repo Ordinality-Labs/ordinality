@@ -249,23 +249,24 @@ fn render_patches_styled_sanitizes_terminal_output_without_double_escaping() {
     let mut plain_sanitized = String::new();
     render_patches_styled(&mut plain_sanitized, &diffs, Style::plain(), mode);
     assert!(
-        plain_sanitized.contains(" \tctx\\\\dir\\x0d\n"),
+        plain_sanitized.contains(" \tctx\\\\dir\n"),
         "{plain_sanitized}"
     );
     assert!(
-        plain_sanitized.contains("-\\x1b[31mold\\x0d\n"),
+        plain_sanitized.contains("-\\x1b[31mold\n"),
         "{plain_sanitized}"
     );
     assert!(
-        plain_sanitized.contains("+\t\\xe2\\x80\\xaenew\\\\val\\x0d\n"),
+        plain_sanitized.contains("+\t\\xe2\\x80\\xaenew\\\\val\n"),
         "{plain_sanitized}"
     );
+    assert!(!plain_sanitized.contains("\\x0d"), "{plain_sanitized}");
     assert!(!plain_sanitized.contains("\\\\\\\\") && !plain_sanitized.contains("\\\\x1b"));
 
     let mut colored = String::new();
     render_patches_styled(&mut colored, &diffs, Style::colored(), mode);
     assert!(
-        colored.contains("\x1b[") && colored.contains(" \tctx\\\\dir\\x0d\n"),
+        colored.contains("\x1b[") && colored.contains(" \tctx\\\\dir\n"),
         "{colored}"
     );
     assert!(
