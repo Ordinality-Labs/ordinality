@@ -87,7 +87,7 @@
     "crates/pqvcs-server-proofs-custody/src/intake_fence.rs": 1840,
     "crates/pqvcs-server-proofs-witness/src/publication_pair.rs": 1943,
     "crates/pqvcs-server-proofs-witness/src/witness_quorum.rs": 1180,
-    "crates/pqvcs-server-proofs-witness/src/witness_quorum_v2.rs": 1387,
+    "crates/pqvcs-server-proofs-witness/src/witness_quorum_v2.rs": 1376,
     "crates/pqvcs-server-qualification/src/conformance_index.rs": 1219,
     "crates/pqvcs-server-qualification/src/contract_vector_checkpoint.rs": 1021,
     "crates/pqvcs-server-qualification/src/e5_test_inventory.rs": 1263,
