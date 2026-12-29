@@ -9,7 +9,9 @@
 //! substitute device identity or attributing the dead run's files to the wrong
 //! run inside a scoped environment.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+#[cfg(test)]
+use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -36,12 +38,15 @@ use pqvcs_keystore::KeyStore;
 mod args;
 mod checkpoint;
 mod close;
+mod compare;
 mod list;
 mod metadata;
 mod policy;
+mod promote;
 mod review;
 mod rollback;
 mod watch;
+mod workspace_view;
 pub use args::{AgentArgs, AgentListArgs, AgentShowArgs};
 use checkpoint::{
     agent_checkpoint, format_timeline_checkpoint_suffix, write_checkpoints_json,
@@ -54,6 +59,7 @@ use close::{
 };
 #[cfg(test)]
 use close::{end_run, finalize_after_child_exit};
+use compare::agent_compare;
 use list::{format_duration, style_run_status};
 use metadata::{
     exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_json,
@@ -61,6 +67,7 @@ use metadata::{
 };
 use policy::{agent_policy, check_args, resolve_agent_policy, CliPolicyOverrides};
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as scope;
+use promote::agent_promote;
 use review::agent_review;
 #[cfg(any(test, debug_assertions))]
 pub use review::agent_review_with_terminal_and_input_for_test;
@@ -69,13 +76,17 @@ use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
 };
 use watch::agent_watch;
+pub(crate) use workspace_view::changed_by_run_with_cache;
+use workspace_view::view_root_tree_cached;
 pub use {
     checkpoint::{
         read_run_checkpoints, AgentCheckpointArgs, AgentCheckpointCommand, CheckpointEntry,
     },
     close::AgentCloseArgs,
+    compare::AgentCompareArgs,
     diff::AgentDiffArgs,
     policy::AgentPolicyArgs,
+    promote::AgentPromoteArgs,
     review::AgentReviewArgs,
     rollback::AgentRollbackArgs,
     watch::AgentWatchArgs,
@@ -145,10 +156,15 @@ pub enum AgentCommand {
     Checkpoint(AgentCheckpointArgs),
     /// Roll back an agent run to a named checkpoint or run start.
     Rollback(AgentRollbackArgs),
+    /// Compare two or more recorded agent runs side by side.
+    Compare(AgentCompareArgs),
+    /// Promote a finished winning agent run into the current workspace.
+    Promote(AgentPromoteArgs),
 }
 
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close` / `watch` / `review`). The
+/// agent run subcommands (`list` / `show` / `diff` / `policy` / `close` / `watch` / `review` /
+/// `checkpoint` / `rollback` / `compare` / `promote`). The
 /// child's exit status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -163,6 +179,8 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
             AgentCommand::Review(review_args) => agent_review(review_args, ctx),
             AgentCommand::Checkpoint(cp_args) => agent_checkpoint(cp_args, ctx),
             AgentCommand::Rollback(rb_args) => agent_rollback(rb_args, ctx),
+            AgentCommand::Compare(cmp_args) => agent_compare(cmp_args, ctx),
+            AgentCommand::Promote(prom_args) => agent_promote(prom_args, ctx),
         };
     }
     let status = run_agent(args, ctx, true)?;
@@ -1204,31 +1222,6 @@ fn decode_record(idx: &OpIndex, position: usize) -> Result<LocalOperationRecord,
 
 pub(crate) use crate::ops::{resolve_run, run_end};
 
-/// Every path changed by an Operation signed with the run's Agent_Key, or by
-/// the run closed Operation, between the start and end inclusive, reusing a
-/// shared [`TreeCache`] across operations and callers.
-pub(crate) fn changed_by_run_with_cache(
-    store: &dyn ObjectStore,
-    idx: &OpIndex,
-    start: &IndexedOp,
-    end: &IndexedOp,
-    tree_cache: &mut TreeCache<'_>,
-) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let mut view_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
-    let mut paths = BTreeSet::new();
-    for op in idx
-        .ops()
-        .iter()
-        .filter(|op| op_belongs_to_run(op, start, end))
-    {
-        let input = op.input_view.as_ref().ok_or_else(|| corrupt(op.position))?;
-        let before_tree = view_root_tree_cached(store, input, &mut view_trees)?;
-        let after_tree = view_root_tree_cached(store, &op.output_view, &mut view_trees)?;
-        tree_cache.diff_paths_into(&before_tree, &after_tree, &mut paths)?;
-    }
-    Ok(paths)
-}
-
 /// Aggregates net per-file actions (`A`/`M`/`D`) and line diffstats across all
 /// operations belonging to an agent run.
 fn changed_summary_by_run(
@@ -1421,20 +1414,6 @@ fn run_timeline(
         });
     }
     Ok(entries)
-}
-
-fn view_root_tree_cached(
-    store: &dyn ObjectStore,
-    view_id: &ObjectId,
-    cache: &mut HashMap<ObjectId, ObjectId>,
-) -> Result<ObjectId, CliError> {
-    if let Some(tree_id) = cache.get(view_id) {
-        return Ok(tree_id.clone());
-    }
-    let v = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
-    let c = Change::decode(&store.get(v.default_working_copy())?).map_err(KernelError::from)?;
-    cache.insert(view_id.clone(), c.tree.clone());
-    Ok(c.tree)
 }
 
 #[cfg(test)]

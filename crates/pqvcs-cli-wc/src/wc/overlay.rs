@@ -9,11 +9,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io;
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use pqvcs_cli_core::private_fs::{create_private_dir, write_private_file_or_remove};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::store::{verified, ObjectStore, PreparedObject};
@@ -115,42 +118,6 @@ impl Drop for SpillDir {
     }
 }
 
-#[cfg(unix)]
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    fs::DirBuilder::new().mode(0o700).create(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    fs::create_dir(path)
-}
-
-#[cfg(unix)]
-fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    if let Err(err) = file.write_all(bytes) {
-        let _ = fs::remove_file(path);
-        return Err(err);
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    if let Err(err) = file.write_all(bytes) {
-        let _ = fs::remove_file(path);
-        return Err(err);
-    }
-    Ok(())
-}
-
 /// One newly staged object in an overlay, either held in RAM or spilled to disk.
 enum StagedObject {
     InMemory(PreparedObject),
@@ -178,7 +145,7 @@ impl OverlayState {
             )));
         };
         let path = dir.object_path(seq);
-        write_private_file(&path, bytes).map_err(KernelError::Io)?;
+        write_private_file_or_remove(&path, bytes).map_err(KernelError::Io)?;
         Ok(seq)
     }
 
