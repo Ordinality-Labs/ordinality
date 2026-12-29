@@ -7,24 +7,32 @@
 //! - two-phase atomic publication (`.pack` durable before `.idx`).
 
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write};
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::Arc;
 
 use super::{
-    build_window_key, publish_index_file, validate_raw_object, PackEmitter, PreparedEntry,
-    MAX_IN_FLIGHT_BYTES,
+    build_window_key, publish_index_file_with_sync, validate_raw_object, PackEmitter,
+    PreparedEntry, MAX_IN_FLIGHT_BYTES,
 };
-use crate::fs::{create_dirs_durably, create_temp, sync_dir};
+#[cfg(not(target_os = "linux"))]
+use crate::fs::create_dirs_durably;
+#[cfg(target_os = "linux")]
+use crate::fs::record_missing_parents;
+use crate::fs::{create_temp, sync_dir};
 #[cfg(debug_assertions)]
 use crate::pack::publish_hook;
 use crate::pack::{
-    alg_to_byte, invalid_data, LookupHit, PackSummary, PackVersion, VerifiedPackFile,
+    alg_to_byte, invalid_data, IndexEntry, LookupHit, PackSummary, PackVersion, VerifiedPackFile,
     ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN, NEXT_PACK_ID, TRAILER_LEN,
 };
-use pqvcs_kernel::atomic_rename::rename_with_retry;
+use pqvcs_kernel::atomic_rename::{rename_with_retry, AtomicPublishSyncMode};
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::log::combine_prefix_crc;
@@ -67,10 +75,94 @@ impl std::fmt::Debug for StreamingPackWriter {
     }
 }
 
+/// A finalized and renamed `.pack` file awaiting Stage 2 `.idx` publication.
+///
+/// Callers MUST ensure the `.pack` file data, its directory entry in
+/// `packs_dir`, and any newly created parent directories of `packs_dir` are
+/// durable on disk before calling [`publish_index`](Self::publish_index).
+pub(crate) struct FinalizedPack {
+    #[cfg(target_os = "linux")]
+    packs_dir: PathBuf,
+    pack_path: PathBuf,
+    idx_path: PathBuf,
+    alg: HashAlgorithm,
+    count_u32: u32,
+    uncompressed_bytes: u64,
+    pack_bytes: u64,
+    index_entries: Vec<IndexEntry>,
+}
+
+impl FinalizedPack {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn packs_dir(&self) -> &Path {
+        &self.packs_dir
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pack_path(&self) -> &Path {
+        &self.pack_path
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn idx_path(&self) -> &Path {
+        &self.idx_path
+    }
+
+    /// Runs `publish_hook::check_before_idx` (in debug builds) and atomically
+    /// writes and renames the sorted `.idx` file with caller-selected sync
+    /// options.
+    pub(crate) fn publish_index(
+        self,
+        file_sync: AtomicPublishSyncMode,
+        sync_parent_dir: bool,
+    ) -> Result<PackSummary, KernelError> {
+        #[cfg(debug_assertions)]
+        publish_hook::check_before_idx()?;
+
+        let idx_bytes = publish_index_file_with_sync(
+            &self.idx_path,
+            self.alg,
+            &self.index_entries,
+            file_sync,
+            sync_parent_dir,
+        )?;
+        Ok(PackSummary {
+            pack_path: self.pack_path,
+            idx_path: self.idx_path,
+            object_count: u64::from(self.count_u32),
+            uncompressed_bytes: self.uncompressed_bytes,
+            pack_bytes: self.pack_bytes,
+            idx_bytes,
+        })
+    }
+}
+
 impl StreamingPackWriter {
-    /// Creates a new temporary `.pack` file under `packs_dir` ready for incremental writes.
+    /// Creates a new temporary `.pack` file under `packs_dir` ready for incremental writes,
+    /// durably creating any missing parent directories up front.
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn new(packs_dir: PathBuf, alg: HashAlgorithm) -> Result<Self, KernelError> {
         create_dirs_durably(&packs_dir)?;
+        Self::new_in_existing_dir(packs_dir, alg)
+    }
+
+    /// Creates a new temporary `.pack` file under `packs_dir` on Linux, deferring
+    /// directory fsyncs by recording any newly created parent directories in
+    /// `created_parents` so the batch's `syncfs(2)` or targeted fallback flushes them.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn new_deferred_dir_sync(
+        packs_dir: PathBuf,
+        alg: HashAlgorithm,
+        created_parents: &mut HashSet<PathBuf>,
+    ) -> Result<Self, KernelError> {
+        if !packs_dir.try_exists()? {
+            record_missing_parents(&packs_dir, created_parents)?;
+            fs::create_dir_all(&packs_dir)?;
+        }
+        Self::new_in_existing_dir(packs_dir, alg)
+    }
+
+    fn new_in_existing_dir(packs_dir: PathBuf, alg: HashAlgorithm) -> Result<Self, KernelError> {
         let (pack_temp, pack_file) = create_temp(&packs_dir)?;
         let format = PackVersion::V3;
         let emitter = match PackEmitter::new_streaming(pack_file, alg, format) {
@@ -201,11 +293,19 @@ impl StreamingPackWriter {
         Ok(Some((pack, hit)))
     }
 
-    /// Finalizes the `.pack` header and CRC32C trailer, syncs and renames `.pack`,
-    /// then atomically publishes the sorted `.idx` file.
+    /// Stage 1 of packfile publication: finalizes the `.pack` header and CRC32C
+    /// trailer, optionally syncs the `.pack` file, renames it into `packs_dir`,
+    /// and optionally syncs `packs_dir`.
+    ///
+    /// When `sync_pack` is `false`, the caller MUST issue a durability barrier
+    /// (such as Linux `syncfs(2)` or targeted `sync_data` + `sync_dir`) before
+    /// calling [`FinalizedPack::publish_index`].
     ///
     /// Returns `Ok(None)` and deletes the temporary file if no objects were emitted.
-    pub(crate) fn finish_and_publish(mut self) -> Result<Option<PackSummary>, KernelError> {
+    pub(crate) fn finalize_and_rename_pack(
+        mut self,
+        sync_pack: bool,
+    ) -> Result<Option<FinalizedPack>, KernelError> {
         // Release any read handle before renaming (required on Windows).
         self.read_pack = None;
 
@@ -258,7 +358,9 @@ impl StreamingPackWriter {
                 .map_err(|e| e.into_error())?;
             pack_file.seek(SeekFrom::Start(0))?;
             pack_file.write_all(&final_header)?;
-            pack_file.sync_data()?;
+            if sync_pack {
+                pack_file.sync_data()?;
+            }
             drop(pack_file);
             Ok(())
         })();
@@ -284,20 +386,35 @@ impl StreamingPackWriter {
             let _ = fs::remove_file(&self.pack_temp);
             return Err(err.into());
         }
-        sync_dir(&self.packs_dir)?;
+        if sync_pack {
+            sync_dir(&self.packs_dir)?;
+        }
 
-        #[cfg(debug_assertions)]
-        publish_hook::check_before_idx()?;
-
-        let idx_bytes = publish_index_file(&idx_path, self.alg, &index_entries)?;
-        Ok(Some(PackSummary {
+        Ok(Some(FinalizedPack {
+            #[cfg(target_os = "linux")]
+            packs_dir: self.packs_dir,
             pack_path,
             idx_path,
-            object_count: u64::from(count_u32),
+            alg: self.alg,
+            count_u32,
             uncompressed_bytes: self.emitter.total_uncompressed,
             pack_bytes,
-            idx_bytes,
+            index_entries,
         }))
+    }
+
+    /// Finalizes the `.pack` header and CRC32C trailer, syncs and renames `.pack`,
+    /// then atomically publishes the sorted `.idx` file.
+    ///
+    /// Returns `Ok(None)` and deletes the temporary file if no objects were emitted.
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn finish_and_publish(self) -> Result<Option<PackSummary>, KernelError> {
+        let Some(finalized) = self.finalize_and_rename_pack(true)? else {
+            return Ok(None);
+        };
+        finalized
+            .publish_index(AtomicPublishSyncMode::SyncData, true)
+            .map(Some)
     }
 
     /// Drops open handles and deletes the uncommitted temporary `.pack` file.

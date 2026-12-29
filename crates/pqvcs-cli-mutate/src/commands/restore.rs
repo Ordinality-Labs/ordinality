@@ -190,7 +190,8 @@ fn restore_with_terminal_and_input(
             return Err(CliError::RestoreFromWorkingCopy);
         }
     }
-    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
+    let mut bridge =
+        super::prepare_before_snapshot_allowing_rebase(&repo, &mut idx, &signer, &signer)?;
     let batch = repo.store().batch();
     let scan = scan_revision_with_store_and_context(&repo, &idx, &[], &batch, Some(&mut bridge))?;
     print_snapshot_warnings(ctx, &scan.report);

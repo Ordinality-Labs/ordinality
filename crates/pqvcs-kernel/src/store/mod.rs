@@ -193,6 +193,22 @@ pub trait ObjectStore {
     /// first eligible write. The default implementation is a no-op.
     #[doc(hidden)]
     fn hint_expected_size(&self, _expected_objects: u64, _expected_bytes: u64) {}
+
+    /// Fetches and verifies a slice of objects with a caller-supplied total
+    /// payload byte hint, returning their bytes in input order.
+    ///
+    /// The default implementation forwards to [`Self::get_batch`] so existing
+    /// wrapper stores and test mocks require no changes. Concurrent backends
+    /// override this to parallelize small-count, large-payload batches (such as
+    /// 2 to 16 chunks of a 1 MiB to 6 MiB file).
+    #[doc(hidden)]
+    fn get_batch_with_bytes(
+        &self,
+        ids: &[&ObjectId],
+        _total_bytes: usize,
+    ) -> Result<Vec<Vec<u8>>, KernelError> {
+        self.get_batch(ids)
+    }
 }
 
 impl<S: ObjectStore + ?Sized> ObjectStore for &S {
@@ -232,6 +248,14 @@ impl<S: ObjectStore + ?Sized> ObjectStore for &S {
 
     fn hint_expected_size(&self, expected_objects: u64, expected_bytes: u64) {
         (**self).hint_expected_size(expected_objects, expected_bytes);
+    }
+
+    fn get_batch_with_bytes(
+        &self,
+        ids: &[&ObjectId],
+        total_bytes: usize,
+    ) -> Result<Vec<Vec<u8>>, KernelError> {
+        (**self).get_batch_with_bytes(ids, total_bytes)
     }
 }
 
@@ -317,7 +341,8 @@ pub(crate) const PARALLEL_INLINE_THRESHOLD: usize = 16;
 /// Minimum total payload bytes before `try_map_parallel_with_bytes` dispatches
 /// to the shared store batch worker pool instead of running inline on the
 /// calling thread.
-pub(crate) const PARALLEL_MIN_BYTES: usize = 64 * 1024;
+#[doc(hidden)]
+pub const PARALLEL_MIN_BYTES: usize = 64 * 1024;
 
 /// Applies `f` to every item in `items` across the shared bounded store batch
 /// worker pool when `items.len() > PARALLEL_INLINE_THRESHOLD`, or inline

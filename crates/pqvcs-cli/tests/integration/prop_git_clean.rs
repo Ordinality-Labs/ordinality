@@ -345,6 +345,7 @@ fn conversion_config(autocrlf: AutoCrlfSpec, eol: EolSpec) -> GitConfig {
         eol: eol.convert(),
         symlinks: true,
         ignorecase: false,
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
         name: None,
         email: None,
         editor: None,

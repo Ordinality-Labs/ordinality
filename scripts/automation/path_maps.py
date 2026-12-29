@@ -31,7 +31,7 @@ GITHOOKS_MODULES: tuple[str, ...] = (
 
 EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".mergify.yml": ("test_required_checks",),
-    "CONTRIBUTING.md": ("test_required_checks",),
+    "CONTRIBUTING.md": ("test_check_static_workers", "test_required_checks"),
     ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
     ".agents/hooks.json": ("test_agent_navigation_hygiene",),
     ".claude/settings.json": ("test_agent_navigation_hygiene",),
@@ -279,6 +279,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/prune_target_cache_units.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune-gha-target-caches.py": ("test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"),
     "scripts/prune_gha_target_caches.py": ("test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"),
+    "scripts/prune_gha_api.py": ("test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
     "scripts/diff_pe_summary.py": ("test_diff_pe_summary",),
     "scripts/check-pe-imports.py": ("test_check_pe_imports",),
@@ -333,6 +334,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "AGENTS.md": ("test_agent_navigation_hygiene", "test_stitch_snapshot"),
     "docs/agent-context/conventions.md": (
         "test_agent_navigation_hygiene",
+        "test_check_static_workers",
         "test_ci_scope_workflow_contracts",
         "test_stitch_snapshot",
     ),
@@ -350,6 +352,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/macos_weighted_shard.py": ("test_macos_weighted_shard",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
+    "scripts/automation/stitch_snapshot_cli.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_snapshot_support.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_workspace_map.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_workspace_map_test.py": ("test_stitch_snapshot",),
@@ -363,11 +366,17 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
     ),
+    "scripts/automation/stitch_loop_sync_http.py": (
+        "test_stitch_loop_sync",
+        "test_stitch_loop_sync_hardening",
+        "test_stitch_loop_sync_perf",
+    ),
     "scripts/automation/stitch_loop_sync_support.py": (
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
     ),
+    "scripts/automation/site_audit.py": ("test_site_audit", "test_storefront_audit"),
     "scripts/automation/storefront_audit.py": ("test_storefront_audit", "test_storefront_drift_issue"),
     "scripts/automation/storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/test_storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
@@ -379,6 +388,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/prune_target_cache_clippy_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_target_cache_macos_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_gha_buildkit_test.py": ("test_prune_gha_target_caches",),
+    "scripts/automation/prune_gha_backoff_boundary_test.py": ("test_prune_gha_target_caches",),
     "scripts/automation/check_ps1_worker_mode_test.py": ("test_check_ps1",),
     "scripts/automation/check_static_async_metadata_test.py": ("test_check_static_workers",),
     "scripts/automation/check_static_flush_bg_step_test.py": ("test_check_static_workers",),
@@ -445,6 +455,7 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("packaging/homebrew/", ("test_release_distribution",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
+    ("site/", ("test_site_audit",)),
 )
 
 GLOB_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
