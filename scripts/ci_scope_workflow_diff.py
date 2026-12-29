@@ -32,6 +32,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
         "actions",
         "action_pins",
         "automation",
+        "automation_all",
         "linux_rust",
         "windows_rust",
         "macos_rust",
@@ -66,7 +67,7 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
 # `None` denotes a fail-closed job (the `scope` router or a required gate job).
 CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "scope": None,
-    "linux_automation": ("automation", "m8_lab"),
+    "linux_automation": ("automation", "m8_lab", "automation_all"),
     "linux_conformance_static": ("conformance_static",),
     "linux_prototype_browser": ("prototype_browser",),
     "linux_docs_static": ("docs_static",),

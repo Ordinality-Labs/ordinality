@@ -36,6 +36,21 @@ def is_placeholder_url(
     return host in hosts or any(host.endswith(suffix) for suffix in suffixes)
 
 
+def has_live_spannercg_auth(env: Mapping[str, str]) -> bool:
+    """Return True when bearer token or full GitHub OIDC credentials are present."""
+    if env.get("SPANNERCG_ACCESS_TOKEN", "").strip() or env.get("GOOGLE_OAUTH_ACCESS_TOKEN", "").strip():
+        return True
+    return all(
+        env.get(key, "").strip()
+        for key in (
+            "GCP_WIF_PROVIDER",
+            "GCP_WIF_SERVICE_ACCOUNT",
+            "ACTIONS_ID_TOKEN_REQUEST_URL",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        )
+    )
+
+
 def is_retryable_http_status(code: int) -> bool:
     return code in RETRYABLE_HTTP_STATUSES or 500 <= code < 600
 
