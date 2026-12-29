@@ -457,54 +457,53 @@ type OperationKey = (Vec<u8>, Vec<u8>);
 type StoredIntent = (OperationIntent, Option<FencedCommitReceipt>);
 
 #[derive(Default)]
-struct MemTxStore {
-    intents: BTreeMap<OperationKey, StoredIntent>,
-    state_rev: u64,
-    fence: u64,
-}
+struct MemTxStore(std::sync::Mutex<(BTreeMap<OperationKey, StoredIntent>, u64, u64)>);
 
 impl FencedTransactionStore for MemTxStore {
     fn resolve_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<FencedResolution, StorageFailure> {
-        match self.intents.get(&(operation.to_vec(), request_id.to_vec())) {
-            None => Ok(FencedResolution::Absent),
-            Some((intent, None)) => Ok(FencedResolution::Pending {
-                intent: intent.clone(),
+        let g = self.0.lock().unwrap();
+        let key = (operation.to_vec(), request_id.to_vec());
+        Ok(match g.0.get(&key) {
+            None => FencedResolution::Absent,
+            Some((i, None)) => FencedResolution::Pending {
+                intent: i.clone(),
                 reservation_fence: 1,
-            }),
-            Some((intent, Some(receipt))) => Ok(FencedResolution::Committed {
-                intent: intent.clone(),
-                receipt: Box::new(receipt.clone()),
-            }),
-        }
+            },
+            Some((i, Some(r))) => FencedResolution::Committed {
+                intent: i.clone(),
+                receipt: Box::new(r.clone()),
+            },
+        })
     }
     fn reserve_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
-        _commit: &CommitInput,
+        _: &CommitInput,
     ) -> Result<(), StorageFailure> {
+        let mut g = self.0.lock().unwrap();
         let key = (intent.operation.clone(), intent.request_id.clone());
-        if let Some((existing, _)) = self.intents.get(&key) {
-            if existing != intent {
-                return Err(StorageFailure::AlreadyExists);
+        match g.0.get(&key) {
+            Some((existing, _)) if existing != intent => Err(StorageFailure::AlreadyExists),
+            Some(_) => Ok(()),
+            None => {
+                g.0.insert(key, (intent.clone(), None));
+                Ok(())
             }
-            return Ok(());
         }
-        self.intents.insert(key, (intent.clone(), None));
-        Ok(())
     }
     fn write_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         bytes: &[u8],
     ) -> Result<ImmutableWriteReceipt, StorageFailure> {
         test_store::stub_write_no_replace(path, bytes)
     }
     fn delete_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         generation: u64,
         fence: FenceToken,
@@ -512,22 +511,23 @@ impl FencedTransactionStore for MemTxStore {
         test_store::stub_delete_no_replace(path, generation, fence)
     }
     fn commit_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         _objects: &[ImmutableObject],
         commit: &CommitInput,
     ) -> Result<FencedCommitReceipt, StorageFailure> {
-        if commit.expected_revision != self.state_rev {
+        let mut inner = self.0.lock().unwrap();
+        if commit.expected_revision != inner.1 {
             return Err(StorageFailure::GenerationMismatch {
                 expected: commit.expected_revision,
-                actual: self.state_rev,
+                actual: inner.1,
             });
         }
-        self.state_rev += 1;
-        self.fence += 1;
+        inner.1 += 1;
+        inner.2 += 1;
         let receipt = FencedCommitReceipt {
-            revision: self.state_rev,
-            fence: FenceToken::new(self.fence),
+            revision: inner.1,
+            fence: FenceToken::new(inner.2),
             result: commit.result.clone(),
             state_digest: sha384(&commit.state),
             audit_digest: sha384(&commit.audit),
@@ -535,7 +535,7 @@ impl FencedTransactionStore for MemTxStore {
             quota_digest: sha384(&[]),
             effect_digest: sha384(&[&commit.state[..], &commit.result[..]].concat()),
         };
-        self.intents.insert(
+        inner.0.insert(
             (intent.operation.clone(), intent.request_id.clone()),
             (intent.clone(), Some(receipt.clone())),
         );
@@ -545,14 +545,14 @@ impl FencedTransactionStore for MemTxStore {
 
 struct FlagCoverage(bool);
 impl TransactionCoverage for FlagCoverage {
-    fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+    fn covers_commit(&self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
         Ok(self.0)
     }
 }
 
 #[test]
 fn m8_ingress_fenced_store_exact_retry_conflict_and_coverage() {
-    let mut coord = TransactionCoordinator::new(MemTxStore::default(), FlagCoverage(true));
+    let coord = TransactionCoordinator::new(MemTxStore::default(), FlagCoverage(true));
     let make_req = |digest: [u8; 48]| OperationRequest {
         intent: OperationIntent {
             operation: b"archive".to_vec(),
@@ -582,7 +582,7 @@ fn m8_ingress_fenced_store_exact_retry_conflict_and_coverage() {
     let conflict = coord.execute(make_req([0x22; 48])).unwrap_err();
     assert!(matches!(conflict, TransactionFailure::Conflict(_)));
 
-    let mut uncovered = TransactionCoordinator::new(MemTxStore::default(), FlagCoverage(false));
+    let uncovered = TransactionCoordinator::new(MemTxStore::default(), FlagCoverage(false));
     let err = uncovered.execute(make_req([0x33; 48])).unwrap_err();
     assert_eq!(err, TransactionFailure::Indeterminate);
 }
