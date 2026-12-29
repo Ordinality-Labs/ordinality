@@ -315,7 +315,14 @@ const errors = [];
 async function check(path, method = 'GET') {
   const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }));
   const text = await res.text();
-  return { status: res.status, ct: res.headers.get('content-type') || '', allow: res.headers.get('allow') || '', text };
+  return {
+    status: res.status,
+    ct: res.headers.get('content-type') || '',
+    allow: res.headers.get('allow') || '',
+    location: res.headers.get('location') || '',
+    xcto: res.headers.get('x-content-type-options') || '',
+    text
+  };
 }
 
 for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
@@ -324,6 +331,33 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
   if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
   if (r.text.includes('/404.html')) errors.push(`${route}: nav or page references /404.html`);
+  if (!r.text.includes('href="/workbench/"')) errors.push(`${route}: missing Workbench nav link`);
+}
+
+const wbRoot = await check('/workbench/', 'GET');
+if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbRoot.status}`);
+if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
+if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
+if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
+
+const wbSlash = await check('/workbench', 'GET');
+if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
+  errors.push(`GET /workbench: expected 308 -> /workbench/, got ${wbSlash.status} -> ${wbSlash.location}`);
+}
+
+const homeRedirect = await check('/Home.html', 'GET');
+if (homeRedirect.status !== 308 || homeRedirect.location !== '/workbench/#working-copy') {
+  errors.push(`GET /Home.html: expected 308 -> /workbench/#working-copy, got ${homeRedirect.status} -> ${homeRedirect.location}`);
+}
+
+const wbCss = await check('/workbench/tokens.css', 'GET');
+if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff') {
+  errors.push(`GET /workbench/tokens.css: unexpected response ${wbCss.status} ${wbCss.ct}`);
+}
+
+const wbJs = await check('/workbench/app.js', 'GET');
+if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.xcto !== 'nosniff') {
+  errors.push(`GET /workbench/app.js: unexpected response ${wbJs.status} ${wbJs.ct}`);
 }
 
 const nfGet = await check('/definitely-not-a-route', 'GET');

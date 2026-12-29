@@ -139,6 +139,14 @@ pub fn is_hfs_repository_alias(name: &[u8]) -> bool {
     matches!(fold(&candidate).as_str(), ".GIT" | ".ORD")
 }
 
+/// Returns whether `name` is any repository alias of `.ord` or `.git`,
+/// combining [`is_repository_alias`] (ASCII/Unicode simple-case variants,
+/// trailing dots or spaces, NTFS stream suffixes, and Windows 8.3 short names)
+/// and [`is_hfs_repository_alias`] (HFS+ ignorable-codepoint aliases).
+pub fn is_any_repository_alias(name: &[u8]) -> bool {
+    is_repository_alias(name) || is_hfs_repository_alias(name)
+}
+
 /// Returns whether the stem of `segment` before its first `.` or `:` (with
 /// trailing ASCII spaces trimmed) is a Windows reserved device name (`CON`,
 /// `PRN`, `AUX`, `NUL`, or `COM`/`LPT` followed by `0..=9` or superscripts
