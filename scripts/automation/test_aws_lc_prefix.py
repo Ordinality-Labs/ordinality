@@ -548,18 +548,35 @@ class AwsLcPrefixTest(unittest.TestCase):
         assert bench_match is not None
         bench_body = bench_match.group(1)
 
-        # Read-only mold restore/install/configure before target cache restore.
+        # Read-only CI tools setup (providing mold) and configure before target cache restore.
+        self.assertEqual(
+            text.count("'actions/setup-ci-tools/**'"),
+            2,
+            "bencher.yml must list actions/setup-ci-tools/** in push.paths and pull_request.paths",
+        )
+        setup_ci_tools_match = re.search(
+            r"      - name: Setup CI tools\n(.*?)(?=      - name: |\Z)",
+            bench_body,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(setup_ci_tools_match, "missing Setup CI tools step in bencher.yml")
+        assert setup_ci_tools_match is not None
+        self.assertIn("uses: ./actions/setup-ci-tools", setup_ci_tools_match.group(1))
+        self.assertNotIn("save:", setup_ci_tools_match.group(1))
+
         for needle in (
-            "- name: Restore mold cache",
-            "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
-            "- name: Check preinstalled mold",
-            "- name: Install mold",
-            "tool: mold@3.0.0",
             "- name: Configure mold",
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
         ):
             self.assertIn(needle, bench_body)
-        self.assertNotIn("- name: Save mold cache", bench_body)
+        for legacy in (
+            "- name: Restore mold cache",
+            "mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
+            "- name: Check preinstalled mold",
+            "- name: Install mold",
+            "- name: Save mold cache",
+        ):
+            self.assertNotIn(legacy, bench_body)
 
         # Read-only AWS-LC static prefix restore via shared composite action before target cache restore.
         self.assertEqual(
@@ -571,6 +588,8 @@ class AwsLcPrefixTest(unittest.TestCase):
             "- name: Restore AWS-LC static prefix",
             "id: aws_lc_prefix",
             "uses: ./actions/restore-aws-lc-prefix",
+            "- name: Compute UTC cache bucket",
+            "id: cache_bucket",
         ):
             self.assertIn(needle, bench_body)
         self.assertNotIn("retry-on-miss:", bench_body)
@@ -578,8 +597,20 @@ class AwsLcPrefixTest(unittest.TestCase):
 
         target_restore_idx = bench_body.find("- name: Restore target cache")
         self.assertGreater(target_restore_idx, -1)
+        self.assertLess(bench_body.find("- name: Setup CI tools"), bench_body.find("- name: Configure mold"))
         self.assertLess(bench_body.find("- name: Configure mold"), target_restore_idx)
         self.assertLess(bench_body.find("- name: Restore AWS-LC static prefix"), target_restore_idx)
+        self.assertLess(bench_body.find("- name: Compute UTC cache bucket"), target_restore_idx)
+
+        target_key_match = re.search(r"^\s+key:\s*(rust-target-bench-.+)$", bench_body, flags=re.MULTILINE)
+        self.assertIsNotNone(target_key_match, "missing rust-target-bench-* primary key in bencher.yml")
+        assert target_key_match is not None
+        target_key = target_key_match.group(1)
+        self.assertIn("crates/pqvcs-bench/Cargo.toml", target_key)
+        self.assertIn("crates/pqvcs-kernel/Cargo.toml", target_key)
+        self.assertIn("${{ steps.cache_bucket.outputs.date }}", target_key)
+        self.assertNotIn("crates/pqvcs-bench/**", target_key)
+        self.assertNotIn("crates/pqvcs-kernel/**", target_key)
 
         # Target cache save output and prune_caches gating.
         self.assertIn("cache_saved: ${{ steps.save_target_cache.outcome == 'success' }}", bench_body)
