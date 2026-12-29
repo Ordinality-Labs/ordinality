@@ -627,6 +627,10 @@ mod in_process_guardrail_tests {
             "piped child process with kill timeout for FIFO/symlink non-hanging check",
         ),
         (
+            "cli_json_early_errors.rs",
+            "binary vs in-process parity checks for early `--json` error envelopes",
+        ),
+        (
             "cli_lock_timeout.rs",
             "cross-process OS flock contention test (`--lock-timeout`)",
         ),

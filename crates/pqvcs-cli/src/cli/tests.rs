@@ -957,3 +957,20 @@ fn builtin_commands_matches_clap_subcommands_without_duplicates() {
 fn prerendered_top_level_help_matches_build_cli_command_byte_for_byte() {
     super::help::tests::assert_prerendered_top_level_help_parity();
 }
+
+#[test]
+fn early_json_proof_verify_parse_error_exits_64_with_envelope() {
+    let out = super::run_in_process(
+        &std::env::temp_dir(),
+        ["proof", "verify", "--json", "--unknown-flag"],
+    );
+    assert_eq!(out.exit_code, 64);
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof verify\",\"ok\":false,\"error\":{\"kind\":\"invalid_usage\","
+        ),
+        "{err}"
+    );
+}
