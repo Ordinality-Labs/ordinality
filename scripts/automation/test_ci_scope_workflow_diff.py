@@ -16,11 +16,12 @@ from ci_scope_test_support import (
     parse_kv,
     write_executable,
 )
+from ci_scope_workflow_diff_gate_test import CiScopeWorkflowDiffGateMixin
 from scripts import ci_scope_workflow_diff as wf_diff
 from scripts.automation import path_maps, run_tests
 
 
-class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
+class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestBase):
     def test_check_workflow_job_scope_map_covers_every_job_in_check_yml(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         parsed_jobs = wf_diff.extract_workflow_job_ids(workflow_text)
@@ -328,9 +329,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeTestBase):
             ("on_header", workflow_text.replace("  push:\n", "  push: # edited\n", 1)),
             ("concurrency_header", workflow_text.replace("concurrency:\n", "concurrency: # edited\n", 1)),
             ("scope_job", self._inject_comment_in_job(workflow_text, "scope")),
-            ("linux_gate", self._inject_comment_in_job(workflow_text, "linux")),
-            ("windows_gate", self._inject_comment_in_job(workflow_text, "windows")),
-            ("macos_gate", self._inject_comment_in_job(workflow_text, "macos")),
+            ("scope_steps", workflow_text.replace("      - name: Draft PR fast-exit\n", "      - name: Draft PR fast-exit # edited\n", 1)),
             (
                 "unmapped_job",
                 workflow_text + "\n  brand_new_unmapped_job:\n    runs-on: ubuntu-latest\n",
