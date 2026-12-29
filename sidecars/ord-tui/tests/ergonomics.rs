@@ -447,6 +447,7 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
             Tab::Conflicts => app.filtered_conflict_indices().len(),
             Tab::Agents => app.filtered_agent_indices().len(),
             Tab::ProofAndWaves => 0,
+            Tab::Workspaces => app.filtered_workspace_indices().len(),
         };
         assert_eq!(filtered_len, 1, "expected 1 filtered match on {tab:?}");
 

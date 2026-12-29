@@ -16,4 +16,5 @@ mod sanitize_tests;
 pub mod ui;
 pub mod ui_modals;
 mod ui_views;
+mod ui_workspaces;
 pub mod worker;

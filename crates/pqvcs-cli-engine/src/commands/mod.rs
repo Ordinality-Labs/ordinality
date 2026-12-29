@@ -237,6 +237,7 @@ pub mod log_helpers;
 pub mod mergetool;
 pub mod rebase_state;
 pub mod restore_paths;
+pub mod run_meta;
 pub mod save_helpers;
 pub mod shelve_store;
 pub mod undo_engine;

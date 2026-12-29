@@ -11,6 +11,7 @@ use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
     ProofShowData, RehearsePlanData, ResolveListData, StatusData, UndoPlanData, VerifyData,
+    WatchEvent, WorkspaceListData,
 };
 
 /// Number of background worker threads executing `ord --json` subprocesses concurrently.
@@ -38,6 +39,7 @@ pub enum CancelSlot {
     RehearsePlan,
     UndoDryRun,
     UndoConfirm,
+    Workspaces,
 }
 
 /// Kind of `ord --json` query or action to execute on the background worker pool.
@@ -76,6 +78,7 @@ pub enum RequestKind {
     UndoConfirm {
         run_id: String,
     },
+    Workspaces,
 }
 
 impl RequestKind {
@@ -96,6 +99,7 @@ impl RequestKind {
             Self::RehearsePlan => CancelSlot::RehearsePlan,
             Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
             Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
+            Self::Workspaces => CancelSlot::Workspaces,
         }
     }
 }
@@ -136,8 +140,20 @@ pub enum WorkerPayload {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
     },
+    Workspaces(Result<WorkspaceListData, ClientError>),
     /// Request was superseded or cancelled before completing.
     Skipped,
+}
+
+/// Incremental message emitted by the background `ord agent watch --all --json` stream.
+#[derive(Debug)]
+pub enum WatchStreamMessage {
+    /// One parsed NDJSON watch event from `ord agent watch --all --json`.
+    Event(WatchEvent),
+    /// The watch stream exited cleanly (e.g., all active runs ended or none were active).
+    Ended,
+    /// The watch stream terminated with an error.
+    Error(ClientError),
 }
 
 /// Response sent from the background worker pool back to the UI thread.
@@ -172,12 +188,17 @@ struct Coordinator {
 pub struct WorkerHandle {
     coordinator: Option<Arc<Coordinator>>,
     rx: Receiver<WorkerResponse>,
+    watch_client: Option<OrdClient>,
+    watch_handle: Mutex<Option<Arc<ProcessHandle>>>,
+    watch_tx: Sender<WatchStreamMessage>,
+    watch_rx: Receiver<WatchStreamMessage>,
 }
 
 impl WorkerHandle {
     /// Spawns a pool of [`WORKER_POOL_SIZE`] background worker threads backed by `client`.
     pub fn spawn(client: OrdClient) -> Self {
         let (resp_tx, resp_rx) = mpsc::channel::<WorkerResponse>();
+        let (watch_tx, watch_rx) = mpsc::channel::<WatchStreamMessage>();
         let coordinator = Arc::new(Coordinator::default());
 
         for idx in 0..WORKER_POOL_SIZE {
@@ -192,16 +213,77 @@ impl WorkerHandle {
         Self {
             coordinator: Some(coordinator),
             rx: resp_rx,
+            watch_client: Some(client),
+            watch_handle: Mutex::new(None),
+            watch_tx,
+            watch_rx,
         }
     }
 
     /// Creates a disconnected worker handle for offline unit tests.
     pub fn disconnected() -> Self {
         let (_resp_tx, resp_rx) = mpsc::channel::<WorkerResponse>();
+        let (watch_tx, watch_rx) = mpsc::channel::<WatchStreamMessage>();
         Self {
             coordinator: None,
             rx: resp_rx,
+            watch_client: None,
+            watch_handle: Mutex::new(None),
+            watch_tx,
+            watch_rx,
         }
+    }
+
+    /// Starts (or restarts) a dedicated cancellable `ord agent watch --all --json` stream.
+    /// Any previously running watch stream is terminated cleanly first.
+    pub fn start_watch_stream(&self, interval: &str) -> bool {
+        let Some(client) = self.watch_client.clone() else {
+            return false;
+        };
+        let handle = ProcessHandle::new();
+        let prev = {
+            let mut guard = self.watch_handle.lock().unwrap_or_else(|e| e.into_inner());
+            guard.replace(Arc::clone(&handle))
+        };
+        if let Some(old) = prev {
+            old.terminate_and_reap();
+        }
+        let tx = self.watch_tx.clone();
+        let interval_owned = interval.to_owned();
+        let _ = thread::Builder::new()
+            .name("ord-tui-watch".to_owned())
+            .spawn(move || {
+                let res =
+                    client.stream_agent_watch_all_cancellable(&interval_owned, &handle, |event| {
+                        let _ = tx.send(WatchStreamMessage::Event(event));
+                    });
+                match res {
+                    Ok(()) => {
+                        let _ = tx.send(WatchStreamMessage::Ended);
+                    }
+                    Err(ClientError::Cancelled { .. }) => {}
+                    Err(err) => {
+                        let _ = tx.send(WatchStreamMessage::Error(err));
+                    }
+                }
+            });
+        true
+    }
+
+    /// Terminates and reaps any active `ord agent watch --all --json` child process.
+    pub fn stop_watch_stream(&self) {
+        let prev = {
+            let mut guard = self.watch_handle.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(old) = prev {
+            old.terminate_and_reap();
+        }
+    }
+
+    /// Non-blocking poll for the next watch stream message.
+    pub fn try_recv_watch(&self) -> Result<WatchStreamMessage, TryRecvError> {
+        self.watch_rx.try_recv()
     }
 
     /// Enqueues a background request without blocking the UI thread, cancelling any
@@ -250,6 +332,7 @@ impl WorkerHandle {
 
     /// Shuts down the worker pool, terminating and reaping all active child processes cleanly.
     pub fn shutdown(&self) {
+        self.stop_watch_stream();
         let Some(coord) = &self.coordinator else {
             return;
         };
@@ -419,6 +502,10 @@ fn execute_request(
                 run_id: run_id.clone(),
                 result,
             },
+        ),
+        RequestKind::Workspaces => map_cancelled(
+            client.workspace_list_status_cancellable(handle),
+            WorkerPayload::Workspaces,
         ),
     }
 }

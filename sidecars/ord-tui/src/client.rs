@@ -1,5 +1,7 @@
 //! Subprocess client for invoking `ord --json` and parsing `ordinality.cli.v1` envelopes.
 
+mod watch;
+
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -15,7 +17,7 @@ use crate::model::{
     BranchListData, CliEnvelope, DescribeData, DiffData, EnvelopeError, EvologData, FileListData,
     LogData, ProofShowData, RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData,
     ResolveListData, RestoreData, SaveData, SquashData, StatusData, SwitchData, UndoOpData,
-    UndoPlanData, VerifyData, ENVELOPE_SCHEMA,
+    UndoPlanData, VerifyData, WorkspaceListData, ENVELOPE_SCHEMA,
 };
 
 /// Upper bound on bytes read from a single `ord --json` stdout pipe (32 MiB).
@@ -411,6 +413,13 @@ impl OrdClient {
         self.call_json_cancellable(&["rehearse", "plan"], handle)
     }
 
+    pub(crate) fn workspace_list_status_cancellable(
+        &self,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<WorkspaceListData, ClientError> {
+        self.call_json_cancellable(&["workspace", "list", "--status"], handle)
+    }
+
     fn call_json_owned_cancellable<T: DeserializeOwned>(
         &self,
         args: &[String],
@@ -477,6 +486,11 @@ impl OrdClient {
     /// Recorded agent runs (`ord agent list --json`).
     pub fn agent_list(&self) -> Result<AgentListData, ClientError> {
         self.call_json(&["agent", "list"])
+    }
+
+    /// Workspace list with live read-only status (`ord workspace list --status --json`).
+    pub fn workspace_list_status(&self) -> Result<WorkspaceListData, ClientError> {
+        self.call_json(&["workspace", "list", "--status"])
     }
 
     /// Detailed summary of one agent run (`ord agent show <run> --json`).
