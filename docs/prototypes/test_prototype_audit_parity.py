@@ -163,6 +163,7 @@ class PrototypeAuditParityTest(unittest.TestCase):
         self.assertEqual(shipped["focus_error_count"], 0)
         self.assertEqual(shipped["contrast_error_count"], 0)
         self.assertEqual(shipped["token_error_count"], 0)
+        self.assertEqual(shipped["a11y_error_count"], 0)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -187,6 +188,7 @@ class PrototypeAuditParityTest(unittest.TestCase):
             self.assertGreaterEqual(bad_report["rgba_count"], 1)
             self.assertGreaterEqual(bad_report["focus_error_count"], 1)
             self.assertGreaterEqual(bad_report["token_error_count"], 2)
+            self.assertGreaterEqual(bad_report["a11y_error_count"], 1)
 
 
 if __name__ == "__main__":

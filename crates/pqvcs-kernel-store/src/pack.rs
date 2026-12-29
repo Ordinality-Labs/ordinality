@@ -16,7 +16,6 @@
 //! step 2 completes leaves an orphaned `.pack` (or `.tmp-*`) ignored by readers
 //! while all loose objects and previous packs remain intact.
 
-#[cfg(debug_assertions)]
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -41,6 +40,8 @@ pub use rebuild::{inspect_pack_indexes, rebuild_pack_index, PackIndexIssue, Pack
 #[cfg(debug_assertions)]
 pub use window::DeltaWindowProbe;
 pub use writer::write_pack_stream;
+#[cfg(target_os = "linux")]
+pub(super) use writer::FinalizedPack;
 pub(super) use writer::StreamingPackWriter;
 #[cfg(debug_assertions)]
 pub use writer::{
@@ -236,7 +237,6 @@ impl LoadedPackIndex {
         ))
     }
 
-    #[cfg(debug_assertions)]
     pub(super) fn lookup(&self, id: &ObjectId) -> io::Result<Option<LookupHit>> {
         if self.alg != id.alg() {
             return Ok(None);
