@@ -320,7 +320,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 14,
+            ".github/workflows/check.yml": 15,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
             ".github/workflows/release.yml": 1,
@@ -336,6 +336,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_conformance_static",
         "linux_build",
         "linux_e5",
+        "linux_cli_smoke",
         "linux_secondary",
         "linux_sign_action",
         "linux_verify_proof_action",
@@ -922,6 +923,10 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertIn("--repo-root sidecars/sentry-telemetry", body)
                 self.assertIn("uses: ./actions/export-gha-cache-env", body)
                 self.assertIn("run: sccache --show-stats", body)
+                self.assertLess(body.index("- name: Restore sidecar target cache"), body.index("- name: Export GitHub Actions cache env"))
+                self.assertLess(body.index("- name: Export GitHub Actions cache env"), body.index("- name: Configure sccache"))
+                self.assertIn("if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
+                self.assertIn("if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
 
                 tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
                 tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]

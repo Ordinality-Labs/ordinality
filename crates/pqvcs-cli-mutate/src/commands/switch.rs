@@ -153,7 +153,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
             load_view(&batch, &view_id)?
         }
     };
-    let plan = plan_switch(&repo, &batch, &idx, &view, args)?;
+    let plan = plan_switch(&repo, &batch, &idx, &view, args, true)?;
     let before_head = head::read(&repo)?;
 
     let next_wc = Change {
@@ -465,7 +465,7 @@ fn dirty_switch_error(args: &SwitchArgs) -> CliError {
 fn switch_dry_run(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord switch", |state| {
         let view = state.effective_view()?;
-        let plan = plan_switch(state.repo, state.overlay, state.idx, &view, args)?;
+        let plan = plan_switch(state.repo, state.overlay, state.idx, &view, args, false)?;
         if ctx.is_json() {
             let mut cache = TreeCache::new(state.overlay);
             let diff = cache.diff_trees(&plan.current.tree, &plan.next_tree)?;
@@ -542,6 +542,7 @@ fn plan_switch(
     idx: &OpIndex,
     view: &View,
     args: &SwitchArgs,
+    persist_stats: bool,
 ) -> Result<SwitchPlan, CliError> {
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
@@ -639,6 +640,7 @@ fn plan_switch(
             (current.tree.clone(), true, None, Vec::new())
         } else {
             let mut cache = TreeCache::new(store);
+            cache.load_local_stats(repo);
             let merged = tree_merge::merge_trees_with_cache(
                 &mut cache,
                 repo.config().hash,
@@ -647,6 +649,9 @@ fn plan_switch(
                 &current.tree,
                 ConflictOrigin::Rebase,
             )?;
+            if persist_stats {
+                cache.persist_local_stats(repo);
+            }
             (merged.tree, true, None, merged.conflicts)
         }
     } else {

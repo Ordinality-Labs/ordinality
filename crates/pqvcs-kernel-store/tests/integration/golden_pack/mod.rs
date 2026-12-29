@@ -1,15 +1,19 @@
-//! Golden vectors for draft v1/v2 packfiles (`.pack`), sorted indexes (`.idx`),
+//! Golden vectors for draft v1/v2/v3 packfiles (`.pack`), sorted indexes (`.idx`),
 //! and custom LEB128 byte-delta streams (`vectors/pack/`).
 //!
 //! Every vector is verified against BOTH:
 //! - the independent reference decoder in `tests/integration/reference/pack.rs`
 //!   (written directly from `docs/m2/format.md` Section 10 without calling
-//!   `pqvcs_kernel`), and
-//! - the production `pqvcs_kernel` store (`FsStore` + `write_pack_stream` /
-//!   `write_v1_pack`).
+//!   `pqvcs_kernel` or `pqvcs_kernel_store`), and
+//! - the production `pqvcs_kernel_store` crate (`FsStore` + `write_pack_stream` /
+//!   `write_v2_pack_stream` / `write_v1_pack`).
+
+#[cfg(debug_assertions)]
+mod generate;
 
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
@@ -21,18 +25,18 @@ use pqvcs_kernel_store::pack::write_pack_stream;
 use pqvcs_kernel_store::pack::{write_v1_pack, write_v2_pack_stream};
 use pqvcs_kernel_store::FsStore;
 
-use crate::reference::hash::digest_by_name;
 use crate::reference::pack::{
-    self as ref_pack, DeltaDecodeError, PackAlg, PackDecodeError, COMP_LZ4, COMP_OFS_DELTA_LZ4,
-    COMP_OFS_DELTA_RAW, COMP_RAW, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN,
+    self as ref_pack, PackAlg, PackDecodeError, COMP_LZ4, COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW,
+    COMP_OFS_DELTA_ZSTD, COMP_RAW, COMP_ZSTD, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN,
     MAX_DELTA_CHAIN_DEPTH, MAX_OBJECT_LEN, TRAILER_LEN,
 };
 use crate::test_dir::TestDir;
 use crate::vector_file::{be_u64, parse, Case};
 
-const PACK_V1: &str = include_str!("../../../pqvcs-kernel/vectors/pack/pack-v1.txt");
-const PACK_V2: &str = include_str!("../../../pqvcs-kernel/vectors/pack/pack-v2.txt");
-const DELTA: &str = include_str!("../../../pqvcs-kernel/vectors/pack/delta.txt");
+const PACK_V1: &str = include_str!("../../../../pqvcs-kernel/vectors/pack/pack-v1.txt");
+const PACK_V2: &str = include_str!("../../../../pqvcs-kernel/vectors/pack/pack-v2.txt");
+const PACK_V3: &str = include_str!("../../../../pqvcs-kernel/vectors/pack/pack-v3.txt");
+const DELTA: &str = include_str!("../../../../pqvcs-kernel/vectors/pack/delta.txt");
 
 fn parse_alg(bytes: &[u8]) -> (HashAlgorithm, PackAlg) {
     match bytes {
@@ -40,6 +44,17 @@ fn parse_alg(bytes: &[u8]) -> (HashAlgorithm, PackAlg) {
         b"sha512" => (HashAlgorithm::Sha512, PackAlg::Sha512),
         other => panic!("unexpected algorithm: {:?}", std::str::from_utf8(other)),
     }
+}
+
+/// Rewrites the 1-byte pack version at byte 7 of `pack` and updates the 4-byte
+/// file-level CRC32C trailer.
+fn rewrite_pack_version(pack: &[u8], version: u8) -> Vec<u8> {
+    let mut out = pack.to_vec();
+    out[7] = version;
+    let body_end = out.len() - TRAILER_LEN;
+    let crc = crc32c::crc32c(&out[..body_end]);
+    out[body_end..].copy_from_slice(&crc.to_be_bytes());
+    out
 }
 
 /// Builds a minimal 2-entry v2 `.pack` and `.idx` wrapping a single raw base
@@ -182,7 +197,7 @@ fn verify_pack_case(case: &Case, expected_version: u8) {
         );
     }
 
-    // 3. Kernel writer determinism check
+    // 3. Kernel writer check
     let write_dir = TestDir::new(&format!("golden-pack-write-{}", case.id));
     let write_packs = write_dir.path().join("packs");
     let mut ids = Vec::with_capacity(digests.len());
@@ -193,62 +208,138 @@ fn verify_pack_case(case: &Case, expected_version: u8) {
         map.insert(id, obj.to_vec());
     }
 
-    if expected_version == 2 {
-        #[cfg(debug_assertions)]
-        {
-            let summary = write_v2_pack_stream(&write_packs, k_alg, ids, |id| {
+    match expected_version {
+        3 => {
+            // For v3 (Zstd), verify reference-decoder round-trip, version header,
+            // and expected `comp` modes without asserting exact compressed bytes
+            // so future libzstd encoder updates do not cause spurious failures.
+            let summary = write_pack_stream(&write_packs, k_alg, ids, |id| {
                 Ok(map.get(id).unwrap().clone())
             })
             .unwrap();
+            let written_pack = fs::read(&summary.pack_path).unwrap();
+            let written_idx = fs::read(&summary.idx_path).unwrap();
+            let written_stem = summary.pack_path.file_stem().unwrap().to_str().unwrap();
+
+            let rw_pack = ref_pack::parse_pack(&written_pack).unwrap_or_else(|e| {
+                panic!(
+                    "{}: reference parse_pack on fresh v3 failed: {e:?}",
+                    case.id
+                );
+            });
+            assert_eq!(rw_pack.version, 3, "{}: fresh v3 version", case.id);
+            assert_eq!(rw_pack.alg, r_alg, "{}: fresh v3 alg", case.id);
             assert_eq!(
-                summary.pack_path.file_stem().unwrap().to_str().unwrap(),
-                pack_name,
-                "{}: kernel v2 pack_name",
+                usize::try_from(rw_pack.object_count).unwrap(),
+                digests.len(),
+                "{}: fresh v3 object_count",
                 case.id
             );
             assert_eq!(
-                fs::read(&summary.pack_path).unwrap().as_slice(),
-                pack_bytes,
-                "{}: kernel v2 pack bytes",
+                rw_pack.pack_stem(),
+                written_stem,
+                "{}: fresh v3 pack_stem",
                 case.id
             );
+
+            let rw_idx = ref_pack::parse_idx(&written_idx).unwrap_or_else(|e| {
+                panic!("{}: reference parse_idx on fresh v3 failed: {e:?}", case.id);
+            });
+            assert_eq!(rw_idx.alg, r_alg, "{}: fresh v3 idx alg", case.id);
             assert_eq!(
-                fs::read(&summary.idx_path).unwrap().as_slice(),
-                idx_bytes,
-                "{}: kernel v2 idx bytes",
+                rw_idx.records.len(),
+                digests.len(),
+                "{}: fresh v3 idx count",
                 case.id
             );
-        }
-    } else {
-        #[cfg(debug_assertions)]
-        {
-            let pairs: Vec<(ObjectId, Vec<u8>)> = ids
-                .into_iter()
-                .map(|id| {
-                    let b = map.remove(&id).unwrap();
-                    (id, b)
-                })
+
+            let expected_modes: Vec<u8> = scanned.iter().map(|&(_, comp, _, _)| comp).collect();
+            let written_modes: Vec<u8> = rw_pack
+                .scan_entry_headers()
+                .unwrap()
+                .iter()
+                .map(|&(_, comp, _, _)| comp)
                 .collect();
-            let summary = write_v1_pack(&write_packs, k_alg, pairs).unwrap();
             assert_eq!(
-                summary.pack_path.file_stem().unwrap().to_str().unwrap(),
-                pack_name,
-                "{}: kernel v1 pack_name",
+                written_modes, expected_modes,
+                "{}: fresh v3 comp modes",
                 case.id
             );
-            assert_eq!(
-                fs::read(&summary.pack_path).unwrap().as_slice(),
-                pack_bytes,
-                "{}: kernel v1 pack bytes",
-                case.id
-            );
-            assert_eq!(
-                fs::read(&summary.idx_path).unwrap().as_slice(),
-                idx_bytes,
-                "{}: kernel v1 idx bytes",
-                case.id
-            );
+
+            for (digest, expected_obj) in digests.iter().zip(&objs) {
+                let rec = rw_idx
+                    .lookup(digest)
+                    .unwrap_or_else(|| panic!("{}: fresh v3 idx lookup miss", case.id));
+                let got = rw_pack.read_object(rw_idx.alg, rec).unwrap_or_else(|e| {
+                    panic!("{}: fresh v3 reference read_object failed: {e:?}", case.id)
+                });
+                assert_eq!(
+                    got.as_slice(),
+                    *expected_obj,
+                    "{}: fresh v3 reference bytes",
+                    case.id
+                );
+            }
         }
+        2 => {
+            #[cfg(debug_assertions)]
+            {
+                let summary = write_v2_pack_stream(&write_packs, k_alg, ids, |id| {
+                    Ok(map.get(id).unwrap().clone())
+                })
+                .unwrap();
+                assert_eq!(
+                    summary.pack_path.file_stem().unwrap().to_str().unwrap(),
+                    pack_name,
+                    "{}: kernel v2 pack_name",
+                    case.id
+                );
+                assert_eq!(
+                    fs::read(&summary.pack_path).unwrap().as_slice(),
+                    pack_bytes,
+                    "{}: kernel v2 pack bytes",
+                    case.id
+                );
+                assert_eq!(
+                    fs::read(&summary.idx_path).unwrap().as_slice(),
+                    idx_bytes,
+                    "{}: kernel v2 idx bytes",
+                    case.id
+                );
+            }
+        }
+        1 => {
+            #[cfg(debug_assertions)]
+            {
+                let pairs: Vec<(ObjectId, Vec<u8>)> = ids
+                    .into_iter()
+                    .map(|id| {
+                        let b = map.remove(&id).unwrap();
+                        (id, b)
+                    })
+                    .collect();
+                let summary = write_v1_pack(&write_packs, k_alg, pairs).unwrap();
+                assert_eq!(
+                    summary.pack_path.file_stem().unwrap().to_str().unwrap(),
+                    pack_name,
+                    "{}: kernel v1 pack_name",
+                    case.id
+                );
+                assert_eq!(
+                    fs::read(&summary.pack_path).unwrap().as_slice(),
+                    pack_bytes,
+                    "{}: kernel v1 pack bytes",
+                    case.id
+                );
+                assert_eq!(
+                    fs::read(&summary.idx_path).unwrap().as_slice(),
+                    idx_bytes,
+                    "{}: kernel v1 idx bytes",
+                    case.id
+                );
+            }
+        }
+        other => panic!("unexpected pack version {other}"),
     }
 }
 
@@ -322,6 +413,69 @@ fn pack_v2_golden_vectors() {
     assert!(saw_delta_raw, "expected COMP_OFS_DELTA_RAW vector");
     assert!(saw_delta_lz4, "expected COMP_OFS_DELTA_LZ4 vector");
     assert!(saw_chained, "expected chained delta vector (depth >= 2)");
+}
+
+#[test]
+fn pack_v3_golden_vectors() {
+    let cases = parse(PACK_V3);
+    assert!(cases.len() >= 4, "expected >= 4 v3 pack cases");
+    let mut saw_raw = false;
+    let mut saw_zstd = false;
+    let mut saw_delta_zstd = false;
+    let mut saw_chained = false;
+    let mut saw_sha384 = false;
+    let mut saw_sha512 = false;
+
+    for case in &cases {
+        verify_pack_case(case, 3);
+        let r_pack = ref_pack::parse_pack(case.one("pack")).unwrap();
+        match r_pack.alg {
+            PackAlg::Sha384 => saw_sha384 = true,
+            PackAlg::Sha512 => saw_sha512 = true,
+        }
+        let headers = r_pack.scan_entry_headers().unwrap();
+        let mut delta_offsets = HashMap::new();
+        for &(offset, comp, _, _) in &headers {
+            match comp {
+                COMP_RAW => saw_raw = true,
+                COMP_ZSTD => saw_zstd = true,
+                COMP_OFS_DELTA_ZSTD => saw_delta_zstd = true,
+                COMP_OFS_DELTA_RAW | COMP_LZ4 | COMP_OFS_DELTA_LZ4 => {}
+                other => panic!("{}: unexpected v3 comp mode {other}", case.id),
+            }
+            if matches!(
+                comp,
+                COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD
+            ) {
+                let off = usize::try_from(offset).unwrap();
+                let rel = u64::from_be_bytes(
+                    r_pack.bytes[off + ENTRY_HEADER_LEN..off + ENTRY_HEADER_LEN + 8]
+                        .try_into()
+                        .unwrap(),
+                );
+                let base_off = offset - rel;
+                delta_offsets.insert(offset, base_off);
+            }
+        }
+        if delta_offsets
+            .values()
+            .any(|base_off| delta_offsets.contains_key(base_off))
+        {
+            saw_chained = true;
+        }
+    }
+
+    assert!(saw_raw, "expected COMP_RAW vector in pack-v3.txt");
+    assert!(saw_zstd, "expected COMP_ZSTD vector in pack-v3.txt");
+    assert!(
+        saw_delta_zstd,
+        "expected COMP_OFS_DELTA_ZSTD vector in pack-v3.txt"
+    );
+    assert!(
+        saw_chained,
+        "expected chained v3 delta vector (depth >= 2) in pack-v3.txt"
+    );
+    assert!(saw_sha384 && saw_sha512, "expected both sha384 and sha512");
 }
 
 #[test]
@@ -468,25 +622,17 @@ fn pack_and_idx_negative_validation_matches_reference() {
     assert_kernel_rejects("bad-idx-len", valid_pack, &bad_idx_len, &first_id);
 
     // 4. Bad .pack magic
-    let mut bad_pack_magic = valid_pack.to_vec();
-    bad_pack_magic[7] = 0x09;
-    let body_end = bad_pack_magic.len() - TRAILER_LEN;
-    let crc = crc32c::crc32c(&bad_pack_magic[..body_end]);
-    bad_pack_magic[body_end..].copy_from_slice(&crc.to_be_bytes());
+    let bad_pack_magic = rewrite_pack_version(valid_pack, 0x09);
     assert_eq!(
         ref_pack::parse_pack(&bad_pack_magic),
         Err(PackDecodeError::BadMagic)
     );
     assert_kernel_rejects("bad-pack-magic", &bad_pack_magic, valid_idx, &first_id);
 
-    // 5. Delta entry inside a v1 (ORDPACK\x01) packfile must be rejected
-    let mut delta_in_v1 = valid_pack.to_vec();
-    delta_in_v1[7] = 0x01;
-    let body_end = delta_in_v1.len() - TRAILER_LEN;
-    let crc = crc32c::crc32c(&delta_in_v1[..body_end]);
-    delta_in_v1[body_end..].copy_from_slice(&crc.to_be_bytes());
+    // 5. Delta entries (modes 2 and 3) inside a v1 (ORDPACK\x01) packfile must be rejected
+    let delta_raw_in_v1 = rewrite_pack_version(valid_pack, 0x01);
     let r_idx = ref_pack::parse_idx(valid_idx).unwrap();
-    let r_pack = ref_pack::parse_pack(&delta_in_v1).unwrap();
+    let r_pack = ref_pack::parse_pack(&delta_raw_in_v1).unwrap();
     let delta_digest = base_case.all("obj_digest")[1];
     let delta_rec = r_idx.lookup(delta_digest).unwrap();
     assert_eq!(
@@ -494,9 +640,114 @@ fn pack_and_idx_negative_validation_matches_reference() {
         Err(PackDecodeError::DeltaInV1Pack)
     );
     let delta_id = ObjectId::from_digest(HashAlgorithm::Sha384, delta_digest).unwrap();
-    assert_kernel_rejects("delta-in-v1", &delta_in_v1, valid_idx, &delta_id);
+    assert_kernel_rejects("delta-raw-in-v1", &delta_raw_in_v1, valid_idx, &delta_id);
 
-    // 6. Delta chain deeper than MAX_DELTA_CHAIN_DEPTH (33 hops) must be rejected
+    let lz4_delta_case = cases
+        .iter()
+        .find(|c| c.id == "v2-sha384-delta-lz4")
+        .expect("v2-sha384-delta-lz4 case");
+    let delta_lz4_in_v1 = rewrite_pack_version(lz4_delta_case.one("pack"), 0x01);
+    let lz4_idx = ref_pack::parse_idx(lz4_delta_case.one("idx")).unwrap();
+    let lz4_pack_v1 = ref_pack::parse_pack(&delta_lz4_in_v1).unwrap();
+    let lz4_delta_digest = lz4_delta_case.all("obj_digest")[1];
+    assert_eq!(
+        lz4_pack_v1.read_object(lz4_idx.alg, lz4_idx.lookup(lz4_delta_digest).unwrap()),
+        Err(PackDecodeError::DeltaInV1Pack)
+    );
+    let lz4_delta_id = ObjectId::from_digest(HashAlgorithm::Sha384, lz4_delta_digest).unwrap();
+    assert_kernel_rejects(
+        "delta-lz4-in-v1",
+        &delta_lz4_in_v1,
+        lz4_delta_case.one("idx"),
+        &lz4_delta_id,
+    );
+
+    // 6. Zstd entries (modes 4 and 5) inside v1 or v2 packs must be rejected
+    let v3_cases = parse(PACK_V3);
+    let zstd_case = v3_cases
+        .iter()
+        .find(|c| c.id == "v3-sha384-raw-and-zstd")
+        .expect("v3-sha384-raw-and-zstd case");
+    let zstd_idx = ref_pack::parse_idx(zstd_case.one("idx")).unwrap();
+    let zstd_headers = ref_pack::parse_pack(zstd_case.one("pack"))
+        .unwrap()
+        .scan_entry_headers()
+        .unwrap();
+    let zstd_offset = zstd_headers
+        .iter()
+        .find(|&&(_, comp, _, _)| comp == COMP_ZSTD)
+        .expect("COMP_ZSTD entry")
+        .0;
+    let zstd_rec = zstd_idx
+        .records
+        .iter()
+        .find(|r| r.offset == zstd_offset)
+        .expect("COMP_ZSTD idx record");
+    let zstd_id = ObjectId::from_digest(HashAlgorithm::Sha384, &zstd_rec.digest).unwrap();
+
+    for (ver, label) in [(0x01, "zstd-in-v1"), (0x02, "zstd-in-v2")] {
+        let downgraded = rewrite_pack_version(zstd_case.one("pack"), ver);
+        let rp = ref_pack::parse_pack(&downgraded).unwrap();
+        assert_eq!(
+            rp.read_object(zstd_idx.alg, zstd_rec),
+            Err(PackDecodeError::ZstdInNonV3Pack),
+            "reference must reject COMP_ZSTD in v{ver}"
+        );
+        assert_kernel_rejects(label, &downgraded, zstd_case.one("idx"), &zstd_id);
+    }
+
+    let delta_zstd_case = v3_cases
+        .iter()
+        .find(|c| c.id == "v3-sha384-delta-zstd")
+        .expect("v3-sha384-delta-zstd case");
+    let dz_idx = ref_pack::parse_idx(delta_zstd_case.one("idx")).unwrap();
+    let dz_digest = delta_zstd_case.all("obj_digest")[1];
+    let dz_rec = dz_idx.lookup(dz_digest).unwrap();
+    let dz_id = ObjectId::from_digest(HashAlgorithm::Sha384, dz_digest).unwrap();
+
+    for (ver, label) in [(0x01, "delta-zstd-in-v1"), (0x02, "delta-zstd-in-v2")] {
+        let downgraded = rewrite_pack_version(delta_zstd_case.one("pack"), ver);
+        let rp = ref_pack::parse_pack(&downgraded).unwrap();
+        assert_eq!(
+            rp.read_object(dz_idx.alg, dz_rec),
+            Err(PackDecodeError::ZstdInNonV3Pack),
+            "reference must reject COMP_OFS_DELTA_ZSTD in v{ver}"
+        );
+        assert_kernel_rejects(label, &downgraded, delta_zstd_case.one("idx"), &dz_id);
+    }
+
+    // 7. Legacy modes 0..=3 remain valid inside a v3 (ORDPACK\x03) packfile
+    for (case, label) in [
+        (base_case, "legacy-raw-and-delta-raw-in-v3"),
+        (lz4_delta_case, "legacy-lz4-and-delta-lz4-in-v3"),
+    ] {
+        let upgraded = rewrite_pack_version(case.one("pack"), 0x03);
+        let idx = ref_pack::parse_idx(case.one("idx")).unwrap();
+        let rp = ref_pack::parse_pack(&upgraded).unwrap();
+        assert_eq!(rp.version, 3);
+
+        let dir = TestDir::new(&format!("golden-pack-v3-compat-{label}"));
+        let packs_dir = dir.path().join("objects/packs");
+        fs::create_dir_all(&packs_dir).unwrap();
+        fs::write(packs_dir.join("pack-compat.pack"), &upgraded).unwrap();
+        fs::write(packs_dir.join("pack-compat.idx"), case.one("idx")).unwrap();
+        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+        for (digest, expected) in case.all("obj_digest").iter().zip(case.all("obj_bytes")) {
+            let got_ref = rp
+                .read_object(idx.alg, idx.lookup(digest).unwrap())
+                .unwrap();
+            assert_eq!(got_ref.as_slice(), expected, "{label}: reference bytes");
+            let id = ObjectId::from_digest(HashAlgorithm::Sha384, digest).unwrap();
+            assert_eq!(
+                store.get(&id).unwrap().as_slice(),
+                expected,
+                "{label}: kernel bytes"
+            );
+        }
+    }
+
+    // 8. Delta chain deeper than MAX_DELTA_CHAIN_DEPTH (33 hops) must be rejected
     let base_obj = Blob {
         content: vec![b'B'; 32],
     }
@@ -575,7 +826,7 @@ fn pack_and_idx_negative_validation_matches_reference() {
     );
     assert_kernel_rejects("chain-depth-33", &deep_pack, &deep_idx, &base_id);
 
-    // 7. Per-entry CRC mismatch
+    // 9. Per-entry CRC mismatch
     let mut bad_entry_crc = valid_pack.to_vec();
     let first_stored = u32::from_be_bytes(
         bad_entry_crc[HEADER_LEN + 5..HEADER_LEN + 9]
@@ -595,404 +846,106 @@ fn pack_and_idx_negative_validation_matches_reference() {
     assert_kernel_rejects("bad-entry-crc", &bad_entry_crc, valid_idx, &first_id);
 }
 
-// =========================================================================
-// Vector generator (run with `-- --ignored` when intentionally updating)
-// =========================================================================
+/// CI drift guard: ensures the production default `write_pack_stream` output is
+/// decoded end-to-end by the independent reference decoder and that its emitted
+/// packfile magic and `comp` modes are documented in `docs/m2/format.md` Section 10.
+#[test]
+fn default_pack_writer_conforms_to_reference_decoder() {
+    let small = Blob {
+        content: b"hi".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let compressible = Blob {
+        content: vec![b'A'; 64],
+    }
+    .encode()
+    .unwrap();
+    let base_prefix = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!@#$%^&*()-_=+[]{}|;:',.<>?/`~0123456789abcdefghijkl";
+    let mut delta_base_c = base_prefix.to_vec();
+    delta_base_c.extend_from_slice(b"|default-guard|");
+    let mut delta_targ_c = delta_base_c.clone();
+    delta_targ_c.extend_from_slice(&[b'Z'; 64]);
+    let delta_base = Blob {
+        content: delta_base_c,
+    }
+    .encode()
+    .unwrap();
+    let delta_targ = Blob {
+        content: delta_targ_c,
+    }
+    .encode()
+    .unwrap();
+
+    let objects = vec![small, compressible, delta_base, delta_targ];
+    let mut ids = Vec::with_capacity(objects.len());
+    let mut map = HashMap::with_capacity(objects.len());
+    for bytes in objects {
+        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+        ids.push(id.clone());
+        map.insert(id, bytes);
+    }
+
+    let dir = TestDir::new("default-pack-writer-conformance");
+    let packs_dir = dir.path().join("packs");
+    let summary = write_pack_stream(&packs_dir, HashAlgorithm::Sha384, ids.clone(), |id| {
+        Ok(map.get(id).unwrap().clone())
+    })
+    .unwrap();
+
+    let pack_bytes = fs::read(&summary.pack_path).unwrap();
+    let idx_bytes = fs::read(&summary.idx_path).unwrap();
+
+    let r_pack = ref_pack::parse_pack(&pack_bytes).unwrap_or_else(|e| {
+        panic!("reference decoder rejected default write_pack_stream output: {e:?}");
+    });
+    let r_idx = ref_pack::parse_idx(&idx_bytes).unwrap_or_else(|e| {
+        panic!("reference decoder rejected default write_pack_stream index: {e:?}");
+    });
+    assert_eq!(
+        r_pack.pack_stem(),
+        summary.pack_path.file_stem().unwrap().to_str().unwrap()
+    );
+
+    let headers = r_pack.scan_entry_headers().unwrap();
+    assert_eq!(headers.len(), ids.len());
+
+    for id in &ids {
+        let rec = r_idx
+            .lookup(id.digest())
+            .expect("default pack index must contain every written object");
+        let decoded = r_pack
+            .read_object(r_idx.alg, rec)
+            .expect("reference decoder must reconstruct every default-written object");
+        assert_eq!(decoded, *map.get(id).unwrap());
+    }
+
+    // Verify docs/m2/format.md Section 10 documents the emitted magic and every comp mode.
+    let doc_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/m2/format.md");
+    let doc = fs::read_to_string(&doc_path).unwrap();
+    let sec10_start = doc.find("## 10. ").expect("Section 10 in format.md");
+    let sec10_end = doc[sec10_start..]
+        .find("## 11. ")
+        .expect("Section 11 in format.md");
+    let sec10 = &doc[sec10_start..sec10_start + sec10_end];
+
+    let magic_hex = hex::encode(&pack_bytes[..8]);
+    assert!(
+        sec10.contains(&magic_hex),
+        "docs/m2/format.md Section 10 does not document default packfile magic `{magic_hex}`"
+    );
+    for (_, comp, _, _) in headers {
+        let mode_marker = format!("| `{comp}` |");
+        assert!(
+            sec10.contains(&mode_marker),
+            "docs/m2/format.md Section 10 does not document default packfile comp mode `{comp}`"
+        );
+    }
+}
 
 #[cfg(debug_assertions)]
 #[test]
 #[ignore = "regenerates crates/pqvcs-kernel/vectors/pack/*.txt"]
 fn generate_pack_vectors() {
-    use crate::golden::Out;
-
-    // --- 1. pack-v1.txt ---
-    {
-        let mut out = Out::new(
-            "Golden vectors for draft v1 packfiles (ORDPACK\\x01) and sorted indexes (ORDPIDX\\x01).\n\
-             Format: `key = lowercasehex`; each case starts with tcId. Text fields (`alg`, `pack_name`)\n\
-             are ASCII bytes. Repeated `obj_digest` and `obj_bytes` keys list the packed objects in\n\
-             sorted digest order. `pack` is the complete `.pack` file and `idx` is the complete `.idx` file.",
-        );
-
-        // Case 1: SHA-384 with one COMP_RAW blob and one COMP_LZ4 blob
-        let b_raw = Blob {
-            content: b"hi".to_vec(),
-        }
-        .encode()
-        .unwrap();
-        let b_lz4 = Blob {
-            content: vec![b'A'; 48],
-        }
-        .encode()
-        .unwrap();
-        let mut objs = vec![
-            (ObjectId::of_encoded(HashAlgorithm::Sha384, &b_raw), b_raw),
-            (ObjectId::of_encoded(HashAlgorithm::Sha384, &b_lz4), b_lz4),
-        ];
-        objs.sort_by(|a, b| a.0.digest().cmp(b.0.digest()));
-        let dir = TestDir::new("gen-v1-sha384");
-        let summary = write_v1_pack(dir.path(), HashAlgorithm::Sha384, objs.clone()).unwrap();
-        let pack_bytes = fs::read(&summary.pack_path).unwrap();
-        let idx_bytes = fs::read(&summary.idx_path).unwrap();
-        let pack_name = summary.pack_path.file_stem().unwrap().to_str().unwrap();
-
-        out.case(
-            "v1-sha384-raw-and-lz4",
-            "SHA-384 v1 pack with one COMP_RAW (0) blob and one COMP_LZ4 (1) blob.",
-        );
-        out.kv("alg", b"sha384");
-        out.kv("pack_name", pack_name.as_bytes());
-        for (id, bytes) in &objs {
-            out.kv("obj_digest", id.digest());
-            out.kv("obj_bytes", bytes);
-        }
-        out.kv("pack", &pack_bytes);
-        out.kv("idx", &idx_bytes);
-
-        // Case 2: SHA-512 with one COMP_RAW blob
-        let b_512 = Blob {
-            content: b"hi".to_vec(),
-        }
-        .encode()
-        .unwrap();
-        let id_512 = ObjectId::of_encoded(HashAlgorithm::Sha512, &b_512);
-        let dir512 = TestDir::new("gen-v1-sha512");
-        let sum512 = write_v1_pack(
-            dir512.path(),
-            HashAlgorithm::Sha512,
-            vec![(id_512.clone(), b_512.clone())],
-        )
-        .unwrap();
-        let pack512 = fs::read(&sum512.pack_path).unwrap();
-        let idx512 = fs::read(&sum512.idx_path).unwrap();
-        let name512 = sum512.pack_path.file_stem().unwrap().to_str().unwrap();
-
-        out.case(
-            "v1-sha512-raw",
-            "SHA-512 v1 pack (alg=2, 64-byte digests, 80-byte index records) with one COMP_RAW blob.",
-        );
-        out.kv("alg", b"sha512");
-        out.kv("pack_name", name512.as_bytes());
-        out.kv("obj_digest", id_512.digest());
-        out.kv("obj_bytes", &b_512);
-        out.kv("pack", &pack512);
-        out.kv("idx", &idx512);
-
-        out.write("../pqvcs-kernel/vectors/pack", "pack-v1.txt");
-    }
-
-    // --- 2. pack-v2.txt ---
-    {
-        let mut out = Out::new(
-            "Golden vectors for draft v2 offset-delta packfiles (ORDPACK\\x02) and sorted indexes (ORDPIDX\\x01).\n\
-             Covers COMP_OFS_DELTA_RAW (2), COMP_OFS_DELTA_LZ4 (3), and multi-hop chained deltas.\n\
-             Format: `key = lowercasehex`; each case starts with tcId.",
-        );
-
-        let shared_prefix =
-            b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!@#$%^&*()-_=+[]{}";
-
-        // Case 1: COMP_OFS_DELTA_RAW (2)
-        let mut c1 = shared_prefix.to_vec();
-        c1.extend_from_slice(b":rev-a");
-        let mut c2 = shared_prefix.to_vec();
-        c2.extend_from_slice(b":rev-b");
-        let b1 = Blob { content: c1 }.encode().unwrap();
-        let b2 = Blob { content: c2 }.encode().unwrap();
-        let mut objs_raw = vec![
-            (ObjectId::of_encoded(HashAlgorithm::Sha384, &b1), b1),
-            (ObjectId::of_encoded(HashAlgorithm::Sha384, &b2), b2),
-        ];
-        objs_raw.sort_by(|a, b| a.0.digest().cmp(b.0.digest()));
-        let dir = TestDir::new("gen-v2-delta-raw");
-        let map: HashMap<_, _> = objs_raw.iter().cloned().collect();
-        let ids: Vec<_> = objs_raw.iter().map(|(id, _)| id.clone()).collect();
-        let sum = write_pack_stream(dir.path(), HashAlgorithm::Sha384, ids, |id| {
-            Ok(map.get(id).unwrap().clone())
-        })
-        .unwrap();
-        let pack_bytes = fs::read(&sum.pack_path).unwrap();
-        let idx_bytes = fs::read(&sum.idx_path).unwrap();
-        let name = sum.pack_path.file_stem().unwrap().to_str().unwrap();
-
-        let rp = ref_pack::parse_pack(&pack_bytes).unwrap();
-        let hdrs = rp.scan_entry_headers().unwrap();
-        assert_eq!(hdrs[1].1, COMP_OFS_DELTA_RAW, "expected COMP_OFS_DELTA_RAW");
-
-        out.case(
-            "v2-sha384-delta-raw",
-            "SHA-384 v2 pack with a COMP_RAW base entry and a COMP_OFS_DELTA_RAW (2) entry.",
-        );
-        out.kv("alg", b"sha384");
-        out.kv("pack_name", name.as_bytes());
-        for (id, bytes) in &objs_raw {
-            out.kv("obj_digest", id.digest());
-            out.kv("obj_bytes", bytes);
-        }
-        out.kv("pack", &pack_bytes);
-        out.kv("idx", &idx_bytes);
-
-        // Case 2: COMP_OFS_DELTA_LZ4 (3)
-        // Base (136 bytes) and target (200 bytes) share size_bucket 8 (128..=255),
-        // with digest(base) < digest(target). Target appends 64 repeated 'Z' bytes
-        // so the delta has a repetitive literal insert that LZ4 compresses smaller
-        // than a raw delta (COMP_OFS_DELTA_LZ4 = 3).
-        let long_prefix = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!@#$%^&*()-_=+[]{}|;:',.<>?/`~0123456789abcdefghijkl";
-        let mut chosen_lz4 = None;
-        for nonce in 0u32..100 {
-            let mut base_c = long_prefix.to_vec();
-            base_c.extend_from_slice(format!("|n{nonce:02}|").as_bytes());
-            let mut targ_c = base_c.clone();
-            targ_c.extend_from_slice(&[b'Z'; 64]);
-            let b_base = Blob { content: base_c }.encode().unwrap();
-            let b_targ = Blob { content: targ_c }.encode().unwrap();
-            let id_base = ObjectId::of_encoded(HashAlgorithm::Sha384, &b_base);
-            let id_targ = ObjectId::of_encoded(HashAlgorithm::Sha384, &b_targ);
-            if id_base.digest() < id_targ.digest() {
-                chosen_lz4 = Some(vec![(id_base, b_base), (id_targ, b_targ)]);
-                break;
-            }
-        }
-        let objs_lz4 = chosen_lz4.expect("found deterministic delta-lz4 seed");
-        let dir2 = TestDir::new("gen-v2-delta-lz4");
-        let map2: HashMap<_, _> = objs_lz4.iter().cloned().collect();
-        let ids2: Vec<_> = objs_lz4.iter().map(|(id, _)| id.clone()).collect();
-        let sum2 = write_pack_stream(dir2.path(), HashAlgorithm::Sha384, ids2, |id| {
-            Ok(map2.get(id).unwrap().clone())
-        })
-        .unwrap();
-        let pack2 = fs::read(&sum2.pack_path).unwrap();
-        let idx2 = fs::read(&sum2.idx_path).unwrap();
-        let name2 = sum2.pack_path.file_stem().unwrap().to_str().unwrap();
-
-        let rp2 = ref_pack::parse_pack(&pack2).unwrap();
-        let hdrs2 = rp2.scan_entry_headers().unwrap();
-        assert_eq!(
-            hdrs2[1].1, COMP_OFS_DELTA_LZ4,
-            "expected COMP_OFS_DELTA_LZ4, got {:?}",
-            hdrs2
-        );
-
-        out.case(
-            "v2-sha384-delta-lz4",
-            "SHA-384 v2 pack with a full base entry and a COMP_OFS_DELTA_LZ4 (3) entry.",
-        );
-        out.kv("alg", b"sha384");
-        out.kv("pack_name", name2.as_bytes());
-        for (id, bytes) in &objs_lz4 {
-            out.kv("obj_digest", id.digest());
-            out.kv("obj_bytes", bytes);
-        }
-        out.kv("pack", &pack2);
-        out.kv("idx", &idx2);
-
-        // Case 3: Chained delta (depth 2: entry 0 -> entry 1 -> entry 2)
-        // Find a deterministic seed where digest(v0) < digest(v1) < digest(v2) and
-        // v1 adds a 24-byte unique suffix to v0, and v2 adds a 1-byte edit to v1
-        // so entry 2 chooses entry 1 as its delta base (strictly smaller delta than against entry 0).
-        let mut chosen = None;
-        for nonce in 0u32..500 {
-            let mut v0 = long_prefix.to_vec();
-            v0.extend_from_slice(format!("|seed-{nonce:03}|").as_bytes());
-            let mut v1 = v0.clone();
-            v1.extend_from_slice(b"mid-layer-0123456789abcd");
-            let mut v2 = v1.clone();
-            v2.extend_from_slice(b"!");
-
-            let e0 = Blob { content: v0 }.encode().unwrap();
-            let e1 = Blob { content: v1 }.encode().unwrap();
-            let e2 = Blob { content: v2 }.encode().unwrap();
-            let i0 = ObjectId::of_encoded(HashAlgorithm::Sha384, &e0);
-            let i1 = ObjectId::of_encoded(HashAlgorithm::Sha384, &e1);
-            let i2 = ObjectId::of_encoded(HashAlgorithm::Sha384, &e2);
-            if i0.digest() < i1.digest() && i1.digest() < i2.digest() {
-                chosen = Some(vec![(i0, e0), (i1, e1), (i2, e2)]);
-                break;
-            }
-        }
-        let objs_chain = chosen.expect("found deterministic sorted chain seed");
-        let dir3 = TestDir::new("gen-v2-chain");
-        let map3: HashMap<_, _> = objs_chain.iter().cloned().collect();
-        let ids3: Vec<_> = objs_chain.iter().map(|(id, _)| id.clone()).collect();
-        let sum3 = write_pack_stream(dir3.path(), HashAlgorithm::Sha384, ids3, |id| {
-            Ok(map3.get(id).unwrap().clone())
-        })
-        .unwrap();
-        let pack3 = fs::read(&sum3.pack_path).unwrap();
-        let idx3 = fs::read(&sum3.idx_path).unwrap();
-        let name3 = sum3.pack_path.file_stem().unwrap().to_str().unwrap();
-
-        let rp3 = ref_pack::parse_pack(&pack3).unwrap();
-        let hdrs3 = rp3.scan_entry_headers().unwrap();
-        assert_eq!(hdrs3.len(), 3);
-        assert_eq!(hdrs3[1].1, COMP_OFS_DELTA_RAW);
-        assert_eq!(hdrs3[2].1, COMP_OFS_DELTA_RAW);
-        let off1 = hdrs3[1].0;
-        let off2 = hdrs3[2].0;
-        let rel2 = u64::from_be_bytes(
-            pack3[off2 as usize + ENTRY_HEADER_LEN..off2 as usize + ENTRY_HEADER_LEN + 8]
-                .try_into()
-                .unwrap(),
-        );
-        assert_eq!(
-            off2 - rel2,
-            off1,
-            "entry 2 must chain onto entry 1 (depth 2)"
-        );
-
-        out.case(
-            "v2-sha384-chained-delta",
-            "SHA-384 v2 pack with a 3-entry chain: full base -> depth-1 delta -> depth-2 delta.",
-        );
-        out.kv("alg", b"sha384");
-        out.kv("pack_name", name3.as_bytes());
-        for (id, bytes) in &objs_chain {
-            out.kv("obj_digest", id.digest());
-            out.kv("obj_bytes", bytes);
-        }
-        out.kv("pack", &pack3);
-        out.kv("idx", &idx3);
-
-        out.write("../pqvcs-kernel/vectors/pack", "pack-v2.txt");
-    }
-
-    // --- 3. delta.txt ---
-    {
-        let mut out = Out::new(
-            "Golden vectors for the custom LEB128 copy-and-insert byte-delta wire format.\n\
-             Valid cases carry `base`, `target`, and `delta` (or `base_len` + `fill_byte` for the 64 KiB\n\
-             zero-length COPY case). Negative cases carry `base`, `delta`, and `error` (ASCII error name).",
-        );
-
-        // Valid 1: copy-and-insert
-        let base = b"0123456789abcdefghijklmnopqrstuvwxyz";
-        let target = b"0123456789abcdefXYZmno";
-        let delta: &[u8] = &[
-            0x24, // base_len = 36
-            0x16, // target_len = 22
-            0x90, 0x10, // COPY offset=0, len=16 ("0123456789abcdef")
-            0x03, b'X', b'Y', b'Z', // INSERT 3 bytes ("XYZ")
-            0x91, 0x16, 0x03, // COPY offset=22, len=3 ("mno")
-        ];
-        assert_eq!(
-            ref_pack::apply_delta(base, delta, MAX_OBJECT_LEN).unwrap(),
-            target
-        );
-        out.case(
-            "copy-and-insert",
-            "Copies a 16-byte prefix at offset 0, inserts 3 literal bytes, then copies 3 bytes at offset 22.",
-        );
-        out.kv("base", base);
-        out.kv("target", target);
-        out.kv("delta", delta);
-
-        // Valid 2: insert-only
-        let base2 = b"old";
-        let target2 = b"new!";
-        let delta2: &[u8] = &[0x03, 0x04, 0x04, b'n', b'e', b'w', b'!'];
-        assert_eq!(
-            ref_pack::apply_delta(base2, delta2, MAX_OBJECT_LEN).unwrap(),
-            target2
-        );
-        out.case(
-            "insert-only",
-            "Replaces a 3-byte base with 4 literal bytes via a single INSERT (0x04).",
-        );
-        out.kv("base", base2);
-        out.kv("target", target2);
-        out.kv("delta", delta2);
-
-        // Valid 3: copy_len == 0 encodes 0x10000 (65,536 bytes)
-        let delta_64k: &[u8] = &[
-            0x80, 0x80, 0x04, // base_len = 65536 (0x10000)
-            0x80, 0x80, 0x04, // target_len = 65536 (0x10000)
-            0x80, // COPY offset=0, len=0 -> 0x10000 bytes
-        ];
-        assert_eq!(
-            ref_pack::apply_delta(&vec![0x41; 0x10000], delta_64k, MAX_OBJECT_LEN)
-                .unwrap()
-                .len(),
-            0x10000
-        );
-        out.case(
-            "copy-zero-len-64k",
-            "COPY opcode 0x80 (offset=0, copy_len=0) copies 0x10000 (65,536) bytes from base.",
-        );
-        out.kv("base_len", &65_536u64.to_be_bytes());
-        out.kv("fill_byte", &[0x41]);
-        out.kv("delta", delta_64k);
-
-        // Negative cases
-        type NegDeltaCase<'a> = (&'a str, &'a str, &'a [u8], &'a [u8], DeltaDecodeError);
-        let neg_cases: &[NegDeltaCase<'_>] = &[
-            (
-                "invalid-opcode-zero",
-                "Reserved opcode 0x00 must be rejected as invalid-opcode.",
-                b"abcd",
-                &[0x04, 0x04, 0x00],
-                DeltaDecodeError::InvalidOpcode,
-            ),
-            (
-                "base-len-mismatch",
-                "Declared base_len (5) differs from actual base length (4).",
-                b"abcd",
-                &[0x05, 0x04, 0x04, b'a', b'b', b'c', b'd'],
-                DeltaDecodeError::BaseLengthMismatch,
-            ),
-            (
-                "copy-out-of-bounds",
-                "COPY requests 5 bytes from a 4-byte base.",
-                b"abcd",
-                &[0x04, 0x05, 0x90, 0x05],
-                DeltaDecodeError::CopyOutOfBounds,
-            ),
-            (
-                "truncated-copy",
-                "COPY command sets length-byte bit 0x10 but omits the length byte.",
-                b"abcd",
-                &[0x04, 0x04, 0x90],
-                DeltaDecodeError::Truncated,
-            ),
-            (
-                "truncated-insert",
-                "INSERT command declares 4 literal bytes but only 2 remain.",
-                b"abcd",
-                &[0x04, 0x04, 0x04, b'a', b'b'],
-                DeltaDecodeError::Truncated,
-            ),
-            (
-                "output-len-mismatch",
-                "Stream ends after emitting 2 bytes when target_len is 4.",
-                b"abcd",
-                &[0x04, 0x04, 0x02, b'a', b'b'],
-                DeltaDecodeError::OutputLengthMismatch,
-            ),
-            (
-                "varint-overflow",
-                "LEB128 varint overflows u64 after 10 continuation bytes.",
-                b"abcd",
-                &[
-                    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0x04,
-                ],
-                DeltaDecodeError::VarintOverflow,
-            ),
-        ];
-
-        for &(id, comment, b, d, err) in neg_cases {
-            assert_eq!(
-                ref_pack::apply_delta(b, d, MAX_OBJECT_LEN),
-                Err(err),
-                "neg case {id}"
-            );
-            out.case(id, comment);
-            out.kv("base", b);
-            out.kv("delta", d);
-            out.kv("error", err.as_str().as_bytes());
-        }
-
-        out.write("../pqvcs-kernel/vectors/pack", "delta.txt");
-    }
-
-    // Sanity-check that digest_by_name is exercised.
-    assert_eq!(digest_by_name("sha384", b"").len(), 48);
+    generate::run();
 }

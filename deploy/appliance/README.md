@@ -67,25 +67,30 @@ operations CLI.
 
 Production `self-hosted-single-tenant` deployments verify `license.txt` against
 the compiled-in Ordinality Labs ML-DSA-87 issuer root key set with zero network
-calls. `pqvcs-appliance bootstrap` requires `--license-file` by default; for
-non-production local evaluation only, pass `--local-evaluation-pilot` to
-self-mint a 30-day local evaluation license:
+calls across `pqvcs-m8-production-service`, enterprise daemons, IAM, and
+`pqvcs-appliance license-status`. `pqvcs-appliance bootstrap` requires
+`--license-file` by default; for non-production local evaluation only, pass
+`--local-evaluation-pilot` to self-mint a 30-day local evaluation license and
+write `deploymentMode: self-hosted-local-evaluation` (clearly flagged in startup
+logs, `license-status`, and SIEM audit metadata):
 
 ```sh
-# Production bootstrap with a vendor-signed offline ML-DSA-87 license:
+# Production bootstrap with a vendor-signed offline ML-DSA-87 license
+# (writes deploymentMode: self-hosted-single-tenant):
 pqvcs-appliance bootstrap \
   --output-dir /var/lib/ordinality \
   --license-file /path/to/license.txt \
   --postgres-url "$PQVCS_POSTGRES_URL"
 
-# Non-production local evaluation only (self-mints a 30-day local pilot license):
+# Non-production local evaluation only
+# (self-mints a 30-day local pilot license and writes deploymentMode: self-hosted-local-evaluation):
 pqvcs-appliance bootstrap \
   --output-dir /var/lib/ordinality \
   --local-evaluation-pilot \
   --postgres-url "$PQVCS_POSTGRES_URL"
 ```
 
-Inspect license status, active seat and repository usage (`activeSeats` /
+Inspect license status, deployment mode, active seat and repository usage (`activeSeats` /
 `maxSeats`, `activeRepos` / `maxRepos`), expiry date, grace window, active
 entitlements, and renewal instructions completely offline at any time:
 
@@ -99,8 +104,13 @@ Add `--json` for machine-readable output. To request an offline Pilot trial or
 Team/Enterprise license, email `enterprise@ordinality-labs.org` with the
 structured checklist in [SUPPORT.md](../../SUPPORT.md) (organization name,
 target tier, air-gap environment details, 32-char hex tenant ID from
-`iam-state.json`, and seat/repository counts). To renew or increase quotas,
-replace `/var/lib/ordinality/license.txt` and restart the appliance services.
+`iam-state.json`, and seat/repository counts). To upgrade a local evaluation
+instance to a commercial license without rebuilding images, replace
+`/var/lib/ordinality/license.txt` with your vendor-signed license, remove
+`issuerPublicKeyFile` (or replace `/var/lib/ordinality/keys/license-issuer.pub`
+with the vendor root key), switch `deploymentMode` / `deployment_mode` from
+`self-hosted-local-evaluation` to `self-hosted-single-tenant` in
+`service-config.json` and `daemons/*.conf`, and restart the appliance services.
 
 ### Expiration and Portable Evidence Retention
 
@@ -125,17 +135,27 @@ replace `/var/lib/ordinality/license.txt` and restart the appliance services.
 
    - **Production (vendor-signed offline license):** set
      `APPLIANCE_LICENSE_FILE=/path/to/license.txt` (mounted read-only into
-     `appliance-bootstrap` for `--license-file`).
+     `appliance-bootstrap` for `--license-file`, writing
+     `deploymentMode: self-hosted-single-tenant`).
    - **Non-production local evaluation only:** set
      `APPLIANCE_LOCAL_EVALUATION_PILOT=true` (passes
-     `--local-evaluation-pilot` to self-mint a 30-day pilot license).
+     `--local-evaluation-pilot` to self-mint a 30-day pilot license and write
+     `deploymentMode: self-hosted-local-evaluation`).
    - Leaving both unset fails closed with `ERR_LICENSE_MISSING`; setting both
      at the same time is rejected.
 
-2. Build and start the appliance stack:
+2. Build and start the appliance stack with an explicit license mode:
 
    ```sh
-   docker compose -f deploy/appliance/docker-compose.yml up -d --build
+   # Local non-production evaluation (self-mints a 30-day pilot license in
+   # self-hosted-local-evaluation mode):
+   APPLIANCE_LOCAL_EVALUATION_PILOT=true \
+     docker compose -f deploy/appliance/docker-compose.yml up -d --build
+
+   # Production deployment with a vendor-signed offline license.txt
+   # (verifies against compiled-in vendor roots in self-hosted-single-tenant mode):
+   APPLIANCE_LICENSE_FILE=/path/to/license.txt \
+     docker compose -f deploy/appliance/docker-compose.yml up -d --build
    ```
 
    On first boot, `appliance-bootstrap` initializes PostgreSQL, mints the
