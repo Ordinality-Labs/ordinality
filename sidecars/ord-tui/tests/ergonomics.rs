@@ -12,9 +12,9 @@ use ord_tui::client::OrdClient;
 use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::{
     AgentListData, AgentRunSummary, AgentShowData, BlameData, BlameLine, DiffData, DiffFile,
-    DiffSummary, EvologData, EvologEntry, FileListData, LogRevision, RehearsePlanData,
-    RehearseTotals, ResolveConflict, ResolveListData, ResolveShowData, ResolveShowEntry,
-    ResolveSideSummary, StatusChange, UndoPlanData, VerifyData,
+    DiffSummary, EvologData, EvologEntry, FileListData, LogRevision, OpEntry, OpLogData,
+    RehearsePlanData, RehearseTotals, ResolveConflict, ResolveListData, ResolveShowData,
+    ResolveShowEntry, ResolveSideSummary, StatusChange, UndoPlanData, VerifyData,
 };
 use ord_tui::ui;
 use ord_tui::worker::{WorkerPayload, WorkerResponse};
@@ -435,8 +435,25 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
             },
         ],
     };
+    app.oplog = OpLogData {
+        operations: vec![
+            OpEntry {
+                op_id: "op-1111".to_owned(),
+                op_type: "init".to_owned(),
+                signer: "alice".to_owned(),
+                ..OpEntry::default()
+            },
+            OpEntry {
+                op_id: "op-2222".to_owned(),
+                op_type: "save".to_owned(),
+                signer: "bob".to_owned(),
+                workload: Some("builder".to_owned()),
+                ..OpEntry::default()
+            },
+        ],
+    };
 
-    let cases: [(Tab, &str); 7] = [
+    let cases: [(Tab, &str); 8] = [
         (Tab::Status, "BETA"),
         (Tab::Log, "parser"),
         (Tab::Diff, "readme"),
@@ -444,6 +461,7 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
         (Tab::Evolog, "rebase"),
         (Tab::Conflicts, "two"),
         (Tab::Agents, "CODER"),
+        (Tab::Oplog, "save"),
     ];
 
     for (tab, query) in cases {
@@ -468,6 +486,7 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
             Tab::Agents => app.filtered_agent_indices().len(),
             Tab::ProofAndWaves => 0,
             Tab::PullRequests => app.filtered_pr_indices().len(),
+            Tab::Oplog => app.filtered_oplog_indices().len(),
         };
         assert_eq!(filtered_len, 1, "expected 1 filtered match on {tab:?}");
 
