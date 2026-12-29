@@ -174,6 +174,7 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             ".spannercgignore",
             "HAS_WIF_INDEX_SA: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' }}",
             "service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}",
+            "SPANNERCG_SPANNER_DATABASE: ${{ vars.SPANNERCG_DATABASE || '' }}",
             "SPANNERCG_REGISTRY_REPO_ID: ${{ vars.SPANNERCG_REPO_ID || 'Ordinality-Labs/ordinality' }}",
             "SPANNER_DISABLE_BUILTIN_METRICS: 'true'",
         ):
