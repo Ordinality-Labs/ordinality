@@ -1,10 +1,10 @@
 //! Unit tests for `OrdClient` daily mutation argument construction and JSON envelope parsing.
 
-use crate::client::{
+use crate::client::{parse_envelope, read_bounded, SwitchOptions};
+use crate::client_args::{
     build_branch_create_args, build_branch_delete_args, build_describe_args, build_log_args,
     build_rebase_args, build_redo_args, build_resolve_mark_resolved_args, build_resolve_take_args,
     build_restore_args, build_save_args, build_squash_args, build_switch_args, build_undo_args,
-    parse_envelope, SwitchOptions,
 };
 use crate::model::{
     BranchCreateData, BranchDeleteData, BranchListData, DescribeData, RebaseData, RedoOpData,
@@ -210,4 +210,16 @@ fn parses_daily_mutation_envelopes() {
     let redo_raw = r#"{"schema":"ordinality.cli.v1","command":"redo","ok":true,"data":{"schema":"pqvcs/redo/v1","dry_run":true,"target_op_id":"op6","target_op_type":"undo","working_copy_changes":[],"working_copy_summary":{"total":0,"revert":0,"remove":0,"restore":0}}}"#;
     let redo: RedoOpData = parse_envelope("redo", redo_raw, "", Some(0)).expect("redo");
     assert_eq!(redo.target_op_type, "undo");
+}
+
+#[test]
+fn bounded_pipe_reader_enforces_limit() {
+    let input = b"0123456789abcdef";
+    let (ok_bytes, ok_trunc) = read_bounded(&input[..], 32).expect("read");
+    assert_eq!(ok_bytes, input);
+    assert!(!ok_trunc);
+
+    let (trunc_bytes, truncated) = read_bounded(&input[..], 8).expect("read");
+    assert_eq!(trunc_bytes, b"01234567");
+    assert!(truncated);
 }

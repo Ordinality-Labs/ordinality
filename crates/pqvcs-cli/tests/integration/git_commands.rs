@@ -380,17 +380,7 @@ fn agent_imports_git_work_inside_and_at_end_as_the_agent_key() {
 
 #[test]
 fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
-    let version_out = Command::new(git_executable())
-        .arg("version")
-        .output()
-        .unwrap();
-    assert!(version_out.status.success(), "{version_out:?}");
-    let version_text = String::from_utf8_lossy(&version_out.stdout);
-    let version = version_text.strip_prefix("git version ").unwrap();
-    let mut parts = version.split('.');
-    let major = parts.next().unwrap().parse::<u32>().unwrap();
-    let minor = parts.next().unwrap().parse::<u32>().unwrap();
-    if (major, minor) < (2, 45) {
+    if !git_supports_reftable() {
         eprintln!("skipping reftable status test: installed git is older than 2.45");
         return;
     }
@@ -440,17 +430,20 @@ fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
 }
 
 fn git_supports_reftable() -> bool {
-    let version_out = Command::new(git_executable())
-        .arg("version")
-        .output()
-        .unwrap();
-    assert!(version_out.status.success(), "{version_out:?}");
-    let version_text = String::from_utf8_lossy(&version_out.stdout);
-    let version = version_text.strip_prefix("git version ").unwrap();
-    let mut parts = version.split('.');
-    let major = parts.next().unwrap().parse::<u32>().unwrap();
-    let minor = parts.next().unwrap().parse::<u32>().unwrap();
-    (major, minor) >= (2, 45)
+    static SUPPORTS_REFTABLE: OnceLock<bool> = OnceLock::new();
+    *SUPPORTS_REFTABLE.get_or_init(|| {
+        let version_out = Command::new(git_executable())
+            .arg("version")
+            .output()
+            .unwrap();
+        assert!(version_out.status.success(), "{version_out:?}");
+        let version_text = String::from_utf8_lossy(&version_out.stdout);
+        let version = version_text.strip_prefix("git version ").unwrap();
+        let mut parts = version.split('.');
+        let major = parts.next().unwrap().parse::<u32>().unwrap();
+        let minor = parts.next().unwrap().parse::<u32>().unwrap();
+        (major, minor) >= (2, 45)
+    })
 }
 
 static COLOCATED_FILES_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
@@ -672,7 +665,7 @@ fn unmanaged_symbolic_head_sync_and_save_in_reftable_repo() {
     assert_unmanaged_symbolic_head_flow("git-unmanaged-head-reftable", "reftable");
 }
 
-fn git_in(dir: &std::path::Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+pub(crate) fn git_in(dir: &std::path::Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
     let mut command = Command::new(git_executable());
     command.current_dir(dir).args(args);
     isolate_git(&mut command, ord);

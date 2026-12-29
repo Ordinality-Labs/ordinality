@@ -5,36 +5,13 @@
 //! operation (Requirement 3.6).
 
 mod batch_pool;
-#[cfg(feature = "storage")]
-#[doc(hidden)]
-pub mod fs;
 #[doc(hidden)]
 pub mod memory;
-#[cfg(feature = "storage")]
-#[doc(hidden)]
-pub mod pack;
-#[cfg(feature = "storage")]
-#[doc(hidden)]
-pub mod pack_cache;
 mod pool;
-#[cfg(feature = "storage")]
-mod zstd_codec;
 
 #[doc(hidden)]
 pub use batch_pool::StoreBatchPool;
-#[cfg(all(feature = "storage", target_os = "linux"))]
-pub use fs::PublishedLooseBatch;
-#[cfg(feature = "storage")]
-pub use fs::{
-    decode_loose_object_bytes, decode_loose_sha384_bytes, decode_loose_sha384_hex,
-    materialize_decoded_sha384_dir, CleanupStats, FsStore, FsStoreBatch, LooseObjectStats,
-    PackConsolidationSummary,
-};
 pub use memory::MemoryStore;
-#[cfg(feature = "storage")]
-pub use pack::{PackFileInfo, PackIndexIssue, PackIndexIssueKind, PackSummary};
-#[cfg(feature = "storage")]
-pub use pack_cache::PackIndexSnapshot;
 #[doc(hidden)]
 pub use pool::BatchWorkerPool;
 
@@ -50,32 +27,17 @@ use crate::object::check_object;
 #[doc(hidden)]
 pub const MAX_OBJECT_LEN: u64 = 256 << 20;
 
-pub(crate) fn object_too_large() -> io::Error {
+#[doc(hidden)]
+pub fn object_too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB")
 }
 
-pub(crate) fn check_object_len(len: u64) -> io::Result<()> {
+#[doc(hidden)]
+pub fn check_object_len(len: u64) -> io::Result<()> {
     if len > MAX_OBJECT_LEN {
         return Err(object_too_large());
     }
     Ok(())
-}
-
-/// Compresses bytes using the thread-local fast (level 1) Zstandard
-/// compressor with an embedded frame content checksum.
-#[cfg(feature = "storage")]
-#[doc(hidden)]
-pub fn compress_zstd_fast(data: &[u8]) -> io::Result<Vec<u8>> {
-    zstd_codec::compress_fast_checksummed(data)
-}
-
-/// Decompresses a Zstandard frame into an exact-size output buffer bounded by
-/// [`MAX_OBJECT_LEN`], rejecting truncated frames, trailing bytes, or
-/// length mismatches.
-#[cfg(feature = "storage")]
-#[doc(hidden)]
-pub fn decompress_zstd_exact(compressed: &[u8], expected_len: usize) -> io::Result<Vec<u8>> {
-    zstd_codec::decompress_exact_io(compressed, expected_len)
 }
 
 /// Upper bound on worker threads used by parallel batch operations.
@@ -119,9 +81,20 @@ impl PreparedObject {
     }
 
     /// Unwraps the precomputed Object_ID and owned encoded bytes without copying.
-    pub(crate) fn into_parts(self) -> (ObjectId, Vec<u8>) {
+    #[doc(hidden)]
+    pub fn into_parts(self) -> (ObjectId, Vec<u8>) {
         (self.id, self.bytes)
     }
+}
+
+/// A scoped write batch returned by [`ObjectStore::begin_write_batch`].
+///
+/// Objects written through the batch are staged until [`finish`](Self::finish)
+/// commits them durably. Dropping a batch without calling `finish` discards
+/// any uncommitted staged writes.
+pub trait ObjectWriteBatch: ObjectStore {
+    /// Commits all staged writes in this batch durably.
+    fn finish(self: Box<Self>) -> Result<(), KernelError>;
 }
 
 /// An immutable object store.
@@ -141,6 +114,17 @@ pub trait ObjectStore {
 
     /// Whether an object with this Object_ID is stored. Does not verify it.
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError>;
+
+    /// Opens an optional file-scoped write batch for multi-object writes.
+    ///
+    /// Returns `None` by default so `!Sync` wrappers, in-memory stores, and
+    /// callers already holding an `FsStoreBatch` write directly without
+    /// nested commits. Backends that amortize durability barriers across
+    /// multiple objects (such as `FsStore`) return `Some(batch)` so callers
+    /// can stage all objects and commit once via [`ObjectWriteBatch::finish`].
+    fn begin_write_batch(&self) -> Option<Box<dyn ObjectWriteBatch + '_>> {
+        None
+    }
 
     /// Stores a slice of encoded objects and returns their Object_IDs in input order.
     ///
@@ -200,6 +184,22 @@ pub trait ObjectStore {
         }
         Ok(out)
     }
+
+    /// Fetches and verifies a slice of objects with a caller-supplied total
+    /// payload byte hint, returning their bytes in input order.
+    ///
+    /// The default implementation forwards to [`Self::get_batch`] so existing
+    /// wrapper stores and test mocks require no changes. Concurrent backends
+    /// override this to parallelize small-count, large-payload batches (such as
+    /// 2 to 16 chunks of a 1 MiB to 6 MiB file).
+    #[doc(hidden)]
+    fn get_batch_with_bytes(
+        &self,
+        ids: &[&ObjectId],
+        _total_bytes: usize,
+    ) -> Result<Vec<Vec<u8>>, KernelError> {
+        self.get_batch(ids)
+    }
 }
 
 impl<S: ObjectStore + ?Sized> ObjectStore for &S {
@@ -235,6 +235,14 @@ impl<S: ObjectStore + ?Sized> ObjectStore for &S {
 
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
         (**self).get_batch(ids)
+    }
+
+    fn get_batch_with_bytes(
+        &self,
+        ids: &[&ObjectId],
+        total_bytes: usize,
+    ) -> Result<Vec<Vec<u8>>, KernelError> {
+        (**self).get_batch_with_bytes(ids, total_bytes)
     }
 }
 
@@ -320,7 +328,8 @@ pub(crate) const PARALLEL_INLINE_THRESHOLD: usize = 16;
 /// Minimum total payload bytes before `try_map_parallel_with_bytes` dispatches
 /// to the shared store batch worker pool instead of running inline on the
 /// calling thread.
-pub(crate) const PARALLEL_MIN_BYTES: usize = 64 * 1024;
+#[doc(hidden)]
+pub const PARALLEL_MIN_BYTES: usize = 64 * 1024;
 
 /// Applies `f` to every item in `items` across the shared bounded store batch
 /// worker pool when `items.len() > PARALLEL_INLINE_THRESHOLD`, or inline

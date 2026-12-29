@@ -27,6 +27,7 @@ on:
       - 'crates/pqvcs-hosted-client/**'
       - 'crates/pqvcs-hosted-net/**'
       - 'crates/pqvcs-kernel/**'
+      - 'crates/pqvcs-kernel-store/**'
       - 'crates/pqvcs-keystore/**'
       - 'crates/pqvcs-path-guard/**'
       - 'crates/pqvcs-platform-signers/**'
@@ -68,6 +69,7 @@ on:
       - 'crates/pqvcs-hosted-client/**'
       - 'crates/pqvcs-hosted-net/**'
       - 'crates/pqvcs-kernel/**'
+      - 'crates/pqvcs-kernel-store/**'
       - 'crates/pqvcs-keystore/**'
       - 'crates/pqvcs-path-guard/**'
       - 'crates/pqvcs-platform-signers/**'
@@ -153,8 +155,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
-          key: cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          key: cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-v2
           restore-keys: |
+            cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Record build

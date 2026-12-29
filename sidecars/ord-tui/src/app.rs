@@ -8,16 +8,19 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::client::{ClientError, OrdClient};
-use crate::graph::render_graph_prefixes;
-use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal};
+use crate::modal::ActiveModal;
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
     ProofShowData, RehearsePlanData, ResolveListData, StatusData, VerifyData,
 };
-use crate::worker::{
-    ProofAndWavesPayload, RequestId, RequestKind, WorkerHandle, WorkerPayload, WorkerRequest,
-    WorkerResponse,
+use crate::model_remote::{
+    PrChecksData, PrCommentsData, PrListData, PrReadinessData, PrStackStatusData, PrStatusData,
+    PrViewData,
 };
+use crate::worker::{RequestId, RequestKind, WorkerHandle};
+
+/// Debounce window for selection-triggered fetches in `Tab::Blame` and `Tab::Agents`.
+pub const SELECTION_DEBOUNCE: Duration = Duration::from_millis(120);
 
 /// Top-level navigation tabs in `ord-tui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,10 +33,11 @@ pub enum Tab {
     Conflicts,
     Agents,
     ProofAndWaves,
+    PullRequests,
 }
 
 impl Tab {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Status,
         Self::Log,
         Self::Diff,
@@ -42,6 +46,7 @@ impl Tab {
         Self::Conflicts,
         Self::Agents,
         Self::ProofAndWaves,
+        Self::PullRequests,
     ];
 
     pub const fn title(self) -> &'static str {
@@ -54,6 +59,7 @@ impl Tab {
             Self::Conflicts => "6:Conflicts",
             Self::Agents => "7:Agents",
             Self::ProofAndWaves => "8:Proof/Waves",
+            Self::PullRequests => "9:PRs",
         }
     }
 
@@ -68,6 +74,7 @@ impl Tab {
             Self::Conflicts => "6:Conf",
             Self::Agents => "7:Agents",
             Self::ProofAndWaves => "8:Proof",
+            Self::PullRequests => "9:PRs",
         }
     }
 
@@ -81,6 +88,7 @@ impl Tab {
             Self::Conflicts => 5,
             Self::Agents => 6,
             Self::ProofAndWaves => 7,
+            Self::PullRequests => 8,
         }
     }
 
@@ -154,11 +162,11 @@ pub struct App {
     pub show_help: bool,
     pub banner: Option<Banner>,
     pub fatal_error_locked: bool,
-    pub loaded_tabs: [bool; 8],
-    pub pane_error_counts: [usize; 8],
+    pub loaded_tabs: [bool; 9],
+    pub pane_error_counts: [usize; 9],
 
-    pub tab_states: [TabLoadState; 8],
-    pub tab_filters: [String; 8],
+    pub tab_states: [TabLoadState; 9],
+    pub tab_filters: [String; 9],
     pub filter_editing: bool,
     pub viewport_height: Cell<u16>,
 
@@ -205,14 +213,43 @@ pub struct App {
     pub proof_scroll: u16,
     pub waves_scroll: u16,
 
-    worker: WorkerHandle,
-    next_request_id: RequestId,
-    in_flight: HashSet<RequestId>,
-    latest_tab_req: [Option<RequestId>; 8],
-    latest_blame_req: Option<RequestId>,
-    latest_agent_detail_req: Option<RequestId>,
-    latest_undo_dry_run_req: Option<RequestId>,
-    latest_undo_confirm_req: Option<RequestId>,
+    pub pr_loaded_from_forge: bool,
+    pub pr_status: Option<PrStatusData>,
+    pub pr_stack: Option<PrStackStatusData>,
+    pub pr_list: PrListData,
+    pub pr_selected: usize,
+    pub pr_detail: Option<PrViewData>,
+    pub pr_checks: Option<PrChecksData>,
+    pub pr_comments: Option<PrCommentsData>,
+    pub pr_check_report: Option<PrReadinessData>,
+    pub pr_scroll: u16,
+
+    pub(crate) worker: WorkerHandle,
+    pub(crate) next_request_id: RequestId,
+    pub(crate) in_flight: HashSet<RequestId>,
+    pub(crate) latest_tab_req: [Option<RequestId>; 9],
+    pub(crate) latest_blame_req: Option<RequestId>,
+    pub(crate) latest_agent_detail_req: Option<RequestId>,
+    pub(crate) latest_verify_req: Option<RequestId>,
+    pub(crate) latest_proof_show_req: Option<RequestId>,
+    pub(crate) latest_rehearse_req: Option<RequestId>,
+    pub(crate) latest_undo_dry_run_req: Option<RequestId>,
+    pub(crate) latest_undo_confirm_req: Option<RequestId>,
+    pub(crate) latest_remote_req: Option<RequestId>,
+    pub(crate) latest_pr_status_req: Option<RequestId>,
+    pub(crate) latest_pr_stack_req: Option<RequestId>,
+    pub(crate) latest_pr_list_req: Option<RequestId>,
+    pub(crate) latest_pr_view_req: Option<RequestId>,
+    pub(crate) latest_pr_checks_req: Option<RequestId>,
+    pub(crate) latest_pr_comments_req: Option<RequestId>,
+    pub(crate) latest_pr_check_req: Option<RequestId>,
+    pub(crate) latest_pr_action_req: Option<RequestId>,
+    pub(crate) latest_modal_read_req: Option<RequestId>,
+    pub(crate) active_write_mutation: Option<RequestId>,
+    pub spinner_tick: u64,
+    pub(crate) selection_debounce: Duration,
+    pub(crate) pending_blame_debounce: Option<(String, Instant)>,
+    pub(crate) pending_agent_debounce: Option<(String, Instant)>,
 }
 
 impl App {
@@ -244,9 +281,9 @@ impl App {
             show_help: false,
             banner: None,
             fatal_error_locked: false,
-            loaded_tabs: [false; 8],
-            pane_error_counts: [0; 8],
-            tab_states: [TabLoadState::Unloaded; 8],
+            loaded_tabs: [false; 9],
+            pane_error_counts: [0; 9],
+            tab_states: [TabLoadState::Unloaded; 9],
             tab_filters: std::array::from_fn(|_| String::new()),
             filter_editing: false,
             viewport_height: Cell::new(20),
@@ -285,20 +322,96 @@ impl App {
             rehearse_error: None,
             proof_scroll: 0,
             waves_scroll: 0,
+            pr_loaded_from_forge: false,
+            pr_status: None,
+            pr_stack: None,
+            pr_list: PrListData::default(),
+            pr_selected: 0,
+            pr_detail: None,
+            pr_checks: None,
+            pr_comments: None,
+            pr_check_report: None,
+            pr_scroll: 0,
             worker,
             next_request_id: 1,
             in_flight: HashSet::new(),
-            latest_tab_req: [None; 8],
+            latest_tab_req: [None; 9],
             latest_blame_req: None,
             latest_agent_detail_req: None,
+            latest_verify_req: None,
+            latest_proof_show_req: None,
+            latest_rehearse_req: None,
             latest_undo_dry_run_req: None,
             latest_undo_confirm_req: None,
+            latest_remote_req: None,
+            latest_pr_status_req: None,
+            latest_pr_stack_req: None,
+            latest_pr_list_req: None,
+            latest_pr_view_req: None,
+            latest_pr_checks_req: None,
+            latest_pr_comments_req: None,
+            latest_pr_check_req: None,
+            latest_pr_action_req: None,
+            latest_modal_read_req: None,
+            active_write_mutation: None,
+            spinner_tick: 0,
+            selection_debounce: SELECTION_DEBOUNCE,
+            pending_blame_debounce: None,
+            pending_agent_debounce: None,
         }
     }
 
-    /// Returns `true` while any background `ord --json` request is in flight.
+    /// Returns `true` while any background `ord --json` request is in flight or debounced.
     pub fn is_loading(&self) -> bool {
         !self.in_flight.is_empty()
+            || self.pending_blame_debounce.is_some()
+            || self.pending_agent_debounce.is_some()
+    }
+
+    /// Returns `true` while a `Tab::Blame` line-blame request is pending or in flight.
+    pub fn is_blame_loading(&self) -> bool {
+        self.pending_blame_debounce.is_some()
+            || self
+                .latest_blame_req
+                .is_some_and(|id| self.in_flight.contains(&id))
+    }
+
+    /// Returns `true` while a `Tab::Agents` detail fetch is pending or in flight.
+    pub fn is_agent_detail_loading(&self) -> bool {
+        self.pending_agent_debounce.is_some()
+            || self
+                .latest_agent_detail_req
+                .is_some_and(|id| self.in_flight.contains(&id))
+    }
+
+    /// Returns `true` while `ord verify` is running for `Tab::ProofAndWaves`.
+    pub fn is_verify_loading(&self) -> bool {
+        self.latest_verify_req
+            .is_some_and(|id| self.in_flight.contains(&id))
+    }
+
+    /// Returns `true` while `ord proof show` is running for `Tab::ProofAndWaves`.
+    pub fn is_proof_show_loading(&self) -> bool {
+        self.latest_proof_show_req
+            .is_some_and(|id| self.in_flight.contains(&id))
+    }
+
+    /// Returns `true` while `ord rehearse plan` is running for `Tab::ProofAndWaves`.
+    pub fn is_rehearse_loading(&self) -> bool {
+        self.latest_rehearse_req
+            .is_some_and(|id| self.in_flight.contains(&id))
+    }
+
+    /// Returns `true` while a write mutation is actively running in the background.
+    pub fn has_active_write_mutation(&self) -> bool {
+        self.active_write_mutation.is_some()
+    }
+
+    /// Terminates and reaps all active background child processes cleanly.
+    pub fn shutdown(&mut self) {
+        self.pending_blame_debounce = None;
+        self.pending_agent_debounce = None;
+        self.worker.shutdown();
     }
 
     /// Returns the number of background requests currently in flight.
@@ -363,20 +476,6 @@ impl App {
         });
     }
 
-    fn alloc_request_id(&mut self) -> RequestId {
-        let id = self.next_request_id;
-        self.next_request_id = self.next_request_id.saturating_add(1);
-        id
-    }
-
-    fn dispatch(&mut self, kind: RequestKind) -> RequestId {
-        let id = self.alloc_request_id();
-        if self.worker.send(WorkerRequest { id, kind }) {
-            self.in_flight.insert(id);
-        }
-        id
-    }
-
     /// Switches to `tab`, resets pane focus and filter edit mode, and lazily fetches if needed.
     pub fn select_tab(&mut self, tab: Tab) {
         self.active_tab = tab;
@@ -408,377 +507,22 @@ impl App {
     /// Marks all tabs as `Dirty`.
     pub fn mark_all_tabs_dirty(&mut self) {
         self.tab_states.fill(TabLoadState::Dirty);
-        self.loaded_tabs = [false; 8];
+        self.loaded_tabs = [false; 9];
     }
 
-    /// Marks all tabs dirty and refreshes the currently active tab in the background.
-    pub fn refresh_all(&mut self) {
+    /// Marks all tabs dirty and refreshes only the currently active tab in the background.
+    /// Preserves `diff_target_label` so inspecting a specific diff target is not reset.
+    pub fn invalidate_and_refresh_active(&mut self) {
         self.banner = None;
         self.fatal_error_locked = false;
-        self.pane_error_counts = [0; 8];
+        self.pane_error_counts = [0; 9];
         self.mark_all_tabs_dirty();
         self.refresh_tab(self.active_tab);
     }
 
-    /// Forces a background refresh of `tab`.
-    pub fn refresh_tab(&mut self, tab: Tab) {
-        self.tab_states[tab.index()] = TabLoadState::Loading;
-        self.loaded_tabs[tab.index()] = true;
-        match tab {
-            Tab::Status => {
-                let id = self.dispatch(RequestKind::Status);
-                self.latest_tab_req[Tab::Status.index()] = Some(id);
-            }
-            Tab::Log => {
-                let id = self.dispatch(RequestKind::Log {
-                    revset: self.log_revset.clone(),
-                    limit: 100,
-                });
-                self.latest_tab_req[Tab::Log.index()] = Some(id);
-            }
-            Tab::Diff => {
-                let id = self.dispatch(RequestKind::Diff {
-                    rev: self.diff_rev.clone(),
-                    path: self.diff_path.clone(),
-                    label: self.diff_target_label.clone(),
-                });
-                self.latest_tab_req[Tab::Diff.index()] = Some(id);
-            }
-            Tab::Blame => {
-                let id = self.dispatch(RequestKind::Files);
-                self.latest_tab_req[Tab::Blame.index()] = Some(id);
-            }
-            Tab::Evolog => {
-                let id = self.dispatch(RequestKind::Evolog {
-                    target: self.evolog_target.clone(),
-                });
-                self.latest_tab_req[Tab::Evolog.index()] = Some(id);
-            }
-            Tab::Conflicts => {
-                let id = self.dispatch(RequestKind::Conflicts);
-                self.latest_tab_req[Tab::Conflicts.index()] = Some(id);
-            }
-            Tab::Agents => {
-                let id = self.dispatch(RequestKind::Agents);
-                self.latest_tab_req[Tab::Agents.index()] = Some(id);
-            }
-            Tab::ProofAndWaves => {
-                let id = self.dispatch(RequestKind::ProofAndWaves {
-                    proof_bundle_path: self.proof_bundle_path.clone(),
-                });
-                self.latest_tab_req[Tab::ProofAndWaves.index()] = Some(id);
-            }
-        }
-    }
-
-    /// Dispatches a background diff request for a specific revision or path.
-    pub fn request_diff(&mut self, rev: Option<String>, path: Option<String>, label: String) {
-        self.diff_rev = rev.clone();
-        self.diff_path = path.clone();
-        self.diff_target_label = label.clone();
-        self.tab_states[Tab::Diff.index()] = TabLoadState::Loading;
-        self.loaded_tabs[Tab::Diff.index()] = true;
-        let id = self.dispatch(RequestKind::Diff { rev, path, label });
-        self.latest_tab_req[Tab::Diff.index()] = Some(id);
-    }
-
-    /// Dispatches a background blame request for `path`, tagging it with a monotonic ID.
-    pub fn request_blame(&mut self, path: &str) {
-        let id = self.dispatch(RequestKind::Blame {
-            path: path.to_owned(),
-        });
-        self.latest_blame_req = Some(id);
-    }
-
-    /// Dispatches a background evolog request for `target`.
-    pub fn request_evolog(&mut self, target: &str) {
-        self.evolog_target = target.to_owned();
-        self.tab_states[Tab::Evolog.index()] = TabLoadState::Loading;
-        self.loaded_tabs[Tab::Evolog.index()] = true;
-        let id = self.dispatch(RequestKind::Evolog {
-            target: target.to_owned(),
-        });
-        self.latest_tab_req[Tab::Evolog.index()] = Some(id);
-    }
-
-    /// Dispatches a background `ord agent show` request for the currently selected agent run.
-    pub fn request_selected_agent_detail(&mut self) {
-        let Some(run) = self.selected_agent_run() else {
-            self.agent_detail = None;
-            self.latest_agent_detail_req = None;
-            return;
-        };
-        let run_id = run.run_id.clone();
-        let id = self.dispatch(RequestKind::AgentShow { run_id });
-        self.latest_agent_detail_req = Some(id);
-    }
-
-    /// Non-blocking drain of all completed responses from the background worker.
-    /// Returns `true` if at least one response was processed.
-    pub fn poll_worker(&mut self) -> bool {
-        let mut processed = false;
-        while let Ok(resp) = self.worker.try_recv() {
-            self.apply_worker_response(resp);
-            processed = true;
-        }
-        processed
-    }
-
-    /// Blocks until all in-flight background requests complete or `timeout` elapses.
-    /// Returns `true` if the worker reached idle before the deadline.
-    pub fn wait_for_idle(&mut self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        self.poll_worker();
-        while !self.in_flight.is_empty() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return false;
-            }
-            match self.worker.recv_timeout(remaining) {
-                Some(resp) => {
-                    self.apply_worker_response(resp);
-                    self.poll_worker();
-                }
-                None => return false,
-            }
-        }
-        true
-    }
-
-    /// Applies a single [`WorkerResponse`], discarding stale or superseded responses.
-    pub fn apply_worker_response(&mut self, resp: WorkerResponse) {
-        let id = resp.id;
-        self.in_flight.remove(&id);
-
-        match resp.payload {
-            WorkerPayload::Skipped => {}
-            WorkerPayload::Status(result) => {
-                if self.latest_tab_req[Tab::Status.index()] != Some(id) {
-                    return;
-                }
-                self.tab_states[Tab::Status.index()] = TabLoadState::Loaded;
-                match result {
-                    Ok(data) => {
-                        self.pane_error_counts[Tab::Status.index()] = 0;
-                        self.status = data;
-                        self.clamp_selection(Tab::Status);
-                    }
-                    Err(err) => self.set_error(Tab::Status, &err),
-                }
-            }
-            WorkerPayload::Log(result) => {
-                if self.latest_tab_req[Tab::Log.index()] != Some(id) {
-                    return;
-                }
-                self.tab_states[Tab::Log.index()] = TabLoadState::Loaded;
-                match result {
-                    Ok(data) => {
-                        self.pane_error_counts[Tab::Log.index()] = 0;
-                        self.log_graph_prefixes = render_graph_prefixes(&data.revisions);
-                        self.log = data;
-                        self.clamp_selection(Tab::Log);
-                    }
-                    Err(err) => self.set_error(Tab::Log, &err),
-                }
-            }
-            WorkerPayload::Diff { label, result } => {
-                if self.latest_tab_req[Tab::Diff.index()] != Some(id) {
-                    return;
-                }
-                self.tab_states[Tab::Diff.index()] = TabLoadState::Loaded;
-                match result {
-                    Ok(data) => {
-                        self.pane_error_counts[Tab::Diff.index()] = 0;
-                        self.diff = data;
-                        self.diff_selected = 0;
-                        self.diff_scroll = 0;
-                        self.diff_target_label = label;
-                    }
-                    Err(err) => self.set_error(Tab::Diff, &err),
-                }
-            }
-            WorkerPayload::Files(result) => {
-                if self.latest_tab_req[Tab::Blame.index()] != Some(id) {
-                    return;
-                }
-                self.tab_states[Tab::Blame.index()] = TabLoadState::Loaded;
-                match result {
-                    Ok(data) => {
-                        self.pane_error_counts[Tab::Blame.index()] = 0;
-                        self.files = data;
-                        if let Some(target_path) = self.blame_override_path.take() {
-                            let filtered = self.filtered_blame_file_indices();
-                            if let Some(pos) = filtered
-                                .iter()
-                                .position(|&raw_idx| self.files.files[raw_idx] == target_path)
-                            {
-                                self.blame_file_selected = pos;
-                            } else {
-                                self.clamp_selection(Tab::Blame);
-                            }
-                        } else {
-                            self.clamp_selection(Tab::Blame);
-                            if let Some(path) = self.selected_blame_file().map(str::to_owned) {
-                                self.request_blame(&path);
-                            }
-                        }
-                    }
-                    Err(err) => self.set_error(Tab::Blame, &err),
-                }
-            }
-            WorkerPayload::Blame(result) => {
-                if self.latest_blame_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(data) => {
-                        self.blame = data;
-                        self.blame_scroll = 0;
-                    }
-                    Err(err) => self.set_error(Tab::Blame, &err),
-                }
-            }
-            WorkerPayload::Evolog { target, result } => {
-                if self.latest_tab_req[Tab::Evolog.index()] != Some(id) {
-                    return;
-                }
-                self.tab_states[Tab::Evolog.index()] = TabLoadState::Loaded;
-                match result {
-                    Ok(data) => {
-                        self.pane_error_counts[Tab::Evolog.index()] = 0;
-                        self.evolog_target = target;
-                        self.evolog = data;
-                        self.evolog_selected = 0;
-                    }
-                    Err(err) => self.set_error(Tab::Evolog, &err),
-                }
-            }
-            WorkerPayload::Conflicts(result) => {
-                if self.latest_tab_req[Tab::Conflicts.index()] != Some(id) {
-                    return;
-                }
-                self.tab_states[Tab::Conflicts.index()] = TabLoadState::Loaded;
-                match result {
-                    Ok(data) => {
-                        self.pane_error_counts[Tab::Conflicts.index()] = 0;
-                        self.conflicts = data;
-                        self.clamp_selection(Tab::Conflicts);
-                    }
-                    Err(err) => self.set_error(Tab::Conflicts, &err),
-                }
-            }
-            WorkerPayload::Agents(result) => {
-                if self.latest_tab_req[Tab::Agents.index()] != Some(id) {
-                    return;
-                }
-                self.tab_states[Tab::Agents.index()] = TabLoadState::Loaded;
-                match result {
-                    Ok(data) => {
-                        self.pane_error_counts[Tab::Agents.index()] = 0;
-                        self.agents = data;
-                        self.clamp_selection(Tab::Agents);
-                        self.request_selected_agent_detail();
-                    }
-                    Err(err) => self.set_error(Tab::Agents, &err),
-                }
-            }
-            WorkerPayload::AgentShow(result) => {
-                if self.latest_agent_detail_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(detail) => {
-                        self.agent_detail = Some(detail);
-                        self.agent_scroll = 0;
-                    }
-                    Err(err) => self.set_error(Tab::Agents, &err),
-                }
-            }
-            WorkerPayload::ProofAndWaves(payload) => {
-                if self.latest_tab_req[Tab::ProofAndWaves.index()] != Some(id) {
-                    return;
-                }
-                self.tab_states[Tab::ProofAndWaves.index()] = TabLoadState::Loaded;
-                self.apply_proof_and_waves(*payload);
-            }
-            WorkerPayload::UndoDryRun { run_id, result } => {
-                if self.latest_undo_dry_run_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(plan) => {
-                        let mut lines = Vec::new();
-                        if plan.noop || plan.plans.is_empty() {
-                            lines.push("Nothing to undo for this run.".to_owned());
-                        } else {
-                            lines.push("Planned file actions:".to_owned());
-                            for p in &plan.plans {
-                                lines.push(format!("  - [{}] {}", p.action, p.path));
-                            }
-                        }
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: " Confirm Selective Agent Run Undo ".to_owned(),
-                            header: format!("Dry-Run Preview: ord undo --run {run_id}"),
-                            lines,
-                            confirm_prompt:
-                                "Press [y] to execute `ord undo --run --yes --json`, or [n]/[Esc] to cancel."
-                                    .to_owned(),
-                            action: ConfirmAction::AgentUndo { run_id, plan },
-                        }));
-                    }
-                    Err(err) => self.set_error(Tab::Agents, &err),
-                }
-            }
-            WorkerPayload::UndoConfirm { run_id, result } => {
-                if self.latest_undo_confirm_req != Some(id) {
-                    return;
-                }
-                match result {
-                    Ok(undo_result) => {
-                        let op = undo_result.op_id.as_deref().unwrap_or("-");
-                        self.banner = None;
-                        self.fatal_error_locked = false;
-                        self.pane_error_counts = [0; 8];
-                        self.mark_all_tabs_dirty();
-                        self.refresh_tab(self.active_tab);
-                        self.set_info(format!(
-                            "undid agent run {} (op {})",
-                            run_id,
-                            crate::model::short_id(op, 12)
-                        ));
-                    }
-                    Err(err) => self.set_error(Tab::Agents, &err),
-                }
-            }
-        }
-    }
-
-    fn apply_proof_and_waves(&mut self, payload: ProofAndWavesPayload) {
-        self.pane_error_counts[Tab::ProofAndWaves.index()] = 0;
-        match payload.verify {
-            Ok(data) => self.verify = Some(data),
-            Err(err) => self.set_error(Tab::ProofAndWaves, &err),
-        }
-        if let Some(proof_res) = payload.proof_show {
-            match proof_res {
-                Ok(data) => self.proof_show = Some(data),
-                Err(err) => self.set_error(Tab::ProofAndWaves, &err),
-            }
-        }
-        match payload.rehearse {
-            Ok(data) => {
-                self.rehearse = Some(data);
-                self.rehearse_error = None;
-            }
-            Err(err) => {
-                self.rehearse = None;
-                let msg = match err.hint() {
-                    Some(h) => format!("{err} (hint: {h})"),
-                    None => err.to_string(),
-                };
-                self.rehearse_error = Some(msg);
-            }
-        }
+    /// Marks all tabs dirty and refreshes the currently active tab in the background.
+    pub fn refresh_all(&mut self) {
+        self.invalidate_and_refresh_active();
     }
 
     /// Triggers a read-only dry-run preview for `ord undo --run <selected>` in the background.
@@ -788,13 +532,25 @@ impl App {
             return;
         };
         let run_id = run.run_id.clone();
-        let id = self.dispatch(RequestKind::UndoDryRun { run_id });
+        let id = self.dispatch_modal_read(
+            RequestKind::UndoDryRun {
+                run_id: run_id.clone(),
+            },
+            " Loading Agent Undo Preview ",
+            format!("Running `ord undo --run {run_id} --dry-run`..."),
+        );
         self.latest_undo_dry_run_req = Some(id);
     }
 
     pub(crate) fn dispatch_undo_run_confirm(&mut self, run_id: String) {
-        let id = self.dispatch(RequestKind::UndoConfirm { run_id });
-        self.latest_undo_confirm_req = Some(id);
+        let label = format!("Running `ord undo --run {run_id} --yes`...");
+        if let Some(id) = self.dispatch_write_mutation(
+            RequestKind::UndoConfirm { run_id },
+            " Undoing Agent Run ",
+            label,
+        ) {
+            self.latest_undo_confirm_req = Some(id);
+        }
     }
     /// Handles a single keyboard event.
     pub fn handle_key(&mut self, key: KeyEvent) {
@@ -802,6 +558,7 @@ impl App {
             && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
         {
             self.should_quit = true;
+            self.shutdown();
             return;
         }
 
@@ -835,9 +592,15 @@ impl App {
         }
 
         match key.code {
-            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('q') => {
+                self.should_quit = true;
+                self.shutdown();
+            }
             KeyCode::Char('?') => self.show_help = true,
             KeyCode::Esc => {
+                if self.cancel_in_flight_remote() {
+                    return;
+                }
                 if !self.tab_filters[self.active_tab.index()].is_empty() {
                     self.tab_filters[self.active_tab.index()].clear();
                     self.on_filter_changed();
@@ -849,6 +612,11 @@ impl App {
             KeyCode::Char('/') | KeyCode::Char('f') if self.active_tab.has_list() => {
                 self.filter_editing = true;
                 self.focused_pane = PaneFocus::Left;
+            }
+            KeyCode::Char('r') if self.active_tab == Tab::PullRequests => {
+                self.banner = None;
+                self.fatal_error_locked = false;
+                self.refresh_pull_requests_from_forge();
             }
             KeyCode::Char('r') => {
                 self.banner = None;
@@ -873,6 +641,7 @@ impl App {
             KeyCode::Char('6') => self.select_tab(Tab::Conflicts),
             KeyCode::Char('7') => self.select_tab(Tab::Agents),
             KeyCode::Char('8') => self.select_tab(Tab::ProofAndWaves),
+            KeyCode::Char('9') => self.select_tab(Tab::PullRequests),
             KeyCode::Down | KeyCode::Char('j') => self.move_down(),
             KeyCode::Up | KeyCode::Char('k') => self.move_up(),
             KeyCode::Char('g') => self.jump_top(),
@@ -919,6 +688,25 @@ impl App {
             }
             KeyCode::Char('m') if self.active_tab == Tab::Conflicts => {
                 self.preview_resolve_mark_resolved();
+            }
+            KeyCode::Char('F') => self.request_remote_fetch(),
+            KeyCode::Char('p') => self.open_pull_picker(),
+            KeyCode::Char('P') => self.open_push_picker(),
+            KeyCode::Char('Y') => self.request_git_sync(),
+            KeyCode::Char('K') if self.active_tab == Tab::PullRequests => {
+                self.request_pr_check(true);
+            }
+            KeyCode::Char('y') if self.active_tab == Tab::PullRequests => {
+                self.request_pr_sync_preview();
+            }
+            KeyCode::Char('o') if self.active_tab == Tab::PullRequests => {
+                self.request_pr_checkout_preview();
+            }
+            KeyCode::Char('N') if self.active_tab == Tab::PullRequests => {
+                self.open_pr_create_picker();
+            }
+            KeyCode::Char('M') if self.active_tab == Tab::PullRequests => {
+                self.request_pr_ready_preview();
             }
             _ => {}
         }

@@ -1,5 +1,7 @@
 //! In-process `RunContext` helpers for colocated Git bridge integration tests.
 
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
 use std::path::Path;
 
 use super::OrdHarness;
@@ -179,22 +181,21 @@ pub fn try_status_with_git_shim_in_process(
     pqvcs_cli::commands::status::status_to_writer(args, &ctx, &mut sink)
 }
 
-/// Runs `ord git sync` in-process with isolated Git environment overrides,
-/// returning any [`pqvcs_cli::CliError`] to the caller.
-pub fn try_git_sync_in_process(ord: &OrdHarness) -> Result<(), pqvcs_cli::CliError> {
-    let _env = isolate_git_env(ord);
-    let ctx = super::run_context(ord);
+/// Runs `ord git sync` in-process with an explicit Git shim executable and
+/// custom thread-local environment overrides, returning any
+/// [`pqvcs_cli::CliError`] to the caller.
+pub fn try_git_sync_with_git_shim_in_process(
+    ord: &OrdHarness,
+    git_exe: &Path,
+    configure_env: impl FnOnce(&mut pqvcs_cli::test_env::EnvGuard),
+) -> Result<(), pqvcs_cli::CliError> {
+    let mut env = isolate_git_env(ord);
+    configure_env(&mut env);
+    let ctx = super::run_context(ord).with_git_executable(git_exe);
     pqvcs_cli::commands::git::git(
         &pqvcs_cli::commands::git::GitCommand::Sync(pqvcs_cli::commands::git::SyncArgs::default()),
         &ctx,
     )
-}
-
-/// Runs `ord git sync` in-process with isolated Git environment overrides and
-/// panics on failure.
-pub fn git_sync_in_process(ord: &OrdHarness) {
-    try_git_sync_in_process(ord)
-        .unwrap_or_else(|error| panic!("in-process ord git sync failed: {error}"));
 }
 
 /// Runs `ord agent` in-process while spawning the real target child process.
@@ -272,4 +273,122 @@ pub fn write_loose_branch(
     }
     std::fs::write(&ref_path, format!("{commit_hex}\n")).unwrap();
     commit_hex
+}
+
+fn is_lowercase_hex(text: &str) -> bool {
+    text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn walk_loose_refs(dir: &Path, prefix: &str, out: &mut BTreeMap<String, String>) -> Option<()> {
+    for entry in fs::read_dir(dir).ok()? {
+        let entry = entry.ok()?;
+        let file_type = entry.file_type().ok()?;
+        if file_type.is_symlink() {
+            return None;
+        }
+        let name = entry.file_name().into_string().ok()?;
+        let full_name = format!("{prefix}/{name}");
+        if file_type.is_dir() {
+            walk_loose_refs(&entry.path(), &full_name, out)?;
+        } else if file_type.is_file() {
+            if name.ends_with(".lock") {
+                return None;
+            }
+            let raw = fs::read_to_string(entry.path()).ok()?;
+            let trimmed = raw.trim();
+            if trimmed.starts_with("ref:")
+                || !matches!(trimmed.len(), 40 | 64)
+                || !is_lowercase_hex(trimmed)
+            {
+                return None;
+            }
+            out.insert(full_name, trimmed.to_owned());
+        } else {
+            return None;
+        }
+    }
+    Some(())
+}
+
+/// Reads all loose refs under `<git_dir>/refs/` in-process.
+///
+/// Returns `None` if `<git_dir>/packed-refs` exists, `<git_dir>/refs` is
+/// missing, or any entry is a symbolic ref, symlink, lockfile, or malformed
+/// ref, signalling the caller to fall back to `git for-each-ref`.
+fn read_loose_refs_in_process(git_dir: &Path) -> Option<BTreeMap<String, String>> {
+    if git_dir.join("packed-refs").exists() {
+        return None;
+    }
+    let refs_dir = git_dir.join("refs");
+    if !refs_dir.is_dir() {
+        return None;
+    }
+    let mut refs = BTreeMap::new();
+    walk_loose_refs(&refs_dir, "refs", &mut refs)?;
+    Some(refs)
+}
+
+/// Reads all refs under `refs/` in-process when loose-only, falling back to
+/// `git for-each-ref` when `packed-refs` or symbolic/non-standard refs exist.
+pub fn read_refs_in_process_or_git(ord: &OrdHarness) -> BTreeMap<String, String> {
+    if let Some(refs) = read_loose_refs_in_process(&ord.work().join(".git")) {
+        return refs;
+    }
+    let lines = super::git::git_ok(ord, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+    String::from_utf8(lines)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            line.split_once(' ')
+                .map(|(name, id)| (name.to_owned(), id.to_owned()))
+        })
+        .collect()
+}
+
+/// Reads all loose Git objects under `<git_dir>/objects/??/*` in-process using
+/// [`pqvcs_cli::git::objects::zlib::read_loose_zlib`].
+///
+/// Returns `None` if alternates exist, any `.pack` file exists under
+/// `<git_dir>/objects/pack/`, or any loose object cannot be decoded, signalling
+/// the caller to fall back to `git cat-file`.
+pub fn read_loose_objects_in_process(git_dir: &Path) -> Option<HashMap<String, (String, Vec<u8>)>> {
+    let objects_dir = git_dir.join("objects");
+    if !objects_dir.is_dir() || objects_dir.join("info").join("alternates").exists() {
+        return None;
+    }
+    let pack_dir = objects_dir.join("pack");
+    if pack_dir.is_dir() {
+        for entry in fs::read_dir(&pack_dir).ok()? {
+            let entry = entry.ok()?;
+            if entry.path().extension().and_then(|ext| ext.to_str()) == Some("pack") {
+                return None;
+            }
+        }
+    }
+    let mut objects = HashMap::new();
+    for entry in fs::read_dir(&objects_dir).ok()? {
+        let entry = entry.ok()?;
+        let shard = entry.file_name().into_string().ok()?;
+        if shard == "info" || shard == "pack" {
+            continue;
+        }
+        let file_type = entry.file_type().ok()?;
+        if !file_type.is_dir() || shard.len() != 2 || !is_lowercase_hex(&shard) {
+            return None;
+        }
+        for obj in fs::read_dir(entry.path()).ok()? {
+            let obj = obj.ok()?;
+            let obj_type = obj.file_type().ok()?;
+            if !obj_type.is_file() {
+                return None;
+            }
+            let suffix = obj.file_name().into_string().ok()?;
+            if !matches!(suffix.len(), 38 | 62) || !is_lowercase_hex(&suffix) {
+                return None;
+            }
+            let (ty, body) = pqvcs_cli::git::objects::zlib::read_loose_zlib(&obj.path()).ok()?;
+            objects.insert(format!("{shard}{suffix}"), (ty.as_str().to_owned(), body));
+        }
+    }
+    Some(objects)
 }

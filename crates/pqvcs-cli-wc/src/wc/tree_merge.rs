@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 use pqvcs_kernel::chunk::{read_file, read_file_prefix, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
+#[cfg(test)]
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{
@@ -24,12 +25,13 @@ use pqvcs_kernel::KernelError;
 use crate::wc::merge::{self, MergeOutcome};
 use crate::wc::resolution_cache::ResolutionCache;
 use crate::wc::state::Entry;
-use crate::wc::tree::{join, EntryClass, TreeBudget, TreeCache};
+use crate::wc::tree::{join, EntryClass, TreeBudget, TreeCache, TreeStats};
 use pqvcs_cli_core::error::CliError;
 
 mod conflicts;
 
 pub use conflicts::{conflict_paths, first_conflict_path, first_conflict_path_with_cache};
+use conflicts::{finish_dir_entry, record_merge_summary, store_tree_cached, MergeSubtreeSummary};
 
 /// Result of a 3-way tree merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,21 +188,31 @@ pub fn merge_trees_with_resolution_cache(
         resolution_cache,
         now: SystemClock.now(),
     };
-    let entries = merge_dir_entries(&mut ctx, Some(&base), Some(&ours), Some(&theirs), b"", 0)?;
+    let (entries, summary) =
+        merge_dir_entries(&mut ctx, Some(&base), Some(&ours), Some(&theirs), b"", 0)?;
 
     ctx.conflicts.sort();
     ctx.conflicts.dedup();
     ctx.auto_resolved.sort();
     ctx.auto_resolved.dedup();
 
+    let effective_summary = if !ctx.conflicts.is_empty() {
+        MergeSubtreeSummary::Conflicted
+    } else {
+        summary
+    };
+
     let tree_id = if entries == ours.entries() {
+        record_merge_summary(ctx.cache, ours_tree, effective_summary);
         ours_tree.clone()
     } else if entries == theirs.entries() {
+        record_merge_summary(ctx.cache, theirs_tree, effective_summary);
         theirs_tree.clone()
     } else if entries == base.entries() {
+        record_merge_summary(ctx.cache, base_tree, effective_summary);
         base_tree.clone()
     } else {
-        store_tree_cached(ctx.cache, entries)?
+        store_tree_cached(ctx.cache, entries, effective_summary)?
     };
 
     Ok(TreeMergeResult {
@@ -240,16 +252,6 @@ fn classify_opt<'a>(
         EntryClass::ExpandedDir(sub) => Ok(Classified::ExpandedDir(entry, sub)),
         EntryClass::Leaf => Ok(Classified::Leaf(entry)),
     }
-}
-
-fn store_tree_cached(
-    cache: &mut TreeCache<'_>,
-    entries: Vec<TreeEntry>,
-) -> Result<ObjectId, CliError> {
-    let tree = Tree::new(entries)?;
-    let id = cache.store().put(&tree.encode()?)?;
-    cache.insert(id.clone(), Rc::new(tree));
-    Ok(id)
 }
 
 enum EntryStep<'a> {
@@ -319,16 +321,12 @@ fn resolve_entry_step<'a>(
     ctx.budget
         .enter_raw(depth, prefix.len(), std::iter::once(name.len()))?;
 
-    // O(1) subtree short-circuits: never load child trees when all three sides
-    // match. When a single side differs from `b`, collect any pre-existing
-    // conflicts carried by the winning entry.
+    // O(1) subtree short-circuits: reuse identical subtrees without recursing
+    // into 3-way merge, while still verifying conflicts and charging full
+    // `TreeBudget` (in O(1) on warm `TreeCache` hits) via `collect_entry_conflicts`.
     if o == t {
-        if o != b {
-            if let Some(entry) = o {
-                collect_entry_conflicts(ctx, prefix, depth, entry)?;
-            }
-        } else if let Some(entry) = o.filter(|e| e.kind == EntryKind::Conflict) {
-            ctx.conflicts.push(join(prefix, &entry.name));
+        if let Some(entry) = o {
+            collect_entry_conflicts(ctx, prefix, depth, entry)?;
         }
         return Ok(EntryStep::Done(o.cloned()));
     }
@@ -508,34 +506,6 @@ fn resolve_entry_step<'a>(
     }
 }
 
-#[inline(never)]
-fn finish_dir_entry(
-    cache: &mut TreeCache<'_>,
-    name: &[u8],
-    merged: Vec<TreeEntry>,
-    b: Option<(&TreeEntry, Rc<Tree>)>,
-    o: Option<(&TreeEntry, Rc<Tree>)>,
-    t: Option<(&TreeEntry, Rc<Tree>)>,
-) -> Result<Option<TreeEntry>, CliError> {
-    if merged.is_empty() {
-        return Ok(None);
-    }
-    let target = if let Some((oe, _)) = o.filter(|(_, ot)| merged == ot.entries()) {
-        oe.target.clone()
-    } else if let Some((te, _)) = t.filter(|(_, tt)| merged == tt.entries()) {
-        te.target.clone()
-    } else if let Some((be, _)) = b.filter(|(_, bt)| merged == bt.entries()) {
-        be.target.clone()
-    } else {
-        store_tree_cached(cache, merged)?
-    };
-    Ok(Some(TreeEntry {
-        name: name.to_vec(),
-        kind: EntryKind::Directory,
-        target,
-    }))
-}
-
 fn prefetch_merge_dir_children(
     cache: &mut TreeCache<'_>,
     b_entries: &[TreeEntry],
@@ -548,8 +518,7 @@ fn prefetch_merge_dir_children(
         next_union_entry(b_entries, o_entries, t_entries, &mut bi, &mut oi, &mut ti)
     {
         if o == t {
-            if o != b
-                && let Some(entry) = o
+            if let Some(entry) = o
                 && entry.kind == EntryKind::Directory
                 && !cache.is_clean_conflict_summary(&entry.target)
             {
@@ -591,7 +560,7 @@ fn merge_dir_entries(
     theirs: Option<&Tree>,
     prefix: &[u8],
     depth: usize,
-) -> Result<Vec<TreeEntry>, CliError> {
+) -> Result<(Vec<TreeEntry>, MergeSubtreeSummary), CliError> {
     ctx.budget.check_depth(depth)?;
     let child_depth = depth.saturating_add(1);
 
@@ -601,12 +570,16 @@ fn merge_dir_entries(
     prefetch_merge_dir_children(ctx.cache, b_entries, o_entries, t_entries);
     let (mut bi, mut oi, mut ti) = (0usize, 0usize, 0usize);
     let mut out = Vec::new();
+    let mut summary = MergeSubtreeSummary::Clean(TreeStats::default());
 
     while let Some(UnionEntry { name, b, o, t }) =
         next_union_entry(b_entries, o_entries, t_entries, &mut bi, &mut oi, &mut ti)
     {
         match resolve_entry_step(ctx, prefix, depth, name, b, o, t)? {
-            EntryStep::Done(Some(entry)) => out.push(entry),
+            EntryStep::Done(Some(entry)) => {
+                summary.record_entry(ctx.cache, &entry);
+                out.push(entry);
+            }
             EntryStep::Done(None) => {}
             EntryStep::Recurse {
                 name,
@@ -615,7 +588,7 @@ fn merge_dir_entries(
                 o,
                 t,
             } => {
-                let merged = merge_dir_entries(
+                let (merged, child_summary) = merge_dir_entries(
                     ctx,
                     b.as_ref().map(|(_, bt)| bt.as_ref()),
                     o.as_ref().map(|(_, ot)| ot.as_ref()),
@@ -623,14 +596,17 @@ fn merge_dir_entries(
                     &path,
                     child_depth,
                 )?;
-                if let Some(entry) = finish_dir_entry(ctx.cache, name, merged, b, o, t)? {
+                if let Some(entry) =
+                    finish_dir_entry(ctx.cache, name, merged, child_summary, b, o, t)?
+                {
+                    summary.record_child_dir(entry.name.len(), child_summary);
                     out.push(entry);
                 }
             }
         }
     }
 
-    Ok(out)
+    Ok((out, summary))
 }
 
 /// Returns `true` when `dir_tree` has at least one flattened entry (under

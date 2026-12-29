@@ -43,7 +43,7 @@ fn cleaned(attrs: &PathAttrs, cfg: &GitConfig, bytes: &[u8], parent: Option<&[u8
     let Cleaned::Bytes(out) = clean(attrs, cfg, bytes, parent).unwrap() else {
         panic!("unexpected Git delegation")
     };
-    out
+    out.into_owned()
 }
 
 fn smudged(attrs: &PathAttrs, cfg: &GitConfig, bytes: &[u8]) -> Vec<u8> {
@@ -798,6 +798,33 @@ fn clean_batch_with_git_routes_case_variants_to_fallback_and_keeps_normal_batche
         mixed_lines[2].contains("hash-object -w --stdin --path=sub/.GitAttributes"),
         "nested case-variant should use stdin fallback: {mixed_spawns}"
     );
+}
+
+#[test]
+fn clean_borrows_input_without_cloning_on_noop_passthrough_paths() {
+    use std::borrow::Cow;
+
+    let binary_cfg = config(AutoCrlf::False, Eol::Native);
+    let data = b"hello\r\nworld\r\n";
+    let Cleaned::Bytes(out) = clean(&attrs(Text::Unspecified), &binary_cfg, data, None).unwrap()
+    else {
+        panic!("expected Cleaned::Bytes");
+    };
+    assert!(matches!(out, Cow::Borrowed(_)));
+    assert_eq!(&*out, data);
+
+    let text_cfg = config(AutoCrlf::True, Eol::Native);
+    let lf_only = b"hello\nworld\n";
+    let Cleaned::Bytes(out_lf) = clean(&attrs(Text::Set), &text_cfg, lf_only, None).unwrap() else {
+        panic!("expected Cleaned::Bytes");
+    };
+    assert!(matches!(out_lf, Cow::Borrowed(_)));
+
+    let Cleaned::Bytes(out_crlf) = clean(&attrs(Text::Set), &text_cfg, data, None).unwrap() else {
+        panic!("expected Cleaned::Bytes");
+    };
+    assert!(matches!(out_crlf, Cow::Owned(_)));
+    assert_eq!(&*out_crlf, b"hello\nworld\n");
 }
 
 mod worker_tests;

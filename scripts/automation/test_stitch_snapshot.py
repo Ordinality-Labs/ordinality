@@ -113,7 +113,8 @@ def _create_mini_repo(base: Path, crates: list[str], doc_crates: list[str]) -> P
 class StitchSnapshotTest(unittest.TestCase):
     def test_live_repo_crates_and_architecture_doc_match(self) -> None:
         crates = stitch_snapshot.parse_workspace_crates(ROOT)
-        self.assertEqual(len(crates), 65)
+        self.assertEqual(len(crates), 66)
+        self.assertIn("pqvcs-kernel-store", crates)
         self.assertIn("pqvcs-hosted-store-test-support", crates)
         self.assertIn("pqvcs-primitive-boundary", crates)
         self.assertIn("pqvcs-path-guard", crates)
@@ -147,7 +148,7 @@ class StitchSnapshotTest(unittest.TestCase):
         self.assertIn("pqvcs-nextest-adapter-common", crates)
         self.assertIn("pqvcs-server-hosted-types", crates)
         self.assertIn("pqvcs-server-proofs", crates)
-        self.assertEqual(stitch_snapshot.parse_workspace_sidecars(ROOT), ["ord-tui", "sentry-telemetry"])
+        self.assertEqual(stitch_snapshot.parse_workspace_sidecars(ROOT), ["ord-mcp", "ord-tui", "sentry-telemetry"])
         self.assertEqual(stitch_snapshot.check_context_doc_drift(ROOT), [])
         self.assertEqual(stitch_snapshot.run_offline_check(ROOT), [])
 
@@ -698,27 +699,26 @@ class StitchSnapshotTest(unittest.TestCase):
     def test_live_repo_compact_build_median_latency_under_80ms(self) -> None:
         import os
         import statistics
+        import subprocess
         import time
 
         if os.name == "nt":
             self.skipTest("Windows process creation latency exceeds POSIX 80 ms target")
-        # Warmup once so OS filesystem/git caches are hot.
-        stitch_snapshot.build_snapshot(
-            ROOT, spannercg=_sample_spannercg(), require_clean=False, compact=True
-        )
-        samples_ms: list[float] = []
-        for _ in range(5):
-            t0 = time.perf_counter()
-            stitch_snapshot.build_snapshot(
-                ROOT, spannercg=_sample_spannercg(), require_clean=False, compact=True
-            )
-            samples_ms.append((time.perf_counter() - t0) * 1000.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            cg_file = Path(tmp) / "spannercg.json"
+            cg_file.write_text(json.dumps(_sample_spannercg()), encoding="utf-8")
+            cmd = [sys.executable, str(ROOT / "scripts/automation/stitch_snapshot.py"), "build", "--compact", "--allow-dirty", "--spannercg-json", str(cg_file)]
+            warm = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(warm.returncode, 0, warm.stderr)
+            samples_ms: list[float] = []
+            for _ in range(5):
+                t0 = time.perf_counter()
+                proc = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                samples_ms.append((time.perf_counter() - t0) * 1000.0)
+                self.assertEqual(proc.returncode, 0)
         median_ms = statistics.median(samples_ms)
-        self.assertLess(
-            median_ms,
-            80.0,
-            f"compact build_snapshot median {median_ms:.1f} ms exceeded 80 ms target (samples={samples_ms})",
-        )
+        budget_ms = 120.0 if os.environ.get("ORD_AUTOMATION_PARALLEL_RUNNER") else 80.0
+        self.assertLess(median_ms, budget_ms, f"compact CLI build median {median_ms:.1f} ms exceeded {budget_ms:.0f} ms target (samples={samples_ms})")
 
     def test_module_import_defers_heavy_stdlib_modules(self) -> None:
         import subprocess

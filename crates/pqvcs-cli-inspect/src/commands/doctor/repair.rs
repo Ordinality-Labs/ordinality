@@ -23,15 +23,18 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_runtime::term::ProgressReporter;
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::{PackIndexIssue, PackIndexIssueKind};
+use pqvcs_kernel_store::{PackIndexIssue, PackIndexIssueKind};
 
 use self::apply::{apply_repair, ApplyOutcome};
+use super::super::bridge_config::{
+    format_name as bridge_format_name, BridgeConfigInspection, BridgeConfigSource,
+};
 use super::super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
 use super::{collect_diagnostics, emit_report, DoctorArgs, DoctorSnapshot};
 use crate::commands::{open_index_read_only, RunContext};
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
-use crate::git::colocate;
+use crate::git::colocate::{self, BridgeConfig};
 use crate::git::index::lock as git_index_lock;
 use crate::helpers::load_view;
 use crate::json::Json;
@@ -53,7 +56,7 @@ enum PlannedRepair {
     StaleGitLock {
         lock_name: &'static str,
         lock_path: PathBuf,
-        dot_git: PathBuf,
+        parent_dir: PathBuf,
     },
     MissingLinkedWorkspace {
         ws_id: String,
@@ -63,6 +66,11 @@ enum PlannedRepair {
     RebuildPackIndex {
         pack_path: PathBuf,
         idx_path: PathBuf,
+        reason: String,
+    },
+    ReconstructBridgeConfig {
+        expected: BridgeConfig,
+        source: BridgeConfigSource,
         reason: String,
     },
 }
@@ -82,6 +90,7 @@ impl PlannedRepair {
                 .file_name()
                 .map(|name| format!(".ord/objects/packs/{}", escape(name.as_encoded_bytes())))
                 .unwrap_or_else(|| escape(idx_path.as_os_str().as_encoded_bytes())),
+            Self::ReconstructBridgeConfig { .. } => ".ord/git/config".to_owned(),
         }
     }
 
@@ -92,6 +101,7 @@ impl PlannedRepair {
             Self::StaleGitLock { .. } => "stale_git_lock",
             Self::MissingLinkedWorkspace { .. } => "missing_linked_workspace",
             Self::RebuildPackIndex { .. } => "rebuild_pack_index",
+            Self::ReconstructBridgeConfig { .. } => "reconstruct_bridge_config",
         }
     }
 
@@ -116,6 +126,15 @@ impl PlannedRepair {
                 "verify {} and rebuild {} ({reason})",
                 escape(pack_path.as_os_str().as_encoded_bytes()),
                 escape(idx_path.as_os_str().as_encoded_bytes()),
+            ),
+            Self::ReconstructBridgeConfig {
+                expected,
+                source,
+                reason,
+            } => format!(
+                "back up and reconstruct .ord/git/config (object_format = {}, verified from {}; {reason})",
+                bridge_format_name(expected.object_format),
+                source.label(),
             ),
         }
     }
@@ -284,6 +303,7 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
         lock_status,
         snapshot.orphan_report.as_ref(),
         &snapshot.pack_index_issues,
+        snapshot.bridge_config.as_ref(),
     );
 
     if args.dry_run {
@@ -421,12 +441,48 @@ fn add_pack_index_repairs(
     }
 }
 
+fn add_bridge_config_repair(
+    plan: &mut RepairPlan,
+    lock_status: LockProbeStatus,
+    bridge_config: Option<&BridgeConfigInspection>,
+) {
+    match bridge_config {
+        Some(BridgeConfigInspection::Repairable(info)) => {
+            if lock_status == LockProbeStatus::WriterActive {
+                plan.skipped.push(SkippedItem {
+                    id: ".ord/git/config".to_owned(),
+                    reason: "refused: active ord writer holds .ord/lock".to_owned(),
+                    next:
+                        "wait for the active ord process to finish, then re-run 'ord doctor --fix'"
+                            .to_owned(),
+                });
+            } else {
+                plan.repairable
+                    .push(PlannedRepair::ReconstructBridgeConfig {
+                        expected: info.expected,
+                        source: info.source,
+                        reason: info.reason.clone(),
+                    });
+            }
+        }
+        Some(BridgeConfigInspection::Unrepairable(info)) => {
+            plan.skipped.push(SkippedItem {
+                id: ".ord/git/config".to_owned(),
+                reason: format!("refused: {}", info.refusal_reason),
+                next: info.next.clone(),
+            });
+        }
+        Some(BridgeConfigInspection::Absent | BridgeConfigInspection::Valid(_)) | None => {}
+    }
+}
+
 fn build_repair_plan(
     repo: &Repo,
     idx: Result<&OpIndex, &CliError>,
     lock_status: LockProbeStatus,
     report: Option<&OrphanReport>,
     pack_index_issues: &[PackIndexIssue],
+    bridge_config: Option<&BridgeConfigInspection>,
 ) -> RepairPlan {
     let mut plan = RepairPlan::default();
     let mut handled_ids: HashSet<String> = HashSet::new();
@@ -524,10 +580,9 @@ fn build_repair_plan(
     //    are auto-repairable when `.ord/lock` is idle; foreign Git locks use
     //    `O_CREAT | O_EXCL` without advisory locks and are never auto-removed.
     if colocate::is_colocated(repo)
-        && let Ok(dot_git) = colocate::validate_dot_git(repo.root())
+        && let Ok(git_dirs) = colocate::resolve_git_dirs(repo.root())
     {
-        for lock_name in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
-            let lock_path = dot_git.join(lock_name);
+        for (lock_name, lock_path, parent_dir) in git_dirs.lock_paths() {
             let Ok(meta) = fs::symlink_metadata(&lock_path) else {
                 continue;
             };
@@ -556,7 +611,7 @@ fn build_repair_plan(
                             plan.repairable.push(PlannedRepair::StaleGitLock {
                                 lock_name,
                                 lock_path,
-                                dot_git: dot_git.clone(),
+                                parent_dir: parent_dir.to_path_buf(),
                             });
                         }
                     }
@@ -621,6 +676,9 @@ fn build_repair_plan(
 
     // 5. Corrupt or missing pack indexes — index-independent (rebuilt under LockMode::Write).
     add_pack_index_repairs(&mut plan, lock_status, pack_index_issues);
+
+    // 5b. Corrupt `.ord/git/config` bridge metadata.
+    add_bridge_config_repair(&mut plan, lock_status, bridge_config);
 
     let idx = match idx {
         Ok(idx) => idx,

@@ -145,6 +145,22 @@ fn is_windows_dir_link_or_reparse(_meta: &fs::Metadata) -> bool {
     false
 }
 
+#[cfg(windows)]
+fn retry_remove_after_clearing_readonly<F>(path: &Path, err: io::Error, retry: F) -> io::Result<()>
+where
+    F: FnOnce() -> io::Result<()>,
+{
+    if err.kind() != io::ErrorKind::PermissionDenied {
+        return Err(err);
+    }
+    match crate::windows_file_info::clear_readonly_no_follow(path) {
+        Ok(true) => retry(),
+        Ok(false) => Err(err),
+        Err(clear_err) if clear_err.kind() == io::ErrorKind::NotFound => Err(clear_err),
+        Err(_) => Err(err),
+    }
+}
+
 /// Unlinks one non-directory entry (regular file, symlink, Windows junction, or
 /// other special file) without descending into any link target, returning
 /// regular-file bytes removed.
@@ -154,15 +170,104 @@ fn remove_non_dir_entry(path: &Path, meta: &fs::Metadata) -> Result<u64, CliErro
     } else {
         0
     };
-    let res = if is_windows_dir_link_or_reparse(meta) {
-        fs::remove_dir(path)
-    } else {
-        fs::remove_file(path)
+    let is_dir_link = is_windows_dir_link_or_reparse(meta);
+    let remove_once = || {
+        if is_dir_link {
+            fs::remove_dir(path)
+        } else {
+            fs::remove_file(path)
+        }
+    };
+    let res = remove_once();
+    #[cfg(windows)]
+    let res = match res {
+        Ok(()) => Ok(()),
+        Err(err) => retry_remove_after_clearing_readonly(path, err, remove_once),
     };
     match res {
         Ok(()) => Ok(len),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
         Err(source) => Err(CliError::io(path, source)),
+    }
+}
+
+/// Unlinks a single non-directory path (regular file, symlink, Windows
+/// directory symlink/junction, or other special file) without following
+/// symlinks or Windows reparse points, and without deleting real directories.
+///
+/// Returns regular-file bytes removed, or `Ok(0)` when `path` does not exist.
+/// Returns an error if `path` is a real directory.
+pub fn remove_non_dir_no_follow(path: &Path) -> Result<u64, CliError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(source) => return Err(CliError::io(path, source)),
+    };
+    if classify_metadata(&meta) == FsEntryKind::RealDir {
+        return Err(CliError::io(
+            path,
+            io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "refusing to unlink real directory as non-directory entry",
+            ),
+        ));
+    }
+    remove_non_dir_entry(path, &meta)
+}
+
+/// Removes one empty real directory without following symlinks or Windows
+/// reparse points (such as NTFS directory junctions).
+///
+/// Refuses non-directories, symlinks, and Windows reparse points. On Windows,
+/// when `fs::remove_dir` fails with `PermissionDenied`, verifies that `path` is
+/// still an empty real directory before clearing `FILE_ATTRIBUTE_READONLY`
+/// without following links and retrying once.
+pub fn remove_empty_dir_no_follow(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if !is_real_dir_metadata(&meta) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "refusing to remove non-directory or link as empty directory",
+        ));
+    }
+    #[cfg(not(windows))]
+    {
+        fs::remove_dir(path)
+    }
+    #[cfg(windows)]
+    {
+        match fs::remove_dir(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                // On Windows, `fs::remove_dir` can return `PermissionDenied` on a
+                // read-only directory before checking emptiness. Re-verify that
+                // `path` is still an empty real directory so we never clear
+                // `FILE_ATTRIBUTE_READONLY` on a non-empty directory or link.
+                let current_meta = fs::symlink_metadata(path)?;
+                if !is_real_dir_metadata(&current_meta) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        "refusing to remove non-directory or link as empty directory",
+                    ));
+                }
+                let is_empty = {
+                    let mut entries = fs::read_dir(path)?;
+                    match entries.next() {
+                        None => true,
+                        Some(Ok(_)) => false,
+                        Some(Err(read_err)) => return Err(read_err),
+                    }
+                };
+                if !is_empty {
+                    return Err(io::Error::new(
+                        io::ErrorKind::DirectoryNotEmpty,
+                        "directory is not empty",
+                    ));
+                }
+                retry_remove_after_clearing_readonly(path, err, || fs::remove_dir(path))
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -183,7 +288,15 @@ pub fn remove_dir_tree_no_follow(root: &Path) -> Result<u64, CliError> {
     let mut stack: Vec<(PathBuf, bool)> = vec![(root.to_path_buf(), false)];
     while let Some((dir, ready_to_remove)) = stack.pop() {
         if ready_to_remove {
-            match fs::remove_dir(&dir) {
+            let res = fs::remove_dir(&dir);
+            #[cfg(windows)]
+            let res = match res {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    retry_remove_after_clearing_readonly(&dir, err, || fs::remove_dir(&dir))
+                }
+            };
+            match res {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(source) => return Err(CliError::io(dir.as_path(), source)),

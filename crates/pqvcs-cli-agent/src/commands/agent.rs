@@ -10,15 +10,17 @@
 //! run inside a scoped environment.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
+use std::process::Child;
 
 use clap::{Subcommand, ValueEnum};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::KeyId;
+use pqvcs_kernel::crypto::{KeyId, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
@@ -39,7 +41,6 @@ mod metadata;
 mod policy;
 mod review;
 mod rollback;
-mod spawn;
 mod watch;
 pub use args::{AgentArgs, AgentListArgs, AgentShowArgs};
 use checkpoint::{
@@ -69,7 +70,6 @@ use rollback::agent_rollback;
 use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
 };
-use spawn::spawn_child;
 use watch::agent_watch;
 pub use {
     checkpoint::{AgentCheckpointArgs, AgentCheckpointCommand},
@@ -90,10 +90,10 @@ use crate::helpers::{corrupt, write_warning};
 use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::{
     device_signer_verified, ensure_key_store_outside_repo, publish_delegation, Signer,
-    VerifiedKeyStore,
+    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_ON_SCOPE_VIOLATION_VAR, AGENT_RUN_VAR,
 };
 use crate::ops::{record, IndexedOp, OpIndex};
-use crate::prefs::LayeredPreferences;
+use crate::prefs::{LayeredPreferences, ScopeViolationAction};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
 use crate::wc::state::{Entry, PathState, WcState};
@@ -226,12 +226,8 @@ fn run_agent(
     let run = ChangeId::random()?.0;
 
     // Step 3: the Delegation, its durable file, and the run's active lock.
-    let now = SystemClock.now();
-    let length = u64::try_from(policy.ttl.as_millis())
-        .map_err(|_| CliError::BadAgentArgs("the delegation length overflows"))?;
-    let expiry = now
-        .checked_add(length)
-        .ok_or(CliError::BadAgentArgs("the delegation expiry overflows"))?;
+    let budget = crate::signal::DelegationBudget::start(policy.ttl)?;
+    let (now, expiry) = (budget.not_before(), budget.expiry());
     let mut workload = b"local:".to_vec();
     workload.extend_from_slice(policy.name.as_bytes());
     let deny_paths = policy.deny_paths();
@@ -289,14 +285,8 @@ fn run_agent(
     drop(device);
 
     // shortcut: the Agent_Key sits in the environment of every process the agent starts, readable by the same OS user; upgrade to a local signing socket if agents start sharing machines with other users.
-    let mut child = match spawn_child(
-        &resolved,
-        operands,
-        &run,
-        secret,
-        ctx.child_dir(),
-        policy.on_scope_violation,
-    ) {
+    let (act, dir) = (policy.on_scope_violation, ctx.child_dir());
+    let mut child = match spawn_child(&resolved, operands, &run, secret, act, dir) {
         Ok(child) => child,
         Err(launch) => {
             if SystemClock.now() < expiry {
@@ -327,7 +317,7 @@ fn run_agent(
         None
     };
     let wait_outcome =
-        crate::signal::wait_for_agent_child(&mut child, policy.ttl, policy.timeout, program)?;
+        crate::signal::wait_for_agent_child(&mut child, budget, policy.timeout, program)?;
     if let Some(guard) = &signal_guard {
         guard.clear_child();
     }
@@ -456,6 +446,30 @@ fn flush_dir_io(dir: &Path) -> io::Result<()> {
         CliError::Io { source, .. } => source,
         other => io::Error::other(other.to_string()),
     })
+}
+
+/// Spawns the child with the run's environment variables (`secret` and its text drop on return; Requirement 13.5).
+fn spawn_child(
+    program: impl AsRef<OsStr>,
+    operands: &[OsString],
+    run: &[u8; 16],
+    secret: SecretKey,
+    on_scope_violation: ScopeViolationAction,
+    child_dir: Option<&Path>,
+) -> Result<Child, CliError> {
+    let program = program.as_ref();
+    let mut cmd = crate::executable::command_for_script(program, child_dir)
+        .map_err(|e| CliError::io(Path::new(program), e))?;
+    cmd.args(operands)
+        .env(AGENT_RUN_VAR, hex::encode(run))
+        .env(AGENT_KEY_VAR, secret.to_text()?.as_str())
+        .env(AGENT_ON_SCOPE_VIOLATION_VAR, on_scope_violation.as_str());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+    cmd.spawn().map_err(|e| CliError::io(Path::new(program), e))
 }
 
 /// The current View object named by the index.

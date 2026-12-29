@@ -1368,14 +1368,9 @@ fn read_object<S: StorageFs>(
     path: &StoragePath,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, WitnessQuorumV2Error> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
-    let mut options = BoundedReadOptions::new(8192, Some(limit));
-    options.clamp_to_adapter_max = true;
-    options.stop_on_short_read = true;
-    match read_bounded_object(storage, path, options) {
-        Ok(output) => Ok(Some(output.bytes)),
+    use pqvcs_server_foundation::storage::BoundedReadError;
+    match storage.read_object_bounded(path, 0, limit, false) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(BoundedReadError::NotFoundAtStart) => Ok(None),
         Err(BoundedReadError::NotFoundMidRead) => {
             Err(WitnessQuorumV2Error::Storage(StorageFailure::NotFound))

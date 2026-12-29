@@ -5,10 +5,16 @@ on:
     branches: [main]
     paths:
       - 'CODE_OF_CONDUCT.md'
+      - 'SUPPORT.md'
+      - 'deploy/appliance/README.md'
+      - 'LICENSE-COMMERCIAL'
       - '.github/ISSUE_TEMPLATE.md'
       - '.github/ISSUE_TEMPLATE/**'
       - 'docs/github-storefront-and-branch-hygiene.md'
+      - 'site/**'
+      - 'scripts/automation/site_audit.py'
       - 'scripts/automation/storefront_audit.py'
+      - 'scripts/automation/storefront_workflow_runs.py'
       - 'scripts/automation/storefront_drift_issue.py'
       - '.github/workflows/storefront-drift.yml'
   schedule:

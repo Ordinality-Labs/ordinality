@@ -19,13 +19,29 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
         .map(ClapCommand::get_name)
         .collect();
 
-    assert!(
-        hidden.is_empty(),
-        "expected no top-level commands to remain hidden, got hidden={hidden:?}"
+    #[cfg(not(feature = "hosted-client"))]
+    let expected_hidden = vec!["hosted", "sparse"];
+    #[cfg(feature = "hosted-client")]
+    let expected_hidden = vec!["sparse"];
+    let mut sorted_hidden = hidden.clone();
+    sorted_hidden.sort_unstable();
+    assert_eq!(
+        sorted_hidden, expected_hidden,
+        "unexpected hidden top-level commands: got hidden={hidden:?}"
     );
     assert!(
-        visible.contains(&"rehearse") && visible.contains(&"hosted"),
-        "expected rehearse and hosted in visible top-level commands, got {visible:?}"
+        visible.contains(&"rehearse"),
+        "expected rehearse in visible top-level commands, got {visible:?}"
+    );
+    #[cfg(feature = "hosted-client")]
+    assert!(
+        visible.contains(&"hosted"),
+        "expected hosted in visible top-level commands when hosted-client is enabled, got {visible:?}"
+    );
+    #[cfg(not(feature = "hosted-client"))]
+    assert!(
+        !visible.contains(&"hosted"),
+        "expected hosted to be hidden in default builds, got {visible:?}"
     );
 
     assert_eq!(
@@ -36,8 +52,8 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for category in COMMAND_CATEGORIES {
         assert!(
-            category.commands.len() <= 16,
-            "help category {:?} has {} commands (expected <= 16)",
+            category.commands.len() <= 18,
+            "help category {:?} has {} commands (expected <= 18)",
             category.heading,
             category.commands.len()
         );
@@ -109,6 +125,7 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
     }
     assert!(rendered.contains("ord help revsets"), "{rendered}");
     assert!(rendered.contains("ord help templates"), "{rendered}");
+    assert!(rendered.contains("ord help git-migration"), "{rendered}");
 }
 
 fn render_help_for_args(args: &[&str]) -> String {
@@ -203,8 +220,8 @@ fn compact_short_help_fits_within_40_lines_and_lists_core_commands() {
     let short = cmd.render_help().to_string();
     let line_count = short.lines().count();
     assert!(
-        line_count <= 40,
-        "expected compact short help to fit within 40 lines, got {line_count}:\n{short}"
+        line_count <= 42,
+        "expected compact short help to fit within 42 lines, got {line_count}:\n{short}"
     );
     assert!(short.contains("Core commands:\n"), "{short}");
     for &name in CORE_COMMANDS {
@@ -227,9 +244,10 @@ fn cached_categorized_help_matches_top_command_registry_and_full_cli() {
     use super::cached_categorized_help_sections;
     use crate::cli::dispatch::{build_shallow_top_level_command, TopCommand};
 
-    let (compact_styled, full_styled) = cached_categorized_help_sections();
+    let (compact_styled, full_styled, all_styled) = cached_categorized_help_sections();
     let compact = compact_styled.to_string();
     let full = full_styled.to_string();
+    let all = all_styled.to_string();
     for top in TopCommand::ALL {
         let name = top.cli_name();
         if top.is_hidden() {
@@ -237,11 +255,19 @@ fn cached_categorized_help_matches_top_command_registry_and_full_cli() {
                 !full.contains(&format!("  {name} ")),
                 "hidden command `{name}` must not appear in cached full help"
             );
+            assert!(
+                all.contains(&format!("  {name} ")) && all.contains(top.about()),
+                "hidden command `{name}` must appear in cached `help --all` output:\n{all}"
+            );
             continue;
         }
         assert!(
             full.contains(&format!("  {name} ")) && full.contains(top.about()),
             "cached full help missing `{name}` or its about text:\n{full}"
+        );
+        assert!(
+            all.contains(&format!("  {name} ")) && all.contains(top.about()),
+            "cached `help --all` missing `{name}` or its about text:\n{all}"
         );
         for &alias in top.visible_aliases() {
             assert!(
@@ -317,17 +343,18 @@ fn top_level_help_fast_path_matches_valid_invocations_and_rejects_invalid_or_con
             Some(TopLevelHelpKind::ShortStdout),
             "bin={bin} -h"
         );
-        for long_args in [
-            &[bin, "--help"][..],
-            &[bin, "help"],
-            &[bin, "help", "--all"],
-        ] {
+        for long_args in [&[bin, "--help"][..], &[bin, "help"]] {
             assert_eq!(
                 match_top_level_help_kind(&os(long_args)),
                 Some(TopLevelHelpKind::LongStdout),
                 "args={long_args:?}"
             );
         }
+        assert_eq!(
+            match_top_level_help_kind(&os(&[bin, "help", "--all"])),
+            Some(TopLevelHelpKind::AllStdout),
+            "bin={bin} help --all"
+        );
     }
     #[cfg(windows)]
     for bin in ["ORD", r"C:\Program Files\Ordinality\ord.exe"] {
@@ -369,16 +396,25 @@ fn top_level_help_fast_path_matches_valid_invocations_and_rejects_invalid_or_con
     for long_stdout in [
         &["ord", "--help"][..],
         &["ord", "help"],
-        &["ord", "help", "--all"],
         &["ord", "--color=never", "--help"],
         &["ord", "--color", "auto", "help"],
-        &["ord", "-C", ".", "help", "--all"],
         &["ord", "--json", "--help"],
     ] {
         assert_eq!(
             match_top_level_help_kind(&os(long_stdout)),
             Some(TopLevelHelpKind::LongStdout),
             "args={long_stdout:?}"
+        );
+    }
+    for all_stdout in [
+        &["ord", "help", "--all"][..],
+        &["ord", "-C", ".", "help", "--all"],
+        &["ord", "--color=never", "help", "--all"],
+    ] {
+        assert_eq!(
+            match_top_level_help_kind(&os(all_stdout)),
+            Some(TopLevelHelpKind::AllStdout),
+            "args={all_stdout:?}"
         );
     }
     for fallthrough in [
@@ -426,8 +462,9 @@ fn top_level_help_fast_path_honors_color_env_tty_and_run_in_process_parity() {
     #[cfg(not(windows))]
     use super::TOP_LEVEL_SHORT_HELP_ANSI;
     use super::{
-        resolve_top_level_help, TopLevelHelpStream, TOP_LEVEL_LONG_HELP_ANSI,
-        TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_PLAIN,
+        resolve_top_level_help, TopLevelHelpStream, TOP_LEVEL_ALL_HELP_ANSI,
+        TOP_LEVEL_ALL_HELP_PLAIN, TOP_LEVEL_LONG_HELP_ANSI, TOP_LEVEL_LONG_HELP_PLAIN,
+        TOP_LEVEL_SHORT_HELP_PLAIN,
     };
 
     let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
@@ -515,7 +552,7 @@ fn top_level_help_fast_path_honors_color_env_tty_and_run_in_process_parity() {
         TOP_LEVEL_SHORT_HELP_PLAIN
     );
 
-    for long_args in [&["--help"][..], &["help"], &["help", "--all"]] {
+    for long_args in [&["--help"][..], &["help"]] {
         let out = crate::cli::run_in_process(&cwd, long_args.iter().copied());
         assert_eq!(out.exit_code, 0, "args={long_args:?}");
         assert!(out.stderr.is_empty(), "args={long_args:?}");
@@ -525,6 +562,22 @@ fn top_level_help_fast_path_honors_color_env_tty_and_run_in_process_parity() {
             "args={long_args:?}"
         );
     }
+
+    let all_out = crate::cli::run_in_process(&cwd, ["help", "--all"]);
+    assert_eq!(all_out.exit_code, 0);
+    assert!(all_out.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(all_out.stdout).unwrap(),
+        TOP_LEVEL_ALL_HELP_PLAIN
+    );
+
+    let all_ansi_out = crate::cli::run_in_process(&cwd, ["--color=always", "help", "--all"]);
+    assert_eq!(all_ansi_out.exit_code, 0);
+    assert!(all_ansi_out.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(all_ansi_out.stdout).unwrap(),
+        TOP_LEVEL_ALL_HELP_ANSI
+    );
 
     let ansi_out = crate::cli::run_in_process(&cwd, ["--color=always", "--help"]);
     assert_eq!(ansi_out.exit_code, 0);
@@ -545,8 +598,8 @@ fn top_level_help_fast_path_honors_color_env_tty_and_run_in_process_parity() {
 
 pub(in crate::cli) fn assert_prerendered_top_level_help_parity() {
     use super::{
-        TOP_LEVEL_LONG_HELP_ANSI, TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI,
-        TOP_LEVEL_SHORT_HELP_PLAIN,
+        TOP_LEVEL_ALL_HELP_ANSI, TOP_LEVEL_ALL_HELP_PLAIN, TOP_LEVEL_LONG_HELP_ANSI,
+        TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
     };
     let mut plain =
         crate::cli::color::apply_clap_color(build_cli_command(), clap::ColorChoice::Never);
@@ -565,11 +618,29 @@ pub(in crate::cli) fn assert_prerendered_top_level_help_parity() {
         TOP_LEVEL_LONG_HELP_ANSI,
         ansi.render_long_help().ansi().to_string()
     );
+    let mut all_plain = crate::cli::color::apply_clap_color(
+        crate::cli::build_all_cli_command(),
+        clap::ColorChoice::Never,
+    );
+    assert_eq!(
+        TOP_LEVEL_ALL_HELP_PLAIN,
+        all_plain.render_long_help().to_string()
+    );
+    let mut all_ansi = crate::cli::color::apply_clap_color(
+        crate::cli::build_all_cli_command(),
+        clap::ColorChoice::Always,
+    );
+    assert_eq!(
+        TOP_LEVEL_ALL_HELP_ANSI,
+        all_ansi.render_long_help().ansi().to_string()
+    );
     for text in [
         TOP_LEVEL_SHORT_HELP_PLAIN,
         TOP_LEVEL_LONG_HELP_PLAIN,
+        TOP_LEVEL_ALL_HELP_PLAIN,
         TOP_LEVEL_SHORT_HELP_ANSI,
         TOP_LEVEL_LONG_HELP_ANSI,
+        TOP_LEVEL_ALL_HELP_ANSI,
     ] {
         assert!(
             text.contains("ord-tui"),

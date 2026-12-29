@@ -179,8 +179,8 @@ $hadWrapper = Test-Path Env:RUSTC_WRAPPER
 $originalWrapper = $env:RUSTC_WRAPPER
 $hadBuildWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
 $originalBuildWrapper = $env:CARGO_BUILD_RUSTC_WRAPPER
-$hadAwsLcSysCc = Test-Path Env:AWS_LC_SYS_CC
-$originalAwsLcSysCc = $env:AWS_LC_SYS_CC
+$hadCc = Test-Path Env:CC; $originalCc = $env:CC
+$hadAwsLcSysCc = Test-Path Env:AWS_LC_SYS_CC; $originalAwsLcSysCc = $env:AWS_LC_SYS_CC
 $originalIncremental = $env:CARGO_INCREMENTAL
 $hadCargoProfileDevDebug = Test-Path Env:CARGO_PROFILE_DEV_DEBUG
 $originalCargoProfileDevDebug = $env:CARGO_PROFILE_DEV_DEBUG
@@ -428,7 +428,7 @@ try {
     if (-not $WithDebugInfo -and -not $isPrebuiltArchiveRun -and ($env:CARGO_PROFILE_DEV_DEBUG -eq "0" -or $env:CARGO_PROFILE_TEST_DEBUG -eq "0")) {
         $existingRustflags = if ($null -ne $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS) { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS.Trim() } else { "" }
         if (-not ($existingRustflags -match '(?i)(?:^|\s|=)/DEBUG(?::|\s|$)')) {
-            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = if ($existingRustflags) { "$existingRustflags -C link-arg=/DEBUG:NONE" } else { "-C link-arg=/DEBUG:NONE" }
+            $extraRustflags = if ($existingRustflags -match '(?i)(?:^|\s|=)/OPT(?::|\s|$)') { "-C link-arg=/DEBUG:NONE" } else { "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF" }; $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = if ($existingRustflags) { "$existingRustflags $extraRustflags" } else { $extraRustflags }
         }
     }
 
@@ -513,26 +513,24 @@ try {
             }
             if ($sccacheReady) {
                 $env:RUSTC_WRAPPER = $sccacheExe
-                if (-not $hadAwsLcSysCc) {
+                if (-not $hadCc -or -not $hadAwsLcSysCc) {
                     $sccacheToken = if ($sccacheExe -match '\s') {
                         if (Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue) { "sccache" } else { $null }
-                    } else {
-                        $sccacheExe
-                    }
+                    } else { $sccacheExe }
                     if ($sccacheToken) {
-                        if (-not [string]::IsNullOrWhiteSpace($env:CC)) {
-                            $ccFirst = ($env:CC.Trim() -split '\s+', 2)[0]
-                            if ([IO.Path]::GetFileNameWithoutExtension($ccFirst) -ieq "sccache") {
-                                $env:AWS_LC_SYS_CC = $env:CC.Trim()
-                            } else {
-                                $env:AWS_LC_SYS_CC = "$sccacheToken $($env:CC.Trim())"
-                            }
-                        } else {
+                        $defaultCc = $null
+                        if (-not $hadCc -or [string]::IsNullOrWhiteSpace($env:CC)) {
                             foreach ($ccCandidate in @("cl.exe", "clang-cl", "cc", "clang", "gcc")) {
-                                if (Get-Command $ccCandidate -CommandType Application -ErrorAction SilentlyContinue) {
-                                    $env:AWS_LC_SYS_CC = "$sccacheToken $ccCandidate"
-                                    break
-                                }
+                                if (Get-Command $ccCandidate -CommandType Application -ErrorAction SilentlyContinue) { $defaultCc = $ccCandidate; break }
+                            }
+                        }
+                        if (-not $hadCc -and $defaultCc) { $env:CC = "$sccacheToken $defaultCc" }
+                        if (-not $hadAwsLcSysCc) {
+                            if (-not [string]::IsNullOrWhiteSpace($env:CC)) {
+                                $ccFirst = ($env:CC.Trim() -split '\s+', 2)[0]
+                                $env:AWS_LC_SYS_CC = if ([IO.Path]::GetFileNameWithoutExtension($ccFirst) -ieq "sccache") { $env:CC.Trim() } else { "$sccacheToken $($env:CC.Trim())" }
+                            } elseif ($defaultCc) {
+                                $env:AWS_LC_SYS_CC = "$sccacheToken $defaultCc"
                             }
                         }
                     }
@@ -544,10 +542,12 @@ try {
                     $env:RUSTC_WRAPPER = ""
                     $env:CARGO_BUILD_RUSTC_WRAPPER = ""
                 }
-                if ($hadAwsLcSysCc -and -not [string]::IsNullOrWhiteSpace($originalAwsLcSysCc)) {
-                    $awsLcCcFirst = ($originalAwsLcSysCc.Trim() -split '\s+', 2)[0]
-                    if ([IO.Path]::GetFileNameWithoutExtension($awsLcCcFirst) -ieq "sccache") {
-                        Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue
+                foreach ($ccEntry in @(@($hadCc, $originalCc, "CC"), @($hadAwsLcSysCc, $originalAwsLcSysCc, "AWS_LC_SYS_CC"))) {
+                    if ($ccEntry[0] -and -not [string]::IsNullOrWhiteSpace($ccEntry[1])) {
+                        $ccFirst = ($ccEntry[1].Trim() -split '\s+', 2)[0]
+                        if ([IO.Path]::GetFileNameWithoutExtension($ccFirst) -ieq "sccache") {
+                            Remove-Item "Env:$($ccEntry[2])" -ErrorAction SilentlyContinue
+                        }
                     }
                 }
                 if ($wrapperSource -eq "config") {
@@ -601,7 +601,7 @@ try {
         ArchiveBinAllowlist = "static"
         FileSizeRatchet = "static"
         VisibilityRatchet = "static"
-        BuildFirewall = "static"
+        BuildFirewall = "static"; FeatureParity = "static"
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"
@@ -910,13 +910,13 @@ try {
 
     $clippyWrapperArgs = @("--config", "build.rustc-wrapper=''")
     function Invoke-WithoutRustcWrapper([scriptblock]$cmd) {
-        $prevW = Test-Path Env:RUSTC_WRAPPER; $origW = $env:RUSTC_WRAPPER; $prevC = Test-Path Env:ORD_BUILD_COMMIT; $origC = $env:ORD_BUILD_COMMIT
+        $prevW = Test-Path Env:RUSTC_WRAPPER; $origW = $env:RUSTC_WRAPPER
         $prevBW = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER; $origBW = $env:CARGO_BUILD_RUSTC_WRAPPER
         try {
-            $env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""; if ([string]::IsNullOrWhiteSpace($origC)) { $env:ORD_BUILD_COMMIT = "static-check" }; & $cmd
+            $env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""; & $cmd
         } finally {
             if ($prevW) { $env:RUSTC_WRAPPER = $origW } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
-            if ($prevBW) { $env:CARGO_BUILD_RUSTC_WRAPPER = $origBW } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }; if ($prevC) { $env:ORD_BUILD_COMMIT = $origC } else { Remove-Item Env:ORD_BUILD_COMMIT -ErrorAction SilentlyContinue }
+            if ($prevBW) { $env:CARGO_BUILD_RUSTC_WRAPPER = $origBW } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
         }
     }
     function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
@@ -1727,12 +1727,12 @@ try {
         Restore-SparseRegistryConfig
     }
 
-    # Active interim-backend crates (7 total: 5 --lib, 4 integration); $interim kept for single-archive builds.
-    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-engine", "-p", "pqvcs-cli", "--no-default-features")
+    # Active interim-backend crates (7 total: 5 --lib, 4 integration), split into lib and integration sets.
     $interimLib = @("-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-engine", "--no-default-features")
     $interimTests = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli", "--no-default-features")
+    function Get-NoDefaultLibArchivePath([string]$archivePath) { if ($archivePath -match '(?i)-archive\.tar\.zst$') { return ($archivePath -replace '(?i)-archive\.tar\.zst$', '-lib-archive.tar.zst') }; if ($archivePath -match '(?i)\.tar\.zst$') { return ($archivePath -replace '(?i)\.tar\.zst$', '-lib.tar.zst') }; return "$archivePath.lib" }
     # Pass 3 Clippy only lints the three crates with mldsa-context cfg gates; CLI crates
-    # are guarded by scripts/check-cli-mldsa-cfg.py and still built/tested via $interim.
+    # are guarded by scripts/check-cli-mldsa-cfg.py and still built/tested via $interimLib/$interimTests.
     $interimClippy = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "--no-default-features")
     $clippyMessageFormatArgs = @()
     if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
@@ -1767,6 +1767,7 @@ try {
         $workspaceRoot = (Get-Location).Path
         $workerScoped = $false
         $workerRunFirewall = $true
+        $workerRunClippy = $true
         $workerClippyFault = $true
         $workerClippyNoDefault = $true
         $workerExistingFiles = [System.Collections.Generic.List[string]]::new()
@@ -1774,8 +1775,7 @@ try {
         $workerClippyPkgArgs = [System.Collections.Generic.List[string]]::new()
 
         if (-not [string]::IsNullOrEmpty($workerChangedFilesFile) -and (Test-Path -LiteralPath $workerChangedFilesFile -PathType Leaf)) {
-            $workerPlanOk = $false
-            $workerPlanLines = @()
+            $workerPlanOk = $false; $workerPlanLines = @()
             try {
                 $manifestText = [IO.File]::ReadAllText($workerChangedFilesFile)
                 $workerPlanLines = @(& {
@@ -1791,35 +1791,28 @@ try {
                 $scopeFault = ""
                 $scopeNoDefault = ""
                 $workerFailClosed = $true
-                $planClippyNoDefault = $true
+                $planRunClippy = $null
+                $planClippyFault = $null
+                $planClippyNoDefault = $null
                 foreach ($rawPlanLine in $workerPlanLines) {
                     $planLine = ([string]$rawPlanLine).TrimEnd("`r")
-                    if ($planLine -eq "fault=true" -or $planLine -eq "fault=false") {
-                        $scopeFault = $planLine.Substring("fault=".Length)
-                    } elseif ($planLine -eq "no_default=true" -or $planLine -eq "no_default=false") {
-                        $scopeNoDefault = $planLine.Substring("no_default=".Length)
-                    } elseif ($planLine -eq "FAIL_CLOSED=0") {
-                        $workerFailClosed = $false
-                    } elseif ($planLine -eq "FAIL_CLOSED=1") {
-                        $workerFailClosed = $true
-                    } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=0") {
-                        $planClippyNoDefault = $false
-                    } elseif ($planLine -eq "CLIPPY_NO_DEFAULT=1") {
-                        $planClippyNoDefault = $true
-                    } elseif ($planLine.StartsWith("CRATE=")) {
-                        $workerClippyPkgArgs.Add("-p")
-                        $workerClippyPkgArgs.Add($planLine.Substring("CRATE=".Length))
-                    } elseif ($planLine.StartsWith("EXISTING=")) {
-                        $workerExistingFiles.Add($planLine.Substring("EXISTING=".Length))
-                    } elseif ($planLine.StartsWith("WILDCARD=")) {
-                        $workerWildcardFiles.Add($planLine.Substring("WILDCARD=".Length))
-                    }
+                    if ($planLine -eq "fault=true" -or $planLine -eq "fault=false") { $scopeFault = $planLine.Substring(6) }
+                    elseif ($planLine -eq "no_default=true" -or $planLine -eq "no_default=false") { $scopeNoDefault = $planLine.Substring(11) }
+                    elseif ($planLine -eq "FAIL_CLOSED=0" -or $planLine -eq "FAIL_CLOSED=1") { $workerFailClosed = ($planLine -eq "FAIL_CLOSED=1") }
+                    elseif ($planLine -eq "RUN_CLIPPY=0" -or $planLine -eq "RUN_CLIPPY=1") { $planRunClippy = ($planLine -eq "RUN_CLIPPY=1") }
+                    elseif ($planLine -eq "CLIPPY_FAULT=0" -or $planLine -eq "CLIPPY_FAULT=1") { $planClippyFault = ($planLine -eq "CLIPPY_FAULT=1") }
+                    elseif ($planLine -eq "CLIPPY_NO_DEFAULT=0" -or $planLine -eq "CLIPPY_NO_DEFAULT=1") { $planClippyNoDefault = ($planLine -eq "CLIPPY_NO_DEFAULT=1") }
+                    elseif ($planLine.StartsWith("CLIPPY_CRATE=")) { $workerClippyPkgArgs.Add("-p"); $workerClippyPkgArgs.Add($planLine.Substring(13)) }
+                    elseif ($planLine.StartsWith("EXISTING=")) { $workerExistingFiles.Add($planLine.Substring(9)) }
+                    elseif ($planLine.StartsWith("WILDCARD=")) { $workerWildcardFiles.Add($planLine.Substring(9)) }
                 }
 
                 if ($scopeFault -ne "" -and $scopeNoDefault -ne "" -and -not $workerFailClosed) {
                     $workerScoped = $true
-                    $workerClippyFault = ($scopeFault -eq "true")
-                    $workerClippyNoDefault = $planClippyNoDefault
+                    $workerRunClippy = if ($null -ne $planRunClippy) { [bool]$planRunClippy } else { $true }
+                    $workerClippyFault = if ($null -ne $planClippyFault) { [bool]$planClippyFault } else { ($scopeFault -eq "true") }
+                    $workerClippyNoDefault = if ($null -ne $planClippyNoDefault) { [bool]$planClippyNoDefault } else { $true }
+                    if (-not $workerRunClippy) { $workerClippyFault = $false; $workerClippyNoDefault = $false }
                     $workerRunFirewall = ($env:ORD_WORKER_NEEDS_DEPS -ne "0")
                 }
             }
@@ -1922,6 +1915,7 @@ try {
                 $prefix = Join-Path $staticTmpDir "cli_mldsa_cfg"
                 $workerOrderedSteps.Add(@{ Name = "CLI mldsa-context cfg guard"; Prefix = $prefix; Skipped = $false })
                 $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-cli-mldsa-cfg.py") + $existingArgs) })
+                $prefix = Join-Path $staticTmpDir "internal_feature_forwarding"; $workerOrderedSteps.Add(@{ Name = "internal feature forwarding guard"; Prefix = $prefix; Skipped = $false }); $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = @("scripts/check-feature-parity.py", "--internal-forwarding-only") })
 
                 $prefix = Join-Path $staticTmpDir "archive_bin_allowlist"
                 $workerOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
@@ -1983,31 +1977,38 @@ try {
         }
 
         $workerClippyExit = 0
-        if ($workerScoped -and $workerClippyPkgArgs.Count -gt 0) {
-            $clippyPkgArray = $workerClippyPkgArgs.ToArray()
-            Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @clippyPkgArray --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
-            if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
+        if ($workerScoped -and -not $workerRunClippy) {
+            Write-Host "==> cargo clippy (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
+            Write-Host "==> cargo clippy (fault-injection) (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
+            Write-Host "==> cargo clippy (no default features) (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
+            Write-Host "==> cargo clippy (pqvcs-sign https-transport) (skipped; no compile-affecting Rust changes)" -ForegroundColor Cyan
         } else {
-            Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
-            if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
-        }
-
-        if ($workerClippyExit -eq 0) {
-            if ($workerClippyFault) {
-                Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } } -NoExit
+            if ($workerScoped -and $workerClippyPkgArgs.Count -gt 0) {
+                $clippyPkgArray = $workerClippyPkgArgs.ToArray()
+                Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @clippyPkgArray --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
                 if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
             } else {
-                Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
+                Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
+                if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
             }
-        }
 
-        if ($workerClippyExit -eq 0) {
-            if ($workerClippyNoDefault) {
-                Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } } -NoExit
-                if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
-                if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
-            } else {
-                Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
+            if ($workerClippyExit -eq 0) {
+                if ($workerClippyFault) {
+                    Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } } -NoExit
+                    if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
+                } else {
+                    Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
+                }
+            }
+
+            if ($workerClippyExit -eq 0) {
+                if ($workerClippyNoDefault) {
+                    Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } } -NoExit
+                    if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
+                    if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
+                } else {
+                    Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
+                }
             }
         }
 
@@ -2076,10 +2077,10 @@ try {
     $runArchiveBinAllowlist = Test-StepEnabled "ArchiveBinAllowlist"
     $runFileSizeRatchet = Test-StepEnabled "FileSizeRatchet"
     $runVisibilityRatchet = Test-StepEnabled "VisibilityRatchet"
-    $runBuildFirewall = Test-StepEnabled "BuildFirewall"
+    $runBuildFirewall = Test-StepEnabled "BuildFirewall"; $runFeatureParity = Test-StepEnabled "FeatureParity"
     $runCargoDeny = Test-StepEnabled "CargoDeny"
-    $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runCargoDeny
-    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runCargoDeny
+    $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
+    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
 
     $localWorkspaceRoot = (Get-Location).Path
     $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
@@ -2159,7 +2160,7 @@ try {
         }
 
         $localPreClippyPython = $null
-        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet) {
+        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity) {
             $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
         }
 
@@ -2191,13 +2192,11 @@ try {
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 6; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-python-imports.py", "--receipt-path", $localStaticPythonImportsReceiptPath) })
         }
         if ($runCliMldsaCfg) {
-            $prefix = Join-Path $localPreClippyTmpDir "cli_mldsa_cfg"
-            $localPreClippyOrderedSteps.Add(@{ Name = "CLI mldsa-context cfg guard"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-cli-mldsa-cfg.py") })
+            $prefix = Join-Path $localPreClippyTmpDir "cli_mldsa_cfg"; $localPreClippyOrderedSteps.Add(@{ Name = "CLI mldsa-context cfg guard"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-cli-mldsa-cfg.py") })
+            $prefix = Join-Path $localPreClippyTmpDir "internal_feature_forwarding"; $localPreClippyOrderedSteps.Add(@{ Name = "internal feature forwarding guard"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-feature-parity.py", "--internal-forwarding-only") })
         }
         if ($runArchiveBinAllowlist) {
-            $prefix = Join-Path $localPreClippyTmpDir "archive_bin_allowlist"
-            $localPreClippyOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
+            $prefix = Join-Path $localPreClippyTmpDir "archive_bin_allowlist"; $localPreClippyOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-archive-bin-allowlist.py") })
         }
         if ($runFileSizeRatchet) {
@@ -2215,6 +2214,7 @@ try {
             $localPreClippyOrderedSteps.Add(@{ Name = "locked dependency qualification and build firewall"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 1; Prefix = $prefix; Exe = $firewallExe; Args = @("--metadata-path", $localStaticMetadataPath, ".") })
         }
+        if ($runFeatureParity) { $prefix = Join-Path $localPreClippyTmpDir "feature_parity"; $localPreClippyOrderedSteps.Add(@{ Name = "workspace feature parity"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 8; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-feature-parity.py", "--metadata-path", $localStaticMetadataPath) }) }
         if ($runCargoDeny) {
             $prefix = Join-Path $localPreClippyTmpDir "deny"
             $localPreClippyOrderedSteps.Add(@{ Name = "cargo deny check"; Prefix = $prefix })
@@ -2442,7 +2442,7 @@ try {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }; $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
     }
     if (Test-StepEnabled "StaticGuardTests") {
-        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py") })
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py", "scripts/test_check_feature_parity.py") })
     }
     if (Test-StepEnabled "DocHonesty") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }; $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })
@@ -2506,7 +2506,7 @@ try {
         throw "cargo-nextest is required for Windows CI build, PR core, lane, and shard execution."
     }
     $prCorePackages = @(
-        "-p", "pqvcs-kernel", "-p", "pqvcs-keystore", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core",
+        "-p", "pqvcs-kernel", "-p", "pqvcs-kernel-store", "-p", "pqvcs-keystore", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core",
         "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-test-git-shim"
     )
     $ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")
@@ -2592,33 +2592,44 @@ try {
         if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) {
             New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
         }
-        if ($CiLane -eq "FaultTests") {
-            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
+        function Invoke-NextestArchive([string]$name, [string[]]$archiveArgs) {
+            if ([string]::IsNullOrEmpty($ActiveUnitsFile)) { Step $name { cargo nextest archive @archiveArgs }; return }
+            $p = Split-Path -Parent $ActiveUnitsFile; if ($p -and -not (Test-Path -LiteralPath $p)) { New-Item -ItemType Directory -Force -Path $p | Out-Null }; $w = if ($IsLinux -or $IsMacOS) { Join-Path (Get-Location).Path "scripts/cargo-tee-active-units.sh" } else { Join-Path (Get-Location).Path "scripts\cargo-tee-active-units.cmd" }; $py = if ($IsLinux -or $IsMacOS) { "" } else { Resolve-PythonCommand "Cargo active-unit tee wrapper" }; $realCargo = if ($env:ORD_REAL_CARGO) { $env:ORD_REAL_CARGO } elseif ($env:CARGO -and $env:CARGO -ne $w) { $env:CARGO } else { (Get-Command cargo -ErrorAction Stop).Source }
+            $orig = @{ CARGO = $env:CARGO; ORD_REAL_CARGO = $env:ORD_REAL_CARGO; ORD_ACTIVE_UNITS_FILE = $env:ORD_ACTIVE_UNITS_FILE; ORD_TEE_PYTHON = $env:ORD_TEE_PYTHON }; $had = @{}; foreach ($k in @($orig.Keys)) { $had[$k] = Test-Path "Env:$k" }; $preLen = if (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf) { (Get-Item -LiteralPath $ActiveUnitsFile).Length } else { 0 }
+            try { $env:CARGO = $w; $env:ORD_REAL_CARGO = $realCargo; $env:ORD_ACTIVE_UNITS_FILE = $ActiveUnitsFile; if ($py) { $env:ORD_TEE_PYTHON = $py }; Step $name { cargo-nextest nextest archive @archiveArgs } } finally { foreach ($k in @($orig.Keys)) { if ($had[$k]) { Set-Item "Env:$k" $orig[$k] } else { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } } }
+            # Fail-safe: the tee wrapper only records units when nextest routes its build
+            # through $env:CARGO and emits JSON on stdout. If it did not, no units land in
+            # $ActiveUnitsFile and the prune step would fail closed for lack of a units file,
+            # so record them from an explicit `cargo test --no-run` JSON stream instead.
+            if (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf) -or (Get-Item -LiteralPath $ActiveUnitsFile).Length -le $preLen) {
+                $recordArgs = @()
+                for ($i = 0; $i -lt $archiveArgs.Count; $i++) {
+                    if ($archiveArgs[$i] -in @("--archive-file", "--zstd-level", "--archive-format", "--workspace-remap")) { $i++; continue }
+                    $recordArgs += $archiveArgs[$i]
+                }
+                Record-CargoJsonUnits "record active Cargo units ($name)" { cargo test @recordArgs --no-run --message-format=json-render-diagnostics }
             }
+        }
+        if ($CiLane -eq "FaultTests") {
+            Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))
         } elseif ($CiLane -eq "NoDefaultTests") {
-            Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration } }
+            $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile
+            Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))
+            Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))
         } elseif ($CiPrCore) {
-            Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }
+            $prCorePython = Resolve-PythonCommand "Windows PR core archive binary allowlist resolution"; $prCoreTargetArgs = @("--lib", "--tests")
+            foreach ($binName in (& $prCorePython scripts/check-archive-bin-allowlist.py --print-bins @prCorePackages)) { if ($binName.Trim() -ne "") { $prCoreTargetArgs += @("--bin", $binName.Trim()) } }
+            if ($LASTEXITCODE -ne 0 -or $prCoreTargetArgs.Count -le 2) { throw "Failed to resolve Windows PR core archive binary allowlist." }
+            Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed Windows PR core list)" {
-                    $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs @prCorePackages @featureArgs -E "not test(/prop_/)" --message-format json | Out-String)
+                    $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs @prCorePackages @prCoreTargetArgs @featureArgs -E "not test(/prop_/)" --message-format json | Out-String)
                     if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $TestListJson $listOut }
                 }
             }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @prCorePackages @featureArgs } }
         } else {
-            $archiveBinAllowlistPath = ".config/nextest-archive-bins.txt"
-            if (-not (Test-Path -LiteralPath $archiveBinAllowlistPath -PathType Leaf)) { throw "Missing archive binary allowlist: $archiveBinAllowlistPath" }
-            $archiveTargetArgs = @("--lib", "--tests")
-            foreach ($rawBinLine in Get-Content -LiteralPath $archiveBinAllowlistPath) {
-                $binName = ($rawBinLine -replace '#.*$', '').Trim()
-                if ($binName -ne "") { $archiveTargetArgs += @("--bin", $binName) }
-            }
-            if ($archiveTargetArgs.Count -le 2) { throw "Archive binary allowlist is empty: $archiveBinAllowlistPath" }
-            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @ciArchiveExcludeArgs @archiveTargetArgs @featureArgs }
+            $archiveTargetArgs = @("--tests")
+            Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed windows shard list)" {
                     $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs --message-format json | Out-String)
@@ -2631,7 +2642,6 @@ try {
                 Step "generate precomputed firewall graph" { & $pythonCommand @genArgs }
             }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace @ciArchiveExcludeArgs @archiveTargetArgs @featureArgs }
                 Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }
             } else { Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter } }
         }
@@ -2690,14 +2700,12 @@ try {
             }
         } elseif (Test-StepEnabled "ConformanceBinary") { Invoke-BinaryConformanceSuites }
         if (Test-StepEnabled "NoDefaultTests") {
-            $noDefaultPartitionArgs = @()
-            if ($CiShard -ne 0) {
-                $noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
-            }
+            $noDefaultPartitionArgs = @(); if ($CiShard -ne 0) { $noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}") }
             if ($ArchiveFile -ne "") {
-                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
+                $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile; foreach ($archivePath in @($noDefaultLibArchiveFile, $ArchiveFile)) { if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw "Nextest archive not found: $archivePath" } }
                 $workspaceRoot = (Get-Location).Path
-                Step-TestRun "cargo nextest run (archive, no default features, backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
+                Step-TestRun "cargo nextest run (archive, no default features, lib backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $noDefaultLibArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
+                Step-TestRun "cargo nextest run (archive, no default features, integration backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
             } else {
                 Step-TestRun "cargo nextest run (no default features, lib backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimLib --lib -E 'test(backend_)' }
                 Step-TestRun "cargo nextest run (no default features, integration backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimTests --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }
@@ -2951,7 +2959,7 @@ try {
     if ($hadMsvcRustflags) { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $originalMsvcRustflags } else { Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -ErrorAction SilentlyContinue }
     if ($hadWrapper) { $env:RUSTC_WRAPPER = $originalWrapper } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadBuildWrapper) { $env:CARGO_BUILD_RUSTC_WRAPPER = $originalBuildWrapper } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
-    if ($hadAwsLcSysCc) { $env:AWS_LC_SYS_CC = $originalAwsLcSysCc } else { Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue }
+    if ($hadCc) { $env:CC = $originalCc } else { Remove-Item Env:CC -ErrorAction SilentlyContinue }; if ($hadAwsLcSysCc) { $env:AWS_LC_SYS_CC = $originalAwsLcSysCc } else { Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue }
     $env:CARGO_INCREMENTAL = $originalIncremental
     if ($hadCargoProfileDevDebug) { $env:CARGO_PROFILE_DEV_DEBUG = $originalCargoProfileDevDebug } else { Remove-Item Env:CARGO_PROFILE_DEV_DEBUG -ErrorAction SilentlyContinue }
     if ($hadCargoProfileTestDebug) { $env:CARGO_PROFILE_TEST_DEBUG = $originalCargoProfileTestDebug } else { Remove-Item Env:CARGO_PROFILE_TEST_DEBUG -ErrorAction SilentlyContinue }

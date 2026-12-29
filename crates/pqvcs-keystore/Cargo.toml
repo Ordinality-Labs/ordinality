@@ -12,8 +12,7 @@ doctest = false
 [features]
 # Default_Build: composite keys use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).
-# pqvcs-kernel is depended on without `storage` so key-store builds omit zstd-sys.
-default = ["mldsa-context", "pqvcs-platform-signers?/default"]
+default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-platform-signers?/default"]
 mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-platform-signers?/mldsa-context"]
 # Opt-in native PKCS#11 HSM / smart-card module loading via cryptoki.
 # Off by default so standalone `ord` and `pqvcs-sign` builds skip compiling cryptoki.
@@ -40,6 +39,10 @@ pqvcs-platform-signers = { path = "../pqvcs-platform-signers", default-features 
 
 [dev-dependencies]
 proptest.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# Unify `libc` target features (`default,std`) with `--workspace` for Unix dev/test builds.
+libc.workspace = true
 
 [lints]
 workspace = true

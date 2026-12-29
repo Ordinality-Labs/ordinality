@@ -16,11 +16,13 @@ use std::path::Path;
 
 use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::Storage::FileSystem::{
-    FileAttributeTagInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+    FileAttributeTagInfo, FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFileType, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+    FILE_WRITE_ATTRIBUTES,
 };
 
 use crate::wc::state::WcFingerprint;
@@ -293,6 +295,144 @@ pub(crate) fn is_true_symlink_reparse_point(path: &Path) -> io::Result<bool> {
     let info = unsafe { info.assume_init() };
     Ok((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0)
         && info.ReparseTag == IO_REPARSE_TAG_SYMLINK)
+}
+
+/// Clears `FILE_ATTRIBUTE_READONLY` on `path` without following symlinks or
+/// Windows reparse points (such as NTFS directory junctions).
+///
+/// Opens `path` with `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`
+/// so regular files, directories, and link entries themselves are updated in
+/// place without ever touching a symlink or junction target. Returns `Ok(true)`
+/// if `FILE_ATTRIBUTE_READONLY` was set and cleared, or `Ok(false)` if the
+/// attribute was not set.
+pub(crate) fn clear_readonly_no_follow(path: &Path) -> io::Result<bool> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let handle = file.as_raw_handle();
+
+    let mut info = MaybeUninit::<FILE_BASIC_INFO>::uninit();
+    // SAFETY: `handle` is borrowed from a live `std::fs::File`, and
+    // `FileBasicInfo` writes a `FILE_BASIC_INFO` struct of exact size
+    // `size_of::<FILE_BASIC_INFO>()`.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandleEx` succeeded and initialized `info`.
+    let current = unsafe { info.assume_init() };
+    if (current.FileAttributes & FILE_ATTRIBUTE_READONLY) == 0 {
+        return Ok(false);
+    }
+
+    let cleared = current.FileAttributes & !FILE_ATTRIBUTE_READONLY;
+    // In `FILE_BASIC_INFO`, `FileAttributes == 0` means "leave attributes
+    // unchanged", so substitute `FILE_ATTRIBUTE_NORMAL` when clearing the last
+    // attribute bit.
+    let updated_attrs = if cleared == 0 {
+        FILE_ATTRIBUTE_NORMAL
+    } else {
+        cleared
+    };
+    let updated = FILE_BASIC_INFO {
+        CreationTime: 0,
+        LastAccessTime: 0,
+        LastWriteTime: 0,
+        ChangeTime: 0,
+        FileAttributes: updated_attrs,
+    };
+    // SAFETY: `handle` is a valid open Win32 handle with
+    // `FILE_WRITE_ATTRIBUTES` access, and `updated` points to a valid
+    // `FILE_BASIC_INFO` of exact size `size_of::<FILE_BASIC_INFO>()`.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileBasicInfo,
+            (&raw const updated).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+/// Converts a signed 64-bit Windows `FILETIME` (100-ns ticks since 1601-01-01
+/// UTC, as stored in `FILE_BASIC_INFO`) into nanoseconds since the Unix epoch
+/// (1970-01-01 UTC), returning `0` for non-positive, pre-epoch, or overflowing
+/// timestamps.
+fn i64_filetime_to_unix_ns(ticks: i64) -> u64 {
+    let Ok(ticks) = u64::try_from(ticks) else {
+        return 0;
+    };
+    let Some(since_unix_100ns) = ticks.checked_sub(WINDOWS_EPOCH_OFFSET_100NS) else {
+        return 0;
+    };
+    since_unix_100ns.checked_mul(100).unwrap_or(0)
+}
+
+/// Cross-platform `.ord/oplog` provenance captured from an already-open
+/// Windows `File` handle via `GetFileInformationByHandle` and
+/// `GetFileInformationByHandleEx(FileBasicInfo)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowsOplogProvenance {
+    pub(crate) file_len: u64,
+    pub(crate) volume_serial: u64,
+    pub(crate) file_index: u64,
+    pub(crate) mtime_ns: u64,
+    pub(crate) change_time_ns: u64,
+}
+
+/// Queries `.ord/oplog` provenance metadata from an already-open `File` handle
+/// without issuing a separate path-based `stat` call. Returns `Ok(None)` if
+/// the handle is not a non-reparse regular disk file.
+pub(crate) fn oplog_provenance_from_file(
+    file: &File,
+) -> io::Result<Option<WindowsOplogProvenance>> {
+    let Some(info) = query_regular_file_info(file)? else {
+        return Ok(None);
+    };
+    let mut basic = MaybeUninit::<FILE_BASIC_INFO>::uninit();
+    // SAFETY: `file` is a live `std::fs::File`, and `FileBasicInfo` writes a
+    // `FILE_BASIC_INFO` struct of exact size `size_of::<FILE_BASIC_INFO>()`.
+    let basic_ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            basic.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    let change_time_ns = if basic_ok != 0 {
+        // SAFETY: `GetFileInformationByHandleEx` returned non-zero and
+        // initialized `basic`.
+        let basic = unsafe { basic.assume_init() };
+        let change_ns = i64_filetime_to_unix_ns(basic.ChangeTime);
+        if change_ns != 0 {
+            change_ns
+        } else {
+            info.creation_time_ns
+        }
+    } else {
+        info.creation_time_ns
+    };
+    Ok(Some(WindowsOplogProvenance {
+        file_len: info.size,
+        volume_serial: u64::from(info.volume_serial),
+        file_index: info.file_index,
+        mtime_ns: info.mtime_ns,
+        change_time_ns,
+    }))
 }
 
 #[cfg(test)]

@@ -32,9 +32,8 @@ pub mod small_blob;
 
 use cdc::{CdcConfig, ReaderCdc, SliceCdc};
 use pipeline::{
-    hash_chunk, peek_owned_chunks, peek_slice_chunks, prepare_encoded_chunk, run_pipelined_chunks,
-    run_pipelined_owned_chunks_pooled, slice_chunk, store_chunks_serial, store_owned_chunks_serial,
-    store_reader_chunks_serial,
+    hash_chunk, peek_slice_chunks, run_pipelined_chunks, slice_chunk, store_chunks_serial,
+    store_reader_chunks_parallel, store_reader_chunks_serial,
 };
 pub use reader::{open_file, read_file_prefix, FileReader};
 pub use small_blob::{read_blob_from_reader, read_small_file_blob, SmallFileBlob};
@@ -200,18 +199,23 @@ pub fn store_file(
     let mut cdc = SliceCdc::new(data, config).map(|(off, len)| slice_chunk(data, off, len));
     let available = available_parallel_workers();
     let (peeked, worker_count) = peek_slice_chunks(&mut cdc, available)?;
+    let write_batch = store.begin_write_batch();
+    let target: &dyn ObjectStore = match write_batch.as_deref() {
+        Some(batch) => batch,
+        None => store,
+    };
     let chunks = match peeked.as_slice() {
         [] => Vec::new(),
         [(content, len)] if *len == total_length => {
-            let id = put_with(store, alg, &encode_chunk(content)?)?;
+            let id = put_with(target, alg, &encode_chunk(content)?)?;
             vec![(id, *len)]
         }
         _ => {
             let iter = peeked.into_iter().map(Ok).chain(cdc);
             if worker_count <= 1 {
-                store_chunks_serial(store, alg, iter)?
+                store_chunks_serial(target, alg, iter)?
             } else {
-                run_pipelined_chunks(store, alg, iter, worker_count, |_, content| {
+                run_pipelined_chunks(target, alg, iter, worker_count, |_, content| {
                     hash_chunk(alg, content)
                 })?
             }
@@ -223,7 +227,11 @@ pub fn store_file(
         total_length,
         chunks,
     };
-    put_with(store, alg, &manifest.encode()?)
+    let id = put_with(target, alg, &manifest.encode()?)?;
+    if let Some(batch) = write_batch {
+        batch.finish()?;
+    }
+    Ok(id)
 }
 
 /// Streams a file from `reader` into `store` and returns its Object_ID and
@@ -272,44 +280,15 @@ pub fn store_file_reader_with_prefix<R: io::Read>(
         return Ok((id, len));
     }
     let available = available_parallel_workers();
+    let write_batch = store.begin_write_batch();
+    let target: &dyn ObjectStore = match write_batch.as_deref() {
+        Some(batch) => batch,
+        None => store,
+    };
     let chunks = if available <= 1 {
-        store_reader_chunks_serial(store, alg, &mut cdc)?
+        store_reader_chunks_serial(target, alg, &mut cdc)?
     } else {
-        let mut owned_cdc = (&mut cdc).map(map_reader_chunk);
-        let (peeked, worker_count, hit_eof) =
-            peek_owned_chunks(&mut owned_cdc, available, u64::from(params.max))?;
-        if peeked.is_empty() {
-            Vec::new()
-        } else if peeked.len() == 1 && hit_eof {
-            let mut iter = peeked.into_iter();
-            let Some((first_encoded, first_len)) = iter.next() else {
-                return Err(KernelError::InvalidParams("missing peeked chunk"));
-            };
-            let id = put_with(store, alg, &first_encoded)?;
-            vec![(id, first_len)]
-        } else if worker_count <= 1 {
-            let iter = peeked
-                .into_iter()
-                .map(Ok)
-                .chain((&mut cdc).map(map_reader_chunk));
-            store_owned_chunks_serial(store, alg, iter)?
-        } else {
-            let mut peeked_iter = peeked.into_iter();
-            run_pipelined_owned_chunks_pooled(
-                store,
-                alg,
-                |take_buf| {
-                    if let Some(item) = peeked_iter.next() {
-                        return Some(Ok(item));
-                    }
-                    cdc.next_chunk_into(take_buf())
-                        .transpose()
-                        .map(map_reader_chunk)
-                },
-                worker_count,
-                |_, encoded| Ok(prepare_encoded_chunk(alg, encoded)),
-            )?
-        }
+        store_reader_chunks_parallel(target, alg, &mut cdc, available)?
     };
     let total_length = chunks.iter().try_fold(0u64, |acc, (_, len)| {
         acc.checked_add(*len).ok_or(KernelError::InvalidParams(
@@ -322,7 +301,10 @@ pub fn store_file_reader_with_prefix<R: io::Read>(
         total_length,
         chunks,
     };
-    let id = put_with(store, alg, &manifest.encode()?)?;
+    let id = put_with(target, alg, &manifest.encode()?)?;
+    if let Some(batch) = write_batch {
+        batch.finish()?;
+    }
     Ok((id, total_length))
 }
 
@@ -461,7 +443,8 @@ fn read_manifest_file(
                 };
                 remaining = rest;
                 let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
-                let fetched = store.get_batch(&ids)?;
+                let window_bytes = window_total_bytes(window);
+                let fetched = store.get_batch_with_bytes(&ids, window_bytes)?;
                 if fetched.len() != window.len() {
                     return Err(bad());
                 }
@@ -476,6 +459,12 @@ fn read_manifest_file(
     } else {
         Err(bad())
     }
+}
+
+pub(super) fn window_total_bytes(window: &[(ObjectId, u64)]) -> usize {
+    window.iter().fold(0usize, |acc, (_, len)| {
+        acc.saturating_add(usize::try_from(*len).unwrap_or(usize::MAX))
+    })
 }
 
 fn non_file_object_error(kind: ObjectKind) -> KernelError {
@@ -531,7 +520,8 @@ fn read_manifest_to_writer<W: io::Write>(
                 };
                 remaining = rest;
                 let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
-                let fetched = store.get_batch(&ids)?;
+                let window_bytes = window_total_bytes(window);
+                let fetched = store.get_batch_with_bytes(&ids, window_bytes)?;
                 if fetched.len() != window.len() {
                     return Err(bad());
                 }
@@ -545,6 +535,34 @@ fn read_manifest_to_writer<W: io::Write>(
         Ok(total)
     } else {
         Err(bad())
+    }
+}
+
+/// Returns the total byte length of a stored file (`Blob` or validated
+/// `FileManifest`) without fetching any chunk payloads.
+pub fn read_file_length(store: &dyn ObjectStore, id: &ObjectId) -> Result<u64, KernelError> {
+    let encoded = store.get(id)?;
+    let blob_len = |encoded: &[u8]| -> Result<u64, KernelError> {
+        let content = decode_content_slice(encoded, Blob::TAG)?;
+        u64::try_from(content.len())
+            .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))
+    };
+    if has_tag(&encoded, Blob::TAG) {
+        return blob_len(&encoded);
+    }
+    if has_tag(&encoded, FileManifest::TAG) {
+        let manifest = FileManifest::decode(&encoded)?;
+        validate_manifest_for_read(id, &manifest)?;
+        return Ok(manifest.total_length);
+    }
+    match check_object(&encoded)? {
+        ObjectKind::Blob => blob_len(&encoded),
+        ObjectKind::FileManifest => {
+            let manifest = FileManifest::decode(&encoded)?;
+            validate_manifest_for_read(id, &manifest)?;
+            Ok(manifest.total_length)
+        }
+        other => Err(non_file_object_error(other)),
     }
 }
 

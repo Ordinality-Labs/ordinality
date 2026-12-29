@@ -40,6 +40,10 @@ priority = 85
 filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable|prop_undo|prop_undo_revision|prop_undo_run)::/)'
 priority = 80
 
+[[profile.default.overrides]]
+filter = 'package(=pqvcs-bench) & test(/^harness_integration::/)'
+priority = 80
+
 # Schedule slow pqvcs-server-sim M6 offline integration and tail fault/history
 # modules early so local runs match CI tail scheduling.
 [[profile.default.overrides]]
@@ -118,6 +122,10 @@ filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ign
 priority = 80
 
 [[profile.ci.overrides]]
+filter = 'package(=pqvcs-bench) & test(/^harness_integration::/)'
+priority = 80
+
+[[profile.ci.overrides]]
 filter = 'package(=pqvcs-cli) & test(/prop_/)'
 slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
 
@@ -183,11 +191,43 @@ filter = 'package(=pqvcs-cli-git) & test(/^(git_sync|git_import|git_export)::/)'
 priority = 80
 
 [[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-bench) & test(/^harness_integration::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-git) & test(/^(git_objects_pack|git_tree_summary_cache)::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-cli) & test(/^(cli_git_(colocate|export|import|push|reshape|status_log|sync|verify)|cli_submodule|git_(commands|common|windows)|unit_git_(binary|import|objects|sync))::/)'
 priority = 75
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(cli_daily_vcs|cli_gc)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(cli_daily_vcs|cli_gc|cli_git_stale_gating|cli_rehearse_workspace_merge|cli_tag|cli_workspace|unit_proof)::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-wc) & test(/^(wc::scan::tests::(parallel|syncfs_coalesce|dirfd_and_lookup)|wc::checkout::tests::windows_fast_path_tests)::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-hosted-service) & test(/^m7_protected_journey::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-kernel) & test(/^(prop_store|prop_history_targets)::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-kernel-store) & test(/^prop_store::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-inspect) & test(/^commands::verify::tests::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-core) & test(/^wc::tree::budget_memo_tests::/)'
 priority = 75
 
 # Bound concurrent subprocess-heavy non-property Git integration tests to three

@@ -8,28 +8,16 @@ license.workspace = true
 autotests = false
 
 [lib]
-test = false
 bench = false
 doctest = false
-
-[[example]]
-name = "fs_store_bench"
-path = "examples/fs_store_bench.rs"
-test = false
-required-features = ["storage"]
 
 [features]
 # Spike E2 (docs/spike-e2.md): the context-string path verifies the RFC 10073
 # vectors, so it ships enabled and composite signatures use the RFC algorithm ID.
 # Building with --no-default-features falls back to the interim algorithm ID.
-default = ["mldsa-context", "storage"]
+default = ["mldsa-context"]
 # Calls AWS-LC's ML-DSA context-string sign/verify through aws-lc-sys (decision E2).
 mldsa-context = ["dep:aws-lc-sys"]
-# Filesystem loose-object and packfile v3 storage (with Zstandard compression).
-# Enabled by default for `ord`, server crates, and benchmarks; signing crates
-# (`pqvcs-sign`, `pqvcs-keystore`, `pqvcs-platform-signers`) depend on
-# `pqvcs-kernel` without `storage` to avoid compiling libzstd.a.
-storage = ["dep:zstd"]
 
 [dependencies]
 pqvcs-path-guard.workspace = true
@@ -39,8 +27,6 @@ fastcdc.workspace = true
 thiserror.workspace = true
 hex.workspace = true
 crc32c.workspace = true
-lz4_flex.workspace = true
-zstd = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]

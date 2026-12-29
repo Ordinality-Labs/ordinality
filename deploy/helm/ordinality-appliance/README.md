@@ -17,12 +17,16 @@ appliance on Kubernetes:
 
 ## Install
 
-Unconfigured installs fail closed during bootstrap with `ERR_LICENSE_MISSING`.
-Choose one of the following license modes (setting both
-`license.existingSecret` and `license.localEvaluationPilot=true` is rejected at
-render time):
+Unconfigured installs fail fast at render time (and fail closed during bootstrap
+with `ERR_LICENSE_MISSING`). Choose one of the following license modes (setting
+`license.localEvaluationPilot=true` together with `license.existingSecret` or
+`license.inlineText` is rejected at render time):
 
-### Production (vendor-signed offline license)
+### Production (vendor-signed offline license in a Kubernetes Secret)
+
+Create a Kubernetes Secret containing your vendor-signed `license.txt` (or pass
+`--set-file license.inlineText=./license.txt`) and install the chart in
+`self-hosted-single-tenant` mode:
 
 ```sh
 kubectl create namespace ordinality-system --dry-run=client -o yaml | kubectl apply -f -
@@ -42,6 +46,11 @@ helm upgrade --install ordinality deploy/helm/ordinality-appliance \
 
 ### Non-production local evaluation pilot
 
+For local evaluation clusters without a vendor-signed license, opt in explicitly
+with `--set license.localEvaluationPilot=true` (defaults to `false` so
+production installs never enable unpinned `self-hosted-local-evaluation` mode
+by accident):
+
 ```sh
 helm upgrade --install ordinality deploy/helm/ordinality-appliance \
   --namespace ordinality-system --create-namespace \
@@ -54,22 +63,47 @@ helm upgrade --install ordinality deploy/helm/ordinality-appliance \
   --set-file oidc.jwksJson=./jwks.json
 ```
 
-## Remote Admin API, SCIM 2.0 & SIEM Push
+## Remote Admin API, SCIM 2.0 Directory, SAML 2.0 SP & SIEM Push
 
 The `oidc-exchange` TLS 1.3 HTTPS sidecar (port `8448`) exposes authenticated
-remote management routes alongside `/v1/oidc/exchange`:
+remote management, directory provisioning, and SSO routes alongside
+`/v1/oidc/exchange`:
 
 - **Admin API (`/v1/admin/*`)**: Requires an operator mTLS client certificate
   (`operator-credentials.conf`) or a scoped admin bearer token
-  (`PQVCS_ADMIN_TOKEN`).
-- **SCIM 2.0 (`/scim/v2/Users`, `/scim/v2/Users/{id}`)**: Accepts a scoped SCIM
-  bearer token (`PQVCS_SCIM_TOKEN`) or operator mTLS certificate for automated
-  IdP offboarding (`PATCH` with `active: false` or `DELETE` immediately revokes
-  active mTLS leaf digests and appends a chained `grant-revoke` event).
+  (`PQVCS_ADMIN_TOKEN`). Supports repository registration, OIDC configuration
+  (`PUT /v1/admin/oidc`), SAML 2.0 SP configuration (`PUT /v1/admin/saml`),
+  user revocation, and SIEM audit export.
+- **SCIM 2.0 Directory (`/scim/v2/*`)**: Accepts a scoped SCIM bearer token
+  (`PQVCS_SCIM_TOKEN`) or operator mTLS certificate for full RFC 7643/7644
+  IdP directory synchronization:
+  - Discovery: `GET /scim/v2/ServiceProviderConfig`, `/scim/v2/ResourceTypes`,
+    `/scim/v2/Schemas`
+  - Users CRUD: `GET`/`POST /scim/v2/Users` and
+    `GET`/`PUT`/`PATCH`/`DELETE /scim/v2/Users/{id}` with pre-provisioning
+    before first login, seat-quota enforcement, profile updates, immediate
+    offboarding (`active: false` or `DELETE` revokes active mTLS leaf digests
+    and blocks fresh logins), and reactivation (`active: true` restores login
+    eligibility).
+  - Groups CRUD: `GET`/`POST /scim/v2/Groups` and
+    `GET`/`PUT`/`PATCH`/`DELETE /scim/v2/Groups/{id}`; synced SCIM group
+    memberships are automatically merged into `HostedGrant` RBAC resolution
+    for both OIDC and SAML logins.
+- **Native SAML 2.0 Service Provider (`/v1/saml/*`)**:
+  - `GET /v1/saml/metadata`: Serves signed-in-config SAML 2.0 SP XML metadata
+    (`application/samlmetadata+xml`).
+  - `GET /v1/saml/login`: Initiates SP-initiated HTTP-Redirect `AuthnRequest`
+    SSO against the configured corporate IdP (Okta, Microsoft Entra ID,
+    Keycloak, etc.).
+  - `POST /v1/saml/acs`: Verifies XML-DSig signatures (RSA-SHA256/384/512,
+    ECDSA-P256/P384) with XXE, XSW, and assertion-ID replay protection, checks
+    SCIM user active status and license seat quotas, resolves OIDC/SAML + SCIM
+    group RBAC grants, and mints short-lived per-user mTLS credentials.
 - **SIEM Push Forwarder**: Configure `audit.siemPush.webhookUrl` (and optional
   `audit.siemPush.authHeaderSecret`) so newly appended SHA-384 chained audit
-  records are pushed automatically to Splunk HEC, Datadog, or a syslog/webhook
-  collector with durable offset tracking and exponential backoff retry.
+  records (including all SCIM mutations and SAML logins/config updates) are
+  pushed automatically to Splunk HEC, Datadog, or a syslog/webhook collector
+  with durable offset tracking and exponential backoff retry.
 
 ```sh
 # 1. Register an additional repository remotely (no kubectl exec required)
@@ -87,6 +121,18 @@ pqvcs-appliance oidc-configure \
   --issuer https://idp.example.com \
   --audience ordinality-appliance \
   --jwks-uri https://idp.example.com/.well-known/jwks.json \
+  --group-binding "engineering=enrolled-reader,evidence-writer"
+
+# 2b. Or configure native SAML 2.0 Service Provider remotely
+pqvcs-appliance saml-configure \
+  --admin-endpoint https://appliance.internal.example.com:8448 \
+  --credentials ./operator-credentials.conf \
+  --ca-cert ./ca.der \
+  --sp-entity-id https://appliance.internal.example.com/v1/saml/metadata \
+  --acs-url https://appliance.internal.example.com:8448/v1/saml/acs \
+  --idp-entity-id https://idp.example.com/saml/metadata \
+  --idp-sso-url https://idp.example.com/saml/sso \
+  --idp-cert-file ./idp-signing.pem \
   --group-binding "engineering=enrolled-reader,evidence-writer"
 
 # 3. Revoke an individual developer's mTLS credentials remotely

@@ -3,18 +3,27 @@
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+#[cfg(any(test, debug_assertions))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pqvcs_cli_core::executable::{override_git_executable, GitExecutableGuard};
+#[cfg(not(any(test, debug_assertions)))]
+use pqvcs_cli_core::keys::device_key_store;
 use pqvcs_cli_core::keys::{
-    device_key_store, signer_with_credentials_and_notice, AgentCredentials, LazySigner, Signer,
-    VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
+    signer_with_credentials_and_notice, AgentCredentials, LazySigner, Signer, VerifiedKeyStore,
+    AGENT_KEY_VAR, AGENT_RUN_VAR,
 };
 use pqvcs_cli_core::prefs::LayeredPreferences;
-use pqvcs_cli_core::repo::{DiscoveredRepo, LockMode, Repo};
+use pqvcs_cli_core::repo::{DiscoveredRepo, LockMode, Repo, VerifiedRepoDiscovery};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
+#[cfg(any(test, debug_assertions))]
+use pqvcs_keystore::{DeviceKeyDirSource, KeyStoreError};
+
+#[cfg(any(test, debug_assertions))]
+static FORBID_PLATFORM_DEFAULT_KEY_STORE: AtomicBool = AtomicBool::new(false);
 
 use crate::error::CliError;
 use crate::term::Presentation;
@@ -125,6 +134,9 @@ struct CachedContextState {
     /// - `Some(None)`: discovery ran and found no repository.
     /// - `Some(Some(repo))`: discovery ran and found `repo`.
     discovered_repo: Option<Option<DiscoveredRepo>>,
+    /// One-shot verified discovery handoff consumed by the first `open_repo*`
+    /// call after discovery and cleared on cache invalidation or drop.
+    verified_handoff: Option<VerifiedRepoDiscovery>,
     /// Cached layered preferences paired with the `repo_dir` they were loaded for.
     layered_preferences: Option<(Option<PathBuf>, LayeredPreferences)>,
 }
@@ -564,8 +576,39 @@ impl RunContext {
     /// Attaches a pre-discovered repository result so subsequent repository
     /// discovery and [`Self::open_repo`] calls skip repeated ancestor walks.
     pub fn with_discovered_repo(self, discovered: Option<DiscoveredRepo>) -> Self {
-        self.cache.lock().discovered_repo = Some(discovered);
+        let mut guard = self.cache.lock();
+        guard.discovered_repo = Some(discovered);
+        guard.verified_handoff = None;
+        drop(guard);
         self
+    }
+
+    /// Attaches a pre-discovered repository result together with its one-shot
+    /// [`VerifiedRepoDiscovery`] handoff so the first [`Self::open_repo`] call
+    /// reuses verified discovery state without repeating directory probes or
+    /// ownership checks.
+    pub fn with_verified_discovered_repo(
+        self,
+        discovered: Option<(DiscoveredRepo, VerifiedRepoDiscovery)>,
+    ) -> Self {
+        let mut guard = self.cache.lock();
+        match discovered {
+            Some((repo, handoff)) => {
+                guard.discovered_repo = Some(Some(repo));
+                guard.verified_handoff = Some(handoff);
+            }
+            None => {
+                guard.discovered_repo = Some(None);
+                guard.verified_handoff = None;
+            }
+        }
+        drop(guard);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_verified_handoff(&self) -> bool {
+        self.cache.lock().verified_handoff.is_some()
     }
 
     /// Attaches preloaded [`LayeredPreferences`] for `repo_dir` so downstream
@@ -587,9 +630,20 @@ impl RunContext {
         if let Some(found) = cached {
             return Ok(found.map(|d| d.repo_dir));
         }
-        let found = Repo::discover_repo(self.repo_dir())?;
-        self.cache.lock().discovered_repo = Some(found.clone());
-        Ok(found.map(|d| d.repo_dir))
+        let found = Repo::discover_repo_with_handoff(self.repo_dir())?;
+        let repo_dir = found.as_ref().map(|(d, _)| d.repo_dir.clone());
+        let mut guard = self.cache.lock();
+        match found {
+            Some((discovered, handoff)) => {
+                guard.discovered_repo = Some(Some(discovered));
+                guard.verified_handoff = Some(handoff);
+            }
+            None => {
+                guard.discovered_repo = Some(None);
+                guard.verified_handoff = None;
+            }
+        }
+        Ok(repo_dir)
     }
 
     /// Returns [`LayeredPreferences`] for `repo_dir`, reusing the cached
@@ -621,6 +675,7 @@ impl RunContext {
     pub fn invalidate_repo_cache(&self) {
         let mut guard = self.cache.lock();
         guard.discovered_repo = None;
+        guard.verified_handoff = None;
         guard.layered_preferences = None;
     }
 
@@ -639,10 +694,14 @@ impl RunContext {
         &self,
         select_mode: impl FnOnce(&Path) -> LockMode,
     ) -> Result<Repo, CliError> {
-        let cached = self.cache.lock().discovered_repo.clone();
+        let (cached, verified) = {
+            let mut guard = self.cache.lock();
+            (guard.discovered_repo.clone(), guard.verified_handoff.take())
+        };
         match cached {
             Some(Some(discovered)) => Repo::open_discovered_without_oplog_check_with_mode_selector(
                 &discovered,
+                verified,
                 select_mode,
                 self.lock_timeout,
                 self.command_label,
@@ -655,12 +714,14 @@ impl RunContext {
                     self.lock_timeout,
                     self.command_label,
                 )?;
-                let discovered = DiscoveredRepo {
-                    root: repo.root().to_path_buf(),
-                    workspace_dir: repo.workspace_dir().to_path_buf(),
-                    repo_dir: repo.dir().to_path_buf(),
-                };
-                self.cache.lock().discovered_repo = Some(Some(discovered));
+                let discovered = DiscoveredRepo::new(
+                    repo.root().to_path_buf(),
+                    repo.workspace_dir().to_path_buf(),
+                    repo.dir().to_path_buf(),
+                );
+                let mut guard = self.cache.lock();
+                guard.discovered_repo = Some(Some(discovered));
+                guard.verified_handoff = None;
                 Ok(repo)
             }
         }
@@ -670,10 +731,14 @@ impl RunContext {
     /// timeout override and command label while deferring `.ord/oplog`
     /// ownership verification until [`Repo::verify_oplog_owner`] is called.
     pub fn open_repo_without_oplog_check(&self, mode: LockMode) -> Result<Repo, CliError> {
-        let cached = self.cache.lock().discovered_repo.clone();
+        let (cached, verified) = {
+            let mut guard = self.cache.lock();
+            (guard.discovered_repo.clone(), guard.verified_handoff.take())
+        };
         match cached {
             Some(Some(discovered)) => Repo::open_discovered_without_oplog_check_with_options(
                 &discovered,
+                verified,
                 mode,
                 self.lock_timeout,
                 self.command_label,
@@ -686,12 +751,14 @@ impl RunContext {
                     self.lock_timeout,
                     self.command_label,
                 )?;
-                let discovered = DiscoveredRepo {
-                    root: repo.root().to_path_buf(),
-                    workspace_dir: repo.workspace_dir().to_path_buf(),
-                    repo_dir: repo.dir().to_path_buf(),
-                };
-                self.cache.lock().discovered_repo = Some(Some(discovered));
+                let discovered = DiscoveredRepo::new(
+                    repo.root().to_path_buf(),
+                    repo.workspace_dir().to_path_buf(),
+                    repo.dir().to_path_buf(),
+                );
+                let mut guard = self.cache.lock();
+                guard.discovered_repo = Some(Some(discovered));
+                guard.verified_handoff = None;
                 Ok(repo)
             }
         }
@@ -716,20 +783,44 @@ impl RunContext {
         self.key_store_dir.as_deref()
     }
 
+    /// Test-only guardrail (debug and test builds only): instructs
+    /// [`Self::key_store`] to fail fast instead of falling back to the real
+    /// user home / platform default key directory when no explicit
+    /// `with_key_store_dir`, `ORD_KEY_DIR`, or `PQVCS_KEY_DIR` override is set.
+    #[cfg(any(test, debug_assertions))]
+    pub fn forbid_platform_default_key_store_for_test() {
+        FORBID_PLATFORM_DEFAULT_KEY_STORE.store(true, Ordering::Release);
+    }
+
     /// Resolves the [`KeyStore`] for this run context, using the explicit
     /// directory override when set and falling back to
     /// [`pqvcs_cli_core::keys::device_key_store`] otherwise.
     pub fn key_store(&self) -> Result<KeyStore, CliError> {
-        match &self.key_store_dir {
-            Some(dir) => Ok(KeyStore::file(dir.clone())),
-            None => {
-                let store = device_key_store()?;
-                if store.dir().is_relative() {
-                    Ok(KeyStore::file(self.external_dir.join(store.dir())))
-                } else {
-                    Ok(store)
-                }
+        if let Some(dir) = &self.key_store_dir {
+            return Ok(KeyStore::file(dir.clone()));
+        }
+        #[cfg(not(any(test, debug_assertions)))]
+        let store = device_key_store()?;
+        #[cfg(any(test, debug_assertions))]
+        let store = match KeyStore::locate_device_with_source(pqvcs_cli_core::env::var_os) {
+            Some((_, DeviceKeyDirSource::PlatformDefault))
+                if FORBID_PLATFORM_DEFAULT_KEY_STORE.load(Ordering::Acquire) =>
+            {
+                return Err(KernelError::InvalidParams(
+                    "in-process test attempted to resolve the platform default device key \
+                     directory without an explicit key-store override; use \
+                     OrdHarness::run_context(), RunContext::with_key_store_dir(...), or set \
+                     ORD_KEY_DIR",
+                )
+                .into());
             }
+            Some((store, _)) => store,
+            None => return Err(KeyStoreError::NoLocation.into()),
+        };
+        if store.dir().is_relative() {
+            Ok(KeyStore::file(self.external_dir.join(store.dir())))
+        } else {
+            Ok(store)
         }
     }
 

@@ -520,18 +520,26 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     let help_all = ord.run_in_process(["help", "--all"]);
     assert_eq!(help_all.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&help_all.stdout),
-        top_text,
-        "expected `ord help --all` to match `ord --help`"
+    let help_all_text = String::from_utf8_lossy(&help_all.stdout);
+    assert!(
+        help_all_text.contains("Hidden and compatibility commands:\n"),
+        "expected `ord help --all` to include hidden commands section:\n{help_all_text}"
+    );
+    assert!(
+        help_all_text.contains("  hosted "),
+        "expected `ord help --all` to list `hosted`:\n{help_all_text}"
+    );
+    assert!(
+        help_all_text.contains("  sparse "),
+        "expected `ord help --all` to list `sparse`:\n{help_all_text}"
     );
 
     let short_help = ord.run_in_process(["-h"]);
     assert_eq!(short_help.status.code(), Some(0));
     let short_text = String::from_utf8_lossy(&short_help.stdout);
     assert!(
-        short_text.lines().count() <= 40,
-        "expected `ord -h` to fit within 40 lines, got {}:\n{short_text}",
+        short_text.lines().count() <= 42,
+        "expected `ord -h` to fit within 42 lines, got {}:\n{short_text}",
         short_text.lines().count()
     );
     assert!(short_text.contains("Core commands:\n"), "{short_text}");
@@ -552,7 +560,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     );
 
     // Verify all five category headings appear in `ord --help` and list
-    // all 49 visible local-ready commands, including `rehearse` and omitting `hosted`.
+    // all 51 visible local-ready commands, including `rehearse` and omitting `hosted`.
     let category_headings = [
         "Repository and everyday workflow:\n",
         "Setup, maintenance, and diagnostics:\n",
@@ -587,14 +595,28 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         })
         .collect();
 
+    #[cfg(not(feature = "hosted-client"))]
+    let expected_visible_count = 55;
+    #[cfg(feature = "hosted-client")]
+    let expected_visible_count = 56;
     assert_eq!(
         listed_commands.len(),
-        53,
-        "expected 53 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        expected_visible_count,
+        "expected {expected_visible_count} visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
+    #[cfg(not(feature = "hosted-client"))]
+    assert!(
+        !listed_commands.contains(&"hosted"),
+        "expected `hosted` to be hidden from default `ord --help`:\n{commands_section}"
+    );
+    #[cfg(feature = "hosted-client")]
     assert!(
         listed_commands.contains(&"hosted"),
-        "expected `hosted` to be visible in default Commands: list:\n{commands_section}"
+        "expected `hosted` to be visible when hosted-client is enabled:\n{commands_section}"
+    );
+    assert!(
+        !listed_commands.contains(&"sparse"),
+        "expected `sparse` shim to be hidden from `ord --help`:\n{commands_section}"
     );
     assert!(
         listed_commands.contains(&"rehearse"),
@@ -609,10 +631,10 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "branch",
         "switch",
         "stash",
-        "sparse",
         "describe",
         "squash",
         "absorb",
+        "fix",
         "cherry-pick",
         "revert",
         "split",
@@ -626,15 +648,58 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "provenance",
         "pr",
         "workspace",
-        "hosted",
         "completions",
         "bugreport",
+        "bundle",
     ] {
         assert!(
             listed_commands.contains(&expected),
             "expected `{expected}` in `ord --help` Commands: list:\n{commands_section}"
         );
     }
+
+    // `ord help --all` displays hidden and compatibility commands (`hosted`, `sparse`).
+    let help_all = ord.run_in_process(["help", "--all"]);
+    assert_eq!(help_all.status.code(), Some(0));
+    let help_all_text = String::from_utf8_lossy(&help_all.stdout);
+    assert!(
+        help_all_text.contains("Hidden and compatibility commands:\n"),
+        "expected hidden section in `ord help --all`:\n{help_all_text}"
+    );
+    assert!(
+        help_all_text.contains("  hosted "),
+        "expected `hosted` in `ord help --all`:\n{help_all_text}"
+    );
+    assert!(
+        help_all_text.contains("  sparse "),
+        "expected `sparse` in `ord help --all`:\n{help_all_text}"
+    );
+
+    // `ord hosted --help` remains directly accessible even when hidden from default `ord --help`.
+    let hosted_help = ord.run_in_process(["hosted", "--help"]);
+    assert_eq!(hosted_help.status.code(), Some(0));
+    let hosted_help_text = String::from_utf8_lossy(&hosted_help.stdout);
+    assert!(
+        hosted_help_text.contains("Usage: ord hosted")
+            || hosted_help_text.contains("Usage: ord.exe hosted"),
+        "expected `ord hosted --help` to work:\n{hosted_help_text}"
+    );
+
+    // `ord -h` includes key trust and recovery commands (`verify`, `doctor`, `resolve`, `proof`).
+    let short_help = ord.run_in_process(["-h"]);
+    assert_eq!(short_help.status.code(), Some(0));
+    let short_help_text = String::from_utf8_lossy(&short_help.stdout);
+    for core in ["fetch", "push", "verify", "doctor", "resolve", "proof"] {
+        assert!(
+            short_help_text.contains(&format!("  {core} ")),
+            "expected `{core}` in `ord -h`:\n{short_help_text}"
+        );
+    }
+    assert!(
+        short_help_text.lines().count() <= 42,
+        "expected `ord -h` <= 42 lines, got {}:\n{short_help_text}",
+        short_help_text.lines().count()
+    );
 
     // Both hosted and rehearse are visible and fully invocable.
     let init = ord.run_in_process(["init", "--no-git"]);

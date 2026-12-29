@@ -13,15 +13,23 @@
 //! [`Cli::try_parse_from`] only for unknown flags, unknown subcommands, or
 //! post-separator tokens.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 
+use clap::error::ErrorKind;
 use clap::{Args, Command as ClapCommand, FromArgMatches};
 
 mod nested;
+mod nested_extract;
 mod nested_shallow;
+mod stage_one;
 mod timeout;
 
 pub(super) use nested::NestedChild;
+use stage_one::is_top_level_help_subcommand_at;
+pub(super) use stage_one::{
+    is_help_all_at, is_top_level_help_request, is_version_request, scan_leading_global_flags,
+    scan_stage_one, HelpLevel, LeadingScan, StageOneMatch,
+};
 pub(super) use timeout::parse_lock_timeout;
 
 use super::color::{apply_clap_color, resolve_clap_color_choice};
@@ -35,6 +43,7 @@ use crate::commands::apply::ApplyArgs;
 use crate::commands::bisect::BisectCommand;
 use crate::commands::branch::BranchArgs;
 use crate::commands::bugreport::BugreportArgs;
+use crate::commands::bundle::BundleCommand;
 use crate::commands::cherry_pick::CherryPickArgs;
 use crate::commands::clean::CleanArgs;
 use crate::commands::completions::CompletionsArgs;
@@ -46,7 +55,7 @@ use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
 use crate::commands::file::{FileAnnotateArgs, FileCommand};
 use crate::commands::gc::GcArgs;
-use crate::commands::git::{CloneArgs, GitCommand, PullArgs};
+use crate::commands::git::{CloneArgs, FetchArgs, GitCommand, PullArgs, PushArgs};
 use crate::commands::hosted::HostedCommand;
 use crate::commands::init::InitArgs;
 use crate::commands::key::KeyCommand;
@@ -79,12 +88,15 @@ use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::WhoArgs;
 use crate::commands::workspace::WorkspaceCommand;
 use pqvcs_cli_mutate::commands::absorb::AbsorbArgs;
+use pqvcs_cli_mutate::commands::fix::FixArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopCommand {
     Init,
     Clone,
+    Fetch,
     Pull,
+    Push,
     Status,
     Diff,
     Show,
@@ -96,6 +108,7 @@ pub(super) enum TopCommand {
     Describe,
     Squash,
     Absorb,
+    Fix,
     Split,
     Abandon,
     Rebase,
@@ -120,6 +133,7 @@ pub(super) enum TopCommand {
     Doctor,
     Config,
     Proof,
+    Bundle,
     Version,
     Agent,
     Hosted,
@@ -139,10 +153,12 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 53] = [
+    pub(super) const ALL: [Self; 57] = [
         Self::Init,
         Self::Clone,
+        Self::Fetch,
         Self::Pull,
+        Self::Push,
         Self::Status,
         Self::Diff,
         Self::Show,
@@ -154,6 +170,7 @@ impl TopCommand {
         Self::Describe,
         Self::Squash,
         Self::Absorb,
+        Self::Fix,
         Self::Split,
         Self::Abandon,
         Self::Rebase,
@@ -178,6 +195,7 @@ impl TopCommand {
         Self::Doctor,
         Self::Config,
         Self::Proof,
+        Self::Bundle,
         Self::Version,
         Self::Agent,
         Self::Hosted,
@@ -199,7 +217,9 @@ impl TopCommand {
         match name {
             "init" => Some(Self::Init),
             "clone" => Some(Self::Clone),
+            "fetch" => Some(Self::Fetch),
             "pull" => Some(Self::Pull),
+            "push" => Some(Self::Push),
             "status" => Some(Self::Status),
             "diff" => Some(Self::Diff),
             "show" => Some(Self::Show),
@@ -211,6 +231,7 @@ impl TopCommand {
             "describe" => Some(Self::Describe),
             "squash" => Some(Self::Squash),
             "absorb" => Some(Self::Absorb),
+            "fix" => Some(Self::Fix),
             "split" => Some(Self::Split),
             "abandon" => Some(Self::Abandon),
             "rebase" => Some(Self::Rebase),
@@ -235,6 +256,7 @@ impl TopCommand {
             "doctor" => Some(Self::Doctor),
             "config" => Some(Self::Config),
             "proof" => Some(Self::Proof),
+            "bundle" => Some(Self::Bundle),
             "version" => Some(Self::Version),
             "agent" => Some(Self::Agent),
             "hosted" => Some(Self::Hosted),
@@ -258,7 +280,9 @@ impl TopCommand {
         match self {
             Self::Init => "init",
             Self::Clone => "clone",
+            Self::Fetch => "fetch",
             Self::Pull => "pull",
+            Self::Push => "push",
             Self::Status => "status",
             Self::Diff => "diff",
             Self::Show => "show",
@@ -270,6 +294,7 @@ impl TopCommand {
             Self::Describe => "describe",
             Self::Squash => "squash",
             Self::Absorb => "absorb",
+            Self::Fix => "fix",
             Self::Split => "split",
             Self::Abandon => "abandon",
             Self::Rebase => "rebase",
@@ -294,6 +319,7 @@ impl TopCommand {
             Self::Doctor => "doctor",
             Self::Config => "config",
             Self::Proof => "proof",
+            Self::Bundle => "bundle",
             Self::Version => "version",
             Self::Agent => "agent",
             Self::Hosted => "hosted",
@@ -313,8 +339,12 @@ impl TopCommand {
     }
 
     pub(super) fn is_hidden(self) -> bool {
-        let _ = self;
-        false
+        match self {
+            Self::Sparse => true,
+            #[cfg(not(feature = "hosted-client"))]
+            Self::Hosted => true,
+            _ => false,
+        }
     }
 
     pub(super) fn is_group(self) -> bool {
@@ -324,6 +354,7 @@ impl TopCommand {
                 | Self::Shelve
                 | Self::Config
                 | Self::Proof
+                | Self::Bundle
                 | Self::Hosted
                 | Self::Git
                 | Self::Sparse
@@ -349,8 +380,14 @@ impl TopCommand {
         match self {
             Self::Init => "Create a repository in the current or target directory",
             Self::Clone => "Clone a Git repository and initialize Ordinality colocation in one step",
+            Self::Fetch => {
+                "Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality"
+            }
             Self::Pull => {
                 "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
+            }
+            Self::Push => {
+                "Export local changes, push to a Git remote, and sync updated remote-tracking refs"
             }
             Self::Status => "Show what changed in the working copy",
             Self::Diff => "Show line-level changes in the working copy or between revisions",
@@ -367,6 +404,7 @@ impl TopCommand {
             Self::Absorb => {
                 "Conservatively fold unambiguous hunks into their originating ancestor revisions"
             }
+            Self::Fix => "Format matching files across mutable revisions in one signed operation",
             Self::Split => "Partition a revision into two sequential revisions by path",
             Self::Abandon => {
                 "Remove revisions from the active history and reparent their children"
@@ -405,6 +443,7 @@ impl TopCommand {
             }
             Self::Config => "Inspect or update repository configuration in `.ord/config`",
             Self::Proof => "Create, warrant, verify, protect, or show proof bundles",
+            Self::Bundle => "Create, verify, or import signed offline history bundles",
             Self::Version => "Identify this Ordinality binary",
             Self::Agent => "Run a command (a coding agent) under its own key",
             Self::Hosted => HOSTED_ABOUT,
@@ -459,246 +498,6 @@ impl TopCommand {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum HelpLevel {
-    None,
-    Root,
-    Group,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StageOneMatch {
-    top: TopCommand,
-    child: Option<NestedChild>,
-    help_level: HelpLevel,
-}
-
-impl StageOneMatch {
-    pub(super) const fn new(
-        top: TopCommand,
-        child: Option<NestedChild>,
-        help_level: HelpLevel,
-    ) -> Self {
-        Self {
-            top,
-            child,
-            help_level,
-        }
-    }
-}
-
-#[cfg(test)]
-impl StageOneMatch {
-    pub(super) fn top(self) -> TopCommand {
-        self.top
-    }
-
-    pub(super) fn child(self) -> Option<NestedChild> {
-        self.child
-    }
-
-    pub(super) fn help_level(self) -> HelpLevel {
-        self.help_level
-    }
-}
-
-fn is_hyphen_prefixed(arg: &OsStr) -> bool {
-    arg.as_encoded_bytes().first() == Some(&b'-')
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LeadingScan {
-    Token(usize),
-    HelpFlag,
-    VersionFlag(usize),
-    EndOfArgs,
-    Fallback,
-}
-
-/// Scan leading global flags starting at `idx`, classifying what immediately
-/// follows them so stage-one dispatch, shallow top-level help, and flagged
-/// version validation share the exact same global-flag rules.
-pub(super) fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
-    while let Some(arg) = args.get(idx) {
-        let Some(text) = arg.to_str() else {
-            return LeadingScan::Fallback;
-        };
-        if text == "-h" || text == "--help" {
-            return LeadingScan::HelpFlag;
-        }
-        if text == "-V" || text == "--version" {
-            return LeadingScan::VersionFlag(idx);
-        }
-        if text == "--" {
-            return LeadingScan::Fallback;
-        }
-        if matches!(
-            text,
-            "--no-pager" | "--json" | "--non-interactive" | "-q" | "--quiet" | "-v" | "--verbose"
-        ) {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if matches!(
-            text,
-            "-C" | "-R" | "--repository" | "--color" | "--time" | "--lock-timeout"
-        ) {
-            let Some(next) = args.get(idx.saturating_add(1)) else {
-                return LeadingScan::Fallback;
-            };
-            if is_hyphen_prefixed(next) {
-                return LeadingScan::Fallback;
-            }
-            idx = idx.saturating_add(2);
-            continue;
-        }
-        if let Some(rest) = text
-            .strip_prefix("--repository=")
-            .or_else(|| text.strip_prefix("--color="))
-            .or_else(|| text.strip_prefix("--time="))
-            .or_else(|| text.strip_prefix("--lock-timeout="))
-        {
-            let _ = rest;
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if let Some(rest) = text.strip_prefix("-C").or_else(|| text.strip_prefix("-R"))
-            && !rest.is_empty()
-        {
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text.starts_with('-') {
-            return LeadingScan::Fallback;
-        }
-        return LeadingScan::Token(idx);
-    }
-    LeadingScan::EndOfArgs
-}
-
-/// Skip leading global flags starting at `idx`, returning the index of the
-/// first non-flag token if all skipped flags are well-formed known global
-/// flags, or `None` to fall back to a broader parser.
-pub(super) fn skip_global_flags(args: &[OsString], idx: usize) -> Option<usize> {
-    match scan_leading_global_flags(args, idx) {
-        LeadingScan::Token(token_idx) => Some(token_idx),
-        LeadingScan::HelpFlag
-        | LeadingScan::VersionFlag(_)
-        | LeadingScan::EndOfArgs
-        | LeadingScan::Fallback => None,
-    }
-}
-
-pub(super) fn is_version_request(args: &[OsString]) -> bool {
-    let LeadingScan::VersionFlag(version_idx) = scan_leading_global_flags(args, 1) else {
-        return false;
-    };
-    matches!(
-        scan_leading_global_flags(args, version_idx.saturating_add(1)),
-        LeadingScan::EndOfArgs
-    )
-}
-
-fn is_help_all_at(args: &[OsString], idx: usize) -> bool {
-    args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
-        && args.get(idx.saturating_add(1)).and_then(|arg| arg.to_str()) == Some("--all")
-        && idx.saturating_add(2) == args.len()
-}
-
-fn is_top_level_help_subcommand_at(args: &[OsString], idx: usize) -> bool {
-    args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
-        && (idx.saturating_add(1) == args.len() || is_help_all_at(args, idx))
-}
-
-pub(super) fn is_top_level_help_request(args: &[OsString]) -> bool {
-    if args.len() <= 1 {
-        return true;
-    }
-    match scan_leading_global_flags(args, 1) {
-        LeadingScan::HelpFlag => true,
-        LeadingScan::Token(idx) => is_top_level_help_subcommand_at(args, idx),
-        LeadingScan::VersionFlag(_) | LeadingScan::EndOfArgs | LeadingScan::Fallback => false,
-    }
-}
-
-pub(super) fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
-    let top_idx = skip_global_flags(args, 1)?;
-    let top_name = args.get(top_idx)?.to_str()?;
-
-    if top_name == "help" {
-        let target_idx = skip_global_flags(args, top_idx.saturating_add(1))?;
-        let target_name = args.get(target_idx)?.to_str()?;
-        let top = TopCommand::from_name(target_name)?;
-        let child = if top.has_subcommands() {
-            skip_global_flags(args, target_idx.saturating_add(1))
-                .and_then(|idx| args.get(idx))
-                .and_then(|arg| arg.to_str())
-                .and_then(|child_name| NestedChild::from_group_and_name(top, child_name))
-        } else {
-            None
-        };
-        return Some(StageOneMatch {
-            top,
-            child,
-            help_level: HelpLevel::Root,
-        });
-    }
-
-    let top = TopCommand::from_name(top_name)?;
-
-    if !top.has_subcommands() {
-        return Some(StageOneMatch {
-            top,
-            child: None,
-            help_level: HelpLevel::None,
-        });
-    }
-
-    let child_idx = if top == TopCommand::Agent {
-        Some(top_idx.saturating_add(1))
-    } else {
-        skip_global_flags(args, top_idx.saturating_add(1))
-    };
-    let Some(child_idx) = child_idx else {
-        return Some(StageOneMatch {
-            top,
-            child: None,
-            help_level: HelpLevel::None,
-        });
-    };
-    let Some(child_name) = args.get(child_idx).and_then(|arg| arg.to_str()) else {
-        return Some(StageOneMatch {
-            top,
-            child: None,
-            help_level: HelpLevel::None,
-        });
-    };
-
-    if child_name == "help" {
-        let child = skip_global_flags(args, child_idx.saturating_add(1))
-            .and_then(|idx| args.get(idx))
-            .and_then(|arg| arg.to_str())
-            .and_then(|name| NestedChild::from_group_and_name(top, name));
-        let help_level = if child.is_some() {
-            HelpLevel::Group
-        } else {
-            HelpLevel::None
-        };
-        return Some(StageOneMatch {
-            top,
-            child,
-            help_level,
-        });
-    }
-
-    let child = NestedChild::from_group_and_name(top, child_name);
-    Some(StageOneMatch {
-        top,
-        child,
-        help_level: HelpLevel::None,
-    })
-}
-
 fn build_top_subcommand(
     top: TopCommand,
     child: Option<NestedChild>,
@@ -726,7 +525,9 @@ fn build_top_subcommand(
         match top {
             TopCommand::Init => InitArgs::augment_args(base),
             TopCommand::Clone => CloneArgs::augment_args(base),
+            TopCommand::Fetch => FetchArgs::augment_args(base),
             TopCommand::Pull => PullArgs::augment_args(base),
+            TopCommand::Push => PushArgs::augment_args(base),
             TopCommand::Status => StatusArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
             TopCommand::Show => ShowArgs::augment_args(base),
@@ -738,6 +539,7 @@ fn build_top_subcommand(
             TopCommand::Describe => DescribeArgs::augment_args(base),
             TopCommand::Squash => SquashArgs::augment_args(base),
             TopCommand::Absorb => AbsorbArgs::augment_args(base),
+            TopCommand::Fix => FixArgs::augment_args(base),
             TopCommand::Split => SplitArgs::augment_args(base),
             TopCommand::Abandon => AbandonArgs::augment_args(base),
             TopCommand::Rebase => RebaseArgs::augment_args(base),
@@ -767,6 +569,7 @@ fn build_top_subcommand(
             | TopCommand::Op
             | TopCommand::Config
             | TopCommand::Proof
+            | TopCommand::Bundle
             | TopCommand::Hosted
             | TopCommand::Git
             | TopCommand::Sparse
@@ -783,6 +586,10 @@ fn build_top_subcommand(
 }
 
 pub(super) fn build_shallow_top_level_command() -> ClapCommand {
+    build_shallow_top_level_command_inner(false)
+}
+
+fn build_shallow_top_level_command_inner(show_all: bool) -> ClapCommand {
     let literal = *clap::builder::Styles::default().get_literal();
     let usage =
         clap::builder::StyledStr::from(format!("{literal}ord{literal:#} [OPTIONS] <COMMAND>"));
@@ -792,7 +599,11 @@ pub(super) fn build_shallow_top_level_command() -> ClapCommand {
         .version(version::CLAP_VERSION)
         .override_usage(usage)
         .arg_required_else_help(true);
-    with_cached_categorized_help(root)
+    if show_all {
+        super::help::with_cached_all_categorized_help(root)
+    } else {
+        with_cached_categorized_help(root)
+    }
 }
 
 pub(super) fn build_version_command() -> ClapCommand {
@@ -803,6 +614,7 @@ pub(super) fn build_version_command() -> ClapCommand {
         .override_usage("ord [OPTIONS] <COMMAND>")
 }
 
+#[cfg(test)]
 pub(super) fn build_root_error_command(color: clap::ColorChoice) -> ClapCommand {
     apply_clap_color(
         ClapCommand::new("ord").override_usage("ord [OPTIONS] <COMMAND>"),
@@ -812,15 +624,29 @@ pub(super) fn build_root_error_command(color: clap::ColorChoice) -> ClapCommand 
 
 pub(super) fn build_shallow_error_command() -> ClapCommand {
     let mut root = GlobalArgs::augment_args(ClapCommand::new("ord"))
-        .about(CLI_ABOUT)
-        .long_about(CLI_LONG_ABOUT)
+        .mut_args(|arg| arg.global(false))
         .version(version::CLAP_VERSION)
         .arg_required_else_help(true)
         .subcommand_required(true);
     for top in TopCommand::ALL {
-        root = root.subcommand(top.apply_about(ClapCommand::new(top.cli_name())));
+        let mut sub = ClapCommand::new(top.cli_name()).disable_help_flag(true);
+        for &alias in top.visible_aliases() {
+            sub = sub.visible_alias(alias);
+        }
+        root = root.subcommand(sub);
     }
-    with_cached_categorized_help(root)
+    root
+}
+
+fn has_help_for_known_command(args: &[OsString]) -> bool {
+    args.get(1..).unwrap_or_default().windows(2).any(|pair| {
+        pair.first().and_then(|arg| arg.to_str()) == Some("help")
+            && pair
+                .get(1)
+                .and_then(|arg| arg.to_str())
+                .and_then(TopCommand::from_name)
+                .is_some()
+    })
 }
 
 pub(super) fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
@@ -855,7 +681,9 @@ fn extract_top_command(
     let command = match stage_one.top {
         TopCommand::Init => Command::Init(InitArgs::from_arg_matches(sub_matches)?),
         TopCommand::Clone => Command::Clone(CloneArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Fetch => Command::Fetch(FetchArgs::from_arg_matches(sub_matches)?),
         TopCommand::Pull => Command::Pull(PullArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Push => Command::Push(PushArgs::from_arg_matches(sub_matches)?),
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Show => Command::Show(ShowArgs::from_arg_matches(sub_matches)?),
@@ -867,6 +695,7 @@ fn extract_top_command(
         TopCommand::Describe => Command::Describe(DescribeArgs::from_arg_matches(sub_matches)?),
         TopCommand::Squash => Command::Squash(SquashArgs::from_arg_matches(sub_matches)?),
         TopCommand::Absorb => Command::Absorb(AbsorbArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Fix => Command::Fix(FixArgs::from_arg_matches(sub_matches)?),
         TopCommand::Split => Command::Split(SplitArgs::from_arg_matches(sub_matches)?),
         TopCommand::Abandon => Command::Abandon(AbandonArgs::from_arg_matches(sub_matches)?),
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),
@@ -895,6 +724,7 @@ fn extract_top_command(
         TopCommand::Doctor => Command::Doctor(DoctorArgs::from_arg_matches(sub_matches)?),
         TopCommand::Config => Command::Config(ConfigCommand::from_arg_matches(sub_matches)?),
         TopCommand::Proof => Command::Proof(ProofCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Bundle => Command::Bundle(BundleCommand::from_arg_matches(sub_matches)?),
         TopCommand::Version => Command::Version(VersionArgs::from_arg_matches(sub_matches)?),
         TopCommand::Agent => Command::Agent(AgentArgs::from_arg_matches(sub_matches)?),
         TopCommand::Hosted => {
@@ -949,21 +779,34 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
         let _matches = cmd.try_get_matches_from(args)?;
     }
     if is_top_level_help_request(args) {
-        let cmd = apply_clap_color(build_shallow_top_level_command(), clap_color);
         if let LeadingScan::Token(help_idx) = scan_leading_global_flags(args, 1)
             && is_top_level_help_subcommand_at(args, help_idx)
             && let Some(prefix) = args.get(..help_idx)
         {
+            let cmd = apply_clap_color(
+                build_shallow_top_level_command_inner(is_help_all_at(args, help_idx)),
+                clap_color,
+            );
             let mut effective = Vec::with_capacity(help_idx.saturating_add(1));
             effective.extend_from_slice(prefix);
             effective.push(OsString::from("--help"));
             let _matches = cmd.try_get_matches_from(&effective)?;
         } else {
+            let cmd = apply_clap_color(build_shallow_top_level_command(), clap_color);
             let _matches = cmd.try_get_matches_from(args)?;
         }
     }
     let shallow_err_cmd = apply_clap_color(build_shallow_error_command(), clap_color);
-    let _matches = shallow_err_cmd.try_get_matches_from(args)?;
+    match shallow_err_cmd.try_get_matches_from(args) {
+        Ok(_) => {}
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) || (err.kind() == ErrorKind::InvalidSubcommand
+                && has_help_for_known_command(args)) => {}
+        Err(err) => return Err(err),
+    }
     let matches =
         apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;
     Cli::from_arg_matches(&matches)

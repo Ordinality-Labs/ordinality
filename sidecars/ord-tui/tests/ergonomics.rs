@@ -79,6 +79,7 @@ fn ctrl_c_exits_from_every_mode_and_modal() {
         header: "Dry-Run Preview: ord undo --run run-1".to_owned(),
         lines: vec![],
         confirm_prompt: "Press [y] to execute, or [n]/[Esc] to cancel.".to_owned(),
+        scroll: 0,
         action: ConfirmAction::AgentUndo {
             run_id: "run-1".to_owned(),
             plan: UndoPlanData::default(),
@@ -446,6 +447,7 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
             Tab::Conflicts => app.filtered_conflict_indices().len(),
             Tab::Agents => app.filtered_agent_indices().len(),
             Tab::ProofAndWaves => 0,
+            Tab::PullRequests => app.filtered_pr_indices().len(),
         };
         assert_eq!(filtered_len, 1, "expected 1 filtered match on {tab:?}");
 

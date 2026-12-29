@@ -15,6 +15,7 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         eol: Eol::Native,
         symlinks: true,
         ignorecase: false,
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
         name: None,
         email: None,
         editor: None,
@@ -463,6 +464,7 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
         parent_prefix: Some(revision_prefix(&revision)),
         git: Some((observation, view)),
         bisect: None,
+        rebase: None,
         changes: vec![
             PathChange {
                 path: b"added.txt".to_vec(),
@@ -611,6 +613,7 @@ fn parked_branches_with_slashes_and_percents_resolve_in_text_and_json_status() {
         parent_prefix: Some(revision_prefix(&revision)),
         git: Some((observation, view)),
         bisect: None,
+        rebase: None,
         changes: vec![],
         conflicts: vec![],
         unmaterialized: vec![],
@@ -886,6 +889,7 @@ fn status_renders_bisect_banner_and_json_fields() {
         parent_prefix: Some(revision_prefix(&orig)),
         git: None,
         bisect,
+        rebase: None,
         changes: vec![],
         conflicts: vec![],
         unmaterialized: vec![],

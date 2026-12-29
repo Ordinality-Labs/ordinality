@@ -7,7 +7,7 @@ mod tests {
 
     use ::pqvcs_kernel::record::op_type;
     use pqvcs_cli_test_support::git::{
-        colocated_repo, git, init_git, isolate_git, parse_cat_file_batch,
+        colocated_repo, git, init_git, parse_cat_file_batch, run_ord_in_process_with_env,
     };
     use pqvcs_cli_test_support::{op_types, OrdHarness};
 
@@ -137,10 +137,12 @@ mod tests {
 
         let no_git = OrdHarness::new("git-init-unavailable");
         let missing_git = no_git.dir().join("missing-git");
-        let mut init = no_git.command(["init"]);
-        isolate_git(&mut init, &no_git);
-        init.env("ORD_GIT", &missing_git);
-        let init = init.output().unwrap();
+        let init = run_ord_in_process_with_env(
+            &no_git,
+            &no_git.work(),
+            ["init"],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
+        );
         assert!(init.status.success(), "{init:?}");
         let stderr = String::from_utf8_lossy(&init.stderr);
         assert_eq!(
@@ -152,7 +154,7 @@ mod tests {
         assert!(!no_git.work().join(".git").exists());
         assert!(!no_git.work().join(".ord/git/config").exists());
         assert!(fs::read_dir(no_git.key_dir()).unwrap().next().is_some());
-        let status = no_git.run(["status"]);
+        let status = run_ord(&no_git, &["status"]);
         assert!(status.status.success(), "{status:?}");
     }
 
@@ -175,10 +177,12 @@ mod tests {
         // nonexistent binary so any bridge invocation would fail on missing Git.
         let missing_git = ord.dir().join("missing-git");
         let run_verify_without_git = || {
-            let mut cmd = ord.command(["verify"]);
-            isolate_git(&mut cmd, &ord);
-            cmd.env("ORD_GIT", &missing_git);
-            cmd.output().unwrap()
+            run_ord_in_process_with_env(
+                &ord,
+                &ord.work(),
+                ["verify"],
+                &[("ORD_GIT", Some(missing_git.as_os_str()))],
+            )
         };
 
         let verify_corrupt = run_verify_without_git();
@@ -215,11 +219,7 @@ mod tests {
     #[test]
     fn two_ord_saves_do_not_drop_a_git_only_commit_from_main() {
         let ord = colocated_repo("git-commit-preserved");
-        let run_ord = |args: &[&str]| {
-            let mut command = ord.command(args);
-            isolate_git(&mut command, &ord);
-            command.output().unwrap()
-        };
+        let run_ord = |args: &[&str]| run_ord(&ord, args);
 
         assert!(ord.work().join(".git").is_dir());
         assert!(ord.work().join(".ord/git/config").is_file());
@@ -312,15 +312,17 @@ mod tests {
     #[test]
     fn git_commands_refuse_key_dir_inside_working_copy_without_creating_key() {
         let ord = OrdHarness::new("git-key-dir-in-wc");
-        let init = ord.run(["init", "--no-git"]);
+        let init = run_ord(&ord, &["init", "--no-git"]);
         assert!(init.status.success(), "{init:?}");
 
         let inside_keys = ord.work().join("leaked-keys");
         for action in ["colocate", "sync"] {
-            let mut command = ord.command(["git", action]);
-            isolate_git(&mut command, &ord);
-            command.env("PQVCS_KEY_DIR", &inside_keys);
-            let out = command.output().unwrap();
+            let out = run_ord_in_process_with_env(
+                &ord,
+                &ord.work(),
+                ["git", action],
+                &[("PQVCS_KEY_DIR", Some(inside_keys.as_os_str()))],
+            );
             assert!(
                 !out.status.success(),
                 "ord git {action} should refuse PQVCS_KEY_DIR inside working copy: {out:?}"
@@ -372,5 +374,226 @@ mod tests {
         assert!(parse_cat_file_batch(&stream, Some(&[id1])).is_err());
         assert!(parse_cat_file_batch(&stream[..stream.len() - 1], Some(&[id1, id2])).is_err());
         assert!(parse_cat_file_batch(b"bad header\n", None).is_err());
+    }
+
+    #[test]
+    fn repo_template_instantiate_rebases_config_cache_for_warm_hit() {
+        use pqvcs_cli::git::config::{read_cache, read_cache_valid_at};
+        use pqvcs_cli_test_support::git::{init_default_in_process, isolate_git_env, RepoTemplate};
+        use pqvcs_cli_test_support::shared_keys;
+
+        let template =
+            RepoTemplate::sharing_keys("config-cache-rebase-template", shared_keys(), |ord| {
+                init_git(ord, "false");
+                init_default_in_process(ord);
+            });
+        let ord = template.instantiate("config-cache-rebase-case");
+
+        let cache = read_cache(&ord.work().join(".ord/git/config-cache"))
+            .expect("instantiated template should have a valid config-cache");
+        assert_eq!(cache.git_dir, ord.work().join(".git"));
+        assert_eq!(
+            cache.home.as_deref(),
+            Some(ord.dir().as_os_str().as_encoded_bytes())
+        );
+        assert_eq!(
+            cache.userprofile.as_deref(),
+            Some(ord.dir().as_os_str().as_encoded_bytes())
+        );
+        assert_eq!(
+            cache.xdg_config_home.as_deref(),
+            Some(ord.dir().join(".config").as_os_str().as_encoded_bytes())
+        );
+
+        let _env = isolate_git_env(&ord);
+        let valid = read_cache_valid_at(&ord.work()).unwrap();
+        assert!(
+            valid.is_some(),
+            "rebased config-cache should validate as a warm hit without spawning Git"
+        );
+    }
+
+    #[test]
+    fn repo_template_instantiate_invalidates_cache_after_git_config_mutation() {
+        use pqvcs_cli::git::config::read_cache_valid_at;
+        use pqvcs_cli_test_support::git::{append_git_config, isolate_git_env};
+
+        let ord = colocated_repo("config-cache-mutate-case");
+        let _env = isolate_git_env(&ord);
+        assert!(
+            read_cache_valid_at(&ord.work()).unwrap().is_some(),
+            "fresh colocated_repo instance should hit warm config-cache"
+        );
+
+        append_git_config(&ord, "\n[user]\n\tname = Mutated Author\n");
+        assert!(
+            read_cache_valid_at(&ord.work()).unwrap().is_none(),
+            "mutating .git/config after RepoTemplate::instantiate must invalidate config-cache"
+        );
+    }
+
+    #[test]
+    fn repo_template_instantiate_without_config_cache_is_noop() {
+        use pqvcs_cli_test_support::git::RepoTemplate;
+        use pqvcs_cli_test_support::{init_repo, shared_keys};
+
+        let template =
+            RepoTemplate::sharing_keys("config-cache-noop-template", shared_keys(), |ord| {
+                init_repo(ord);
+            });
+        let ord = template.instantiate("config-cache-noop-case");
+        assert!(!ord.work().join(".ord/git/config-cache").exists());
+    }
+
+    #[test]
+    fn rebase_config_cache_aborts_on_missing_file_or_candidate_presence_change() {
+        use pqvcs_cli::git::config::read_cache_valid_at;
+        use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
+        use pqvcs_cli_test_support::git::{
+            init_default_in_process, isolate_git_env, rebase_config_cache, RepoTemplate,
+        };
+        use pqvcs_cli_test_support::shared_keys;
+
+        let template =
+            RepoTemplate::sharing_keys("config-cache-abort-template", shared_keys(), |ord| {
+                init_git(ord, "false");
+                init_default_in_process(ord);
+            });
+
+        // Case 1: a rebased `files` entry (.git/config) is missing in `to`.
+        let missing_file = OrdHarness::sharing_keys("config-cache-missing-file", template.ord());
+        copy_dir_linking_objects(&template.ord().work(), &missing_file.work());
+        fs::remove_file(missing_file.work().join(".git/config")).unwrap();
+        let cache_path = missing_file.work().join(".ord/git/config-cache");
+        let before = fs::read(&cache_path).unwrap();
+        rebase_config_cache(template.ord(), &missing_file);
+        assert_eq!(
+            fs::read(&cache_path).unwrap(),
+            before,
+            "missing rebased file must abort rebase and leave copied cache untouched"
+        );
+
+        // Case 2: a previously absent candidate (.gitconfig) now exists in `to`.
+        let appeared_candidate =
+            OrdHarness::sharing_keys("config-cache-appeared-candidate", template.ord());
+        copy_dir_linking_objects(&template.ord().work(), &appeared_candidate.work());
+        fs::write(
+            appeared_candidate.dir().join(".gitconfig"),
+            b"[user]\n\tname = Appeared\n",
+        )
+        .unwrap();
+        let cache_path = appeared_candidate.work().join(".ord/git/config-cache");
+        let before = fs::read(&cache_path).unwrap();
+        rebase_config_cache(template.ord(), &appeared_candidate);
+        assert_eq!(
+            fs::read(&cache_path).unwrap(),
+            before,
+            "candidate appearing must abort rebase and leave copied cache untouched"
+        );
+        let _env = isolate_git_env(&appeared_candidate);
+        assert!(read_cache_valid_at(&appeared_candidate.work())
+            .unwrap()
+            .is_none());
+
+        // Case 3: template mutates .git/config after writing config-cache.
+        let stale_template =
+            RepoTemplate::sharing_keys("config-cache-stale-template", shared_keys(), |ord| {
+                init_git(ord, "false");
+                init_default_in_process(ord);
+                pqvcs_cli_test_support::git::append_git_config(
+                    ord,
+                    "\n[user]\n\tname = Stale Template\n",
+                );
+            });
+        let stale_case = stale_template.instantiate("config-cache-stale-case");
+        let _env = isolate_git_env(&stale_case);
+        assert!(
+            read_cache_valid_at(&stale_case.work()).unwrap().is_none(),
+            "stale template cache must not be laundered into a valid case cache"
+        );
+    }
+
+    #[test]
+    fn rebase_config_cache_paths_supports_shared_home_directory() {
+        use pqvcs_cli::git::config::{
+            find_and_read, read_cache, read_cache_valid_at, FoundGitConfig,
+        };
+        use pqvcs_cli::repo::{LockMode, Repo};
+        use pqvcs_cli::test_env::EnvGuard;
+        use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
+        use pqvcs_cli_test_support::git::{git_executable, rebase_config_cache_paths};
+        use pqvcs_cli_test_support::{init_repo, TestDir};
+
+        let dir = TestDir::new("config-cache-shared-home");
+        let home = dir.path().join("home");
+        let base = dir.path().join("base");
+        let copied = dir.path().join("copied");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&base).unwrap();
+
+        let mut env = EnvGuard::new();
+        env.set("HOME", &home);
+        env.set("USERPROFILE", &home);
+        env.set("XDG_CONFIG_HOME", home.join(".config"));
+        env.set("GIT_CONFIG_NOSYSTEM", "1");
+        env.set("GIT_ATTR_NOSYSTEM", "1");
+        env.set("LC_ALL", "C");
+        env.remove("ORD_GIT");
+
+        let mut git_init = std::process::Command::new(git_executable());
+        pqvcs_cli::test_env::apply_to_command(&mut git_init);
+        let init_out = git_init
+            .current_dir(&base)
+            .args(["init", "--quiet", "--template=", "--initial-branch=main"])
+            .output()
+            .unwrap();
+        assert!(init_out.status.success(), "{init_out:?}");
+
+        let template_ord = OrdHarness::shared("config-cache-shared-home-ord");
+        init_repo(&template_ord);
+        copy_dir_linking_objects(&template_ord.work().join(".ord"), &base.join(".ord"));
+
+        {
+            let repo = Repo::open(&base, LockMode::Write).unwrap();
+            let found = find_and_read(&repo).unwrap();
+            assert!(matches!(found, FoundGitConfig::Ready(..)));
+        }
+
+        copy_dir_linking_objects(&base, &copied);
+        rebase_config_cache_paths(&base, &copied, &home, &home);
+
+        let cache = read_cache(&copied.join(".ord/git/config-cache"))
+            .expect("rebased copy should retain a valid config-cache");
+        assert_eq!(cache.git_dir, copied.join(".git"));
+        assert_eq!(
+            cache.home.as_deref(),
+            Some(home.as_os_str().as_encoded_bytes())
+        );
+        assert_eq!(
+            cache.userprofile.as_deref(),
+            Some(home.as_os_str().as_encoded_bytes())
+        );
+        assert_eq!(
+            cache.xdg_config_home.as_deref(),
+            Some(home.join(".config").as_os_str().as_encoded_bytes())
+        );
+
+        assert!(
+            read_cache_valid_at(&copied).unwrap().is_some(),
+            "rebased config-cache with shared home should validate as a warm hit"
+        );
+
+        // Missing rebased file must still abort safely and leave the copied cache untouched.
+        let broken = dir.path().join("broken");
+        copy_dir_linking_objects(&base, &broken);
+        fs::remove_file(broken.join(".git/config")).unwrap();
+        let broken_cache = broken.join(".ord/git/config-cache");
+        let before = fs::read(&broken_cache).unwrap();
+        rebase_config_cache_paths(&base, &broken, &home, &home);
+        assert_eq!(
+            fs::read(&broken_cache).unwrap(),
+            before,
+            "missing .git/config must abort rebase_config_cache_paths"
+        );
     }
 }

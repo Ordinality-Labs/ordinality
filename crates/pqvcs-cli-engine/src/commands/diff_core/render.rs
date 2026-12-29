@@ -8,7 +8,9 @@ use std::fmt::Write as _;
 
 use pqvcs_kernel::history::EntryKind;
 
+use super::syntax::{detect_language, Language};
 use super::{entry_kind_str, DiffChangeKind, FileDiff};
+mod highlight;
 use crate::commands::apply_core::parser::{Hunk, HunkLineKind};
 use crate::commands::log_helpers::format_stat_bar;
 use crate::commands::RunContext;
@@ -17,6 +19,9 @@ use crate::error::CliError;
 use crate::json::{JsonArray, JsonObject, JsonSink};
 use crate::term::{Presentation, Style};
 use crate::wc::myers::collect_matches;
+use highlight::{
+    render_change_line_styled, render_context_line_syntax, render_intraline_spans_with_syntax,
+};
 use pqvcs_cli_core::tree_path;
 
 /// Maximum column width used to align paths in `--stat` output.
@@ -32,7 +37,11 @@ pub(crate) const MIN_SIDE_BY_SIDE_WIDTH: usize = 60;
 /// neither `--width` nor terminal column detection yields a width.
 pub const DEFAULT_SIDE_BY_SIDE_WIDTH: usize = 80;
 
+mod lines;
 mod side_by_side;
+
+use self::lines::render_word_diff_line_styled;
+pub use self::lines::{split_patch_lines, strip_single_trailing_cr, PatchLine};
 
 fn stat_markers(entry: &FileDiff) -> Vec<String> {
     let mut markers = Vec::new();
@@ -232,22 +241,20 @@ impl PatchRenderMode {
     }
 }
 
-/// Iterates over `\n`-terminated lines in `text` without stripping `\r` before
-/// `\n` (unlike [`str::lines`], which silently drops `\r` in CRLF lines).
-fn split_lf_lines(text: &str) -> impl Iterator<Item = &str> {
-    let trimmed = text.strip_suffix('\n').unwrap_or(text);
-    if text.is_empty() {
-        None
-    } else {
-        Some(trimmed.split('\n'))
-    }
-    .into_iter()
-    .flatten()
-}
-
 struct BufferedDiffLine<'a> {
     body: String,
     trailing_markers: Vec<Cow<'a, str>>,
+}
+
+/// Options controlling unified and word-level patch rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatchRenderOptions {
+    /// Whether patches were generated in inline `--word-diff` format.
+    pub word_diff: bool,
+    /// Whether to apply built-in syntax highlighting when [`Style`] is enabled.
+    pub syntax: bool,
+    /// Raw pipe fidelity vs. sanitized terminal rendering.
+    pub mode: PatchRenderMode,
 }
 
 /// Layout mode for human-readable patch rendering.
@@ -276,7 +283,16 @@ pub fn render_patches_styled(
     style: Style,
     mode: PatchRenderMode,
 ) {
-    render_patches_styled_with_options(out, diffs, style, false, mode);
+    render_patches_styled_with_options(
+        out,
+        diffs,
+        style,
+        PatchRenderOptions {
+            word_diff: false,
+            syntax: style.is_enabled(),
+            mode,
+        },
+    );
 }
 
 /// Renders a multi-file unified patch string (such as `diff --git` output from
@@ -297,11 +313,11 @@ pub fn render_unified_patch_styled(
         out.push_str(patch);
         return;
     }
-    render_unified_patch_lines(out, patch, style, false, true);
+    render_unified_patch_lines(out, patch, style, false, None, true);
 }
 
-/// Renders patches using the requested [`PatchLayout`], [`Style`], and
-/// [`PatchRenderMode`].
+/// Renders patches using the requested [`PatchLayout`], [`Style`], syntax
+/// highlighting toggle, and [`PatchRenderMode`].
 ///
 /// [`PatchLayout::SideBySide`] always sanitizes hunk bodies as
 /// [`PatchRenderMode::TerminalSanitized`] and falls back to unified rendering
@@ -311,26 +327,44 @@ pub fn render_patches_with_layout(
     diffs: &[FileDiff],
     style: Style,
     layout: PatchLayout,
+    syntax: bool,
     mode: PatchRenderMode,
 ) {
     match layout {
-        PatchLayout::Unified => render_patches_styled_with_options(out, diffs, style, false, mode),
-        PatchLayout::WordDiff => render_patches_styled_with_options(out, diffs, style, true, mode),
+        PatchLayout::Unified => render_patches_styled_with_options(
+            out,
+            diffs,
+            style,
+            PatchRenderOptions {
+                word_diff: false,
+                syntax,
+                mode,
+            },
+        ),
+        PatchLayout::WordDiff => render_patches_styled_with_options(
+            out,
+            diffs,
+            style,
+            PatchRenderOptions {
+                word_diff: true,
+                syntax,
+                mode,
+            },
+        ),
         PatchLayout::SideBySide { width } => {
-            side_by_side::render_patches_side_by_side(out, diffs, style, width);
+            side_by_side::render_patches_side_by_side(out, diffs, style, width, syntax);
         }
     }
 }
 
-/// Renders unified or word-level patches according to `mode` and `style`.
+/// Renders unified or word-level patches according to `options` and `style`.
 pub fn render_patches_styled_with_options(
     out: &mut String,
     diffs: &[FileDiff],
     style: Style,
-    word_diff: bool,
-    mode: PatchRenderMode,
+    options: PatchRenderOptions,
 ) {
-    if mode == PatchRenderMode::Raw && !word_diff {
+    if options.mode == PatchRenderMode::Raw && !options.word_diff {
         for entry in diffs {
             if let Some(patch) = &entry.patch {
                 out.push_str(patch);
@@ -343,7 +377,13 @@ pub fn render_patches_styled_with_options(
         let Some(patch) = &entry.patch else {
             continue;
         };
-        render_unified_patch_lines(out, patch, style, word_diff, false);
+        let language =
+            if options.syntax && style.is_enabled() && !options.word_diff && !entry.binary {
+                detect_language(&entry.path)
+            } else {
+                None
+            };
+        render_unified_patch_lines(out, patch, style, options.word_diff, language, false);
     }
 }
 
@@ -405,21 +445,26 @@ fn render_unified_patch_lines(
     patch: &str,
     style: Style,
     word_diff: bool,
+    language: Option<Language>,
     sanitize_headers: bool,
 ) {
     let mut in_hunk = false;
     let mut deleted: Vec<BufferedDiffLine<'_>> = Vec::new();
     let mut added: Vec<BufferedDiffLine<'_>> = Vec::new();
 
-    for line in split_lf_lines(patch) {
+    for PatchLine {
+        text: line,
+        has_newline,
+    } in split_patch_lines(patch)
+    {
         if in_hunk && is_file_diff_header(line) {
-            flush_diff_run(out, &mut deleted, &mut added, style);
+            flush_diff_run(out, &mut deleted, &mut added, language, style);
             in_hunk = false;
         }
         if !in_hunk {
             in_hunk = render_patch_header_line(out, line, style, sanitize_headers);
         } else if line.starts_with("@@ ") {
-            flush_diff_run(out, &mut deleted, &mut added, style);
+            flush_diff_run(out, &mut deleted, &mut added, language, style);
             let display = sanitize_patch_line(line, sanitize_headers);
             let _ = writeln!(out, "{}", style.branch_badge(&display));
         } else if word_diff {
@@ -427,7 +472,7 @@ fn render_unified_patch_lines(
                 let display = sanitize_patch_line(line, sanitize_headers);
                 let _ = writeln!(out, "{}", style.dim(&display));
             } else {
-                render_word_diff_line_styled(out, line, style);
+                render_word_diff_line_styled(out, line, has_newline, style);
             }
         } else if line.starts_with("\\ ") {
             let marker = sanitize_patch_line(line, sanitize_headers);
@@ -440,26 +485,38 @@ fn render_unified_patch_lines(
             }
         } else if let Some(rest) = line.strip_prefix('-') {
             if !added.is_empty() {
-                flush_diff_run(out, &mut deleted, &mut added, style);
+                flush_diff_run(out, &mut deleted, &mut added, language, style);
             }
+            let body = strip_single_trailing_cr(rest, has_newline);
             deleted.push(BufferedDiffLine {
-                body: escape_preserving_tabs(rest.as_bytes()),
+                body: escape_preserving_tabs(body.as_bytes()),
                 trailing_markers: Vec::new(),
             });
         } else if let Some(rest) = line.strip_prefix('+') {
+            let body = strip_single_trailing_cr(rest, has_newline);
             added.push(BufferedDiffLine {
-                body: escape_preserving_tabs(rest.as_bytes()),
+                body: escape_preserving_tabs(body.as_bytes()),
                 trailing_markers: Vec::new(),
             });
         } else if let Some(rest) = line.strip_prefix(' ') {
-            flush_diff_run(out, &mut deleted, &mut added, style);
-            let _ = writeln!(out, " {}", escape_preserving_tabs(rest.as_bytes()));
+            flush_diff_run(out, &mut deleted, &mut added, language, style);
+            let body = strip_single_trailing_cr(rest, has_newline);
+            let escaped = escape_preserving_tabs(body.as_bytes());
+            if let Some(lang) = language {
+                let _ = writeln!(
+                    out,
+                    " {}",
+                    render_context_line_syntax(&escaped, lang, style)
+                );
+            } else {
+                let _ = writeln!(out, " {escaped}");
+            }
         } else {
-            flush_diff_run(out, &mut deleted, &mut added, style);
+            flush_diff_run(out, &mut deleted, &mut added, language, style);
             let _ = writeln!(out, "{}", escape(line.as_bytes()));
         }
     }
-    flush_diff_run(out, &mut deleted, &mut added, style);
+    flush_diff_run(out, &mut deleted, &mut added, language, style);
 }
 
 /// Renders a single structured [`Hunk`] with semantic [`Style`] and bounded
@@ -485,7 +542,7 @@ pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
         match line.kind {
             HunkLineKind::Delete => {
                 if !added.is_empty() {
-                    flush_diff_run(out, &mut deleted, &mut added, style);
+                    flush_diff_run(out, &mut deleted, &mut added, None, style);
                 }
                 let mut trailing_markers = Vec::new();
                 if !line.has_newline {
@@ -507,7 +564,7 @@ pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
                 });
             }
             HunkLineKind::Context => {
-                flush_diff_run(out, &mut deleted, &mut added, style);
+                flush_diff_run(out, &mut deleted, &mut added, None, style);
                 let _ = writeln!(out, " {}", escape(display_bytes));
                 if !line.has_newline {
                     let _ = writeln!(out, "{}", style.dim("\\ No newline at end of file"));
@@ -515,13 +572,14 @@ pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
             }
         }
     }
-    flush_diff_run(out, &mut deleted, &mut added, style);
+    flush_diff_run(out, &mut deleted, &mut added, None, style);
 }
 
 fn flush_diff_run(
     out: &mut String,
     deleted: &mut Vec<BufferedDiffLine<'_>>,
     added: &mut Vec<BufferedDiffLine<'_>>,
+    language: Option<Language>,
     style: Style,
 ) {
     if deleted.is_empty() && added.is_empty() {
@@ -536,13 +594,21 @@ fn flush_diff_run(
 
     if !can_pair {
         for item in deleted.drain(..) {
-            let _ = writeln!(out, "{}", style.deleted(&format!("-{}", item.body)));
+            let _ = writeln!(
+                out,
+                "{}",
+                render_change_line_styled('-', &item.body, language, style, |s| style.deleted(s))
+            );
             for marker in item.trailing_markers {
                 let _ = writeln!(out, "{}", style.dim(&marker));
             }
         }
         for item in added.drain(..) {
-            let _ = writeln!(out, "{}", style.added(&format!("+{}", item.body)));
+            let _ = writeln!(
+                out,
+                "{}",
+                render_change_line_styled('+', &item.body, language, style, |s| style.added(s))
+            );
             for marker in item.trailing_markers {
                 let _ = writeln!(out, "{}", style.dim(&marker));
             }
@@ -558,7 +624,8 @@ fn flush_diff_run(
         if old_item.body.len() <= MAX_INTRALINE_LINE_BYTES
             && new_item.body.len() <= MAX_INTRALINE_LINE_BYTES
         {
-            let (del_line, add_line) = render_intraline_pair(&old_item.body, &new_item.body, style);
+            let (del_line, add_line) =
+                render_intraline_pair(&old_item.body, &new_item.body, language, style);
             paired_del.push(del_line);
             paired_add.push(add_line);
         } else {
@@ -571,7 +638,11 @@ fn flush_diff_run(
         if let Some(rendered) = paired_del.get(idx) {
             let _ = writeln!(out, "{rendered}");
         } else {
-            let _ = writeln!(out, "{}", style.deleted(&format!("-{}", item.body)));
+            let _ = writeln!(
+                out,
+                "{}",
+                render_change_line_styled('-', &item.body, language, style, |s| style.deleted(s))
+            );
         }
         for marker in item.trailing_markers {
             let _ = writeln!(out, "{}", style.dim(&marker));
@@ -581,72 +652,16 @@ fn flush_diff_run(
         if let Some(rendered) = paired_add.get(idx) {
             let _ = writeln!(out, "{rendered}");
         } else {
-            let _ = writeln!(out, "{}", style.added(&format!("+{}", item.body)));
+            let _ = writeln!(
+                out,
+                "{}",
+                render_change_line_styled('+', &item.body, language, style, |s| style.added(s))
+            );
         }
         for marker in item.trailing_markers {
             let _ = writeln!(out, "{}", style.dim(&marker));
         }
     }
-}
-
-fn render_word_diff_line_styled(out: &mut String, line: &str, style: Style) {
-    let mut rest = line;
-    while !rest.is_empty() {
-        let next_del = rest.find("[-");
-        let next_add = rest.find("{+");
-        match (next_del, next_add) {
-            (Some(d), Some(a)) if d <= a => {
-                if let Some(prefix) = rest.get(..d) {
-                    out.push_str(&escape(prefix.as_bytes()));
-                }
-                let after_open = rest.get(d.saturating_add(2)..).unwrap_or("");
-                if let Some(close) = after_open.find("-]") {
-                    let inner = after_open.get(..close).unwrap_or("");
-                    let escaped = escape(inner.as_bytes());
-                    out.push_str(&style.deleted(&format!("[-{escaped}-]")));
-                    rest = after_open.get(close.saturating_add(2)..).unwrap_or("");
-                } else {
-                    out.push_str(&escape(rest.get(d..).unwrap_or("").as_bytes()));
-                    break;
-                }
-            }
-            (Some(d), None) => {
-                if let Some(prefix) = rest.get(..d) {
-                    out.push_str(&escape(prefix.as_bytes()));
-                }
-                let after_open = rest.get(d.saturating_add(2)..).unwrap_or("");
-                if let Some(close) = after_open.find("-]") {
-                    let inner = after_open.get(..close).unwrap_or("");
-                    let escaped = escape(inner.as_bytes());
-                    out.push_str(&style.deleted(&format!("[-{escaped}-]")));
-                    rest = after_open.get(close.saturating_add(2)..).unwrap_or("");
-                } else {
-                    out.push_str(&escape(rest.get(d..).unwrap_or("").as_bytes()));
-                    break;
-                }
-            }
-            (_, Some(a)) => {
-                if let Some(prefix) = rest.get(..a) {
-                    out.push_str(&escape(prefix.as_bytes()));
-                }
-                let after_open = rest.get(a.saturating_add(2)..).unwrap_or("");
-                if let Some(close) = after_open.find("+}") {
-                    let inner = after_open.get(..close).unwrap_or("");
-                    let escaped = escape(inner.as_bytes());
-                    out.push_str(&style.added(&format!("{{+{escaped}+}}")));
-                    rest = after_open.get(close.saturating_add(2)..).unwrap_or("");
-                } else {
-                    out.push_str(&escape(rest.get(a..).unwrap_or("").as_bytes()));
-                    break;
-                }
-            }
-            (None, None) => {
-                out.push_str(&escape(rest.as_bytes()));
-                break;
-            }
-        }
-    }
-    out.push('\n');
 }
 
 /// Streams changed file diffs into the `files` JSON array.
@@ -772,7 +787,12 @@ fn tokenize_intraline(text: &str) -> Vec<&str> {
     tokens
 }
 
-fn render_intraline_pair(old_escaped: &str, new_escaped: &str, style: Style) -> (String, String) {
+fn render_intraline_pair(
+    old_escaped: &str,
+    new_escaped: &str,
+    language: Option<Language>,
+    style: Style,
+) -> (String, String) {
     let old_tokens = tokenize_intraline(old_escaped);
     let new_tokens = tokenize_intraline(new_escaped);
     let old_bytes: Vec<&[u8]> = old_tokens.iter().map(|t| t.as_bytes()).collect();
@@ -802,20 +822,46 @@ fn render_intraline_pair(old_escaped: &str, new_escaped: &str, style: Style) -> 
         }
     }
 
-    let del_line = render_intraline_spans(
-        '-',
-        &old_tokens,
-        &old_matched,
-        |s| style.deleted(s),
-        |s| style.deleted_emphasis(s),
-    );
-    let add_line = render_intraline_spans(
-        '+',
-        &new_tokens,
-        &new_matched,
-        |s| style.added(s),
-        |s| style.added_emphasis(s),
-    );
+    let del_line = if let Some(lang) = language {
+        render_intraline_spans_with_syntax(
+            '-',
+            old_escaped,
+            &old_tokens,
+            &old_matched,
+            lang,
+            style,
+            |s| style.deleted(s),
+            |s| style.deleted_emphasis(s),
+        )
+    } else {
+        render_intraline_spans(
+            '-',
+            &old_tokens,
+            &old_matched,
+            |s| style.deleted(s),
+            |s| style.deleted_emphasis(s),
+        )
+    };
+    let add_line = if let Some(lang) = language {
+        render_intraline_spans_with_syntax(
+            '+',
+            new_escaped,
+            &new_tokens,
+            &new_matched,
+            lang,
+            style,
+            |s| style.added(s),
+            |s| style.added_emphasis(s),
+        )
+    } else {
+        render_intraline_spans(
+            '+',
+            &new_tokens,
+            &new_matched,
+            |s| style.added(s),
+            |s| style.added_emphasis(s),
+        )
+    };
     (del_line, add_line)
 }
 
@@ -879,5 +925,7 @@ pub fn resolve_changed_filter(
     tree_path::resolve_path_filter(changed.iter().map(Vec::as_slice), filter, folding)
 }
 
+#[cfg(test)]
+mod syntax_tests;
 #[cfg(test)]
 mod tests;

@@ -71,12 +71,21 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             text,
         )
         self.assertIn('} elseif ($CiLane -eq "NoDefaultTests") {', text)
+        self.assertIn("function Get-NoDefaultLibArchivePath([string]$archivePath)", text)
         self.assertIn(
-            'Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration }',
+            'Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))',
+            text,
+        )
+        self.assertIn(
+            'Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
             text,
         )
         self.assertIn(
             '$noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")',
+            text,
+        )
+        self.assertIn(
+            "cargo-nextest nextest run --archive-file $noDefaultLibArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)'",
             text,
         )
         self.assertIn(
@@ -116,6 +125,10 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
                 archive.write_bytes(b"stub-nextest-archive")
                 raise SystemExit(0)
 
+            if args[:1] == ["metadata"]:
+                print(json.dumps({"packages": [{"name": "pqvcs-kernel"}]}))
+                raise SystemExit(0)
+
             if args and args[0] == "test" and "--message-format=json" in args:
                 print(json.dumps({"reason": "build-finished", "success": True}))
                 raise SystemExit(0)
@@ -123,8 +136,39 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             raise SystemExit(0)
             """
         )
+        nextest_stub = textwrap.dedent(
+            """\
+            import os
+            import subprocess
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            if len(args) >= 2 and args[0] == "nextest" and args[1] == "archive":
+                cargo_bin = os.environ.get("CARGO", "cargo")
+                meta = subprocess.run([cargo_bin, "metadata", "--format-version", "1"], capture_output=True, text=True)
+                if meta.returncode != 0:
+                    raise SystemExit(meta.returncode)
+                res = subprocess.run(
+                    [cargo_bin, "test", "--no-run", "--message-format=json", *args[2:]],
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+                if res.returncode != 0:
+                    raise SystemExit(res.returncode)
+                if "build-finished" not in res.stdout:
+                    sys.stderr.write("nextest stub missing build-finished stdout\\n")
+                    raise SystemExit(3)
+                idx = args.index("--archive-file")
+                archive = Path(args[idx + 1])
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                archive.write_bytes(b"stub-nextest-archive")
+                raise SystemExit(0)
+            raise SystemExit(0)
+            """
+        )
         _write_stub_binary(bin_dir, "cargo", cargo_stub)
-        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
+        _write_stub_binary(bin_dir, "cargo-nextest", nextest_stub)
 
         archive_path = self.tmp_root / "no-default-archive.tar.zst"
         active_units_path = self.tmp_root / "no-default-active-units.jsonl"
@@ -141,7 +185,9 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
                 str(active_units_path),
             ],
         )
+        lib_archive_path = self.tmp_root / "no-default-lib-archive.tar.zst"
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(lib_archive_path.is_file())
         self.assertTrue(archive_path.is_file())
         self.assertTrue(active_units_path.is_file())
 
@@ -150,11 +196,20 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             for line in log_path.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
-        self.assertEqual(len(invocations), 2, invocations)
-        self.assertEqual(invocations[0][:2], ["nextest", "archive"])
-        self.assertIn("--no-default-features", invocations[0])
-        self.assertIn("--message-format=json", invocations[1])
+        self.assertEqual(len(invocations), 4, invocations)
+        self.assertEqual(invocations[0][:1], ["metadata"])
+        self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
         self.assertIn("--no-default-features", invocations[1])
+        self.assertIn("--lib", invocations[1])
+        self.assertNotIn("pqvcs-cli", invocations[1])
+        self.assertNotIn("pqvcs-kernel", invocations[1])
+        self.assertEqual(invocations[2][:1], ["metadata"])
+        self.assertEqual(invocations[3][:3], ["test", "--no-run", "--message-format=json"])
+        self.assertIn("--no-default-features", invocations[3])
+        self.assertNotIn("--lib", invocations[3])
+        self.assertIn("backend_integration", invocations[3])
+        self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 2, invocations)
+        self.assertNotIn('"packages"', active_units_path.read_text(encoding="utf-8"))
 
     @unittest.skipUnless(
         shutil.which("pwsh"),
@@ -180,7 +235,9 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
         )
         _write_stub_binary(bin_dir, "cargo-nextest", nextest_stub)
         archive_path = self.tmp_root / "no-default-shard.tar.zst"
+        lib_archive_path = self.tmp_root / "no-default-shard-lib.tar.zst"
         archive_path.write_bytes(b"stub-nextest-archive")
+        lib_archive_path.write_bytes(b"stub-nextest-lib-archive")
 
         proc = self._run_check_ps1(
             bin_dir,
@@ -202,12 +259,13 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             for line in log_path.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
-        self.assertEqual(len(invocations), 1, invocations)
-        self.assertEqual(invocations[0][:2], ["nextest", "run"])
-        self.assertIn("--archive-file", invocations[0])
-        self.assertIn("--partition", invocations[0])
-        self.assertIn("count:2/2", invocations[0])
-        self.assertIn("test(backend_)", invocations[0])
+        self.assertEqual(len(invocations), 2, invocations)
+        for cmd, expected_archive in zip(invocations, (lib_archive_path, archive_path)):
+            self.assertEqual(cmd[:2], ["nextest", "run"])
+            self.assertEqual(cmd[cmd.index("--archive-file") + 1], str(expected_archive))
+            self.assertIn("--partition", cmd)
+            self.assertIn("count:2/2", cmd)
+            self.assertIn("test(backend_)", cmd)
 
 
 @unittest.skipUnless(
@@ -377,6 +435,18 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         assert no_default_upload_match is not None
         self.assertIn(
             "if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            no_default_upload_match.group(1),
+        )
+        self.assertIn(
+            "${{ runner.temp }}/windows-NoDefaultTests-lib-archive.tar.zst",
+            no_default_upload_match.group(1),
+        )
+        self.assertIn(
+            "${{ runner.temp }}/windows-NoDefaultTests-archive.tar.zst",
+            no_default_upload_match.group(1),
+        )
+        self.assertIn(
+            "${{ runner.temp }}/cargo-nextest.exe",
             no_default_upload_match.group(1),
         )
 

@@ -7,41 +7,24 @@ and `scripts/check.ps1` run identically without `rg` or third-party dependencies
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
 
 try:
-    from scripts.automation.agent_hook_hygiene_test import (
-        AgentHookHygieneMixin,
-        MAX_NON_CLAUDE_HOOK_TIMEOUT,
-        MAX_TOOL_HOOK_TIMEOUT,
-        MISSING_CLI_WARNING_MARKERS,
-        find_hook_hygiene_violations,
-    )
+    from scripts.automation.agent_hook_hygiene_test import AgentHookHygieneMixin
+    from scripts.automation.agent_ignore_hygiene_test import AgentIgnoreHygieneMixin
     from scripts.automation.agent_navigation_hygiene_support import (
-        CLAUDE_EDIT_MATCHER_TOKENS,
-        DATA_PAYLOAD_EXTENSIONS,
-        FORBIDDEN_AGENT_GUIDE_PHRASES,
-        FORBIDDEN_STREAM_GUIDE_PHRASES,
-        HOOK_COMMAND_KEYS,
         HYGIENE_PRUNED_DIRS,
         HYGIENE_SCAN_DIRS,
         LOCKFILE_NAMES,
-        MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
-        MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
-        MAX_CLAUDE_SESSION_START_TIMEOUT,
         MAX_UNIGNORED_DATA_PAYLOAD_BYTES,
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
-        REQUIRED_CLAUDE_LIFECYCLE_HOOKS,
         REQUIRED_COPILOT_LIFECYCLE_HOOKS,
-        SPANNERCG_IGNORE_FILE_RE,
-        TOOL_HOOK_EVENTS,
-        UNSCOPED_MATCHERS,
-        WINDOWS_ONLY_SHELL_TOKENS,
-        find_claude_hook_hygiene_violations,
         find_entire_guide_hygiene_violations,
         find_large_unignored_data_files,
         find_large_unignored_docs,
@@ -56,35 +39,16 @@ try:
         parse_ignore_patterns,
     )
 except ModuleNotFoundError:
-    from agent_hook_hygiene_test import (
-        AgentHookHygieneMixin,
-        MAX_NON_CLAUDE_HOOK_TIMEOUT,
-        MAX_TOOL_HOOK_TIMEOUT,
-        MISSING_CLI_WARNING_MARKERS,
-        find_hook_hygiene_violations,
-    )
+    from agent_hook_hygiene_test import AgentHookHygieneMixin
+    from agent_ignore_hygiene_test import AgentIgnoreHygieneMixin
     from agent_navigation_hygiene_support import (
-        CLAUDE_EDIT_MATCHER_TOKENS,
-        DATA_PAYLOAD_EXTENSIONS,
-        FORBIDDEN_AGENT_GUIDE_PHRASES,
-        FORBIDDEN_STREAM_GUIDE_PHRASES,
-        HOOK_COMMAND_KEYS,
         HYGIENE_PRUNED_DIRS,
         HYGIENE_SCAN_DIRS,
         LOCKFILE_NAMES,
-        MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
-        MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
-        MAX_CLAUDE_SESSION_START_TIMEOUT,
         MAX_UNIGNORED_DATA_PAYLOAD_BYTES,
         MAX_UNIGNORED_DOCS_BYTES,
         MAX_UNIGNORED_DOCS_DIR_BYTES,
-        REQUIRED_CLAUDE_LIFECYCLE_HOOKS,
         REQUIRED_COPILOT_LIFECYCLE_HOOKS,
-        SPANNERCG_IGNORE_FILE_RE,
-        TOOL_HOOK_EVENTS,
-        UNSCOPED_MATCHERS,
-        WINDOWS_ONLY_SHELL_TOKENS,
-        find_claude_hook_hygiene_violations,
         find_entire_guide_hygiene_violations,
         find_large_unignored_data_files,
         find_large_unignored_docs,
@@ -149,16 +113,26 @@ REQUIRED_IGNORE_ENTRIES = (
     "artifacts/**/*.schema.json",
     "supply-chain/approved-graph.toml",
     ".config/windows-shard-weights.json",
+    ".config/macos-shard-weights.json",
     "docs/prototypes/**",
     ".opencode/**",
     ".pi/**",
     "docs/m8/audit-wire-evidence/*.log",
     "docs/m8/audit-wire-evidence/*.exit",
     ".github/badges/**",
+    "docs/m4/approved-wire-table.md",
+    "docs/m7/candidate-wire-table.md",
+    "docs/m7/m8-wire-dossier.md",
+    "scripts/file-size-ratchet-baseline.json",
+    "scripts/wildcard-ratchet-baseline.json",
 )
 
 
-class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
+class AgentNavigationHygieneTest(
+    AgentHookHygieneMixin,
+    AgentIgnoreHygieneMixin,
+    unittest.TestCase,
+):
     def test_tracked_hook_configs_have_no_unscoped_tool_hooks(self) -> None:
         for rel_path, full_path in TRACKED_HOOK_FILES:
             with self.subTest(hook_config=rel_path):
@@ -381,12 +355,18 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             "infra/pulumi/package-lock.json",
             "infra/pulumi/policy/package-lock.json",
             ".config/windows-shard-weights.json",
+            ".config/macos-shard-weights.json",
             "docs/prototypes/app.js",
             ".opencode/plugin/entire.ts",
             ".pi/extensions/entire/index.ts",
             "docs/m8/audit-wire-evidence/matrix.log",
             "docs/m8/audit-wire-evidence/matrix.exit",
             ".github/badges/coverage.svg",
+            "docs/m4/approved-wire-table.md",
+            "docs/m7/candidate-wire-table.md",
+            "docs/m7/m8-wire-dossier.md",
+            "scripts/file-size-ratchet-baseline.json",
+            "scripts/wildcard-ratchet-baseline.json",
         )
         for rel_path in expected_ignored_paths:
             with self.subTest(ignored_path=rel_path):
@@ -397,7 +377,8 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
 
         expected_searchable_paths = (
             "docs/m9/corpus_tool.py",
-            "docs/m4/approved-wire-table.md",
+            "docs/m4/wire_table_data.py",
+            "docs/m4/gen_wire_table.py",
             "docs/m8/independent_reader.py",
             "artifacts/independent-acceptance/README.md",
             "scripts/automation/run_tests.py",
@@ -414,6 +395,110 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                     is_ignored_by_patterns(rel_path, patterns),
                     f"expected {rel_path!r} to remain searchable by default",
                 )
+
+    def test_ripgrep_scoped_subdir_searches_match_root_ignore_rules(self) -> None:
+        rg_bin = shutil.which("rg")
+        if rg_bin is None:
+            self.skipTest("ripgrep (rg) is not installed on PATH")
+
+        def run_rg_files(*args: str) -> set[str]:
+            proc = subprocess.run(
+                [rg_bin, "--files", *args],
+                cwd=ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return {
+                line.replace("\\", "/")
+                for line in proc.stdout.splitlines()
+                if line.strip()
+            }
+
+        root_files = run_rg_files()
+        for subdir in ("docs", "crates", "crates/pqvcs-kernel", "scripts"):
+            with self.subTest(subdir=subdir):
+                prefix = f"{subdir}/"
+                expected_subset = {path for path in root_files if path.startswith(prefix)}
+                actual_subset = run_rg_files(subdir)
+                leaked = sorted(actual_subset - expected_subset)
+                missing = sorted(expected_subset - actual_subset)
+                self.assertEqual(
+                    leaked,
+                    [],
+                    f"`rg --files {subdir}` leaked {len(leaked)} root-ignored file(s): {leaked[:10]}",
+                )
+                self.assertEqual(
+                    missing,
+                    [],
+                    f"`rg --files {subdir}` missed {len(missing)} root-searchable file(s): {missing[:10]}",
+                )
+
+        # `.github` is a hidden directory so default root `rg --files` skips it; compare against
+        # `rg --files --hidden` (excluding nested dotfiles like `.ignore`) and verify badges stay hidden.
+        root_hidden_files = run_rg_files("--hidden")
+        expected_github = {
+            path
+            for path in root_hidden_files
+            if path.startswith(".github/")
+            and not any(part.startswith(".") for part in path.split("/")[1:])
+        }
+        actual_github = run_rg_files(".github")
+        self.assertEqual(
+            sorted(actual_github - expected_github),
+            [],
+            f"`rg --files .github` leaked root-ignored file(s): {sorted(actual_github - expected_github)[:10]}",
+        )
+        self.assertEqual(
+            sorted(expected_github - actual_github),
+            [],
+            f"`rg --files .github` missed expected file(s): {sorted(expected_github - actual_github)[:10]}",
+        )
+        self.assertEqual(
+            [path for path in sorted(actual_github) if path.startswith(".github/badges/")],
+            [],
+            "`rg --files .github` must not return files under .github/badges/",
+        )
+
+        # Verify excluded generated docs and ratchet baseline are absent from root and scoped runs.
+        docs_files = run_rg_files("docs")
+        scripts_files = run_rg_files("scripts")
+        crates_files = run_rg_files("crates")
+        kernel_files = run_rg_files("crates/pqvcs-kernel")
+
+        for excluded in (
+            "docs/m4/approved-wire-table.md",
+            "docs/m7/candidate-wire-table.md",
+            "docs/m7/m8-wire-dossier.md",
+        ):
+            self.assertNotIn(excluded, root_files)
+            self.assertNotIn(excluded, docs_files)
+
+        for excluded in (
+            "scripts/file-size-ratchet-baseline.json",
+            "scripts/wildcard-ratchet-baseline.json",
+        ):
+            self.assertNotIn(excluded, root_files)
+            self.assertNotIn(excluded, scripts_files)
+
+        # Verify hand-authored generator scripts remain searchable.
+        for searchable in (
+            "docs/m4/wire_table_data.py",
+            "docs/m4/gen_wire_table.py",
+            "docs/m9/corpus_tool.py",
+        ):
+            self.assertIn(searchable, root_files)
+            self.assertIn(searchable, docs_files)
+
+        # Verify zero vector files leak from crates/ or crates/pqvcs-kernel/.
+        self.assertEqual(
+            [p for p in sorted(crates_files) if p.startswith("crates/pqvcs-kernel/vectors/")],
+            [],
+        )
+        self.assertEqual(
+            [p for p in sorted(kernel_files) if p.startswith("crates/pqvcs-kernel/vectors/")],
+            [],
+        )
 
     def test_ignore_and_spannercgignore_exclude_prototypes_and_vendored_plugins(self) -> None:
         excluded_non_product_js_ts = (
@@ -679,42 +764,6 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                 [],
             )
 
-    def test_large_unignored_docs_dirs_flags_aggregate_subtree_bloat(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_root = Path(tmp)
-            chunk_size = 150 * 1024
-            self.assertLess(chunk_size, MAX_UNIGNORED_DOCS_BYTES)
-            file_paths = (
-                "docs/static-site/part-1.js",
-                "docs/static-site/part-2.js",
-                "docs/static-site/part-3.html",
-                "docs/static-site/part-4.css",
-                "docs/static-site/nested/part-5.js",
-            )
-            for rel in file_paths:
-                target = tmp_root / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(b"x" * chunk_size)
-
-            small_doc = tmp_root / "docs" / "guides" / "intro.md"
-            small_doc.parent.mkdir(parents=True, exist_ok=True)
-            small_doc.write_bytes(b"a" * (10 * 1024))
-
-            # Per-file check alone allows every file under 200 KiB.
-            self.assertEqual(find_large_unignored_docs(tmp_root, []), [])
-
-            # Directory-level aggregate cap catches the 750 KiB subtree.
-            self.assertEqual(
-                find_large_unignored_docs_dirs(tmp_root, []),
-                [("docs/static-site", len(file_paths) * chunk_size)],
-            )
-
-            # Ignoring the subtree clears the violation.
-            self.assertEqual(
-                find_large_unignored_docs_dirs(tmp_root, ["docs/static-site/**"]),
-                [],
-            )
-
     def test_entire_guides_are_capability_gated_and_allow_session_retirement(self) -> None:
         guide_texts = {
             rel_path: path.read_text(encoding="utf-8")
@@ -723,6 +772,8 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
         guide_texts[".entire/agent-guide.md"] = ENTIRE_AGENT_GUIDE_PATH.read_text(encoding="utf-8")
         violations = find_entire_guide_hygiene_violations(guide_texts)
         self.assertEqual(violations, [], "\n".join(violations))
+        self.assertIn(".entire/agent-guide.md", guide_texts["AGENTS.md"])
+        self.assertIn(".entire/stream-guide.md", guide_texts["AGENTS.md"])
 
     def test_entire_guide_hygiene_detector_catches_regressions(self) -> None:
         synthetic_regressions = (
@@ -768,6 +819,40 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                     "AGENTS.md": "Run entire stream list when helpful.",
                 },
             ),
+            (
+                "AGENTS.md eager agent-guide include",
+                {
+                    "AGENTS.md": (
+                        "If `entire` is on PATH, read .entire/agent-guide.md; retire on failure.\n"
+                        "@.entire/agent-guide.md\n"
+                    ),
+                },
+            ),
+            (
+                "AGENTS.md eager stream-guide include",
+                {
+                    "AGENTS.md": (
+                        "If `entire` is on PATH, check live stream; retire on failure.\n"
+                        "@.entire/stream-guide.md\n"
+                    ),
+                },
+            ),
+            (
+                "CLAUDE.md eager agent-guide include",
+                {
+                    "CLAUDE.md": (
+                        "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n@.entire/agent-guide.md\n"
+                    ),
+                },
+            ),
+            (
+                "CLAUDE.md eager stream-guide include",
+                {
+                    "CLAUDE.md": (
+                        "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n@.entire/stream-guide.md\n"
+                    ),
+                },
+            ),
         )
         for label, guide_texts in synthetic_regressions:
             with self.subTest(regression=label):
@@ -777,9 +862,13 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
         self.assertEqual(
             find_entire_guide_hygiene_violations(
                 {
+                    "AGENTS.md": (
+                        "Read .entire/agent-guide.md only when `entire` is on PATH.\n"
+                        "Retire checks on failure. The whole guide: .entire/stream-guide.md\n"
+                    ),
                     "CLAUDE.md": (
                         "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md) for all repository workflow rules."
-                    )
+                    ),
                 }
             ),
             [],

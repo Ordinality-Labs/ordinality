@@ -26,9 +26,7 @@ use super::drift::{
 use super::mapping::Mapping;
 use super::objects::{parse_tree, CatFile, GitTreeEntry};
 use super::refs::{self, GitState};
-use super::{
-    git_unavailable_error, GitUnavailablePolicy, MAX_GIT_CONFIG_BYTES, MAX_SHALLOW_FILE_BYTES,
-};
+use super::{git_unavailable_error, GitUnavailablePolicy, MAX_SHALLOW_FILE_BYTES};
 use crate::bridge_context::{set_mapping_or_sync_point, BridgeContextGitExt};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
@@ -561,7 +559,7 @@ use move_checkout::checkout_head_move;
 
 #[doc(hidden)]
 pub mod import_tree;
-use import_tree::flatten_tree;
+use import_tree::prune_stale_special_records;
 
 fn latest_revisions(
     object_store: &dyn ObjectStore,
@@ -788,17 +786,7 @@ pub fn filter_wc_state(
     {
         return Ok(None);
     }
-    let mut flat = BTreeMap::new();
-    flatten_tree(object_store, tree, b"", &mut flat)?;
-    let before = state.records.len();
-    state.records.retain(|path, record| {
-        if is_special_path_state(&record.state) {
-            flat.get(path) == record.state.entry().as_ref()
-        } else {
-            true
-        }
-    });
-    if state.records.len() != before {
+    if prune_stale_special_records(object_store, tree, &mut state)? {
         state.set_base_tree(None, 0);
         return Ok(Some(state));
     }
@@ -1314,6 +1302,7 @@ fn stage_import_impl(
             git_dirs,
             bridge.object_format,
             publish.is_some(),
+            ctx.as_deref().and_then(BridgeContextGitExt::config),
             mapping.as_ref(),
             effective_sync,
         ) {

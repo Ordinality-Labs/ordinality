@@ -11,6 +11,8 @@ mod create;
 mod lifecycle;
 mod proof;
 mod render;
+#[cfg(test)]
+mod render_tests;
 mod stack;
 mod stack_merge;
 #[cfg(test)]
@@ -135,6 +137,15 @@ pub struct PrCheckArgs {
     /// Override the Git remote name used when resolving the default trunk branch.
     #[arg(long, value_name = "REMOTE")]
     pub remote: Option<String>,
+    /// Fail readiness (`blocked`) if any human signer or agent delegator in `base..head` is untrusted or revoked.
+    #[arg(long)]
+    pub require_trusted: bool,
+    /// Fail readiness (`blocked`) if any human signer or agent delegator in `base..head` is revoked.
+    #[arg(long)]
+    pub fail_on_revoked: bool,
+    /// Evaluate only the repository-local trust store without loading the user-global key store.
+    #[arg(long)]
+    pub local_trust_only: bool,
 }
 
 /// Shared forge override flags for self-hosted GitHub Enterprise / GitLab instances.
@@ -429,6 +440,14 @@ fn list(args: &PrListArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
+    view_with_command_name(args, ctx, "pr view")
+}
+
+pub(super) fn view_with_command_name(
+    args: &PrViewArgs,
+    ctx: &RunContext,
+    command_name: &str,
+) -> Result<(), CliError> {
     validate_pr_number(args.number)?;
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
@@ -464,7 +483,7 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
         if let Some(ref feedback) = reviews {
             fields.extend(comments::reviews_json_fields(feedback, args.unresolved));
         }
-        ctx.print_stdout(&json::success("pr view", Json::Object(fields)))
+        ctx.print_stdout(&json::success(command_name, Json::Object(fields)))
     } else {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -527,7 +546,7 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         if let Some(ref feedback) = reviews {
             let _ = writeln!(out);
-            comments::append_reviews_human(&mut out, feedback, args.unresolved);
+            comments::append_reviews_human(&mut out, feedback, args.unresolved, style);
         }
         if let Some(ref patch) = diff
             && !patch.is_empty()

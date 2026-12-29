@@ -1,0 +1,30 @@
+// build.mjs prepends the gzip-compressed data map to this module.
+const redirects = {
+  '/Home.html': '/', '/HowItWorks.html': '/how-it-works/', '/TryIt.html': '/try/'
+};
+
+export default {
+  fetch(request) {
+    const { pathname, search } = new URL(request.url);
+    const headers = new Headers({
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer'
+    });
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      headers.set('Allow', 'GET, HEAD');
+      return new Response(null, { status: 405, headers });
+    }
+    if (Object.hasOwn(redirects, pathname) || Object.hasOwn(data, pathname + '/')) {
+      headers.set('Location', (redirects[pathname] ?? pathname + '/') + search);
+      return new Response(null, { status: 308, headers });
+    }
+    const head = request.method === 'HEAD';
+    const found = pathname !== '/404.html' && Object.hasOwn(data, pathname);
+    const [type, payload] = found ? data[pathname] : data['/404.html'];
+    headers.set('Content-Type', type);
+    headers.set('Cache-Control', 'no-cache');
+    const body = head ? null : new Response(Uint8Array.from(atob(payload), ch => ch.charCodeAt(0)))
+      .body.pipeThrough(new DecompressionStream('gzip'));
+    return new Response(body, { status: found ? 200 : 404, headers });
+  }
+};

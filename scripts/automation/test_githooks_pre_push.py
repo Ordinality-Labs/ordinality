@@ -11,6 +11,7 @@ from pathlib import Path
 try:
     from scripts.automation.githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
     from scripts.automation.githooks_parallel_test import ParallelPrePushHooksMixin
+    from scripts.automation.githooks_visual_tools_test import PrePushVisualToolsHooksMixin
     from scripts.automation.githooks_test_support import (
         BAD_EMAIL,
         BAD_LINUX_HOME,
@@ -32,6 +33,7 @@ try:
 except ModuleNotFoundError:
     from githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
     from githooks_parallel_test import ParallelPrePushHooksMixin
+    from githooks_visual_tools_test import PrePushVisualToolsHooksMixin
     from githooks_test_support import (
         BAD_EMAIL,
         BAD_LINUX_HOME,
@@ -55,6 +57,7 @@ except ModuleNotFoundError:
 class PrePushHooksTest(
     PrePushBinaryReplayHooksMixin,
     ParallelPrePushHooksMixin,
+    PrePushVisualToolsHooksMixin,
     GitHooksTestBase,
 ):
     def test_pre_push_classifies_the_source_path_of_a_rename_for_an_existing_ref(self):
@@ -266,7 +269,7 @@ class PrePushHooksTest(
         self.assertEqual(check_log.read_text(encoding="utf-8").strip(), "ran")
 
     def test_pre_push_fail_open_runs_python_checks_and_check_sh(self):
-        self.init_hook_repo(real_m8_lab=True)
+        self.init_hook_repo()
         bin_dir = self.tmp_root / "failopen_bin"
         bin_dir.mkdir()
         write_executable(
@@ -376,7 +379,7 @@ class PrePushHooksTest(
         assert_targeted(wf_ref, 2, check_no_m8=True)
 
     def test_pre_push_advances_base_for_rebased_and_merged_docs_branch(self):
-        base_sha = self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_automation_runner=True)
+        base_sha = self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         write_executable(
             bin_dir / "pwsh",
@@ -513,7 +516,7 @@ class PrePushHooksTest(
         self.assertIn("FAILED [pre-push]: privacy and hygiene guard", leak_res.stderr)
 
     def test_pre_push_merge_conflict_edit_runs_matching_checks_and_excludes_unrelated_main_crates(self):
-        self.init_hook_repo(real_action_pins=True)
+        self.init_hook_repo()
         write_executable(
             self.repo / "scripts" / "check.sh",
             "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$HOOK_TEST_CHECK_LOG\"\n",
@@ -584,7 +587,7 @@ class PrePushHooksTest(
         self.assertNotIn("crate-b", check_args)
 
     def test_pre_push_handles_branch_reset_to_origin_main_without_fail_open(self):
-        self.init_hook_repo(cargo_env_fails=True, real_privacy_guard=True, real_naming_guard=True)
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         write_executable(
             bin_dir / "pwsh",
@@ -781,7 +784,7 @@ class PrePushHooksTest(
         )
         push_stdin = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
 
-        # 1. With cargo-nextest on PATH, runs fmt, check, clippy, nextest; skips Pulumi and check.sh.
+        # 1. With cargo-nextest on PATH, runs fmt, clippy, nextest (no redundant cargo check); skips Pulumi and check.sh.
         res_nextest = self.run_hook(".githooks/pre-push", env, push_stdin, "origin")
         self.assertEqual(res_nextest.returncode, 0, res_nextest.stdout + res_nextest.stderr)
         self.assertFalse(npm_log.exists())
@@ -790,7 +793,6 @@ class PrePushHooksTest(
             cargo_log.read_text(encoding="utf-8").splitlines(),
             [
                 "fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check",
-                "check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
                 "clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings",
                 "nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
             ],
@@ -810,7 +812,6 @@ class PrePushHooksTest(
             cargo_log_fallback.read_text(encoding="utf-8").splitlines(),
             [
                 "fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check",
-                "check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
                 "clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings",
                 "test --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
             ],
@@ -875,7 +876,7 @@ class PrePushHooksTest(
         self.assertIn("npm ci", res_no_npm.stderr)
 
     def test_pre_push_full_prepush_mixed_fail_open_and_core_only_standalone_packages(self):
-        self.init_hook_repo(real_m8_lab=True)
+        self.init_hook_repo()
         setup_standalone_packages(self.repo, include_workspace=True, include_check_sh=True)
         base_sha = git(self.repo, "rev-parse", "HEAD")
 
@@ -907,7 +908,7 @@ class PrePushHooksTest(
         res_full = self.run_hook(".githooks/pre-push", dict(env, ORD_FULL_PREPUSH="1"), f"refs/heads/main {core_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_full.returncode, 0, res_full.stdout + res_full.stderr)
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 4)
-        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 4)
+        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 3)
         self.assertIn("ORD_FULL_PREPUSH=1", res_full.stdout)
         self.assertTrue(check_log.exists())
 
@@ -923,7 +924,7 @@ class PrePushHooksTest(
         res_sidecar_full = self.run_hook(".githooks/pre-push", dict(env, ORD_FULL_PREPUSH="1"), f"refs/heads/main {sidecar_sha} refs/heads/main {core_sha}\n", "origin")
         self.assertEqual(res_sidecar_full.returncode, 0, res_sidecar_full.stdout + res_sidecar_full.stderr)
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 4)
-        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 4)
+        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 3)
         self.assertFalse(check_log.exists())
 
         # 4. Mixed push (core + sidecar + Pulumi) runs all three.
@@ -937,7 +938,7 @@ class PrePushHooksTest(
         res_mixed = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {mixed_sha} refs/heads/main {base_sha}\n", "origin")
         self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 4)
-        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 4)
+        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 3)
         self.assertIn("--package pqvcs-cli", check_log.read_text(encoding="utf-8"))
 
         # 5. Fail-open (empty stdin) runs Pulumi, Sentry sidecar, and check.sh.
@@ -947,7 +948,7 @@ class PrePushHooksTest(
         res_fail_open = self.run_hook(".githooks/pre-push", env, "", "origin")
         self.assertEqual(res_fail_open.returncode, 0, res_fail_open.stdout + res_fail_open.stderr)
         self.assertEqual(len(npm_log.read_text(encoding="utf-8").splitlines()), 4)
-        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 4)
+        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 3)
         self.assertTrue(check_log.exists())
 
     def test_pre_push_mixed_crate_fixture_and_global_workspace_fallback(self):

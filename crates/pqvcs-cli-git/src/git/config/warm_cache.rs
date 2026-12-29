@@ -35,7 +35,9 @@ impl CachedBinaryHint {
 
 /// Config-only warm-cache lookup for read-only working-copy rules: validates
 /// config inputs and executable-selection environment without statting the Git
-/// binary or constructing a [`Git`] handle.
+/// binary or constructing a [`Git`] handle on the verbatim fast path, falling
+/// back to resolved-executable identity verification when only `PATH` or
+/// `PATHEXT` differs.
 pub(crate) fn read_cached_config_after_dot_git_check(
     repo: &Repo,
     dirs: &ResolvedGitDirs,
@@ -44,7 +46,9 @@ pub(crate) fn read_cached_config_after_dot_git_check(
     let Some(cache) = read_cache(&cache_path) else {
         return Ok(None);
     };
-    if !executable_env_matches(&cache) || !config_env_and_files_match(&cache, &dirs.git_dir) {
+    let env_ok =
+        executable_env_matches(&cache) || resolved_executable_matches_cache(&cache).is_some();
+    if !env_ok || !config_env_and_files_match(&cache, &dirs.git_dir) {
         return Ok(None);
     }
     super::super::colocate::validate_supported_layout(&cache.config)?;
@@ -57,8 +61,11 @@ pub(crate) fn read_cached_config_after_dot_git_check(
 
 /// Validates a warm `config-cache` directly against `cache.binary.path` and
 /// the recorded executable-selection environment without calling
-/// `binary::selected_executable()`. On a hit, seeds both `VERIFIED_VERSIONS`
-/// and `SELECTED_EXECUTABLES` and returns `(Git, GitConfig)`.
+/// `binary::selected_executable()` on the verbatim fast path. When only `PATH`
+/// or `PATHEXT` differs while `ORD_GIT` and `MSYSTEM` match, resolves the
+/// active executable via `binary::selected_executable()` and accepts the cache
+/// if its [`FileKey`] still matches `cache.binary`. On a hit, seeds both
+/// `VERIFIED_VERSIONS` and `SELECTED_EXECUTABLES` and returns `(Git, GitConfig)`.
 pub(super) fn validate_warm_cache(
     root: &Path,
     cache_path: &Path,
@@ -68,10 +75,14 @@ pub(super) fn validate_warm_cache(
     let Some(cache) = read_cache(cache_path) else {
         return Ok(None);
     };
-    if !executable_env_matches(&cache) {
-        return Ok(None);
-    }
-    let Ok(binary) = stat_key(&cache.binary.path) else {
+    let binary = if executable_env_matches(&cache) {
+        let Ok(binary) = stat_key(&cache.binary.path) else {
+            return Ok(None);
+        };
+        binary
+    } else if let Some(binary) = resolved_executable_matches_cache(&cache) {
+        binary
+    } else {
         return Ok(None);
     };
     let resolved_dirs;
@@ -82,7 +93,7 @@ pub(super) fn validate_warm_cache(
             resolved_dirs.0.as_path()
         }
     };
-    if !cache_key_matches(&cache, &binary, git_dir) {
+    if !config_inputs_match(&cache, &binary, git_dir) {
         return Ok(None);
     }
     let Some(git) = (match dirs {
@@ -142,6 +153,25 @@ fn executable_env_matches(cache: &Cache) -> bool {
         && cache.msystem == env_bytes("MSYSTEM")
 }
 
+/// Whether the strict executable-selection environment variables (`ORD_GIT`
+/// and `MSYSTEM`) still match the values recorded in `cache`.
+fn strict_executable_env_matches(cache: &Cache) -> bool {
+    cache.ord_git == super::super::binary::effective_ord_git_bytes()
+        && cache.msystem == env_bytes("MSYSTEM")
+}
+
+/// Resolves the currently active Git executable via filesystem metadata only
+/// and returns its [`FileKey`] when `ORD_GIT` and `MSYSTEM` match `cache` and
+/// the resolved binary still matches `cache.binary`.
+fn resolved_executable_matches_cache(cache: &Cache) -> Option<FileKey> {
+    if !strict_executable_env_matches(cache) {
+        return None;
+    }
+    let exe = super::super::binary::selected_executable()?;
+    let binary = stat_key(&exe).ok()?;
+    (binary == cache.binary).then_some(binary)
+}
+
 /// Whether the recorded `git_dir`, configuration files/candidates, and
 /// configuration-selection environment variables still match `cache`.
 fn config_env_and_files_match(cache: &Cache, git_dir: &Path) -> bool {
@@ -173,5 +203,7 @@ fn config_inputs_match(cache: &Cache, binary: &FileKey, git_dir: &Path) -> bool 
 /// Whether the non-version parts of a cache key still match the filesystem
 /// and the environment that chooses Git's executable and configuration files.
 pub(super) fn cache_key_matches(cache: &Cache, binary: &FileKey, git_dir: &Path) -> bool {
-    executable_env_matches(cache) && config_inputs_match(cache, binary, git_dir)
+    let env_ok =
+        executable_env_matches(cache) || resolved_executable_matches_cache(cache).is_some();
+    env_ok && config_inputs_match(cache, binary, git_dir)
 }

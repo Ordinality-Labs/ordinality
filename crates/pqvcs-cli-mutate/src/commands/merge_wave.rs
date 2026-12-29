@@ -5,8 +5,10 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_keystore::KeyStore;
 
 use super::dry_run::run_dry_run;
+use super::editor;
 use super::integrate::{
     after_snapshot, dedup_preserving_order, ensure_no_existing_conflicts, load_change,
     load_current_view, merge_base_tree, rev_prefix,
@@ -56,45 +58,101 @@ where
     F: Fn(&Repo, &OpIndex) -> Result<RehearsalWaveMerge, CliError>,
 {
     if args.dry_run {
-        return run_dry_run(ctx, args.force, "ord merge", |state| {
-            let wave = verify(state.repo, state.idx)?;
-            let view = state.effective_view()?;
-            let plan = compute_wave_merge(
-                state.repo,
-                state.overlay,
-                state.idx,
-                &view,
-                &wave,
-                args.message.as_deref(),
-                true,
-            )?;
-            render_merge_dry_run(ctx, state.overlay, plan)
-        });
+        return merge_rehearsal_wave_dry_run(args, ctx, verify);
+    }
+    let key_store = crate::keys::device_key_store()?;
+    merge_rehearsal_wave_with_terminal(args, ctx, &key_store, ctx.stdin_is_interactive(), verify)
+}
+
+/// Test-only entrypoint allowing integration tests to exercise interactive TTY
+/// prompting for rehearsal wave merges deterministically without allocating a
+/// platform PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn merge_rehearsal_wave_with_terminal_for_test<F>(
+    args: &MergeArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+    verify: F,
+) -> Result<(), CliError>
+where
+    F: Fn(&Repo, &OpIndex) -> Result<RehearsalWaveMerge, CliError>,
+{
+    merge_rehearsal_wave_with_terminal(args, ctx, key_store, is_terminal, verify)
+}
+
+fn merge_rehearsal_wave_dry_run<F>(
+    args: &MergeArgs,
+    ctx: &RunContext,
+    verify: F,
+) -> Result<(), CliError>
+where
+    F: Fn(&Repo, &OpIndex) -> Result<RehearsalWaveMerge, CliError>,
+{
+    run_dry_run(ctx, args.force, "ord merge", |state| {
+        let wave = verify(state.repo, state.idx)?;
+        let view = state.effective_view()?;
+        let plan = compute_wave_merge(
+            state.repo,
+            state.overlay,
+            state.idx,
+            &view,
+            &wave,
+            args.message.as_deref(),
+            true,
+        )?;
+        render_merge_dry_run(ctx, state.overlay, plan)
+    })
+}
+
+fn merge_rehearsal_wave_with_terminal<F>(
+    args: &MergeArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+    verify: F,
+) -> Result<(), CliError>
+where
+    F: Fn(&Repo, &OpIndex) -> Result<RehearsalWaveMerge, CliError>,
+{
+    if args.dry_run {
+        return merge_rehearsal_wave_dry_run(args, ctx, verify);
     }
 
-    let key_store = crate::keys::device_key_store()?;
+    let message = if args.message.is_none() && ctx.is_interactive(is_terminal) && !ctx.is_json() {
+        let (editor_spec, template) = {
+            let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
+            refuse_git_in_progress(&repo, args.force)?;
+            let idx = super::open_index_read_only(&repo)?;
+            let wave = verify(&repo, &idx)?;
+            let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+            let view = verify_active_base_with_scan(&repo, &overlay, &idx, &wave.base_rev)?;
+            let template = prepare_wave_merge_prompt(&repo, &overlay, &view, &wave)?;
+            (editor::resolve_editor_for_repo(&repo)?, template)
+        };
+        // `repo` and its read lock are dropped before spawning the editor.
+        Some(editor::prompt_message_with(&editor_spec, &template)?)
+    } else {
+        args.message.clone()
+    };
+
     let repo = ctx.open_repo(LockMode::Write)?;
     super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
 
-    // Verify rehearsal pins and active workspace base BEFORE `super::prepare`
-    // so any drift error leaves the repository completely untouched.
+    // Re-verify rehearsal pins and active workspace base BEFORE `super::prepare`
+    // so any drift error (including drift while `$EDITOR` was open) leaves the
+    // repository completely untouched.
     let initial_wave = verify(&repo, &idx)?;
     {
         let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-        let view = load_current_view(&overlay, &idx)?;
-        verify_active_base(&repo, &overlay, &view, &initial_wave.base_rev)?;
-        if idx.current_view().is_some() {
-            let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-            if let Some((sim_view, _)) = scan.changed {
-                verify_active_base(&repo, &overlay, &sim_view, &initial_wave.base_rev)?;
-            }
-        }
+        let _ = verify_active_base_with_scan(&repo, &overlay, &idx, &initial_wave.base_rev)?;
     }
 
     let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+        LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
@@ -103,15 +161,7 @@ where
         let wave = verify(&repo, &idx)?;
         let view = load_current_view(repo.store(), &idx)?;
         repo.with_store_batch(|batch| {
-            compute_wave_merge(
-                &repo,
-                batch,
-                &idx,
-                &view,
-                &wave,
-                args.message.as_deref(),
-                false,
-            )
+            compute_wave_merge(&repo, batch, &idx, &view, &wave, message.as_deref(), false)
         })
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
@@ -126,6 +176,70 @@ where
         &mut bridge,
         ctx.is_json(),
     )
+}
+
+fn verify_active_base_with_scan(
+    repo: &Repo,
+    overlay: &ScanOverlayStore<'_>,
+    idx: &OpIndex,
+    expected_base: &ObjectId,
+) -> Result<View, CliError> {
+    let view = load_current_view(overlay, idx)?;
+    verify_active_base(repo, overlay, &view, expected_base)?;
+    if idx.current_view().is_some() {
+        let scan = scan_revision_with_store(repo, idx, &[], overlay)?;
+        if let Some((sim_view, _)) = scan.changed {
+            verify_active_base(repo, overlay, &sim_view, expected_base)?;
+        }
+    }
+    Ok(view)
+}
+
+fn prepare_wave_merge_prompt(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    view: &View,
+    wave: &RehearsalWaveMerge,
+) -> Result<String, CliError> {
+    let active_wc = repo.workspace_working_copy(view)?;
+    let actual_base_tree = load_change(store, &wave.base_rev)?.tree;
+    if actual_base_tree != wave.base_tree {
+        return Err(CliError::Rehearse(format!(
+            "refusing stale rehearsal: base '{}' tree digest mismatch (pinned '{}', local '{}')",
+            wave.base_rev.render(),
+            wave.base_tree.render(),
+            actual_base_tree.render(),
+        )));
+    }
+
+    let mut raw_parents = Vec::with_capacity(wave.member_revs.len().saturating_add(1));
+    raw_parents.push(wave.base_rev.clone());
+    raw_parents.extend(wave.member_revs.iter().cloned());
+    let parents = dedup_preserving_order(raw_parents);
+
+    let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
+    for parent_id in &parents {
+        let change = load_change(store, parent_id)?;
+        ensure_no_existing_conflicts(&mut cache, parent_id, &change, active_wc, "merge")?;
+    }
+
+    let mut out = format!(
+        "\n# Please enter the description for this merge. Lines starting\n\
+         # with '#' will be ignored, and an empty message aborts the merge.\n#\n\
+         # Landing rehearsal wave {}:\n\
+         # Merging parents:\n",
+        wave.wave
+    );
+    for parent_id in &parents {
+        let change = load_change(store, parent_id)?;
+        let change_prefix: String = change.id.render().chars().take(8).collect();
+        out.push_str(&format!(
+            "#   {} ({change_prefix})\n",
+            rev_prefix(parent_id)
+        ));
+    }
+    Ok(out)
 }
 
 fn verify_active_base(
@@ -177,6 +291,7 @@ fn compute_wave_merge(
     let parents = dedup_preserving_order(raw_parents);
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     for parent_id in &parents {
         let change = load_change(store, parent_id)?;
         ensure_no_existing_conflicts(&mut cache, parent_id, &change, active_wc, "merge")?;
@@ -284,6 +399,10 @@ fn compute_wave_merge(
         summary.push_str(&escape(&description));
     }
     summary.push('\n');
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(MergeOutcomePlan::Apply {
         old_wc_tree: wc_change.tree,

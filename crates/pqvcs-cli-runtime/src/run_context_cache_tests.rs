@@ -157,3 +157,133 @@ fn lazy_loads_caches_and_invalidates_layered_preferences() {
         Some("9")
     );
 }
+
+#[test]
+fn key_store_guardrail_rejects_platform_default_without_override() {
+    RunContext::forbid_platform_default_key_store_for_test();
+
+    let mut env = crate::env::EnvGuard::new();
+    env.remove("ORD_KEY_DIR");
+    env.remove("PQVCS_KEY_DIR");
+    env.set("HOME", "/tmp/ord-fake-home");
+    env.remove("XDG_DATA_HOME");
+    env.set("LOCALAPPDATA", "/tmp/ord-fake-localappdata");
+
+    let unisolated = RunContext::without_directory(crate::term::Presentation::plain());
+    let err = unisolated
+        .key_store()
+        .expect_err("platform default fallback must fail fast under test guardrail");
+    assert!(
+        err.to_string()
+            .contains("platform default device key directory"),
+        "{err}"
+    );
+
+    let isolated = unisolated
+        .clone()
+        .with_key_store_dir("/tmp/ord-explicit-keys");
+    assert_eq!(
+        isolated.key_store().unwrap().dir(),
+        std::path::Path::new("/tmp/ord-explicit-keys")
+    );
+
+    env.set("ORD_KEY_DIR", "/tmp/ord-env-keys");
+    assert_eq!(
+        unisolated.key_store().unwrap().dir(),
+        std::path::Path::new("/tmp/ord-env-keys")
+    );
+}
+
+#[test]
+fn verified_handoff_is_one_shot_and_second_open_falls_back_to_full_verification() {
+    let dir = TempDir::new("one-shot");
+    let repo_root = dir.0.join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    let init_repo = Repo::init(&repo_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let ord_dir = init_repo.dir().to_path_buf();
+    drop(init_repo);
+
+    let discovered = Repo::discover_repo_with_handoff(&repo_root)
+        .unwrap()
+        .expect("repo should be discovered");
+    let ctx = RunContext::resolve_from(&repo_root, &[], None)
+        .unwrap()
+        .with_verified_discovered_repo(Some(discovered));
+    assert!(ctx.has_verified_handoff());
+
+    // First open consumes the one-shot verified handoff.
+    let first = ctx.open_repo(LockMode::Read).unwrap();
+    assert_eq!(first.root(), repo_root.as_path());
+    assert!(!ctx.has_verified_handoff());
+    drop(first);
+
+    // Replace `.ord/config` with a symlink on Unix (or remove `.ord` on all
+    // platforms) and confirm the second open performs full verification.
+    #[cfg(unix)]
+    {
+        let config_path = ord_dir.join("config");
+        let external = dir.0.join("external-config");
+        fs::copy(&config_path, &external).unwrap();
+        fs::remove_file(&config_path).unwrap();
+        std::os::unix::fs::symlink(&external, &config_path).unwrap();
+
+        let err = ctx
+            .open_repo_with_mode_selector(|_| LockMode::Read)
+            .expect_err("second open must fall back to full verification and reject symlink");
+        assert!(matches!(err, CliError::Io { .. }), "{err:?}");
+    }
+
+    #[cfg(not(unix))]
+    {
+        fs::remove_dir_all(&ord_dir).unwrap();
+        let err = ctx
+            .open_repo_with_mode_selector(|_| LockMode::Read)
+            .expect_err("second open must fall back to full verification");
+        assert!(matches!(err, CliError::NoRepository), "{err:?}");
+    }
+}
+
+#[test]
+fn invalidate_repo_cache_clears_verified_handoff_and_falls_back() {
+    let dir = TempDir::new("invalidate-handoff");
+    let repo_root = dir.0.join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    let init_repo = Repo::init(&repo_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let ord_dir = init_repo.dir().to_path_buf();
+    drop(init_repo);
+
+    let discovered = Repo::discover_repo_with_handoff(&repo_root)
+        .unwrap()
+        .expect("repo should be discovered");
+    let ctx = RunContext::resolve_from(&repo_root, &[], None)
+        .unwrap()
+        .with_verified_discovered_repo(Some(discovered));
+    assert!(ctx.has_verified_handoff());
+
+    ctx.invalidate_repo_cache();
+    assert!(!ctx.has_verified_handoff());
+
+    // After invalidation, open_repo performs full discovery and verification.
+    #[cfg(unix)]
+    {
+        let config_path = ord_dir.join("config");
+        let external = dir.0.join("external-config");
+        fs::copy(&config_path, &external).unwrap();
+        fs::remove_file(&config_path).unwrap();
+        std::os::unix::fs::symlink(&external, &config_path).unwrap();
+
+        let err = ctx
+            .open_repo(LockMode::Read)
+            .expect_err("open after invalidate_repo_cache must reject symlinked config");
+        assert!(matches!(err, CliError::Io { .. }), "{err:?}");
+    }
+
+    #[cfg(not(unix))]
+    {
+        fs::remove_dir_all(&ord_dir).unwrap();
+        let err = ctx
+            .open_repo(LockMode::Read)
+            .expect_err("open after invalidate_repo_cache must detect missing .ord");
+        assert!(matches!(err, CliError::NoRepository), "{err:?}");
+    }
+}

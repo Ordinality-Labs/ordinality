@@ -13,11 +13,14 @@ deleting remote branches (strictly GET/HEAD requests only):
   returns HTTP 200
 - Automatic head branch deletion on merge (delete_branch_on_merge=true)
 - Community profile health_percentage == 100 with CODE_OF_CONDUCT.md detected
-- Latest completed main-branch workflow conclusions for check.yml, codeql.yml,
-  and repro.yml
+- Latest deciding main-branch workflow conclusions for check.yml, codeql.yml,
+  and repro.yml (runs superseded by a newer push are skipped, not treated as
+  red)
 - Remote branch count against a configurable threshold, with an optional
   read-only dry-run branch candidate report for manual maintainer sign-off
 - Open automation bot pull request backlog count against a configurable threshold
+- Active DNS MX records for contact email domains published in trust documents
+  (SUPPORT.md, deploy/appliance/README.md, LICENSE-COMMERCIAL)
 """
 
 from __future__ import annotations
@@ -31,19 +34,33 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+try:
+    from scripts.automation import site_audit, storefront_workflow_runs
+except ModuleNotFoundError:
+    import site_audit  # type: ignore[no-redef]
+    import storefront_workflow_runs  # type: ignore[no-redef]
+
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_API_URL = "https://api.github.com"
+DEFAULT_HOMEPAGE_URL = "https://ordinality.dev/"
+DEFAULT_WALKTHROUGH_URL = "https://ordinality-labs.github.io/ordinality/"
+DEFAULT_DNS_DOH_URL = "https://dns.google/resolve"
 DEFAULT_MAX_BRANCHES = 50
 DEFAULT_MAX_OPEN_BOT_PRS = 25
 DEFAULT_BOT_PR_AUTHOR = "google-labs-stitch[bot]"
 MAX_PAGINATION_PAGES = 50
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_README_PATH = REPO_ROOT / "README.md"
+DEFAULT_CONTACT_DOC_PATHS: tuple[Path, ...] = (
+    REPO_ROOT / "SUPPORT.md",
+    REPO_ROOT / "deploy" / "appliance" / "README.md",
+    REPO_ROOT / "LICENSE-COMMERCIAL",
+)
 
 EXPECTED_CURATED_TOPICS: tuple[str, ...] = (
     "rust",
@@ -55,11 +72,10 @@ EXPECTED_CURATED_TOPICS: tuple[str, ...] = (
     "local-first",
 )
 
-REQUIRED_MAIN_WORKFLOWS: tuple[str, ...] = (
-    "check.yml",
-    "codeql.yml",
-    "repro.yml",
-)
+# Main-branch workflow run badge audit, kept in its own module (file-size ratchet);
+# re-exported here so existing callers keep using storefront_audit.
+REQUIRED_MAIN_WORKFLOWS = storefront_workflow_runs.REQUIRED_MAIN_WORKFLOWS
+find_workflow_badge_drift = storefront_workflow_runs.find_workflow_badge_drift
 
 STATIC_EXCLUDED_BRANCHES: frozenset[str] = frozenset(
     {"main", "stitch/pr-assets", "gh-pages"}
@@ -106,6 +122,12 @@ NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 README_WALKTHROUGH_URL_RE = re.compile(
     r"(?:Launch hosted walkthrough|Hosted docs and interactive walkthrough):\*\*[^\n]*?\[[^\]]+\]\((https?://[^)\s]+)\)",
     re.IGNORECASE,
+)
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+CONTACT_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-/])"
+    r"([A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}))"
+    r"(?![A-Za-z0-9._%+-])"
 )
 
 
@@ -289,6 +311,110 @@ def extract_readme_walkthrough_url(readme_path: Path = DEFAULT_README_PATH) -> s
     return match.group(1).strip() if match else None
 
 
+def extract_contact_email_domains(
+    doc_paths: Sequence[Path] = DEFAULT_CONTACT_DOC_PATHS,
+) -> dict[str, tuple[str, ...]]:
+    """Extract contact email domains outside fenced code blocks from trust documents."""
+    sources_by_domain: dict[str, list[str]] = {}
+    for path in doc_paths:
+        if not path.is_file():
+            continue
+        try:
+            label = path.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+        except ValueError:
+            label = path.name
+        fence_char: str | None = None
+        fence_len = 0
+        for line in path.read_text(encoding="utf-8").splitlines():
+            fence_match = FENCE_RE.match(line)
+            if fence_match:
+                marker = fence_match.group(1)
+                if fence_char is None:
+                    fence_char, fence_len = marker[0], len(marker)
+                elif marker[0] == fence_char and len(marker) >= fence_len and not line[fence_match.end():].strip():
+                    fence_char, fence_len = None, 0
+                continue
+            if fence_char is not None:
+                continue
+            for match in CONTACT_EMAIL_RE.finditer(line):
+                domain = match.group(2).rstrip(".").lower()
+                sources = sources_by_domain.setdefault(domain, [])
+                if label not in sources:
+                    sources.append(label)
+    return {domain: tuple(sources_by_domain[domain]) for domain in sorted(sources_by_domain)}
+
+
+def check_domain_mx_records(
+    domain: str,
+    *,
+    timeout: int = 15,
+    doh_url: str = DEFAULT_DNS_DOH_URL,
+) -> tuple[bool, str]:
+    """Verify a contact email domain has active DNS MX records via read-only DoH GET."""
+    normalized = domain.strip().rstrip(".").lower()
+    if not normalized or "." not in normalized:
+        return False, f"invalid domain: {domain!r}"
+    query = urllib.parse.urlencode({"name": normalized, "type": "MX"})
+    request = urllib.request.Request(
+        f"{doh_url}?{query}",
+        headers={
+            "Accept": "application/dns-json",
+            "User-Agent": "ordinality-storefront-audit",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return False, f"DNS-over-HTTPS HTTP {exc.code}"
+    except urllib.error.URLError as exc:
+        return False, f"DNS-over-HTTPS network error: {exc.reason}"
+    except (TimeoutError, json.JSONDecodeError, ValueError) as exc:
+        return False, f"DNS-over-HTTPS response error: {exc}"
+
+    status = payload.get("Status") if isinstance(payload, dict) else None
+    if status == 3:
+        return False, "DNS NXDOMAIN (no MX records)"
+    if status != 0:
+        return False, f"DNS query returned status {status!r}"
+
+    answers = payload.get("Answer") if isinstance(payload, dict) else None
+    mx_targets: list[str] = []
+    if isinstance(answers, list):
+        for record in answers:
+            if not isinstance(record, dict) or record.get("type") != 15:
+                continue
+            data = str(record.get("data", "")).strip()
+            # RFC 7505 null MX ("0 .") explicitly signals the domain accepts no mail.
+            if data and data != "0 .":
+                mx_targets.append(data)
+    if not mx_targets:
+        return False, "no active MX records"
+    return True, f"{len(mx_targets)} MX record(s)"
+
+
+def find_contact_email_mx_drift(
+    *,
+    doc_paths: Sequence[Path] = DEFAULT_CONTACT_DOC_PATHS,
+    mx_checker: Callable[[str], tuple[bool, str]] | None = None,
+) -> list[str]:
+    """Audit live DNS MX records for contact email domains published in trust documents."""
+    resolved_checker = mx_checker or check_domain_mx_records
+    domains = extract_contact_email_domains(doc_paths)
+    if not domains:
+        return ["contact_email_mx: no contact email domains found in trust documents"]
+    drift: list[str] = []
+    for domain, sources in domains.items():
+        ok, detail = resolved_checker(domain)
+        if not ok:
+            drift.append(
+                f"contact_email_mx({domain}): missing active MX records ({detail}) "
+                f"[referenced in {', '.join(sources)}]"
+            )
+    return drift
+
+
 def find_topic_drift(topics: Any) -> list[str]:
     """Verify repository topics are non-empty, curated, and preview-honest."""
     drift: list[str] = []
@@ -346,6 +472,7 @@ def find_description_drift(description: Any) -> list[str]:
 def find_repo_settings_drift(
     repo_data: dict[str, Any],
     *,
+    expected_homepage: str | None = DEFAULT_HOMEPAGE_URL,
     homepage_checker: Callable[[str], tuple[bool, str]] | None = None,
     walkthrough_url: str | None = None,
     walkthrough_checker: Callable[[str], tuple[bool, str]] | None = None,
@@ -361,6 +488,11 @@ def find_repo_settings_drift(
 
     raw_homepage = repo_data.get("homepage")
     homepage = raw_homepage.strip() if isinstance(raw_homepage, str) else ""
+    if expected_homepage:
+        if not homepage:
+            drift.append(f"homepage: expected {expected_homepage!r}, got empty")
+        elif homepage.rstrip("/") != expected_homepage.strip().rstrip("/"):
+            drift.append(f"homepage: expected {expected_homepage!r}, got {homepage!r}")
     if homepage:
         ok, detail = resolved_homepage_checker(homepage)
         if not ok:
@@ -423,31 +555,6 @@ def find_community_health_drift(profile_data: dict[str, Any]) -> list[str]:
             "community_profile: Markdown issue template not detected (issue_template is null)"
         )
 
-    return drift
-
-
-def find_workflow_badge_drift(
-    workflow_runs: dict[str, list[dict[str, Any]]],
-    *,
-    required_workflows: tuple[str, ...] = REQUIRED_MAIN_WORKFLOWS,
-) -> list[str]:
-    """Audit latest completed main-branch workflow runs for README badge health."""
-    drift: list[str] = []
-    for workflow in required_workflows:
-        runs = workflow_runs.get(workflow, [])
-        if not runs:
-            drift.append(
-                f"workflow({workflow}): no completed runs found on branch 'main'"
-            )
-            continue
-        latest = runs[0]
-        conclusion = latest.get("conclusion")
-        run_id = latest.get("id")
-        if conclusion != "success":
-            drift.append(
-                f"workflow({workflow}): latest completed main run {run_id} concluded as "
-                f"{conclusion!r}, expected 'success'"
-            )
     return drift
 
 
@@ -762,8 +869,7 @@ def main(argv: list[str] | None = None) -> int:
         workflow_runs: dict[str, list[dict[str, Any]]] = {}
         for wf in REQUIRED_MAIN_WORKFLOWS:
             wf_data, _ = github_api_get_json(
-                f"{base}/repos/{args.repo}/actions/workflows/{wf}/runs"
-                "?branch=main&status=completed&per_page=1",
+                f"{base}/repos/{args.repo}/{storefront_workflow_runs.main_workflow_runs_path(wf)}",
                 token=token,
             )
             runs = wf_data.get("workflow_runs") if isinstance(wf_data, dict) else []
@@ -795,6 +901,8 @@ def main(argv: list[str] | None = None) -> int:
             bot_author=args.bot_pr_author,
         )
     )
+    drift.extend(find_contact_email_mx_drift())
+    drift.extend(site_audit.find_site_drift())
 
     branch_summary_path: Path | None = None
     if args.branch_report_dir is not None and (

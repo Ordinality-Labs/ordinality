@@ -7,9 +7,9 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pqvcs_cli::commands;
 use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
 use pqvcs_cli::commands::verify::verify_repo;
-use pqvcs_cli::commands::{self, RunContext};
 use pqvcs_cli::git::sync::fault::process::{parse, Action};
 use pqvcs_cli::git::sync::fault::Point;
 use pqvcs_cli::git::{colocate, mapping, sync};
@@ -18,7 +18,9 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
 
 use pqvcs_cli_test_support as common;
-use pqvcs_cli_test_support::git::{git, git_ok, git_text, init_git, ok, ord_command, RepoTemplate};
+use pqvcs_cli_test_support::git::{
+    git, git_ok, git_text, init_git, ok, ok_ord_in_process, ord_command, RepoTemplate,
+};
 use pqvcs_cli_test_support::{shared_keys, OrdHarness};
 
 const FAULT_EXIT: i32 = 86;
@@ -32,9 +34,9 @@ fn colocated(name: &str) -> OrdHarness {
         .get_or_init(|| {
             RepoTemplate::sharing_keys("export-fault-env-template", shared_keys(), |ord| {
                 init_git(ord, "false");
-                ok(ord_command(ord, &["init"]));
+                ok_ord_in_process(ord, &["init"]);
                 fs::write(ord.work().join("note.txt"), "first\n").unwrap();
-                ok(ord_command(ord, &["save", "-m", "first"]));
+                ok_ord_in_process(ord, &["save", "-m", "first"]);
             })
         })
         .instantiate(name)
@@ -95,8 +97,7 @@ fn isolate_in_process_env(ord: &OrdHarness) -> EnvGuard {
     env
 }
 
-fn recover(ord: &OrdHarness) {
-    ok(ord_command(ord, &["git", "sync"]));
+fn verify_recovered_repo(ord: &OrdHarness) {
     assert!(!ord.work().join(MARKER).exists());
     git_ok(ord, &["fsck", "--strict"]);
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -105,6 +106,16 @@ fn recover(ord: &OrdHarness) {
         summary.report.unrecovered_tail_bytes, 0,
         "unexpected unrecovered operation log tail"
     );
+}
+
+fn recover(ord: &OrdHarness) {
+    {
+        let _env = isolate_in_process_env(ord);
+        common::with_write_repo(ord, |repo, idx, signer| {
+            sync::resume_export(repo, idx, signer).unwrap();
+        });
+    }
+    verify_recovered_repo(ord);
 }
 
 fn assert_exited_at(ord: &OrdHarness, out: &Output, point: &str) {
@@ -135,12 +146,28 @@ fn index_done_exits_after_the_replacement_index_is_installed() {
 }
 
 #[test]
+fn external_ord_git_sync_recovers_after_export_crash() {
+    let ord = colocated("export-fault-env-cli-sync-smoke");
+    fs::write(ord.work().join("fault.txt"), "cli smoke\n").unwrap();
+    let out = faulted(&ord, "index-done", &["save", "-m", "cli smoke"])
+        .output()
+        .unwrap();
+    assert_exited_at(&ord, &out, "index-done");
+
+    ok(ord_command(&ord, &["git", "sync"]));
+    verify_recovered_repo(&ord);
+    assert!(git(&ord, ["ls-files", "--error-unmatch", "fault.txt"])
+        .status
+        .success());
+}
+
+#[test]
 fn head_written_exits_after_undoing_a_git_head_move() {
     let ord = colocated("export-fault-env-head-written");
     fs::write(ord.work().join("note2.txt"), "second\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "second"]));
+    ok_ord_in_process(&ord, &["save", "-m", "second"]);
     git_ok(&ord, &["checkout", "-q", "-b", "fault-feature", "HEAD~1"]);
-    ok(ord_command(&ord, &["git", "sync"]));
+    ok_ord_in_process(&ord, &["git", "sync"]);
 
     // Undoing the import of that Git-side HEAD move exports a return to main.
     // An ordinary save on fault-feature now moves fault-feature itself, so it
@@ -157,7 +184,7 @@ fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
     init_git(&ord, "true");
     {
         let _env = isolate_in_process_env(&ord);
-        let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+        let ctx = ord.run_context();
         let key_store = common::key_store(&ord);
         common::init_repo(&ord);
         common::with_write_repo(&ord, |repo, idx, signer| {

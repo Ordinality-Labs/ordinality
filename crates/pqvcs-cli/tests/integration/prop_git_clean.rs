@@ -10,7 +10,9 @@ use std::fs;
 use pqvcs_cli::git::attributes::{CrlfAttr, PathAttrs, Text};
 use pqvcs_cli::git::config::{Eol, GitConfig, RefStorage};
 use pqvcs_cli::git::convert::{clean, Cleaned};
-use pqvcs_kernel::git::{git_object_id, GitObjectType, ObjectFormat};
+use pqvcs_cli::git::index::dirc::{self, DircEntry, StatFields};
+use pqvcs_cli::git::objects::{tree_body, GitTreeEntry, LooseWriter};
+use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
@@ -343,6 +345,7 @@ fn conversion_config(autocrlf: AutoCrlfSpec, eol: EolSpec) -> GitConfig {
         eol: eol.convert(),
         symlinks: true,
         ignorecase: false,
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
         name: None,
         email: None,
         editor: None,
@@ -367,31 +370,81 @@ fn conversion_config(autocrlf: AutoCrlfSpec, eol: EolSpec) -> GitConfig {
     }
 }
 
-fn install_crlf_parent(ord: &OrdHarness, files: &[FileCase]) {
-    let object = git_stdin(ord, ["hash-object", "-w", "--stdin"], PARENT_BLOB);
-    assert_checked_action(&object, "hash parent blob");
-    let oid = String::from_utf8(object.stdout).expect("parent object ID is UTF-8");
-    let oid = oid.trim_ascii_end();
+enum TreeNode {
+    Blob(GitId),
+    Dir(BTreeMap<Vec<u8>, TreeNode>),
+}
 
-    let mut args = vec![OsString::from("update-index"), OsString::from("--add")];
-    for file in files {
-        args.push(OsString::from("--cacheinfo"));
-        args.push(OsString::from(format!("100644,{oid},{}", file.path)));
+fn insert_tree_path(root: &mut BTreeMap<Vec<u8>, TreeNode>, path: &str, blob_id: &GitId) {
+    let mut parts = path.split('/').peekable();
+    let mut current = root;
+    while let Some(part) = parts.next() {
+        let name = part.as_bytes().to_vec();
+        if parts.peek().is_none() {
+            current.insert(name, TreeNode::Blob(blob_id.clone()));
+        } else {
+            let entry = current
+                .entry(name)
+                .or_insert_with(|| TreeNode::Dir(BTreeMap::new()));
+            match entry {
+                TreeNode::Dir(children) => current = children,
+                TreeNode::Blob(_) => panic!("path collision at {path:?}"),
+            }
+        }
     }
-    let index = git(ord, args);
-    assert_checked_action(&index, "install CRLF parent index entries");
-    let commit = git(
-        ord,
-        [
-            "-c",
-            "maintenance.auto=false",
-            "commit",
-            "--quiet",
-            "-m",
-            "CRLF parent",
-        ],
+}
+
+fn write_tree_node(writer: &LooseWriter, entries: BTreeMap<Vec<u8>, TreeNode>) -> GitId {
+    let mut git_entries = Vec::with_capacity(entries.len());
+    for (name, node) in entries {
+        let (mode, id) = match node {
+            TreeNode::Blob(id) => (0o100644, id),
+            TreeNode::Dir(children) => (0o040000, write_tree_node(writer, children)),
+        };
+        git_entries.push(GitTreeEntry { mode, name, id });
+    }
+    let body = tree_body(&git_entries).expect("encode CRLF parent tree");
+    writer
+        .write(GitObjectType::Tree, &body)
+        .expect("stage CRLF parent tree")
+}
+
+fn install_crlf_parent(ord: &OrdHarness, files: &[FileCase], parent_blob_id: &GitId) {
+    let writer = LooseWriter::new(ord.work().join(".git/objects"), ObjectFormat::Sha1);
+    let mut root = BTreeMap::new();
+    for file in files {
+        insert_tree_path(&mut root, &file.path, parent_blob_id);
+    }
+    let root_tree_id = write_tree_node(&writer, root);
+    let commit_body = format!(
+        "tree {}\nauthor Ord Test Author <author@ord.invalid> 1700000000 +0000\ncommitter Ord Test Committer <committer@ord.invalid> 1700000000 +0000\n\nCRLF parent\n",
+        hex::encode(root_tree_id.bytes()),
     );
-    assert_checked_action(&commit, "commit CRLF parent");
+    let commit_id = writer
+        .write(GitObjectType::Commit, commit_body.as_bytes())
+        .expect("stage CRLF parent commit");
+    writer.flush().expect("flush CRLF parent objects");
+
+    let ref_path = ord.work().join(".git/refs/heads/main");
+    if let Some(parent) = ref_path.parent() {
+        fs::create_dir_all(parent).expect("create refs/heads directory");
+    }
+    fs::write(ref_path, format!("{}\n", hex::encode(commit_id.bytes())))
+        .expect("write CRLF parent ref");
+
+    let dirc_entries: Vec<DircEntry> = files
+        .iter()
+        .map(|file| DircEntry {
+            stat: StatFields::default(),
+            mode: 0o100644,
+            oid: parent_blob_id.bytes().to_vec(),
+            skip_worktree: false,
+            path: file.path.as_bytes().to_vec(),
+        })
+        .collect();
+    let index_bytes = dirc::serialize_dirc(ObjectFormat::Sha1, &dirc_entries)
+        .expect("serialize CRLF parent index");
+    fs::write(ord.work().join(".git/index"), index_bytes).expect("write CRLF parent index");
 }
 
 fn write_worktree_files(ord: &OrdHarness, files: &[FileCase]) {
@@ -409,6 +462,16 @@ fn add_and_list(ord: &OrdHarness, files: &[FileCase]) -> BTreeMap<Vec<u8>, Strin
     args.extend(files.iter().map(|file| OsString::from(&file.path)));
     let add = git(ord, args);
     assert_checked_action(&add, "git add generated files");
+
+    if let Ok(index_bytes) = fs::read(ord.work().join(".git/index"))
+        && let Some(parsed) = dirc::parse_dirc(ObjectFormat::Sha1, &index_bytes)
+    {
+        return parsed
+            .entries
+            .into_iter()
+            .map(|entry| (entry.path.to_vec(), hex::encode(entry.oid)))
+            .collect();
+    }
 
     let listed = git(ord, ["ls-files", "-s"]);
     assert_checked_action(&listed, "git ls-files -s");
@@ -473,7 +536,7 @@ fn compare_file(
     let (expected_id, expected_bytes) = match cleaned {
         Cleaned::Bytes(bytes) => {
             let id = git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, &bytes);
-            (hex::encode(id.bytes()), Some(bytes))
+            (hex::encode(id.bytes()), Some(bytes.into_owned()))
         }
         Cleaned::AskGit => (hash_with_git(ord, &file.path, &file.bytes), None),
     };
@@ -505,6 +568,7 @@ fn run_case(
     case: &CaseInput,
     template: &RepoTemplate,
     filter_process: &str,
+    parent_blob_id: &GitId,
 ) -> Result<(), TestCaseError> {
     let ord = template.instantiate("git-clean-prop");
     let mut config = format!(
@@ -522,7 +586,7 @@ fn run_case(
     fs::write(ord.work().join(".gitattributes"), case.attrs.attributes())
         .expect("write .gitattributes");
     if case.crlf_parent {
-        install_crlf_parent(&ord, &case.files);
+        install_crlf_parent(&ord, &case.files, parent_blob_id);
     }
     write_worktree_files(&ord, &case.files);
     let entries = add_and_list(&ord, &case.files);
@@ -562,6 +626,7 @@ fn clean_config(cases: u32, seed: u64) -> ProptestConfig {
 fn run_clean_cases(
     template: &RepoTemplate,
     filter_process: &str,
+    parent_blob_id: &GitId,
     crlf_parent: bool,
     cases: u32,
     seed: u64,
@@ -572,7 +637,7 @@ fn run_clean_cases(
     let mut runner = TestRunner::new(clean_config(cases, seed));
     runner
         .run(&case_input(crlf_parent), |case| {
-            run_case(&case, template, filter_process)
+            run_case(&case, template, filter_process, parent_blob_id)
         })
         .unwrap();
 }
@@ -592,16 +657,31 @@ fn clean_conversion_matches_git_add_shard(shard: usize) {
         return;
     }
     let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
+    let parent_blob_id = git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, PARENT_BLOB);
     let template = RepoTemplate::new("git-clean-template", |ord| {
         init_git_on_branch(ord, "main");
+        let writer = LooseWriter::new(ord.work().join(".git/objects"), ObjectFormat::Sha1);
+        let written = writer
+            .write(GitObjectType::Blob, PARENT_BLOB)
+            .expect("stage PARENT_BLOB in template");
+        assert_eq!(written, parent_blob_id);
+        writer.flush().expect("flush PARENT_BLOB in template");
     });
     let parent_cases = cases / 2;
     let plain_cases = cases - parent_cases;
     let seed = CLEAN_SHARD_SEEDS[shard];
-    run_clean_cases(&template, &filter_process, false, plain_cases, seed);
     run_clean_cases(
         &template,
         &filter_process,
+        &parent_blob_id,
+        false,
+        plain_cases,
+        seed,
+    );
+    run_clean_cases(
+        &template,
+        &filter_process,
+        &parent_blob_id,
         true,
         parent_cases,
         seed ^ CLEAN_PARENT_SEED,

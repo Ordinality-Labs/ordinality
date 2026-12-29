@@ -9,8 +9,7 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use pqvcs_cli_git::git::remotes::{current_attached_branch, resolve_remote_trunk};
-use pqvcs_cli_inspect::commands::provenance::{self, ProvenanceReport, ADVISORY_NOTE};
+use pqvcs_cli_inspect::commands::provenance::{self, ProvenanceReport, TrustPolicy, ADVISORY_NOTE};
 use pqvcs_cli_inspect::commands::range_diff::{self, RangeDiffSummary};
 use pqvcs_cli_inspect::commands::verify::{self, Summary as VerifySummary};
 use pqvcs_cli_rehearse::commands::pr::{
@@ -28,13 +27,14 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::pr_check_refs::{resolve_default_trunk, resolve_head_branch};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::ops::OpIndex;
-use crate::repo::{LockMode, Repo};
+use crate::repo::LockMode;
 use crate::term::{ProgressReporter, Style, HEX_PREFIX};
 
 /// Overall or per-branch readiness verdict.
@@ -143,6 +143,9 @@ pub fn preflight_for_create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(),
         proof: args.proof.clone(),
         overlay_cap_mib: DEFAULT_CAP_BYTES >> 20,
         remote: args.overrides.remote.clone(),
+        require_trusted: false,
+        fail_on_revoked: false,
+        local_trust_only: false,
     };
     let report = run_readiness_check(&check_args, ctx)?;
     if report.status == ReadinessStatus::Ready {
@@ -177,22 +180,23 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
     let mut overall_reasons = Vec::new();
     let mut warnings = Vec::new();
     // 1. Offline repository verification.
-    let verification = match verify::verify_repo_with_progress(&repo, false, &mut |step, count| {
-        progress.set_phase(step, count.map(|n| (n, None)));
-    }) {
-        Ok(summary) => {
-            if let Some(warning) = verify::tail_warning(&summary.report) {
-                warnings.push(warning);
+    let verification =
+        match verify::verify_repo_with_progress(&repo, args.local_trust_only, &mut |step, count| {
+            progress.set_phase(step, count.map(|n| (n, None)));
+        }) {
+            Ok(summary) => {
+                if let Some(warning) = verify::tail_warning(&summary.report) {
+                    warnings.push(warning);
+                }
+                VerificationOutcome::Verified(summary)
             }
-            VerificationOutcome::Verified(summary)
-        }
-        Err(err) => {
-            let msg = format!("offline verification failed: {err}");
-            overall_status = overall_status.combine(ReadinessStatus::Blocked);
-            overall_reasons.push(msg.clone());
-            VerificationOutcome::Failed(msg)
-        }
-    };
+            Err(err) => {
+                let msg = format!("offline verification failed: {err}");
+                overall_status = overall_status.combine(ReadinessStatus::Blocked);
+                overall_reasons.push(msg.clone());
+                VerificationOutcome::Failed(msg)
+            }
+        };
 
     let idx = OpIndex::open_read_only(&repo)?.0;
     let stored_view = match idx.current_view() {
@@ -317,6 +321,10 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
         // 5b. Revision range & provenance collection.
         let range_expr = format!("{base_ref}..{head_ref}");
         let mut selected_revs: HashSet<ObjectId> = HashSet::new();
+        let trust_policy = TrustPolicy {
+            require_trusted: args.require_trusted,
+            fail_on_revoked: args.fail_on_revoked,
+        };
         let provenance = match &verification {
             VerificationOutcome::Verified(summary) => {
                 match provenance::collect_provenance_for_revset(
@@ -325,6 +333,7 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
                     ctx,
                     &range_expr,
                     summary.clone(),
+                    args.local_trust_only,
                 ) {
                     Ok((prov, selected, key_warnings)) => {
                         selected_revs = selected;
@@ -332,6 +341,21 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
                             if !warnings.contains(&w) {
                                 warnings.push(w);
                             }
+                        }
+                        let violations = provenance::evaluate_trust_policy(&prov, trust_policy);
+                        if !violations.revoked.is_empty() {
+                            branch_status = branch_status.combine(ReadinessStatus::Blocked);
+                            branch_reasons.push(format!(
+                                "revoked signer key(s) in '{range_expr}': {}",
+                                violations.revoked.join(", ")
+                            ));
+                        }
+                        if !violations.untrusted.is_empty() {
+                            branch_status = branch_status.combine(ReadinessStatus::Blocked);
+                            branch_reasons.push(format!(
+                                "untrusted signer key(s) in '{range_expr}': {}",
+                                violations.untrusted.join(", ")
+                            ));
                         }
                         Some(prov)
                     }
@@ -482,81 +506,6 @@ fn run_readiness_check(args: &PrCheckArgs, ctx: &RunContext) -> Result<CheckRepo
         reasons: overall_reasons,
         branches,
     })
-}
-
-fn resolve_default_trunk(
-    explicit_base: Option<&str>,
-    git: Option<&Git>,
-    remote: &str,
-    view: Option<&View>,
-) -> String {
-    if let Some(base) = explicit_base {
-        return base.to_owned();
-    }
-    if let Some(g) = git
-        && let Some(trunk) = resolve_remote_trunk(g, remote)
-    {
-        return trunk;
-    }
-    if let Some(v) = view {
-        let has_main = v
-            .branches()
-            .iter()
-            .any(|(name, _)| name.as_slice() == b"main");
-        if has_main {
-            return "main".to_owned();
-        }
-        let has_master = v
-            .branches()
-            .iter()
-            .any(|(name, _)| name.as_slice() == b"master");
-        if has_master {
-            return "master".to_owned();
-        }
-    }
-    "main".to_owned()
-}
-
-fn resolve_head_branch(
-    explicit_head: Option<&str>,
-    git: Option<&Git>,
-    view: Option<&View>,
-    repo: &Repo,
-    trunk: &str,
-) -> Result<Option<String>, CliError> {
-    if let Some(head) = explicit_head {
-        return Ok(Some(head.to_owned()));
-    }
-    if let Some(g) = git
-        && let Some(attached) = current_attached_branch(g)
-    {
-        return Ok(Some(attached));
-    }
-    let Some(view) = view else {
-        return Ok(None);
-    };
-    let wc_id = repo.workspace_working_copy(view)?;
-    let wc_change = Change::decode(&repo.store().get(wc_id)?).map_err(KernelError::from)?;
-    let mut candidate_revs = vec![wc_id.clone()];
-    candidate_revs.extend(wc_change.parents);
-
-    for target_rev in &candidate_revs {
-        let mut matched: Vec<String> = view
-            .branches()
-            .iter()
-            .filter(|(name, rev)| {
-                *rev == *target_rev
-                    && crate::git::drift::base_for_parked_branch(name).is_none()
-                    && name.as_slice() != trunk.as_bytes()
-            })
-            .filter_map(|(name, _)| std::str::from_utf8(name).ok().map(str::to_owned))
-            .collect();
-        matched.sort();
-        if let Some(first) = matched.into_iter().next() {
-            return Ok(Some(first));
-        }
-    }
-    Ok(None)
 }
 
 fn render_check_report_text(report: &CheckReport, style: Style) -> String {

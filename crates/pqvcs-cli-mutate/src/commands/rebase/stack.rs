@@ -54,6 +54,7 @@ fn compute_stack_rebase(
     let destinations = vec![destination.clone()];
 
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     let dest_change = load_change(store, destination)?;
     ensure_no_existing_conflicts(
         &mut cache,
@@ -175,6 +176,7 @@ fn compute_stack_rebase(
             }
         });
     let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
+    cache.persist_local_stats(repo);
 
     Ok(Some((
         RebasePlan {
@@ -205,6 +207,7 @@ pub(crate) fn execute_stack_rebase(
     advance_wc_to_dest: bool,
     no_reuse_resolutions: bool,
 ) -> Result<StackRebaseOutcome, CliError> {
+    super::super::rebase_state::refuse_rebase_in_progress(repo)?;
     let Some((plan, trunk_fast_forwarded)) = repo.with_store_batch(|batch| {
         compute_stack_rebase(
             repo,

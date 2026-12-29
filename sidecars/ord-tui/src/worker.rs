@@ -1,22 +1,72 @@
-//! Background worker thread for executing `ord --json` subprocesses off the UI thread.
+//! Multi-threaded `std::thread` worker pool for executing `ord --json` subprocesses off the UI thread.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::client::{ClientError, OrdClient};
+use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::model::{
-    AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
-    ProofShowData, RehearsePlanData, ResolveListData, StatusData, UndoPlanData, VerifyData,
+    AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
+    BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, ProofShowData,
+    RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData, ResolveListData, RestoreData,
+    SaveData, SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData,
 };
+use crate::model_remote::{
+    GitFetchData, GitPushData, GitSyncData, PrCheckoutData, PrChecksData, PrCommentsData,
+    PrCreateData, PrListData, PrReadinessData, PrReadyData, PrStackStatusData, PrStatusData,
+    PrSyncData, PrViewData, PullData,
+};
+
+/// Number of background worker threads executing `ord --json` subprocesses concurrently.
+/// Four threads allow `Tab::ProofAndWaves` (`verify`, `proof_show`, `rehearse_plan`) to run
+/// fully in parallel while leaving a free worker for interactive navigation.
+pub const WORKER_POOL_SIZE: usize = 4;
 
 /// Monotonic identifier assigned to every background request.
 pub type RequestId = u64;
 
-/// Kind of `ord --json` query or action to execute on the background worker.
+/// Cancellation slot grouping mutually superseding requests for the same pane or section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CancelSlot {
+    Status,
+    Log,
+    Diff,
+    Files,
+    Blame,
+    Evolog,
+    Conflicts,
+    Agents,
+    AgentShow,
+    Verify,
+    ProofShow,
+    RehearsePlan,
+    UndoDryRun,
+    UndoConfirm,
+    RemoteSync,
+    PrStatus,
+    PrStackStatus,
+    PrList,
+    PrDetail,
+    PrChecks,
+    PrComments,
+    PrCheck,
+    PrAction,
+    ModalRead,
+    ModalDryRun,
+    WriteMutation,
+}
+
+/// Purpose for which `ord branch list` was requested by a modal workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchListPurpose {
+    Switch,
+    Delete,
+}
+
+/// Kind of `ord --json` query or action to execute on the background worker pool.
 #[derive(Debug, Clone)]
 pub enum RequestKind {
     Status,
@@ -41,33 +91,223 @@ pub enum RequestKind {
     AgentShow {
         run_id: String,
     },
-    ProofAndWaves {
-        proof_bundle_path: Option<PathBuf>,
+    Verify,
+    ProofShow {
+        path: PathBuf,
     },
+    RehearsePlan,
     UndoDryRun {
         run_id: String,
     },
     UndoConfirm {
         run_id: String,
     },
+    GitFetch {
+        prune: bool,
+    },
+    Pull {
+        stack: bool,
+        dry_run: bool,
+    },
+    GitPush {
+        dry_run: bool,
+        force_with_lease: bool,
+    },
+    GitSync,
+    PrStatus,
+    PrStackStatus,
+    PrList {
+        state: String,
+        limit: usize,
+    },
+    PrView {
+        number: u64,
+    },
+    PrChecks {
+        number: u64,
+    },
+    PrComments {
+        number: u64,
+    },
+    PrCheck {
+        stack: bool,
+    },
+    PrCreate {
+        title: Option<String>,
+        stack: bool,
+        draft: bool,
+        push: bool,
+        dry_run: bool,
+    },
+    PrSync {
+        dry_run: bool,
+    },
+    PrCheckout {
+        number: u64,
+        dry_run: bool,
+    },
+    PrReady {
+        number: u64,
+        undo: bool,
+        dry_run: bool,
+    },
+    // Modal read-only loads (5 calls)
+    DescribePrefill,
+    BranchList {
+        purpose: BranchListPurpose,
+    },
+    LogRevsetFilter {
+        revset: Option<String>,
+        limit: usize,
+    },
+    SwitchStatusCheck {
+        target: String,
+    },
+    // Modal dry-run previews (9 calls)
+    RestoreDryRun {
+        path: String,
+    },
+    ResolveMarkResolvedDryRun {
+        path: String,
+    },
+    ResolveTakeDryRun {
+        path: String,
+        side: String,
+    },
+    UndoOpDryRun,
+    RedoOpDryRun,
+    SwitchDryRun {
+        target: String,
+        carry: bool,
+        discard: bool,
+    },
+    SquashDryRun {
+        source: String,
+        into: String,
+    },
+    RebaseDryRun {
+        revision: String,
+        destination: String,
+    },
+    AbandonDryRun {
+        revision: String,
+        short_change_id: String,
+    },
+    // Modal write mutations (13 calls)
+    Save {
+        message: String,
+    },
+    Describe {
+        revision: Option<String>,
+        message: String,
+    },
+    BranchCreate {
+        name: String,
+        revision: Option<String>,
+    },
+    BranchDelete {
+        name: String,
+    },
+    Switch {
+        target: String,
+        carry: bool,
+        discard: bool,
+    },
+    Restore {
+        path: String,
+    },
+    ResolveTake {
+        path: String,
+        side: String,
+    },
+    ResolveMarkResolved {
+        path: String,
+    },
+    Squash {
+        source: String,
+        into: String,
+    },
+    Rebase {
+        revision: String,
+        destination: String,
+    },
+    Abandon {
+        revision: String,
+    },
+    UndoOp,
+    RedoOp,
 }
 
-/// Request sent from the UI thread to the background worker.
+impl RequestKind {
+    /// Returns the cancellation slot for this request kind.
+    pub const fn cancel_slot(&self) -> CancelSlot {
+        match self {
+            Self::Status => CancelSlot::Status,
+            Self::Log { .. } => CancelSlot::Log,
+            Self::Diff { .. } => CancelSlot::Diff,
+            Self::Files => CancelSlot::Files,
+            Self::Blame { .. } => CancelSlot::Blame,
+            Self::Evolog { .. } => CancelSlot::Evolog,
+            Self::Conflicts => CancelSlot::Conflicts,
+            Self::Agents => CancelSlot::Agents,
+            Self::AgentShow { .. } => CancelSlot::AgentShow,
+            Self::Verify => CancelSlot::Verify,
+            Self::ProofShow { .. } => CancelSlot::ProofShow,
+            Self::RehearsePlan => CancelSlot::RehearsePlan,
+            Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
+            Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
+            Self::GitFetch { .. } | Self::Pull { .. } | Self::GitPush { .. } | Self::GitSync => {
+                CancelSlot::RemoteSync
+            }
+            Self::PrStatus => CancelSlot::PrStatus,
+            Self::PrStackStatus => CancelSlot::PrStackStatus,
+            Self::PrList { .. } => CancelSlot::PrList,
+            Self::PrView { .. } => CancelSlot::PrDetail,
+            Self::PrChecks { .. } => CancelSlot::PrChecks,
+            Self::PrComments { .. } => CancelSlot::PrComments,
+            Self::PrCheck { .. } => CancelSlot::PrCheck,
+            Self::PrCreate { .. }
+            | Self::PrSync { .. }
+            | Self::PrCheckout { .. }
+            | Self::PrReady { .. } => CancelSlot::PrAction,
+            Self::DescribePrefill
+            | Self::BranchList { .. }
+            | Self::LogRevsetFilter { .. }
+            | Self::SwitchStatusCheck { .. } => CancelSlot::ModalRead,
+            Self::RestoreDryRun { .. }
+            | Self::ResolveMarkResolvedDryRun { .. }
+            | Self::ResolveTakeDryRun { .. }
+            | Self::UndoOpDryRun
+            | Self::RedoOpDryRun
+            | Self::SwitchDryRun { .. }
+            | Self::SquashDryRun { .. }
+            | Self::RebaseDryRun { .. }
+            | Self::AbandonDryRun { .. } => CancelSlot::ModalDryRun,
+            Self::Save { .. }
+            | Self::Describe { .. }
+            | Self::BranchCreate { .. }
+            | Self::BranchDelete { .. }
+            | Self::Switch { .. }
+            | Self::Restore { .. }
+            | Self::ResolveTake { .. }
+            | Self::ResolveMarkResolved { .. }
+            | Self::Squash { .. }
+            | Self::Rebase { .. }
+            | Self::Abandon { .. }
+            | Self::UndoOp
+            | Self::RedoOp => CancelSlot::WriteMutation,
+        }
+    }
+}
+
+/// Request sent from the UI thread to the background worker pool.
 #[derive(Debug, Clone)]
 pub struct WorkerRequest {
     pub id: RequestId,
     pub kind: RequestKind,
 }
 
-/// Combined payload for the Proof & Waves tab.
-#[derive(Debug)]
-pub struct ProofAndWavesPayload {
-    pub verify: Result<VerifyData, ClientError>,
-    pub proof_show: Option<Result<ProofShowData, ClientError>>,
-    pub rehearse: Result<RehearsePlanData, ClientError>,
-}
-
-/// Result payload returned by the background worker for a [`WorkerRequest`].
+/// Result payload returned by the background worker pool for a [`WorkerRequest`].
 #[derive(Debug)]
 pub enum WorkerPayload {
     Status(Result<StatusData, ClientError>),
@@ -85,7 +325,9 @@ pub enum WorkerPayload {
     Conflicts(Result<ResolveListData, ClientError>),
     Agents(Result<AgentListData, ClientError>),
     AgentShow(Result<AgentShowData, ClientError>),
-    ProofAndWaves(Box<ProofAndWavesPayload>),
+    Verify(Result<VerifyData, ClientError>),
+    ProofShow(Result<ProofShowData, ClientError>),
+    RehearsePlan(Result<RehearsePlanData, ClientError>),
     UndoDryRun {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
@@ -94,59 +336,182 @@ pub enum WorkerPayload {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
     },
-    /// Request was superseded by a newer request before execution started.
+    GitFetch(Result<GitFetchData, ClientError>),
+    Pull {
+        stack: bool,
+        dry_run: bool,
+        result: Result<PullData, ClientError>,
+    },
+    GitPush {
+        dry_run: bool,
+        force_with_lease: bool,
+        result: Result<GitPushData, ClientError>,
+    },
+    GitSync(Result<GitSyncData, ClientError>),
+    PrStatus(Result<PrStatusData, ClientError>),
+    PrStackStatus(Result<PrStackStatusData, ClientError>),
+    PrList(Result<PrListData, ClientError>),
+    PrView(Result<PrViewData, ClientError>),
+    PrChecks(Result<PrChecksData, ClientError>),
+    PrComments(Result<PrCommentsData, ClientError>),
+    PrCheck(Result<PrReadinessData, ClientError>),
+    PrCreate {
+        title: Option<String>,
+        stack: bool,
+        draft: bool,
+        push: bool,
+        dry_run: bool,
+        result: Result<PrCreateData, ClientError>,
+    },
+    PrSync {
+        dry_run: bool,
+        result: Result<PrSyncData, ClientError>,
+    },
+    PrCheckout {
+        number: u64,
+        dry_run: bool,
+        result: Result<PrCheckoutData, ClientError>,
+    },
+    PrReady {
+        number: u64,
+        undo: bool,
+        dry_run: bool,
+        result: Result<PrReadyData, ClientError>,
+    },
+    DescribePrefill(Result<LogData, ClientError>),
+    BranchList {
+        purpose: BranchListPurpose,
+        result: Result<BranchListData, ClientError>,
+    },
+    LogRevsetFilter {
+        revset: Option<String>,
+        result: Result<LogData, ClientError>,
+    },
+    SwitchStatusCheck {
+        target: String,
+        result: Result<StatusData, ClientError>,
+    },
+    RestoreDryRun {
+        path: String,
+        result: Result<RestoreData, ClientError>,
+    },
+    ResolveMarkResolvedDryRun {
+        path: String,
+        result: Result<ResolveApplyData, ClientError>,
+    },
+    ResolveTakeDryRun {
+        path: String,
+        side: String,
+        result: Result<ResolveApplyData, ClientError>,
+    },
+    UndoOpDryRun(Result<UndoOpData, ClientError>),
+    RedoOpDryRun(Result<RedoOpData, ClientError>),
+    SwitchDryRun {
+        target: String,
+        carry: bool,
+        discard: bool,
+        result: Result<SwitchData, ClientError>,
+    },
+    SquashDryRun {
+        source: String,
+        into: String,
+        result: Result<SquashData, ClientError>,
+    },
+    RebaseDryRun {
+        revision: String,
+        destination: String,
+        result: Result<RebaseData, ClientError>,
+    },
+    AbandonDryRun {
+        revision: String,
+        short_change_id: String,
+        result: Result<AbandonData, ClientError>,
+    },
+    Save(Result<SaveData, ClientError>),
+    Describe(Result<DescribeData, ClientError>),
+    BranchCreate(Result<BranchCreateData, ClientError>),
+    BranchDelete(Result<BranchDeleteData, ClientError>),
+    Switch {
+        target: String,
+        result: Result<SwitchData, ClientError>,
+    },
+    Restore {
+        path: String,
+        result: Result<RestoreData, ClientError>,
+    },
+    ResolveTake {
+        path: String,
+        side: String,
+        result: Result<ResolveApplyData, ClientError>,
+    },
+    ResolveMarkResolved {
+        path: String,
+        result: Result<ResolveApplyData, ClientError>,
+    },
+    Squash(Result<SquashData, ClientError>),
+    Rebase {
+        destination: String,
+        result: Result<RebaseData, ClientError>,
+    },
+    Abandon(Result<AbandonData, ClientError>),
+    UndoOp(Result<UndoOpData, ClientError>),
+    RedoOp(Result<RedoOpData, ClientError>),
+    /// Request was superseded or cancelled before completing.
     Skipped,
 }
 
-/// Response sent from the background worker back to the UI thread.
+/// Response sent from the background worker pool back to the UI thread.
 #[derive(Debug)]
 pub struct WorkerResponse {
     pub id: RequestId,
     pub payload: WorkerPayload,
 }
 
-/// Handle to the background `std::thread` worker communicating over `std::sync::mpsc`.
+#[derive(Debug)]
+struct ScheduledJob {
+    req: WorkerRequest,
+    handle: Arc<ProcessHandle>,
+}
+
+#[derive(Debug, Default)]
+struct CoordinatorState {
+    queue: VecDeque<ScheduledJob>,
+    shutdown: bool,
+    latest_by_slot: HashMap<CancelSlot, (RequestId, Arc<ProcessHandle>)>,
+    active_handles: HashMap<RequestId, Arc<ProcessHandle>>,
+}
+
+#[derive(Debug, Default)]
+struct Coordinator {
+    state: Mutex<CoordinatorState>,
+    wake: Condvar,
+}
+
+/// Handle to the background `std::thread` worker pool communicating over `std::sync::mpsc`.
 #[derive(Debug)]
 pub struct WorkerHandle {
-    tx: Option<Sender<WorkerRequest>>,
+    coordinator: Option<Arc<Coordinator>>,
     rx: Receiver<WorkerResponse>,
-    latest_blame_id: Arc<AtomicU64>,
-    latest_agent_show_id: Arc<AtomicU64>,
 }
 
 impl WorkerHandle {
-    /// Spawns a background worker thread backed by `client`.
+    /// Spawns a pool of [`WORKER_POOL_SIZE`] background worker threads backed by `client`.
     pub fn spawn(client: OrdClient) -> Self {
-        let (req_tx, req_rx) = mpsc::channel::<WorkerRequest>();
         let (resp_tx, resp_rx) = mpsc::channel::<WorkerResponse>();
-        let latest_blame_id = Arc::new(AtomicU64::new(0));
-        let latest_agent_show_id = Arc::new(AtomicU64::new(0));
+        let coordinator = Arc::new(Coordinator::default());
 
-        let blame_latest = Arc::clone(&latest_blame_id);
-        let agent_latest = Arc::clone(&latest_agent_show_id);
-
-        let _ = thread::Builder::new()
-            .name("ord-tui-worker".to_owned())
-            .spawn(move || {
-                while let Ok(req) = req_rx.recv() {
-                    let payload = execute_request(&client, &req, &blame_latest, &agent_latest);
-                    if resp_tx
-                        .send(WorkerResponse {
-                            id: req.id,
-                            payload,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
+        for idx in 0..WORKER_POOL_SIZE {
+            let worker_client = client.clone();
+            let worker_coord = Arc::clone(&coordinator);
+            let worker_tx = resp_tx.clone();
+            let _ = thread::Builder::new()
+                .name(format!("ord-tui-worker-{idx}"))
+                .spawn(move || worker_loop(worker_client, worker_coord, worker_tx));
+        }
 
         Self {
-            tx: Some(req_tx),
+            coordinator: Some(coordinator),
             rx: resp_rx,
-            latest_blame_id,
-            latest_agent_show_id,
         }
     }
 
@@ -154,28 +519,77 @@ impl WorkerHandle {
     pub fn disconnected() -> Self {
         let (_resp_tx, resp_rx) = mpsc::channel::<WorkerResponse>();
         Self {
-            tx: None,
+            coordinator: None,
             rx: resp_rx,
-            latest_blame_id: Arc::new(AtomicU64::new(0)),
-            latest_agent_show_id: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// Enqueues a background request without blocking the UI thread.
-    /// Returns `true` if the request was sent to a live worker.
+    /// Enqueues a background request without blocking the UI thread, cancelling any
+    /// superseded request in the same [`CancelSlot`].
+    /// Returns `true` if the request was enqueued on a live worker pool.
     pub fn send(&self, req: WorkerRequest) -> bool {
-        match &req.kind {
-            RequestKind::Blame { .. } => {
-                self.latest_blame_id.store(req.id, Ordering::Release);
+        let Some(coord) = &self.coordinator else {
+            return false;
+        };
+        let slot = req.kind.cancel_slot();
+        let handle = ProcessHandle::new();
+
+        let superseded = {
+            let mut state = coord.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.shutdown {
+                return false;
             }
-            RequestKind::AgentShow { .. } => {
-                self.latest_agent_show_id.store(req.id, Ordering::Release);
-            }
-            _ => {}
+            let prev = state
+                .latest_by_slot
+                .insert(slot, (req.id, Arc::clone(&handle)));
+            state.active_handles.insert(req.id, Arc::clone(&handle));
+            state.queue.push_back(ScheduledJob { req, handle });
+            coord.wake.notify_one();
+            prev
+        };
+
+        if let Some((_, old_handle)) = superseded {
+            old_handle.cancel();
         }
-        match &self.tx {
-            Some(tx) => tx.send(req).is_ok(),
-            None => false,
+        true
+    }
+
+    /// Immediately cancels any queued or in-flight request in `slot`.
+    pub fn cancel_slot(&self, slot: CancelSlot) {
+        let Some(coord) = &self.coordinator else {
+            return;
+        };
+        let prev = {
+            let mut state = coord.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.latest_by_slot.remove(&slot)
+        };
+        if let Some((_, handle)) = prev {
+            handle.cancel();
+        }
+    }
+
+    /// Shuts down the worker pool, terminating and reaping all active child processes cleanly.
+    pub fn shutdown(&self) {
+        let Some(coord) = &self.coordinator else {
+            return;
+        };
+        let handles_to_reap: Vec<Arc<ProcessHandle>> = {
+            let mut state = coord.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.shutdown = true;
+            let mut handles = Vec::new();
+            while let Some(job) = state.queue.pop_front() {
+                handles.push(job.handle);
+            }
+            for (_, handle) in state.active_handles.drain() {
+                handles.push(handle);
+            }
+            state.latest_by_slot.clear();
+            coord.wake.notify_all();
+            handles
+        };
+
+        for handle in handles_to_reap {
+            handle.terminate_and_reap();
         }
     }
 
@@ -192,57 +606,56 @@ impl WorkerHandle {
     }
 }
 
-fn execute_request(
-    client: &OrdClient,
-    req: &WorkerRequest,
-    latest_blame_id: &AtomicU64,
-    latest_agent_show_id: &AtomicU64,
-) -> WorkerPayload {
-    match &req.kind {
-        RequestKind::Status => WorkerPayload::Status(client.status()),
-        RequestKind::Log { revset, limit } => {
-            WorkerPayload::Log(client.log_revset(revset.as_deref(), *limit))
-        }
-        RequestKind::Diff { rev, path, label } => WorkerPayload::Diff {
-            label: label.clone(),
-            result: client.diff(rev.as_deref(), path.as_deref()),
-        },
-        RequestKind::Files => WorkerPayload::Files(client.file_list()),
-        RequestKind::Blame { path } => {
-            if req.id < latest_blame_id.load(Ordering::Acquire) {
-                return WorkerPayload::Skipped;
+impl Drop for WorkerHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn worker_loop(client: OrdClient, coord: Arc<Coordinator>, resp_tx: Sender<WorkerResponse>) {
+    loop {
+        let job = {
+            let mut state = coord.state.lock().unwrap_or_else(|e| e.into_inner());
+            while state.queue.is_empty() && !state.shutdown {
+                state = coord.wake.wait(state).unwrap_or_else(|e| e.into_inner());
             }
-            WorkerPayload::Blame(client.blame(path))
-        }
-        RequestKind::Evolog { target } => WorkerPayload::Evolog {
-            target: target.clone(),
-            result: client.evolog(target),
-        },
-        RequestKind::Conflicts => WorkerPayload::Conflicts(client.conflicts()),
-        RequestKind::Agents => WorkerPayload::Agents(client.agent_list()),
-        RequestKind::AgentShow { run_id } => {
-            if req.id < latest_agent_show_id.load(Ordering::Acquire) {
-                return WorkerPayload::Skipped;
+            if state.shutdown {
+                break;
             }
-            WorkerPayload::AgentShow(client.agent_show(run_id))
+            state.queue.pop_front()
+        };
+
+        let Some(job) = job else {
+            continue;
+        };
+
+        let payload = if job.handle.is_cancelled() {
+            WorkerPayload::Skipped
+        } else {
+            crate::worker_exec::execute_request(&client, &job.req, &job.handle)
+        };
+
+        {
+            let mut state = coord.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.active_handles.remove(&job.req.id);
+            let slot = job.req.kind.cancel_slot();
+            if state
+                .latest_by_slot
+                .get(&slot)
+                .is_some_and(|(id, _)| *id == job.req.id)
+            {
+                state.latest_by_slot.remove(&slot);
+            }
         }
-        RequestKind::ProofAndWaves { proof_bundle_path } => {
-            let verify = client.verify();
-            let proof_show = proof_bundle_path.as_deref().map(|p| client.proof_show(p));
-            let rehearse = client.rehearse_plan();
-            WorkerPayload::ProofAndWaves(Box::new(ProofAndWavesPayload {
-                verify,
-                proof_show,
-                rehearse,
-            }))
+
+        if resp_tx
+            .send(WorkerResponse {
+                id: job.req.id,
+                payload,
+            })
+            .is_err()
+        {
+            break;
         }
-        RequestKind::UndoDryRun { run_id } => WorkerPayload::UndoDryRun {
-            run_id: run_id.clone(),
-            result: client.undo_run_dry_run(run_id),
-        },
-        RequestKind::UndoConfirm { run_id } => WorkerPayload::UndoConfirm {
-            run_id: run_id.clone(),
-            result: client.undo_run_confirm(run_id),
-        },
     }
 }

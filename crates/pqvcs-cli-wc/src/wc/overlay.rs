@@ -16,8 +16,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::ChangeId;
-use pqvcs_kernel::store::{verified, FsStore, ObjectStore, PreparedObject};
+use pqvcs_kernel::store::{verified, ObjectStore, PreparedObject};
 use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::FsStore;
 
 /// Default in-memory byte budget for [`ScanOverlayStore`] before spilling new
 /// objects to a private temporary directory (2 MiB).
@@ -425,6 +426,92 @@ impl ObjectStore for ScanOverlayStore<'_> {
         Ok(bytes)
     }
 
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        match ids {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.get(single)?]),
+            _ => {}
+        }
+
+        enum Slot {
+            Hit(Vec<u8>),
+            Miss(usize),
+        }
+
+        let mut slots: Vec<Slot> = Vec::with_capacity(ids.len());
+        let mut misses: Vec<&ObjectId> = Vec::new();
+        let mut miss_index: HashMap<&ObjectId, usize> = HashMap::new();
+        let mut miss_uses: Vec<usize> = Vec::new();
+
+        {
+            let state = self.state.borrow();
+            let read_cache = self.read_cache.borrow();
+            for &id in ids {
+                if let Some(staged) = state.written.get(id) {
+                    slots.push(Slot::Hit(state.read_staged(id, staged)?));
+                } else if let Some(bytes) = read_cache.get(id) {
+                    slots.push(Slot::Hit(bytes.to_vec()));
+                } else if let Some(&idx) = miss_index.get(id) {
+                    if let Some(count) = miss_uses.get_mut(idx) {
+                        *count = count.saturating_add(1);
+                    }
+                    slots.push(Slot::Miss(idx));
+                } else {
+                    let idx = misses.len();
+                    miss_index.insert(id, idx);
+                    misses.push(id);
+                    miss_uses.push(1);
+                    slots.push(Slot::Miss(idx));
+                }
+            }
+        }
+
+        let mut fetched: Vec<Option<Vec<u8>>> = if misses.is_empty() {
+            Vec::new()
+        } else {
+            let fetched = self.backing.get_batch(&misses)?;
+            if fetched.len() != misses.len() {
+                return Err(KernelError::Io(io::Error::other(
+                    "backing store get_batch returned mismatched payload count",
+                )));
+            }
+            {
+                let mut read_cache = self.read_cache.borrow_mut();
+                for (&id, bytes) in misses.iter().zip(&fetched) {
+                    if bytes.len() <= READ_CACHE_MAX_OBJECT_BYTES {
+                        read_cache.insert(id.clone(), bytes.clone());
+                    }
+                }
+            }
+            fetched.into_iter().map(Some).collect()
+        };
+
+        let mut out = Vec::with_capacity(ids.len());
+        for slot in slots {
+            match slot {
+                Slot::Hit(bytes) => out.push(bytes),
+                Slot::Miss(idx) => {
+                    let remaining = miss_uses.get_mut(idx).ok_or_else(|| {
+                        KernelError::Io(io::Error::other("missing batch miss count"))
+                    })?;
+                    let entry = fetched.get_mut(idx).ok_or_else(|| {
+                        KernelError::Io(io::Error::other("missing batch payload"))
+                    })?;
+                    let bytes = if *remaining <= 1 {
+                        *remaining = 0;
+                        entry.take()
+                    } else {
+                        *remaining = remaining.saturating_sub(1);
+                        entry.clone()
+                    }
+                    .ok_or_else(|| KernelError::Io(io::Error::other("missing batch payload")))?;
+                    out.push(bytes);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         if self.state.borrow().written.contains_key(id) || self.read_cache.borrow().contains(id) {
             return Ok(true);
@@ -434,437 +521,4 @@ impl ObjectStore for ScanOverlayStore<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-    use std::fs;
-    use std::path::PathBuf;
-
-    use pqvcs_kernel::encoding::Canonical;
-    use pqvcs_kernel::history::ChangeId;
-    use pqvcs_kernel::object::{Blob, Chunk};
-    use pqvcs_kernel::store::MemoryStore;
-
-    use super::*;
-
-    struct TempStoreDir(PathBuf);
-
-    impl TempStoreDir {
-        fn new(label: &str) -> Self {
-            let dir = pqvcs_cli_core::test_tmp::temp_root().join(format!(
-                "pqvcs-overlay-{label}-{}",
-                hex::encode(ChangeId::random().unwrap().0)
-            ));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempStoreDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    struct BatchSpyStore {
-        inner: MemoryStore,
-        gets: Cell<usize>,
-        single_puts: Cell<usize>,
-        batch_puts: Cell<usize>,
-        batch_items: Cell<usize>,
-        prepared_batch_puts: Cell<usize>,
-        prepared_batch_items: Cell<usize>,
-    }
-
-    impl BatchSpyStore {
-        fn new(alg: HashAlgorithm) -> Self {
-            Self {
-                inner: MemoryStore::new(alg),
-                gets: Cell::new(0),
-                single_puts: Cell::new(0),
-                batch_puts: Cell::new(0),
-                batch_items: Cell::new(0),
-                prepared_batch_puts: Cell::new(0),
-                prepared_batch_items: Cell::new(0),
-            }
-        }
-    }
-
-    impl ObjectStore for BatchSpyStore {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.single_puts.set(self.single_puts.get() + 1);
-            self.inner.put(encoded)
-        }
-
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.gets.set(self.gets.get() + 1);
-            self.inner.get(id)
-        }
-
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-
-        fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
-            self.batch_puts.set(self.batch_puts.get() + 1);
-            self.batch_items.set(self.batch_items.get() + encoded.len());
-            self.inner.put_batch(encoded)
-        }
-
-        fn put_prepared_batch(
-            &self,
-            objects: Vec<PreparedObject>,
-        ) -> Result<Vec<ObjectId>, KernelError> {
-            self.prepared_batch_puts
-                .set(self.prepared_batch_puts.get() + 1);
-            self.prepared_batch_items
-                .set(self.prepared_batch_items.get() + objects.len());
-            self.inner.put_prepared_batch(objects)
-        }
-    }
-
-    fn encoded_blob(data: &[u8]) -> Vec<u8> {
-        Blob {
-            content: data.to_vec(),
-        }
-        .encode()
-        .unwrap()
-    }
-
-    fn encoded_chunk(data: &[u8]) -> Vec<u8> {
-        Chunk {
-            content: data.to_vec(),
-        }
-        .encode()
-        .unwrap()
-    }
-
-    #[test]
-    fn put_validates_object_bytes_and_stores_single_copy() {
-        let backing = MemoryStore::new(HashAlgorithm::Sha384);
-        let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
-
-        let err = overlay.put(b"not-a-valid-canonical-object").unwrap_err();
-        assert!(matches!(err, KernelError::Decode(_)), "got {err:?}");
-        assert!(overlay.state.borrow().written.is_empty());
-
-        let bytes = encoded_blob(b"hello overlay");
-        let id1 = overlay.put(&bytes).unwrap();
-        let id2 = overlay.put(&bytes).unwrap();
-        assert_eq!(id1, id2);
-        assert_eq!(overlay.state.borrow().written.len(), 1);
-        assert_eq!(overlay.get(&id1).unwrap(), bytes);
-        assert!(overlay.contains(&id1).unwrap());
-        assert!(!backing.contains(&id1).unwrap());
-    }
-
-    #[test]
-    fn reads_overlay_before_backing_on_get_and_contains() {
-        let backing = MemoryStore::new(HashAlgorithm::Sha384);
-        let backing_bytes = encoded_blob(b"already-persisted");
-        let backing_id = backing.put(&backing_bytes).unwrap();
-
-        let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
-        let overlay_bytes = encoded_chunk(b"ephemeral-overlay");
-        let overlay_id = overlay.put(&overlay_bytes).unwrap();
-
-        assert!(overlay.contains(&overlay_id).unwrap());
-        assert_eq!(overlay.get(&overlay_id).unwrap(), overlay_bytes);
-        assert!(overlay.contains(&backing_id).unwrap());
-        assert_eq!(overlay.get(&backing_id).unwrap(), backing_bytes);
-
-        let missing_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded_blob(b"missing"));
-        assert!(!overlay.contains(&missing_id).unwrap());
-        assert!(matches!(
-            overlay.get(&missing_id),
-            Err(KernelError::NotFound(_))
-        ));
-    }
-
-    #[test]
-    fn put_skips_already_backed_objects_after_validating() {
-        let backing = BatchSpyStore::new(HashAlgorithm::Sha384);
-        let existing_bytes = encoded_blob(b"already-in-backing");
-        let existing_id = backing.put(&existing_bytes).unwrap();
-        let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
-
-        // Corrupt bytes still fail fast even when overlay is empty.
-        let err = overlay.put(b"corrupt-object").unwrap_err();
-        assert!(matches!(err, KernelError::Decode(_)), "got {err:?}");
-
-        // Valid already-backed object returns its ID and leaves `written` empty.
-        let got_id = overlay.put(&existing_bytes).unwrap();
-        assert_eq!(got_id, existing_id);
-        assert!(overlay.state.borrow().written.is_empty());
-        assert!(overlay.contains(&existing_id).unwrap());
-        assert_eq!(overlay.get(&existing_id).unwrap(), existing_bytes);
-
-        // Persisting an empty overlay makes zero batch calls.
-        let target = BatchSpyStore::new(HashAlgorithm::Sha384);
-        overlay.persist_into(&target).unwrap();
-        assert_eq!(target.single_puts.get(), 0);
-        assert_eq!(target.batch_puts.get(), 0);
-        assert_eq!(target.prepared_batch_puts.get(), 0);
-    }
-
-    #[test]
-    fn persist_and_persist_into_forward_through_put_prepared_batch() {
-        let backing = BatchSpyStore::new(HashAlgorithm::Sha384);
-        let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
-        let id_a = overlay.put(&encoded_blob(b"obj-a")).unwrap();
-        let id_b = overlay.put(&encoded_chunk(b"obj-b")).unwrap();
-
-        let target = BatchSpyStore::new(HashAlgorithm::Sha384);
-        overlay.persist_into(&target).unwrap();
-        assert_eq!(target.single_puts.get(), 0);
-        assert_eq!(target.batch_puts.get(), 0);
-        assert_eq!(target.batch_items.get(), 0);
-        assert_eq!(target.prepared_batch_puts.get(), 1);
-        assert_eq!(target.prepared_batch_items.get(), 2);
-        assert!(target.contains(&id_a).unwrap());
-        assert!(target.contains(&id_b).unwrap());
-
-        overlay.persist().unwrap();
-        assert_eq!(backing.single_puts.get(), 0);
-        assert_eq!(backing.batch_puts.get(), 0);
-        assert_eq!(backing.batch_items.get(), 0);
-        assert_eq!(backing.prepared_batch_puts.get(), 1);
-        assert_eq!(backing.prepared_batch_items.get(), 2);
-        assert!(backing.contains(&id_a).unwrap());
-        assert!(backing.contains(&id_b).unwrap());
-    }
-
-    #[test]
-    fn persist_to_fs_and_batch_persist_into_fs_store_durably() {
-        let dir = TempStoreDir::new("fs-batch");
-        let fs_store = FsStore::new(&dir.0, HashAlgorithm::Sha384);
-
-        // Dropping an overlay without persisting creates nothing under objects/.
-        {
-            let ephemeral = ScanOverlayStore::new(&fs_store, HashAlgorithm::Sha384);
-            let id = ephemeral.put(&encoded_blob(b"never-persisted")).unwrap();
-            assert!(ephemeral.contains(&id).unwrap());
-        }
-        assert!(!dir.0.join("objects").exists());
-
-        // persist_to_fs flushes all buffered objects via FsStore::batch().
-        let overlay = ScanOverlayStore::new(&fs_store, HashAlgorithm::Sha384);
-        let mut expected = Vec::new();
-        for idx in 0..12u32 {
-            let bytes = encoded_blob(format!("batch-object-{idx}").as_bytes());
-            let id = overlay.put(&bytes).unwrap();
-            expected.push((id, bytes));
-        }
-        overlay.persist_to_fs(&fs_store).unwrap();
-        for (id, bytes) in &expected {
-            assert!(fs_store.contains(id).unwrap());
-            assert_eq!(&fs_store.get(id).unwrap(), bytes);
-        }
-
-        // persist_into(&batch) can share a single FsStoreBatch with extra objects.
-        let overlay2 = ScanOverlayStore::new(&fs_store, HashAlgorithm::Sha384);
-        let extra_a = encoded_chunk(b"shared-batch-a");
-        let extra_b = encoded_chunk(b"shared-batch-b");
-        let id_a = overlay2.put(&extra_a).unwrap();
-        let batch = fs_store.batch();
-        overlay2.persist_into(&batch).unwrap();
-        let id_b = batch.put(&extra_b).unwrap();
-        batch.finish().unwrap();
-
-        assert_eq!(fs_store.get(&id_a).unwrap(), extra_a);
-        assert_eq!(fs_store.get(&id_b).unwrap(), extra_b);
-
-        // DetachedOverlay outlives the backing store reference and persists via put_prepared_batch.
-        let detached_bytes = encoded_blob(b"detached-overlay-object");
-        let (detached_id, detached) = {
-            let ephemeral_backing = MemoryStore::new(HashAlgorithm::Sha384);
-            let overlay3 = ScanOverlayStore::new(&ephemeral_backing, HashAlgorithm::Sha384);
-            let id = overlay3.put(&detached_bytes).unwrap();
-            (id, overlay3.into_detached())
-        };
-        let target = BatchSpyStore::new(HashAlgorithm::Sha384);
-        detached.persist_into(&target).unwrap();
-        assert_eq!(target.prepared_batch_puts.get(), 1);
-        assert_eq!(target.batch_puts.get(), 0);
-        assert_eq!(target.get(&detached_id).unwrap(), detached_bytes);
-    }
-
-    #[test]
-    fn spills_objects_past_memory_budget_serves_reads_persists_and_cleans_up() {
-        let dir = TempStoreDir::new("spill");
-        let fs_store = FsStore::new(&dir.0, HashAlgorithm::Sha384);
-
-        // Small objects within budget never create a spill directory.
-        let small = ScanOverlayStore::with_memory_budget(&fs_store, HashAlgorithm::Sha384, 4096);
-        let small_bytes = encoded_blob(b"fits-in-memory");
-        let small_id = small.put(&small_bytes).unwrap();
-        assert!(small.state.borrow().spill_dir.is_none());
-        assert_eq!(small.get(&small_id).unwrap(), small_bytes);
-        drop(small);
-        assert!(!dir.0.join("objects").exists());
-
-        // Exceeding the memory budget lazily creates a private spill dir,
-        // serves get/contains transparently, and removes the spill dir on drop.
-        let spill_path_ephemeral = {
-            let ephemeral =
-                ScanOverlayStore::with_memory_budget(&fs_store, HashAlgorithm::Sha384, 256);
-            let mut entries = Vec::new();
-            for idx in 0..8u8 {
-                let payload = vec![idx; 200];
-                let encoded = encoded_chunk(&payload);
-                let id = ephemeral.put(&encoded).unwrap();
-                entries.push((id, encoded));
-            }
-            let spill_path = ephemeral
-                .state
-                .borrow()
-                .spill_dir
-                .as_ref()
-                .expect("spill dir should be created once budget is exceeded")
-                .path()
-                .to_path_buf();
-            assert!(spill_path.is_dir());
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let mode = fs::metadata(&spill_path).unwrap().permissions().mode() & 0o777;
-                assert_eq!(mode, 0o700);
-            }
-            for (id, encoded) in &entries {
-                assert!(ephemeral.contains(id).unwrap());
-                assert_eq!(&ephemeral.get(id).unwrap(), encoded);
-            }
-            spill_path
-        };
-        assert!(!spill_path_ephemeral.exists());
-        assert!(!dir.0.join("objects").exists());
-
-        // persist_to_fs persists both in-memory and spilled objects cleanly.
-        let persist_overlay =
-            ScanOverlayStore::with_memory_budget(&fs_store, HashAlgorithm::Sha384, 256);
-        let mut persisted = Vec::new();
-        for idx in 10..18u8 {
-            let encoded = encoded_chunk(&[idx; 200]);
-            let id = persist_overlay.put(&encoded).unwrap();
-            persisted.push((id, encoded));
-        }
-        let persist_spill_path = persist_overlay
-            .state
-            .borrow()
-            .spill_dir
-            .as_ref()
-            .expect("spill dir expected")
-            .path()
-            .to_path_buf();
-        persist_overlay.persist_to_fs(&fs_store).unwrap();
-        for (id, encoded) in &persisted {
-            assert!(fs_store.contains(id).unwrap());
-            assert_eq!(&fs_store.get(id).unwrap(), encoded);
-        }
-        drop(persist_overlay);
-        assert!(!persist_spill_path.exists());
-
-        // DetachedOverlay keeps the spill dir alive until dropped and persists
-        // spilled objects via persist_into.
-        let mut detached_entries = Vec::new();
-        let (detached, detached_spill_path) = {
-            let backing = MemoryStore::new(HashAlgorithm::Sha384);
-            let overlay =
-                ScanOverlayStore::with_memory_budget(&backing, HashAlgorithm::Sha384, 256);
-            for idx in 20..28u8 {
-                let encoded = encoded_chunk(&[idx; 200]);
-                let id = overlay.put(&encoded).unwrap();
-                detached_entries.push((id, encoded));
-            }
-            let spill_path = overlay
-                .state
-                .borrow()
-                .spill_dir
-                .as_ref()
-                .expect("spill dir expected")
-                .path()
-                .to_path_buf();
-            (overlay.into_detached(), spill_path)
-        };
-        assert!(detached_spill_path.is_dir());
-        let target = BatchSpyStore::new(HashAlgorithm::Sha384);
-        detached.persist_into(&target).unwrap();
-        assert!(target.prepared_batch_puts.get() >= 1);
-        assert_eq!(target.prepared_batch_items.get(), detached_entries.len());
-        for (id, encoded) in &detached_entries {
-            assert_eq!(&target.get(id).unwrap(), encoded);
-        }
-        drop(detached);
-        assert!(!detached_spill_path.exists());
-    }
-
-    #[test]
-    fn read_cache_hits_backing_once_bypasses_oversized_and_excludes_from_persist() {
-        let backing = BatchSpyStore::new(HashAlgorithm::Sha384);
-        let small_bytes = encoded_blob(b"small-backing-object");
-        let small_id = backing.put(&small_bytes).unwrap();
-        let oversized_bytes = encoded_blob(&vec![b'x'; READ_CACHE_MAX_OBJECT_BYTES + 64]);
-        let oversized_id = backing.put(&oversized_bytes).unwrap();
-
-        let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
-
-        // Repeated reads of a small backing object hit backing only once.
-        assert_eq!(overlay.get(&small_id).unwrap(), small_bytes);
-        assert_eq!(overlay.get(&small_id).unwrap(), small_bytes);
-        assert_eq!(overlay.get(&small_id).unwrap(), small_bytes);
-        assert_eq!(backing.gets.get(), 1);
-        assert!(overlay.contains(&small_id).unwrap());
-
-        // Oversized blobs bypass the read cache and hit backing every time.
-        assert_eq!(overlay.get(&oversized_id).unwrap(), oversized_bytes);
-        assert_eq!(overlay.get(&oversized_id).unwrap(), oversized_bytes);
-        assert_eq!(backing.gets.get(), 3);
-
-        // Newly staged objects live in `written`; persisting writes only `written`.
-        let staged_bytes = encoded_chunk(b"newly-staged-object");
-        let staged_id = overlay.put(&staged_bytes).unwrap();
-        let target = BatchSpyStore::new(HashAlgorithm::Sha384);
-        overlay.persist_into(&target).unwrap();
-        assert_eq!(target.prepared_batch_puts.get(), 1);
-        assert_eq!(target.prepared_batch_items.get(), 1);
-        assert!(target.contains(&staged_id).unwrap());
-        assert!(!target.contains(&small_id).unwrap());
-        assert!(!target.contains(&oversized_id).unwrap());
-
-        // `into_detached` also exports only `written`, never read-cached entries.
-        let detached = overlay.into_detached();
-        let target2 = BatchSpyStore::new(HashAlgorithm::Sha384);
-        detached.persist_into(&target2).unwrap();
-        assert_eq!(target2.prepared_batch_items.get(), 1);
-        assert!(target2.contains(&staged_id).unwrap());
-        assert!(!target2.contains(&small_id).unwrap());
-    }
-
-    #[test]
-    fn read_cache_enforces_total_byte_cap() {
-        let backing = BatchSpyStore::new(HashAlgorithm::Sha384);
-        let payload_len = READ_CACHE_MAX_OBJECT_BYTES - 128;
-        let max_objects = READ_CACHE_MAX_TOTAL_BYTES / READ_CACHE_MAX_OBJECT_BYTES;
-        let mut ids = Vec::new();
-        for idx in 0..(max_objects + 2) {
-            let mut payload = vec![b'a'; payload_len];
-            let tag = idx.to_le_bytes();
-            payload[..tag.len()].copy_from_slice(&tag);
-            let id = backing.put(&encoded_blob(&payload)).unwrap();
-            ids.push(id);
-        }
-
-        let overlay = ScanOverlayStore::new(&backing, HashAlgorithm::Sha384);
-        for id in &ids {
-            let _ = overlay.get(id).unwrap();
-        }
-        let cache = overlay.read_cache.borrow();
-        assert!(cache.total_bytes <= READ_CACHE_MAX_TOTAL_BYTES);
-        assert!(cache.entries.len() < ids.len());
-        drop(cache);
-
-        // The last object did not fit in the read cache, so reading it again hits backing.
-        let gets_before = backing.gets.get();
-        let _ = overlay.get(ids.last().unwrap()).unwrap();
-        assert_eq!(backing.gets.get(), gets_before + 1);
-    }
-}
+mod tests;

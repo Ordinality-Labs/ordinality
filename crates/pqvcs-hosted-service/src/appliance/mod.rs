@@ -5,24 +5,32 @@ mod admin_api;
 mod admin_client;
 mod bootstrap;
 mod iam;
+mod iam_helpers;
 mod iam_license;
+#[cfg(test)]
+mod iam_license_tests;
 mod iam_types;
 mod jwks_cache;
 mod oidc;
 mod oidc_server;
 mod ops;
+mod saml;
+mod saml_cli;
+mod saml_xml;
 mod scim_api;
+mod scim_discovery;
+mod scim_groups;
 mod siem_forwarder;
 
 pub use admin_api::AdminAuthConfig;
 pub use admin_client::{
-    remote_configure_oidc, remote_export_audit, remote_register_repository, remote_revoke_user,
-    RemoteAdminClientConfig,
+    remote_configure_oidc, remote_configure_saml, remote_export_audit, remote_register_repository,
+    remote_revoke_user, RemoteAdminClientConfig,
 };
 pub use bootstrap::bootstrap_appliance;
 pub use iam::{
-    configure_oidc, exchange_oidc_token, export_audit_jsonl, load_iam_state, register_repository,
-    revoke_user_credential, RegisterRepoOptions,
+    configure_oidc, configure_saml, exchange_oidc_token, export_audit_jsonl, load_iam_state,
+    register_repository, revoke_user_credential, RegisterRepoOptions,
 };
 pub(crate) use iam_license::count_active_oidc_seats;
 pub use jwks_cache::DEFAULT_JWKS_REFRESH_SECS;
@@ -32,6 +40,8 @@ pub use oidc::{
 };
 pub use oidc_server::OidcExchangeServer;
 pub use ops::{export_evidence, publish_policy, record_witness};
+pub use saml::{sign_saml_response_ecdsa_p256, SamlConfig};
+pub use saml_cli::run_saml_configure_cli;
 pub use siem_forwarder::{SiemPushConfig, SiemPushForwarder};
 
 use std::fs;
@@ -54,6 +64,7 @@ use rcgen::{
 
 use crate::admission::g1_signature_message;
 use crate::daemon_config::DAEMON_CONFIG_SCHEMA;
+use crate::license::DeploymentMode;
 
 pub(super) const DEFAULT_TRUSTED_TIME_LO_MS: u64 = 1_750_000_000_000;
 pub(super) const DEFAULT_TRUSTED_TIME_HI_MS: u64 = 1_750_000_005_000;
@@ -118,6 +129,10 @@ pub struct BootstrapOptions {
     /// Explicit non-production evaluation mode allowing bootstrap to self-mint a
     /// local 30-day pilot license when `license_file` is omitted.
     pub local_evaluation_pilot: bool,
+    /// Optional explicit deployment mode override (`self-hosted-single-tenant`
+    /// or `self-hosted-local-evaluation`). Combining `self-hosted-single-tenant`
+    /// with `local_evaluation_pilot` is rejected fail-closed.
+    pub deployment_mode: Option<DeploymentMode>,
 }
 
 impl Default for BootstrapOptions {
@@ -147,6 +162,7 @@ impl Default for BootstrapOptions {
             license_file: None,
             license_issuer_public_key: None,
             local_evaluation_pilot: false,
+            deployment_mode: None,
         }
     }
 }
@@ -156,6 +172,8 @@ impl Default for BootstrapOptions {
 pub struct BootstrapOutput {
     /// Root output directory.
     pub output_dir: PathBuf,
+    /// Resolved deployment mode written into `service-config.json` and daemon configs.
+    pub deployment_mode: DeploymentMode,
     /// Path to `service-config.json`.
     pub service_config: PathBuf,
     /// Path to `daemons/witness-1.conf`.
@@ -204,7 +222,7 @@ pub struct BootstrapOutput {
     pub witness_roster_digest: [u8; 48],
 }
 
-struct AwsLcKey {
+pub(super) struct AwsLcKey {
     key_pair: EcdsaKeyPair,
     public_key: Vec<u8>,
     pkcs8: Vec<u8>,
@@ -341,17 +359,17 @@ impl ApplianceCa {
         Ok((der, key.pkcs8, digest))
     }
 
-    pub(super) fn mint_short_lived_client_leaf(
+    pub(super) fn mint_short_lived_client_leaf_with_key(
         &self,
         identity: &str,
         serial: u64,
         not_before_secs: u64,
         not_after_secs: u64,
+        key: AwsLcKey,
     ) -> Result<MintedLeaf, String> {
         if not_after_secs <= not_before_secs {
             return Err("short-lived leaf not_after must be after not_before".to_owned());
         }
-        let key = AwsLcKey::generate()?;
         let mut params = CertificateParams::new(vec![identity.to_owned()])
             .map_err(|err| format!("failed to build client cert params for {identity}: {err}"))?;
         params.distinguished_name.push(DnType::CommonName, identity);
@@ -494,6 +512,7 @@ pub(super) fn format_scope_colon(scope: &CoreScope) -> Result<String, String> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_daemon_common(
     daemon_kind: &str,
+    deployment_mode: DeploymentMode,
     bind: SocketAddr,
     tls_identity: &str,
     logical_id: &str,
@@ -511,10 +530,11 @@ pub(super) fn build_daemon_common(
     operator_leaf_digest: &[u8; 48],
     scope_colon: &str,
 ) -> String {
+    let mode_str = deployment_mode.as_str();
     format!(
         "schema = {DAEMON_CONFIG_SCHEMA}\n\
 daemon = {daemon_kind}\n\
-deployment_mode = self-hosted-single-tenant\n\
+deployment_mode = {mode_str}\n\
 license.file = ../license.txt\n\
 license.issuer_public_key_file = ../keys/license-issuer.pub\n\
 bind = {bind}\n\

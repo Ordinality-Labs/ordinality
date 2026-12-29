@@ -135,9 +135,10 @@ Use only accurate, preview-honest topics:
 
 Replace any dead or 404 homepage URL (such as the deprecated
 `https://ordinality-projectview.vercel.app` link) with the verified HTTP 200
-hosted walkthrough URL `https://ordinality-labs.github.io/ordinality/` once
-GitHub Pages is live (or `https://ordinality.dev` once live and verified HTTP
-200; otherwise set `homepage` to `""`).
+project website `https://ordinality.dev/` (keeping GitHub Pages at
+`https://ordinality-labs.github.io/ordinality/` for hosted documentation and
+the `/prototypes/` walkthrough; if the target homepage is unreachable, set
+`homepage` to `""`).
 
 ### Apply settings
 
@@ -162,13 +163,13 @@ gh api --method PUT repos/Ordinality-Labs/ordinality/topics \
 EOF
 
 # Update the agent-first description, replace the broken 404 homepage URL with
-# the live GitHub Pages walkthrough (or "" until verified HTTP 200), enable
+# https://ordinality.dev/ (or "" if unreachable), enable
 # GitHub Discussions (referenced by .github/ISSUE_TEMPLATE/config.yml and
 # CONTRIBUTING.md), and enable automatic head branch deletion on merge.
 gh api --method PATCH repos/Ordinality-Labs/ordinality \
   -H "Accept: application/vnd.github+json" \
   -f description="Local-first version control beside Git for parallel coding agents with signed operation history, offline proof receipts, and one-command rollback (early preview)." \
-  -f homepage="https://ordinality-labs.github.io/ordinality/" \
+  -f homepage="https://ordinality.dev/" \
   -F has_discussions=true \
   -F delete_branch_on_merge=true
 ```
@@ -191,7 +192,7 @@ Expected output confirms:
 
 - `"default_branch": "main"`
 - agent-first preview-honest `"description"`
-- `"homepage": "https://ordinality-labs.github.io/ordinality/"` (or `""` / another verified HTTP 200 URL)
+- `"homepage": "https://ordinality.dev/"` (verified HTTP 200)
 - `"has_pages": true` with `https://ordinality-labs.github.io/ordinality/` returning HTTP 200
 - `"has_discussions": true` with `/discussions` returning HTTP 200
 - `"delete_branch_on_merge": true`
@@ -392,8 +393,12 @@ closes it when drift returns to zero. The audit covers:
 - `has_pages: true` and HTTP 200 reachability of the hosted walkthrough URL in `README.md`
 - `has_discussions: true` and `delete_branch_on_merge: true`
 - Community profile health (`health_percentage: 100` with `CODE_OF_CONDUCT.md`)
-- Latest completed `main` workflow conclusions for `check.yml`, `codeql.yml`,
-  and `repro.yml`
+- Latest deciding `main` workflow conclusions for `check.yml`, `codeql.yml`,
+  and `repro.yml`: a `cancelled` run that a newer run on `main` superseded (the
+  `check.yml` concurrency group cancels the older run on a newer push) is
+  skipped in favour of the most recent run that actually decided, while
+  `failure`, `timed_out`, and a `cancelled` run with nothing newer still
+  flag drift
 - Remote branch count against the configurable threshold (default `50`),
   uploading a read-only dry-run branch candidate summary artifact when the
   threshold is exceeded

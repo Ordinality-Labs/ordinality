@@ -5,7 +5,8 @@ use super::*;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
 use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel_store::FsStore;
 
 fn object(n: u8) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, &[n])
@@ -428,7 +429,7 @@ child\n",
     // extra FsStore::get read would fail.
     fs::remove_dir_all(repo.dir().join("objects")).unwrap();
 
-    verify.check_bridge(&ops, &walk).unwrap();
+    verify.check_bridge(&ops, &walk, false).unwrap();
     assert!(verify.first.is_none(), "{:?}", verify.first);
 
     // Also verify negative bridge checks still fire from cached walk data
@@ -444,7 +445,7 @@ child\n",
     .unwrap();
     bad_walk.git_syncs.insert(sync_id.clone(), bad_sync);
     let mut verify_order = Verify::new(&repo);
-    verify_order.check_bridge(&ops, &bad_walk).unwrap();
+    verify_order.check_bridge(&ops, &bad_walk, false).unwrap();
     assert_eq!(
         verify_order.first,
         Some((
@@ -463,7 +464,9 @@ child\n",
         .parents
         .clear();
     let mut verify_mismatch = Verify::new(&repo);
-    verify_mismatch.check_bridge(&ops, &bad_walk).unwrap();
+    verify_mismatch
+        .check_bridge(&ops, &bad_walk, false)
+        .unwrap();
     assert_eq!(
         verify_mismatch.first,
         Some((

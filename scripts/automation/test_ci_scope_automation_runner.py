@@ -9,9 +9,11 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.ci_scope_test_support import CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
+    from scripts.automation.ci_scope_test_support import CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
+    from scripts.automation import path_maps
 except ModuleNotFoundError:
-    from ci_scope_test_support import CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
+    from ci_scope_test_support import CHECK_WORKFLOW, CiScopeTestBase, ROOT, SCRIPT, ZERO_OID, git
+    import path_maps
 
 
 class CiScopeAutomationRunnerTest(CiScopeTestBase):
@@ -521,11 +523,13 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [".github/workflows/check.yml"],
                 [
                     "test_aws_lc_prefix",
+                    "test_check_archive_bin_allowlist",
                     "test_ci_scope_action_cold",
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
+                    "test_ci_scope_workflow_diff",
                     "test_ci_scope_workflows",
                     "test_configure_windows_lld_link",
                     "test_docs_static_scope",
@@ -572,6 +576,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 [".github/workflows/preview-release.yml"],
                 [
+                    "test_check_pe_imports",
                     "test_ci_scope_workflow_contracts",
                     "test_preview_release",
                     "test_release_distribution",
@@ -581,6 +586,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 [".github/workflows/release.yml"],
                 [
+                    "test_check_pe_imports",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_preview_release",
@@ -609,6 +615,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_ci_scope",
                     "test_ci_scope_action_cold",
+                    "test_ci_scope_appliance_container",
                     "test_ci_scope_automation_runner",
                     "test_ci_scope_gha_events",
                     "test_ci_scope_push_doctest",
@@ -616,6 +623,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_treeless_fallback",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
+                    "test_ci_scope_workflow_diff",
                     "test_ci_scope_workflows",
                     "test_docs_static_scope",
                     "test_file_size_ratchet",
@@ -699,7 +707,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             (["scripts/privacy-guard.py"], ["test_file_size_ratchet", "test_githooks_guards", "test_privacy_guard"]),
             (["scripts/naming-guard.py"], ["test_file_size_ratchet", "test_githooks_guards", "test_naming_guard"]),
-            (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_file_size_ratchet", "test_prune_target_cache"]),
+            (["scripts/prune-target-cache.py"], ["test_cargo_tee_active_units", "test_check_ps1", "test_file_size_ratchet", "test_prune_target_cache"]),
             (["scripts/prune_target_cache_units.py"], ["test_check_ps1", "test_file_size_ratchet", "test_prune_target_cache"]),
             (["scripts/prune-gha-target-caches.py"], ["test_file_size_ratchet", "test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary", "test_file_size_ratchet"]),
@@ -732,6 +740,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 ["Cargo.toml"],
                 [
+                    "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_enterprise_license_manifests",
                     "test_preview_release",
@@ -742,36 +751,20 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ],
             ),
             (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
-            (
-                ["README.md", ".github/workflows/privacy-guard.yml"],
-                ["test_required_checks", "test_workflow_concurrency"],
-            ),
-            (
-                ["scripts/automation/README.md", "scripts/check-action-pins.py"],
-                ["test_check_action_pins", "test_file_size_ratchet", "test_githooks_guards"],
-            ),
+            (["README.md", ".github/workflows/privacy-guard.yml"], ["test_required_checks", "test_workflow_concurrency"]),
+            (["scripts/automation/README.md", "scripts/check-action-pins.py"], ["test_check_action_pins", "test_file_size_ratchet", "test_githooks_guards"]),
         )
         for paths, expected in targeted_cases:
             with self.subTest(paths=paths):
-                self.assertEqual(
-                    run_tests.select_modules_for_paths(paths, discovered),
-                    expected,
-                )
+                self.assertEqual(run_tests.select_modules_for_paths(paths, discovered), expected)
+        for cli_src_path in ("crates/pqvcs-cli/src/cli.rs", "crates/pqvcs-cli/src/cli/help.rs", "crates/pqvcs-cli/src/cli/dispatch.rs", "crates/pqvcs-cli/src/commands/status.rs", "crates/pqvcs-cli-inspect/src/commands/file.rs"):
+            with self.subTest(cli_src_path=cli_src_path):
+                self.assertEqual(run_tests.select_modules_for_paths([cli_src_path], discovered), ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet"])
 
-        fail_open_cases = (
-            [],
-            [""],
-            ["scripts/automation/run_tests.py"],
-            ["scripts/automation/unmapped_helper.py"],
-            ["scripts/automation/test_deleted_module.py"],
-            ["README.md"],
-        )
+        fail_open_cases = ([], [""], ["scripts/automation/run_tests.py"], ["scripts/automation/unmapped_helper.py"], ["scripts/automation/test_deleted_module.py"], ["docs/architecture.md"], ["README.md"], ["docs/README.md"], ["docs/reference/cli-commands.md"])
         for paths in fail_open_cases:
             with self.subTest(fail_open_paths=paths):
-                self.assertEqual(
-                    run_tests.select_modules_for_paths(paths, discovered),
-                    discovered,
-                )
+                self.assertEqual(run_tests.select_modules_for_paths(paths, discovered), discovered)
 
     def test_automation_runner_maps_all_ci_scope_automation_patterns_and_scripts(self) -> None:
         automation_dir = ROOT / "scripts" / "automation"
@@ -783,6 +776,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         discovered = run_tests.discover_test_modules(automation_dir)
         discovered_set = set(discovered)
         prefix_map = dict(run_tests.PREFIX_PATH_MODULES)
+        glob_map = dict(run_tests.GLOB_PATH_MODULES)
 
         ci_scope_text = SCRIPT.read_text(encoding="utf-8")
         case_blocks = re.findall(
@@ -852,6 +846,12 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                         run_tests.select_modules_for_paths([pattern], discovered),
                         expected,
                     )
+                elif pattern in glob_map:
+                    mapped = sorted(glob_map[pattern])
+                    self.assertTrue(mapped)
+                    self.assertTrue(set(mapped).issubset(discovered_set))
+                    sample = pattern.replace("*", "sample")
+                    self.assertEqual(run_tests.select_modules_for_paths([sample], discovered), mapped)
                 else:
                     self.fail(
                         f"Unsupported wildcard automation pattern {pattern!r} in scripts/ci-scope.sh; "
@@ -909,41 +909,22 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         self.assertIn("OK", ok_proc.stderr)
 
         # Targeted --paths-stdin runs only the requested test module.
-        targeted_proc = subprocess.run(
-            [sys.executable, str(temp_suite / "run_tests.py"), "--paths-stdin", "-j", "2"],
-            input="scripts/automation/test_alpha.py\n",
-            capture_output=True,
-            text=True,
-        )
+        targeted_proc = subprocess.run([sys.executable, str(temp_suite / "run_tests.py"), "--paths-stdin", "-j", "2"], input="scripts/automation/test_alpha.py\n", capture_output=True, text=True)
         self.assertEqual(targeted_proc.returncode, 0, targeted_proc.stdout + targeted_proc.stderr)
         self.assertRegex(targeted_proc.stderr, r"Ran 1 test in [\d.]+s \(1 worker\)")
         self.assertIn("OK", targeted_proc.stderr)
 
         # Failing test module exits non-zero.
-        (temp_suite / "test_beta.py").write_text(
-            "import unittest\n\n\nclass BetaTest(unittest.TestCase):\n    def test_boom(self):\n        self.assertEqual(1, 2)\n",
-            encoding="utf-8",
-        )
-        fail_proc = subprocess.run(
-            [sys.executable, str(temp_suite / "run_tests.py"), "-j", "2"],
-            capture_output=True,
-            text=True,
-        )
+        (temp_suite / "test_beta.py").write_text("import unittest\n\n\nclass BetaTest(unittest.TestCase):\n    def test_boom(self):\n        self.assertEqual(1, 2)\n", encoding="utf-8")
+        fail_proc = subprocess.run([sys.executable, str(temp_suite / "run_tests.py"), "-j", "2"], capture_output=True, text=True)
         self.assertNotEqual(fail_proc.returncode, 0)
         self.assertIn("FAIL: test_boom", fail_proc.stderr)
         self.assertIn("AssertionError", fail_proc.stderr)
         self.assertIn("FAILED (failures=1)", fail_proc.stderr)
 
         # Import error module exits non-zero.
-        (temp_suite / "test_beta.py").write_text(
-            "import nonexistent_module_for_runner_test\n",
-            encoding="utf-8",
-        )
-        import_err_proc = subprocess.run(
-            [sys.executable, str(temp_suite / "run_tests.py"), "-j", "2"],
-            capture_output=True,
-            text=True,
-        )
+        (temp_suite / "test_beta.py").write_text("import nonexistent_module_for_runner_test\n", encoding="utf-8")
+        import_err_proc = subprocess.run([sys.executable, str(temp_suite / "run_tests.py"), "-j", "2"], capture_output=True, text=True)
         self.assertNotEqual(import_err_proc.returncode, 0)
         self.assertIn("ERROR:", import_err_proc.stderr)
         self.assertIn("nonexistent_module_for_runner_test", import_err_proc.stderr)
@@ -952,8 +933,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         repo, green_sha = self.init_repo()
         (repo / "scripts").mkdir(parents=True, exist_ok=True)
         (repo / "scripts" / "file-size-ratchet-baseline.json").write_text("{}\n", encoding="utf-8")
-        git(repo, "add", "scripts/file-size-ratchet-baseline.json")
-        git(repo, "commit", "-m", "update baseline")
+        git(repo, "add", "scripts/file-size-ratchet-baseline.json"); git(repo, "commit", "-m", "update baseline")
         head_sha = git(repo, "rev-parse", "HEAD")
 
         bin_dir, config_path, _ = self.install_gh_json_stub()
@@ -965,12 +945,9 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             "BASE_SHA": green_sha, "HEAD_SHA": head_sha, "GH_REPO": "danielrwhitaker/ordinality",
             "WORKFLOW_FILE": "check.yml", "REF_NAME": "main", "CURRENT_RUN_ID": "952",
         }
-        config_path.write_text(json.dumps({runs_key: {"json": {"workflow_runs": [
-            {"id": 950, "event": "push", "conclusion": "success", "head_sha": green_sha},
-        ]}}}), encoding="utf-8")
+        config_path.write_text(json.dumps({runs_key: {"json": {"workflow_runs": [{"id": 950, "event": "push", "conclusion": "success", "head_sha": green_sha}]}}}), encoding="utf-8")
         scoped = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
-        self.assertEqual(scoped["automation"], "true")
-        self.assertEqual(scoped["automation_modules"], "test_file_size_ratchet")
+        self.assertEqual((scoped["automation"], scoped["automation_modules"]), ("true", "test_file_size_ratchet"))
 
         for label, extra_env in (("force_push", {"EVENT_FORCED": "true"}), ("zero_oid_base", {"BASE_SHA": ZERO_OID})):
             with self.subTest(fail_closed=label):
@@ -978,17 +955,30 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 self.assertEqual(out["automation_modules"], "all")
 
         config_path.write_text(json.dumps({
-            runs_key: {"json": {"workflow_runs": [
-                {"id": 951, "event": "push", "conclusion": "failure", "head_sha": green_sha},
-            ]}},
+            runs_key: {"json": {"workflow_runs": [{"id": 951, "event": "push", "conclusion": "failure", "head_sha": green_sha}]}},
             jobs_key: {"json": {"total_count": 2, "jobs": [
                 {"name": "check (linux automation)", "status": "completed", "conclusion": "failure"},
                 {"name": "check (linux)", "status": "completed", "conclusion": "failure"},
             ]}},
         }), encoding="utf-8")
         forced = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
-        self.assertEqual(forced["automation"], "true")
-        self.assertEqual(forced["automation_modules"], "all")
+        self.assertEqual((forced["automation"], forced["automation_modules"]), ("true", "all"))
+
+        wf_path = repo / ".github" / "workflows" / "check.yml"
+        wf_path.parent.mkdir(parents=True, exist_ok=True)
+        wf_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        wf_path.write_text(wf_text, encoding="utf-8")
+        git(repo, "add", ".github/workflows/check.yml"); git(repo, "commit", "-m", "add check.yml")
+        wf_base = git(repo, "rev-parse", "HEAD")
+        wf_path.write_text(wf_text.replace("\n  linux_pulumi:\n", "\n  linux_pulumi:\n    # diff-test\n", 1), encoding="utf-8")
+        git(repo, "add", ".github/workflows/check.yml"); git(repo, "commit", "-m", "scope check.yml")
+        wf_head = git(repo, "rev-parse", "HEAD")
+        wf_env = {**base_env, "BASE_SHA": wf_base, "HEAD_SHA": wf_head}
+        expected_wf_mods = ",".join(sorted(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]))
+        config_path.write_text(json.dumps({runs_key: {"json": {"workflow_runs": [{"id": 950, "event": "push", "conclusion": "success", "head_sha": wf_base}]}}}), encoding="utf-8")
+        self.assertEqual(self.run_gha_mode(repo, wf_env, mode="check", include_metadata=True)["automation_modules"], expected_wf_mods)
+        config_path.write_text(json.dumps({runs_key: {"json": {"workflow_runs": [{"id": 951, "event": "push", "conclusion": "failure", "head_sha": wf_base}]}}, jobs_key: {"json": {"total_count": 2, "jobs": [{"name": "check (linux automation)", "status": "completed", "conclusion": "failure"}, {"name": "check (linux)", "status": "completed", "conclusion": "failure"}]}}}), encoding="utf-8")
+        self.assertEqual(self.run_gha_mode(repo, wf_env, mode="check", include_metadata=True)["automation_modules"], "all")
 
 
 if __name__ == "__main__":

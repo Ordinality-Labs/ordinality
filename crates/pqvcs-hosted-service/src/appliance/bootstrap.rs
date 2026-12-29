@@ -32,13 +32,28 @@ use crate::daemon_telemetry::TELEMETRY_DAEMON_KIND;
 use crate::daemon_witness::WITNESS_DAEMON_KIND;
 use crate::license::{
     current_time_ms, load_and_verify_license, load_and_verify_pinned_license,
-    pinned_vendor_issuer_keys, ApplianceLicensePayload, EnterpriseEntitlement, LicenseTier,
-    SignedApplianceLicense, DEFAULT_GRACE_WINDOW_MS, DEFAULT_PILOT_VALIDITY_MS,
+    pinned_vendor_issuer_keys, ApplianceLicensePayload, DeploymentMode, EnterpriseEntitlement,
+    LicenseTier, SignedApplianceLicense, DEFAULT_GRACE_WINDOW_MS, DEFAULT_PILOT_VALIDITY_MS,
 };
 
 /// Bootstraps a complete self-hosted single-tenant Ordinality appliance directory,
 /// optionally initializing PostgreSQL schema.
 pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, String> {
+    if let Some(requested_mode) = opts.deployment_mode {
+        if !requested_mode.is_self_hosted() {
+            return Err(format!(
+                "ERR_LICENSE_MODE_CONFLICT: unsupported bootstrap deployment mode `{requested_mode}` \
+                 (expected `self-hosted-single-tenant` or `self-hosted-local-evaluation`)"
+            ));
+        }
+        if opts.local_evaluation_pilot && requested_mode.requires_pinned_vendor_root() {
+            return Err(
+                "ERR_LICENSE_MODE_CONFLICT: cannot combine --local-evaluation-pilot with \
+                 production deployment mode `self-hosted-single-tenant`"
+                    .to_owned(),
+            );
+        }
+    }
     let root = &opts.output_dir;
     create_dir(root, false)?;
     create_dir(&root.join("tls"), true)?;
@@ -226,16 +241,27 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
     // 3b. Offline ML-DSA-87 appliance license + pinned issuer public key
     let license_path = root.join("license.txt");
     let license_issuer_pub_path = root.join("keys").join("license-issuer.pub");
-    match (&opts.license_file, &opts.license_issuer_public_key) {
+    let deployment_mode = match (&opts.license_file, &opts.license_issuer_public_key) {
         (Some(src_license), Some(src_issuer_pub)) => {
-            if opts.local_evaluation_pilot {
-                load_and_verify_license(src_license, src_issuer_pub)
-                    .map_err(|err| format!("verify supplied offline license: {err}"))?;
-            } else {
-                let pinned_roots = pinned_vendor_issuer_keys();
-                load_and_verify_pinned_license(src_license, Some(src_issuer_pub), &pinned_roots)
-                    .map_err(|err| format!("verify supplied offline license: {err}"))?;
-            }
+            let pinned_roots = pinned_vendor_issuer_keys();
+            let pinned_ok =
+                load_and_verify_pinned_license(src_license, Some(src_issuer_pub), &pinned_roots);
+            let mode = match pinned_ok {
+                Ok(_) => match opts.deployment_mode {
+                    Some(DeploymentMode::SelfHostedLocalEvaluation) => {
+                        DeploymentMode::SelfHostedLocalEvaluation
+                    }
+                    _ => DeploymentMode::SelfHostedSingleTenant,
+                },
+                Err(_) if opts.local_evaluation_pilot => {
+                    load_and_verify_license(src_license, src_issuer_pub)
+                        .map_err(|err| format!("verify supplied offline license: {err}"))?;
+                    DeploymentMode::SelfHostedLocalEvaluation
+                }
+                Err(err) => {
+                    return Err(format!("verify supplied offline license: {err}"));
+                }
+            };
             let license_bytes = std::fs::read(src_license)
                 .map_err(|err| format!("read license file {}: {err}", src_license.display()))?;
             let issuer_bytes = std::fs::read(src_issuer_pub).map_err(|err| {
@@ -246,6 +272,7 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
             })?;
             write_file(&license_path, &license_bytes, false)?;
             write_file(&license_issuer_pub_path, &issuer_bytes, false)?;
+            mode
         }
         (Some(src_license), None) => {
             let pinned_roots = pinned_vendor_issuer_keys();
@@ -264,6 +291,12 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
                 .map_err(|err| format!("encode pinned vendor issuer key: {err}"))?;
             write_file(&license_path, &license_bytes, false)?;
             write_file(&license_issuer_pub_path, &issuer_bytes, false)?;
+            match opts.deployment_mode {
+                Some(DeploymentMode::SelfHostedLocalEvaluation) => {
+                    DeploymentMode::SelfHostedLocalEvaluation
+                }
+                _ => DeploymentMode::SelfHostedSingleTenant,
+            }
         }
         (None, None) if opts.local_evaluation_pilot => {
             let (license_issuer_pair, license_issuer_pk) = write_pq_keypair(
@@ -296,6 +329,7 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
                 .encode_text()
                 .map_err(|err| format!("encode pilot offline license: {err}"))?;
             write_file(&license_path, license_text.as_bytes(), false)?;
+            DeploymentMode::SelfHostedLocalEvaluation
         }
         (None, None) => {
             return Err(
@@ -308,7 +342,7 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
         (None, Some(_)) => {
             return Err("--license-issuer-key requires --license-file".to_owned());
         }
-    }
+    };
 
     // 4. Signed admission terms & approval
     let allowed_classes: BTreeSet<EvidenceClass> = [
@@ -327,7 +361,7 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
     let terms = ExternalTermsV1 {
         tenant_id,
         environment: b"production".to_vec(),
-        cohort: b"self-hosted-single-tenant".to_vec(),
+        cohort: deployment_mode.as_str().as_bytes().to_vec(),
         scope: core_scope.clone(),
         revision: 1,
         predecessor_digest: [0u8; 48],
@@ -393,7 +427,7 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
         tenant_consent: consent,
         g2: G2Disposition::Continue,
         rollout: RolloutAuthority {
-            cohort: b"self-hosted-single-tenant".to_vec(),
+            cohort: deployment_mode.as_str().as_bytes().to_vec(),
             terms_digest,
             build_digest,
             authorized: true,
@@ -541,7 +575,7 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
 
     let service_config_json = json!({
         "schema": "pqvcs/m8-production-service-config/v1",
-        "deploymentMode": "self-hosted-single-tenant",
+        "deploymentMode": deployment_mode.as_str(),
         "syntheticOnly": false,
         "externalRoute": "none",
         "bind": opts.service_bind.to_string(),
@@ -635,6 +669,7 @@ pub fn bootstrap_appliance(opts: &BootstrapOptions) -> Result<BootstrapOutput, S
 
     let mut w1_conf = build_daemon_common(
         WITNESS_DAEMON_KIND,
+        deployment_mode,
         opts.witness1_bind,
         "witness-1.ordinality.local",
         "WITNESS-OP-01",
@@ -677,6 +712,7 @@ witness.epoch.{epoch}.key.1.secret_file = ../keys/witness-1-e{epoch}.key\n",
 
     let mut w2_conf = build_daemon_common(
         WITNESS_DAEMON_KIND,
+        deployment_mode,
         opts.witness2_bind,
         "witness-2.ordinality.local",
         "WITNESS-OP-02",
@@ -719,6 +755,7 @@ witness.epoch.{epoch}.key.1.secret_file = ../keys/witness-2-e{epoch}.key\n",
 
     let mut bk_conf = build_daemon_common(
         BACKUP_DAEMON_KIND,
+        deployment_mode,
         opts.backup_bind,
         "backup.ordinality.local",
         "BACKUP-CUSTODY-01",
@@ -742,6 +779,7 @@ witness.epoch.{epoch}.key.1.secret_file = ../keys/witness-2-e{epoch}.key\n",
 
     let tel_conf = build_daemon_common(
         TELEMETRY_DAEMON_KIND,
+        deployment_mode,
         opts.telemetry_bind,
         "telemetry.ordinality.local",
         "TELEMETRY-SERVER-01",
@@ -816,6 +854,9 @@ private_key_pkcs8_der_hex = {}\n",
         }],
         oidc: None,
         issued_credentials: Vec::new(),
+        scim_users: Vec::new(),
+        scim_groups: Vec::new(),
+        saml: None,
     };
     super::iam::save_iam_state(root, &iam_state)?;
     let iam_state_path = root.join(super::iam::IAM_STATE_FILE);
@@ -847,6 +888,7 @@ private_key_pkcs8_der_hex = {}\n",
 
     Ok(BootstrapOutput {
         output_dir: root.clone(),
+        deployment_mode,
         service_config: service_config_path,
         witness1_config: witness1_config_path,
         witness2_config: witness2_config_path,

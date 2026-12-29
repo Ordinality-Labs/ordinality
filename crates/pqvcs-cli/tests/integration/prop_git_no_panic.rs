@@ -7,10 +7,9 @@
 //! bridge objects, corrupt loose objects and full importer runs.
 
 use std::fs;
-use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
 use std::thread;
 
 use pqvcs_cli::commands::status::StatusArgs;
@@ -18,6 +17,7 @@ use pqvcs_cli::git::attributes::Attributes;
 use pqvcs_cli::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
 use pqvcs_cli::git::mapping;
 use pqvcs_cli::git::objects::parse_tree;
+use pqvcs_cli::git::objects::zlib::write_stored_zlib_unbuffered;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::CliError;
@@ -35,11 +35,12 @@ use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload, SignedHeader,
 use pqvcs_kernel::store::ObjectStore;
 
 use pqvcs_cli_test_support::fixture;
-use pqvcs_cli_test_support::git::{git_executable, init_git, isolate_git, test_git_shim};
 use pqvcs_cli_test_support::git::{
-    git_ok, init_default_in_process, status_in_process, try_status_with_git_shim_in_process,
+    git_ok, init_default_in_process, rebase_config_cache, status_in_process,
+    try_status_with_git_shim_in_process,
 };
-use pqvcs_cli_test_support::{checked_args, OrdHarness, Rng};
+use pqvcs_cli_test_support::git::{init_git, isolate_git, test_git_shim};
+use pqvcs_cli_test_support::{OrdHarness, Rng};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -229,17 +230,6 @@ fn check_git_data_only(seed: u64, target: &'static str, input: &[u8], result: Cl
     );
 }
 
-fn git_stdin(ord: &OrdHarness, args: &[&str], input: &[u8]) -> Vec<u8> {
-    let mut command = Command::new(git_executable());
-    command.current_dir(ord.work()).args(args);
-    isolate_git(&mut command, ord);
-    command.stdin(Stdio::piped()).stdout(Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    let output = child.wait_with_output().unwrap();
-    checked_args(output, args)
-}
-
 fn ord_output(ord: &OrdHarness, args: &[&str]) -> Output {
     let mut command = ord.command(args);
     isolate_git(&mut command, ord);
@@ -297,6 +287,7 @@ struct Template {
 fn instantiate(template: &Template, seed: u64) -> OrdHarness {
     let ord = OrdHarness::sharing_keys(&format!("git-no-panic-case-{seed}"), &template.ord);
     fixture::copy_dir_linking_objects(&template.ord.work(), &ord.work());
+    rebase_config_cache(&template.ord, &ord);
     ord
 }
 
@@ -492,6 +483,7 @@ fn test_git_config() -> GitConfig {
         eol: Eol::Native,
         symlinks: true,
         ignorecase: false,
+        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
         name: None,
         email: None,
         editor: None,
@@ -558,15 +550,14 @@ fn target_export_pending(seed: u64, template: &Template) {
     );
 }
 
-fn git_write_object(ord: &OrdHarness, kind: &str, body: &[u8]) -> String {
-    String::from_utf8(git_stdin(
-        ord,
-        &["hash-object", "-w", "--literally", "-t", kind, "--stdin"],
-        body,
-    ))
-    .unwrap()
-    .trim()
-    .to_owned()
+fn git_write_object(ord: &OrdHarness, ty: GitObjectType, body: &[u8]) -> String {
+    let id = git_object_id(FORMAT, ty, body);
+    let hex = hex_id(id.bytes());
+    let header = format!("{} {}\0", ty.as_str(), body.len());
+    let mut compressed = Vec::new();
+    write_stored_zlib_unbuffered(&mut compressed, header.as_bytes(), body).unwrap();
+    write_raw_loose_object(ord, &hex, &compressed);
+    hex
 }
 
 fn write_raw_loose_object(ord: &OrdHarness, hex: &str, bytes: &[u8]) {
@@ -599,26 +590,26 @@ fn target_loose_object_import(seed: u64, template: &Template) {
             let empty_tree = git_object_id(FORMAT, GitObjectType::Tree, b"");
             let valid = valid_commit_body(FORMAT, &hex_id(empty_tree.bytes()));
             input = input_for(seed, &valid);
-            let hex = git_write_object(&ord, "commit", &input);
+            let hex = git_write_object(&ord, GitObjectType::Commit, &input);
             write_loose_ref(&ord, &hex);
         }
         2 => {
             let valid_tree = valid_tree_body(FORMAT);
             input = input_for(seed, &valid_tree);
-            let tree_hex = git_write_object(&ord, "tree", &input);
+            let tree_hex = git_write_object(&ord, GitObjectType::Tree, &input);
             let commit = valid_commit_body(FORMAT, &tree_hex);
-            let commit_hex = git_write_object(&ord, "commit", &commit);
+            let commit_hex = git_write_object(&ord, GitObjectType::Commit, &commit);
             write_loose_ref(&ord, &commit_hex);
         }
         _ => {
             input = input_for(seed, b"ordinary blob bytes\n");
-            let blob_hex = git_write_object(&ord, "blob", &input);
+            let blob_hex = git_write_object(&ord, GitObjectType::Blob, &input);
             let blob_raw = hex::decode(&blob_hex).unwrap();
             let mut tree = b"100644 file\0".to_vec();
             tree.extend_from_slice(&blob_raw);
-            let tree_hex = git_write_object(&ord, "tree", &tree);
+            let tree_hex = git_write_object(&ord, GitObjectType::Tree, &tree);
             let commit = valid_commit_body(FORMAT, &tree_hex);
-            let commit_hex = git_write_object(&ord, "commit", &commit);
+            let commit_hex = git_write_object(&ord, GitObjectType::Commit, &commit);
             write_loose_ref(&ord, &commit_hex);
         }
     }

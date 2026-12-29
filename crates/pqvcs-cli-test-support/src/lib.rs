@@ -43,7 +43,7 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
+use pqvcs_keystore::{KeyStore, DEVICE_KEY_DIR_VAR, LEGACY_DEVICE_KEY_DIR_VAR};
 
 static SHARED_KEYS: LazyLock<OrdHarness> = LazyLock::new(|| OrdHarness::key_holder("shared-keys"));
 
@@ -95,6 +95,7 @@ impl OrdHarness {
     }
 
     fn with_dir(dir: TestDir) -> Self {
+        pqvcs_cli::commands::RunContext::forbid_platform_default_key_store_for_test();
         for sub in ["device-keys", "sign-keys", "work"] {
             let path = dir.path().join(sub);
             std::fs::create_dir_all(&path).unwrap();
@@ -108,6 +109,7 @@ impl OrdHarness {
     }
 
     fn with_shared_keys(dir: TestDir, keys: (PathBuf, PathBuf)) -> Self {
+        pqvcs_cli::commands::RunContext::forbid_platform_default_key_store_for_test();
         std::fs::create_dir_all(dir.path().join("work")).unwrap();
         Self {
             dir,
@@ -167,6 +169,20 @@ impl OrdHarness {
         self.dir().join("work")
     }
 
+    /// [`Self::work`]'s canonical path: symlinks resolved (on macOS `/var` is
+    /// a symlink to `/private/var`, so the temp root has two spellings) and any
+    /// Windows verbatim prefix stripped.
+    ///
+    /// The `ord` binary resolves its working directory with `getcwd`, which
+    /// reports the physical path, while [`Self::run_in_process_in`] uses the
+    /// caller's path verbatim. A test that compares absolute paths the binary
+    /// prints against the same paths printed in-process must run both from
+    /// this path, so both sides report one form and the comparison can stay an
+    /// exact one.
+    pub fn canonical_work(&self) -> PathBuf {
+        canonical_path(&self.work())
+    }
+
     /// `PQVCS_KEY_DIR` for `ord`.
     pub fn key_dir(&self) -> PathBuf {
         match &self.keys {
@@ -183,6 +199,16 @@ impl OrdHarness {
         }
     }
 
+    /// Builds an isolated in-process [`pqvcs_cli::commands::RunContext`]
+    /// pointing at [`Self::work`] and [`Self::key_dir`] with device-only
+    /// signing.
+    pub fn run_context(&self) -> pqvcs_cli::commands::RunContext {
+        pqvcs_cli::commands::RunContext::resolve_from(&self.work(), &[], None)
+            .unwrap()
+            .with_key_store_dir(self.key_dir())
+            .without_agent_credentials()
+    }
+
     /// A command for the binary with the isolated environment and `args`,
     /// run in `cwd`. Callers may add or remove more variables before running it.
     pub fn command_in<I, S>(&self, cwd: &Path, args: I) -> Command
@@ -193,7 +219,8 @@ impl OrdHarness {
         let mut cmd = Command::new(binary());
         cmd.args(args)
             .current_dir(cwd)
-            .env("PQVCS_KEY_DIR", self.key_dir())
+            .env_remove(DEVICE_KEY_DIR_VAR)
+            .env(LEGACY_DEVICE_KEY_DIR_VAR, self.key_dir())
             .env("PQVCS_SIGN_KEY_DIR", self.sign_key_dir())
             .env("ORD_CONFIG_HOME", self.dir().join("config-home"))
             .env_remove("ORD_AGENT_RUN")
@@ -255,8 +282,8 @@ impl OrdHarness {
         S: AsRef<OsStr>,
     {
         let mut guard = pqvcs_cli::test_env::EnvGuard::new();
-        guard.remove("ORD_KEY_DIR");
-        guard.set("PQVCS_KEY_DIR", self.key_dir());
+        guard.remove(DEVICE_KEY_DIR_VAR);
+        guard.set(LEGACY_DEVICE_KEY_DIR_VAR, self.key_dir());
         guard.set("PQVCS_SIGN_KEY_DIR", self.sign_key_dir());
         guard.set("ORD_CONFIG_HOME", self.dir().join("config-home"));
         guard.remove("ORD_AGENT_RUN");
@@ -271,6 +298,54 @@ impl OrdHarness {
         drop(guard);
         in_process_to_output(result)
     }
+}
+
+/// Runs `ord` in-process in `cwd` with per-call thread-local [`EnvGuard`]
+/// overrides (`(key, Some(val) | None)`) and captured stdout/stderr.
+///
+/// Suitable for [`TestDir`]-based tests (such as offline `proof verify`
+/// invocations) that do not require an [`OrdHarness`].
+pub fn run_in_process_with_env<I, S>(
+    cwd: &Path,
+    args: I,
+    extra_env: &[(&str, Option<&OsStr>)],
+) -> Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut guard = pqvcs_cli::test_env::EnvGuard::new();
+    guard.remove("ORD_AGENT_RUN");
+    guard.remove("ORD_AGENT_KEY");
+    for (name, value) in extra_env {
+        match value {
+            Some(v) => guard.set(name, v),
+            None => guard.remove(name),
+        }
+    }
+    let result = pqvcs_cli::run_in_process(cwd, args);
+    drop(guard);
+    in_process_to_output(result)
+}
+
+/// Runs `ord` in-process in `cwd` with captured stdout/stderr and no extra
+/// environment overrides.
+pub fn run_in_process_in<I, S>(cwd: &Path, args: I) -> Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run_in_process_with_env(cwd, args, &[])
+}
+
+/// `path` with symlinks resolved and any Windows verbatim prefix stripped,
+/// falling back to `path` when it cannot be canonicalized.
+fn canonical_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .map(|canonical| {
+            pqvcs_cli_core::helpers::strip_windows_verbatim_prefix(&canonical).into_owned()
+        })
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn in_process_to_output(result: pqvcs_cli::InProcessOutput) -> Output {
@@ -719,8 +794,8 @@ pub fn shard_case_count(default_cases: u32, shard: usize, shards: usize, offset:
 
 pub fn workers_from(
     override_var: Option<&OsStr>,
-    nextest_var: Option<&OsStr>,
-    available_parallelism: Option<std::num::NonZeroUsize>,
+    _nextest_var: Option<&OsStr>,
+    _available_parallelism: Option<std::num::NonZeroUsize>,
 ) -> usize {
     if let Some(override_count) = override_var
         .and_then(|raw| raw.to_str())
@@ -729,18 +804,14 @@ pub fn workers_from(
     {
         return override_count;
     }
-    if nextest_var.is_some_and(|value| !value.is_empty()) {
-        return 1;
-    }
-    available_parallelism.map_or(2, |n| n.get().min(2))
+    1
 }
 
 /// Threads [`run_parallel`] and property test worker pools use:
-/// `ORD_TEST_WORKERS` when set (e.g. `2` under `[profile.ci-fault]` matching
-/// `threads-required = 2`, or a caller override), else 1 under `cargo-nextest`
-/// (matching `threads-required = 1` in `[profile.default]` and `[profile.ci]`
-/// so nextest schedules one shard per CPU slot without internal thread
-/// oversubscription), else the machine's parallelism capped at 2.
+/// `ORD_TEST_WORKERS` when set to a positive integer (e.g. `2` under
+/// `[profile.ci-fault]` matching `threads-required = 2`, or a caller override),
+/// else `1` so both `cargo test` and `cargo-nextest` avoid internal thread
+/// oversubscription across concurrent test threads.
 pub fn workers() -> usize {
     workers_from(
         std::env::var_os("ORD_TEST_WORKERS").as_deref(),
@@ -895,10 +966,7 @@ where
 /// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` pointing
 /// at `ord.work()` and `ord.key_dir()` with device-only signing.
 pub(crate) fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
-    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
-        .unwrap()
-        .with_key_store_dir(ord.key_dir())
-        .without_agent_credentials()
+    ord.run_context()
 }
 
 /// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` whose

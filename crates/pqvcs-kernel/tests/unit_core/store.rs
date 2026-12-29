@@ -1,8 +1,7 @@
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::{FsStore, MemoryStore, ObjectStore};
+use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
-use crate::test_dir::TestDir;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::object::{Blob, Chunk};
@@ -20,8 +19,6 @@ fn random_id(alg: HashAlgorithm) -> ObjectId {
 fn each_backend(test: impl Fn(&dyn ObjectStore, HashAlgorithm)) {
     for alg in HashAlgorithm::ALL {
         test(&MemoryStore::new(alg), alg);
-        let dir = TestDir::new("store");
-        test(&FsStore::new(dir.path(), alg), alg);
     }
 }
 
@@ -62,49 +59,6 @@ fn put_rejects_bytes_that_are_not_an_object() {
         bad.push(0);
         assert!(matches!(store.put(&bad), Err(KernelError::Decode(_))));
     });
-}
-
-#[test]
-fn fs_layout_and_no_temp_files_left() {
-    let dir = TestDir::new("store-layout");
-    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let blob = Blob { content: vec![] }.encode().unwrap();
-    let id = store.put(&blob).unwrap();
-    let hex = hex::encode(id.digest());
-    let expected = dir
-        .path()
-        .join("objects")
-        .join("sha384")
-        .join(&hex[..2])
-        .join(&hex[2..]);
-    assert_eq!(store.object_path(&id), expected);
-    assert_eq!(std::fs::read(&expected).unwrap(), blob);
-    let names: Vec<_> = std::fs::read_dir(expected.parent().unwrap())
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(names, [std::ffi::OsString::from(&hex[2..])]);
-}
-
-#[test]
-fn fs_corruption_is_an_integrity_error_and_put_does_not_rewrite() {
-    let dir = TestDir::new("store-corrupt");
-    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let blob = Blob {
-        content: b"abc".to_vec(),
-    }
-    .encode()
-    .unwrap();
-    let id = store.put(&blob).unwrap();
-    let path = store.object_path(&id);
-    let mut corrupt = blob.clone();
-    *corrupt.last_mut().unwrap() ^= 1;
-    std::fs::write(&path, &corrupt).unwrap();
-    assert!(matches!(store.get(&id), Err(KernelError::Integrity(ref i)) if *i == id));
-    // A corrupt loose object at a colliding path is atomically repaired on put.
-    store.put(&blob).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), blob);
-    assert_eq!(store.get(&id).unwrap(), blob);
 }
 
 #[test]
@@ -341,22 +295,8 @@ fn put_prepared_batch_round_trip_and_preserves_order() {
         }
     });
 
-    // Also test FsStoreBatch and !Sync default implementation.
+    // Also test !Sync default implementation.
     for alg in HashAlgorithm::ALL {
-        let dir = TestDir::new("prepared-fs-batch");
-        let fs_store = FsStore::new(dir.path(), alg);
-        let batch = fs_store.batch();
-        assert!(batch.put_prepared_batch(Vec::new()).unwrap().is_empty());
-        let items = make_prepared(alg);
-        let expected_ids: Vec<ObjectId> = items.iter().map(|p| p.id().clone()).collect();
-        let expected_bytes: Vec<Vec<u8>> = items.iter().map(|p| p.as_bytes().to_vec()).collect();
-        let ids = batch.put_prepared_batch(items).unwrap();
-        assert_eq!(ids, expected_ids);
-        batch.finish().unwrap();
-        for (id, bytes) in ids.iter().zip(expected_bytes.iter()) {
-            assert_eq!(fs_store.get(id).unwrap(), *bytes);
-        }
-
         let non_sync = NonSyncStore {
             inner: MemoryStore::new(alg),
             puts: RefCell::new(0),
@@ -396,22 +336,6 @@ fn put_prepared_batch_rejects_mismatched_algorithm_without_partial_writes() {
         Err(KernelError::InvalidParams(_))
     ));
     assert!(!mem.contains(&good_id).unwrap());
-
-    let dir = TestDir::new("prepared-alg-mismatch-fs");
-    let fs_store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    assert!(matches!(
-        fs_store.put_prepared_batch(make_mixed()),
-        Err(KernelError::InvalidParams(_))
-    ));
-    assert!(!fs_store.contains(&good_id).unwrap());
-
-    let batch = fs_store.batch();
-    assert!(matches!(
-        batch.put_prepared_batch(make_mixed()),
-        Err(KernelError::InvalidParams(_))
-    ));
-    assert!(!batch.contains(&good_id).unwrap());
-    batch.finish().unwrap();
 }
 
 #[test]
@@ -759,4 +683,105 @@ fn store_batch_pool_concurrent_and_nested_callers_no_deadlock() {
         .map(|outer| (0..24).map(|j| outer * 100 + j + 1).sum())
         .collect();
     assert_eq!(nested, expected);
+}
+
+#[test]
+fn get_batch_with_bytes_preserves_order_errors_and_ref_forwarding() {
+    use std::cell::Cell;
+
+    each_backend(|store, alg| {
+        assert!(store.get_batch_with_bytes(&[], 0).unwrap().is_empty());
+        assert!(store
+            .get_batch_with_bytes(&[], 256 << 10)
+            .unwrap()
+            .is_empty());
+
+        let objects: Vec<Vec<u8>> = (0..6)
+            .map(|i| {
+                Blob {
+                    content: vec![i as u8; 16 << 10],
+                }
+                .encode()
+                .unwrap()
+            })
+            .collect();
+        let refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+        let ids = store.put_batch(&refs).unwrap();
+        let id_refs: Vec<&ObjectId> = ids.iter().collect();
+        let total_bytes: usize = objects.iter().map(Vec::len).sum();
+
+        assert_eq!(
+            store
+                .get_batch_with_bytes(&[&ids[0]], objects[0].len())
+                .unwrap(),
+            vec![objects[0].clone()]
+        );
+        assert_eq!(
+            store.get_batch_with_bytes(&id_refs, total_bytes).unwrap(),
+            objects
+        );
+        assert_eq!(store.get_batch_with_bytes(&id_refs, 0).unwrap(), objects);
+
+        let missing_first = random_id(alg);
+        let missing_second = random_id(alg);
+        let err = store
+            .get_batch_with_bytes(
+                &[&ids[0], &missing_first, &ids[1], &missing_second],
+                total_bytes,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, KernelError::NotFound(ref id) if *id == missing_first),
+            "expected first missing id {missing_first}, got {err:?}"
+        );
+    });
+
+    // Verify `impl<S: ObjectStore + ?Sized> ObjectStore for &S` forwards
+    // `get_batch_with_bytes` with the exact byte hint rather than falling back to `get_batch`.
+    struct HintRecordingStore {
+        inner: MemoryStore,
+        last_hint: Cell<Option<usize>>,
+    }
+
+    impl ObjectStore for HintRecordingStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+        fn get_batch_with_bytes(
+            &self,
+            ids: &[&ObjectId],
+            total_bytes: usize,
+        ) -> Result<Vec<Vec<u8>>, KernelError> {
+            self.last_hint.set(Some(total_bytes));
+            self.inner.get_batch(ids)
+        }
+    }
+
+    let recorder = HintRecordingStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        last_hint: Cell::new(None),
+    };
+    let a = Blob {
+        content: b"alpha".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let b = Blob {
+        content: b"beta".to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let id_a = recorder.put(&a).unwrap();
+    let id_b = recorder.put(&b).unwrap();
+
+    let borrowed: &HintRecordingStore = &recorder;
+    let out = ObjectStore::get_batch_with_bytes(&borrowed, &[&id_a, &id_b], 128 << 10).unwrap();
+    assert_eq!(out, vec![a, b]);
+    assert_eq!(recorder.last_hint.get(), Some(128 << 10));
 }

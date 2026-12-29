@@ -79,12 +79,17 @@ mod test_dir_tests {
         assert_eq!(workers_from(Some(OsStr::new("4")), None, four), 4);
         assert_eq!(workers_from(Some(OsStr::new("12")), None, four), 12);
 
-        // Outside nextest (unset or empty NEXTEST), cap available parallelism at 2.
-        assert_eq!(workers_from(None, None, four), 2);
-        assert_eq!(workers_from(None, Some(OsStr::new("")), four), 2);
-        assert_eq!(workers_from(None, None, sixteen), 2);
+        // Outside nextest (unset or empty NEXTEST), default to 1 worker when
+        // ORD_TEST_WORKERS is unset or invalid so `cargo test` avoids inner
+        // thread oversubscription.
+        assert_eq!(workers_from(None, None, four), 1);
+        assert_eq!(workers_from(None, Some(OsStr::new("")), four), 1);
+        assert_eq!(workers_from(None, None, sixteen), 1);
         assert_eq!(workers_from(None, None, NonZeroUsize::new(1)), 1);
-        assert_eq!(workers_from(None, None, None), 2);
+        assert_eq!(workers_from(None, None, None), 1);
+        assert_eq!(workers_from(Some(OsStr::new("")), None, four), 1);
+        assert_eq!(workers_from(Some(OsStr::new("0")), None, four), 1);
+        assert_eq!(workers_from(Some(OsStr::new("invalid")), None, four), 1);
     }
 
     #[test]
@@ -599,6 +604,10 @@ mod in_process_guardrail_tests {
     /// spawn the `ord` binary as a subprocess, with a one-line reason for each.
     const SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         (
+            "cli_auto_pack_counter.rs",
+            "`ord agent -- ...` child run for bulk save `preserve_loose` warrant verification",
+        ),
+        (
             "cli_daily_vcs.rs",
             "`ord agent -- ...` child runs (calls process::exit / inherits child stdio)",
         ),
@@ -621,6 +630,10 @@ mod in_process_guardrail_tests {
         (
             "cli_hosted.rs",
             "piped child process with kill timeout for FIFO/symlink non-hanging check",
+        ),
+        (
+            "cli_json_early_errors.rs",
+            "binary vs in-process parity checks for early `--json` error envelopes",
         ),
         (
             "cli_lock_timeout.rs",

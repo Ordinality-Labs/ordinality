@@ -589,17 +589,17 @@ cat "{caches_file.as_posix()}"
     def test_classify_and_prune_action_build_caches(self) -> None:
         mod = _load_prune_gha_module()
         for key, expected_group in (
-            ("ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "ord-verify-proof-build-Linux-X64"),
+            ("ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "ord-verify-proof-build-Linux-X64"), ("ord-verify-proof-deps-Linux-X64-release-tc1-lock1", "ord-verify-proof-deps-Linux-X64"),
             ("ord-verify-proof-build-macOS-ARM64-tc1-lock1-src1", "ord-verify-proof-build-macOS-ARM64"),
             ("ord-verify-proof-target-Linux-X64-release-awslc1-tc1-lock1-2026-12-21", "ord-verify-proof-target-Linux-X64"),
             ("ord-verify-proof-target-macOS-ARM64-release-awslc1-tc1-lock1-2026-12-21", "ord-verify-proof-target-macOS-ARM64"),
-            ("pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "pqvcs-sign-build-Linux-X64"),
+            ("pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "pqvcs-sign-build-Linux-X64"), ("pqvcs-sign-deps-Linux-X64-release-tc1-lock1", "pqvcs-sign-deps-Linux-X64"),
             ("pqvcs-build-firewall-Linux-X64-hash1", "pqvcs-build-firewall-Linux-X64"),
         ):
             self.assertEqual(mod.classify_cache_key(key), ("action-build", expected_group))
         for unmanaged in (
-            "ord-verify-proof-build-Linux-X64", "ord-verify-proof-target-Linux-X64", "pqvcs-sign-build-Linux-X64",
-            "pqvcs-build-firewall-Linux-X64", "ord-verify-proof-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1",
+            "ord-verify-proof-build-Linux-X64", "ord-verify-proof-deps-Linux-X64", "ord-verify-proof-target-Linux-X64", "pqvcs-sign-build-Linux-X64",
+            "pqvcs-sign-deps-Linux-X64", "pqvcs-build-firewall-Linux-X64", "ord-verify-proof-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1",
             "mold-Linux-X64-3.0.0", "cargo-deny-Linux-X64-0.22.3", "gitleaks-cache-Linux-X64-8.24.3", "cargo-nextest-Linux-X64-0.9.152",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
@@ -764,12 +764,12 @@ cat "{caches_file.as_posix()}"
         ]
         env, deleted_log = self.make_gh_stub(caches, pr_states={1885: "closed", 1887: "open"})
         self.assertEqual(self.run_script(env, "--sccache-max-mib", "-1").returncode, 2)
-        self.assertEqual(self.run_script(env, "--sccache-max-mib", "0", "--now", "2026-12-23T12:00:00Z").returncode, 0)
-        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9001", "9005", "9006"})
+        self.assertEqual((self.run_script(env, "--sccache-max-mib", "0", "--now", "2026-12-23T12:00:00Z").returncode, set(deleted_log.read_text(encoding="utf-8").splitlines())), (0, {"9001", "9005", "9006"}))
         deleted_log.write_text("", encoding="utf-8")
         proc = self.run_script(env, "--sccache-max-mib", "5", "--now", "2026-12-23T12:00:00Z")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9001", "9002", "9005", "9006"})
+        self.assertEqual((proc.returncode, set(deleted_log.read_text(encoding="utf-8").splitlines())), (0, {"9001", "9002", "9005", "9006"}), proc.stdout + proc.stderr)
+        default_env, default_deleted = self.make_gh_stub([self._cache_entry(9101, "refs/heads/main", "sccache/old", "2026-12-22T00:00:00Z", "2026-12-22T01:00:00Z", 300 * mib), self._cache_entry(9102, "refs/heads/main", "sccache/new", "2026-12-22T02:00:00Z", "2026-12-23T06:00:00Z", 300 * mib)])
+        self.assertEqual((self.run_script(default_env, "--now", "2026-12-23T12:00:00Z").returncode, set(default_deleted.read_text(encoding="utf-8").splitlines())), (0, {"9101"}))
 
     def test_classify_and_prune_sentry_sidecar_caches(self) -> None:
         mod = _load_prune_gha_module()

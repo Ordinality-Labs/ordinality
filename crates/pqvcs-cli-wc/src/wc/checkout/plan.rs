@@ -75,7 +75,11 @@ fn collect_from_tree_leaves(
     record_diff: bool,
     plan: &mut Plan,
 ) -> Result<(), CliError> {
-    plan.budget.check_depth(depth)?;
+    plan.budget.enter_raw(
+        depth,
+        prefix.len(),
+        tree.entries().iter().map(|entry| entry.name.len()),
+    )?;
     let to_prefetch: Vec<&ObjectId> = tree
         .entries()
         .iter()
@@ -173,6 +177,11 @@ pub(super) fn plan_and_diff_trees(
             (Some(&from_e), Some(&(i, to_e))) => match from_e.name.cmp(&to_e.name) {
                 Ordering::Less => {
                     from_iter.next();
+                    plan.budget.enter_raw(
+                        depth,
+                        prefix.len(),
+                        std::iter::once(from_e.name.len()),
+                    )?;
                     collect_from_entry_leaves(
                         cache,
                         from_e,
@@ -225,6 +234,8 @@ pub(super) fn plan_and_diff_trees(
             },
             (Some(&from_e), None) => {
                 from_iter.next();
+                plan.budget
+                    .enter_raw(depth, prefix.len(), std::iter::once(from_e.name.len()))?;
                 collect_from_entry_leaves(
                     cache,
                     from_e,
@@ -642,4 +653,38 @@ pub(super) fn rescue_parent(
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
     let wc = repo.workspace_working_copy(&view).cloned();
     Ok(wc.unwrap_or(view.working_copy))
+}
+
+/// Constructs a checkout [`TreeCache`] with configured blob budgets, optional
+/// pre-warmed tree and blob caches, and warms `.ord/tree-stats.cache` when
+/// `from` does not already have cached root stats.
+pub(super) fn warm_tree_cache<'a>(
+    store: &'a dyn pqvcs_kernel::store::ObjectStore,
+    repo: &pqvcs_cli_core::repo::Repo,
+    cached_trees: Option<crate::wc::tree::CachedTrees>,
+    cached_blobs: Option<crate::wc::tree::CachedBlobs>,
+    from: &ObjectId,
+    blob_budget: usize,
+    max_blob_bytes: usize,
+) -> TreeCache<'a> {
+    let mut cache = match (cached_trees, cached_blobs) {
+        (Some(trees), Some(blobs)) => {
+            TreeCache::with_cached_trees_and_blobs(store, trees, blobs, blob_budget, max_blob_bytes)
+        }
+        (Some(trees), None) => {
+            TreeCache::with_cached_trees_and_blob_budget(store, trees, blob_budget, max_blob_bytes)
+        }
+        (None, Some(blobs)) => TreeCache::with_cached_trees_and_blobs(
+            store,
+            crate::wc::tree::CachedTrees::empty(),
+            blobs,
+            blob_budget,
+            max_blob_bytes,
+        ),
+        (None, None) => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
+    };
+    if cache.cached_root_stats(from).is_none() {
+        cache.load_local_stats(repo);
+    }
+    cache
 }

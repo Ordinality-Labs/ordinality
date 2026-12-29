@@ -13,6 +13,7 @@ GUARD_SCRIPT = ROOT / "scripts" / "check-archive-bin-allowlist.py"
 ALLOWLIST_FILE = ROOT / ".config" / "nextest-archive-bins.txt"
 CHECK_SH = ROOT / "scripts" / "check.sh"
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
+CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 
 
 class CheckArchiveBinAllowlistTests(unittest.TestCase):
@@ -24,7 +25,15 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             check=False,
         )
 
-    def _make_fake_repo(self, root: Path, bins: list[str], allowlist: list[str]) -> None:
+    def _make_fake_repo(
+        self,
+        root: Path,
+        bins: list[str],
+        allowlist: list[str],
+        *,
+        with_integration_test: bool = True,
+        manifest_extra: str = "",
+    ) -> None:
         (root / ".config").mkdir(parents=True, exist_ok=True)
         (root / ".config" / "nextest-archive-bins.txt").write_text(
             "\n".join(allowlist) + "\n", encoding="utf-8"
@@ -37,10 +46,12 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             for name in bins
         )
         (crate_dir / "Cargo.toml").write_text(
-            f'[package]\nname = "demo-crate"\nversion = "0.1.0"\nedition = "2021"\n{bin_blocks}',
+            f'[package]\nname = "demo-crate"\nversion = "0.1.0"\nedition = "2021"\n{manifest_extra}{bin_blocks}',
             encoding="utf-8",
         )
         (crate_dir / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+        if with_integration_test:
+            (crate_dir / "tests" / "smoke.rs").write_text("#[test]\nfn ok() {}\n", encoding="utf-8")
 
     def test_repo_tree_passes_allowlist_check(self) -> None:
         result = self._run_guard(ROOT)
@@ -132,22 +143,90 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             self.assertIn("duplicate allowlist entry `kept-bin`", result.stderr)
             self.assertIn("allowlisted binary `ghost-bin` is not declared", result.stderr)
 
+    def test_allowlisted_bin_without_integration_test_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._make_fake_repo(
+                repo,
+                ["kept-bin"],
+                ["kept-bin"],
+                with_integration_test=False,
+            )
+            result = self._run_guard(repo)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("kept-bin", result.stderr)
+            self.assertIn("no default integration test target", result.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._make_fake_repo(
+                repo,
+                ["kept-bin"],
+                ["kept-bin"],
+                with_integration_test=True,
+                manifest_extra='autotests = false\n\n[[test]]\nname = "gated"\npath = "tests/smoke.rs"\nrequired-features = ["extra"]\n',
+            )
+            result = self._run_guard(repo)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("kept-bin", result.stderr)
+            self.assertIn("no default integration test target", result.stderr)
+
+    def test_print_bins_filters_allowlist_to_requested_packages(self) -> None:
+        macos_pkgs = [
+            "-p", "pqvcs-path-guard", "-p", "pqvcs-kernel", "-p", "pqvcs-keystore",
+            "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-wc",
+            "-p", "pqvcs-cli-git", "-p", "pqvcs-cli-runtime", "-p", "pqvcs-cli-hosted",
+            "-p", "pqvcs-cli-engine", "-p", "pqvcs-cli-proof", "-p", "pqvcs-cli-rehearse",
+            "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-inspect", "-p", "pqvcs-cli-mutate",
+            "-p", "pqvcs-cli", "-p", "pqvcs-wire", "-p", "pqvcs-wire-proofs",
+            "-p", "pqvcs-proof-verifier", "-p", "pqvcs-hosted-client", "-p", "pqvcs-test-git-shim",
+        ]
+        pr_core_pkgs = [
+            "-p", "pqvcs-kernel", "-p", "pqvcs-keystore", "-p", "pqvcs-sign",
+            "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git",
+            "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-test-git-shim",
+        ]
+        expected = ["ord", "pqvcs-sign", "race_git", "fake_git", "probe_git", "filter_process"]
+        for pkg_args in (macos_pkgs, pr_core_pkgs):
+            result = self._run_guard(ROOT, "--print-bins", *pkg_args)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.splitlines(), expected)
+            self.assertNotIn("ord-fault", result.stdout.splitlines())
+            self.assertNotIn("pqvcs-hosted-service", result.stdout.splitlines())
+
+        bad_pkg = self._run_guard(ROOT, "--print-bins", "-p", "pqvcs-does-not-exist")
+        self.assertEqual(bad_pkg.returncode, 1)
+        self.assertIn("unknown workspace package `pqvcs-does-not-exist`", bad_pkg.stderr)
+
     def test_check_scripts_wire_allowlist_and_static_guard(self) -> None:
         check_sh = CHECK_SH.read_text(encoding="utf-8")
-        self.assertIn(".config/nextest-archive-bins.txt", check_sh)
+        self.assertIn("ci_archive_target_args=(--tests)", check_sh)
+        self.assertNotIn("load_ci_archive_target_args", check_sh)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
 
         check_ps1 = CHECK_PS1.read_text(encoding="utf-8")
-        self.assertIn(".config/nextest-archive-bins.txt", check_ps1)
+        self.assertIn('$archiveTargetArgs = @("--tests")', check_ps1)
+        self.assertNotIn('$archiveTargetArgs = @("--lib", "--tests")', check_ps1)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_ps1)
         self.assertIn(
-            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @ciArchiveExcludeArgs @archiveTargetArgs @featureArgs",
+            'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
             check_ps1,
         )
+        self.assertIn(
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
+            check_ps1,
+        )
+
+        workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn(
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            workflow,
+        )
+        self.assertIn('scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}"', workflow)
 
 
 if __name__ == "__main__":

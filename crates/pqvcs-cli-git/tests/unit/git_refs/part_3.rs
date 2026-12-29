@@ -36,20 +36,36 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
         .contains_key(b"refs/tags/light-second".as_slice()));
 
     // Repack all objects so `first` is no longer loose and not referenced by any branch.
+    // PackStore verifies packed commits in-process even without Mapping.
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
     let without_mapping = read_files_state_with_mapping(
         &scratch.git_dir(),
         &scratch.git_dir(),
         ObjectFormat::Sha1,
-        false,
+        case_folding(false),
         None,
         None,
     )
     .unwrap();
-    assert!(
-        matches!(without_mapping, FastRead::Fallback),
-        "packed tag to unmapped packed commit must fall back, got {without_mapping:?}"
+    let FastRead::State(without_mapping_state) = without_mapping else {
+        panic!(
+            "packed tag to unmapped packed commit must stay on fast path, got {without_mapping:?}"
+        );
+    };
+    assert_eq!(
+        ref_get(&without_mapping_state.refs, b"refs/tags/ann-first"),
+        Some(&first)
     );
+    assert!(without_mapping_state
+        .raw_tag_oids
+        .contains_key(b"refs/tags/ann-first".as_slice()));
+    assert_eq!(
+        ref_get(&without_mapping_state.refs, b"refs/tags/light-second"),
+        Some(&second)
+    );
+    assert!(!without_mapping_state
+        .raw_tag_oids
+        .contains_key(b"refs/tags/light-second".as_slice()));
 
     // With Mapping knowing `first`, the fast path succeeds again.
     let mut mapping = Mapping::empty();
@@ -71,7 +87,7 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
         &scratch.git_dir(),
         &scratch.git_dir(),
         ObjectFormat::Sha1,
-        false,
+        case_folding(false),
         Some(&mapping),
         None,
     )
@@ -133,7 +149,8 @@ fn loose_tag_depth_and_budget_exhaustion_fall_back() {
         }
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("leaf"), format!("{}\n", hex::encode(id.bytes()))).unwrap();
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let res =
+            read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "deeply nested loose tag dirs must fall back, got {res:?}"
@@ -156,7 +173,7 @@ fn loose_tag_depth_and_budget_exhaustion_fall_back() {
             &scratch.git_dir(),
             &scratch.git_dir(),
             ObjectFormat::Sha1,
-            false,
+            case_folding(false),
             MAX_PACKED_REFS_BYTES,
             None,
             None,
@@ -180,7 +197,7 @@ fn oversized_loose_tag_fails_closed_without_spawning_git() {
     let tag_path = nested_dir.join("huge");
     fs::write(&tag_path, &oversized).unwrap();
 
-    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             fast,
@@ -219,7 +236,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
     // 1. Symlinked nested loose tag file
     let sym_tag = nested_dir.join("sym-tag");
     symlink(&target, &sym_tag).unwrap();
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             res,
@@ -232,7 +249,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
     // 2. FIFO nested loose tag file
     let fifo_tag = nested_dir.join("fifo-tag");
     make_fifo(&fifo_tag);
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             res,
@@ -257,7 +274,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
     let tags_dir = scratch.git_dir().join("refs/tags");
     fs::remove_dir_all(&tags_dir).unwrap();
     symlink(&target, &tags_dir).unwrap();
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             res,
@@ -269,7 +286,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
 
     // 4. FIFO replacing .git/refs/tags itself
     make_fifo(&tags_dir);
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false));
     assert!(
         matches!(
             res,
@@ -299,7 +316,7 @@ fn ignorecase_files_state_deduplicates_loose_over_packed_and_resolves_mixed_case
     // With `ignorecase = true`, loose `refs/heads/Main` replaces packed
     // `refs/heads/main` and `HEAD` resolves to `Attached(refs/heads/Main)`.
     let FastRead::State(state) =
-        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, true).unwrap()
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(true)).unwrap()
     else {
         panic!("expected FastRead::State");
     };
@@ -311,7 +328,7 @@ fn ignorecase_files_state_deduplicates_loose_over_packed_and_resolves_mixed_case
     // With `ignorecase = false`, exact-byte behavior keeps both entries and
     // treats `refs/heads/MAIN` as unborn.
     let FastRead::State(exact) =
-        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap()
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, case_folding(false)).unwrap()
     else {
         panic!("expected FastRead::State");
     };
@@ -441,18 +458,18 @@ fn files_ref_present_verifies_exact_component_spelling_when_ignorecase() {
     )
     .unwrap();
 
-    assert!(files_ref_present(&git_dir, b"refs/heads/Topic/Main", true).unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/topic/main", true).unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/Topic/main", true).unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/topic/Main", true).unwrap());
+    assert!(files_ref_present(&git_dir, b"refs/heads/Topic/Main", case_folding(true)).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/topic/main", case_folding(true)).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/Topic/main", case_folding(true)).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/topic/Main", case_folding(true)).unwrap());
 }
 
 #[test]
 fn head_link_matches_mixed_case_only_when_ignorecase() {
     let link = HeadLink::Symbolic(b"refs/heads/Main".to_vec());
     let state = HeadState::Attached(b"refs/heads/main".to_vec());
-    assert!(head_link_matches(&link, &state, true));
-    assert!(!head_link_matches(&link, &state, false));
+    assert!(head_link_matches(&link, &state, case_folding(true)));
+    assert!(!head_link_matches(&link, &state, case_folding(false)));
 }
 
 #[test]

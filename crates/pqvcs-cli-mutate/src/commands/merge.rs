@@ -48,7 +48,7 @@ pub struct MergeArgs {
     #[arg(
         value_name = "REV",
         required_unless_present = "from_rehearsal",
-        conflicts_with_all = ["from_rehearsal", "wave"],
+        conflicts_with_all = ["from_rehearsal", "wave", "strict_all_candidates"],
         num_args = 1..
     )]
     pub revisions: Vec<String>,
@@ -68,6 +68,14 @@ pub struct MergeArgs {
         conflicts_with = "revisions"
     )]
     pub wave: Option<usize>,
+    /// Verify every candidate in the rehearsal plan for drift, not only the
+    /// pinned base and target wave members.
+    #[arg(
+        long = "strict-all-candidates",
+        requires = "from_rehearsal",
+        conflicts_with = "revisions"
+    )]
+    pub strict_all_candidates: bool,
     /// Description for the merge revision.
     #[arg(short = 'm', long = "message", value_name = "TEXT")]
     pub message: Option<String>,
@@ -82,6 +90,8 @@ pub struct MergeArgs {
     pub dry_run: bool,
 }
 
+#[cfg(any(test, debug_assertions))]
+pub use super::merge_wave::merge_rehearsal_wave_with_terminal_for_test;
 pub use super::merge_wave::{merge_rehearsal_wave, RehearsalWaveMerge};
 
 pub(super) enum MergeOutcomePlan {
@@ -448,6 +458,7 @@ fn prepare_merge_prompt(
 
     let hash_alg = repo.config().hash;
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
 
@@ -603,6 +614,7 @@ fn compute_merge(
     let attached = attached_sync_point_branch(repo, idx)?;
     let now = SystemClock.now();
     let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
 
     // Determine the parent list to merge.
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
@@ -646,6 +658,7 @@ fn compute_merge(
                 let summary = if dry_run {
                     format!("would fast-forward to {}\n", rev_prefix(theirs))
                 } else {
+                    cache.persist_local_stats(repo);
                     format!("fast-forwarded to {}\n", rev_prefix(theirs))
                 };
                 return Ok(MergeOutcomePlan::Apply {
@@ -727,6 +740,10 @@ fn compute_merge(
     } else {
         vec![(merge_id.clone(), conflicted_paths)]
     };
+
+    if !dry_run {
+        cache.persist_local_stats(repo);
+    }
 
     Ok(MergeOutcomePlan::Apply {
         old_wc_tree: wc_change.tree,

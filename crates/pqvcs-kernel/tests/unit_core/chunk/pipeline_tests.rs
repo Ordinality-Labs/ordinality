@@ -224,33 +224,6 @@ fn store_file_reader_pipelined_parity_across_stores() {
     assert_eq!(mem.get(&mem_id).unwrap(), expected_manifest_bytes);
     assert_eq!(read_file(&mem, &mem_id).unwrap(), data);
 
-    // FsStore.
-    let dir_fs = crate::test_dir::TestDir::new("chunk-reader-pipelined-fs");
-    let fs_store = pqvcs_kernel::store::FsStore::new(dir_fs.path(), HashAlgorithm::Sha384);
-    let (fs_id, fs_len) = store_file_reader(
-        &fs_store,
-        HashAlgorithm::Sha384,
-        make_reader(&data),
-        &params,
-    )
-    .unwrap();
-    assert_eq!(fs_id, expected_id);
-    assert_eq!(fs_len, data.len() as u64);
-    assert_eq!(fs_store.get(&fs_id).unwrap(), expected_manifest_bytes);
-    assert_eq!(read_file(&fs_store, &fs_id).unwrap(), data);
-
-    // FsStoreBatch.
-    let dir_batch = crate::test_dir::TestDir::new("chunk-reader-pipelined-batch");
-    let fs_store_b = pqvcs_kernel::store::FsStore::new(dir_batch.path(), HashAlgorithm::Sha384);
-    let batch = fs_store_b.batch();
-    let (batch_id, batch_len) =
-        store_file_reader(&batch, HashAlgorithm::Sha384, make_reader(&data), &params).unwrap();
-    batch.finish().unwrap();
-    assert_eq!(batch_id, expected_id);
-    assert_eq!(batch_len, data.len() as u64);
-    assert_eq!(fs_store_b.get(&batch_id).unwrap(), expected_manifest_bytes);
-    assert_eq!(read_file(&fs_store_b, &batch_id).unwrap(), data);
-
     // !Sync store with !Send reader.
     let non_sync = NonSyncStore {
         inner: MemoryStore::new(HashAlgorithm::Sha384),
@@ -301,30 +274,6 @@ fn store_file_reader_rejects_mismatched_algorithm_across_stores() {
         store_file_reader(&mem, HashAlgorithm::Sha384, io::Cursor::new(&data), &params),
         Err(KernelError::InvalidParams(_))
     ));
-
-    let dir = crate::test_dir::TestDir::new("chunk-reader-alg-mismatch-fs");
-    let fs_store = pqvcs_kernel::store::FsStore::new(dir.path(), HashAlgorithm::Sha512);
-    assert!(matches!(
-        store_file_reader(
-            &fs_store,
-            HashAlgorithm::Sha384,
-            io::Cursor::new(&data),
-            &params
-        ),
-        Err(KernelError::InvalidParams(_))
-    ));
-
-    let batch = fs_store.batch();
-    assert!(matches!(
-        store_file_reader(
-            &batch,
-            HashAlgorithm::Sha384,
-            io::Cursor::new(&data),
-            &params
-        ),
-        Err(KernelError::InvalidParams(_))
-    ));
-    batch.finish().unwrap();
 
     let non_sync = NonSyncStore {
         inner: MemoryStore::new(HashAlgorithm::Sha512),
@@ -911,27 +860,9 @@ fn store_file_reader_duplicate_heavy_streams_and_fs_batch_reclaim_buffers() {
     }
     assert_eq!(read_file(&mem, &expected_id).unwrap(), dup_heavy);
 
-    // 2. FsStoreBatch: initial ingest + 100%-duplicate re-ingest match store_file.
-    let dir = crate::test_dir::TestDir::new("chunk-reader-dup-heavy-fs-batch");
-    let fs_store = pqvcs_kernel::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    for _ in 0..2 {
-        let batch = fs_store.batch();
-        let (id, len) = store_file_reader(
-            &batch,
-            HashAlgorithm::Sha384,
-            ShortReader::new(&dup_heavy, 16 << 10),
-            &params,
-        )
-        .unwrap();
-        batch.finish().unwrap();
-        assert_eq!(id, expected_id);
-        assert_eq!(len, dup_heavy.len() as u64);
-        assert_eq!(fs_store.get(&id).unwrap(), expected_manifest);
-    }
-    assert_eq!(read_file(&fs_store, &expected_id).unwrap(), dup_heavy);
-
-    // 3. Direct put_prepared_batch_reclaim returns cleared buffers on FsStore/FsStoreBatch
-    //    and leaves MemoryStore on the default no-reclaim implementation.
+    // Direct put_prepared_batch_reclaim returns no reclaimed buffers for fresh
+    // inserts (MemoryStore takes ownership) and returns cleared buffers with
+    // preserved capacity for duplicate objects already in the map.
     let make_prepared = || {
         (0..4usize)
             .map(|i| prepare_chunk(HashAlgorithm::Sha384, &vec![i as u8 + 1; 4_096]).unwrap())
@@ -941,21 +872,14 @@ fn store_file_reader_duplicate_heavy_streams_and_fs_batch_reclaim_buffers() {
     assert_eq!(mem_ids.len(), 4);
     assert!(mem_reclaimed.is_empty());
 
-    let (fs_ids, fs_reclaimed) = fs_store
-        .put_prepared_batch_reclaim(make_prepared())
-        .unwrap();
-    assert_eq!(fs_ids, mem_ids);
-    assert_eq!(fs_reclaimed.len(), 4);
-    assert!(fs_reclaimed
-        .iter()
-        .all(|b| b.is_empty() && b.capacity() >= 4_096));
-
-    let batch = fs_store.batch();
-    let (batch_ids, batch_reclaimed) = batch.put_prepared_batch_reclaim(make_prepared()).unwrap();
-    batch.finish().unwrap();
-    assert_eq!(batch_ids, mem_ids);
-    assert_eq!(batch_reclaimed.len(), 4);
-    assert!(batch_reclaimed
-        .iter()
-        .all(|b| b.is_empty() && b.capacity() >= 4_096));
+    let (dup_ids, dup_reclaimed) = mem.put_prepared_batch_reclaim(make_prepared()).unwrap();
+    assert_eq!(dup_ids, mem_ids);
+    assert_eq!(dup_reclaimed.len(), 4);
+    for buf in &dup_reclaimed {
+        assert!(buf.is_empty(), "reclaimed buffer must be cleared");
+        assert!(
+            buf.capacity() >= 4_096,
+            "reclaimed buffer must retain capacity"
+        );
+    }
 }

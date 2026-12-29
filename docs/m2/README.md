@@ -173,7 +173,7 @@ The only commands excluded from `--json` support are:
 - `ord split`;
 - `ord file show` (writes raw verified file bytes) and `ord completions` (writes raw shell completion scripts);
 - `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|watch|review|policy|checkpoint|rollback|close>` support `--json`);
-- `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|mapping|setup-signing>` support `--json`);
+- `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|remote|mapping|setup-signing|sparse>` support `--json`);
 - `ord proof protect` (`ord proof <create|warrant|show|verify>` support `--json`);
 - `ord hosted <enroll|unenroll|trust-publisher|disable-sync|enable-sync>` (`ord hosted <preview|status|policy-import>`, plus `login`/`policy-pull`/`proof-push`/`sync-status` when built with `hosted-client`, support `--json`);
 - `ord key <export|export-manifest|import|rotate|revoke|label|trust|untrust>` (`ord key list` supports `--json`).
@@ -186,13 +186,13 @@ Each successful `ordinality.cli.v1` command writes exactly one minified JSON obj
 
 The `schema` value is `ordinality.cli.v1`. Existing fields and their meanings are stable in this schema. Later releases may add fields; consumers must ignore fields they do not know. A breaking change uses a new schema value.
 
-When one of these commands invoked with `--json` starts and then fails, standard output is empty and standard error ends with one error envelope:
+When one of these commands invoked with `--json` fails—whether during startup (alias expansion, preference loading, argument parsing, or `--json` combined with `--quiet`) or while running—standard output is empty and standard error ends with one error envelope:
 
 ```json
 {"schema":"ordinality.cli.v1","command":"verify","ok":false,"error":{"kind":"no_repository","message":"..."}}
 ```
 
-`error.kind` is stable machine-readable data. `message` is a human diagnostic, not a stable field to parse. When `--json` is active, warnings are included inside `data.warnings` rather than printed to standard error, and commands that do not support JSON output (such as raw-byte `ord file show` or pass-through `ord agent -- <cmd>`) fail with `error.kind = "json_unsupported"` on standard error (exit `1`).
+`error.kind` is stable machine-readable data (for example, `invalid_usage` for argument-parsing or `--json`/`--quiet` conflicts, `invalid_config` for malformed preferences or aliases, and `io` for I/O failures). `message` is a human diagnostic, not a stable field to parse. For pre-parse or parse failures where no known subcommand can be inferred, `command` falls back to `"ord"`. `--help` and `--version` remain non-errors even when combined with `--json`, writing normal text to standard output with exit `0`. When `--json` is active, warnings are included inside `data.warnings` rather than printed to standard error, and commands that do not support JSON output (such as raw-byte `ord file show` or pass-through `ord agent -- <cmd>`) fail with `error.kind = "json_unsupported"` on standard error (exit `1`).
 
 ### Proof commands and `ORD_LEGACY_PROOF_JSON`
 
@@ -205,8 +205,8 @@ See the [Proof bundles and offline hosted controls guide](../guides/proofs-and-h
 Exit statuses across the CLI are:
 
 - `0`: success (including accepted proofs in `ord proof create` and `ord proof verify`);
-- `1`: the command ran and failed, including verification failure, repository errors, structured refusals from `ord proof create` or `ord proof verify`, `json_unsupported` errors, and I/O errors in `--json` mode;
-- `2`: command-line usage error (reported by the argument parser before the command runs);
+- `1`: the command failed, including verification failure, repository errors, alias/preference load errors, structured refusals from `ord proof create` or `ord proof verify`, `json_unsupported` errors, and I/O errors in `--json` mode;
+- `2` / `64`: command-line usage error (`64` (`EX_USAGE`) for `ord proof verify` argument-parser errors; `2` for general CLI usage errors and `--json` with `--quiet` conflicts; emits an `ordinality.cli.v1` `invalid_usage` envelope on stderr when `--json` is active);
 - `3`: `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
 - `74` (`EX_IOERR`): I/O error while reading inputs in `ord proof verify` in human (non-`--json`) mode.
 
@@ -805,7 +805,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `auto_pack_loose_objects`: resets to `256`;
   - `auto_pack_loose_bytes`: resets to `33554432` (32 MiB).
 
-Layered user preferences (`core.editor`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions`, `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`core.editor`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions`, `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 Subcommands:
 
@@ -878,11 +878,11 @@ Each reported orphan item includes whether it is reachable elsewhere (`reachable
 
 ### `ord gc [--dry-run] [--keep-discarded-days <days>] [--force] [--json]`
 
-Compacts reachable loose objects into compressed draft v2 (`ORDPACK\x02`) packfiles under `.ord/objects/packs/`, consolidates existing packs (including upgrading legacy v1 `ORDPACK\x01` packs to v2), and removes superseded or unreachable loose objects and stale crash artifacts.
+Compacts reachable loose objects into compressed draft v3 (`ORDPACK\x03`) Zstd packfiles under `.ord/objects/packs/`, consolidates existing packs (including upgrading legacy packs with `format_version < 3` — `ORDPACK\x01` and `ORDPACK\x02` — to v3), and removes superseded or unreachable loose objects and stale crash artifacts.
 
 Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock and runs the same shared read-only orphan scanner used by `ord doctor` before deleting anything. When blocking orphans or active recovery markers exist and `--force` is not passed, `ord gc` refuses without deleting objects, temp files, or recovery sidecars (error kind `gc_blocked_by_orphans`). When clear (or under human `--force`), it walks the full operation-log reachability graph (plus `.ord/wc-state` references), then:
 
-- **Pack consolidation and v1-to-v2 upgrade:** when multiple published packs exist, any published pack contains unreachable entries, a legacy v1 (`ORDPACK\x01`) pack is present, or newly packed loose objects can be merged with an existing pack, `ord gc` streams all reachable objects for the store's hash algorithm into a single new atomic v2 (`ORDPACK\x02`) `.pack` and sorted `.idx` pair before removing the superseded pack pairs and loose copies. Otherwise, any remaining reachable loose objects are published into a new v2 `.pack`/`.idx` pair before unlinking their loose copies.
+- **Pack consolidation and legacy-to-v3 upgrade:** when multiple published packs exist, any published pack contains unreachable entries, a legacy pack (`format_version < 3`, i.e., `ORDPACK\x01` or `ORDPACK\x02`) is present, or newly packed loose objects can be merged with an existing pack, `ord gc` streams all reachable objects for the store's hash algorithm into a single new atomic v3 (`ORDPACK\x03`) `.pack` and sorted `.idx` pair before removing the superseded pack pairs and loose copies. Otherwise, any remaining reachable loose objects are published into a new v3 `.pack`/`.idx` pair before unlinking their loose copies.
 - **Cleanup:** removes unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files without a sibling `.idx`, abandoned init staging directories, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
 
 Flags:
@@ -984,17 +984,21 @@ Subcommands:
 - `ord stash drop [<stash>]`: marks a stashed change dropped without applying it (default `stash@{0}`). Records a signed `stash_drop` operation reversible with `ord undo`.
 - `ord stash clear`: drops all active signed stashes via signed `stash_drop` operations without touching legacy `.ord/shelves/*.json` files.
 
-### `ord sparse <init | set | add | list | disable>`
+### `ord git sparse <init | set | add | list | disable>`
 
-Manages Git sparse-checkout patterns in a colocated repository while preserving Ordinality's skip-worktree index tracking.
+Manages Git sparse-checkout patterns in a colocated repository while preserving Ordinality's skip-worktree index tracking. (The deprecated top-level `ord sparse` shim remains available for compatibility and warns on stderr.)
 
 Subcommands:
 
-- `ord sparse init [--cone | --no-cone] [--json]`: initializes Git sparse-checkout (cone mode by default) in a colocated repository.
-- `ord sparse set [--no-cone] <path>... [--json]`: replaces the active sparse-checkout directories or patterns.
-- `ord sparse add <path>... [--json]`: adds directories or patterns to the active sparse-checkout list.
-- `ord sparse list [--json]`: lists active sparse-checkout patterns and skip-worktree index entries without acquiring a write lock.
-- `ord sparse disable [--json]`: disables sparse-checkout and materializes the full working tree.
+- `ord git sparse init [--cone | --no-cone] [--json]`: initializes Git sparse-checkout (cone mode by default) in a colocated repository.
+- `ord git sparse set [--no-cone] <path>... [--json]`: replaces the active sparse-checkout directories or patterns.
+- `ord git sparse add <path>... [--json]`: adds directories or patterns to the active sparse-checkout list.
+- `ord git sparse list [--json]`: lists active sparse-checkout patterns and skip-worktree index entries without acquiring a write lock.
+- `ord git sparse disable [--json]`: disables sparse-checkout and materializes the full working tree.
+
+### `ord sparse` (deprecated)
+
+Deprecated hidden compatibility shim for `ord git sparse <init | set | add | list | disable>`. Invoking `ord sparse ...` emits a deprecation notice on stderr and delegates to the same sparse-checkout handler (without polluting `--json` stdout).
 
 ### `ord tag <list | set | delete>`
 
@@ -1031,15 +1035,15 @@ Manages signer public key export, team signer manifests, local device key rotati
 
 Subcommands:
 
-- `ord key export [<KEY_ID>] [--output <PATH>]`: exports the active device public key (or a specified repository signer `Key_ID`) in `pqvcs/publickey/v1` format without exposing secret key bytes.
-- `ord key export-manifest [<KEY_ID>] [--all] [--label <NAME>] [--output <PATH>] [--no-public-key]`: exports or deterministically updates a plain-text `format = 1` team signer manifest for the active device key, a specific repository signer `Key_ID`, or all repository signers (`--all`) without exposing secret key bytes.
+- `ord key export [<KEY_ID>] [--output <PATH>]`: exports the active device public key (or a specified repository signer `Key_ID` or unique hex prefix of at least 4 characters) in `pqvcs/publickey/v1` format without exposing secret key bytes.
+- `ord key export-manifest [<KEY_ID>] [--all] [--label <NAME>] [--output <PATH>] [--no-public-key]`: exports or deterministically updates a plain-text `format = 1` team signer manifest for the active device key, a specific repository signer `Key_ID` (or unique hex prefix of at least 4 characters), or all repository signers (`--all`) without exposing secret key bytes.
 - `ord key import <MANIFEST> [--local] [--dry-run] [--yes]`: validates a plain-text team signer manifest and any inline or relative `pqvcs/publickey/v1` files, previews a deterministic diff, requires explicit confirmation (`--yes` or interactive prompt; never auto-trusts repository-tracked manifests), installs public keys into `.ord/signers/`, and atomically updates the user-global or repo-local (`--local`) trust store.
-- `ord key list [--json]`: lists the active device key, repository signers, and local trust store entries with `Key_ID`, label, trust/revocation status, revocation reason, and scope. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"key list"`).
-- `ord key label <KEY_ID> <LABEL> [--local]`: assigns a human-readable label in user-global or repo-local (`--local`) scope. Labels are displayed in `ord log`, `ord who`, `ord file annotate`, `ord blame`, `ord verify`, and `ord provenance`.
-- `ord key trust <KEY_FILE_OR_KEY_ID> [--label <NAME>] [--local]`: marks a signer key as locally trusted from either a `pqvcs/publickey/v1` file path (installing it into the repository `signers/` directory when run inside a repository) or a 96-character hex `Key_ID`, optionally assigning a label at the same time.
-- `ord key untrust <KEY_ID> [--local]`: clears local trust (or records a repo-local untrust override with `--local`) without deleting signer files in `signers/`.
+- `ord key list [--full] [--json]`: lists the active device key, repository signers, and local trust store entries with `Key_ID` (12-character prefixes with shortest unique prefixes highlighted by default, or full 96-character IDs with `--full`), label, trust/revocation status, revocation reason, and scope. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"key list"`).
+- `ord key label <KEY_ID> <LABEL> [--local]`: assigns a human-readable label to a full 96-character hex `Key_ID` or unique hex prefix (at least 4 characters) in user-global or repo-local (`--local`) scope. Labels are displayed in `ord log`, `ord who`, `ord file annotate`, `ord blame`, `ord verify`, and `ord provenance`.
+- `ord key trust <KEY_FILE_OR_KEY_ID> [--label <NAME>] [--local]`: marks a signer key as locally trusted from a `pqvcs/publickey/v1` file path (installing it into the repository `signers/` directory when run inside a repository; existing files take precedence over hex prefixes), a full 96-character hex `Key_ID`, or a unique hex prefix (at least 4 characters) matching a known key, optionally assigning a label at the same time.
+- `ord key untrust <KEY_ID> [--local]`: clears local trust for a full 96-character hex `Key_ID` or unique hex prefix (at least 4 characters), or records a repo-local untrust override with `--local`, without deleting signer files in `signers/`.
 - `ord key rotate [--local] [--label <NAME>]`: atomically archives the existing active device key under a unique non-overwriting backup entry in the private key directory, generates a fresh device keypair for the active profile, installs the new public key into `.ord/signers/` without removing historical signer files, and carries over or assigns the label.
-- `ord key revoke <KEY_ID> [--local] [--reason <REASON>]`: marks a signer `Key_ID` as revoked in user-global or repo-local (`--local`) scope without deleting signer files in `signers/`, preserving offline history verification.
+- `ord key revoke <KEY_ID> [--local] [--reason <REASON>]`: marks a signer `Key_ID` (full 96-character hex ID or unique hex prefix of at least 4 characters) as revoked in user-global or repo-local (`--local`) scope without deleting signer files in `signers/`, preserving offline history verification.
 
 Use `ord verify --trusted-only` to fail verification (exit status `1`) when any verified device signer or agent delegator is untrusted or revoked.
 
@@ -1093,9 +1097,9 @@ Emits an advisory-only, digest-bound repair package for one conflicted candidate
 - `--output <path>` writes the package to a file instead of stdout.
 - With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse package"`) whose `data.schema` is `pqvcs/repair-package/v1`.
 
-### `ord rehearse pr`
+### `ord rehearse pr` (deprecated)
 
-Inspects one pull request or merge request's metadata and unified diff via `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) in strictly read-only mode (releasing any `.ord` lock before invoking the external forge CLI).
+Deprecated hidden compatibility shim that forwards to `ord pr view` (emitting a deprecation warning on stderr). Inspects one pull request or merge request's metadata and unified diff via `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) in strictly read-only mode (releasing any `.ord` lock before invoking the external forge CLI).
 
 `ord rehearse pr <number> [--github <owner/repo>] [--forge <github|gitlab>] [--remote <remote>] [--repo <repo>] [--no-diff] [--json]`
 
@@ -1246,8 +1250,8 @@ Device keys are separate from the signing on-ramp's keys. `ord` never reads or s
 Exit statuses are:
 
 - `0`: success;
-- `1`: a failed operation (including verification failure, repository errors, and structured refusals from `ord proof create` or `ord proof verify`);
-- `2`: a usage error from argument parsing;
+- `1`: a failed operation (including verification failure, repository errors, alias/preference load errors, structured refusals from `ord proof create` or `ord proof verify`, and I/O errors in `--json` mode);
+- `2` / `64`: a usage error from argument parsing (`64` (`EX_USAGE`) for `ord proof verify` usage errors; `2` for general CLI usage errors and `--json` with `--quiet` conflicts);
 - `3`: an `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
 - `74`: an I/O error (`EX_IOERR`) while reading inputs in `ord proof verify` in human (non-`--json`) mode.
 

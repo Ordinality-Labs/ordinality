@@ -537,6 +537,30 @@ group_validate_only() {
         exit 1
     fi
     check "verify-proof validate-only rejects missing jq on PATH" grep -q "required tool 'jq' is not executable on PATH" "$log"
+
+    for valid_profile in "" "release" "release-dist"; do
+        use_readonly_workspace "$ro_ws" "validate-only-sign-build-profile-${valid_profile:-default}"
+        run_validate_only INPUT_BUILD_PROFILE="$valid_profile" > "$log" 2>&1 || { cat "$log"; exit 1; }
+        check "sign validate-only accepts build-profile='${valid_profile:-<empty>}'" test ! -e "$ws/dist/random.bin.pqsig"
+
+        env -u ORD_BIN PATH="$tmp/path-jq-only" GITHUB_WORKSPACE="$ws" INPUT_FILES='dist/random.bin' INPUT_TRUST_ANCHORS='dist' INPUT_BUILD_PROFILE="$valid_profile" \
+            "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1 || { cat "$log"; exit 1; }
+        check "verify-proof validate-only accepts build-profile='${valid_profile:-<empty>}'" test -f "$ws/dist/random.bin"
+    done
+
+    use_readonly_workspace "$ro_ws" validate-only-sign-invalid-build-profile
+    if run_validate_only INPUT_BUILD_PROFILE="dev" > "$log" 2>&1; then
+        echo "FAILED: sign validate-only rejects invalid build-profile" >&2
+        exit 1
+    fi
+    check "sign validate-only rejects invalid build-profile" grep -q "build-profile must be release or release-dist, not 'dev'" "$log"
+
+    if env -u ORD_BIN PATH="$tmp/path-jq-only" GITHUB_WORKSPACE="$ws" INPUT_FILES='dist/random.bin' INPUT_TRUST_ANCHORS='dist' INPUT_BUILD_PROFILE="release-debug" \
+        "$bash_bin" "$root/actions/verify-proof/run.sh" --validate-only > "$log" 2>&1; then
+        echo "FAILED: verify-proof validate-only rejects invalid build-profile" >&2
+        exit 1
+    fi
+    check "verify-proof validate-only rejects invalid build-profile" grep -q "build-profile must be release or release-dist, not 'release-debug'" "$log"
 }
 
 # 10. Failures.
@@ -592,16 +616,49 @@ group_oidc_keyless() {
     local port_file="$oidc_dir/port"
     local jwks_file="$oidc_dir/jwks.json"
     local server_log="$oidc_dir/server.log"
+    local tsa_key="" tsa_cert="" tsa_cnf=""
+    if command -v openssl >/dev/null 2>&1; then
+        tsa_key="$oidc_dir/tsa.key"
+        tsa_cert="$oidc_dir/tsa.pem"
+        tsa_cnf="$oidc_dir/tsa.cnf"
+        printf '01\n' > "$oidc_dir/tsa.serial"
+        cat > "$tsa_cnf" <<EOF
+[ req ]
+distinguished_name = req_dn
+x509_extensions = v3_tsa
+prompt = no
+[ req_dn ]
+CN = Mock RFC3161 TSA
+[ v3_tsa ]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, timeStamping
+[ tsa ]
+default_tsa = tsa_config1
+[ tsa_config1 ]
+serial = $oidc_dir/tsa.serial
+crypto_device = builtin
+signer_cert = $tsa_cert
+signer_key = $tsa_key
+signer_digest = sha256
+default_policy = 1.2.3.4.1
+digests = sha256, sha384, sha512
+ess_cert_id_alg = sha256
+EOF
+        openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$tsa_key" -out "$tsa_cert" -days 2 \
+            -config "$tsa_cnf" -extensions v3_tsa >/dev/null 2>&1
+    fi
 
-    python3 - "$port_file" "$jwks_file" "$repo" > "$server_log" 2>&1 <<'PYEOF' &
-import base64, http.server, json, os, sys, time, urllib.parse
+    python3 - "$port_file" "$jwks_file" "$repo" "$oidc_dir" "$tsa_key" "$tsa_cert" "$tsa_cnf" > "$server_log" 2>&1 <<'PYEOF' &
+import base64, http.server, json, os, subprocess, sys, tempfile, time, urllib.parse
 try:
     from cryptography.hazmat.primitives.asymmetric import rsa, padding
     from cryptography.hazmat.primitives import hashes
 except ImportError:
     sys.exit(42)
 
-port_file, jwks_file, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+port_file, jwks_file, repo, oidc_dir, tsa_key, tsa_cert, tsa_cnf = sys.argv[1:8]
 priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 pub_nums = priv.public_key().public_numbers()
 
@@ -613,12 +670,8 @@ def int_bytes(n: int) -> bytes:
 
 jwks = {
     "keys": [{
-        "kty": "RSA",
-        "kid": "mock-gh-oidc-1",
-        "alg": "RS256",
-        "use": "sig",
-        "n": b64u(int_bytes(pub_nums.n)),
-        "e": b64u(int_bytes(pub_nums.e)),
+        "kty": "RSA", "kid": "mock-gh-oidc-1", "alg": "RS256", "use": "sig",
+        "n": b64u(int_bytes(pub_nums.n)), "e": b64u(int_bytes(pub_nums.e)),
     }]
 }
 with open(jwks_file, "w") as f:
@@ -627,44 +680,72 @@ with open(jwks_file, "w") as f:
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
+    def send_bytes(self, code: int, ctype: str, data: bytes):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
     def do_GET(self):
         if self.headers.get("Authorization") != "Bearer mock-oidc-bearer-secret":
             self.send_response(401)
             self.end_headers()
             return
-        parsed = urllib.parse.urlparse(self.path)
-        qs = urllib.parse.parse_qs(parsed.query)
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         aud = qs.get("audience", [""])[0]
         now = int(time.time())
         header = {"alg": "RS256", "kid": "mock-gh-oidc-1", "typ": "JWT"}
         payload = {
             "iss": "https://token.actions.githubusercontent.com",
             "sub": f"repo:{repo}:ref:refs/heads/main",
-            "aud": aud,
-            "repository": repo,
-            "workflow": "Release",
+            "aud": aud, "repository": repo, "workflow": "Release",
             "sha": "0123456789abcdef0123456789abcdef01234567",
-            "ref": "refs/heads/main",
-            "iat": now - 10,
-            "nbf": now - 10,
-            "exp": now + 300,
+            "ref": "refs/heads/main", "iat": now - 10, "nbf": now - 10, "exp": now + 300,
         }
         signing_input = f"{b64u(json.dumps(header, separators=(',', ':')).encode())}.{b64u(json.dumps(payload, separators=(',', ':')).encode())}".encode("ascii")
         sig = priv.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
         jwt = f"{signing_input.decode('ascii')}.{b64u(sig)}"
-        body = json.dumps({"value": jwt}).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_bytes(200, "application/json", json.dumps({"value": jwt}).encode("utf-8"))
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        req_body = self.rfile.read(length) if length > 0 else b""
+        if self.path == "/tsa-error":
+            self.send_bytes(500, "text/plain", b"tsa unavailable")
+            return
+        if self.path == "/tsa-empty":
+            self.send_bytes(200, "application/timestamp-reply", b"")
+            return
+        if self.path == "/tsa" and tsa_cnf:
+            with tempfile.NamedTemporaryFile(dir=oidc_dir, suffix=".tsq", delete=False) as qf:
+                qf.write(req_body)
+                q_path = qf.name
+            r_path = q_path + ".tsr"
+            try:
+                proc = subprocess.run(
+                    ["openssl", "ts", "-reply", "-config", tsa_cnf, "-queryfile", q_path,
+                     "-inkey", tsa_key, "-signer", tsa_cert, "-out", r_path],
+                    capture_output=True, check=False,
+                )
+                if proc.returncode != 0 or not os.path.exists(r_path):
+                    self.send_bytes(500, "text/plain", proc.stderr or b"openssl ts -reply failed")
+                    return
+                with open(r_path, "rb") as rf:
+                    self.send_bytes(200, "application/timestamp-reply", rf.read())
+                return
+            finally:
+                for p in (q_path, r_path):
+                    if os.path.exists(p):
+                        os.unlink(p)
+        self.send_response(404)
         self.end_headers()
-        self.wfile.write(body)
 
 srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
 port_tmp = f"{port_file}.tmp"
 with open(port_tmp, "w") as f:
     f.write(str(srv.server_address[1]))
 os.replace(port_tmp, port_file)
-srv.handle_request()
+srv.serve_forever()
 PYEOF
     local server_pid=$!
     new_workspace oidc-keyless
@@ -695,16 +776,16 @@ PYEOF
     fi
     local port
     port="$(cat "$port_file")"
+    local oidc_url="http://127.0.0.1:${port}/token?api-version=2.0"
 
-    run_action \
-        INPUT_KEY= \
-        INPUT_PROFILE="$profile" \
-        INPUT_UPLOAD=none \
-        ACTIONS_ID_TOKEN_REQUEST_URL="http://127.0.0.1:${port}/token?api-version=2.0" \
-        ACTIONS_ID_TOKEN_REQUEST_TOKEN="mock-oidc-bearer-secret" \
-        PQVCS_OIDC_JWKS_FILE="$jwks_file" \
-        > "$log" 2>&1 || { cat "$log"; kill "$server_pid" 2>/dev/null || true; exit 1; }
-    wait "$server_pid" 2>/dev/null || true
+    run_oidc_action() {
+        run_action INPUT_KEY= INPUT_PROFILE="$profile" INPUT_UPLOAD=none \
+            ACTIONS_ID_TOKEN_REQUEST_URL="$oidc_url" \
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN="mock-oidc-bearer-secret" \
+            PQVCS_OIDC_JWKS_FILE="$jwks_file" "$@"
+    }
+
+    run_oidc_action > "$log" 2>&1 || { cat "$log"; kill "$server_pid" 2>/dev/null || true; exit 1; }
 
     check "keyless OIDC writes attestation files" test -f "$ws/dist/random.bin.pqsig.oidc.json"
     check "keyless OIDC emits attestations output" test "$(output_lines attestations | wc -l | tr -d '[:space:]')" = 4
@@ -713,6 +794,48 @@ PYEOF
     check "keyless OIDC rejects wrong --oidc-repo" bash -c '
         ! "$1" verify --quiet --oidc-repo "other/repo" --oidc-jwks "$2" -- "$3" 2>/dev/null
     ' _ "$bin" "$jwks_file" "$ws/dist/random.bin"
+
+    new_workspace oidc-keyless-no-openssl
+    if run_validate_only INPUT_KEY= INPUT_UPLOAD=none ACTIONS_ID_TOKEN_REQUEST_URL="$oidc_url" \
+        INPUT_TIMESTAMP_URL="http://127.0.0.1:${port}/tsa" PATH="$tmp/path-jq-only" > "$log" 2>&1; then
+        kill "$server_pid" 2>/dev/null || true
+        echo "FAILED: keyless OIDC with timestamp-url and missing openssl should fail" >&2
+        exit 1
+    fi
+    check "keyless OIDC with timestamp-url fails closed when openssl is missing" \
+        grep -q "required tool 'openssl' is not executable on PATH" "$log"
+
+    if [ -n "$tsa_cert" ]; then
+        new_workspace oidc-keyless-tsa
+        run_oidc_action INPUT_TIMESTAMP_URL="http://127.0.0.1:${port}/tsa" PQVCS_TSA_CERT_FILE="$tsa_cert" \
+            > "$log" 2>&1 || { cat "$log"; kill "$server_pid" 2>/dev/null || true; exit 1; }
+
+        check "keyless OIDC with TSA embeds rfc3161_timestamp_token" \
+            bash -c 'test -n "$(jq -r ".rfc3161_timestamp_token // empty" "$1")"' _ "$ws/dist/random.bin.pqsig.oidc.json"
+        check "keyless OIDC with TSA passes offline verify --tsa-cert" \
+            "$bin" verify --quiet --oidc-repo "$repo" --oidc-jwks "$jwks_file" --tsa-cert "$tsa_cert" -- "$ws/dist/random.bin"
+
+        new_workspace oidc-keyless-tsa-error
+        if run_oidc_action INPUT_TIMESTAMP_URL="http://127.0.0.1:${port}/tsa-error" > "$log" 2>&1; then
+            kill "$server_pid" 2>/dev/null || true
+            echo "FAILED: keyless OIDC should fail closed when TSA returns HTTP 500" >&2
+            exit 1
+        fi
+        check "keyless OIDC fails closed on TSA HTTP error" grep -q "failed to fetch RFC 3161 timestamp" "$log"
+        check "keyless OIDC writes no attestation on TSA HTTP error" test ! -e "$ws/dist/random.bin.pqsig.oidc.json"
+
+        new_workspace oidc-keyless-tsa-empty
+        if run_oidc_action INPUT_TIMESTAMP_URL="http://127.0.0.1:${port}/tsa-empty" > "$log" 2>&1; then
+            kill "$server_pid" 2>/dev/null || true
+            echo "FAILED: keyless OIDC should fail closed when TSA returns empty body" >&2
+            exit 1
+        fi
+        check "keyless OIDC fails closed on empty TSA response" grep -q "returned an empty timestamp response" "$log"
+        check "keyless OIDC writes no attestation on empty TSA response" test ! -e "$ws/dist/random.bin.pqsig.oidc.json"
+    fi
+
+    kill "$server_pid" 2>/dev/null || true
+    wait "$server_pid" 2>/dev/null || true
 }
 
 # 13. Prebuilt release binary downloader (actions/sign/fetch-binary.sh):

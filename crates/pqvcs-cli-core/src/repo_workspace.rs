@@ -10,10 +10,13 @@ use std::time::Duration;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel_store::FsStore;
 
 use crate::error::CliError;
-use crate::repo::lock::open_or_create_lock_file;
+use crate::repo::lock::{
+    check_current_owner_subject, check_file_current_owner, open_or_create_lock_file,
+};
 use crate::repo::nonblocking::probe_lock_file_nonblocking;
 use crate::repo::{
     check_entry_owner, check_file_owner, check_oplog_owner, claim, create_flushed, exists,
@@ -177,6 +180,8 @@ pub(crate) fn read_workspace_pointer_from_file(
     path: &Path,
     file: File,
 ) -> Result<WorkspacePointer, CliError> {
+    #[cfg(test)]
+    crate::repo::discovered::tests::test_hooks::record_workspace_pointer_read();
     let mut bytes = Vec::new();
     file.take(MAX_WORKSPACE_FILE_LEN.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -191,7 +196,7 @@ pub(crate) fn try_discover_secondary_workspace_dir(
     dir: &Path,
     dir_subject: &OwnerCheckSubject,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
-) -> Option<Result<PathBuf, CliError>> {
+) -> Option<Result<(WorkspacePointer, File), CliError>> {
     let ws_path = dir.join(WORKSPACE_POINTER_FILE);
     let (ws_file, ws_meta) = open_file_nofollow(&ws_path, FileAccess::Read).ok()?;
     Some(discover_secondary_workspace_dir(
@@ -211,19 +216,22 @@ fn discover_secondary_workspace_dir(
     ws_file: File,
     ws_meta: &fs::Metadata,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
-) -> Result<PathBuf, CliError> {
+) -> Result<(WorkspacePointer, File), CliError> {
     check_owner(dir, dir_subject)?;
     check_file_owner(ws_path, &ws_file, ws_meta, check_owner)?;
     let pointer = read_workspace_pointer_from_file(ws_path, ws_file)?;
-    let primary_dir = pointer.primary;
-    let Some(primary_subject) = probe_repo_dir(&primary_dir) else {
-        return Err(not_repo_dir_error(&primary_dir));
+    let primary_dir = &pointer.primary;
+    let Some(primary_subject) = probe_repo_dir(primary_dir) else {
+        return Err(not_repo_dir_error(primary_dir));
     };
-    check_owner(&primary_dir, &primary_subject)?;
-    check_entry_owner(&primary_dir.join("config"), false, check_owner)?;
+    check_owner(primary_dir, &primary_subject)?;
+    let config_path = primary_dir.join("config");
+    let (config_file, config_meta) =
+        open_file_nofollow(&config_path, FileAccess::Read).map_err(|e| io_err(&config_path, e))?;
+    check_file_owner(&config_path, &config_file, &config_meta, check_owner)?;
     check_entry_owner(&dir.join("lock"), true, check_owner)?;
     check_oplog_owner(&primary_dir.join("oplog"), check_owner)?;
-    Ok(primary_dir)
+    Ok((pointer, config_file))
 }
 
 pub(crate) fn try_open_secondary_workspace_nonblocking(
@@ -556,7 +564,7 @@ impl Repo {
             }
         })();
         if let Err(e) = built {
-            let _ = fs::remove_dir_all(&temp);
+            let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
             return Err(e);
         }
         Self::open(&ws_root, LockMode::Write)
@@ -733,24 +741,7 @@ impl Repo {
         if self.oplog_owner_checked.load(Ordering::Acquire) {
             return Ok(());
         }
-        let res = {
-            #[cfg(unix)]
-            {
-                let _ = file;
-                let uid = rustix::process::geteuid().as_raw();
-                crate::repo::require_owner(path, metadata, uid)
-            }
-            #[cfg(windows)]
-            {
-                let _ = metadata;
-                crate::repo::WindowsOwnerChecker::current_process().check_handle(path, file)
-            }
-            #[cfg(not(any(unix, windows)))]
-            {
-                let _ = (path, file, metadata);
-                Ok(())
-            }
-        };
+        let res = check_file_current_owner(path, file, metadata);
         if let Err(err) = res {
             return Err(match err {
                 CliError::Io { source, .. } => source,
@@ -777,35 +768,37 @@ impl Repo {
     /// primary `.ord` directory so concurrent workspaces can scan independently
     /// and serialize only around oplog reads/appends.
     pub(crate) fn lock_oplog(&self, mode: LockMode) -> Result<OplogLockGuard, CliError> {
+        self.lock_oplog_checked(mode, check_current_owner_subject)
+    }
+
+    pub(crate) fn lock_oplog_checked(
+        &self,
+        mode: LockMode,
+        mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+    ) -> Result<OplogLockGuard, CliError> {
         let path = self.dir.join(OPLOG_LOCK_FILE);
         let access = match mode {
             LockMode::Write => FileAccess::ReadWrite,
             LockMode::Read => FileAccess::Read,
         };
         let file = match open_file_nofollow(&path, access) {
-            Ok((f, _)) => f,
+            Ok((f, meta)) => {
+                check_file_owner(&path, &f, &meta, &mut check_owner)?;
+                f
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if self.can_skip_missing_oplog_lock(mode) {
                     return Ok(OplogLockGuard { _file: None });
                 }
                 if mode == LockMode::Write {
-                    match File::create_new(&path) {
-                        Ok(created) => {
-                            let _ = created.sync_all();
-                            let _ = flush_dir(&self.dir);
-                        }
-                        Err(ce) if ce.kind() == io::ErrorKind::AlreadyExists => {}
-                        Err(ce) => return Err(io_err(&path, ce)),
-                    }
-                    open_file_nofollow(&path, access)
-                        .map_err(|oe| io_err(&path, oe))?
-                        .0
+                    open_or_create_lock_file(&self.dir, &path, access, &mut check_owner)?
                 } else {
                     // Secondary workspace without oplog.lock: fall back to shared
                     // lock on primary `.ord/lock`.
                     let fallback = self.dir.join("lock");
-                    let (f, _) = open_file_nofollow(&fallback, FileAccess::Read)
+                    let (f, meta) = open_file_nofollow(&fallback, FileAccess::Read)
                         .map_err(|oe| io_err(&fallback, oe))?;
+                    check_file_owner(&fallback, &f, &meta, &mut check_owner)?;
                     let wait = resolve_lock_wait(
                         None,
                         crate::env::var(LOCK_WAIT_ENV).ok().as_deref(),

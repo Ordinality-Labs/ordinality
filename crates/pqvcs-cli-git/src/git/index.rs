@@ -42,8 +42,10 @@ mod snapshot;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use snapshot::take_lock_index_read_count;
+pub use snapshot::{
+    colocated_tracked_paths_read_only, snapshot_index, CapturedIndex, IndexSnapshot,
+};
 use snapshot::{index_matches_under_lock, read_index_file};
-pub use snapshot::{snapshot_index, CapturedIndex, IndexSnapshot};
 
 #[doc(hidden)]
 pub mod lock;
@@ -617,7 +619,11 @@ fn reset_with_session(
                 .unwrap_or(SystemTime::UNIX_EPOCH);
             match refresh::refresh_dirc_entries(git, cfg, &mut entries, write_time, export_hints) {
                 refresh::TargetedRefresh::Unchanged | refresh::TargetedRefresh::Updated => {
-                    dirc::serialize_dirc_with_checksum(cfg.object_format, &entries)
+                    dirc::serialize_dirc_with_checksum(
+                        cfg.object_format,
+                        &entries,
+                        dirc::prior_dirc_version(expected),
+                    )
                 }
                 refresh::TargetedRefresh::FallbackToGit => None,
             }

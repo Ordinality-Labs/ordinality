@@ -57,8 +57,7 @@ use crate::repo::{flush_dir, Repo};
 pub const AGENT_RUN_VAR: &str = "ORD_AGENT_RUN";
 /// The environment variable that holds the Agent_Key as Secret_Key_Text.
 pub const AGENT_KEY_VAR: &str = "ORD_AGENT_KEY";
-/// The environment variable communicating the enclosing `ord agent` run's
-/// `--on-scope-violation` policy (`revert` or `keep`) to child `ord` processes.
+/// The environment variable that holds the active run's scope-violation policy (`revert`, `keep`, or `prompt`).
 pub const AGENT_ON_SCOPE_VIOLATION_VAR: &str = "ORD_AGENT_ON_SCOPE_VIOLATION";
 /// The workload ID prefix of every Delegation `ord agent` signs (Requirement 13.2).
 pub const LOCAL_WORKLOAD_PREFIX: &[u8] = b"local:";

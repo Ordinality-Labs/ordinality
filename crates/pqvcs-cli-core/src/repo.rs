@@ -21,13 +21,13 @@ use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
-use pqvcs_kernel::store::{FsStore, FsStoreBatch};
+use pqvcs_kernel_store::{FsStore, FsStoreBatch};
 
 use crate::error::CliError;
 use crate::temp_name;
 
 mod config;
-mod discovered;
+pub(crate) mod discovered;
 pub(crate) use self::config::FORMAT;
 pub use self::config::{
     bad, is_valid_tool_selector, parse_bool_setting, parse_hook_command, parse_size, Config,
@@ -35,7 +35,7 @@ pub use self::config::{
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
     HOOK_TIMEOUT_ENV, MERGETOOL_PRESET_NAMES,
 };
-pub use self::discovered::DiscoveredRepo;
+pub use self::discovered::{DiscoveredRepo, VerifiedRepoDiscovery};
 
 /// The repository directory's name (`Repo_Dir`).
 pub(crate) const REPO_DIR: &str = ".ord";
@@ -139,26 +139,10 @@ impl Repo {
         });
         if let Err(e) = built {
             // Best effort: the temporary directory is ours and useless now.
-            let _ = fs::remove_dir_all(&temp);
+            let _ = crate::helpers::remove_dir_tree_no_follow(&temp);
             return Err(e);
         }
         Self::open_dir(root, &target, LockMode::Write, None, Some("init"))
-    }
-
-    /// Discovers the nearest `.ord` repository directory above `cwd` without
-    /// opening `.ord/config` or acquiring a lock. For secondary workspaces,
-    /// resolves and returns the shared primary `.ord` directory. Returns
-    /// `Ok(None)` when not inside a repository.
-    pub fn discover_dir(cwd: &Path) -> Result<Option<PathBuf>, CliError> {
-        Self::discover_repo(cwd).map(|opt| opt.map(|d| d.repo_dir))
-    }
-
-    #[cfg(test)]
-    fn discover_dir_checked(
-        cwd: &Path,
-        check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
-    ) -> Result<Option<PathBuf>, CliError> {
-        Self::discover_repo_checked(cwd, check_owner).map(|opt| opt.map(|d| d.repo_dir))
     }
 
     /// Opens the repository nearest to `cwd`, walking up through its parents,
@@ -476,10 +460,18 @@ fn owner_denied(path: &Path) -> CliError {
     )
 }
 
-#[cfg(not(windows))]
 pub(crate) fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
-    let metadata = fs::symlink_metadata(dir).ok()?;
-    metadata.is_dir().then_some(metadata)
+    #[cfg(test)]
+    self::discovered::tests::test_hooks::record_probe_repo_dir();
+    #[cfg(not(windows))]
+    {
+        let metadata = fs::symlink_metadata(dir).ok()?;
+        metadata.is_dir().then_some(metadata)
+    }
+    #[cfg(windows)]
+    {
+        probe_repo_dir_with(dir, open_dir_handle)
+    }
 }
 
 #[cfg(windows)]
@@ -492,11 +484,6 @@ fn probe_repo_dir_with_precheck<T>(
         return None;
     }
     open(dir)
-}
-
-#[cfg(windows)]
-pub(crate) fn probe_repo_dir(dir: &Path) -> Option<OwnerCheckSubject> {
-    probe_repo_dir_with(dir, open_dir_handle)
 }
 
 #[cfg(windows)]
@@ -823,10 +810,7 @@ fn owner_is_trusted(
 }
 
 #[cfg(windows)]
-fn builtin_administrators_sid() -> io::Result<&'static crate::windows_owner::Sid> {
-    crate::windows_owner::builtin_administrators_sid()
-}
-#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ExpectedUserSid {
     CurrentProcess,
     #[cfg(test)]
@@ -849,6 +833,7 @@ impl ExpectedUserSid {
 /// BUILTIN\Administrators only when CheckTokenMembership says the current
 /// process token is a member of that group. There are no broader exceptions.
 #[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WindowsOwnerChecker {
     user: ExpectedUserSid,
 }
@@ -879,7 +864,9 @@ impl WindowsOwnerChecker {
         let owner_is_administrators = if owner_is_user {
             false
         } else {
-            owner == *builtin_administrators_sid().map_err(|e| CliError::io(path, e))?
+            owner
+                == *crate::windows_owner::builtin_administrators_sid()
+                    .map_err(|e| CliError::io(path, e))?
         };
         let trusted = owner_is_trusted(
             owner_is_user,

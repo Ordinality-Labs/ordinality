@@ -1,9 +1,6 @@
 use pqvcs_cli::commands::save::SaveArgs;
-use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
-use pqvcs_cli_test_support::git::{
-    git_ok, init_default_in_process, init_git, save_in_process, status_in_process, RepoTemplate,
-};
+use pqvcs_cli_test_support::git::{git_ok, init_git, rebase_config_cache, GitProbe, RepoTemplate};
 
 use super::{head_hex, write_worktree, BASE_CONTENT};
 
@@ -20,7 +17,8 @@ impl ShardTemplates {
         let mut base_tip = None;
         let raw = RepoTemplate::new("git-import-template", |ord| {
             init_git(ord, "false");
-            init_default_in_process(ord);
+            let probe = GitProbe::new(ord);
+            probe.init_default_in_process(ord);
             write_worktree(ord, "base.txt", BASE_CONTENT);
             git_ok(ord, &["add", "--", "base.txt"]);
             git_ok(ord, &["commit", "-q", "-m", "base"]);
@@ -31,14 +29,18 @@ impl ShardTemplates {
         let imported =
             RepoTemplate::sharing_keys("git-import-template-imported", raw.ord(), |ord| {
                 copy_dir_linking_objects(&raw.ord().work(), &ord.work());
-                status_in_process(ord, &StatusArgs::default());
+                rebase_config_cache(raw.ord(), ord);
+                let probe = GitProbe::new(ord);
+                probe.status_in_process(ord);
             });
 
         let mut exported_tip = None;
         let exported =
             RepoTemplate::sharing_keys("git-import-template-exported", raw.ord(), |ord| {
                 copy_dir_linking_objects(&raw.ord().work(), &ord.work());
-                save_in_process(
+                rebase_config_cache(raw.ord(), ord);
+                let probe = GitProbe::new(ord);
+                probe.save_in_process(
                     ord,
                     &SaveArgs {
                         message: Some("setup export".to_owned()),

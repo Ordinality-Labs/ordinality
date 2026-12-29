@@ -19,6 +19,7 @@ bench = false
 
 [dependencies]
 pqvcs-kernel.workspace = true
+pqvcs-kernel-store = { workspace = true, features = ["default"] }
 aws-lc-rs.workspace = true
 clap.workspace = true
 

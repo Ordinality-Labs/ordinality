@@ -26,6 +26,9 @@ impl NestedChild {
             Self::ProofVerify => "verify",
             Self::ProofProtect => "protect",
             Self::ProofShow => "show",
+            Self::BundleCreate => "create",
+            Self::BundleVerify => "verify",
+            Self::BundleImport => "import",
             Self::HostedPreview => "preview",
             Self::HostedEnroll => "enroll",
             Self::HostedUnenroll => "unenroll",
@@ -48,8 +51,10 @@ impl NestedChild {
             Self::GitFetch => "fetch",
             Self::GitPull => "pull",
             Self::GitPush => "push",
+            Self::GitRemote => "remote",
             Self::GitLfs => "lfs",
             Self::GitSubmodule => "submodule",
+            Self::GitSparse => "sparse",
             Self::GitMapping => "mapping",
             Self::GitSetupSigning => "setup-signing",
             Self::PrCheck => "check",
@@ -141,10 +146,15 @@ impl NestedChild {
         }
     }
 
+    pub(in crate::cli) const fn is_hidden(self) -> bool {
+        matches!(self, Self::RehearsePr)
+    }
+
     pub(super) fn build_shallow_command(self) -> ClapCommand {
         ClapCommand::new(self.cli_name())
             .about(self.about())
             .long_about(None)
+            .hide(self.is_hidden())
     }
 
     pub(in crate::cli) const fn children_for_group(top: TopCommand) -> &'static [Self] {
@@ -172,6 +182,7 @@ impl NestedChild {
                 Self::ProofProtect,
                 Self::ProofShow,
             ],
+            TopCommand::Bundle => &[Self::BundleCreate, Self::BundleVerify, Self::BundleImport],
             TopCommand::Hosted => &[
                 Self::HostedPreview,
                 Self::HostedEnroll,
@@ -197,8 +208,10 @@ impl NestedChild {
                 Self::GitFetch,
                 Self::GitPull,
                 Self::GitPush,
+                Self::GitRemote,
                 Self::GitLfs,
                 Self::GitSubmodule,
+                Self::GitSparse,
                 Self::GitMapping,
                 Self::GitSetupSigning,
             ],

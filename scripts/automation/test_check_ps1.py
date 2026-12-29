@@ -11,13 +11,15 @@ from pathlib import Path
 try:
     from scripts.automation.check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin
     from scripts.automation.check_ps1_partitioner_test import CheckPs1PartitionerModelingMixin
+    from scripts.automation.check_ps1_pr_core_parity_test import CheckPs1PrCoreParityMixin
     from scripts.automation.check_ps1_worker_mode_test import CheckPs1WorkerModeMixin
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_stub_binary
 except ModuleNotFoundError:
     from check_ps1_fault_workers_test import CheckPs1FaultWorkersMixin
     from check_ps1_partitioner_test import CheckPs1PartitionerModelingMixin
+    from check_ps1_pr_core_parity_test import CheckPs1PrCoreParityMixin
     from check_ps1_worker_mode_test import CheckPs1WorkerModeMixin
-    from harness_helpers import write_stub_binary as _write_stub_binary
+    from harness_helpers import nextest_archive_stub_scripts as _nextest_archive_stub_scripts, write_stub_binary as _write_stub_binary
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
@@ -25,6 +27,7 @@ PRUNE_SCRIPT = ROOT / "scripts" / "prune-target-cache.py"
 
 
 class CheckPs1ActiveUnitsTest(
+    CheckPs1PrCoreParityMixin,
     CheckPs1WorkerModeMixin,
     CheckPs1FaultWorkersMixin,
     unittest.TestCase,
@@ -41,52 +44,32 @@ class CheckPs1ActiveUnitsTest(
 
         cargo_stub = textwrap.dedent(
             """\
-            import json
-            import os
-            import sys
+            import json, os, sys
             from pathlib import Path
-
             args = sys.argv[1:]
-            log_file = Path(os.environ["STUB_CARGO_LOG"])
-            with log_file.open("a", encoding="utf-8") as handle:
+            with Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(args) + "\\n")
-
-            if len(args) >= 2 and args[0] == "nextest" and args[1] == "archive":
-                if "--archive-file" in args:
-                    idx = args.index("--archive-file")
-                    if idx + 1 < len(args):
-                        archive = Path(args[idx + 1])
-                        archive.parent.mkdir(parents=True, exist_ok=True)
-                        archive.write_bytes(b"stub-nextest-archive")
+            if args[:2] == ["nextest", "archive"] and "--archive-file" in args:
+                idx = args.index("--archive-file")
+                if idx + 1 < len(args):
+                    archive = Path(args[idx + 1]); archive.parent.mkdir(parents=True, exist_ok=True); archive.write_bytes(b"stub-nextest-archive")
                 raise SystemExit(0)
-
-            if len(args) >= 2 and args[0] == "nextest" and args[1] == "run":
-                print("Summary [   0.010s] 1 tests run: 1 passed, 0 skipped", file=sys.stderr)
-                raise SystemExit(0)
-
-            if args and args[0] == "test" and "--message-format=json" in args:
-                records = [
-                    {
-                        "reason": "compiler-artifact",
-                        "fresh": True,
-                        "filenames": [
-                            "target/debug/build/pqvcs_cli/0123456789abcdef/out/libpqvcs_cli-0123456789abcdef.rlib"
-                        ],
-                    },
-                    {
-                        "reason": "build-script-executed",
-                        "out_dir": "target/debug/build/pqvcs_kernel/1111222233334444/out",
-                    },
+            if args[:2] == ["nextest", "run"]:
+                print("Summary [   0.010s] 1 tests run: 1 passed, 0 skipped", file=sys.stderr); raise SystemExit(0)
+            if args[:1] == ["metadata"]:
+                print(json.dumps({"packages": [{"name": "pqvcs-kernel"}]})); raise SystemExit(0)
+            if args[:1] == ["test"] and "--message-format=json" in args:
+                for rec in (
+                    {"reason": "compiler-artifact", "fresh": True, "filenames": ["target/debug/build/pqvcs_cli/0123456789abcdef/out/libpqvcs_cli-0123456789abcdef.rlib"]},
+                    {"reason": "build-script-executed", "out_dir": "target/debug/build/pqvcs_kernel/1111222233334444/out"},
                     {"reason": "build-finished", "success": True},
-                ]
-                for rec in records:
+                ):
                     print(json.dumps(rec))
                 raise SystemExit(0)
-
             raise SystemExit(0)
             """
         )
-        nextest_stub = "raise SystemExit(0)\n"
+        nextest_stub, _ = _nextest_archive_stub_scripts(message_format="json")
         _write_stub_binary(bin_dir, "cargo", cargo_stub)
         _write_stub_binary(bin_dir, "cargo-nextest", nextest_stub)
         return bin_dir, log_path
@@ -128,21 +111,35 @@ class CheckPs1ActiveUnitsTest(
         self.assertIn("cargo test @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter", text)
         self.assertIn("cargo build @cargoWrapperArgs --locked", text)
 
-    def test_check_ps1_ci_build_uses_fast_zstd_level_1_for_nextest_archives(self) -> None:
+    def test_check_ps1_ci_build_uses_zstd_level_6_for_nextest_archives(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         for needle in (
             '$ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")',
-            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @ciArchiveExcludeArgs @archiveTargetArgs @featureArgs",
+            '$archiveTargetArgs = @("--tests")',
+            "cargo-tee-active-units.cmd",
+            "cargo-tee-active-units.sh",
+            "cargo-nextest nextest archive @archiveArgs",
+            'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
             "cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs --message-format json",
             'Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }',
             'Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter }',
             "PQVCS_E5_TEST_ADAPTER_BIN",
             'Invoke-E5TestAdapter ($e5AdapterArgs + @("--archive-file", $ArchiveFile, "--extract-to", $e5ExtractDir))',
             '"--exclude", "pqvcs-e5-test-adapter"', '"--exclude", "pqvcs-feature-qualification-adapter"', "Invoke-AdapterLibTests",
-            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration",
-            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration",
+            'Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))',
+            'Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))',
+            'Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
         ):
             self.assertIn(needle, text)
+        ci_build_end = text.index("} elseif ($CiStatic) {")
+        ci_build_block = text[text.rindex("if ($CiBuild) {", 0, ci_build_end) : ci_build_end]
+        for removed in (
+            'Record-CargoJsonUnits "record active Cargo units (fault injection)"',
+            'Record-CargoJsonUnits "record active Cargo units (no default features)"',
+            'Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)"',
+            'Record-CargoJsonUnits "record active Cargo units (workspace)"',
+        ):
+            self.assertNotIn(removed, ci_build_block)
 
     def test_check_ps1_declares_precomputed_test_list_json_parameter(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
@@ -178,10 +175,10 @@ class CheckPs1ActiveUnitsTest(
             "[switch]$CiPrCore",
             "$isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq \"\")",
             'if ($CiPrCore -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "32" }',
-            'Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             "} elseif ($CiPrCore) {",
             'Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }',
-            '"-p", "pqvcs-kernel"', '"-p", "pqvcs-keystore"', '"-p", "pqvcs-sign"',
+            '"-p", "pqvcs-kernel"', '"-p", "pqvcs-kernel-store"', '"-p", "pqvcs-keystore"', '"-p", "pqvcs-sign"',
             '"-p", "pqvcs-cli-core"', '"-p", "pqvcs-cli-wc"', '"-p", "pqvcs-cli-git"',
             '"-p", "pqvcs-cli"', '"-p", "pqvcs-proof-verifier"', '"-p", "pqvcs-test-git-shim"',
             'Step "cargo nextest list (precomputed Windows PR core list)"',
@@ -200,7 +197,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(len(invocations), 1, invocations)
         self.assertEqual(invocations[0][:3], ["nextest", "run", "--locked"])
         for crate in (
-            "pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign", "pqvcs-cli-core",
+            "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-keystore", "pqvcs-sign", "pqvcs-cli-core",
             "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli", "pqvcs-proof-verifier", "pqvcs-test-git-shim",
         ):
             self.assertIn(crate, invocations[0])
@@ -218,14 +215,20 @@ class CheckPs1ActiveUnitsTest(
         self.assertTrue(archive_path.is_file() and list_path.is_file() and active_units_path.is_file())
         invocations = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(len(invocations), 3, invocations)
-        self.assertEqual(invocations[0][:2], ["nextest", "archive"])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
-        self.assertIn("pqvcs-test-git-shim", invocations[0])
-        self.assertEqual(invocations[1][:2], ["nextest", "list"])
-        self.assertEqual(invocations[1][invocations[1].index("-E") + 1], "not test(/prop_/)")
-        self.assertEqual(invocations[2][:4], ["test", "--locked", "--no-run", "--message-format=json"])
-        for crate in ("pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli", "pqvcs-proof-verifier"):
-            self.assertIn(crate, invocations[0])
+        self.assertEqual(invocations[0][:1], ["metadata"])
+        self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
+        self.assertIn("--lib", invocations[1])
+        self.assertIn("--tests", invocations[1])
+        self.assertIn("ord", invocations[1])
+        self.assertIn("pqvcs-sign", invocations[1])
+        self.assertNotIn("pqvcs-hosted-service", invocations[1])
+        self.assertIn("pqvcs-test-git-shim", invocations[1])
+        self.assertEqual(invocations[2][:2], ["nextest", "list"])
+        self.assertEqual(invocations[2][invocations[2].index("-E") + 1], "not test(/prop_/)")
+        self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
+        self.assertNotIn('"packages"', active_units_path.read_text(encoding="utf-8"))
+        for crate in ("pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-keystore", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli", "pqvcs-proof-verifier"):
             self.assertIn(crate, invocations[1])
             self.assertIn(crate, invocations[2])
 
@@ -285,11 +288,12 @@ class CheckPs1ActiveUnitsTest(
             if line.strip()
         ]
         self.assertEqual(len(invocations), 3, invocations)
-        self.assertEqual(invocations[0][:2], ["nextest", "archive"])
-        self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
-        self.assertEqual(invocations[1][:4], ["test", "--locked", "--no-run", "--message-format=json"])
+        self.assertEqual(invocations[0][:1], ["metadata"])
+        self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
+        self.assertIn("--zstd-level", invocations[1])
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
         self.assertEqual(invocations[2], ["build", "--locked", "--message-format=json", "-p", "pqvcs-e5-test-adapter"])
+        self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
 
         recorded_lines = [
             json.loads(line)
@@ -353,11 +357,12 @@ class CheckPs1ActiveUnitsTest(
             if line.strip()
         ]
         self.assertEqual(len(invocations), 2, invocations)
-        self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
-        self.assertIn("fault-injection", invocations[0])
-        self.assertIn("--message-format=json", invocations[1])
+        self.assertEqual(invocations[0][:1], ["metadata"])
+        self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
+        self.assertIn("--zstd-level", invocations[1])
+        self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
         self.assertIn("fault-injection", invocations[1])
+        self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
 
     @unittest.skipUnless(
         shutil.which("pwsh"),
@@ -388,7 +393,7 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
         self.assertEqual(invocations[1], ["build", "--locked", "-p", "pqvcs-e5-test-adapter"])
         self.assertTrue(all("--message-format=json" not in cmd for cmd in invocations), invocations)
 

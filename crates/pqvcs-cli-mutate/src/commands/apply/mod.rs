@@ -15,6 +15,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -25,7 +26,7 @@ use pqvcs_kernel::KernelError;
 
 use super::agent::enforce_agent_scope;
 use crate::commands::dry_run::run_dry_run;
-use crate::commands::integrate::after_snapshot;
+use crate::commands::integrate::{after_snapshot, empty_tree_id};
 use crate::commands::save::{
     id_prefix, print_snapshot_warnings, stage_save_objects_in_batch, write_stdout,
 };
@@ -161,10 +162,24 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
             if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
+                let pre_save_changes =
+                    if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
+                        Some(compute_apply_pre_save_changes(
+                            &repo, args, &patches, colocated,
+                        )?)
+                    } else {
+                        None
+                    };
                 let repo_root = repo.root().to_path_buf();
                 let config = repo.config().clone();
                 drop(repo);
-                crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                crate::hooks::run_pre_save_with_changes(
+                    &repo_root,
+                    &config,
+                    colocated,
+                    signer_kind,
+                    pre_save_changes.as_ref(),
+                )?;
                 let initial = resolved_message.as_deref().unwrap_or("");
                 let source = resolved_message.as_deref().map(|_| "message");
                 let prepared = crate::hooks::run_prepare_commit_msg(
@@ -232,18 +247,27 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
         .clone();
     let hash_alg = repo.config().hash;
+    let folding = repo.config().name_folding();
     let mut plan = repo
         .with_store_batch(|batch| {
             plan_apply(
+                Some(&repo),
                 batch,
                 hash_alg,
                 &active_wc,
                 &patches,
                 args.three_way,
+                folding,
                 cached_trees,
             )
         })
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+
+    if signer.is_agent() {
+        let resolved_paths = collect_plan_paths(&plan);
+        enforce_agent_scope(&repo, signer.resolve()?, &resolved_paths, SystemClock.now())
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    }
 
     let old_tree = plan.current.tree.clone();
     let new_tree = plan.target_tree.clone();
@@ -353,7 +377,9 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         bridge.set_wc_state(wc_state);
     }
     if let Some(cached_trees) = tx_result.cached_trees {
-        bridge.set_cached_trees(cached_trees);
+        let cache = crate::wc::tree::TreeCache::with_cached_trees(repo.store(), cached_trees);
+        cache.persist_local_stats(&repo);
+        bridge.set_cached_trees(cache.into_cached_trees());
     }
 
     let write_res = if ctx.is_json() {
@@ -396,13 +422,14 @@ fn apply_dry_run(
     target_paths: &[Vec<u8>],
 ) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord apply", |state| {
-        if let Ok(key_store) = crate::keys::device_key_store() {
-            let now = SystemClock.now();
-            if let Ok(signer) = LazySigner::new(state.repo, &key_store, now)
-                && signer.is_agent()
-            {
-                enforce_agent_scope(state.repo, signer.resolve()?, target_paths, now)?;
-            }
+        let key_store = crate::keys::device_key_store().ok();
+        let now = SystemClock.now();
+        let agent_signer = key_store
+            .as_ref()
+            .and_then(|ks| LazySigner::new(state.repo, ks, now).ok())
+            .filter(LazySigner::is_agent);
+        if let Some(ref signer) = agent_signer {
+            enforce_agent_scope(state.repo, signer.resolve()?, target_paths, now)?;
         }
         let view = state.effective_view()?;
         let active_wc = state.repo.workspace_working_copy(&view)?;
@@ -417,13 +444,19 @@ fn apply_dry_run(
             })
             .map(|snapshot| snapshot.cached_trees.clone());
         let plan = plan_apply(
+            Some(state.repo),
             state.overlay,
             state.repo.config().hash,
             active_wc,
             patches,
             args.three_way,
+            state.repo.config().name_folding(),
             cached_trees,
         )?;
+        if let Some(ref signer) = agent_signer {
+            let resolved_paths = collect_plan_paths(&plan);
+            enforce_agent_scope(state.repo, signer.resolve()?, &resolved_paths, now)?;
+        }
         let mode = if args.check { "check" } else { "dry_run" };
         let output = if ctx.is_json() {
             render_apply_json(mode, args, &plan, None, None)
@@ -502,6 +535,20 @@ fn collect_target_paths(patches: &[FilePatch]) -> Vec<Vec<u8>> {
         if let Some(ref old_path) = patch.old_path {
             seen.insert(old_path.clone());
         }
+    }
+    seen.into_iter().collect()
+}
+
+fn collect_plan_paths(plan: &ApplyPlan) -> Vec<Vec<u8>> {
+    let mut seen = BTreeSet::new();
+    for file in &plan.files {
+        seen.insert(file.path.clone());
+        if let Some(ref old_path) = file.old_path {
+            seen.insert(old_path.clone());
+        }
+    }
+    for conflict in &plan.conflicts {
+        seen.insert(conflict.clone());
     }
     seen.into_iter().collect()
 }
@@ -626,6 +673,47 @@ fn write_apply_json<S: JsonSink>(
             arr.str(&escape_cow(path));
         }
     });
+}
+
+fn compute_apply_pre_save_changes(
+    repo: &crate::repo::Repo,
+    args: &ApplyArgs,
+    patches: &[FilePatch],
+    colocated: bool,
+) -> Result<crate::hooks::PreSaveChanges, CliError> {
+    let idx = super::open_index_read_only(repo)?;
+    let view_id = idx.current_view().cloned();
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let scan = crate::wc::scan::scan_revision_with_store(repo, &idx, &[], &overlay)?;
+    let active_wc = match &scan.changed {
+        Some((_, snap_rev)) => snap_rev.clone(),
+        None => {
+            let view_id = view_id.ok_or(KernelError::InvalidParams(
+                "apply needs the init operation first",
+            ))?;
+            let view = load_view(&overlay, &view_id)?;
+            repo.workspace_working_copy(&view)?.clone()
+        }
+    };
+    let plan = plan_apply(
+        Some(repo),
+        &overlay,
+        repo.config().hash,
+        &active_wc,
+        patches,
+        args.three_way,
+        repo.config().name_folding(),
+        None,
+    )?;
+    let empty_tree = empty_tree_id(&overlay)?;
+    let need_staged = colocated && repo.config().git_pre_commit_enabled();
+    crate::hooks::PreSaveChanges::from_tree_diff(
+        &overlay,
+        Some(&plan.current.tree),
+        &plan.target_tree,
+        &empty_tree,
+        need_staged,
+    )
 }
 
 fn render_apply_json(

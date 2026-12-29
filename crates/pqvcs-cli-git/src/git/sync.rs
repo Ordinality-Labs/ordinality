@@ -6,10 +6,7 @@
 //! records exist before it is written, the Operation is appended only after the state is read back,
 //! and the marker is removed only when the export and index update are done.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::collections::BTreeSet;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
@@ -18,11 +15,9 @@ use pqvcs_kernel::git::{
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::atomic_write::{atomic_write_with_retry, WriteDurability};
 use super::binary::Git;
 use super::config::GitConfig;
 use super::drift::{branch_for_ref, tag_for_ref};
@@ -31,19 +26,20 @@ use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome
 use super::mapping::Mapping;
 use super::objects::{check_object_type, loose_object_exists, CatFile, CatFileCheck};
 use super::refs::{self, GitState, HeadUpdate, RefUpdate};
-use super::{GitUnavailablePolicy, MAX_EXPORT_MARKER_BYTES};
+use super::GitUnavailablePolicy;
 use crate::bridge_context::{BridgeContext, BridgeContextGitExt, DesiredHead};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
-use pqvcs_cli_core::repo::{flush_dir, Repo};
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::wc::state::{PathState, WcState};
 use pqvcs_cli_core::wc::RESCUE_DESCRIPTION;
 use pqvcs_cli_core::CliError;
 
-/// The marker's file name in `.ord/git` (Requirement 13.2).
-pub const MARKER: &str = "export-pending";
+mod marker;
+pub use marker::{marker_path, parse_marker, write_marker, Marker, MarkerRescue, MARKER};
+use marker::{remove_marker, remove_marker_coalesced, write_marker_with_durability};
 
 #[doc(hidden)]
 pub mod retry;
@@ -63,56 +59,6 @@ pub(crate) mod fault;
 
 #[doc(hidden)]
 pub use state::{PendingIndex, PendingStage};
-
-/// A Rescue_Revision the marker names, with the staged Git tree it holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[doc(hidden)]
-pub struct MarkerRescue {
-    #[doc(hidden)]
-    pub revision: ObjectId,
-    /// Missing only in a marker written before `rescue-tree` was recorded.
-    #[doc(hidden)]
-    pub staged_tree: Option<GitId>,
-}
-
-#[derive(Debug, Clone)]
-#[doc(hidden)]
-pub struct Marker {
-    #[doc(hidden)]
-    pub sync: ObjectId,
-    #[doc(hidden)]
-    pub from: Option<ObjectId>,
-    /// `HEAD` as the export read it before its transaction. Missing only in
-    /// a marker written before the observed values were recorded.
-    #[doc(hidden)]
-    pub before_head: Option<HeadState>,
-    /// The commit `before_head` resolved to before the export transaction
-    /// (`Some(None)` when unborn). Missing only in legacy markers.
-    #[doc(hidden)]
-    pub before_head_commit: Option<Option<GitId>>,
-    /// Each managed ref observed before the export's transaction, plus every
-    /// transaction ref absent then as `None`. The map itself is missing only
-    /// in a marker written before the observed values were recorded.
-    #[doc(hidden)]
-    pub before_refs: Option<BTreeMap<Vec<u8>, Option<GitId>>>,
-    #[doc(hidden)]
-    pub index: Option<PendingIndex>,
-    #[doc(hidden)]
-    pub rescue: Option<MarkerRescue>,
-    /// The Git_Sync_Record of the recorded export Operation: refs and `HEAD`
-    /// are done and only index work remains.
-    #[doc(hidden)]
-    pub exported: Option<ObjectId>,
-    /// The next Operation_Log position when the marker was written. The
-    /// export Operation for this marker cannot appear before it.
-    #[doc(hidden)]
-    pub operation_cursor: Option<usize>,
-}
-
-#[doc(hidden)]
-pub fn marker_path(repo: &Repo) -> PathBuf {
-    repo.dir().join("git").join(MARKER)
-}
 
 #[doc(hidden)]
 pub fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
@@ -136,284 +82,6 @@ pub use staged_save::{
     try_stage_save_export, PreparedExportCommit, StagedApplyOutcome, StagedSaveExport,
     StagedSaveExportOutcome,
 };
-
-#[doc(hidden)]
-pub fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
-    write_marker_with_durability(repo, marker, WriteDurability::FULL)
-}
-
-fn write_marker_with_durability(
-    repo: &Repo,
-    marker: &Marker,
-    durability: WriteDurability,
-) -> Result<(), CliError> {
-    let path = marker_path(repo);
-    let mut text = format!("sync = {}\n", marker.sync.render());
-    text.push_str(&match &marker.from {
-        Some(from) => format!("from = {}\n", from.render()),
-        None => "from = none\n".to_owned(),
-    });
-    if let Some(before_head) = &marker.before_head {
-        text.push_str(&format!("before-head = {}\n", render_head(before_head)));
-    }
-    if let Some(before_head_commit) = &marker.before_head_commit {
-        let value = before_head_commit
-            .as_ref()
-            .map_or_else(|| "none".to_owned(), |id| hex::encode(id.bytes()));
-        text.push_str(&format!("before-head-commit = {value}\n"));
-    }
-    if let Some(before_refs) = &marker.before_refs {
-        for (name, value) in before_refs {
-            let value = value
-                .as_ref()
-                .map_or_else(|| "none".to_owned(), |id| hex::encode(id.bytes()));
-            text.push_str(&format!("before-ref = {} {value}\n", hex::encode(name)));
-        }
-    }
-    if let Some(rescue) = &marker.rescue {
-        text.push_str(&format!("rescue = {}\n", rescue.revision.render()));
-        if let Some(staged_tree) = &rescue.staged_tree {
-            text.push_str(&format!(
-                "rescue-tree = {}\n",
-                hex::encode(staged_tree.bytes())
-            ));
-        }
-    }
-    if let Some(exported) = &marker.exported {
-        text.push_str(&format!("exported = {}\n", exported.render()));
-    }
-    if let Some(operation_cursor) = marker.operation_cursor {
-        text.push_str(&format!("operation-cursor = {operation_cursor}\n"));
-    }
-    if let Some(index) = &marker.index {
-        text.push_str("index = pending\n");
-        text.push_str(&format!("index-stage = {}\n", index.stage.name()));
-        match &index.target {
-            Some(ResetTarget::Commit(head)) => {
-                text.push_str(&format!("index-head = {}\n", hex::encode(head.bytes())));
-            }
-            Some(ResetTarget::Empty) => text.push_str("index-head = empty\n"),
-            None => {}
-        }
-        if let Some(staged) = &index.staged {
-            text.push_str(&format!("index-staged = {}\n", hex::encode(staged.bytes())));
-        }
-        for path in &index.sparse {
-            text.push_str(&format!("index-sparse = {}\n", hex::encode(path)));
-        }
-    }
-
-    atomic_write_with_retry(&path, text.as_bytes(), durability)
-}
-
-fn remove_marker(repo: &Repo) -> Result<(), CliError> {
-    remove_marker_coalesced(repo, false)
-}
-
-fn remove_marker_coalesced(repo: &Repo, defer_dir_sync: bool) -> Result<(), CliError> {
-    let path = marker_path(repo);
-    match fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(CliError::io(path.as_path(), e)),
-    }
-    if defer_dir_sync {
-        return Ok(());
-    }
-    path.parent().map_or(Ok(()), flush_dir)
-}
-
-fn parse_object_id(value: &str) -> Result<ObjectId, CliError> {
-    ObjectId::parse(value).map_err(|_| CliError::GitData("malformed export marker object ID"))
-}
-
-fn parse_git_id(format: pqvcs_kernel::git::ObjectFormat, value: &str) -> Result<GitId, CliError> {
-    let bytes =
-        hex::decode(value).map_err(|_| CliError::GitData("malformed export marker Git ID"))?;
-    GitId::new(format, &bytes).map_err(|_| CliError::GitData("export marker Git ID length"))
-}
-
-fn parse_ref_name(value: &str) -> Result<Vec<u8>, CliError> {
-    match hex::decode(value) {
-        Ok(name) if !name.is_empty() => Ok(name),
-        _ => Err(CliError::GitData("malformed export marker ref name")),
-    }
-}
-
-fn parse_head(format: pqvcs_kernel::git::ObjectFormat, value: &str) -> Result<HeadState, CliError> {
-    let malformed = CliError::GitData("malformed export marker HEAD");
-    let Some((kind, value)) = value.split_once(' ') else {
-        return Err(malformed);
-    };
-    match kind {
-        "attached" => Ok(HeadState::Attached(parse_ref_name(value)?)),
-        "unborn" => Ok(HeadState::Unborn(parse_ref_name(value)?)),
-        "detached" => Ok(HeadState::Detached(parse_git_id(format, value)?)),
-        _ => Err(malformed),
-    }
-}
-
-#[doc(hidden)]
-pub fn parse_marker(
-    repo: &Repo,
-    format: pqvcs_kernel::git::ObjectFormat,
-) -> Result<Marker, CliError> {
-    let path = marker_path(repo);
-    let bytes = match read_bounded(&path, MAX_EXPORT_MARKER_BYTES) {
-        Ok(BoundedFile::Bytes(bytes)) => bytes,
-        Ok(BoundedFile::NotFound) => {
-            return Err(CliError::io(
-                path.as_path(),
-                io::Error::from(io::ErrorKind::NotFound),
-            ));
-        }
-        Ok(BoundedFile::NotRegular) => {
-            return Err(CliError::GitData(
-                ".ord/git/export-pending is not a regular file",
-            ));
-        }
-        Ok(BoundedFile::TooLarge) => {
-            return Err(CliError::GitData(
-                ".ord/git/export-pending exceeds size limit",
-            ));
-        }
-        Err(e) => return Err(CliError::io(path.as_path(), e)),
-    };
-    let text =
-        std::str::from_utf8(&bytes).map_err(|_| CliError::GitData("export marker is not UTF-8"))?;
-    let mut sync = None;
-    let mut from = None;
-    let mut before_head = None;
-    let mut before_head_commit = None;
-    let mut before_refs = BTreeMap::new();
-    let mut before_refs_seen = false;
-    let mut rescue = None;
-    let mut rescue_tree = None;
-    let mut exported = None;
-    let mut operation_cursor = None;
-    let mut index = false;
-    let mut stage = None;
-    let mut head = None;
-    let mut staged = None;
-    let mut sparse = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        let Some((key, value)) = line.split_once(" = ") else {
-            return Err(CliError::GitData("malformed export marker line"));
-        };
-        match key {
-            "sync" if sync.is_none() => sync = Some(parse_object_id(value)?),
-            "from" if from.is_none() => {
-                from = Some(if value == "none" {
-                    None
-                } else {
-                    Some(parse_object_id(value)?)
-                });
-            }
-            "before-head" if before_head.is_none() => {
-                before_head = Some(parse_head(format, value)?)
-            }
-            "before-head-commit" if before_head_commit.is_none() => {
-                before_head_commit = Some(if value == "none" {
-                    None
-                } else {
-                    Some(parse_git_id(format, value)?)
-                });
-            }
-            "before-ref" => {
-                before_refs_seen = true;
-                let (name, id) = value
-                    .split_once(' ')
-                    .ok_or(CliError::GitData("malformed export marker ref"))?;
-                let id = if id == "none" {
-                    None
-                } else {
-                    Some(parse_git_id(format, id)?)
-                };
-                if before_refs.insert(parse_ref_name(name)?, id).is_some() {
-                    return Err(CliError::GitData("repeated export marker ref"));
-                }
-            }
-            "rescue" if rescue.is_none() => rescue = Some(parse_object_id(value)?),
-            "rescue-tree" if rescue_tree.is_none() => {
-                rescue_tree = Some(parse_git_id(format, value)?);
-            }
-            "exported" if exported.is_none() => exported = Some(parse_object_id(value)?),
-            "operation-cursor" if operation_cursor.is_none() => {
-                operation_cursor =
-                    Some(value.parse::<usize>().map_err(|_| {
-                        CliError::GitData("malformed export marker operation cursor")
-                    })?);
-            }
-            "index" if !index && value == "pending" => index = true,
-            "index-stage" if stage.is_none() => {
-                stage = Some(
-                    PendingStage::parse(value)
-                        .ok_or(CliError::GitData("unknown export marker index stage"))?,
-                );
-            }
-            "index-head" if head.is_none() => {
-                head = Some(if value == "empty" {
-                    ResetTarget::Empty
-                } else {
-                    ResetTarget::Commit(parse_git_id(format, value)?)
-                });
-            }
-            "index-staged" if staged.is_none() => staged = Some(parse_git_id(format, value)?),
-            "index-sparse" => {
-                sparse.push(
-                    hex::decode(value)
-                        .map_err(|_| CliError::GitData("malformed export marker sparse path"))?,
-                );
-            }
-            _ => return Err(CliError::GitData("unknown or repeated export marker key")),
-        }
-    }
-    let err = CliError::GitData;
-    let sync = sync.ok_or(err("export marker has no sync record"))?;
-    let from = from.ok_or(err("export marker has no from record"))?;
-    if before_head.is_none() && before_refs_seen {
-        return Err(err("export marker has before-ref without before-head"));
-    }
-    if rescue.is_none() && rescue_tree.is_some() {
-        return Err(err("export marker has rescue-tree without rescue"));
-    }
-    let before_refs = before_head.as_ref().map(|_| before_refs);
-    let rescue = rescue.map(|revision| MarkerRescue {
-        revision,
-        staged_tree: rescue_tree,
-    });
-    let index = if index {
-        let stage = stage.ok_or(err("pending index has no stage"))?;
-        if matches!(stage, PendingStage::Capture | PendingStage::Reset) && head.is_none() {
-            return Err(err("pending index reset has no head"));
-        }
-        Some(PendingIndex {
-            stage,
-            target: head,
-            sparse,
-            staged,
-        })
-    } else {
-        if stage.is_some() || head.is_some() || staged.is_some() || !sparse.is_empty() {
-            return Err(err("export marker has index state without pending"));
-        }
-        None
-    };
-    Ok(Marker {
-        sync,
-        from,
-        before_head,
-        before_head_commit,
-        before_refs,
-        index,
-        rescue,
-        exported,
-        operation_cursor,
-    })
-}
 
 fn print_warning(message: &str) {
     pqvcs_cli_core::helpers::write_warning(message);
@@ -473,12 +141,12 @@ fn ref_path_collides(a: &[u8], b: &[u8]) -> bool {
         || (b.starts_with(a) && b.get(a.len()) == Some(&b'/'))
 }
 
-fn ref_update_collides(del: &[u8], cre: &[u8], ignorecase: bool) -> bool {
-    if !ignorecase {
+fn ref_update_collides(del: &[u8], cre: &[u8], folding: NameFolding) -> bool {
+    if !folding.any() {
         return ref_path_collides(del, cre);
     }
-    let del_folded = fold_key(del);
-    let cre_folded = fold_key(cre);
+    let del_folded = refs::fold_ref_key(folding, del);
+    let cre_folded = refs::fold_ref_key(folding, cre);
     del_folded == cre_folded || ref_path_collides(&del_folded, &cre_folded)
 }
 
@@ -487,13 +155,13 @@ pub fn split_df_swap_deletions(
     cfg: &GitConfig,
     updates: &[RefUpdate],
 ) -> Option<(Vec<RefUpdate>, Vec<RefUpdate>)> {
-    let ignorecase = refs::files_ignorecase(cfg);
+    let folding = refs::files_name_folding(cfg);
     let is_blocking_delete = |u: &RefUpdate| {
         u.new.is_none()
             && updates.iter().any(|cre| {
                 cre.new.is_some()
                     && cre.old.is_none()
-                    && ref_update_collides(&u.name, &cre.name, ignorecase)
+                    && ref_update_collides(&u.name, &cre.name, folding)
             })
     };
     if !updates.iter().any(is_blocking_delete) {

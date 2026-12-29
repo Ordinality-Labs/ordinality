@@ -36,6 +36,17 @@ impl std::fmt::Display for InvalidPathReason {
     }
 }
 
+/// What happened (or will happen) on disk to out-of-scope paths rejected during an agent run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeViolationDisposition {
+    /// Rejected paths were kept on disk for manual inspection or `ord restore`.
+    Kept,
+    /// Rejected paths are currently on disk, and `ord agent` will automatically revert them when the run closes.
+    PendingRevert,
+    /// `ord agent` already reverted the rejected paths on disk to their pre-run state.
+    Reverted,
+}
+
 /// Everything an `ord` command can fail with.
 #[derive(thiserror::Error, Debug)]
 pub enum CliError {
@@ -133,6 +144,11 @@ pub enum CliError {
         "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched; run 'ord doctor' or re-run 'ord gc --force' outside the agent run"
     )]
     AgentGcForce,
+    /// `ord clean --force` was passed during an `ord agent` session.
+    #[error(
+        "refusing 'ord clean --force' inside an agent run; kept all working-copy files untouched; use 'ord clean --dry-run' to preview or re-run 'ord clean --force' outside the agent run"
+    )]
+    AgentCleanForce,
     /// `ord gc` refused to prune because locally-only promised work or active recovery markers exist.
     #[error("{0}")]
     GcBlocked(String),
@@ -281,6 +297,18 @@ pub enum CliError {
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
+    /// A shell command run via `ord rebase --exec` or an `exec` todo step failed.
+    #[error(
+        "exec command failed (exit status {exit_status}): {}",
+        crate::display::escape(.command.as_bytes()),
+        exit_status = .status.map_or_else(|| "signal".to_owned(), |code| code.to_string())
+    )]
+    RebaseExecFailed {
+        /// The shell command that failed, before display escaping.
+        command: String,
+        /// The exit status, if the command exited normally rather than by signal.
+        status: Option<i32>,
+    },
     /// `ord apply` failed to parse, validate, or apply a patch.
     #[error("{0}")]
     Apply(String),
@@ -387,7 +415,7 @@ pub enum CliError {
     /// An agent operation attempted to modify paths outside its signed delegation scope.
     #[error(
         "{}",
-        format_agent_scope_violation(.paths, .allow_patterns, .deny_patterns, *.reverted)
+        format_agent_scope_violation(.paths, .allow_patterns, .deny_patterns, *.disposition)
     )]
     AgentScopeViolation {
         /// Escaped repository-relative paths rejected by the delegation scope.
@@ -396,8 +424,8 @@ pub enum CliError {
         allow_patterns: Vec<String>,
         /// Escaped active deny patterns from the delegation scope.
         deny_patterns: Vec<String>,
-        /// Whether `ord agent` automatically reverted the rejected paths on disk.
-        reverted: bool,
+        /// What happened (or will happen) on disk to the rejected paths.
+        disposition: ScopeViolationDisposition,
     },
     /// `ord agent` was given arguments it refuses.
     #[error("invalid agent arguments: {0}")]
@@ -542,6 +570,9 @@ pub enum CliError {
         /// Doctor contract exit status.
         exit_code: u8,
     },
+    /// A signed history bundle operation (`ord bundle`) failed.
+    #[error("bundle error: {0}")]
+    Bundle(String),
 }
 
 impl CliError {
@@ -604,6 +635,7 @@ impl CliError {
             Self::AgentNoVerify => "agent_no_verify",
             Self::AgentRemoteActionBlocked { .. } => "agent_remote_action_blocked",
             Self::AgentGcForce => "agent_gc_force",
+            Self::AgentCleanForce => "agent_clean_force",
             Self::GcBlocked(_) => "gc_blocked_by_orphans",
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
@@ -634,6 +666,7 @@ impl CliError {
             Self::Resolve(_) => "resolve_error",
             Self::DiffTool(_) => "diff_tool_error",
             Self::Integrate(_) => "integration_error",
+            Self::RebaseExecFailed { .. } => "rebase_exec_failed",
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::InteractiveRequired { .. } => "interactive_required",
@@ -679,6 +712,7 @@ impl CliError {
             Self::JsonUnsupported { .. } => "json_unsupported",
             Self::RehearseExit { .. } => "rehearse_exit",
             Self::DoctorExit { .. } => "doctor_exit",
+            Self::Bundle(_) => "bundle_error",
         }
     }
 }
@@ -746,7 +780,7 @@ fn format_agent_scope_violation(
     paths: &[String],
     allow_patterns: &[String],
     deny_patterns: &[String],
-    reverted: bool,
+    disposition: ScopeViolationDisposition,
 ) -> String {
     let rejected = if paths.is_empty() {
         "(unknown path)".to_owned()
@@ -763,10 +797,14 @@ fn format_agent_scope_violation(
         details.push_str("; denied: ");
         details.push_str(&deny_patterns.join(", "));
     }
-    let hint = if reverted {
-        "rejected path(s) were automatically reverted to their pre-run state; pass '--on-scope-violation keep' to inspect them".to_owned()
-    } else {
-        match paths.first() {
+    let hint = match disposition {
+        ScopeViolationDisposition::Reverted => {
+            "rejected path(s) were automatically reverted to their pre-run state; pass '--on-scope-violation keep' to inspect them".to_owned()
+        }
+        ScopeViolationDisposition::PendingRevert => {
+            "ord agent will automatically revert rejected path(s) when this run closes; pass '--on-scope-violation keep' to inspect them".to_owned()
+        }
+        ScopeViolationDisposition::Kept => match paths.first() {
             Some(first) if paths.len() == 1 => {
                 format!("rejected path(s) kept on disk; run 'ord restore {first}'")
             }
@@ -774,7 +812,7 @@ fn format_agent_scope_violation(
                 "rejected path(s) kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
             ),
             None => "rejected path(s) kept on disk; run 'ord restore <path>'".to_owned(),
-        }
+        },
     };
     format!("path(s) out of delegation scope: {rejected} ({details}; hint: {hint})")
 }
