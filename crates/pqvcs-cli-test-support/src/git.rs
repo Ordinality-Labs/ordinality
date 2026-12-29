@@ -4,11 +4,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::OsStr;
-use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::LazyLock;
 
 use pqvcs_cli::commands::{finish, BridgeContext};
 use pqvcs_cli::git::colocate::colocate_with_preflight;
@@ -72,10 +71,12 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
 }
 
 mod config_cache;
+mod disk_cache;
 mod probe;
 mod remote;
 
 pub use config_cache::{rebase_config_cache, rebase_config_cache_paths};
+pub use disk_cache::{colocated_repo, colocated_with_save_repo, DISABLE_TEMPLATE_CACHE_ENV};
 pub use probe::GitProbe;
 
 pub use crate::git_in_process::init_default_in_process;
@@ -158,14 +159,14 @@ static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
         std::path::absolute(&path).unwrap_or(path)
     }
 });
-static GIT_VERSION_VERIFIED: LazyLock<()> = LazyLock::new(|| {
+static GIT_VERSION_TEXT: LazyLock<String> = LazyLock::new(|| {
     let version = Command::new(git_executable())
         .arg("version")
         .env("LC_ALL", "C")
         .output()
         .expect("run Git version check");
     assert!(version.status.success(), "{version:?}");
-    let text = String::from_utf8_lossy(&version.stdout);
+    let text = String::from_utf8_lossy(&version.stdout).trim().to_owned();
     let mut parts = text
         .strip_prefix("git version ")
         .expect("Git version prefix")
@@ -173,6 +174,7 @@ static GIT_VERSION_VERIFIED: LazyLock<()> = LazyLock::new(|| {
     let major: u32 = parts.next().expect("Git major version").parse().unwrap();
     let minor: u32 = parts.next().expect("Git minor version").parse().unwrap();
     assert!((major, minor) >= (2, 34), "Git 2.34 required: {text}");
+    text
 });
 
 /// Resolves the system Git executable on `PATH` once per test binary, reusing
@@ -181,10 +183,15 @@ pub fn git_executable() -> &'static Path {
     RESOLVED_GIT.as_path()
 }
 
+/// Returns the cached trimmed `git version` output after verifying Git >= 2.34.
+pub(crate) fn git_version_text() -> &'static str {
+    GIT_VERSION_TEXT.as_str()
+}
+
 /// Verifies once per test binary that the resolved Git executable is at least
 /// version 2.34.
 pub fn verify_git_version() {
-    LazyLock::force(&GIT_VERSION_VERIFIED);
+    let _ = git_version_text();
 }
 
 /// Runs Git in the scratch work tree with isolated config and a fixed identity.
@@ -280,17 +287,31 @@ impl RepoTemplate {
         Self { ord }
     }
 
+    /// Wraps an already-published persistent template directory on disk.
+    pub(crate) fn from_persistent_dir(path: PathBuf) -> Self {
+        Self {
+            ord: OrdHarness::from_persistent_dir(path),
+        }
+    }
+
     /// The underlying read-only template environment.
     pub fn ord(&self) -> &OrdHarness {
         &self.ord
     }
 
     /// Instantiates a fresh case environment by copying the template worktree
+    /// without rebasing `.ord/git/config-cache`.
+    pub(crate) fn instantiate_raw(&self, name: &str) -> OrdHarness {
+        let ord = OrdHarness::sharing_keys(name, &self.ord);
+        super::fixture::copy_dir_linking_objects(&self.ord.work(), &ord.work());
+        ord
+    }
+
+    /// Instantiates a fresh case environment by copying the template worktree
     /// (hardlinking immutable object files when supported) and sharing the
     /// template's key directories.
     pub fn instantiate(&self, name: &str) -> OrdHarness {
-        let ord = OrdHarness::sharing_keys(name, &self.ord);
-        super::fixture::copy_dir_linking_objects(&self.ord.work(), &ord.work());
+        let ord = self.instantiate_raw(name);
         rebase_config_cache(&self.ord, &ord);
         ord
     }
@@ -341,36 +362,6 @@ pub(crate) fn init_colocated_in_process(ord: &OrdHarness) {
     import_before_snapshot_with_context(&repo, &mut idx, &signer, &mut bridge).unwrap();
     snapshot_with(&repo, &mut idx, &signer, &[]).unwrap();
     finish(&repo, &mut idx, &signer).unwrap();
-}
-
-static COLOCATED_REPO: OnceLock<RepoTemplate> = OnceLock::new();
-static COLOCATED_WITH_SAVE_REPO: OnceLock<RepoTemplate> = OnceLock::new();
-
-/// Instantiates a fresh colocated repository (`init_git(..., "false")` +
-/// in-process `ord init` equivalent) from a process-wide [`RepoTemplate`].
-pub fn colocated_repo(name: &str) -> OrdHarness {
-    COLOCATED_REPO
-        .get_or_init(|| {
-            RepoTemplate::sharing_keys("shared-colocated-repo", super::shared_keys(), |ord| {
-                init_colocated_in_process(ord);
-            })
-        })
-        .instantiate(name)
-}
-
-/// Instantiates a fresh colocated repository with one baseline `ord save`
-/// (`note.txt = "first\n"`, message `"first"`) built in-process from a
-/// process-wide [`RepoTemplate`].
-pub fn colocated_with_save_repo(name: &str) -> OrdHarness {
-    COLOCATED_WITH_SAVE_REPO
-        .get_or_init(|| {
-            RepoTemplate::sharing_keys("shared-colocated-saved-repo", super::shared_keys(), |ord| {
-                init_colocated_in_process(ord);
-                fs::write(ord.work().join("note.txt"), b"first\n").unwrap();
-                ok_ord_in_process(ord, &["save", "-m", "first"]);
-            })
-        })
-        .instantiate(name)
 }
 
 pub fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {

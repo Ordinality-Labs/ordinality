@@ -6,7 +6,7 @@
 //! operate on logical `TrustedServiceTime` intervals rather than wall-clock time.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use pqvcs_hosted_net::{
     HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole, TransportError,
@@ -81,7 +81,7 @@ use crate::hot_reload::SharedConfiguredScopes;
 /// (defaulting to `PgHostedStore`) and [`LifecycleWorker`].
 pub struct LifecycleExitHandler<S = PgHostedStore, C = S> {
     control_plane: Arc<ControlPlaneService<C>>,
-    worker: Mutex<LifecycleWorker<S>>,
+    worker: LifecycleWorker<S>,
     read_handle: LifecycleReadHandle<S>,
     configured_scopes: SharedConfiguredScopes,
     trusted_time: TrustedServiceTime,
@@ -129,7 +129,7 @@ where
         let read_handle = worker.read_handle();
         Self {
             control_plane,
-            worker: Mutex::new(worker),
+            worker,
             read_handle,
             configured_scopes: SharedConfiguredScopes::new(configured_scopes),
             trusted_time: TrustedServiceTime::Known(trusted_time),
@@ -156,14 +156,11 @@ where
         operations_audit: ControlPlaneOperationsAudit,
     ) -> Result<(), String>
     where
-        T: FencedTransactionStore + HostedAuditReplay + Send + 'static,
-        Cv: TransactionCoverage + Send + 'static,
+        T: FencedTransactionStore + HostedAuditReplay + Send + Sync + 'static,
+        Cv: TransactionCoverage + Send + Sync + 'static,
     {
-        let mut worker = self.worker.lock().map_err(|_| {
-            "ERR_M8_SERVICE_PREREQUISITE: lifecycle worker lock poisoned".to_owned()
-        })?;
-        worker
-            .install_transaction_coordinator(store, coverage, operations_audit)
+        self.worker
+            .install_transaction_coordinator_shared(store, coverage, operations_audit)
             .map_err(|_| {
                 "ERR_M8_SERVICE_PREREQUISITE: lifecycle transaction coordinator".to_owned()
             })
@@ -266,14 +263,10 @@ where
                 scope: core_scope.clone(),
                 request_digest,
             };
-            let mut worker = self
+            let outcome = self
                 .worker
-                .lock()
-                .map_err(|_| TransportError::Rejected("lifecycle worker lock poisoned".into()))?;
-            worker.set_transaction_context(tx_context);
-            let result = worker.run_purge_checked(&request_id, &core_scope, logical_time);
-            worker.clear_transaction_context();
-            let outcome = result.map_err(|error| TransportError::Rejected(error.to_string()))?;
+                .run_purge_checked_with_context(&request_id, &core_scope, logical_time, tx_context)
+                .map_err(|error| TransportError::Rejected(error.to_string()))?;
             return encode_outcome(request.request_id, outcome, encode_deletion_report);
         }
 
@@ -307,58 +300,49 @@ where
                                 Vec::new(),
                             );
                         }
-                        let mut worker = self.worker.lock().map_err(|_| {
-                            TransportError::Rejected("lifecycle worker lock poisoned".into())
-                        })?;
-                        worker.set_transaction_context(tx_context);
-                        let result = worker.retain_proof_set_checked(
-                            caller,
-                            &request_id,
-                            &input,
-                            logical_time,
-                            scope_service,
-                            &expected,
-                        );
-                        worker.clear_transaction_context();
-                        let outcome =
-                            result.map_err(|error| TransportError::Rejected(error.to_string()))?;
+                        let outcome = self
+                            .worker
+                            .retain_proof_set_checked_with_context(
+                                caller,
+                                &request_id,
+                                &input,
+                                logical_time,
+                                scope_service,
+                                &expected,
+                                tx_context,
+                            )
+                            .map_err(|error| TransportError::Rejected(error.to_string()))?;
                         encode_outcome(request.request_id, outcome, encode_archive_receipt)
                     }
                     "export" => {
                         let ids = decode_export_payload(&request.payload)
                             .map_err(|error| TransportError::Rejected(error.to_string()))?;
-                        let mut worker = self.worker.lock().map_err(|_| {
-                            TransportError::Rejected("lifecycle worker lock poisoned".into())
-                        })?;
-                        worker.set_transaction_context(tx_context);
-                        let result = worker.create_export_checked(
-                            caller,
-                            &request_id,
-                            &core_scope,
-                            &ids,
-                            logical_time,
-                            scope_service,
-                        );
-                        worker.clear_transaction_context();
-                        let outcome =
-                            result.map_err(|error| TransportError::Rejected(error.to_string()))?;
+                        let outcome = self
+                            .worker
+                            .create_export_checked_with_context(
+                                caller,
+                                &request_id,
+                                &core_scope,
+                                &ids,
+                                logical_time,
+                                scope_service,
+                                tx_context,
+                            )
+                            .map_err(|error| TransportError::Rejected(error.to_string()))?;
                         encode_outcome(request.request_id, outcome, encode_export_artifact)
                     }
                     "cancel" => {
-                        let mut worker = self.worker.lock().map_err(|_| {
-                            TransportError::Rejected("lifecycle worker lock poisoned".into())
-                        })?;
-                        worker.set_transaction_context(tx_context);
-                        let result = worker.cancel_exports_checked(
-                            caller,
-                            &request_id,
-                            &core_scope,
-                            logical_time,
-                            scope_service,
-                        );
-                        worker.clear_transaction_context();
-                        let outcome =
-                            result.map_err(|error| TransportError::Rejected(error.to_string()))?;
+                        let outcome = self
+                            .worker
+                            .cancel_exports_checked_with_context(
+                                caller,
+                                &request_id,
+                                &core_scope,
+                                logical_time,
+                                scope_service,
+                                tx_context,
+                            )
+                            .map_err(|error| TransportError::Rejected(error.to_string()))?;
                         encode_outcome(request.request_id, outcome, encode_cancel_receipt)
                     }
                     _ => Err(TransportError::UnknownFrame),

@@ -25,6 +25,8 @@ const DEFAULT_MAX_RETRIES: u32 = 5;
 const DEFAULT_MAX_BATCH_RECORDS: usize = 16;
 const DEFAULT_MAX_BATCH_BYTES: usize = 64 * 1024;
 const TAIL_READER_CAPACITY: usize = 16 * 1024;
+const CHECKPOINT_BATCH_RECORDS: u64 = 64;
+const CHECKPOINT_FLUSH_INTERVAL: Duration = Duration::from_millis(500);
 const SIEM_STATE_SCHEMA: &str = "pqvcs/siem-forwarder-state/v1";
 const SIEM_DEAD_LETTER_SCHEMA: &str = "pqvcs/siem-dead-letter/v1";
 const DEFAULT_SIEM_HOST: &str = "ordinality-appliance";
@@ -207,6 +209,44 @@ impl ForwarderOffsetState {
     }
 }
 
+struct CheckpointBatcher {
+    dirty: bool,
+    unsaved_records: u64,
+    last_flush: Instant,
+}
+
+impl CheckpointBatcher {
+    fn new() -> Self {
+        Self {
+            dirty: false,
+            unsaved_records: 0,
+            last_flush: Instant::now(),
+        }
+    }
+
+    fn record_progress(&mut self, count: u64, state: &ForwarderOffsetState, path: &Path) {
+        self.dirty = true;
+        self.unsaved_records = self.unsaved_records.saturating_add(count);
+        if self.unsaved_records >= CHECKPOINT_BATCH_RECORDS
+            || self.last_flush.elapsed() >= CHECKPOINT_FLUSH_INTERVAL
+        {
+            self.flush(state, path);
+        }
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    fn flush(&mut self, state: &ForwarderOffsetState, path: &Path) {
+        if self.dirty && state.save(path).is_ok() {
+            self.dirty = false;
+            self.unsaved_records = 0;
+            self.last_flush = Instant::now();
+        }
+    }
+}
+
 /// Handle to a running background [`SiemPushForwarder`].
 pub struct SiemForwarderHandle {
     stop: Arc<AtomicBool>,
@@ -359,94 +399,134 @@ impl TailReader {
         }
     }
 
-    fn sync_file(&mut self, state: &mut ForwarderOffsetState) -> Result<Option<u64>, String> {
-        let meta = match fs::metadata(&self.path) {
-            Ok(m) => m,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                self.reader = None;
-                self.identity = None;
-                self.pending.clear();
-                return Ok(None);
-            }
-            Err(err) => {
-                return Err(format!("stat audit log {}: {err}", self.path.display()));
-            }
+    fn reset(&mut self) {
+        self.reader = None;
+        self.identity = None;
+        self.pending.clear();
+    }
+
+    fn ensure_open(&mut self, state: &mut ForwarderOffsetState) -> Result<bool, String> {
+        if self.reader.is_some() {
+            return Ok(true);
+        }
+        let mut file = match File::open(&self.path) {
+            Ok(f) => f,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(format!("open audit log {}: {err}", self.path.display())),
         };
-
-        let file_len = meta.len();
-        let disk_id = FileIdentity::from_metadata(&meta);
-        let rotated = self.reader.is_some() && disk_id.is_some() && disk_id != self.identity;
-        let truncated = file_len < self.offset || file_len < state.byte_offset;
-
-        if rotated || truncated {
-            self.reader = None;
-            self.identity = None;
-            self.pending.clear();
-            self.offset = 0;
+        let open_meta = file
+            .metadata()
+            .map_err(|err| format!("stat open audit log {}: {err}", self.path.display()))?;
+        let open_len = open_meta.len();
+        if open_len < state.byte_offset {
             state.byte_offset = 0;
         }
+        file.seek(SeekFrom::Start(state.byte_offset))
+            .map_err(|err| format!("seek audit log: {err}"))?;
+        self.offset = state.byte_offset;
+        self.identity = FileIdentity::from_metadata(&open_meta);
+        self.reader = Some(BufReader::with_capacity(TAIL_READER_CAPACITY, file));
+        self.pending.clear();
+        Ok(true)
+    }
 
-        if self.reader.is_none() {
-            let mut file = File::open(&self.path)
-                .map_err(|err| format!("open audit log {}: {err}", self.path.display()))?;
-            let open_meta = file
+    fn check_truncation_or_rotation(
+        &mut self,
+        state: &mut ForwarderOffsetState,
+    ) -> Result<bool, String> {
+        let current_pos = self.offset.saturating_add(self.pending.len() as u64);
+
+        if let Some(reader) = self.reader.as_mut() {
+            let open_len = reader
+                .get_ref()
                 .metadata()
-                .map_err(|err| format!("stat open audit log {}: {err}", self.path.display()))?;
-            let open_len = open_meta.len();
-            if open_len < state.byte_offset {
+                .map_err(|err| format!("stat open audit log {}: {err}", self.path.display()))?
+                .len();
+            if open_len < current_pos || open_len < state.byte_offset {
                 state.byte_offset = 0;
+                self.offset = 0;
+                self.pending.clear();
+                reader
+                    .seek(SeekFrom::Start(0))
+                    .map_err(|err| format!("rewind truncated audit log: {err}"))?;
+                return Ok(true);
             }
-            file.seek(SeekFrom::Start(state.byte_offset))
-                .map_err(|err| format!("seek audit log: {err}"))?;
-            self.offset = state.byte_offset;
-            self.identity = FileIdentity::from_metadata(&open_meta);
-            self.reader = Some(BufReader::with_capacity(TAIL_READER_CAPACITY, file));
-            return Ok(Some(open_len));
         }
 
-        Ok(Some(file_len))
+        match fs::metadata(&self.path) {
+            Ok(path_meta) => {
+                let disk_id = FileIdentity::from_metadata(&path_meta);
+                let rotated = disk_id.is_some() && disk_id != self.identity;
+                let truncated =
+                    path_meta.len() < current_pos || path_meta.len() < state.byte_offset;
+                if rotated || truncated {
+                    state.byte_offset = 0;
+                    self.offset = 0;
+                    self.reset();
+                    return Ok(true);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.reset();
+                return Ok(false);
+            }
+            Err(_) => {}
+        }
+
+        Ok(false)
     }
 
     fn read_next_item(
         &mut self,
         state: &mut ForwarderOffsetState,
     ) -> Result<Option<TailItem>, String> {
-        let Some(_file_len) = self.sync_file(state)? else {
-            return Ok(None);
-        };
-        let Some(reader) = self.reader.as_mut() else {
-            return Ok(None);
-        };
+        for _ in 0..2 {
+            if !self.ensure_open(state)? {
+                return Ok(None);
+            }
+            let Some(reader) = self.reader.as_mut() else {
+                return Ok(None);
+            };
 
-        let n = reader
-            .read_until(b'\n', &mut self.pending)
-            .map_err(|err| format!("read audit log: {err}"))?;
-        if n == 0 {
-            return Ok(None);
-        }
-        if !self.pending.ends_with(b"\n") {
-            // Incomplete trailing line; keep partial bytes in `pending` until `\n` arrives.
-            return Ok(None);
-        }
+            match reader.read_until(b'\n', &mut self.pending) {
+                Ok(0) => {
+                    if self.check_truncation_or_rotation(state)? {
+                        continue;
+                    }
+                    return Ok(None);
+                }
+                Ok(_) => {
+                    if !self.pending.ends_with(b"\n") {
+                        // Incomplete trailing line; keep partial bytes in `pending` until `\n` arrives.
+                        return Ok(None);
+                    }
+                    let raw = std::mem::take(&mut self.pending);
+                    let consumed = raw.len() as u64;
+                    let start_offset = self.offset;
+                    let next_offset = start_offset.saturating_add(consumed);
+                    self.offset = next_offset;
 
-        let raw = std::mem::take(&mut self.pending);
-        let consumed = raw.len() as u64;
-        let start_offset = self.offset;
-        let next_offset = start_offset.saturating_add(consumed);
-        self.offset = next_offset;
-
-        match String::from_utf8(raw) {
-            Ok(line) => Ok(Some(TailItem::Valid(QueuedRecord {
-                raw_line: line,
-                start_offset,
-                next_offset,
-            }))),
-            Err(err) => Ok(Some(TailItem::InvalidUtf8 {
-                raw_bytes: err.into_bytes(),
-                start_offset,
-                next_offset,
-            })),
+                    return match String::from_utf8(raw) {
+                        Ok(line) => Ok(Some(TailItem::Valid(QueuedRecord {
+                            raw_line: line,
+                            start_offset,
+                            next_offset,
+                        }))),
+                        Err(err) => Ok(Some(TailItem::InvalidUtf8 {
+                            raw_bytes: err.into_bytes(),
+                            start_offset,
+                            next_offset,
+                        })),
+                    };
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    self.reset();
+                    return Err(format!("read audit log: {err}"));
+                }
+            }
         }
+        Ok(None)
     }
 
     fn current_file_len(&self) -> u64 {
@@ -462,6 +542,7 @@ fn forwarder_loop(
     stop: &AtomicBool,
 ) {
     let mut state = ForwarderOffsetState::load(&config.state_file);
+    let mut checkpoints = CheckpointBatcher::new();
     let dlq_path = config.resolved_dead_letter_path();
     let host = resolve_host_label();
     let mut tail = TailReader::new(config.audit_jsonl_path.clone(), state.byte_offset);
@@ -470,11 +551,15 @@ fn forwarder_loop(
     update_byte_lag(&tail, &state, metrics);
 
     while !stop.load(Ordering::SeqCst) {
+        let prev_offset = state.byte_offset;
         let first_item = if let Some(item) = stashed_item.take() {
             Ok(Some(item))
         } else {
             tail.read_next_item(&mut state)
         };
+        if state.byte_offset != prev_offset {
+            checkpoints.mark_dirty();
+        }
 
         match first_item {
             Ok(Some(TailItem::InvalidUtf8 {
@@ -486,13 +571,14 @@ fn forwarder_loop(
                 let lossy = String::from_utf8_lossy(&raw_bytes);
                 route_to_dead_letter(&dlq_path, &lossy, err_msg, None, 1, start_offset, metrics);
                 state.byte_offset = next_offset;
-                let _ = state.save(&config.state_file);
+                checkpoints.mark_dirty();
+                checkpoints.flush(&state, &config.state_file);
                 update_byte_lag(&tail, &state, metrics);
             }
             Ok(Some(TailItem::Valid(first_rec))) => {
                 if first_rec.raw_line.trim().is_empty() {
                     state.byte_offset = first_rec.next_offset;
-                    let _ = state.save(&config.state_file);
+                    checkpoints.record_progress(1, &state, &config.state_file);
                     update_byte_lag(&tail, &state, metrics);
                     continue;
                 }
@@ -531,6 +617,7 @@ fn forwarder_loop(
                     &dlq_path,
                     &mut transport,
                     &mut state,
+                    &mut checkpoints,
                     &batch,
                     metrics,
                     stop,
@@ -538,10 +625,12 @@ fn forwarder_loop(
                 update_byte_lag(&tail, &state, metrics);
             }
             Ok(None) => {
+                checkpoints.flush(&state, &config.state_file);
                 update_byte_lag(&tail, &state, metrics);
                 sleep_interruptible(config.poll_interval, stop);
             }
             Err(err) => {
+                checkpoints.flush(&state, &config.state_file);
                 emit_stderr_log(
                     "error",
                     "audit_read_error",
@@ -555,6 +644,8 @@ fn forwarder_loop(
             }
         }
     }
+
+    checkpoints.flush(&state, &config.state_file);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -565,6 +656,7 @@ fn deliver_batch_with_retries(
     dlq_path: &Path,
     transport: &mut SiemTransport,
     state: &mut ForwarderOffsetState,
+    checkpoints: &mut CheckpointBatcher,
     batch: &[QueuedRecord],
     metrics: &SiemMetrics,
     stop: &AtomicBool,
@@ -576,7 +668,7 @@ fn deliver_batch_with_retries(
     while !stop.load(Ordering::SeqCst) {
         match transport.send(payload.as_bytes()) {
             Ok(()) => {
-                commit_delivered(config, state, batch, metrics);
+                commit_delivered(config, state, checkpoints, batch, metrics);
                 return;
             }
             Err(DeliveryError::NonRetryable { status, message }) => {
@@ -593,6 +685,7 @@ fn deliver_batch_with_retries(
                             dlq_path,
                             transport,
                             state,
+                            checkpoints,
                             std::slice::from_ref(rec),
                             metrics,
                             stop,
@@ -611,10 +704,12 @@ fn deliver_batch_with_retries(
                     metrics,
                 );
                 state.byte_offset = rec.next_offset;
-                let _ = state.save(&config.state_file);
+                checkpoints.mark_dirty();
+                checkpoints.flush(state, &config.state_file);
                 return;
             }
             Err(DeliveryError::Retryable { status, message }) => {
+                checkpoints.flush(state, &config.state_file);
                 metrics.inc_retryable_errors();
                 metrics.set_last_error(Some(message.clone()));
                 retries = retries.saturating_add(1);
@@ -640,7 +735,8 @@ fn deliver_batch_with_retries(
                     }
                     if let Some(last) = batch.last() {
                         state.byte_offset = last.next_offset;
-                        let _ = state.save(&config.state_file);
+                        checkpoints.mark_dirty();
+                        checkpoints.flush(state, &config.state_file);
                     }
                     return;
                 }
@@ -656,14 +752,16 @@ fn deliver_batch_with_retries(
 fn commit_delivered(
     config: &SiemPushConfig,
     state: &mut ForwarderOffsetState,
+    checkpoints: &mut CheckpointBatcher,
     batch: &[QueuedRecord],
     metrics: &SiemMetrics,
 ) {
     let Some(last) = batch.last() else {
         return;
     };
+    let count = batch.len() as u64;
     state.byte_offset = last.next_offset;
-    state.delivered_count = state.delivered_count.saturating_add(batch.len() as u64);
+    state.delivered_count = state.delivered_count.saturating_add(count);
     for rec in batch {
         if let Ok(val) = serde_json::from_str::<Value>(rec.raw_line.trim())
             && let Some(rev) = val.get("revision").and_then(Value::as_u64)
@@ -671,8 +769,8 @@ fn commit_delivered(
             state.last_revision = rev;
         }
     }
-    let _ = state.save(&config.state_file);
-    metrics.inc_delivered(batch.len() as u64);
+    checkpoints.record_progress(count, state, &config.state_file);
+    metrics.inc_delivered(count);
     metrics.set_last_error(None);
 }
 

@@ -1,10 +1,11 @@
 //! Persistent TLS 1.3 HTTP/1.1 keep-alive and syslog transport for the native
 //! SIEM push forwarder.
 
+use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
@@ -97,14 +98,61 @@ pub(super) fn parse_sink_target(url: &str) -> Result<SinkTarget, String> {
     Err("SIEM sink URL must use https://, syslog+tls://, or syslog://".to_owned())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileFingerprint {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn file_fingerprint(path: &str) -> Option<FileFingerprint> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileFingerprint {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
+struct TlsClientState {
+    ca_cert_file: Option<String>,
+    server_name: ServerName<'static>,
+    config: Arc<ClientConfig>,
+    ca_fingerprint: Option<FileFingerprint>,
+}
+
+impl TlsClientState {
+    fn new(host: &str, ca_cert_file: Option<&str>) -> Result<Self, String> {
+        let config = load_cached_tls13_client_config(ca_cert_file)?;
+        let server_name = ServerName::try_from(host.to_owned())
+            .map_err(|_| format!("invalid SIEM TLS server name `{host}`"))?;
+        let ca_fingerprint = ca_cert_file.and_then(file_fingerprint);
+        Ok(Self {
+            ca_cert_file: ca_cert_file.map(str::to_owned),
+            server_name,
+            config,
+            ca_fingerprint,
+        })
+    }
+
+    fn get_config(&mut self) -> Result<Arc<ClientConfig>, String> {
+        if let Some(path) = self.ca_cert_file.as_deref() {
+            let current_fp = file_fingerprint(path);
+            if current_fp != self.ca_fingerprint {
+                let reloaded = load_cached_tls13_client_config(Some(path))?;
+                self.config = reloaded;
+                self.ca_fingerprint = current_fp;
+            }
+        }
+        Ok(Arc::clone(&self.config))
+    }
+}
+
 /// Persistent transport initialized once at forwarder startup with a pre-built
 /// TLS 1.3 `ClientConfig` and reusable keep-alive connection.
 pub(super) struct SiemTransport {
     target: SinkTarget,
     auth_header: Option<String>,
     timeout: Duration,
-    tls_config: Option<Arc<ClientConfig>>,
-    server_name: Option<ServerName<'static>>,
+    tls: Option<TlsClientState>,
     https_stream: Option<BufReader<StreamOwned<ClientConnection, TcpStream>>>,
     syslog_tls_stream: Option<StreamOwned<ClientConnection, TcpStream>>,
     syslog_tcp_stream: Option<TcpStream>,
@@ -117,22 +165,18 @@ impl SiemTransport {
         ca_cert_file: Option<&str>,
         timeout: Duration,
     ) -> Result<Self, String> {
-        let (tls_config, server_name) = match &target {
+        let tls = match &target {
             SinkTarget::Https { host, .. } | SinkTarget::SyslogTls { host, .. } => {
-                let tls_cfg = load_cached_tls13_client_config(ca_cert_file)?;
-                let name = ServerName::try_from(host.clone())
-                    .map_err(|_| format!("invalid SIEM TLS server name `{host}`"))?;
-                (Some(tls_cfg), Some(name))
+                Some(TlsClientState::new(host, ca_cert_file)?)
             }
-            SinkTarget::SyslogTcp { .. } => (None, None),
+            SinkTarget::SyslogTcp { .. } => None,
         };
 
         Ok(Self {
             target,
             auth_header,
             timeout,
-            tls_config,
-            server_name,
+            tls,
             https_stream: None,
             syslog_tls_stream: None,
             syslog_tcp_stream: None,
@@ -153,7 +197,7 @@ impl SiemTransport {
     }
 
     fn connect_tls(
-        &self,
+        &mut self,
         host: &str,
         port: u16,
     ) -> Result<StreamOwned<ClientConnection, TcpStream>, DeliveryError> {
@@ -163,22 +207,18 @@ impl SiemTransport {
                 message,
             }
         })?;
-        let tls_cfg = self
-            .tls_config
-            .as_ref()
-            .ok_or_else(|| DeliveryError::Retryable {
+        let tls_state = self.tls.as_mut().ok_or_else(|| DeliveryError::Retryable {
+            status: None,
+            message: "TLS config missing for SIEM sink".to_owned(),
+        })?;
+        let tls_cfg = tls_state
+            .get_config()
+            .map_err(|message| DeliveryError::Retryable {
                 status: None,
-                message: "TLS config missing for SIEM sink".to_owned(),
-            })?;
-        let server_name = self
-            .server_name
-            .as_ref()
-            .ok_or_else(|| DeliveryError::Retryable {
-                status: None,
-                message: "TLS server name missing for SIEM sink".to_owned(),
+                message,
             })?;
         let conn =
-            ClientConnection::new(Arc::clone(tls_cfg), server_name.clone()).map_err(|err| {
+            ClientConnection::new(tls_cfg, tls_state.server_name.clone()).map_err(|err| {
                 DeliveryError::Retryable {
                     status: None,
                     message: format!("init TLS 1.3 SIEM client: {err}"),
@@ -450,7 +490,7 @@ fn read_http_response<R: Read>(
         }
     }
 
-    if status == 204 || status == 304 {
+    if (100..200).contains(&status) || status == 204 || status == 304 {
         return Ok((status, connection_close));
     }
 
@@ -590,6 +630,7 @@ fn classify_http_status(status: u16) -> Result<(), DeliveryError> {
 
 fn format_rfc5424_syslog(payload: &[u8]) -> String {
     let text = String::from_utf8_lossy(payload);
+    // PRI <134> = local0.info, version 1, structured audit payload.
     let body = format!("<134>1 - ordinality-appliance pqvcs-audit - - - {text}");
     format!("{} {body}", body.len())
 }
@@ -613,6 +654,7 @@ fn connect_tcp_with_timeout(host: &str, port: u16, timeout: Duration) -> Result<
             Ok(stream) => {
                 let _ = stream.set_read_timeout(Some(timeout));
                 let _ = stream.set_write_timeout(Some(timeout));
+                let _ = stream.set_nodelay(true);
                 return Ok(stream);
             }
             Err(err) => last_err = Some(format!("connect SIEM sink {addr}: {err}")),
