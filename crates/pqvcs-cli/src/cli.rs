@@ -45,7 +45,7 @@ mod version_tests;
 
 pub use binary::run_binary;
 use in_process::finish_exit_code;
-pub use in_process::{run_in_process, InProcessOutput};
+pub use in_process::{run_in_process, run_in_process_with_stdin, InProcessOutput};
 
 use alias::expand_cli_aliases_with_state;
 #[cfg(test)]
@@ -408,6 +408,7 @@ fn run_with_sinks(
     cli: &Cli,
     caller_cwd: Option<&Path>,
     sinks: Option<(OutputBuffer, OutputBuffer)>,
+    stdin: Option<Vec<u8>>,
     presentation: Presentation,
     pager_cmd: Option<String>,
     preloaded_ctx: Option<RunContext>,
@@ -497,6 +498,10 @@ fn run_with_sinks(
     let ctx = match sinks {
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
         None => resolved,
+    };
+    let ctx = match stdin {
+        Some(bytes) => ctx.with_stdin_bytes(bytes),
+        None => ctx,
     }
     .with_presentation(presentation)
     .with_non_interactive(cli.global.non_interactive)
