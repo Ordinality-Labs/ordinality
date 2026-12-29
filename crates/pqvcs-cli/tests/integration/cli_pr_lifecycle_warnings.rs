@@ -4,21 +4,25 @@
 
 #[cfg(unix)]
 mod unix_pr_lifecycle_warning_tests {
+    use std::ffi::OsStr;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
-    use pqvcs_cli_test_support::git::{git_ok, init_git, ok_ord_in_process, ord_command};
+    use pqvcs_cli_test_support::git::{
+        colocated_with_bare_origin, colocated_with_remote, git_ok, ok_ord_in_process,
+        run_ord_in_process_with_env,
+    };
     use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness, TestDir};
 
-    fn make_colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
-        let ord = OrdHarness::sharing_keys(name, shared_keys());
-        init_git(&ord, "false");
-        ok_ord_in_process(&ord, &["init"]);
-        fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "initial"]);
-        git_ok(&ord, &["remote", "add", "origin", remote_url]);
-        ord
+    fn run_ord_with_env(
+        ord: &OrdHarness,
+        args: &[&str],
+        extra_env: &[(&str, Option<&OsStr>)],
+    ) -> std::process::Output {
+        let mut env = vec![("NO_COLOR", None), ("CLICOLOR_FORCE", None)];
+        env.extend_from_slice(extra_env);
+        run_ord_in_process_with_env(ord, &ord.work(), args, &env)
     }
 
     fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
@@ -28,21 +32,9 @@ mod unix_pr_lifecycle_warning_tests {
         path
     }
 
-    fn init_bare_remote(dir: &TestDir, name: &str) -> PathBuf {
-        let bare = dir.path().join(name);
-        fs::create_dir_all(&bare).unwrap();
-        let status = std::process::Command::new("git")
-            .args(["init", "--bare", "--initial-branch=main"])
-            .current_dir(&bare)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git init --bare failed");
-        bare
-    }
-
     #[test]
     fn cli_pr_checkout_surfaces_colocated_sync_warnings_and_skips_no_repo() {
-        let ord = make_colocated_with_remote("pr-checkout-warn", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-checkout-warn", "git@github.com:acme/widgets.git");
         let tools = TestDir::new_executable("pr-checkout-warn-tools");
         let gh = write_executable(
             &tools,
@@ -58,10 +50,11 @@ exit 1
         );
 
         // 1. Healthy colocated checkout reports colocated_synced: true and empty warnings.
-        let healthy = ord_command(&ord, &["pr", "checkout", "42", "--json"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
+        let healthy = run_ord_with_env(
+            &ord,
+            &["pr", "checkout", "42", "--json"],
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(
             healthy.status.success(),
             "stdout={} stderr={}",
@@ -83,7 +76,7 @@ exit 1
         git_ok(&ord, &["add", "pr42.txt"]);
         git_ok(&ord, &["commit", "-m", "PR 42 commit"]);
         let missing_git = ord.dir().join("missing-git");
-        let human_warn = ord_command(
+        let human_warn = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -94,11 +87,11 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .env("ORD_GIT", &missing_git)
-        .output()
-        .unwrap();
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("ORD_GIT", Some(missing_git.as_os_str())),
+            ],
+        );
         assert!(human_warn.status.success(), "{human_warn:?}");
         assert!(
             stdout(&human_warn).contains("Checked out PR #42 in acme/widgets."),
@@ -109,7 +102,7 @@ exit 1
         assert!(human_err.contains("warning:"), "{human_err}");
         assert!(human_err.contains("ord git sync"), "{human_err}");
 
-        let quiet_warn = ord_command(
+        let quiet_warn = run_ord_with_env(
             &ord,
             &[
                 "--quiet",
@@ -121,11 +114,11 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .env("ORD_GIT", &missing_git)
-        .output()
-        .unwrap();
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("ORD_GIT", Some(missing_git.as_os_str())),
+            ],
+        );
         assert!(quiet_warn.status.success(), "{quiet_warn:?}");
         assert!(
             stderr(&quiet_warn).is_empty(),
@@ -133,7 +126,7 @@ exit 1
             stderr(&quiet_warn)
         );
 
-        let json_warn = ord_command(
+        let json_warn = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -145,11 +138,11 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .env("ORD_GIT", &missing_git)
-        .output()
-        .unwrap();
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("ORD_GIT", Some(missing_git.as_os_str())),
+            ],
+        );
         assert!(json_warn.status.success(), "{json_warn:?}");
         let json_out = stdout(&json_warn);
         assert!(
@@ -169,7 +162,7 @@ exit 1
 
         // 3. Outside an Ordinality repository with explicit --forge/--repo must not warn.
         let outside = OrdHarness::sharing_keys("pr-checkout-no-repo", shared_keys());
-        let outside_human = ord_command(
+        let outside_human = run_ord_with_env(
             &outside,
             &[
                 "pr",
@@ -180,10 +173,8 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(outside_human.status.success(), "{outside_human:?}");
         assert!(
             stderr(&outside_human).is_empty(),
@@ -191,7 +182,7 @@ exit 1
             stderr(&outside_human)
         );
 
-        let outside_json = ord_command(
+        let outside_json = run_ord_with_env(
             &outside,
             &[
                 "pr",
@@ -203,10 +194,8 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(outside_json.status.success(), "{outside_json:?}");
         let outside_out = stdout(&outside_json);
         assert!(
@@ -218,11 +207,7 @@ exit 1
 
     #[test]
     fn cli_pr_sync_surfaces_trunk_fast_forward_skip_warnings() {
-        let remote_dir = TestDir::new("pr-sync-warn-remote");
-        let bare = init_bare_remote(&remote_dir, "origin.git");
-        let ord = make_colocated_with_remote("pr-sync-warn", bare.to_str().unwrap());
-
-        git_ok(&ord, &["push", "-u", "origin", "main"]);
+        let (ord, bare) = colocated_with_bare_origin("pr-sync-warn");
 
         // Advance `main` on the bare remote via a temporary clone.
         let upstream_dir = TestDir::new("pr-sync-warn-upstream");
@@ -271,19 +256,17 @@ exit 1
         );
 
         // 1. Local trunk `main` is currently checked out and behind `origin/main`.
-        let human_checked_out = ord_command(
+        let human_checked_out = run_ord_with_env(
             &ord,
             &["pr", "sync", "--forge", "github", "--repo", "acme/widgets"],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(human_checked_out.status.success(), "{human_checked_out:?}");
         let err = stderr(&human_checked_out);
         assert!(err.contains("warning:"), "{err}");
         assert!(err.contains("currently checked out"), "{err}");
 
-        let quiet_checked_out = ord_command(
+        let quiet_checked_out = run_ord_with_env(
             &ord,
             &[
                 "--quiet",
@@ -294,10 +277,8 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(quiet_checked_out.status.success(), "{quiet_checked_out:?}");
         assert!(
             stderr(&quiet_checked_out).is_empty(),
@@ -305,7 +286,7 @@ exit 1
             stderr(&quiet_checked_out)
         );
 
-        let json_checked_out = ord_command(
+        let json_checked_out = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -316,10 +297,8 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(json_checked_out.status.success(), "{json_checked_out:?}");
         let json_out = stdout(&json_checked_out);
         assert!(
@@ -332,7 +311,7 @@ exit 1
         ok_ord_in_process(&ord, &["save", "-m", "Local main commit"]);
         ok_ord_in_process(&ord, &["switch", "-c", "feat/other"]);
 
-        let human_diverged = ord_command(
+        let human_diverged = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -343,16 +322,14 @@ exit 1
                 "acme/widgets",
                 "--no-push",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(human_diverged.status.success(), "{human_diverged:?}");
         let div_err = stderr(&human_diverged);
         assert!(div_err.contains("warning:"), "{div_err}");
         assert!(div_err.contains("has diverged from"), "{div_err}");
 
-        let json_diverged = ord_command(
+        let json_diverged = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -364,10 +341,8 @@ exit 1
                 "--no-push",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(json_diverged.status.success(), "{json_diverged:?}");
         let div_json = stdout(&json_diverged);
         assert!(
@@ -378,7 +353,7 @@ exit 1
 
     #[test]
     fn cli_pr_status_surfaces_repo_and_git_errors_and_skips_no_repo() {
-        let ord = make_colocated_with_remote("pr-status-warn", "git@github.com:acme/widgets.git");
+        let ord = colocated_with_remote("pr-status-warn", "git@github.com:acme/widgets.git");
         let tools = TestDir::new_executable("pr-status-warn-tools");
         let gh = write_executable(
             &tools,
@@ -396,7 +371,7 @@ exit 1
 
         // 1. Unavailable Git in a colocated repo warns in human mode and JSON mode.
         let missing_git = ord.dir().join("missing-git");
-        let git_human = ord_command(
+        let git_human = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -406,17 +381,17 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .env("ORD_GIT", &missing_git)
-        .output()
-        .unwrap();
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("ORD_GIT", Some(missing_git.as_os_str())),
+            ],
+        );
         assert!(git_human.status.success(), "{git_human:?}");
         let git_err = stderr(&git_human);
         assert!(git_err.contains("warning:"), "{git_err}");
         assert!(git_err.contains("Git is unavailable"), "{git_err}");
 
-        let git_json = ord_command(
+        let git_json = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -427,11 +402,11 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .env("ORD_GIT", &missing_git)
-        .output()
-        .unwrap();
+            &[
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("ORD_GIT", Some(missing_git.as_os_str())),
+            ],
+        );
         assert!(git_json.status.success(), "{git_json:?}");
         let git_json_out = stdout(&git_json);
         assert!(git_json_out.contains("\"branch\":null"), "{git_json_out}");
@@ -442,7 +417,7 @@ exit 1
 
         // 2. Corrupt `.ord/config` causes `open_repo` to fail with a non-NoRepository error.
         fs::write(ord.work().join(".ord/config"), "not_a_valid_key = broken\n").unwrap();
-        let repo_human = ord_command(
+        let repo_human = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -452,10 +427,8 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(repo_human.status.success(), "{repo_human:?}");
         let repo_err = stderr(&repo_human);
         assert!(repo_err.contains("warning:"), "{repo_err}");
@@ -464,7 +437,7 @@ exit 1
             "{repo_err}"
         );
 
-        let repo_quiet = ord_command(
+        let repo_quiet = run_ord_with_env(
             &ord,
             &[
                 "--quiet",
@@ -475,10 +448,8 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(repo_quiet.status.success(), "{repo_quiet:?}");
         assert!(
             stderr(&repo_quiet).is_empty(),
@@ -486,7 +457,7 @@ exit 1
             stderr(&repo_quiet)
         );
 
-        let repo_json = ord_command(
+        let repo_json = run_ord_with_env(
             &ord,
             &[
                 "pr",
@@ -497,10 +468,8 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(repo_json.status.success(), "{repo_json:?}");
         let repo_json_out = stdout(&repo_json);
         assert!(
@@ -511,7 +480,7 @@ exit 1
 
         // 3. Outside an Ordinality repository with explicit --forge/--repo must not warn.
         let outside = OrdHarness::sharing_keys("pr-status-no-repo", shared_keys());
-        let outside_human = ord_command(
+        let outside_human = run_ord_with_env(
             &outside,
             &[
                 "pr",
@@ -521,10 +490,8 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(outside_human.status.success(), "{outside_human:?}");
         assert!(
             stderr(&outside_human).is_empty(),
@@ -532,7 +499,7 @@ exit 1
             stderr(&outside_human)
         );
 
-        let outside_json = ord_command(
+        let outside_json = run_ord_with_env(
             &outside,
             &[
                 "pr",
@@ -543,10 +510,8 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-        )
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        );
         assert!(outside_json.status.success(), "{outside_json:?}");
         let outside_out = stdout(&outside_json);
         assert!(outside_out.contains("\"branch\":null"), "{outside_out}");
