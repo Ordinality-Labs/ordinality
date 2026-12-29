@@ -7,6 +7,7 @@ use std::process::Output;
 
 use pqvcs_cli::head::{self, LocalHead};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::term::strip_ansi;
 
 use pqvcs_cli_test_support::git::{
     colocated_repo, git_ok, git_text, ok_ord_in_process, run_ord_in_process,
@@ -687,24 +688,6 @@ fn colocated_deleted_branch_during_non_adopting_import_reconciles_local_head() {
     );
 
     ok_ord_in_process(&ord, &["verify"]);
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[test]

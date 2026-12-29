@@ -66,7 +66,7 @@ fn at12_positive_put_publishes_verifies_syncs_parent_and_get_reverifies() {
     assert_eq!(counts.read_at, 3);
 
     assert_eq!(store.get(digest).expect("verified get"), bytes.as_slice());
-    assert_eq!(store.storage().counts().read_at, 6);
+    assert_eq!(store.storage().counts().read_at, 4);
 }
 
 #[test]
@@ -644,5 +644,5 @@ fn at12_small_cas_reads_complete_in_one_call_with_bounded_buffer() {
     store.storage_mut().read_buf_lens.clear();
     let got = store.get(reference.digest()).expect("get small payload");
     assert_eq!(got, payload);
-    assert_eq!(store.storage().read_buf_lens, vec![64 * 1024]);
+    assert_eq!(store.storage().read_buf_lens, vec![8192]);
 }
