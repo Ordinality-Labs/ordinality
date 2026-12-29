@@ -8,9 +8,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::client::{ClientError, OrdClient, ProcessHandle};
+use crate::client_ext::{GitPullOptions, GitPushOptions};
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
     ProofShowData, RehearsePlanData, ResolveListData, StatusData, UndoPlanData, VerifyData,
+};
+use crate::model_ext::{
+    GitColocateData, GitFetchData, GitPullData, GitPushData, GitSyncData, OpLogData, OpShowData,
 };
 
 /// Number of background worker threads executing `ord --json` subprocesses concurrently.
@@ -38,6 +42,9 @@ pub enum CancelSlot {
     RehearsePlan,
     UndoDryRun,
     UndoConfirm,
+    GitRemote,
+    OpLog,
+    OpShow,
 }
 
 /// Kind of `ord --json` query or action to execute on the background worker pool.
@@ -76,6 +83,24 @@ pub enum RequestKind {
     UndoConfirm {
         run_id: String,
     },
+    GitColocate,
+    GitSync,
+    GitFetch {
+        remote: Option<String>,
+        prune: bool,
+    },
+    GitPull {
+        options: GitPullOptions,
+    },
+    GitPush {
+        options: GitPushOptions,
+    },
+    OpLog {
+        limit: usize,
+    },
+    OpShow {
+        op_id: String,
+    },
 }
 
 impl RequestKind {
@@ -96,6 +121,13 @@ impl RequestKind {
             Self::RehearsePlan => CancelSlot::RehearsePlan,
             Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
             Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
+            Self::GitColocate
+            | Self::GitSync
+            | Self::GitFetch { .. }
+            | Self::GitPull { .. }
+            | Self::GitPush { .. } => CancelSlot::GitRemote,
+            Self::OpLog { .. } => CancelSlot::OpLog,
+            Self::OpShow { .. } => CancelSlot::OpShow,
         }
     }
 }
@@ -136,6 +168,19 @@ pub enum WorkerPayload {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
     },
+    GitColocate(Result<GitColocateData, ClientError>),
+    GitSync(Result<GitSyncData, ClientError>),
+    GitFetch(Result<GitFetchData, ClientError>),
+    GitPull {
+        options: GitPullOptions,
+        result: Result<GitPullData, ClientError>,
+    },
+    GitPush {
+        options: GitPushOptions,
+        result: Result<GitPushData, ClientError>,
+    },
+    OpLog(Result<OpLogData, ClientError>),
+    OpShow(Result<OpShowData, ClientError>),
     /// Request was superseded or cancelled before completing.
     Skipped,
 }
@@ -419,6 +464,41 @@ fn execute_request(
                 run_id: run_id.clone(),
                 result,
             },
+        ),
+        RequestKind::GitColocate => map_cancelled(
+            client.git_colocate_cancellable(handle),
+            WorkerPayload::GitColocate,
+        ),
+        RequestKind::GitSync => {
+            map_cancelled(client.git_sync_cancellable(handle), WorkerPayload::GitSync)
+        }
+        RequestKind::GitFetch { remote, prune } => map_cancelled(
+            client.git_fetch_cancellable(remote.as_deref(), *prune, handle),
+            WorkerPayload::GitFetch,
+        ),
+        RequestKind::GitPull { options } => {
+            map_cancelled(client.git_pull_cancellable(options, handle), |result| {
+                WorkerPayload::GitPull {
+                    options: options.clone(),
+                    result,
+                }
+            })
+        }
+        RequestKind::GitPush { options } => {
+            map_cancelled(client.git_push_cancellable(options, handle), |result| {
+                WorkerPayload::GitPush {
+                    options: options.clone(),
+                    result,
+                }
+            })
+        }
+        RequestKind::OpLog { limit } => map_cancelled(
+            client.op_log_cancellable(*limit, handle),
+            WorkerPayload::OpLog,
+        ),
+        RequestKind::OpShow { op_id } => map_cancelled(
+            client.op_show_cancellable(op_id, handle),
+            WorkerPayload::OpShow,
         ),
     }
 }

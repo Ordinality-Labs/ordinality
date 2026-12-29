@@ -11,17 +11,28 @@ import {
 } from "./payloadValidation";
 import {
   AbandonData,
+  AgentCheckpointCreateData,
+  AgentCheckpointListData,
   AgentListData,
+  AgentReviewDryRunData,
+  AgentRollbackData,
   BlameData,
   BranchCreateData,
   BranchDeleteData,
   BranchListData,
+  CleanData,
   CliEnvelope,
   DescribeData,
   ENVELOPE_SCHEMA,
   EnvelopeError,
   EvologData,
+  GitColocateData,
+  GitFetchData,
+  GitPullData,
+  GitPushData,
+  GitSyncData,
   LogData,
+  MergeData,
   OpLogData,
   OpRestoreData,
   OpShowData,
@@ -32,8 +43,10 @@ import {
   ResolveExtractData,
   ResolveListData,
   RestoreData,
+  RevertData,
   SaveData,
   ShowData,
+  SplitData,
   SquashData,
   StashApplyData,
   StashDropData,
@@ -666,5 +679,282 @@ export class OrdClient {
     }
     args.push("--", op);
     return this.callJson<OpRestoreData>(args);
+  }
+
+  public gitColocate(): Promise<GitColocateData> {
+    return this.callJson<GitColocateData>(["git", "colocate"]);
+  }
+
+  public gitSync(options?: {
+    allowUnavailable?: boolean;
+  }): Promise<GitSyncData> {
+    const args = ["git", "sync"];
+    if (options?.allowUnavailable) {
+      args.push("--allow-unavailable");
+    }
+    return this.callJson<GitSyncData>(args);
+  }
+
+  public gitFetch(options?: {
+    prune?: boolean;
+    all?: boolean;
+    remote?: string;
+    refspecs?: string[];
+  }): Promise<GitFetchData> {
+    const args = ["git", "fetch"];
+    if (options?.prune) {
+      args.push("--prune");
+    }
+    if (options?.all) {
+      args.push("--all");
+    }
+    if (options?.remote && !options.all) {
+      args.push(options.remote);
+    }
+    if (options?.refspecs && options.refspecs.length > 0) {
+      args.push(...options.refspecs);
+    }
+    return this.callJson<GitFetchData>(args);
+  }
+
+  public gitPull(options?: {
+    rebase?: boolean;
+    merge?: boolean;
+    ffOnly?: boolean;
+    stack?: boolean;
+    prune?: boolean;
+    force?: boolean;
+    dryRun?: boolean;
+    remote?: string;
+    branch?: string;
+  }): Promise<GitPullData> {
+    const args = ["git", "pull"];
+    if (options?.rebase) {
+      args.push("--rebase");
+    } else if (options?.merge) {
+      args.push("--merge");
+    } else if (options?.ffOnly) {
+      args.push("--ff-only");
+    }
+    if (options?.stack) {
+      args.push("--stack");
+    }
+    if (options?.prune) {
+      args.push("--prune");
+    }
+    if (options?.force) {
+      args.push("--force");
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    if (options?.remote) {
+      args.push(options.remote);
+      if (options?.branch) {
+        args.push(options.branch);
+      }
+    }
+    return this.callJson<GitPullData>(args);
+  }
+
+  public gitPush(options?: {
+    stack?: boolean;
+    tags?: boolean;
+    force?: boolean;
+    setUpstream?: boolean;
+    dryRun?: boolean;
+    remote?: string;
+    refspecs?: string[];
+  }): Promise<GitPushData> {
+    const args = ["git", "push"];
+    if (options?.stack) {
+      args.push("--stack");
+    }
+    if (options?.tags) {
+      args.push("--tags");
+    }
+    if (options?.force) {
+      args.push("--force");
+    }
+    if (options?.setUpstream) {
+      args.push("--set-upstream");
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    if (options?.remote) {
+      args.push(options.remote);
+    }
+    if (options?.refspecs && options.refspecs.length > 0) {
+      args.push(...options.refspecs);
+    }
+    return this.callJson<GitPushData>(args);
+  }
+
+  public merge(
+    revisions: string[],
+    options?: {
+      message?: string;
+      noFf?: boolean;
+      force?: boolean;
+      dryRun?: boolean;
+    }
+  ): Promise<MergeData> {
+    const args = ["merge"];
+    if (options?.message !== undefined && options.message.length > 0) {
+      args.push("-m", options.message);
+    }
+    if (options?.noFf) {
+      args.push("--no-ff");
+    }
+    if (options?.force) {
+      args.push("--force");
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    args.push("--", ...revisions);
+    return this.callJson<MergeData>(args);
+  }
+
+  public split(options?: {
+    revision?: string;
+    message?: string;
+    force?: boolean;
+    dryRun?: boolean;
+    paths?: string[];
+  }): Promise<SplitData> {
+    const args = ["split"];
+    if (options?.revision) {
+      args.push("-r", options.revision);
+    }
+    if (options?.message !== undefined && options.message.length > 0) {
+      args.push("-m", options.message);
+    }
+    if (options?.force) {
+      args.push("--force");
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    if (options?.paths && options.paths.length > 0) {
+      args.push("--", ...options.paths);
+    }
+    return this.callJson<SplitData>(args);
+  }
+
+  public revert(
+    revisions: string[],
+    options?: {
+      parent?: number;
+      noCommit?: boolean;
+      force?: boolean;
+      dryRun?: boolean;
+    }
+  ): Promise<RevertData> {
+    const args = ["revert"];
+    if (options?.parent !== undefined) {
+      args.push("--parent", String(options.parent));
+    }
+    if (options?.noCommit) {
+      args.push("--no-commit");
+    }
+    if (options?.force) {
+      args.push("--force");
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    args.push("--", ...revisions);
+    return this.callJson<RevertData>(args);
+  }
+
+  public clean(options?: {
+    dryRun?: boolean;
+    force?: boolean;
+    ignored?: boolean;
+    tooLarge?: boolean;
+    paths?: string[];
+  }): Promise<CleanData> {
+    const args = ["clean"];
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    if (options?.force) {
+      args.push("--force");
+    }
+    if (options?.ignored) {
+      args.push("--ignored");
+    }
+    if (options?.tooLarge) {
+      args.push("--too-large");
+    }
+    if (options?.paths && options.paths.length > 0) {
+      args.push("--", ...options.paths);
+    }
+    return this.callJson<CleanData>(args);
+  }
+
+  public agentReviewDryRun(
+    runId: string,
+    options?: { paths?: string[]; exclude?: string[] }
+  ): Promise<AgentReviewDryRunData> {
+    const args = ["agent", "review", "--dry-run"];
+    if (options?.exclude) {
+      for (const ex of options.exclude) {
+        args.push("--exclude", ex);
+      }
+    }
+    args.push("--", runId);
+    if (options?.paths && options.paths.length > 0) {
+      args.push(...options.paths);
+    }
+    return this.callJson<AgentReviewDryRunData>(args);
+  }
+
+  public agentCheckpointCreate(
+    name: string,
+    options?: { message?: string }
+  ): Promise<AgentCheckpointCreateData> {
+    const args = ["agent", "checkpoint"];
+    if (options?.message !== undefined && options.message.length > 0) {
+      args.push("-m", options.message);
+    }
+    args.push("--", name);
+    return this.callJson<AgentCheckpointCreateData>(args);
+  }
+
+  public agentCheckpointList(runId?: string): Promise<AgentCheckpointListData> {
+    const args = ["agent", "checkpoint", "list"];
+    if (runId) {
+      args.push("--run", runId);
+    }
+    return this.callJson<AgentCheckpointListData>(args);
+  }
+
+  public agentRollback(options: {
+    name?: string;
+    toStart?: boolean;
+    runId?: string;
+    dryRun?: boolean;
+    force?: boolean;
+  }): Promise<AgentRollbackData> {
+    const args = ["agent", "rollback"];
+    if (options.toStart) {
+      args.push("--to-start");
+    }
+    if (options.runId) {
+      args.push("--run", options.runId);
+    }
+    if (options.dryRun) {
+      args.push("--dry-run");
+    }
+    if (options.force) {
+      args.push("--force");
+    }
+    if (options.name && !options.toStart) {
+      args.push("--", options.name);
+    }
+    return this.callJson<AgentRollbackData>(args);
   }
 }

@@ -665,6 +665,7 @@ impl App {
                 }
                 self.preview_rebase(revision, trimmed);
             }
+            _ => self.submit_ops_prompt(prompt),
         }
     }
 
@@ -762,6 +763,7 @@ impl App {
                     Err(err) => self.set_active_error(&err),
                 }
             }
+            other => self.submit_ops_picker(other, item),
         }
     }
 
@@ -916,6 +918,7 @@ impl App {
                     Err(err) => self.set_active_error(&err),
                 }
             }
+            other => self.execute_ops_confirm(other),
         }
     }
 

@@ -571,3 +571,158 @@ export interface OpRestoreData {
   checkout?: CheckoutSummary;
   branches: BranchDelta[];
 }
+
+export interface GitColocateData {
+  schema: string;
+  already_colocated: boolean;
+  colocated: boolean;
+}
+
+export interface GitSyncRefUpdate {
+  action: string;
+  name: string;
+}
+
+export interface GitSyncData {
+  schema: string;
+  changed: boolean;
+  imported_commits: number;
+  parked_refs: string[];
+  exported_commits: number;
+  updated_refs: GitSyncRefUpdate[];
+}
+
+export interface GitFetchData {
+  schema: string;
+  prune: boolean;
+  all: boolean;
+  remote?: string | null;
+  refspecs: string[];
+  imported_commits: number;
+  parked_refs: string[];
+}
+
+export interface GitPullData {
+  schema: string;
+  action: string;
+  dry_run: boolean;
+  remote: string;
+  branch?: string | null;
+  upstream: string;
+  revision?: string | null;
+  stack_branches?: string[];
+  rebased_count?: number;
+  auto_resolved?: string[];
+  pruned_branches?: string[];
+  skipped_prune_branches?: string[];
+}
+
+export interface GitPushData {
+  schema: string;
+  dry_run: boolean;
+  up_to_date: boolean;
+  remote: string;
+  force_with_lease: boolean;
+  refspecs: string[];
+  exported_commits: number;
+}
+
+export interface MergeData {
+  schema: string;
+  dry_run: boolean;
+  up_to_date: boolean;
+  op_id?: string | null;
+  working_copy?: string | null;
+  summary?: string | null;
+  created_revisions?: string[];
+  conflicts: RevisionConflict[];
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
+}
+
+export interface SplitData {
+  schema: string;
+  dry_run: boolean;
+  op_id?: string | null;
+  target_change_prefix: string;
+  first_change_prefix: string;
+  first_revision_prefix: string;
+  second_change_prefix: string;
+  second_revision_prefix: string;
+  conflicts: RevisionConflict[];
+}
+
+export interface RevertData {
+  schema: string;
+  dry_run: boolean;
+  no_commit: boolean;
+  op_id?: string | null;
+  working_copy?: string | null;
+  advanced_branch?: string | null;
+  created_revisions?: string[];
+  summary: string[];
+  conflicts: RevisionConflict[];
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
+}
+
+export interface CleanCandidate {
+  path: string;
+  kind: string;
+  reason: string;
+  bytes: number;
+}
+
+export interface CleanData {
+  dry_run: boolean;
+  removed: number;
+  paths: CleanCandidate[];
+}
+
+export interface AgentReviewFile {
+  path: string;
+  kind: string;
+  hunks: number;
+  summary?: string | null;
+}
+
+export interface AgentReviewDryRunData {
+  dry_run: boolean;
+  run_id: string;
+  start_op: string;
+  noop: boolean;
+  file_count: number;
+  change_count: number;
+  files: AgentReviewFile[];
+}
+
+export interface AgentCheckpointEntry {
+  name: string;
+  message?: string | null;
+  created_at: string;
+  op_id: string;
+  view_id: string;
+}
+
+export interface AgentCheckpointCreateData extends AgentCheckpointEntry {
+  run_id: string;
+  snapshot_recorded: boolean;
+}
+
+export interface AgentCheckpointListData {
+  run_id: string;
+  checkpoints: AgentCheckpointEntry[];
+}
+
+export interface AgentRollbackData {
+  dry_run: boolean;
+  run_id: string;
+  to_start: boolean;
+  checkpoint?: string | null;
+  op_id?: string | null;
+  target_op_id: string;
+  view_id: string;
+  working_copy_changes?: DryRunWcChange[];
+  working_copy_summary?: DryRunWcSummary;
+  checkout?: CheckoutSummary;
+}

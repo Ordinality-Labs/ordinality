@@ -80,6 +80,10 @@ impl App {
                 self.latest_rehearse_req = Some(rehearse_id);
                 self.latest_tab_req[Tab::ProofAndWaves.index()] = Some(verify_id);
             }
+            Tab::OpLog => {
+                let id = self.dispatch(RequestKind::OpLog { limit: 100 });
+                self.latest_tab_req[Tab::OpLog.index()] = Some(id);
+            }
         }
     }
 
@@ -457,6 +461,174 @@ impl App {
                         ));
                     }
                     Err(err) => self.set_error(Tab::Agents, &err),
+                }
+            }
+            WorkerPayload::GitColocate(result) => {
+                if self.latest_git_remote_req != Some(id) {
+                    return;
+                }
+                self.latest_git_remote_req = None;
+                match result {
+                    Ok(data) => {
+                        self.invalidate_and_refresh_active();
+                        self.set_info(format!(
+                            "git colocate complete (colocated={}, already_colocated={})",
+                            data.colocated, data.already_colocated
+                        ));
+                    }
+                    Err(err) => self.set_active_error(&err),
+                }
+            }
+            WorkerPayload::GitSync(result) => {
+                if self.latest_git_remote_req != Some(id) {
+                    return;
+                }
+                self.latest_git_remote_req = None;
+                match result {
+                    Ok(data) => {
+                        self.invalidate_and_refresh_active();
+                        self.set_info(format!(
+                            "git sync complete: imported {}, exported {}, updated {} ref(s)",
+                            data.imported_commits,
+                            data.exported_commits,
+                            data.updated_refs.len()
+                        ));
+                    }
+                    Err(err) => self.set_active_error(&err),
+                }
+            }
+            WorkerPayload::GitFetch(result) => {
+                if self.latest_git_remote_req != Some(id) {
+                    return;
+                }
+                self.latest_git_remote_req = None;
+                match result {
+                    Ok(data) => {
+                        self.invalidate_and_refresh_active();
+                        self.set_info(format!(
+                            "git fetch complete: imported {} commit(s), {} parked ref(s)",
+                            data.imported_commits,
+                            data.parked_refs.len()
+                        ));
+                    }
+                    Err(err) => self.set_active_error(&err),
+                }
+            }
+            WorkerPayload::GitPull { options, result } => {
+                if self.latest_git_remote_req != Some(id) {
+                    return;
+                }
+                self.latest_git_remote_req = None;
+                match result {
+                    Ok(plan) if options.dry_run => {
+                        let mut lines = vec![
+                            format!("Action:   {}", plan.action),
+                            format!("Remote:   {}", plan.remote),
+                            format!("Upstream: {}", plan.upstream),
+                        ];
+                        if let Some(branch) = plan.branch.as_deref() {
+                            lines.push(format!("Branch:   {branch}"));
+                        }
+                        if plan.rebased_count > 0 {
+                            lines.push(format!("Would rebase {} revision(s).", plan.rebased_count));
+                        }
+                        if !plan.pruned_branches.is_empty() {
+                            lines.push(format!(
+                                "Would prune branches: {}",
+                                plan.pruned_branches.join(", ")
+                            ));
+                        }
+                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
+                            title: " Confirm Git Pull ".to_owned(),
+                            header: format!(
+                                "Dry-Run Preview: ord git pull ({})",
+                                plan.upstream
+                            ),
+                            lines,
+                            confirm_prompt:
+                                "Press [y] to execute `ord git pull --json`, or [n]/[Esc] to cancel."
+                                    .to_owned(),
+                            scroll: 0,
+                            action: ConfirmAction::GitPull { options },
+                        }));
+                    }
+                    Ok(res) => {
+                        self.invalidate_and_refresh_active();
+                        self.set_info(format!(
+                            "git pull ({}) complete: {}",
+                            res.upstream, res.action
+                        ));
+                    }
+                    Err(err) => self.set_active_error(&err),
+                }
+            }
+            WorkerPayload::GitPush { options, result } => {
+                if self.latest_git_remote_req != Some(id) {
+                    return;
+                }
+                self.latest_git_remote_req = None;
+                match result {
+                    Ok(plan) if options.dry_run => {
+                        if plan.up_to_date {
+                            self.set_info(format!(
+                                "git push: already up to date with {}",
+                                plan.remote
+                            ));
+                            return;
+                        }
+                        let mut lines = vec![
+                            format!("Remote: {}", plan.remote),
+                            format!("Exported commits: {}", plan.exported_commits),
+                        ];
+                        if !plan.refspecs.is_empty() {
+                            lines.push(format!("Refspecs: {}", plan.refspecs.join(", ")));
+                        }
+                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
+                            title: " Confirm Git Push ".to_owned(),
+                            header: format!("Dry-Run Preview: ord git push ({})", plan.remote),
+                            lines,
+                            confirm_prompt:
+                                "Press [y] to execute `ord git push --json`, or [n]/[Esc] to cancel."
+                                    .to_owned(),
+                            scroll: 0,
+                            action: ConfirmAction::GitPush { options },
+                        }));
+                    }
+                    Ok(res) => {
+                        self.invalidate_and_refresh_active();
+                        self.set_info(format!(
+                            "git push to {} complete ({} commit(s) exported)",
+                            res.remote, res.exported_commits
+                        ));
+                    }
+                    Err(err) => self.set_active_error(&err),
+                }
+            }
+            WorkerPayload::OpLog(result) => {
+                if self.latest_tab_req[Tab::OpLog.index()] != Some(id) {
+                    return;
+                }
+                self.tab_states[Tab::OpLog.index()] = TabLoadState::Loaded;
+                match result {
+                    Ok(data) => {
+                        self.pane_error_counts[Tab::OpLog.index()] = 0;
+                        self.op_log = data;
+                        self.clamp_selection(Tab::OpLog);
+                        self.request_selected_op_detail();
+                    }
+                    Err(err) => self.set_error(Tab::OpLog, &err),
+                }
+            }
+            WorkerPayload::OpShow(result) => {
+                if self.latest_op_detail_req != Some(id) {
+                    return;
+                }
+                match result {
+                    Ok(detail) => {
+                        self.op_detail = Some(detail);
+                        self.op_detail_scroll = 0;
+                    }
+                    Err(err) => self.set_error(Tab::OpLog, &err),
                 }
             }
         }

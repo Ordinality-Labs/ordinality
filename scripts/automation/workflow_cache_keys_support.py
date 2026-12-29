@@ -203,15 +203,23 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "windows_secondary_fault_build",
         "windows_secondary_no_default_build",
         "windows_pr_core_build",
+        "windows_ord_tui",
+        "windows_vscode_extension",
         "macos_build",
         "macos_clippy",
         "macos_secondary",
+        "macos_ord_tui",
+        "macos_vscode_extension",
     }
     expected_save_jobs = expected_restore_jobs - {
         "windows_pr_core_build",
         "windows_e5",
         "linux_ord_tui",
         "linux_vscode_extension",
+        "windows_ord_tui",
+        "windows_vscode_extension",
+        "macos_ord_tui",
+        "macos_vscode_extension",
     }
     expected_cache_key_prefix_jobs = {
         "linux_build",

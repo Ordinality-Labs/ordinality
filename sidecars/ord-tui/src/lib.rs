@@ -3,17 +3,21 @@
 pub mod app;
 pub mod app_mutations;
 mod app_nav;
+pub mod app_ops;
 mod app_worker;
 pub mod client;
+pub mod client_ext;
 #[cfg(test)]
 mod client_tests;
 pub mod graph;
 pub mod modal;
 pub mod model;
+pub mod model_ext;
 pub mod sanitize;
 #[cfg(test)]
 mod sanitize_tests;
 pub mod ui;
 pub mod ui_modals;
+mod ui_ops;
 mod ui_views;
 pub mod worker;

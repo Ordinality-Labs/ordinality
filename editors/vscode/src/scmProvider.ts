@@ -189,6 +189,12 @@ export class OrdinalityScmProvider
           tooltip: `Ordinality working copy ${status.working_copy} — click to switch branch or revision`,
           arguments: [this.repoRoot],
         },
+        {
+          command: "ordinality.gitSync",
+          title: "$(sync) Git Sync",
+          tooltip: "Ordinality: Sync with Git remote (Sync / Fetch / Pull / Push / Colocate)",
+          arguments: [this.repoRoot],
+        },
       ];
     } catch {
       // Errors are surfaced via the Ordinality Status view and command notifications.

@@ -1,5 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { registerAgentCommands } from "./agentCommands";
+import { registerConflictCodeLens } from "./conflictCodeLens";
 import {
   formatDescribeAppliedMessage,
   formatRebaseAppliedMessage,
@@ -9,6 +11,8 @@ import {
   formatSwitchAppliedMessage,
   formatSwitchDryRunMessage,
 } from "./dialogFormatting";
+import { registerGitCommands } from "./gitCommands";
+import { registerHistoryCommands } from "./historyCommands";
 import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
@@ -738,6 +742,35 @@ export function activate(context: vscode.ExtensionContext): void {
       workspaceManager,
       getClient,
       getActiveRoot,
+      refreshAll: refreshRepositoryMutation,
+      showError,
+    }),
+
+    ...registerGitCommands({
+      workspaceManager,
+      getClient,
+      refreshAll: refreshRepositoryMutation,
+      showError,
+    }),
+
+    ...registerHistoryCommands({
+      workspaceManager,
+      getClient,
+      refreshAll: refreshRepositoryMutation,
+      showError,
+    }),
+
+    ...registerAgentCommands({
+      workspaceManager,
+      getClient,
+      refreshAll: refreshRepositoryMutation,
+      showError,
+    }),
+
+    ...registerConflictCodeLens({
+      vscodeApi: vscode,
+      workspaceManager,
+      getClient,
       refreshAll: refreshRepositoryMutation,
       showError,
     }),

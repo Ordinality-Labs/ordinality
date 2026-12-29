@@ -1,5 +1,6 @@
 //! Reusable modal state types for `ord-tui` prompts, pickers, and dry-run confirmations.
 
+use crate::client_ext::{GitPullOptions, GitPushOptions, SplitOptions};
 use crate::model::UndoPlanData;
 
 /// Active modal overlay blocking normal tab navigation until confirmed or canceled.
@@ -29,6 +30,9 @@ pub enum PromptAction {
     LogRevset,
     SquashDest { source: String },
     RebaseDest { revision: String },
+    MergeRevsets,
+    SplitPaths { revision: String },
+    StashPushMessage,
 }
 
 /// Single selectable option inside a [`PickerModal`].
@@ -72,6 +76,9 @@ pub enum PickerAction {
     SwitchDirtyStrategy { target: String },
     DeleteBranch,
     ResolveTakeSide { path: String },
+    GitMenu,
+    StashMenu,
+    StashSelect { op: String },
 }
 
 /// Dry-run confirmation preview modal before applying destructive or history-rewriting mutations.
@@ -133,5 +140,28 @@ pub enum ConfirmAction {
     },
     ResolveMarkResolved {
         path: String,
+    },
+    GitColocate,
+    GitPull {
+        options: GitPullOptions,
+    },
+    GitPush {
+        options: GitPushOptions,
+    },
+    Merge {
+        revsets: Vec<String>,
+    },
+    Split {
+        options: SplitOptions,
+    },
+    Revert {
+        revsets: Vec<String>,
+    },
+    Clean,
+    StashDrop {
+        target: String,
+    },
+    OpRestore {
+        op_id: String,
     },
 }

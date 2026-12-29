@@ -35,7 +35,19 @@
     "onCommand:ordinality.resolveConflict",
     "onCommand:ordinality.stash",
     "onCommand:ordinality.abandon",
-    "onCommand:ordinality.toggleInlineBlame"
+    "onCommand:ordinality.toggleInlineBlame",
+    "onCommand:ordinality.gitSync",
+    "onCommand:ordinality.gitFetch",
+    "onCommand:ordinality.gitPull",
+    "onCommand:ordinality.gitPush",
+    "onCommand:ordinality.gitColocate",
+    "onCommand:ordinality.merge",
+    "onCommand:ordinality.split",
+    "onCommand:ordinality.revert",
+    "onCommand:ordinality.clean",
+    "onCommand:ordinality.agentReview",
+    "onCommand:ordinality.agentCheckpoint",
+    "onCommand:ordinality.agentRollback"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -204,6 +216,70 @@
         "command": "ordinality.toggleInlineBlame",
         "title": "Ordinality: Toggle Inline Blame",
         "icon": "$(comment)"
+      },
+      {
+        "command": "ordinality.gitSync",
+        "title": "Ordinality: Git Sync",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "ordinality.gitFetch",
+        "title": "Ordinality: Git Fetch",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "ordinality.gitPull",
+        "title": "Ordinality: Preview & Git Pull",
+        "icon": "$(repo-pull)"
+      },
+      {
+        "command": "ordinality.gitPush",
+        "title": "Ordinality: Preview & Git Push",
+        "icon": "$(repo-push)"
+      },
+      {
+        "command": "ordinality.gitColocate",
+        "title": "Ordinality: Git Colocate",
+        "icon": "$(link)"
+      },
+      {
+        "command": "ordinality.merge",
+        "title": "Ordinality: Preview & Merge Revisions",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "ordinality.split",
+        "title": "Ordinality: Preview & Split Revision",
+        "icon": "$(split-horizontal)"
+      },
+      {
+        "command": "ordinality.revert",
+        "title": "Ordinality: Preview & Revert Revision",
+        "icon": "$(history)"
+      },
+      {
+        "command": "ordinality.clean",
+        "title": "Ordinality: Preview & Clean Untracked Files",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "ordinality.agentReview",
+        "title": "Ordinality: Agent Review",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "ordinality.agentCheckpoint",
+        "title": "Ordinality: Agent Checkpoint (List / Create)",
+        "icon": "$(bookmark)"
+      },
+      {
+        "command": "ordinality.agentRollback",
+        "title": "Ordinality: Preview & Agent Rollback",
+        "icon": "$(debug-step-back)"
+      },
+      {
+        "command": "ordinality.resolveConflictSide",
+        "title": "Ordinality: Resolve Conflict Side"
       }
     ],
     "menus": {
@@ -226,6 +302,10 @@
         },
         {
           "command": "ordinality.openRevisionFileDiff",
+          "when": "false"
+        },
+        {
+          "command": "ordinality.resolveConflictSide",
           "when": "false"
         }
       ],
@@ -284,6 +364,51 @@
           "command": "ordinality.abandon",
           "when": "scmProvider == ordinality",
           "group": "2_history@6"
+        },
+        {
+          "command": "ordinality.merge",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@7"
+        },
+        {
+          "command": "ordinality.split",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@8"
+        },
+        {
+          "command": "ordinality.revert",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@9"
+        },
+        {
+          "command": "ordinality.clean",
+          "when": "scmProvider == ordinality",
+          "group": "2_history@10"
+        },
+        {
+          "command": "ordinality.gitSync",
+          "when": "scmProvider == ordinality",
+          "group": "3_git@1"
+        },
+        {
+          "command": "ordinality.gitFetch",
+          "when": "scmProvider == ordinality",
+          "group": "3_git@2"
+        },
+        {
+          "command": "ordinality.gitPull",
+          "when": "scmProvider == ordinality",
+          "group": "3_git@3"
+        },
+        {
+          "command": "ordinality.gitPush",
+          "when": "scmProvider == ordinality",
+          "group": "3_git@4"
+        },
+        {
+          "command": "ordinality.gitColocate",
+          "when": "scmProvider == ordinality",
+          "group": "3_git@5"
         }
       ],
       "scm/resourceState/context": [
@@ -400,7 +525,7 @@
     "compile": "tsc -p ./",
     "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js",
+    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

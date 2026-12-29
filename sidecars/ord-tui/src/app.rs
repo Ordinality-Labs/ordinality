@@ -13,6 +13,7 @@ use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
     ProofShowData, RehearsePlanData, ResolveListData, StatusData, VerifyData,
 };
+use crate::model_ext::{OpLogData, OpShowData};
 use crate::worker::{RequestId, RequestKind, WorkerHandle};
 
 /// Debounce window for selection-triggered fetches in `Tab::Blame` and `Tab::Agents`.
@@ -29,10 +30,11 @@ pub enum Tab {
     Conflicts,
     Agents,
     ProofAndWaves,
+    OpLog,
 }
 
 impl Tab {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Status,
         Self::Log,
         Self::Diff,
@@ -41,6 +43,7 @@ impl Tab {
         Self::Conflicts,
         Self::Agents,
         Self::ProofAndWaves,
+        Self::OpLog,
     ];
 
     pub const fn title(self) -> &'static str {
@@ -53,6 +56,7 @@ impl Tab {
             Self::Conflicts => "6:Conflicts",
             Self::Agents => "7:Agents",
             Self::ProofAndWaves => "8:Proof/Waves",
+            Self::OpLog => "9:OpLog",
         }
     }
 
@@ -67,6 +71,7 @@ impl Tab {
             Self::Conflicts => "6:Conf",
             Self::Agents => "7:Agents",
             Self::ProofAndWaves => "8:Proof",
+            Self::OpLog => "9:Op",
         }
     }
 
@@ -80,6 +85,7 @@ impl Tab {
             Self::Conflicts => 5,
             Self::Agents => 6,
             Self::ProofAndWaves => 7,
+            Self::OpLog => 8,
         }
     }
 
@@ -153,11 +159,11 @@ pub struct App {
     pub show_help: bool,
     pub banner: Option<Banner>,
     pub fatal_error_locked: bool,
-    pub loaded_tabs: [bool; 8],
-    pub pane_error_counts: [usize; 8],
+    pub loaded_tabs: [bool; 9],
+    pub pane_error_counts: [usize; 9],
 
-    pub tab_states: [TabLoadState; 8],
-    pub tab_filters: [String; 8],
+    pub tab_states: [TabLoadState; 9],
+    pub tab_filters: [String; 9],
     pub filter_editing: bool,
     pub viewport_height: Cell<u16>,
 
@@ -204,12 +210,19 @@ pub struct App {
     pub proof_scroll: u16,
     pub waves_scroll: u16,
 
+    pub op_log: OpLogData,
+    pub op_log_selected: usize,
+    pub op_detail: Option<OpShowData>,
+    pub op_detail_scroll: u16,
+
     pub(crate) worker: WorkerHandle,
     pub(crate) next_request_id: RequestId,
     pub(crate) in_flight: HashSet<RequestId>,
-    pub(crate) latest_tab_req: [Option<RequestId>; 8],
+    pub(crate) latest_tab_req: [Option<RequestId>; 9],
     pub(crate) latest_blame_req: Option<RequestId>,
     pub(crate) latest_agent_detail_req: Option<RequestId>,
+    pub(crate) latest_op_detail_req: Option<RequestId>,
+    pub(crate) latest_git_remote_req: Option<RequestId>,
     pub(crate) latest_verify_req: Option<RequestId>,
     pub(crate) latest_proof_show_req: Option<RequestId>,
     pub(crate) latest_rehearse_req: Option<RequestId>,
@@ -249,9 +262,9 @@ impl App {
             show_help: false,
             banner: None,
             fatal_error_locked: false,
-            loaded_tabs: [false; 8],
-            pane_error_counts: [0; 8],
-            tab_states: [TabLoadState::Unloaded; 8],
+            loaded_tabs: [false; 9],
+            pane_error_counts: [0; 9],
+            tab_states: [TabLoadState::Unloaded; 9],
             tab_filters: std::array::from_fn(|_| String::new()),
             filter_editing: false,
             viewport_height: Cell::new(20),
@@ -290,12 +303,18 @@ impl App {
             rehearse_error: None,
             proof_scroll: 0,
             waves_scroll: 0,
+            op_log: OpLogData::default(),
+            op_log_selected: 0,
+            op_detail: None,
+            op_detail_scroll: 0,
             worker,
             next_request_id: 1,
             in_flight: HashSet::new(),
-            latest_tab_req: [None; 8],
+            latest_tab_req: [None; 9],
             latest_blame_req: None,
             latest_agent_detail_req: None,
+            latest_op_detail_req: None,
+            latest_git_remote_req: None,
             latest_verify_req: None,
             latest_proof_show_req: None,
             latest_rehearse_req: None,
@@ -448,7 +467,7 @@ impl App {
     /// Marks all tabs as `Dirty`.
     pub fn mark_all_tabs_dirty(&mut self) {
         self.tab_states.fill(TabLoadState::Dirty);
-        self.loaded_tabs = [false; 8];
+        self.loaded_tabs = [false; 9];
     }
 
     /// Marks all tabs dirty and refreshes only the currently active tab in the background.
@@ -456,7 +475,7 @@ impl App {
     pub fn invalidate_and_refresh_active(&mut self) {
         self.banner = None;
         self.fatal_error_locked = false;
-        self.pane_error_counts = [0; 8];
+        self.pane_error_counts = [0; 9];
         self.mark_all_tabs_dirty();
         self.refresh_tab(self.active_tab);
     }
@@ -535,6 +554,7 @@ impl App {
             match key.code {
                 KeyCode::Char('d') | KeyCode::Char('D') => self.half_page_down(),
                 KeyCode::Char('u') | KeyCode::Char('U') => self.half_page_up(),
+                KeyCode::Char('x') | KeyCode::Char('X') => self.cancel_git_remote(),
                 _ => {}
             }
             return;
@@ -582,6 +602,8 @@ impl App {
             KeyCode::Char('6') => self.select_tab(Tab::Conflicts),
             KeyCode::Char('7') => self.select_tab(Tab::Agents),
             KeyCode::Char('8') => self.select_tab(Tab::ProofAndWaves),
+            KeyCode::Char('9') => self.select_tab(Tab::OpLog),
+            KeyCode::Char('y') => self.open_git_menu(),
             KeyCode::Down | KeyCode::Char('j') => self.move_down(),
             KeyCode::Up | KeyCode::Char('k') => self.move_up(),
             KeyCode::Char('g') => self.jump_top(),
@@ -628,6 +650,24 @@ impl App {
             }
             KeyCode::Char('m') if self.active_tab == Tab::Conflicts => {
                 self.preview_resolve_mark_resolved();
+            }
+            KeyCode::Char('z') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_stash_menu();
+            }
+            KeyCode::Char('M') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_merge_prompt();
+            }
+            KeyCode::Char('P') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.open_split_prompt();
+            }
+            KeyCode::Char('v') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
+                self.preview_revert_selected();
+            }
+            KeyCode::Char('X') if self.active_tab == Tab::Status => {
+                self.preview_clean();
+            }
+            KeyCode::Char('R') if self.active_tab == Tab::OpLog => {
+                self.preview_op_restore_selected();
             }
             _ => {}
         }
