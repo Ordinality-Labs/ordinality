@@ -81,13 +81,16 @@ fn shallow_top_level_help_has_no_subcommands_and_matches_full_cli() {
         );
     }
 
-    let full_help = parse_cli_from(&os_args(&["ord", "--help"])).unwrap_err();
+    let mut full_all = super::build_all_cli_command();
+    let expected_all = full_all
+        .try_get_matches_from_mut(["ord", "--help"])
+        .unwrap_err();
     let help_all = parse_cli_from(&os_args(&["ord", "help", "--all"])).unwrap_err();
     assert_eq!(help_all.exit_code(), 0);
     assert_eq!(
         help_all.render().to_string(),
-        full_help.render().to_string(),
-        "expected `ord help --all` to match `ord --help`"
+        expected_all.render().to_string(),
+        "expected `ord help --all` to match `build_all_cli_command()`"
     );
 
     let short_help = parse_cli_from(&os_args(&["ord", "-h"])).unwrap_err();

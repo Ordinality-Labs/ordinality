@@ -45,7 +45,7 @@ use serde_json::Value;
 
 use crate::json_util::{count_u64, shape};
 use crate::portable_inventory_guard::{
-    check_export_inventory_value_budget, precheck_export_inventory_budget, InventoryBudgetPrecheck,
+    check_export_inventory_value_budget, precheck_export_inventory_budget,
 };
 use crate::strict_json::{exact_keys, lowercase_hex_field, parse_strict_json};
 use crate::AdapterError;
@@ -1096,10 +1096,10 @@ pub fn parse_inventory_contract(
     bytes: &[u8],
     expected: &PortableInventoryExpectation<'_>,
 ) -> Result<PortableInventoryContract, AdapterError> {
-    let (value, overlimit_export) = match precheck_export_inventory_budget(bytes, expected.purpose)?
-    {
-        InventoryBudgetPrecheck::Overlimit { header_root } => (header_root, true),
-        InventoryBudgetPrecheck::Continue => (json_root(bytes, "inventory contract")?, false),
+    let precheck = precheck_export_inventory_budget(bytes, expected.purpose)?;
+    let (value, fast_reject) = match precheck.into_header_and_rejection() {
+        Some((header_root, error)) => (header_root, Some(error)),
+        None => (json_root(bytes, "inventory contract")?, None),
     };
     exact_keys(
         &value,
@@ -1147,8 +1147,8 @@ pub fn parse_inventory_contract(
             "inventory revision pin mismatch",
         ));
     }
-    if overlimit_export {
-        return Err(shape("proofs", "export inventory exceeds fixture budget"));
+    if let Some(error) = fast_reject {
+        return Err(error);
     }
     let proof_values = value
         .get("proofs")

@@ -38,10 +38,19 @@ class CiScopeWorkerPlanMixin:
         plan = graph_mod.compute_worker_plan(ROOT, raw_paths)
         lines.append(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")
         if not plan.fail_closed:
-            clippy_no_default = graph_mod.classify_no_default_clippy(
-                ROOT, raw_paths, graph=graph
-            )
+            if plan.run_clippy and plan.compile_paths:
+                clippy_lanes = graph_mod._classify_lanes_for_graph(
+                    graph, list(plan.compile_paths), ("fault", "no_default_clippy")
+                )
+                clippy_fault = clippy_lanes["fault"]
+                clippy_no_default = clippy_lanes["no_default_clippy"]
+            else:
+                clippy_fault = False
+                clippy_no_default = False
+            lines.append(f"RUN_CLIPPY={'1' if plan.run_clippy else '0'}")
+            lines.append(f"CLIPPY_FAULT={'1' if clippy_fault else '0'}")
             lines.append(f"CLIPPY_NO_DEFAULT={'1' if clippy_no_default else '0'}")
+            lines.extend(f"CLIPPY_CRATE={crate}" for crate in plan.clippy_crates)
             lines.extend(f"CRATE={crate}" for crate in plan.crates)
             lines.extend(f"EXISTING={item}" for item in plan.existing_files)
             lines.extend(f"WILDCARD={item}" for item in plan.wildcard_files)
@@ -126,7 +135,7 @@ class CiScopeWorkerPlanMixin:
                 self.assertEqual([ln for ln in fc_lines if ln.startswith("WILDCARD=")], [])
 
     def test_worker_plan_single_crate_fixtures_and_non_rust_files(self) -> None:
-        # 1. docs/onramp/format.md and docs/onramp/schemas/* scope to pqvcs-sign (no_default=true only, FAIL_CLOSED=0).
+        # 1. docs/onramp/format.md and docs/onramp/schemas/* scope to pqvcs-sign (no_default=true only, FAIL_CLOSED=0, runtime-only RUN_CLIPPY=0).
         for onramp_path in (
             "docs/onramp/format.md",
             "docs/onramp/schemas/tlog-proof-v1.schema.json",
@@ -138,7 +147,10 @@ class CiScopeWorkerPlanMixin:
                 self.assertIn("e5=false", format_lines)
                 self.assertIn("doctest=false", format_lines)
                 self.assertIn("FAIL_CLOSED=0", format_lines)
-                self.assertIn("CLIPPY_NO_DEFAULT=1", format_lines)
+                self.assertIn("RUN_CLIPPY=0", format_lines)
+                self.assertIn("CLIPPY_FAULT=0", format_lines)
+                self.assertIn("CLIPPY_NO_DEFAULT=0", format_lines)
+                self.assertEqual([ln for ln in format_lines if ln.startswith("CLIPPY_CRATE=")], [])
                 self.assertEqual(
                     [ln for ln in format_lines if ln.startswith("CRATE=")],
                     ["CRATE=pqvcs-sign"],
@@ -184,7 +196,7 @@ class CiScopeWorkerPlanMixin:
                     ["CRATE=pqvcs-bench"],
                 )
 
-        # 2. artifacts/*/*.schema.json scopes to pqvcs-evidence-gate-adapter (all secondary lanes false, FAIL_CLOSED=0).
+        # 2. artifacts/*/*.schema.json runtime-only schema scopes to pqvcs-evidence-gate-adapter with RUN_CLIPPY=0.
         schema_path = "artifacts/m5-handoff/m5-handoff-packet.schema.json"
         schema_lines = self._run_worker_plan(f"{schema_path}\n")
         self.assertIn("fault=false", schema_lines)
@@ -192,7 +204,10 @@ class CiScopeWorkerPlanMixin:
         self.assertIn("e5=false", schema_lines)
         self.assertIn("doctest=false", schema_lines)
         self.assertIn("FAIL_CLOSED=0", schema_lines)
+        self.assertIn("RUN_CLIPPY=0", schema_lines)
+        self.assertIn("CLIPPY_FAULT=0", schema_lines)
         self.assertIn("CLIPPY_NO_DEFAULT=0", schema_lines)
+        self.assertEqual([ln for ln in schema_lines if ln.startswith("CLIPPY_CRATE=")], [])
         self.assertEqual(
             [ln for ln in schema_lines if ln.startswith("CRATE=")],
             ["CRATE=pqvcs-evidence-gate-adapter"],
@@ -246,6 +261,9 @@ class CiScopeWorkerPlanMixin:
             "actions/configure-windows-lld-link/action.yml",
             "scripts/check_fmt.py",
             "scripts/test_check_fmt.py",
+            "scripts/check-feature-parity.py",
+            "scripts/check_feature_parity.py",
+            "scripts/test_check_feature_parity.py",
             "scripts/prune-target-cache.py",
             "scripts/prune_target_cache.py",
             "scripts/prune_target_cache_units.py",
@@ -332,7 +350,7 @@ class CiScopeWorkerPlanMixin:
             if graph._matches_any(p, graph.NON_SECONDARY_CI_CONFIG_PATTERNS)
             and not graph._matches_any(p, graph.WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS)
         )
-        self.assertEqual(len(expected_ci_only_paths), 25)
+        self.assertEqual(len(expected_ci_only_paths), 20)
 
         actual_local_rust_false_ci_paths: list[str] = []
         for path in tracked_non_crate:
@@ -348,7 +366,7 @@ class CiScopeWorkerPlanMixin:
             "must match NON_SECONDARY_CI_CONFIG_PATTERNS minus WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS",
         )
 
-        # Verify standalone and mixed classification for all 25 CI-only files and .gitattributes.
+        # Verify standalone and mixed classification for all 20 CI-only files and .gitattributes.
         gitattr_out = self.run_classify_stdin(".gitattributes\n", mode="check", include_metadata=True, use_subprocess=True)
         self.assertEqual(
             (gitattr_out["rust"], gitattr_out["local_rust"], gitattr_out["local_rust_workspace"]),
@@ -535,3 +553,58 @@ class CiScopeWorkerPlanMixin:
                     f"{path}\n", mode="check", include_metadata=True
                 )
                 self.assertEqual(out["verify_proof_action"], exp_verify)
+
+    def test_worker_plan_splits_compile_embedded_from_runtime_fixtures(self) -> None:
+        # 1. All 5 include_str!-embedded fixtures emit RUN_CLIPPY=1 and matching CLIPPY_CRATE=.
+        for path, expected_crate in (
+            ("docs/m4/operations-guide.md", "pqvcs-server-hosted-lifecycle"),
+            ("artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json", "pqvcs-evidence-gate-adapter"),
+            ("artifacts/final-unresolved-items-register/final-unresolved-items-packet.schema.json", "pqvcs-evidence-gate-adapter"),
+            ("artifacts/public-release-gate/public-release-packet.schema.json", "pqvcs-evidence-gate-adapter"),
+            ("artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json", "pqvcs-evidence-gate-adapter"),
+        ):
+            with self.subTest(embedded_fixture=path):
+                lines = self._run_worker_plan(f"{path}\n")
+                self.assertIn("FAIL_CLOSED=0", lines)
+                self.assertIn("RUN_CLIPPY=1", lines)
+                self.assertIn("CLIPPY_FAULT=0", lines)
+                self.assertIn("CLIPPY_NO_DEFAULT=0", lines)
+                self.assertEqual([ln for ln in lines if ln.startswith("CLIPPY_CRATE=")], [f"CLIPPY_CRATE={expected_crate}"])
+                self.assertEqual([ln for ln in lines if ln.startswith("CRATE=")], [f"CRATE={expected_crate}"])
+
+        # 2. Runtime-only fixtures emit RUN_CLIPPY=0, CLIPPY_FAULT=0, CLIPPY_NO_DEFAULT=0, no CLIPPY_CRATE=, but keep CRATE=.
+        for path, expected_crates in (
+            ("docs/m9/schemas/log-v1.schema.json", ["CRATE=pqvcs-cli"]),
+            ("docs/format-spec/01-encoding.md", ["CRATE=pqvcs-kernel"]),
+            ("docs/m2/format.md", ["CRATE=pqvcs-kernel"]),
+            ("docs/m3/format.md", ["CRATE=pqvcs-kernel"]),
+            ("docs/m7/wire-vectors/manifest.json", ["CRATE=pqvcs-server-proofs-witness", "CRATE=pqvcs-wire-proofs"]),
+            ("artifacts/evidence-gate/platform-artifact.schema.json", ["CRATE=pqvcs-evidence-gate-adapter"]),
+        ):
+            with self.subTest(runtime_fixture=path):
+                lines = self._run_worker_plan(f"{path}\n")
+                self.assertIn("FAIL_CLOSED=0", lines)
+                self.assertIn("RUN_CLIPPY=0", lines)
+                self.assertIn("CLIPPY_FAULT=0", lines)
+                self.assertIn("CLIPPY_NO_DEFAULT=0", lines)
+                self.assertEqual([ln for ln in lines if ln.startswith("CLIPPY_CRATE=")], [])
+                self.assertEqual([ln for ln in lines if ln.startswith("CRATE=")], expected_crates)
+
+        # 3. Mixed runtime-only fixture + compile-affecting .rs scopes Clippy only to the .rs crate.
+        mixed = self._run_worker_plan("docs/m9/schemas/log-v1.schema.json\ncrates/pqvcs-server-ops/src/lib.rs\n")
+        self.assertIn("FAIL_CLOSED=0", mixed)
+        self.assertIn("fault=true", mixed)
+        self.assertIn("RUN_CLIPPY=1", mixed)
+        self.assertIn("CLIPPY_FAULT=0", mixed)
+        self.assertIn("CLIPPY_NO_DEFAULT=0", mixed)
+        self.assertEqual([ln for ln in mixed if ln.startswith("CLIPPY_CRATE=")], ["CLIPPY_CRATE=pqvcs-server-ops"])
+        self.assertEqual([ln for ln in mixed if ln.startswith("CRATE=")], ["CRATE=pqvcs-cli", "CRATE=pqvcs-server-ops"])
+
+        # 4. docs/m7/wire-vectors/README.md is pure documentation with no crates and RUN_CLIPPY=0.
+        readme_lines = self._run_worker_plan("docs/m7/wire-vectors/README.md\n")
+        self.assertIn("FAIL_CLOSED=0", readme_lines)
+        self.assertIn("RUN_CLIPPY=0", readme_lines)
+        self.assertIn("CLIPPY_FAULT=0", readme_lines)
+        self.assertIn("CLIPPY_NO_DEFAULT=0", readme_lines)
+        self.assertEqual([ln for ln in readme_lines if ln.startswith("CLIPPY_CRATE=")], [])
+        self.assertEqual([ln for ln in readme_lines if ln.startswith("CRATE=")], [])

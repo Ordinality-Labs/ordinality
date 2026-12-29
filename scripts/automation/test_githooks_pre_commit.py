@@ -951,6 +951,40 @@ class PreCommitHooksTest(
         self.assertTrue(any(line.replace("\\", "/").endswith("/infra/pulumi|run typecheck") for line in npm_lines))
         self.assertTrue(any(line.replace("\\", "/").endswith("/infra/pulumi/policy|run build") for line in npm_lines))
 
+    def test_pre_commit_skips_clippy_for_runtime_fixtures_and_runs_for_embedded(self):
+        self.init_hook_repo()
+        write_text(self.repo / "crates" / "pqvcs-server-hosted-lifecycle" / "Cargo.toml", '[package]\nname = "pqvcs-server-hosted-lifecycle"\nversion = "0.1.0"\nedition = "2021"\n')
+        write_text(self.repo / "crates" / "pqvcs-cli" / "Cargo.toml", '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition = "2021"\n')
+        git(self.repo, "add", "crates")
+        git(self.repo, "commit", "-m", "add fixture target crates")
+        bin_dir = self.make_cargo_stubs()
+        write_executable(bin_dir / "rustfmt", "#!/bin/sh\nexit 0\n")
+        cargo_log = self.tmp_root / "fixture_pre_commit_cargo.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+
+        # 1. Runtime-only fixture skips cargo clippy.
+        write_text(self.repo / "docs" / "m9" / "schemas" / "log-v1.schema.json", '{"title": "v1"}\n')
+        git(self.repo, "add", "docs/m9/schemas/log-v1.schema.json")
+        res_runtime = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_runtime.returncode, 0, res_runtime.stdout + res_runtime.stderr)
+        self.assertFalse(cargo_log.exists(), cargo_log.read_text(encoding="utf-8") if cargo_log.exists() else "")
+
+        # 2. Pure-doc wire-vectors README invokes no Cargo.
+        git(self.repo, "reset", "--quiet", "HEAD", "--", "docs/m9/schemas/log-v1.schema.json")
+        write_text(self.repo / "docs" / "m7" / "wire-vectors" / "README.md", "# vectors\n")
+        git(self.repo, "add", "docs/m7/wire-vectors/README.md")
+        res_readme = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_readme.returncode, 0, res_readme.stdout + res_readme.stderr)
+        self.assertFalse(cargo_log.exists())
+
+        # 3. Compile-embedded docs/m4/operations-guide.md runs cargo clippy on pqvcs-server-hosted-lifecycle.
+        git(self.repo, "reset", "--quiet", "HEAD", "--", "docs/m7/wire-vectors/README.md")
+        write_text(self.repo / "docs" / "m4" / "operations-guide.md", "# ops guide\n")
+        git(self.repo, "add", "docs/m4/operations-guide.md")
+        res_embedded = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_embedded.returncode, 0, res_embedded.stdout + res_embedded.stderr)
+        self.assertIn("clippy --locked -p pqvcs-server-hosted-lifecycle --lib --bins --tests --examples -- -D warnings", cargo_log.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
