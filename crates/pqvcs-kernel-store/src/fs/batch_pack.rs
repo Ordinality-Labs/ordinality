@@ -98,6 +98,13 @@ pub(super) fn ensure_pack_writer(
     if state.pack_writer.is_some() {
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    let mut writer = StreamingPackWriter::new_deferred_dir_sync(
+        store.packs_dir(),
+        store.alg(),
+        &mut state.created_parents,
+    )?;
+    #[cfg(not(target_os = "linux"))]
     let mut writer = StreamingPackWriter::new(store.packs_dir(), store.alg())?;
 
     let mut preserved = Vec::new();
@@ -169,6 +176,7 @@ pub(super) fn ensure_pack_writer(
 }
 
 /// Publishes `writer` (`.pack` before `.idx`) and notifies `PackCache`.
+#[cfg(not(target_os = "linux"))]
 pub(super) fn publish_pack_writer(
     store: &FsStore,
     writer: Option<StreamingPackWriter>,
