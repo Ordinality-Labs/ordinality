@@ -12,7 +12,7 @@ use std::fmt;
 
 use pqvcs_server_error::error::{ErrorClass, StorageFailure};
 use pqvcs_server_foundation::storage::{
-    PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
+    BoundedReadError, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
 };
 use pqvcs_server_ops_core::group_boundary::Tuple;
 
@@ -233,6 +233,17 @@ impl<S: StorageFs + ?Sized> StorageFs for ReadOnlyStorage<'_, S> {
         buf: &mut [u8],
     ) -> Result<usize, StorageFailure> {
         self.inner.read_at(path, offset, buf)
+    }
+
+    fn read_object_bounded(
+        &mut self,
+        path: &StoragePath,
+        start_offset: u64,
+        max_bytes: usize,
+        stop_at_limit: bool,
+    ) -> Result<Vec<u8>, BoundedReadError> {
+        self.inner
+            .read_object_bounded(path, start_offset, max_bytes, stop_at_limit)
     }
 
     fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
