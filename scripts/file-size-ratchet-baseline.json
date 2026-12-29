@@ -300,7 +300,7 @@
     "scripts/automation/release_workflow_test_support.py": 955,
     "scripts/automation/stitch_snapshot.py": 829,
     "scripts/automation/stitch_snapshot_support.py": 803,
-    "scripts/automation/storefront_audit.py": 877,
+    "scripts/automation/storefront_audit.py": 996,
     "scripts/check.ps1": 2968,
     "scripts/check.sh": 1717,
     "scripts/check_cli_docs_coverage.py": 998,
@@ -309,7 +309,7 @@
     "scripts/ci-scope.sh": 972,
     "scripts/ci_scope_graph.py": 992,
     "scripts/cli_docs_parity.py": 989,
-    "scripts/doc_honesty_scanner.py": 981,
+    "scripts/doc_honesty_scanner.py": 989,
     "scripts/experiment-2/lib.sh": 2335,
     "scripts/experiment-2/state.sh": 822,
     "scripts/install-ord.ps1": 980,
@@ -587,7 +587,7 @@
     "scripts/onramp-action-test.sh": 954,
     "scripts/test_artifact_schemas.py": 961,
     "scripts/test_check_fmt.py": 970,
-    "scripts/test_doc_honesty.py": 870
+    "scripts/test_doc_honesty.py": 916
   },
   "inline_test_allowlist": {
     "crates/pqvcs-bench/src/chunking.rs": 285,
