@@ -182,7 +182,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             text,
         )
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $prCorePackages + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             text,
         )
         self.assertIn(
@@ -199,7 +199,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         )
         self.assertIn('} elseif ($CiLane -eq "E5") {', text)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $e5Packages + @("-p", "pqvcs-cli", "--lib", "--tests", "--bin", "ord") + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("-p", "pqvcs-cli", "--lib", "--tests", "--bin", "ord") + $featureArgs)',
             text,
         )
         self.assertIn(
@@ -398,7 +398,12 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
+        self.assertIn("--lib", invocations[0])
+        self.assertIn("--tests", invocations[0])
+        self.assertIn("ord", invocations[0])
+        self.assertIn("pqvcs-sign", invocations[0])
+        self.assertNotIn("pqvcs-hosted-service", invocations[0])
         self.assertEqual(invocations[1][:2], ["nextest", "list"])
         self.assertIn("not test(/prop_/)", invocations[1])
 

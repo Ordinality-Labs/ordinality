@@ -145,6 +145,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/codeql/codeql-config.yml": ("test_ci_scope_workflows",),
     ".github/workflows/check.yml": (
         "test_aws_lc_prefix",
+        "test_check_archive_bin_allowlist",
         "test_ci_scope_action_cold",
         "test_ci_scope_push_doctest",
         "test_ci_scope_secondary_lanes",
