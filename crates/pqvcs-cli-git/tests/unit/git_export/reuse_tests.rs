@@ -1,10 +1,12 @@
 use std::fs;
 
+#[cfg(unix)]
+use super::TreeEntry;
 use super::{
     blob, config, convert, entry, export, get, git_hex, init_view, load, loose_object_exists,
     mapping, observe, parse_commit_body, take_export_git_tree_reads, tree, tree_body,
     AttributeScratch, AttributesLoader, CliError, EntryKind, Exporter, FilterState, GitId,
-    GitObjectType, GitTreeEntry, HashMap, Objects, Scratch, TreeEntry, View, FORMAT,
+    GitObjectType, GitTreeEntry, HashMap, Objects, Scratch, View, FORMAT,
 };
 
 #[test]

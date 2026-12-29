@@ -1,6 +1,8 @@
+#[cfg(unix)]
+use super::Path;
 use super::{
     fs, init_repos, isolate_git_env, parse_cache, read, read_cache, read_cache_valid, render_cache,
-    sample_cache, write_cache, CandidateFile, EnvGuard, FileKey, Git, Path, PathBuf, TestDir,
+    sample_cache, write_cache, CandidateFile, EnvGuard, FileKey, Git, PathBuf, TestDir,
 };
 
 #[test]

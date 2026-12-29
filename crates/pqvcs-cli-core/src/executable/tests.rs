@@ -1,5 +1,7 @@
+#[cfg(not(windows))]
+use super::find_on_path;
 use super::{
-    command_for_script, find_on_path, find_powershell, fs, io, is_bare_program, parse_pathext,
+    command_for_script, find_powershell, fs, io, is_bare_program, parse_pathext,
     powershell_command, resolve_executable, shell_command, windows_candidate_paths,
     windows_shell_command, OsStr, Path, PathBuf,
 };

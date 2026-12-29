@@ -1,8 +1,8 @@
 use super::{
     build_scoped_command, build_shallow_top_level_command, is_top_level_help_request,
     match_fast_path, parse_cli_from, scan_stage_one, top_level_help, validate_cli, ClapCommand,
-    Cli, Command, FastPath, KeyArgs, KeyBaseArgs, KeyChild, KeyDispatch, OsStr, OsString,
-    StageOneMatch, TopCommand,
+    Cli, Command, FastPath, KeyArgs, KeyBaseArgs, KeyChild, KeyDispatch, OsString, StageOneMatch,
+    TopCommand,
 };
 use clap::Args;
 use clap::CommandFactory;
@@ -405,8 +405,8 @@ fn stage_one_falls_back_for_top_help_version_unknowns_and_separators() {
 #[test]
 fn stage_one_falls_back_on_non_utf8_flag_tokens() {
     use std::os::unix::ffi::OsStrExt;
-    let bad = OsStr::from_bytes(b"--\xff").to_os_string();
-    let bad_val = OsStr::from_bytes(b"\xff").to_os_string();
+    let bad = std::ffi::OsStr::from_bytes(b"--\xff").to_os_string();
+    let bad_val = std::ffi::OsStr::from_bytes(b"\xff").to_os_string();
 
     assert_eq!(
         scan_stage_one(&[

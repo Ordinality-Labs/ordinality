@@ -172,7 +172,7 @@ fn resolve_executable_root_with(
 
 #[cfg(test)]
 mod tests {
-    use super::{disk_tmp_disabled, is_executable_dir, resolve_executable_root_with, OsStr};
+    use super::{disk_tmp_disabled, resolve_executable_root_with, OsStr};
 
     #[test]
     fn disk_tmp_disabled_parses_opt_out_values() {
@@ -223,8 +223,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn is_executable_dir_probes_execution_cleans_up_and_rejects_unwritable_dirs() {
+        use super::is_executable_dir;
         use std::os::unix::fs::PermissionsExt;
-
         let base = std::env::temp_dir().join(format!("ord-test-exec-probe-{}", std::process::id()));
         let candidate = base.join("exec-sim");
         let missing = base.join("does-not-exist");
@@ -285,7 +285,7 @@ mod tests {
         let root = super::executable_root();
         if super::disk_tmp_requested() {
             assert_eq!(root, std::env::temp_dir());
-        } else if is_executable_dir(super::Path::new(super::DEV_SHM)) {
+        } else if super::is_executable_dir(super::Path::new(super::DEV_SHM)) {
             assert_eq!(root, super::Path::new(super::DEV_SHM));
         } else {
             assert_eq!(root, std::env::temp_dir());
