@@ -1,7 +1,9 @@
 //! Binary serialization and deserialization for `.ord/git/ref-state-cache`.
 
+use std::collections::BTreeMap;
+
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_kernel::git::ObjectFormat;
+use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 
 use super::{PlatformIdentity, RefStateCache, StatFingerprint, CACHE_MAGIC, MAX_CACHED_REF_DIRS};
@@ -37,6 +39,12 @@ pub(super) fn encode_cache(repo: &Repo, cache: &RefStateCache) -> Vec<u8> {
     for (rel_path, stat) in &cache.dirs {
         push_bytes(&mut buf, rel_path);
         push_opt_stat(&mut buf, stat.as_ref());
+    }
+    let tag_count = u32::try_from(cache.raw_tag_oids.len()).unwrap_or(u32::MAX);
+    buf.extend_from_slice(&tag_count.to_le_bytes());
+    for (name, id) in &cache.raw_tag_oids {
+        push_bytes(&mut buf, name);
+        buf.extend_from_slice(id.bytes());
     }
     let digest = repo.config().hash.digest(&buf);
     buf.extend_from_slice(&digest);
@@ -92,6 +100,29 @@ pub(super) fn decode_cache(repo: &Repo, bytes: &[u8]) -> Option<RefStateCache> {
         let stat = take_opt_stat(&mut cur)?;
         dirs.push((rel_path, stat));
     }
+    let tag_count = usize::try_from(take_u32(&mut cur)?).ok()?;
+    let oid_len = object_format.digest_len();
+    let min_tag_entry_bytes = 4usize.saturating_add(oid_len);
+    if tag_count
+        .checked_mul(min_tag_entry_bytes)
+        .is_none_or(|min_bytes| min_bytes > cur.len())
+    {
+        return None;
+    }
+    let mut raw_tag_oids = BTreeMap::new();
+    for _ in 0..tag_count {
+        let name = take_len_bytes(&mut cur)?;
+        if name.is_empty()
+            || raw_tag_oids
+                .last_key_value()
+                .is_some_and(|(prev, _)| &name <= prev)
+        {
+            return None;
+        }
+        let oid_bytes = take_bytes(&mut cur, oid_len)?;
+        let id = GitId::new(object_format, oid_bytes).ok()?;
+        raw_tag_oids.insert(name, id);
+    }
     if !cur.is_empty() {
         return None;
     }
@@ -107,6 +138,7 @@ pub(super) fn decode_cache(repo: &Repo, bytes: &[u8]) -> Option<RefStateCache> {
         active_loose_ref,
         packed_refs,
         dirs,
+        raw_tag_oids,
     })
 }
 
