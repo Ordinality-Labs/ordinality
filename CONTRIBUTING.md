@@ -156,6 +156,7 @@ python3 scripts/check-cli-mldsa-cfg.py
 python3 scripts/check-no-path-attrs.py
 python3 scripts/check-wildcard-reexports.py
 python3 scripts/check-archive-bin-allowlist.py
+python3 scripts/check-feature-parity.py
 python3 scripts/check-file-size-ratchet.py --check-slack
 python3 scripts/check-visibility-ratchet.py
 python3 scripts/check-cli-docs-coverage.py
