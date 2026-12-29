@@ -5,14 +5,14 @@ use std::fmt::Write as _;
 
 use super::{
     render_patches_styled_with_options, split_patch_lines, strip_single_trailing_cr,
-    tokenize_intraline, PatchLine, PatchRenderMode, PatchRenderOptions, MAX_INTRALINE_LINE_BYTES,
-    MAX_INTRALINE_RUN_LINES, MIN_SIDE_BY_SIDE_WIDTH,
+    tokenize_intraline, PatchLine, PatchRenderMode, PatchRenderOptions, SideBySideOverflow,
+    MAX_INTRALINE_LINE_BYTES, MAX_INTRALINE_RUN_LINES, MIN_SIDE_BY_SIDE_WIDTH,
 };
 use crate::commands::diff_core::FileDiff;
 use crate::display::{display_width, escape, escape_preserving_tabs};
 use crate::term::Style;
 use crate::wc::myers::collect_matches;
-use pqvcs_cli_core::display::truncate_display_width;
+use pqvcs_cli_core::display::{truncate_display_width, wrap_display_width};
 
 /// Fixed tab-stop interval used when expanding horizontal tabs in side-by-side panes.
 const TAB_WIDTH: usize = 4;
@@ -26,6 +26,8 @@ const DIVIDER_EMPTY_RIGHT: &str = " |";
 const DIVIDER_WIDTH: usize = 3;
 /// Minimum usable text columns per pane before falling back to unified layout.
 const MIN_PANE_CONTENT_WIDTH: usize = 8;
+/// Visible single-column overflow indicator appended when `SideBySideOverflow::Truncate` clips a line.
+const OVERFLOW_MARKER: &str = "…";
 
 /// `(start_byte, end_byte, is_emphasized)` slice range within a line body.
 type IntralineRange = (usize, usize, bool);
@@ -77,6 +79,7 @@ pub(super) fn render_patches_side_by_side(
     diffs: &[FileDiff],
     style: Style,
     width: usize,
+    overflow: SideBySideOverflow,
     syntax: bool,
 ) {
     if width < MIN_SIDE_BY_SIDE_WIDTH {
@@ -111,7 +114,7 @@ pub(super) fn render_patches_side_by_side(
             );
             continue;
         };
-        render_single_patch_side_by_side(out, patch, style, geom);
+        render_single_patch_side_by_side(out, patch, style, geom, overflow);
     }
 }
 
@@ -120,6 +123,7 @@ fn render_single_patch_side_by_side(
     patch: &str,
     style: Style,
     geom: PaneGeometry,
+    overflow: SideBySideOverflow,
 ) {
     let mut in_hunk = false;
     let mut old_lineno = 1usize;
@@ -148,7 +152,7 @@ fn render_single_patch_side_by_side(
                 render_header_line(out, line, style);
             }
         } else if line.starts_with("@@ ") {
-            flush_side_run(out, &mut deleted, &mut added, style, geom);
+            flush_side_run(out, &mut deleted, &mut added, style, geom, overflow);
             if let Some((os, _, ns, _)) = parse_hunk_ranges(line) {
                 old_lineno = os;
                 new_lineno = ns;
@@ -165,11 +169,18 @@ fn render_single_patch_side_by_side(
                 last.trailing_markers.push(line);
             } else {
                 let sanitized = expand_tabs(&escape_preserving_tabs(line.as_bytes()));
-                render_marker_row(out, Some(&sanitized), Some(&sanitized), style, geom);
+                render_marker_row(
+                    out,
+                    Some(&sanitized),
+                    Some(&sanitized),
+                    style,
+                    geom,
+                    overflow,
+                );
             }
         } else if let Some(rest) = line.strip_prefix('-') {
             if !added.is_empty() {
-                flush_side_run(out, &mut deleted, &mut added, style, geom);
+                flush_side_run(out, &mut deleted, &mut added, style, geom, overflow);
             }
             let body = strip_single_trailing_cr(rest, has_newline);
             deleted.push(SideLine {
@@ -187,18 +198,18 @@ fn render_single_patch_side_by_side(
             });
             new_lineno = new_lineno.saturating_add(1);
         } else if let Some(rest) = line.strip_prefix(' ') {
-            flush_side_run(out, &mut deleted, &mut added, style, geom);
+            flush_side_run(out, &mut deleted, &mut added, style, geom, overflow);
             let body = strip_single_trailing_cr(rest, has_newline);
             let body = expand_tabs(&escape_preserving_tabs(body.as_bytes()));
-            render_context_row(out, old_lineno, new_lineno, &body, style, geom);
+            render_context_row(out, old_lineno, new_lineno, &body, style, geom, overflow);
             old_lineno = old_lineno.saturating_add(1);
             new_lineno = new_lineno.saturating_add(1);
         } else {
-            flush_side_run(out, &mut deleted, &mut added, style, geom);
+            flush_side_run(out, &mut deleted, &mut added, style, geom, overflow);
             let _ = writeln!(out, "{}", escape(line.as_bytes()));
         }
     }
-    flush_side_run(out, &mut deleted, &mut added, style, geom);
+    flush_side_run(out, &mut deleted, &mut added, style, geom, overflow);
 }
 
 fn render_header_line(out: &mut String, line: &str, style: Style) {
@@ -235,6 +246,7 @@ fn flush_side_run(
     added: &mut Vec<SideLine<'_>>,
     style: Style,
     geom: PaneGeometry,
+    overflow: SideBySideOverflow,
 ) {
     if deleted.is_empty() && added.is_empty() {
         return;
@@ -266,16 +278,19 @@ fn flush_side_run(
                         Some(&new_ranges),
                         style,
                         geom,
+                        overflow,
                     );
                 } else {
-                    render_modified_pair_row(out, old_line, new_line, None, None, style, geom);
+                    render_modified_pair_row(
+                        out, old_line, new_line, None, None, style, geom, overflow,
+                    );
                 }
             }
             (Some(old_line), None) => {
-                render_delete_only_row(out, old_line, style, geom);
+                render_delete_only_row(out, old_line, style, geom, overflow);
             }
             (None, Some(new_line)) => {
-                render_add_only_row(out, new_line, style, geom);
+                render_add_only_row(out, new_line, style, geom, overflow);
             }
             (None, None) => {}
         }
@@ -290,12 +305,38 @@ fn flush_side_run(
             let rm = right_markers
                 .get(m_idx)
                 .map(|m| expand_tabs(&escape_preserving_tabs(m.as_bytes())));
-            render_marker_row(out, lm.as_deref(), rm.as_deref(), style, geom);
+            render_marker_row(out, lm.as_deref(), rm.as_deref(), style, geom, overflow);
         }
     }
 
     deleted.clear();
     added.clear();
+}
+
+/// Truncates `text` to fit within `content_width` columns, reserving 1 column
+/// for [`OVERFLOW_MARKER`] whenever characters are dropped.
+///
+/// Returns `(slice, total_display_width_including_marker, was_truncated)`.
+fn truncate_with_overflow(text: &str, content_width: usize) -> (&str, usize, bool) {
+    let full_width = display_width(text);
+    if full_width <= content_width {
+        return (text, full_width, false);
+    }
+    let (clipped, clipped_w) = truncate_display_width(text, content_width.saturating_sub(1));
+    (clipped, clipped_w.saturating_add(1), true)
+}
+
+/// Wraps `text` into `(chunk, display_width, byte_start, byte_end)` tuples.
+fn wrap_with_offsets(text: &str, content_width: usize) -> Vec<(&str, usize, usize, usize)> {
+    let chunks = wrap_display_width(text, content_width);
+    let mut out = Vec::with_capacity(chunks.len());
+    let mut offset = 0usize;
+    for (chunk, width) in chunks {
+        let end = offset.saturating_add(chunk.len());
+        out.push((chunk, width, offset, end));
+        offset = end;
+    }
+    out
 }
 
 fn render_context_row(
@@ -305,19 +346,55 @@ fn render_context_row(
     body: &str,
     style: Style,
     geom: PaneGeometry,
+    overflow: SideBySideOverflow,
 ) {
-    push_lineno(out, old_lineno, geom.gutter, style);
-    out.push_str("  ");
-    let (clipped, clipped_w) = truncate_display_width(body, geom.content_width);
-    out.push_str(clipped);
-    push_spaces(out, geom.content_width.saturating_sub(clipped_w));
-    out.push_str(&style.dim(DIVIDER));
-    push_lineno(out, new_lineno, geom.gutter, style);
-    out.push_str("  ");
-    out.push_str(clipped);
-    out.push('\n');
+    match overflow {
+        SideBySideOverflow::Wrap => {
+            for (row_idx, (chunk, chunk_w)) in wrap_display_width(body, geom.content_width)
+                .into_iter()
+                .enumerate()
+            {
+                if row_idx == 0 {
+                    push_lineno(out, old_lineno, geom.gutter, style);
+                    out.push_str("  ");
+                } else {
+                    push_spaces(out, geom.gutter.saturating_add(2));
+                }
+                out.push_str(chunk);
+                push_spaces(out, geom.content_width.saturating_sub(chunk_w));
+                out.push_str(&style.dim(DIVIDER));
+                if row_idx == 0 {
+                    push_lineno(out, new_lineno, geom.gutter, style);
+                    out.push_str("  ");
+                } else {
+                    push_spaces(out, geom.gutter.saturating_add(2));
+                }
+                out.push_str(chunk);
+                out.push('\n');
+            }
+        }
+        SideBySideOverflow::Truncate => {
+            push_lineno(out, old_lineno, geom.gutter, style);
+            out.push_str("  ");
+            let (clipped, total_w, truncated) = truncate_with_overflow(body, geom.content_width);
+            out.push_str(clipped);
+            if truncated {
+                out.push_str(&style.dim(OVERFLOW_MARKER));
+            }
+            push_spaces(out, geom.content_width.saturating_sub(total_w));
+            out.push_str(&style.dim(DIVIDER));
+            push_lineno(out, new_lineno, geom.gutter, style);
+            out.push_str("  ");
+            out.push_str(clipped);
+            if truncated {
+                out.push_str(&style.dim(OVERFLOW_MARKER));
+            }
+            out.push('\n');
+        }
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_modified_pair_row(
     out: &mut String,
     old_line: &SideLine<'_>,
@@ -326,33 +403,112 @@ fn render_modified_pair_row(
     new_ranges: Option<&[IntralineRange]>,
     style: Style,
     geom: PaneGeometry,
+    overflow: SideBySideOverflow,
 ) {
-    push_lineno(out, old_line.lineno, geom.gutter, style);
-    out.push(' ');
-    out.push_str(&style.deleted("-"));
-    render_pane_content(
-        out,
-        &old_line.body,
-        old_ranges,
-        geom.content_width,
-        true,
-        |s| style.deleted(s),
-        |s| style.deleted_emphasis(s),
-    );
-    out.push_str(&style.dim(DIVIDER));
-    push_lineno(out, new_line.lineno, geom.gutter, style);
-    out.push(' ');
-    out.push_str(&style.added("+"));
-    render_pane_content(
-        out,
-        &new_line.body,
-        new_ranges,
-        geom.content_width,
-        false,
-        |s| style.added(s),
-        |s| style.added_emphasis(s),
-    );
-    out.push('\n');
+    match overflow {
+        SideBySideOverflow::Wrap => {
+            let left_chunks = wrap_with_offsets(&old_line.body, geom.content_width);
+            let right_chunks = wrap_with_offsets(&new_line.body, geom.content_width);
+            let rows = left_chunks.len().max(right_chunks.len());
+            for row_idx in 0..rows {
+                if let Some(&(chunk, chunk_w, b_start, b_end)) = left_chunks.get(row_idx) {
+                    if row_idx == 0 {
+                        push_lineno(out, old_line.lineno, geom.gutter, style);
+                        out.push(' ');
+                        out.push_str(&style.deleted("-"));
+                    } else {
+                        push_spaces(out, geom.gutter.saturating_add(2));
+                    }
+                    render_pane_content(
+                        out,
+                        chunk,
+                        chunk_w,
+                        b_start,
+                        b_end,
+                        false,
+                        old_ranges,
+                        geom.content_width,
+                        true,
+                        style,
+                        |s| style.deleted(s),
+                        |s| style.deleted_emphasis(s),
+                    );
+                } else {
+                    push_spaces(out, geom.total_pane_width());
+                }
+
+                if let Some(&(chunk, chunk_w, b_start, b_end)) = right_chunks.get(row_idx) {
+                    out.push_str(&style.dim(DIVIDER));
+                    if row_idx == 0 {
+                        push_lineno(out, new_line.lineno, geom.gutter, style);
+                        out.push(' ');
+                        out.push_str(&style.added("+"));
+                    } else {
+                        push_spaces(out, geom.gutter.saturating_add(2));
+                    }
+                    render_pane_content(
+                        out,
+                        chunk,
+                        chunk_w,
+                        b_start,
+                        b_end,
+                        false,
+                        new_ranges,
+                        geom.content_width,
+                        false,
+                        style,
+                        |s| style.added(s),
+                        |s| style.added_emphasis(s),
+                    );
+                } else {
+                    out.push_str(&style.dim(DIVIDER_EMPTY_RIGHT));
+                }
+                out.push('\n');
+            }
+        }
+        SideBySideOverflow::Truncate => {
+            let (left_clip, left_w, left_trunc) =
+                truncate_with_overflow(&old_line.body, geom.content_width);
+            let (right_clip, right_w, right_trunc) =
+                truncate_with_overflow(&new_line.body, geom.content_width);
+            push_lineno(out, old_line.lineno, geom.gutter, style);
+            out.push(' ');
+            out.push_str(&style.deleted("-"));
+            render_pane_content(
+                out,
+                left_clip,
+                left_w,
+                0,
+                left_clip.len(),
+                left_trunc,
+                old_ranges,
+                geom.content_width,
+                true,
+                style,
+                |s| style.deleted(s),
+                |s| style.deleted_emphasis(s),
+            );
+            out.push_str(&style.dim(DIVIDER));
+            push_lineno(out, new_line.lineno, geom.gutter, style);
+            out.push(' ');
+            out.push_str(&style.added("+"));
+            render_pane_content(
+                out,
+                right_clip,
+                right_w,
+                0,
+                right_clip.len(),
+                right_trunc,
+                new_ranges,
+                geom.content_width,
+                false,
+                style,
+                |s| style.added(s),
+                |s| style.added_emphasis(s),
+            );
+            out.push('\n');
+        }
+    }
 }
 
 fn render_delete_only_row(
@@ -360,21 +516,64 @@ fn render_delete_only_row(
     old_line: &SideLine<'_>,
     style: Style,
     geom: PaneGeometry,
+    overflow: SideBySideOverflow,
 ) {
-    push_lineno(out, old_line.lineno, geom.gutter, style);
-    out.push(' ');
-    out.push_str(&style.deleted("-"));
-    render_pane_content(
-        out,
-        &old_line.body,
-        None,
-        geom.content_width,
-        true,
-        |s| style.deleted(s),
-        |s| style.deleted_emphasis(s),
-    );
-    out.push_str(&style.dim(DIVIDER_EMPTY_RIGHT));
-    out.push('\n');
+    match overflow {
+        SideBySideOverflow::Wrap => {
+            for (row_idx, (chunk, chunk_w, b_start, b_end)) in
+                wrap_with_offsets(&old_line.body, geom.content_width)
+                    .into_iter()
+                    .enumerate()
+            {
+                if row_idx == 0 {
+                    push_lineno(out, old_line.lineno, geom.gutter, style);
+                    out.push(' ');
+                    out.push_str(&style.deleted("-"));
+                } else {
+                    push_spaces(out, geom.gutter.saturating_add(2));
+                }
+                render_pane_content(
+                    out,
+                    chunk,
+                    chunk_w,
+                    b_start,
+                    b_end,
+                    false,
+                    None,
+                    geom.content_width,
+                    true,
+                    style,
+                    |s| style.deleted(s),
+                    |s| style.deleted_emphasis(s),
+                );
+                out.push_str(&style.dim(DIVIDER_EMPTY_RIGHT));
+                out.push('\n');
+            }
+        }
+        SideBySideOverflow::Truncate => {
+            let (clipped, total_w, truncated) =
+                truncate_with_overflow(&old_line.body, geom.content_width);
+            push_lineno(out, old_line.lineno, geom.gutter, style);
+            out.push(' ');
+            out.push_str(&style.deleted("-"));
+            render_pane_content(
+                out,
+                clipped,
+                total_w,
+                0,
+                clipped.len(),
+                truncated,
+                None,
+                geom.content_width,
+                true,
+                style,
+                |s| style.deleted(s),
+                |s| style.deleted_emphasis(s),
+            );
+            out.push_str(&style.dim(DIVIDER_EMPTY_RIGHT));
+            out.push('\n');
+        }
+    }
 }
 
 fn render_add_only_row(
@@ -382,22 +581,66 @@ fn render_add_only_row(
     new_line: &SideLine<'_>,
     style: Style,
     geom: PaneGeometry,
+    overflow: SideBySideOverflow,
 ) {
-    push_spaces(out, geom.total_pane_width());
-    out.push_str(&style.dim(DIVIDER));
-    push_lineno(out, new_line.lineno, geom.gutter, style);
-    out.push(' ');
-    out.push_str(&style.added("+"));
-    render_pane_content(
-        out,
-        &new_line.body,
-        None,
-        geom.content_width,
-        false,
-        |s| style.added(s),
-        |s| style.added_emphasis(s),
-    );
-    out.push('\n');
+    match overflow {
+        SideBySideOverflow::Wrap => {
+            for (row_idx, (chunk, chunk_w, b_start, b_end)) in
+                wrap_with_offsets(&new_line.body, geom.content_width)
+                    .into_iter()
+                    .enumerate()
+            {
+                push_spaces(out, geom.total_pane_width());
+                out.push_str(&style.dim(DIVIDER));
+                if row_idx == 0 {
+                    push_lineno(out, new_line.lineno, geom.gutter, style);
+                    out.push(' ');
+                    out.push_str(&style.added("+"));
+                } else {
+                    push_spaces(out, geom.gutter.saturating_add(2));
+                }
+                render_pane_content(
+                    out,
+                    chunk,
+                    chunk_w,
+                    b_start,
+                    b_end,
+                    false,
+                    None,
+                    geom.content_width,
+                    false,
+                    style,
+                    |s| style.added(s),
+                    |s| style.added_emphasis(s),
+                );
+                out.push('\n');
+            }
+        }
+        SideBySideOverflow::Truncate => {
+            let (clipped, total_w, truncated) =
+                truncate_with_overflow(&new_line.body, geom.content_width);
+            push_spaces(out, geom.total_pane_width());
+            out.push_str(&style.dim(DIVIDER));
+            push_lineno(out, new_line.lineno, geom.gutter, style);
+            out.push(' ');
+            out.push_str(&style.added("+"));
+            render_pane_content(
+                out,
+                clipped,
+                total_w,
+                0,
+                clipped.len(),
+                truncated,
+                None,
+                geom.content_width,
+                false,
+                style,
+                |s| style.added(s),
+                |s| style.added_emphasis(s),
+            );
+            out.push('\n');
+        }
+    }
 }
 
 fn render_marker_row(
@@ -406,55 +649,107 @@ fn render_marker_row(
     right_marker: Option<&str>,
     style: Style,
     geom: PaneGeometry,
+    overflow: SideBySideOverflow,
 ) {
-    match left_marker {
-        Some(marker) => {
-            push_spaces(out, geom.gutter.saturating_add(2));
-            let (clipped, clipped_w) = truncate_display_width(marker, geom.content_width);
-            out.push_str(&style.dim(clipped));
-            push_spaces(out, geom.content_width.saturating_sub(clipped_w));
+    match overflow {
+        SideBySideOverflow::Wrap => {
+            let left_chunks = left_marker.map(|m| wrap_display_width(m, geom.content_width));
+            let right_chunks = right_marker.map(|m| wrap_display_width(m, geom.content_width));
+            let rows = left_chunks
+                .as_ref()
+                .map_or(0, Vec::len)
+                .max(right_chunks.as_ref().map_or(0, Vec::len));
+            for row_idx in 0..rows {
+                if let Some((chunk, chunk_w)) = left_chunks
+                    .as_ref()
+                    .and_then(|chunks| chunks.get(row_idx).copied())
+                {
+                    push_spaces(out, geom.gutter.saturating_add(2));
+                    out.push_str(&style.dim(chunk));
+                    push_spaces(out, geom.content_width.saturating_sub(chunk_w));
+                } else {
+                    push_spaces(out, geom.total_pane_width());
+                }
+                if let Some((chunk, _)) = right_chunks
+                    .as_ref()
+                    .and_then(|chunks| chunks.get(row_idx).copied())
+                {
+                    out.push_str(&style.dim(DIVIDER));
+                    push_spaces(out, geom.gutter.saturating_add(2));
+                    out.push_str(&style.dim(chunk));
+                } else {
+                    out.push_str(&style.dim(DIVIDER_EMPTY_RIGHT));
+                }
+                out.push('\n');
+            }
         }
-        None => {
-            push_spaces(out, geom.total_pane_width());
+        SideBySideOverflow::Truncate => {
+            match left_marker {
+                Some(marker) => {
+                    push_spaces(out, geom.gutter.saturating_add(2));
+                    let (clipped, total_w, truncated) =
+                        truncate_with_overflow(marker, geom.content_width);
+                    out.push_str(&style.dim(clipped));
+                    if truncated {
+                        out.push_str(&style.dim(OVERFLOW_MARKER));
+                    }
+                    push_spaces(out, geom.content_width.saturating_sub(total_w));
+                }
+                None => {
+                    push_spaces(out, geom.total_pane_width());
+                }
+            }
+            match right_marker {
+                Some(marker) => {
+                    out.push_str(&style.dim(DIVIDER));
+                    push_spaces(out, geom.gutter.saturating_add(2));
+                    let (clipped, _, truncated) =
+                        truncate_with_overflow(marker, geom.content_width);
+                    out.push_str(&style.dim(clipped));
+                    if truncated {
+                        out.push_str(&style.dim(OVERFLOW_MARKER));
+                    }
+                }
+                None => {
+                    out.push_str(&style.dim(DIVIDER_EMPTY_RIGHT));
+                }
+            }
+            out.push('\n');
         }
     }
-    match right_marker {
-        Some(marker) => {
-            out.push_str(&style.dim(DIVIDER));
-            push_spaces(out, geom.gutter.saturating_add(2));
-            let (clipped, _) = truncate_display_width(marker, geom.content_width);
-            out.push_str(&style.dim(clipped));
-        }
-        None => {
-            out.push_str(&style.dim(DIVIDER_EMPTY_RIGHT));
-        }
-    }
-    out.push('\n');
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_pane_content<FBase, FEmph>(
     out: &mut String,
-    text: &str,
+    chunk: &str,
+    chunk_width: usize,
+    chunk_start: usize,
+    chunk_end: usize,
+    truncated: bool,
     ranges: Option<&[IntralineRange]>,
     content_width: usize,
     pad_right: bool,
+    style: Style,
     paint_base: FBase,
     paint_emph: FEmph,
 ) where
     FBase: Fn(&str) -> String,
     FEmph: Fn(&str) -> String,
 {
-    let (clipped, clipped_width) = truncate_display_width(text, content_width);
     if let Some(ranges) = ranges {
-        let limit = clipped.len();
         let mut buf = String::new();
         let mut in_emph = false;
         for &(start, end, is_emph) in ranges {
-            if start >= limit {
+            if end <= chunk_start {
+                continue;
+            }
+            if start >= chunk_end {
                 break;
             }
-            let clamped_end = end.min(limit);
-            let Some(piece) = clipped.get(start..clamped_end) else {
+            let local_start = start.saturating_sub(chunk_start);
+            let local_end = end.min(chunk_end).saturating_sub(chunk_start);
+            let Some(piece) = chunk.get(local_start..local_end) else {
                 continue;
             };
             if piece.is_empty() {
@@ -480,12 +775,16 @@ fn render_pane_content<FBase, FEmph>(
                 out.push_str(&paint_base(&buf));
             }
         }
-    } else if !clipped.is_empty() {
-        out.push_str(&paint_base(clipped));
+    } else if !chunk.is_empty() {
+        out.push_str(&paint_base(chunk));
+    }
+
+    if truncated {
+        out.push_str(&style.dim(OVERFLOW_MARKER));
     }
 
     if pad_right {
-        push_spaces(out, content_width.saturating_sub(clipped_width));
+        push_spaces(out, content_width.saturating_sub(chunk_width));
     }
 }
 

@@ -257,6 +257,16 @@ pub struct PatchRenderOptions {
     pub mode: PatchRenderMode,
 }
 
+/// Overflow handling policy for long lines in [`PatchLayout::SideBySide`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SideBySideOverflow {
+    /// Wrap lines exceeding pane width onto aligned continuation rows.
+    #[default]
+    Wrap,
+    /// Clip lines exceeding pane width and append a visible overflow marker.
+    Truncate,
+}
+
 /// Layout mode for human-readable patch rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PatchLayout {
@@ -270,6 +280,8 @@ pub enum PatchLayout {
     SideBySide {
         /// Target total line width in terminal columns.
         width: usize,
+        /// How lines exceeding a pane's content width are handled.
+        overflow: SideBySideOverflow,
     },
 }
 
@@ -351,8 +363,8 @@ pub fn render_patches_with_layout(
                 mode,
             },
         ),
-        PatchLayout::SideBySide { width } => {
-            side_by_side::render_patches_side_by_side(out, diffs, style, width, syntax);
+        PatchLayout::SideBySide { width, overflow } => {
+            side_by_side::render_patches_side_by_side(out, diffs, style, width, overflow, syntax);
         }
     }
 }
@@ -925,6 +937,8 @@ pub fn resolve_changed_filter(
     tree_path::resolve_path_filter(changed.iter().map(Vec::as_slice), filter, folding)
 }
 
+#[cfg(test)]
+mod side_by_side_tests;
 #[cfg(test)]
 mod syntax_tests;
 #[cfg(test)]
