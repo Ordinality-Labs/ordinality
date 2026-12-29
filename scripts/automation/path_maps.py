@@ -329,6 +329,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "examples/ci/sign-release.yml": ("test_preview_release",),
     "examples/ci/verify-proofs.yml": ("test_preview_release",),
     ".cargo/config.toml": ("test_githooks_launcher_env", "test_preview_release"),
+    ".cargo/linux-x86_64-linker.sh": ("test_githooks_launcher_env",),
     "Cargo.toml": (
         "test_bencher_paths",
         "test_ci_scope_visual_tools",
@@ -459,6 +460,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (".cargo/", ("test_githooks_launcher_env", "test_preview_release")),
     (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),

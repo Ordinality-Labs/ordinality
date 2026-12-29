@@ -48,8 +48,12 @@ class CargoEnvConfigTest(GitHooksTestBase):
             ["-C", "split-debuginfo=unpacked"],
         )
         self.assertEqual(
+            targets.get("x86_64-unknown-linux-gnu", {}).get("linker"),
+            ".cargo/linux-x86_64-linker.sh",
+        )
+        self.assertEqual(
             targets.get("x86_64-unknown-linux-gnu", {}).get("rustflags"),
-            ["-C", "link-arg=-fuse-ld=lld", "-C", "link-arg=-Wl,-z,pack-relative-relocs"],
+            ["-C", "link-arg=-Wl,-z,pack-relative-relocs"],
         )
         self.assertEqual(
             targets.get("aarch64-unknown-linux-gnu", {}).get("rustflags"),
@@ -63,8 +67,9 @@ class CargoEnvConfigTest(GitHooksTestBase):
             probe_dir / "uname",
             "#!/bin/sh\nif [ \"$1\" = \"-m\" ]; then echo x86_64; else echo Linux; fi\n",
         )
+        # Put a stub mold on PATH to prove cargo-env.sh no longer exports mold RUSTFLAGS.
+        write_executable(probe_dir / "mold", "#!/bin/sh\nexit 0\n")
         base_env = os.environ.copy()
-        # Use only probe_dir on PATH so mold is absent even on runners that install it.
         base_env["PATH"] = str(probe_dir)
         base_env.pop("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO", None)
         base_env.pop("CARGO_PROFILE_TEST_SPLIT_DEBUGINFO", None)
@@ -97,6 +102,109 @@ class CargoEnvConfigTest(GitHooksTestBase):
         )
         self.assertEqual(override_res.returncode, 0, override_res.stdout + override_res.stderr)
         self.assertEqual(override_res.stdout, "DEV=off\nTEST=packed\nRUSTFLAGS=<unset>\n")
+
+    @unittest.skipIf(sys.platform == "win32", "Linux x86-64 linker wrapper requires POSIX sh")
+    def test_linux_x86_64_linker_wrapper_selects_mold_lld_or_default_cc(self):
+        wrapper = ROOT / ".cargo" / "linux-x86_64-linker.sh"
+        self.assertTrue(wrapper.is_file(), f"missing linker wrapper {wrapper}")
+        self.assertTrue(os.access(wrapper, os.X_OK), f"linker wrapper must be executable: {wrapper}")
+
+        def run_wrapper(case_name, *, with_mold=False, with_lld=False, cc_script=None, extra_env=None):
+            bin_dir = self.tmp_root / f"linker_{case_name}"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            log_file = bin_dir / "invocations.log"
+            if cc_script is None:
+                cc_script = (
+                    "#!/bin/sh\n"
+                    f'printf "%s\\n" "$*" >> "{shell_path(log_file)}"\n'
+                    "exit 0\n"
+                )
+            write_executable(bin_dir / "cc", cc_script)
+            if with_mold:
+                write_executable(bin_dir / "mold", "#!/bin/sh\nexit 0\n")
+            if with_lld:
+                write_executable(bin_dir / "ld.lld", "#!/bin/sh\nexit 0\n")
+            env = {"PATH": str(bin_dir)}
+            if extra_env:
+                env.update(extra_env)
+            res = subprocess.run(
+                [str(wrapper), "-o", "out.bin", "main.o"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            calls = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
+            return res, calls
+
+        # 1. Uses mold when available and supported.
+        res, calls = run_wrapper("mold", with_mold=True, with_lld=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(calls, ["-fuse-ld=mold -o out.bin main.o"])
+
+        # 2. Respects ORD_DISABLE_MOLD=1 opt-out and falls back to lld.
+        res, calls = run_wrapper(
+            "opt_out_lld",
+            with_mold=True,
+            with_lld=True,
+            extra_env={"ORD_DISABLE_MOLD": "1"},
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(calls, ["-fuse-ld=lld -o out.bin main.o"])
+
+        # 3. Falls back to lld when mold is absent.
+        res, calls = run_wrapper("lld_only", with_mold=False, with_lld=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(calls, ["-fuse-ld=lld -o out.bin main.o"])
+
+        # 4. Falls back to default cc when neither mold nor ld.lld is available.
+        res, calls = run_wrapper("cc_only", with_mold=False, with_lld=False)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(calls, ["-o out.bin main.o"])
+
+        # 5. Falls back to lld when driver rejects -fuse-ld=mold (e.g. unpatched GCC 11).
+        gcc11_log = self.tmp_root / "linker_gcc11" / "invocations.log"
+        gcc11_cc = (
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "$*" >> "{shell_path(gcc11_log)}"\n'
+            'if [ "${1:-}" = "-fuse-ld=mold" ]; then\n'
+            '  printf "cc: error: unrecognized argument in option \'-fuse-ld=mold\'\\n" >&2\n'
+            "  exit 1\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        res, calls = run_wrapper("gcc11", with_mold=True, with_lld=True, cc_script=gcc11_cc)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(
+            calls,
+            [
+                "-fuse-ld=mold -o out.bin main.o",
+                "-fuse-ld=mold -Wl,--version",
+                "-fuse-ld=lld -o out.bin main.o",
+            ],
+        )
+
+        # 6. Preserves genuine link errors without re-linking under lld.
+        real_err_log = self.tmp_root / "linker_real_err" / "invocations.log"
+        real_err_cc = (
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "$*" >> "{shell_path(real_err_log)}"\n'
+            'if [ "${2:-}" = "-Wl,--version" ]; then\n'
+            '  printf "mold 3.0.0\\n"\n'
+            "  exit 0\n"
+            "fi\n"
+            'printf "mold: error: undefined symbol: missing_fn\\n" >&2\n'
+            "exit 2\n"
+        )
+        res, calls = run_wrapper("real_err", with_mold=True, with_lld=True, cc_script=real_err_cc)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("undefined symbol: missing_fn", res.stderr)
+        self.assertEqual(
+            calls,
+            [
+                "-fuse-ld=mold -o out.bin main.o",
+                "-fuse-ld=mold -Wl,--version",
+            ],
+        )
 
 
 class PrePushLauncherTest(unittest.TestCase):
