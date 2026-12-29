@@ -17,7 +17,7 @@ use super::plan_types::{
     ConflictingCandidate, EdgeEvidence, GroupBudget, GroupReport, HeadDigest, PackageDigests,
     RepairPackage,
 };
-use super::saved::{read_rehearsal_file, verify_and_digest_head, verify_base_tree};
+use super::saved::{read_rehearsal_file, verify_base_tree, RehearsalVerifier};
 use super::waves::{self, candidate_label};
 use crate::error::CliError;
 use crate::ops::open_index_read_only;
@@ -144,21 +144,10 @@ pub(crate) fn build(repo: &Repo, request: &PackageRequest) -> Result<RepairPacka
         None => (open_index_read_only(repo)?, GitAccess::open(repo)),
     };
     let _ = verify_base_tree(repo, &git, hash_alg, &rehearsal.base)?;
+    let mut verifier = RehearsalVerifier::new(repo, &idx, &git, hash_alg);
 
-    let base_head_digest = verify_and_digest_head(
-        repo,
-        &idx,
-        &git,
-        hash_alg,
-        None,
-        &rehearsal.base.head,
-        "base",
-    )?;
-    let candidate_head_digest = verify_and_digest_head(
-        repo,
-        &idx,
-        &git,
-        hash_alg,
+    let base_head_digest = verifier.verify_and_digest_head(None, &rehearsal.base.head, "base")?;
+    let candidate_head_digest = verifier.verify_and_digest_head(
         Some((target.source, target.name.as_str())),
         target_head,
         "candidate",
@@ -200,11 +189,7 @@ pub(crate) fn build(repo: &Repo, request: &PackageRequest) -> Result<RepairPacka
                 candidate_label(neighbor)
             ))
         })?;
-        let digest = verify_and_digest_head(
-            repo,
-            &idx,
-            &git,
-            hash_alg,
+        let digest = verifier.verify_and_digest_head(
             Some((neighbor.source, neighbor.name.as_str())),
             neighbor_head,
             "conflicting candidate",
