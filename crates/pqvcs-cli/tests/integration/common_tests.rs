@@ -79,12 +79,17 @@ mod test_dir_tests {
         assert_eq!(workers_from(Some(OsStr::new("4")), None, four), 4);
         assert_eq!(workers_from(Some(OsStr::new("12")), None, four), 12);
 
-        // Outside nextest (unset or empty NEXTEST), cap available parallelism at 2.
-        assert_eq!(workers_from(None, None, four), 2);
-        assert_eq!(workers_from(None, Some(OsStr::new("")), four), 2);
-        assert_eq!(workers_from(None, None, sixteen), 2);
+        // Outside nextest (unset or empty NEXTEST), default to 1 worker when
+        // ORD_TEST_WORKERS is unset or invalid so `cargo test` avoids inner
+        // thread oversubscription.
+        assert_eq!(workers_from(None, None, four), 1);
+        assert_eq!(workers_from(None, Some(OsStr::new("")), four), 1);
+        assert_eq!(workers_from(None, None, sixteen), 1);
         assert_eq!(workers_from(None, None, NonZeroUsize::new(1)), 1);
-        assert_eq!(workers_from(None, None, None), 2);
+        assert_eq!(workers_from(None, None, None), 1);
+        assert_eq!(workers_from(Some(OsStr::new("")), None, four), 1);
+        assert_eq!(workers_from(Some(OsStr::new("0")), None, four), 1);
+        assert_eq!(workers_from(Some(OsStr::new("invalid")), None, four), 1);
     }
 
     #[test]

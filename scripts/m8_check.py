@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -19,7 +18,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -29,20 +30,9 @@ from docs.m7 import protected_journey_evidence
 from docs.m8 import independent_reader as independent
 from scripts import m8_replay
 from scripts.qualify_common import (
-    SECRET_VALUE_PATTERNS,
-    SENSITIVE_KEY_NAMES,
-    SENSITIVE_KEY_SUFFIXES,
-    HarnessFailure,
-    _compact_key,
-    _json_object_no_duplicates,
-    _key_is_sensitive,
-    bind_validators,
-    extract_m7_case_ids,
-    fail,
-    load_json_file,
-    sha384_bytes,
-    sha384_file,
-    sha384_json,
+    SECRET_VALUE_PATTERNS, SENSITIVE_KEY_NAMES, SENSITIVE_KEY_SUFFIXES, HarnessFailure,
+    _compact_key, _json_object_no_duplicates, _key_is_sensitive, bind_validators,
+    extract_m7_case_ids, fail, load_json_file, sha384_bytes, sha384_file, sha384_json,
 )
 
 REGISTRY_PATH = REPO / "docs" / "m8" / "qualification-case-registry.json"
@@ -53,6 +43,8 @@ M7_MANIFEST_PATH = REPO / "docs" / "m7" / "qualification-case-manifest.json"
 REPLAY_RUNNER_PATH = REPO / "scripts" / "m8_replay.py"
 REPLAY_HELPER_PATH = REPO / "docs" / "m7" / "protected_journey_evidence.py"
 REPLAY_TARGET_DIR = REPO / "target"
+
+_REPLAY_HELPER_LOCK = threading.Lock()
 
 REGISTRY_SCHEMA = "pqvcs/m8-qualification-case-registry/v1"
 FRAGMENT_SCHEMA = "pqvcs/m8-case-fragment/v1"
@@ -1634,7 +1626,7 @@ def _publication_receipt(proof: Path) -> bytes:
     return receipt
 
 
-def _build_replay_ord() -> tuple[Path, str]:
+def _build_replay_ord_binary() -> Path:
     configured = os.environ.get("CARGO_TARGET_DIR", "").strip()
     target_dir = (Path(configured) if Path(configured).is_absolute() else REPO / configured) if configured else REPLAY_TARGET_DIR
     binary = target_dir / "debug" / ("ord.exe" if os.name == "nt" else "ord")
@@ -1642,20 +1634,26 @@ def _build_replay_ord() -> tuple[Path, str]:
         _run_replay_process(["cargo", "build", "--locked", "-p", "pqvcs-cli", "--bin", "ord", "--target-dir", target_dir], REPO, "replay ord build", timeout=900)
         if not m8_replay.is_executable_file(binary):
             fail(ERR_PREREQUISITE, "replay ord build did not produce an executable binary", "$.commands.replay.ord")
+    return binary
+
+
+def _build_replay_ord() -> tuple[Path, str]:
+    binary = _build_replay_ord_binary()
     return binary, sha384_file(binary)
 
 
-def _resolve_replay_ord(ord_bin: str | None = None) -> tuple[Path, str]:
+def _resolve_replay_ord_binary(ord_bin: str | None = None) -> Path:
     selected = ord_bin or os.environ.get("ORD_M8_REPLAY_BIN", "")
     if not selected:
-        return _build_replay_ord()
+        return _build_replay_ord_binary()
     binary = Path(selected)
     if not m8_replay.is_executable_file(binary):
-        fail(
-            ERR_PREREQUISITE,
-            f"replay ord binary override is missing, not a file, or not executable: {selected}",
-            "$.commands.replay.ord",
-        )
+        fail(ERR_PREREQUISITE, f"replay ord binary override is missing, not a file, or not executable: {selected}", "$.commands.replay.ord")
+    return binary
+
+
+def _resolve_replay_ord(ord_bin: str | None = None) -> tuple[Path, str]:
+    binary = _resolve_replay_ord_binary(ord_bin)
     return binary, sha384_file(binary)
 
 
@@ -1664,7 +1662,7 @@ def _run_replay_helper(argv: list[str]) -> None:
         fail(ERR_PREREQUISITE, "replay protected-evidence helper could not be loaded", "$.commands.replay")
     out, err = io.StringIO(), io.StringIO()
     try:
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with _REPLAY_HELPER_LOCK, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = protected_journey_evidence.main(argv)
     except SystemExit as exc:
         rc = exc.code if isinstance(exc.code, int) else 1
@@ -1777,14 +1775,16 @@ def _execute_registered_replay(ord_bin: str | None = None) -> dict[str, Any]:
         fail(ERR_REGISTRY, "replay runner path mismatch", "$.runnerPaths.replayRunner")
     if not REPLAY_RUNNER_PATH.is_file() or not REPLAY_HELPER_PATH.is_file():
         fail(ERR_PREREQUISITE, "registered replay runner or evidence helper is missing", "$.commands.replay")
-    binary, ord_sha384 = _resolve_replay_ord(ord_bin)
+    binary = _resolve_replay_ord_binary(ord_bin)
     with tempfile.TemporaryDirectory(prefix="m8-check-replay-") as temporary:
         staging = Path(temporary)
         try:
-            exports = [
-                _prepare_replay_export(staging, "external-export", False, binary),
-                _prepare_replay_export(staging, "inline-export", True, binary),
-            ]
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                digest_future = pool.submit(sha384_file, binary)
+                external_future = pool.submit(_prepare_replay_export, staging, "external-export", False, binary)
+                inline_future = pool.submit(_prepare_replay_export, staging, "inline-export", True, binary)
+                ord_sha384 = digest_future.result()
+                exports = [external_future.result(), inline_future.result()]
         except HarnessFailure:
             raise
         except Exception as exc:
