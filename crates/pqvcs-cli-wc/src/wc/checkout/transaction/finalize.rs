@@ -83,6 +83,7 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
     #[cfg(target_os = "linux")]
     let syncfs_enabled = ctx.syncfs_enabled;
     let sync_pool = crate::wc::checkout::sync::SyncPool::shared();
+    ctx.cache.persist_local_stats(repo);
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let (report, mut next, delta, cached_trees, idx) =
         ctx.into_report_and_state(synced.then_some(to), to_saw_empty_dir);

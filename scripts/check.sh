@@ -994,7 +994,7 @@ if [[ -n "$ci_static" ]]; then
         trap bg_pool_cleanup EXIT INT TERM
         bg_pool_launch "$worker_b_jobs" "$static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" -m unittest scripts/test_check_fmt.py; fi
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
@@ -1014,7 +1014,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py
-        if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$firewall_bin" --metadata-path "$static_metadata_json" .; fi
+        if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$firewall_bin" --metadata-path "$static_metadata_json" .; bg_pool_launch "$worker_b_jobs" "$static_tmp/feature_parity" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" scripts/check-feature-parity.py --metadata-path "$static_metadata_json"; fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
@@ -1080,7 +1080,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "archive binary allowlist" "$static_tmp/archive_bin_allowlist" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
     flush_bg_step "visibility ratchet" "$static_tmp/visibility_ratchet" || bg_rc=$?
-    if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?; fi
+    if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?; flush_bg_step "workspace feature parity" "$static_tmp/feature_parity" || bg_rc=$?; fi
     flush_bg_step "M4 wire table check" "$static_tmp/wire_m4" || bg_rc=$?
     flush_bg_step "M7 wire table check" "$static_tmp/wire_m7" || bg_rc=$?
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "conformance suites (docs/m4)" "$static_tmp/conformance_m4" || bg_rc=$?; fi
@@ -1273,6 +1273,7 @@ fi
 if (( ${#worker_tests[@]} )); then
     worker_scoped=0
     worker_run_firewall=1
+    worker_run_clippy=1
     worker_clippy_fault=1
     worker_clippy_no_default=1
     worker_existing_files=()
@@ -1281,19 +1282,17 @@ if (( ${#worker_tests[@]} )); then
 
     if [[ -n "$worker_changed_files_file" && -f "$worker_changed_files_file" && -r "$worker_changed_files_file" ]]; then
         if worker_plan_out="$("$python" scripts/ci-scope-graph.py --repo-root . --worker-plan < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
-            scope_fault=""
-            scope_no_default=""
-            worker_fail_closed=1
-            plan_clippy_no_default=1
+            scope_fault=""; scope_no_default=""; worker_fail_closed=1
+            plan_run_clippy=""; plan_clippy_fault=""; plan_clippy_no_default=""
             while IFS= read -r plan_line; do
                 case "$plan_line" in
                     fault=true|fault=false) scope_fault="${plan_line#fault=}" ;;
                     no_default=true|no_default=false) scope_no_default="${plan_line#no_default=}" ;;
-                    FAIL_CLOSED=0) worker_fail_closed=0 ;;
-                    FAIL_CLOSED=1) worker_fail_closed=1 ;;
-                    CLIPPY_NO_DEFAULT=0) plan_clippy_no_default=0 ;;
-                    CLIPPY_NO_DEFAULT=1) plan_clippy_no_default=1 ;;
-                    CRATE=*) worker_clippy_pkg_args+=(-p "${plan_line#CRATE=}") ;;
+                    FAIL_CLOSED=0|FAIL_CLOSED=1) worker_fail_closed="${plan_line#FAIL_CLOSED=}" ;;
+                    RUN_CLIPPY=0|RUN_CLIPPY=1) plan_run_clippy="${plan_line#RUN_CLIPPY=}" ;;
+                    CLIPPY_FAULT=0|CLIPPY_FAULT=1) plan_clippy_fault="${plan_line#CLIPPY_FAULT=}" ;;
+                    CLIPPY_NO_DEFAULT=0|CLIPPY_NO_DEFAULT=1) plan_clippy_no_default="${plan_line#CLIPPY_NO_DEFAULT=}" ;;
+                    CLIPPY_CRATE=*) worker_clippy_pkg_args+=(-p "${plan_line#CLIPPY_CRATE=}") ;;
                     EXISTING=*) worker_existing_files+=("${plan_line#EXISTING=}") ;;
                     WILDCARD=*) worker_wildcard_files+=("${plan_line#WILDCARD=}") ;;
                 esac
@@ -1301,17 +1300,11 @@ if (( ${#worker_tests[@]} )); then
 
             if [[ -n "$scope_fault" && -n "$scope_no_default" && "$worker_fail_closed" -eq 0 ]]; then
                 worker_scoped=1
-                if [[ "$scope_fault" == "true" ]]; then
-                    worker_clippy_fault=1
-                else
-                    worker_clippy_fault=0
-                fi
-                worker_clippy_no_default="$plan_clippy_no_default"
-                if [[ "${ORD_WORKER_NEEDS_DEPS:-1}" == "0" ]]; then
-                    worker_run_firewall=0
-                else
-                    worker_run_firewall=1
-                fi
+                worker_run_clippy="${plan_run_clippy:-1}"
+                if [[ -n "$plan_clippy_fault" ]]; then worker_clippy_fault="$plan_clippy_fault"; elif [[ "$scope_fault" == "true" ]]; then worker_clippy_fault=1; else worker_clippy_fault=0; fi
+                worker_clippy_no_default="${plan_clippy_no_default:-1}"
+                if [[ "$worker_run_clippy" -eq 0 ]]; then worker_clippy_fault=0; worker_clippy_no_default=0; fi
+                if [[ "${ORD_WORKER_NEEDS_DEPS:-1}" == "0" ]]; then worker_run_firewall=0; else worker_run_firewall=1; fi
             fi
         fi
     fi
@@ -1402,26 +1395,33 @@ if (( ${#worker_tests[@]} )); then
     fi
 
     worker_fg_rc=0
-    if [[ "$worker_scoped" -eq 1 && ${#worker_clippy_pkg_args[@]} -gt 0 ]]; then
-        step_rc "cargo clippy" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked "${worker_clippy_pkg_args[@]}" --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
+    if [[ "$worker_scoped" -eq 1 && "$worker_run_clippy" -eq 0 ]]; then
+        printf '\033[36m==> cargo clippy (skipped; no compile-affecting Rust changes)\033[0m\n'
+        printf '\033[36m==> cargo clippy (fault-injection) (skipped; no compile-affecting Rust changes)\033[0m\n'
+        printf '\033[36m==> cargo clippy (no default features) (skipped; no compile-affecting Rust changes)\033[0m\n'
+        printf '\033[36m==> cargo clippy (pqvcs-sign https-transport) (skipped; no compile-affecting Rust changes)\033[0m\n'
     else
-        step_rc "cargo clippy" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
-    fi
-
-    if [[ "$worker_fg_rc" -eq 0 ]]; then
-        if [[ "$worker_clippy_fault" -eq 1 ]]; then
-            step_rc "cargo clippy (fault-injection)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || worker_fg_rc=$?
+        if [[ "$worker_scoped" -eq 1 && ${#worker_clippy_pkg_args[@]} -gt 0 ]]; then
+            step_rc "cargo clippy" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked "${worker_clippy_pkg_args[@]}" --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
         else
-            printf '\033[36m==> cargo clippy (fault-injection) (skipped; outside fault closure)\033[0m\n'
+            step_rc "cargo clippy" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
         fi
-    fi
 
-    if [[ "$worker_fg_rc" -eq 0 ]]; then
-        if [[ "$worker_clippy_no_default" -eq 1 ]]; then
-            step_rc "cargo clippy (no default features)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings || worker_fg_rc=$?
-            [[ "$worker_fg_rc" -eq 0 ]] && { step_rc "cargo clippy (pqvcs-sign https-transport)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || worker_fg_rc=$?; }
-        else
-            printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
+        if [[ "$worker_fg_rc" -eq 0 ]]; then
+            if [[ "$worker_clippy_fault" -eq 1 ]]; then
+                step_rc "cargo clippy (fault-injection)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || worker_fg_rc=$?
+            else
+                printf '\033[36m==> cargo clippy (fault-injection) (skipped; outside fault closure)\033[0m\n'
+            fi
+        fi
+
+        if [[ "$worker_fg_rc" -eq 0 ]]; then
+            if [[ "$worker_clippy_no_default" -eq 1 ]]; then
+                step_rc "cargo clippy (no default features)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings || worker_fg_rc=$?
+                [[ "$worker_fg_rc" -eq 0 ]] && { step_rc "cargo clippy (pqvcs-sign https-transport)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || worker_fg_rc=$?; }
+            else
+                printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
+            fi
         fi
     fi
 
@@ -1541,7 +1541,7 @@ local_static_jobs="$(bg_job_limit)"
     if [[ -z "$compile_only" ]]; then
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
     fi
-    bg_pool_launch "$local_static_jobs" "$local_static_tmp/firewall" "$firewall_bin" --metadata-path "$local_static_metadata_json" .
+    bg_pool_launch "$local_static_jobs" "$local_static_tmp/firewall" "$firewall_bin" --metadata-path "$local_static_metadata_json" .; bg_pool_launch "$local_static_jobs" "$local_static_tmp/feature_parity" "$python" scripts/check-feature-parity.py --metadata-path "$local_static_metadata_json"
     bg_pool_wait_all
     trap - EXIT INT TERM
 ) &
@@ -1575,7 +1575,7 @@ flush_bg_step "wildcard re-export check" "$local_static_tmp/wildcard_reexports" 
 flush_bg_step "python import hygiene check" "$local_static_tmp/python_imports" || local_static_bg_rc=$?
 flush_bg_step "CLI mldsa-context cfg guard" "$local_static_tmp/cli_mldsa_cfg" || local_static_bg_rc=$?
 flush_bg_step "archive binary allowlist" "$local_static_tmp/archive_bin_allowlist" || local_static_bg_rc=$?
-flush_bg_step "locked dependency qualification and build firewall" "$local_static_tmp/firewall" || local_static_bg_rc=$?
+flush_bg_step "locked dependency qualification and build firewall" "$local_static_tmp/firewall" || local_static_bg_rc=$?; flush_bg_step "workspace feature parity" "$local_static_tmp/feature_parity" || local_static_bg_rc=$?
 if [[ -z "$compile_only" ]]; then
     flush_bg_step "cargo deny check" "$local_static_tmp/deny" || local_static_bg_rc=$?
 fi
@@ -1672,7 +1672,7 @@ bg_pool_launch "$local_tail_jobs" "$local_tmp/m9_corpus" "$python" -m unittest d
 bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py --json
 bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit_tests" "$python" -m unittest docs/prototypes/test_prototype_audit.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/check_fmt_tests" env ORD_CARGO_METADATA_PATH="$local_static_metadata_json" ORD_FMT_PARITY_RECEIPT="$local_static_fmt_receipt" "$python" -m unittest scripts/test_check_fmt.py
-bg_pool_launch "$local_tail_jobs" "$local_tmp/static_guard_tests" env ORD_PYTHON_IMPORTS_RECEIPT="$local_static_python_imports_receipt" ORD_WILDCARD_REEXPORTS_RECEIPT="$local_static_wildcard_receipt" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py
+bg_pool_launch "$local_tail_jobs" "$local_tmp/static_guard_tests" env ORD_PYTHON_IMPORTS_RECEIPT="$local_static_python_imports_receipt" ORD_WILDCARD_REEXPORTS_RECEIPT="$local_static_wildcard_receipt" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py scripts/test_artifact_schemas_batch.py
 bg_pool_launch "$local_tail_jobs" "$local_tmp/experiment2" bash scripts/experiment-2/selftest.sh
 bg_pool_launch "$local_tail_jobs" "$local_tmp/conformance_m8_binary" run_m8_binary_conformance_suite

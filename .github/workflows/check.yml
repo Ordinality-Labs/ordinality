@@ -1878,6 +1878,8 @@ jobs:
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true' && (needs.scope.outputs.action_cold == 'true' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      VERIFY_PROOF_BUILD_PROFILE: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1901,13 +1903,14 @@ jobs:
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap-signers
           cache: "false"
           build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}
       - name: Generate proof fixtures and package local preview archive
         shell: bash
         env:
           FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"
+          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"
           if [[ ! -x "$ord_bin" ]]; then
             echo "Cold source-build bootstrap did not produce $ord_bin" >&2
             exit 1
@@ -1956,6 +1959,7 @@ jobs:
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/signers
           cache: "false"
           build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}
       - name: Verify cold-runner source-build fallback outcome
         shell: bash
         env:
@@ -1964,7 +1968,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE_STATUS" == "accepted" && "$SOURCE_COUNT" == "1" ]]
-          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord" ]]
       - name: Clear source-built binary, start local preview server, and test checksum mismatch fail-closed
         id: prepare
         shell: bash
@@ -2045,7 +2049,7 @@ jobs:
           [[ "$ACCEPT_STATUS" == "accepted" && "$ACCEPT_COUNT" == "1" ]]
           [[ "$REFUSE_OUTCOME" == "failure" && "$REFUSE_STATUS" == "refused" ]]
           [[ -x "$RUNNER_TEMP/ord-verify-proof-prebuilt/ord" ]]
-          if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then
+          if [[ -e "$RUNNER_TEMP/ord-verify-proof-target" ]]; then
             echo "Unexpected source build during prebuilt binary path." >&2
             exit 1
           fi

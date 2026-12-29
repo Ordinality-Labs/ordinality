@@ -45,7 +45,7 @@ const RUN_ACCENTS: [&str; 6] = [
     "#2151da", // cobalt
     "#0369a1", // sky
     "#0f766e", // teal
-    "#b45309", // amber
+    "#9a3412", // amber
     "#be185d", // rose
     "#166534", // forest
 ];
@@ -57,10 +57,13 @@ fn lane_color(col: usize) -> &'static str {
         .unwrap_or("#475569")
 }
 
+fn run_accent_index(cluster_idx: usize) -> usize {
+    cluster_idx.checked_rem(RUN_ACCENTS.len()).unwrap_or(0)
+}
+
 fn run_accent(cluster_idx: usize) -> &'static str {
-    cluster_idx
-        .checked_rem(RUN_ACCENTS.len())
-        .and_then(|i| RUN_ACCENTS.get(i))
+    RUN_ACCENTS
+        .get(run_accent_index(cluster_idx))
         .copied()
         .unwrap_or("#2151da")
 }
@@ -346,8 +349,10 @@ fn render_svg(
         .saturating_add(36);
 
     let mut run_accent_by_id: HashMap<&str, &'static str> = HashMap::new();
+    let mut run_accent_idx_by_id: HashMap<&str, usize> = HashMap::new();
     for (c_idx, cluster) in clusters.iter().enumerate() {
         run_accent_by_id.insert(cluster.run_id.as_str(), run_accent(c_idx));
+        run_accent_idx_by_id.insert(cluster.run_id.as_str(), run_accent_index(c_idx));
     }
 
     let mut svg = String::new();
@@ -372,7 +377,7 @@ fn render_svg(
             .filter_map(|&i| lanes.get(i).copied())
             .min()
             .unwrap_or(0);
-        let accent = run_accent(c_idx);
+        let accent_idx = run_accent_index(c_idx);
         let frame_x = node_center_x(min_col).saturating_sub(24);
         let frame_y = node_center_y(min_row).saturating_sub(34);
         let frame_bottom = node_center_y(max_row).saturating_add(34);
@@ -399,15 +404,15 @@ fn render_svg(
         );
         let _ = writeln!(
             svg,
-            "    <rect x=\"{frame_x}\" y=\"{frame_y}\" width=\"{frame_w}\" height=\"{frame_h}\" rx=\"4\" fill=\"none\" stroke=\"{accent}\" stroke-width=\"1.5\" stroke-dasharray=\"6 4\"/>"
+            "    <rect class=\"run-cluster-frame run-accent-{accent_idx}\" x=\"{frame_x}\" y=\"{frame_y}\" width=\"{frame_w}\" height=\"{frame_h}\" rx=\"4\" fill=\"none\" stroke-width=\"1.5\" stroke-dasharray=\"6 4\"/>"
         );
         let _ = writeln!(
             svg,
-            "    <rect x=\"{pill_x}\" y=\"{pill_y}\" width=\"{pill_w}\" height=\"20\" rx=\"2\" fill=\"{accent}\"/>"
+            "    <rect class=\"run-cluster-pill run-accent-{accent_idx}\" x=\"{pill_x}\" y=\"{pill_y}\" width=\"{pill_w}\" height=\"20\" rx=\"2\"/>"
         );
         let _ = writeln!(
             svg,
-            "    <text x=\"{}\" y=\"{}\" fill=\"#ffffff\" font-size=\"11\" font-weight=\"600\" font-family=\"ui-monospace, SFMono-Regular, Menlo, Consolas, monospace\">{}</text>",
+            "    <text class=\"run-cluster-pill-text\" x=\"{}\" y=\"{}\" font-size=\"11\" font-weight=\"600\" font-family=\"ui-monospace, SFMono-Regular, Menlo, Consolas, monospace\">{}</text>",
             pill_x.saturating_add(10),
             pill_y.saturating_add(14),
             escape_html(&pill_text)
@@ -542,8 +547,16 @@ fn render_svg(
             }
         }
 
-        // Revision card.
+        // Revision card and dedicated SVG outer focus ring.
         let card_y = cy.saturating_sub(CARD_HEIGHT / 2);
+        let ring_x = card_x.saturating_sub(3);
+        let ring_y = card_y.saturating_sub(3);
+        let ring_w = CARD_WIDTH.saturating_add(6);
+        let ring_h = CARD_HEIGHT.saturating_add(6);
+        let _ = writeln!(
+            svg,
+            "    <rect class=\"node-focus-ring\" x=\"{ring_x}\" y=\"{ring_y}\" width=\"{ring_w}\" height=\"{ring_h}\" rx=\"4\"/>"
+        );
         let _ = writeln!(
             svg,
             "    <rect class=\"node-card\" x=\"{card_x}\" y=\"{card_y}\" width=\"{CARD_WIDTH}\" height=\"{CARD_HEIGHT}\" rx=\"4\" stroke-width=\"1.4\"/>"
@@ -575,10 +588,14 @@ fn render_svg(
                     " <tspan class=\"card-refs card-refs-conflict\" font-weight=\"600\">{}</tspan>",
                     escape_html(&refs_summary)
                 );
-            } else if node.run_id.is_some() {
+            } else if let Some(run_id) = &node.run_id {
+                let accent_idx = run_accent_idx_by_id
+                    .get(run_id.as_str())
+                    .copied()
+                    .unwrap_or(0);
                 let _ = write!(
                     svg,
-                    " <tspan class=\"card-refs card-refs-agent\" font-weight=\"600\">{}</tspan>",
+                    " <tspan class=\"card-refs card-refs-agent run-accent-{accent_idx}\" font-weight=\"600\">{}</tspan>",
                     escape_html(&refs_summary)
                 );
             } else {

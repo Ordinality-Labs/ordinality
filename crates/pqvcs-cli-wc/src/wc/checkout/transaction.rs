@@ -374,12 +374,15 @@ fn compute_upfront_plan(
     cached_trees: Option<CachedTrees>,
 ) -> Result<(UpfrontPlan, CachedTrees, CachedBlobs), CliError> {
     let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();
-    let mut cache = match cached_trees {
-        Some(cached) => {
-            TreeCache::with_cached_trees_and_blob_budget(store, cached, blob_budget, max_blob_bytes)
-        }
-        None => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
-    };
+    let mut cache = super::plan::warm_tree_cache(
+        store,
+        repo,
+        cached_trees,
+        None,
+        from,
+        blob_budget,
+        max_blob_bytes,
+    );
     let precomputed = build_precomputed_plan(repo, &mut cache, from, to, old)?;
 
     let mut planned_dirs = BTreeSet::new();

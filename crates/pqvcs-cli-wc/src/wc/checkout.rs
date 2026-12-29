@@ -499,7 +499,8 @@ pub fn retry_pending_with_state(
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
         .map(|(p, _)| p.to_vec())
         .collect();
-    let cache = TreeCache::new(store);
+    let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
     let mut ctx = Ctx::new(
         repo, idx, signer, old, parent, &tree, &tree, to_unmat, cache, false, None,
     )?;
@@ -582,6 +583,7 @@ pub fn retry_pending_with_state(
     }
 
     let bind = (ctx.old.base_tree.as_ref() == Some(&tree)).then_some(&tree);
+    ctx.cache.persist_local_stats(repo);
     let (report, mut next, delta, _, _) = ctx.into_report_and_state(bind, false);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
@@ -1879,6 +1881,7 @@ impl<'a> Ctx<'a> {
             std::slice::from_ref(&revision),
             None,
         )?;
+        self.cache.persist_local_stats(self.repo);
         for (p, e) in &items {
             self.known.insert(p.clone(), e.target.clone());
         }
@@ -2989,7 +2992,6 @@ fn run_with_coalesced(
     mut coalesced: Option<transaction::CoalescedRun<'_>>,
 ) -> Result<(CheckoutReport, WcState, CachedTrees), CliError> {
     let marker_nonce = marker.as_ref().and_then(|m| m.nonce.clone());
-    let store = repo.store();
     let old = match preloaded_state {
         Some(state) => state,
         None => WcState::load(repo)?,
@@ -2998,22 +3000,15 @@ fn run_with_coalesced(
     let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();
     let precomputed = coalesced.as_mut().and_then(|c| c.precomputed_plan.take());
     let cached_blobs = coalesced.as_mut().and_then(|c| c.cached_blobs.take());
-    let mut cache = match (cached_trees, cached_blobs) {
-        (Some(trees), Some(blobs)) => {
-            TreeCache::with_cached_trees_and_blobs(store, trees, blobs, blob_budget, max_blob_bytes)
-        }
-        (Some(trees), None) => {
-            TreeCache::with_cached_trees_and_blob_budget(store, trees, blob_budget, max_blob_bytes)
-        }
-        (None, Some(blobs)) => TreeCache::with_cached_trees_and_blobs(
-            store,
-            CachedTrees::empty(),
-            blobs,
-            blob_budget,
-            max_blob_bytes,
-        ),
-        (None, None) => TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes),
-    };
+    let mut cache = plan::warm_tree_cache(
+        repo.store(),
+        repo,
+        cached_trees,
+        cached_blobs,
+        from,
+        blob_budget,
+        max_blob_bytes,
+    );
     let pre = match precomputed {
         Some(pre) => pre,
         None => transaction::build_precomputed_plan(repo, &mut cache, from, to, &old)?,
@@ -3178,6 +3173,7 @@ fn run_with_coalesced(
     // Clear base_tree whenever left paths remain so scans flatten `to`.
     let synced = mode == Mode::Normal
         && plan::can_bind_base_tree(&ctx, from, from_empty, plan.to_saw_submodule);
+    ctx.cache.persist_local_stats(repo);
     let (report, mut next, delta, cached_trees, _) =
         ctx.into_report_and_state(synced.then_some(to), plan.to_saw_empty_dir);
     if delta.is_some() || !next.has_on_disk_base() {
