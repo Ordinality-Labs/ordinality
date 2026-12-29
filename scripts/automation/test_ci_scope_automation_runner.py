@@ -613,6 +613,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_ci_scope",
                     "test_ci_scope_action_cold",
+                    "test_ci_scope_appliance_container",
                     "test_ci_scope_automation_runner",
                     "test_ci_scope_gha_events",
                     "test_ci_scope_push_doctest",
