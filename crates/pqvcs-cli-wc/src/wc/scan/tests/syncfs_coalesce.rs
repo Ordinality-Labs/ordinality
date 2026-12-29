@@ -62,6 +62,63 @@ fn dirty_auto_snapshot_coalesces_objects_and_oplog_into_one_syncfs() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn dirty_auto_snapshot_promoted_pack_coalesces_into_two_syncfs() {
+    use pqvcs_cli_core::oplog_syncfs_hook;
+    use pqvcs_kernel_store::fs::{sync_data_hook, syncfs_hook};
+
+    let mut f = setup();
+    write(&f, "seed.txt", b"seed");
+    snap(&mut f);
+
+    for i in 0..270usize {
+        write(
+            &f,
+            &format!("bulk-{i:04}.txt"),
+            format!("promoted-pack-payload-{i:04}").as_bytes(),
+        );
+    }
+
+    oplog_syncfs_hook::reset();
+    syncfs_hook::reset();
+    sync_data_hook::reset();
+
+    let (report, _, _) = snapshot_with_rules_and_options(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &[],
+        &[],
+        GitWcRules::default(),
+        None,
+        false,
+        true,
+    )
+    .unwrap();
+
+    assert!(report.op.is_some());
+    assert_eq!(
+        syncfs_hook::take_count(),
+        1,
+        "promoted batch should issue exactly 1 Phase 1 syncfs"
+    );
+    assert_eq!(
+        oplog_syncfs_hook::take_count(),
+        1,
+        "oplog commit should issue 1 Phase 2 syncfs"
+    );
+    assert_eq!(sync_data_hook::take_count(), 0);
+
+    let (reopened, open_report) = OpIndex::open(&f.repo).unwrap();
+    assert_eq!(open_report.discarded_tail_bytes, 0);
+    let view_id = reopened.current_view().unwrap();
+    let view = View::decode(&f.repo.store().get(view_id).unwrap()).unwrap();
+    let change = Change::decode(&f.repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let tree = Tree::decode(&f.repo.store().get(&change.tree).unwrap()).unwrap();
+    assert!(tree.entries().len() >= 270);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn dirty_auto_snapshot_falls_back_to_targeted_sync_on_enosys_and_eperm() {
     use pqvcs_cli_core::oplog_syncfs_hook;
     use pqvcs_kernel_store::fs::{sync_data_hook, syncfs_hook};

@@ -19,8 +19,54 @@ struct MergedLocation {
     hit: LookupHit,
 }
 
+fn build_fanout(counts: &[usize; 256]) -> [usize; FANOUT_LEN] {
+    let mut fanout = [0usize; FANOUT_LEN];
+    let mut running: usize = 0;
+    for (i, &c) in counts.iter().enumerate() {
+        if let Some(slot) = fanout.get_mut(i) {
+            *slot = running;
+        }
+        running = running.saturating_add(c);
+    }
+    if let Some(last) = fanout.get_mut(256) {
+        *last = running;
+    }
+    fanout
+}
+
+fn push_merged_entry(
+    digests: &mut Vec<u8>,
+    locations: &mut Vec<MergedLocation>,
+    counts: &mut [usize; 256],
+    digest: &[u8],
+    loc: MergedLocation,
+) -> io::Result<()> {
+    let first_byte = *digest
+        .first()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "empty digest in pack index"))?;
+    if let Some(bucket) = counts.get_mut(usize::from(first_byte)) {
+        *bucket = bucket.saturating_add(1);
+    }
+    digests.extend_from_slice(digest);
+    locations.push(loc);
+    Ok(())
+}
+
+fn remap_location(loc: MergedLocation, slot_remap: Option<&[usize]>) -> io::Result<MergedLocation> {
+    let Some(remap) = slot_remap else {
+        return Ok(loc);
+    };
+    let &pack_slot = remap.get(loc.pack_slot).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "pack slot remap out of bounds")
+    })?;
+    Ok(MergedLocation {
+        pack_slot,
+        hit: loc.hit,
+    })
+}
+
 /// Merged, sorted, fanout-accelerated index table for a single [`HashAlgorithm`].
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct MergedAlgIndex {
     digest_len: usize,
     count: usize,
@@ -40,77 +86,60 @@ impl MergedAlgIndex {
         }
     }
 
-    fn build(alg: HashAlgorithm, indexes: &[Arc<LoadedPackIndex>]) -> io::Result<Self> {
-        let digest_len = alg.len();
-        let mut total_entries: usize = 0;
-        for idx in indexes {
-            if idx.alg() == alg {
-                total_entries = total_entries
-                    .checked_add(idx.entry_count())
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidData, "merged index count overflow")
-                    })?;
-            }
+    fn validate_layout(&self) -> io::Result<()> {
+        if self.digest_len == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "merged index digest length must be non-zero",
+            ));
         }
-        if total_entries == 0 {
+        let expected_bytes = self.count.checked_mul(self.digest_len).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "merged digest buffer overflow")
+        })?;
+        if self.digests.len() != expected_bytes || self.locations.len() != self.count {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "merged index layout invariant violated",
+            ));
+        }
+        Ok(())
+    }
+
+    fn from_single_pack(
+        alg: HashAlgorithm,
+        pack_slot: usize,
+        idx: &LoadedPackIndex,
+    ) -> io::Result<Self> {
+        let count = idx.entry_count();
+        if count == 0 {
             return Ok(Self::empty(alg));
         }
-
-        let mut entries: Vec<(&[u8], MergedLocation)> = Vec::with_capacity(total_entries);
-        for (pack_slot, idx) in indexes.iter().enumerate() {
-            if idx.alg() != alg {
-                continue;
-            }
-            for i in 0..idx.entry_count() {
-                let (digest, hit) = idx.entry_at(i)?;
-                if digest.len() != digest_len {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "merged index digest length mismatch",
-                    ));
-                }
-                entries.push((digest, MergedLocation { pack_slot, hit }));
-            }
-        }
-
-        // Stable run-aware merge sort preserves lowest `pack_slot` order for duplicate digests.
-        entries.sort_by(|a, b| a.0.cmp(b.0));
-
-        let digests_cap = entries.len().checked_mul(digest_len).ok_or_else(|| {
+        let digest_len = alg.len();
+        let digests_cap = count.checked_mul(digest_len).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "merged digest buffer overflow")
         })?;
         let mut digests = Vec::with_capacity(digests_cap);
-        let mut locations = Vec::with_capacity(entries.len());
+        let mut locations = Vec::with_capacity(count);
         let mut counts = [0usize; 256];
-        let mut prev_digest: Option<&[u8]> = None;
 
-        for (digest, loc) in entries {
-            if prev_digest == Some(digest) {
-                continue;
+        for i in 0..count {
+            let (digest, hit) = idx.entry_at(i)?;
+            if digest.len() != digest_len {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "merged index digest length mismatch",
+                ));
             }
-            prev_digest = Some(digest);
-            let first_byte = *digest.first().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "empty digest in pack index")
-            })?;
-            if let Some(bucket) = counts.get_mut(usize::from(first_byte)) {
-                *bucket = bucket.saturating_add(1);
-            }
-            digests.extend_from_slice(digest);
-            locations.push(loc);
+            push_merged_entry(
+                &mut digests,
+                &mut locations,
+                &mut counts,
+                digest,
+                MergedLocation { pack_slot, hit },
+            )?;
         }
 
-        let mut fanout = [0usize; FANOUT_LEN];
-        let mut running: usize = 0;
-        for (i, &c) in counts.iter().enumerate() {
-            if let Some(slot) = fanout.get_mut(i) {
-                *slot = running;
-            }
-            running = running.saturating_add(c);
-        }
-        if let Some(last) = fanout.get_mut(256) {
-            *last = running;
-        }
-
+        let fanout = build_fanout(&counts);
         Ok(Self {
             digest_len,
             count: locations.len(),
@@ -118,6 +147,171 @@ impl MergedAlgIndex {
             digests,
             locations,
         })
+    }
+
+    /// Linearly merges two sorted digest tables, keeping the lower `pack_slot`
+    /// on duplicate digests and computing the 257-entry `fanout` table in one pass.
+    fn merge_two(&self, right: Self) -> io::Result<Self> {
+        self.merge_two_with_remap(None, right)
+    }
+
+    fn merge_two_with_remap(
+        &self,
+        left_slot_remap: Option<&[usize]>,
+        right: Self,
+    ) -> io::Result<Self> {
+        self.validate_layout()?;
+        right.validate_layout()?;
+        if self.digest_len != right.digest_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "merged index digest length mismatch",
+            ));
+        }
+        if self.count == 0 {
+            return Ok(right);
+        }
+        if right.count == 0 {
+            let Some(remap) = left_slot_remap else {
+                return Ok(self.clone());
+            };
+            let mut remapped_locations = Vec::with_capacity(self.locations.len());
+            for &loc in &self.locations {
+                remapped_locations.push(remap_location(loc, Some(remap))?);
+            }
+            return Ok(Self {
+                digest_len: self.digest_len,
+                count: self.count,
+                fanout: self.fanout,
+                digests: self.digests.clone(),
+                locations: remapped_locations,
+            });
+        }
+
+        let digest_len = self.digest_len;
+        let max_entries = self.count.checked_add(right.count).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "merged index count overflow")
+        })?;
+        let digests_cap = max_entries.checked_mul(digest_len).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "merged digest buffer overflow")
+        })?;
+        let mut digests = Vec::with_capacity(digests_cap);
+        let mut locations = Vec::with_capacity(max_entries);
+        let mut counts = [0usize; 256];
+
+        let mut left_iter = self
+            .digests
+            .chunks_exact(digest_len)
+            .zip(self.locations.iter().copied());
+        let mut right_iter = right
+            .digests
+            .chunks_exact(digest_len)
+            .zip(right.locations.iter().copied());
+
+        let mut left_cur = left_iter.next();
+        let mut right_cur = right_iter.next();
+
+        while let (Some((ld, ll)), Some((rd, rl))) = (left_cur, right_cur) {
+            let (digest, loc) = match ld.cmp(rd) {
+                CmpOrdering::Less => {
+                    left_cur = left_iter.next();
+                    (ld, remap_location(ll, left_slot_remap)?)
+                }
+                CmpOrdering::Greater => {
+                    right_cur = right_iter.next();
+                    (rd, rl)
+                }
+                CmpOrdering::Equal => {
+                    left_cur = left_iter.next();
+                    right_cur = right_iter.next();
+                    let remapped_left = remap_location(ll, left_slot_remap)?;
+                    let winner = if remapped_left.pack_slot <= rl.pack_slot {
+                        remapped_left
+                    } else {
+                        rl
+                    };
+                    (ld, winner)
+                }
+            };
+            push_merged_entry(&mut digests, &mut locations, &mut counts, digest, loc)?;
+        }
+
+        if let Some((ld, ll)) = left_cur {
+            push_merged_entry(
+                &mut digests,
+                &mut locations,
+                &mut counts,
+                ld,
+                remap_location(ll, left_slot_remap)?,
+            )?;
+            for (ld, ll) in left_iter {
+                push_merged_entry(
+                    &mut digests,
+                    &mut locations,
+                    &mut counts,
+                    ld,
+                    remap_location(ll, left_slot_remap)?,
+                )?;
+            }
+        }
+        if let Some((rd, rl)) = right_cur {
+            push_merged_entry(&mut digests, &mut locations, &mut counts, rd, rl)?;
+            for (rd, rl) in right_iter {
+                push_merged_entry(&mut digests, &mut locations, &mut counts, rd, rl)?;
+            }
+        }
+
+        let fanout = build_fanout(&counts);
+        Ok(Self {
+            digest_len,
+            count: locations.len(),
+            fanout,
+            digests,
+            locations,
+        })
+    }
+
+    fn build_for_slots<'a, I>(alg: HashAlgorithm, slot_indexes: I) -> io::Result<Self>
+    where
+        I: IntoIterator<Item = (usize, &'a LoadedPackIndex)>,
+    {
+        let mut tables: Vec<Self> = Vec::new();
+        for (pack_slot, idx) in slot_indexes {
+            if idx.alg() == alg && idx.entry_count() > 0 {
+                tables.push(Self::from_single_pack(alg, pack_slot, idx)?);
+            }
+        }
+        if tables.is_empty() {
+            return Ok(Self::empty(alg));
+        }
+
+        // Bottom-up pairwise 2-way merge tree over already-sorted pack tables.
+        while tables.len() > 1 {
+            let mut next_level = Vec::with_capacity(tables.len().div_ceil(2));
+            let mut iter = tables.into_iter();
+            while let Some(left) = iter.next() {
+                if let Some(right) = iter.next() {
+                    next_level.push(left.merge_two(right)?);
+                } else {
+                    next_level.push(left);
+                }
+            }
+            tables = next_level;
+        }
+        Ok(tables
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Self::empty(alg)))
+    }
+
+    fn build(alg: HashAlgorithm, indexes: &[Arc<LoadedPackIndex>]) -> io::Result<Self> {
+        Self::build_for_slots(
+            alg,
+            indexes
+                .iter()
+                .enumerate()
+                .map(|(pack_slot, idx)| (pack_slot, idx.as_ref())),
+        )
     }
 
     fn lookup(&self, digest: &[u8]) -> Option<MergedLocation> {
@@ -168,6 +362,45 @@ impl MergedPackSnapshot {
     ) -> io::Result<Self> {
         let sha384 = MergedAlgIndex::build(HashAlgorithm::Sha384, &indexes)?;
         let sha512 = MergedAlgIndex::build(HashAlgorithm::Sha512, &indexes)?;
+        Ok(Self {
+            indexes,
+            slots,
+            sha384,
+            sha512,
+        })
+    }
+
+    pub(super) fn append_packs(
+        &self,
+        indexes: Arc<[Arc<LoadedPackIndex>]>,
+        slots: Arc<[Arc<PackHandleSlot>]>,
+        slot_remap: &[usize],
+        added_slots: &[(usize, Arc<LoadedPackIndex>)],
+    ) -> io::Result<Self> {
+        if slot_remap.len() != self.indexes.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "pack slot remap length mismatch",
+            ));
+        }
+        let added_sha384 = MergedAlgIndex::build_for_slots(
+            HashAlgorithm::Sha384,
+            added_slots
+                .iter()
+                .map(|(pack_slot, idx)| (*pack_slot, idx.as_ref())),
+        )?;
+        let added_sha512 = MergedAlgIndex::build_for_slots(
+            HashAlgorithm::Sha512,
+            added_slots
+                .iter()
+                .map(|(pack_slot, idx)| (*pack_slot, idx.as_ref())),
+        )?;
+        let sha384 = self
+            .sha384
+            .merge_two_with_remap(Some(slot_remap), added_sha384)?;
+        let sha512 = self
+            .sha512
+            .merge_two_with_remap(Some(slot_remap), added_sha512)?;
         Ok(Self {
             indexes,
             slots,

@@ -17,11 +17,12 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::diff::PatchRenderMode;
 use super::integrate::{after_snapshot, select_before_tree};
 use super::save::{id_prefix, write_stdout};
 use super::undo_engine::{
     build_target, confirm, filter_changed_paths_with, plan_changed_paths, render_done_with_header,
-    render_plan_json, render_preview, Action, Plan, PlanDiffCache, PlanJson,
+    render_plan_json, render_preview, render_preview_diffs, Action, Plan, PlanDiffCache, PlanJson,
 };
 use crate::commands::dry_run::run_dry_run;
 use crate::commands::save::{paths_for_repo, print_snapshot_warnings};
@@ -116,6 +117,19 @@ pub fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> 
         ));
     }
     let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
+    if !ctx.is_json() && (args.stat || args.patch) {
+        let extra = render_preview_diffs(
+            &mut diff_cache,
+            args.stat,
+            args.patch,
+            style,
+            PatchRenderMode::from_context(ctx),
+        )
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        if let Err(e) = write_stdout(ctx, &extra) {
+            return Err(after_snapshot(snapshot_op.as_ref(), e));
+        }
+    }
     let confirmed = confirm(ctx, args.yes, &mut diff_cache, style)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
@@ -257,6 +271,17 @@ fn undo_revision_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliErr
         }
         let preview = render_preview(&prepared.plans, style);
         write_stdout(ctx, &preview)?;
+        if args.stat || args.patch {
+            let mut diff_cache = PlanDiffCache::new(state.overlay, &prepared.plans);
+            let extra = render_preview_diffs(
+                &mut diff_cache,
+                args.stat,
+                args.patch,
+                style,
+                PatchRenderMode::from_context(ctx),
+            )?;
+            write_stdout(ctx, &extra)?;
+        }
         Ok(())
     })
 }
