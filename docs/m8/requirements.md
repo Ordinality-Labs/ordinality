@@ -1,6 +1,6 @@
 # M8 requirements: 1.0 wire stability and hosted proof qualification
 
-**Status:** draft acceptance contract for `danielrwhitaker/ordinality`.
+**Status:** draft acceptance contract for `Ordinality-Labs/ordinality`.
 **Scope:** one explicitly enrolled repository and target per operation.
 See the [decisions](wire-compatibility.md), [design](design.md) and [task DAG](tasks.md).
 
