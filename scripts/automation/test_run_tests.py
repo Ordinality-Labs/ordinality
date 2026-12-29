@@ -838,8 +838,6 @@ class SelectModulesRatchetTest(unittest.TestCase):
             selected_docs,
             [
                 "test_agent_navigation_hygiene",
-                "test_cli_docs_coverage",
-                "test_cli_docs_drift",
                 "test_stitch_snapshot",
             ],
         )
@@ -852,8 +850,6 @@ class SelectModulesRatchetTest(unittest.TestCase):
         self.assertEqual(
             selected_workflow,
             [
-                "test_cli_docs_coverage",
-                "test_cli_docs_drift",
                 "test_required_checks",
                 "test_workflow_concurrency",
             ],
