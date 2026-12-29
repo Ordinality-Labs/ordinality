@@ -8,6 +8,7 @@ use pqvcs_server_hosted::release_closure::{
     HistoricalArtifactEvidence, NativeRevisionFacts, NativeSourceResolution, OtherEvidence,
     PromotedArtifactEvidence, ReleaseClosure, ReleaseClosureError, ReleaseClosureInput,
     ReleaseEvidenceResolution, ReleaseProvenance, ReleaseTagFacts, ReleaseTagResolution,
+    MAX_RELEASE_EVIDENCE_RESOLUTIONS,
 };
 use pqvcs_server_hosted::release_monotonicity::ReleaseEvidenceInput;
 use pqvcs_server_ops::release_manifest::ReleaseManifest;
@@ -678,7 +679,7 @@ fn atc13_post_write_retry_does_not_reconsume_closure_and_exact_successor_advance
 fn atc13_closure_resolution_capacity_is_bounded_before_admission() {
     let f = fixture();
     let resolutions =
-        vec![promoted(TypedId::sha384_filled(11), TypedId::sha384_filled(12)); 65_537];
+        vec![other(TypedId::sha384(Vec::new())); MAX_RELEASE_EVIDENCE_RESOLUTIONS + 1];
     let (closure, result) = attempt_variant(&f, &f.manifest, &source_current(), None, &resolutions);
     assert!(matches!(
         result,

@@ -1,0 +1,3 @@
+{
+  "install": "rustup toolchain list | grep -q '^1\\.100\\.1' || rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt; scripts/install-hooks.sh"
+}

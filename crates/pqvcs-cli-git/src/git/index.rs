@@ -42,8 +42,10 @@ mod snapshot;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use snapshot::take_lock_index_read_count;
+pub use snapshot::{
+    colocated_tracked_paths_read_only, snapshot_index, CapturedIndex, IndexSnapshot,
+};
 use snapshot::{index_matches_under_lock, read_index_file};
-pub use snapshot::{snapshot_index, CapturedIndex, IndexSnapshot};
 
 #[doc(hidden)]
 pub mod lock;

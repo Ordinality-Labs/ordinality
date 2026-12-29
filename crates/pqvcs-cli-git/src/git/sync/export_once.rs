@@ -12,6 +12,7 @@ use pqvcs_kernel::history::View;
 use super::super::atomic_write::WriteDurability;
 use super::super::colocate;
 use super::super::export::ExportReport;
+use super::super::import::ref_state_cache::{self, ExportRefreshMode};
 use super::super::import::ImportSummary;
 use super::super::index;
 use super::super::mapping::Mapping;
@@ -323,6 +324,18 @@ pub(super) fn export_once(
         new,
         old: report.observed.head.clone(),
     });
+    let pre_export_baseline = if interrupted_export {
+        None
+    } else {
+        ref_state_cache::capture_or_load_pre_export_baseline(
+            repo,
+            idx,
+            git.git_dir(),
+            git.common_dir(),
+            cfg.object_format,
+            &updates,
+        )
+    };
     let apply_outcome =
         match apply_refs_and_head_with_barrier(&cfg, &git, &updates, head_update, defer_barrier) {
             Ok(outcome) => outcome,
@@ -394,13 +407,24 @@ pub(super) fn export_once(
         write_marker(repo, &marker)?;
     } else {
         remove_marker_coalesced(repo, defer_barrier)?;
-        super::super::import::ref_state_cache::refresh_after_write_with_settled(
+        let refresh_mode = if interference.any() {
+            ExportRefreshMode::Unsettled
+        } else if derived_state {
+            ExportRefreshMode::Derived {
+                baseline: pre_export_baseline.as_ref(),
+                updates: &updates,
+                actual_state: &actual_state,
+            }
+        } else {
+            ExportRefreshMode::Scanned
+        };
+        ref_state_cache::refresh_after_export(
             repo,
             idx,
             git.git_dir(),
             git.common_dir(),
             cfg.object_format,
-            !derived_state,
+            refresh_mode,
         );
     }
     if let Some(ctx) = ctx {
