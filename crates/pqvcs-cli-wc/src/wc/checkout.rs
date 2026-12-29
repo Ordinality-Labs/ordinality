@@ -47,10 +47,10 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, View};
 use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::{store::ObjectStore, KernelError};
+use pqvcs_kernel_store::FsStoreBatch;
 #[cfg(any(unix, windows))]
-use pqvcs_kernel::store::PackIndexSnapshot;
-use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel_store::PackIndexSnapshot;
 #[cfg(unix)]
 use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags, FileType};
 

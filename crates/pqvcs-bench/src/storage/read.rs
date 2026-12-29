@@ -13,7 +13,8 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::store::{FsStore, ObjectStore};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel_store::FsStore;
 
 use crate::prng::BenchRng;
 use crate::runner::BenchError;

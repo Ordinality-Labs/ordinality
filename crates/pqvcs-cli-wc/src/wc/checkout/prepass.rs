@@ -13,7 +13,7 @@ use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::store::ObjectStore;
 #[cfg(any(unix, windows))]
-use pqvcs_kernel::store::PackIndexSnapshot;
+use pqvcs_kernel_store::PackIndexSnapshot;
 #[cfg(unix)]
 use rustix::fs::{statat, AtFlags, FileType};
 

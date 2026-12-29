@@ -16,6 +16,7 @@ CI_SCOPE_MODULES: tuple[str, ...] = (
     "test_ci_scope_treeless_fallback",
     "test_ci_scope_visual_tools",
     "test_ci_scope_workflow_contracts",
+    "test_ci_scope_workflow_diff",
     "test_ci_scope_workflows",
 )
 
@@ -36,6 +37,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".factory/settings.json": ("test_agent_navigation_hygiene",),
     ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
+    "docs/.ignore": ("test_agent_navigation_hygiene",),
+    "scripts/.ignore": ("test_agent_navigation_hygiene",),
+    ".github/badges/.ignore": ("test_agent_navigation_hygiene",),
+    "crates/pqvcs-kernel/vectors/.ignore": ("test_agent_navigation_hygiene",),
     ".spannercgignore": ("test_agent_navigation_hygiene",),
     "infra/pulumi/esc/ordinality-dev.yaml": (
         "test_agent_navigation_hygiene",
@@ -90,6 +95,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
+    ".github/workflows/full-ci.yml": (
+        "test_check_action_pins",
+        "test_required_checks",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/repro.yml": (
         "test_aws_lc_prefix",
         "test_repro_paths",
@@ -136,6 +147,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_secondary_lanes",
         "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
+        "test_ci_scope_workflow_diff",
         "test_ci_scope_workflows",
         "test_configure_windows_lld_link",
         "test_docs_static_scope",
@@ -172,6 +184,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/ci-scope-graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
     "scripts/ci_scope_graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/ci_scope_fixture_patterns.py": CI_SCOPE_MODULES,
+    "scripts/ci_scope_workflow_diff.py": CI_SCOPE_MODULES,
     "scripts/ci_runner_staleness.py": ("test_ci_runner",),
     "scripts/sccache-probe.sh": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
     "scripts/sccache-probe.ps1": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
@@ -180,6 +194,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "Dockerfile": ("test_ci_runner", "test_preview_release"),
     "rust-toolchain.toml": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks_launcher_env"),
+    "scripts/cargo-tee-active-units.sh": ("test_cargo_tee_active_units", "test_check_ps1", "test_check_static_workers"),
+    "scripts/cargo-tee-active-units.cmd": ("test_cargo_tee_active_units", "test_check_ps1"),
+    "scripts/cargo_tee_active_units.py": ("test_cargo_tee_active_units",),
     "scripts/check.sh": (
         "test_check_archive_bin_allowlist",
         "test_check_debuginfo",
@@ -253,7 +270,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/naming-guard.py": ("test_naming_guard", "test_githooks_guards"),
     "scripts/naming_guard.py": ("test_naming_guard", "test_githooks_guards"),
     "scripts/naming-guard-baseline.json": ("test_naming_guard",),
-    "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
+    "scripts/prune-target-cache.py": ("test_cargo_tee_active_units", "test_check_ps1", "test_prune_target_cache"),
     "scripts/prune_target_cache.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune_target_cache_units.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune-gha-target-caches.py": ("test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"),

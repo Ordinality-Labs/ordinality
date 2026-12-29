@@ -56,7 +56,7 @@ impl TreeCache<'_> {
     }
 
     /// Like [`Self::splice`], writing newly created [`Tree`] objects into
-    /// `write_store` (for example an [`pqvcs_kernel::store::FsStoreBatch`])
+    /// `write_store` (for example an [`pqvcs_kernel_store::FsStoreBatch`])
     /// while continuing to read existing ancestor trees and cached [`TreeStats`]
     /// through the cache.
     pub fn splice_into(

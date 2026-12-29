@@ -155,7 +155,7 @@ class CiScopeWorkflowContractsTest(
                 )
                 if job_name == "linux_static":
                     expected_save_if = (
-                        "if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'"
+                        "if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'"
                     )
                 if job_name in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
@@ -485,7 +485,7 @@ class CiScopeWorkflowContractsTest(
         self.assertIsNotNone(setup_step, "missing Setup CI tools step in linux_static")
         assert setup_step is not None
         setup_lines = {line.strip() for line in setup_step.group(1).splitlines()}
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true'", setup_lines)
+        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true'", setup_lines)
         self.assertIn("uses: ./actions/setup-ci-tools", setup_lines)
         self.assertNotIn("save:", setup_step.group(1))
         for obsolete in ("Restore cargo-deny cache", "Save cargo-deny cache", "Install cargo-deny"):
@@ -508,14 +508,14 @@ class CiScopeWorkflowContractsTest(
         assert restore_step is not None
         restore_lines = {line.strip() for line in restore_step.group(1).splitlines()}
         self.assertIn("id: cargo_deny_advisory_db_cache", restore_lines)
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'", restore_lines)
+        self.assertIn("if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted'", restore_lines)
         self.assertIn("path: ~/.cargo/advisory-dbs", restore_lines)
         self.assertIn("key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}", restore_lines)
         self.assertIn("cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-", restore_lines)
         save_step = re.search(r"^      - name: Save cargo-deny advisory-db cache\n(.*?)(?=^      - |\Z)", linux_body, flags=re.MULTILINE | re.DOTALL)
         assert save_step is not None
         save_lines = {line.strip() for line in save_step.group(1).splitlines()}
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true'", save_lines)
+        self.assertIn("if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true'", save_lines)
         self.assertIn("path: ~/.cargo/advisory-dbs", save_lines)
         self.assertIn("key: ${{ steps.cargo_deny_advisory_db_cache.outputs.cache-primary-key }}", save_lines)
         windows_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
@@ -574,17 +574,16 @@ class CiScopeWorkflowContractsTest(
             "scripts/validate_artifact_schemas.py",
             "scripts/test_doc_honesty.py",
         )
-        rust_coupled_static_script_paths = (
-            "scripts/check_fmt.py",
-            "scripts/test_check_fmt.py",
-            "scripts/prune-target-cache.py",
-            "scripts/prune_target_cache_units.py",
+        rust_coupled_static_script_paths = ("scripts/prune-target-cache.py", "scripts/prune_target_cache_units.py")
+        linux_rust_static_script_paths = (
+            "scripts/check_fmt.py", "scripts/test_check_fmt.py",
+            "scripts/check-feature-parity.py", "scripts/check_feature_parity.py", "scripts/test_check_feature_parity.py",
         )
 
-        # Empty diff must fail open to static_scripts=true, conformance_static=true, docs_static=true, and binary_replay=true as well.
+        # Empty diff must fail open to static_scripts=true, linux_rust_static=true, cli_smoke=true, conformance_static=true, docs_static=true, and binary_replay=true as well.
         for mode in ("check", "codeql"):
             empty_out = self.run_classify_stdin("", mode=mode, include_metadata=True)
-            self.assertEqual({k: empty_out[k] for k in ("static_scripts", "conformance_static", "docs_static", "binary_replay", "rust")}, {"static_scripts": "true", "conformance_static": "true", "docs_static": "true", "binary_replay": "true", "rust": "true"})
+            self.assertEqual({k: empty_out[k] for k in ("static_scripts", "linux_rust_static", "cli_smoke", "conformance_static", "docs_static", "binary_replay", "rust")}, {"static_scripts": "true", "linux_rust_static": "true", "cli_smoke": "true", "conformance_static": "true", "docs_static": "true", "binary_replay": "true", "rust": "true"})
 
         for path in non_rust_paths:
             for mode in ("check", "codeql"):
@@ -603,6 +602,14 @@ class CiScopeWorkflowContractsTest(
             with self.subTest(rust_coupled_static_script_path=path):
                 out_check = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual({k: out_check[k] for k in ("static_scripts", "rust", "linux_rust", "windows_rust", "deps", "tier")}, {"static_scripts": "true", "rust": "true", "linux_rust": "true", "windows_rust": "false", "deps": "false", "tier": "automation"})
+                out_codeql = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
+                self.assertEqual((out_codeql["static_scripts"], out_codeql["rust"]), ("true", "false"))
+                self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})
+
+        for path in linux_rust_static_script_paths:
+            with self.subTest(linux_rust_static_script_path=path):
+                out_check = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual({k: out_check[k] for k in ("static_scripts", "linux_rust_static", "rust", "linux_rust", "windows_rust", "macos_rust", "deps", "tier")}, {"static_scripts": "true", "linux_rust_static": "true", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "deps": "false", "tier": "automation"})
                 out_codeql = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
                 self.assertEqual((out_codeql["static_scripts"], out_codeql["rust"]), ("true", "false"))
                 self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})
@@ -675,26 +682,19 @@ class CiScopeWorkflowContractsTest(
             ".config/nextest.toml",
             ".config/nextest-archive-bins.txt",
             "actions/configure-windows-lld-link/action.yml",
-            "scripts/check_fmt.py",
-            "scripts/test_check_fmt.py",
             "scripts/prune-target-cache.py",
             "scripts/prune_target_cache.py",
             "scripts/prune_target_cache_units.py",
             "scripts/cargo-env.sh",
-            "scripts/sccache-probe.sh",
             "scripts/sccache-probe.ps1",
             "scripts/aws-lc-prefix.py",
             "scripts/aws_lc_prefix.py",
-            "scripts/onramp-action-test.sh",
-            "rustfmt.toml",
-            "clippy.toml",
             "scripts/generate-firewall-graph.py",
             "scripts/generate_firewall_graph.py",
             "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
             "actions/setup-ci-tools/*",
-            "scripts/agent-workflows-doc-smoke.sh",
             "actions/setup-rust-toolchain/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
@@ -722,17 +722,14 @@ class CiScopeWorkflowContractsTest(
         for lint_cfg_path in ("rustfmt.toml", "clippy.toml"):
             with self.subTest(lint_config_path=lint_cfg_path):
                 out_check = self.run_classify_stdin(f"{lint_cfg_path}\n", mode="check", include_metadata=True)
-                self.assertEqual(
-                    {k: out_check[k] for k in ("rust", "linux_rust", "windows_rust", "macos_rust", "deps")},
-                    {"rust": "true", "linux_rust": "true", "windows_rust": "false", "macos_rust": "false", "deps": "false"},
-                )
-                out_codeql = self.run_classify_stdin(f"{lint_cfg_path}\n", mode="codeql", include_metadata=True)
-                self.assertEqual(out_codeql["rust"], "false")
-                self.assertEqual(
-                    graph.classify_action_lanes_for_graph(self._workspace_graph, [lint_cfg_path]),
-                    {"sign_action": False, "verify_proof_action": False},
-                )
+                self.assertEqual({k: out_check[k] for k in ("rust", "linux_rust", "linux_rust_static", "windows_rust", "macos_rust", "deps")}, {"rust": "false", "linux_rust": "false", "linux_rust_static": "true", "windows_rust": "false", "macos_rust": "false", "deps": "false"})
+                self.assertEqual(self.run_classify_stdin(f"{lint_cfg_path}\n", mode="codeql", include_metadata=True)["rust"], "false")
+                self.assertEqual(graph.classify_action_lanes_for_graph(self._workspace_graph, [lint_cfg_path]), {"sign_action": False, "verify_proof_action": False})
                 self.assertTrue(graph.compute_worker_plan(ROOT, [lint_cfg_path]).fail_closed)
+
+        for script_path, target_flag in (("scripts/sccache-probe.sh", "automation"), ("scripts/onramp-action-test.sh", "sign_action")):
+            out = self.run_classify_stdin(f"{script_path}\n", mode="check", include_metadata=True)
+            self.assertEqual({k: out[k] for k in (target_flag, "rust", "linux_rust", "linux_rust_static", "cli_smoke", "macos_rust", "macos_specific", "deps")}, {target_flag: "true", "rust": "false", "linux_rust": "false", "linux_rust_static": "false", "cli_smoke": "false", "macos_rust": "false", "macos_specific": "false", "deps": "false"})
 
         for helper_path in (
             "scripts/generate-firewall-graph.py",
@@ -799,6 +796,7 @@ class CiScopeWorkflowContractsTest(
             "actions/restore-aws-lc-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
             "actions/setup-rust-toolchain/action.yml",
+            "docs/m4/operations-guide.md",
             "rust-toolchain.toml",
             "scripts/generate-firewall-graph.py",
             "scripts/generate_firewall_graph.py",
@@ -966,33 +964,34 @@ class CiScopeWorkflowContractsTest(
     def test_crate_fixture_patterns_parity_between_shell_and_graph(self) -> None:
         graph = self._ci_scope_graph
         self.assertGreater(len(graph.CRATE_FIXTURE_PATTERNS), 0)
-
         for pattern, expected_crates in graph.CRATE_FIXTURE_PATTERNS:
             sample_path = pattern.replace("*", "sample")
-            expected_sorted = ",".join(sorted(expected_crates))
+            expected_sorted = ",".join(sorted(expected_crates)); expected_compile = "true" if graph._is_compile_embedded_fixture(sample_path) else "false"
             with self.subTest(fixture_pattern=pattern, sample_path=sample_path):
-                self.assertEqual(graph._match_fixture_crates(sample_path), expected_crates)
-                scoped = self.run_classify_stdin(f"{sample_path}\n", mode="check", include_metadata=True)
-                self.assertEqual(scoped["rust"], "true")
-                self.assertEqual(scoped["rust_workspace"], "false")
-                self.assertEqual(
-                    scoped["affected_crates"],
-                    expected_sorted,
-                    f"scripts/ci-scope.sh affected_crates drifted from CRATE_FIXTURE_PATTERNS for {pattern!r}",
-                )
-
-        tracked = [p for p in git(ROOT, "ls-files").splitlines() if p]
-        matched_tracked = 0
+                self.assertEqual(graph._match_fixture_crates(sample_path), expected_crates); scoped = self.run_classify_stdin(f"{sample_path}\n", mode="check", include_metadata=True)
+                self.assertEqual((scoped["rust"], scoped["rust_compile"], scoped["rust_workspace"], scoped["affected_crates"]), ("true", expected_compile, "false", expected_sorted))
+        readme = "docs/m7/wire-vectors/README.md"; self.assertEqual(graph._match_fixture_crates(readme), ())
+        readme_scoped = self.run_classify_stdin(f"{readme}\n", mode="check", include_metadata=True)
+        self.assertEqual((readme_scoped["rust"], readme_scoped["rust_compile"], readme_scoped["affected_crates"]), ("false", "false", ""))
+        tracked = [p for p in git(ROOT, "ls-files").splitlines() if p]; matched_tracked, embedded_tracked = 0, 0
         for path in tracked:
             fixture_crates = graph._match_fixture_crates(path)
-            if not fixture_crates:
-                continue
-            matched_tracked += 1
+            if not fixture_crates: continue
+            matched_tracked += 1; is_embedded = graph._is_compile_embedded_fixture(path); embedded_tracked += int(is_embedded)
             scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
-            self.assertEqual(scoped["rust"], "true", path)
-            self.assertEqual(scoped["rust_workspace"], "false", path)
-            self.assertEqual(scoped["affected_crates"], ",".join(sorted(fixture_crates)), path)
+            self.assertEqual((scoped["rust"], scoped["rust_compile"], scoped["rust_workspace"], scoped["affected_crates"]), ("true", "true" if is_embedded else "false", "false", ",".join(sorted(fixture_crates))), path)
         self.assertGreaterEqual(matched_tracked, 57)
+        self.assertEqual(embedded_tracked, len(graph.COMPILE_EMBEDDED_FIXTURE_PATTERNS))
+        inc_re, discovered, root_resolved = re.compile(r'include_(?:str|bytes)!\s*\(\s*"([^"]+)"', re.DOTALL), {}, ROOT.resolve()
+        for rs_file in (ROOT / "crates").rglob("*.rs"):
+            crate_name = rs_file.relative_to(ROOT / "crates").parts[0]
+            for match in inc_re.finditer(rs_file.read_text(encoding="utf-8", errors="ignore")):
+                try:
+                    rel = (rs_file.parent / match.group(1)).resolve().relative_to(root_resolved).as_posix()
+                except ValueError:
+                    continue
+                if graph._match_fixture_crates(rel): discovered.setdefault(rel, set()).add(crate_name)
+        self.assertEqual(discovered, {pat: set(crates) for pat, crates in graph.COMPILE_EMBEDDED_FIXTURE_PATTERNS}, "crates/ include_str!/include_bytes! fixture refs drifted from COMPILE_EMBEDDED_FIXTURE_PATTERNS")
 
 
 if __name__ == "__main__":
