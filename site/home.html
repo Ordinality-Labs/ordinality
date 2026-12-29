@@ -8,10 +8,17 @@
     </div>
     <p class="preview-note"><strong>0.1.0 early developer preview:</strong> local-first software with unfrozen draft formats, not a numbered stable release or compatibility promise. <a href="/status/">Read project status</a>.</p>
   </div>
-  <div class="convergence" aria-hidden="true">
+  <div class="convergence">
     <canvas id="limit" width="2600" height="930" aria-hidden="true"></canvas>
     <canvas id="flow" width="2600" height="930" aria-hidden="true"></canvas>
-    <span class="omega">&omega;</span>
+    <span class="omega" aria-hidden="true">&omega;</span>
+    <button type="button" class="btn outline motion-toggle" aria-pressed="false" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path class="motion-icon-pause" d="M9 5v14M15 5v14"/>
+        <path class="motion-icon-play" d="M8 5.5 18 12 8 18.5Z"/>
+      </svg>
+      Pause animation
+    </button>
   </div>
 </section>
 <section class="paper overview" aria-label="What Ordinality does">
