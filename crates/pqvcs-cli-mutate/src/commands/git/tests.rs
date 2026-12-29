@@ -114,3 +114,20 @@ fn format_push_dry_run_includes_remote_branches_and_force_mode() {
     let delete = format_push_dry_run("origin", &["old-branch".to_owned()], false, false, true);
     assert_eq!(delete, "Would delete old-branch on origin.\n");
 }
+
+#[test]
+fn pull_stack_auto_resolved_cache_line_preserves_parity_and_escapes_paths() {
+    use crate::term::{strip_ansi, Style};
+
+    let path = b"src/\x1b[31mconflict\n.txt";
+    let plain = pull_stack::format_auto_resolved_cache_line(path, Style::plain());
+    let colored = pull_stack::format_auto_resolved_cache_line(path, Style::colored());
+
+    assert!(!plain.contains('\x1b'));
+    assert!(colored.contains('\x1b'));
+    assert_eq!(strip_ansi(&colored), plain);
+    assert_eq!(
+        plain,
+        "Auto-resolved src/\\x1b[31mconflict\\x0a.txt from cache.\n"
+    );
+}

@@ -297,10 +297,11 @@ def find_large_unignored_data_files(
     """Return sorted (rel_path, size_bytes) for unignored files exceeding size thresholds.
 
     Files under scan_dirs with data or binary media extensions
-    (DATA_PAYLOAD_EXTENSIONS) are checked against max_data_bytes, except
-    hand-authored package manifests (PACKAGE_MANIFEST_NAMES) which remain
-    searchable and share max_bytes with all other files. Untracked
-    build/vendor directories in pruned_dirs are skipped during traversal.
+    (DATA_PAYLOAD_EXTENSIONS), excluding active package manifests
+    (PACKAGE_MANIFEST_NAMES), are checked against max_data_bytes; all other
+    files (including active package manifests) are checked against max_bytes.
+    Untracked build/vendor directories in pruned_dirs are skipped during
+    traversal.
     """
     offenders: list[tuple[str, int]] = []
     for scan_dir in scan_dirs:
