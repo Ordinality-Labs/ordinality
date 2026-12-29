@@ -606,6 +606,11 @@ fn report_local_metadata_dry_run(
             "warning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' after repair to reconcile Git refs; .ord will be backed up before any changes\n",
         );
     }
+    if !issues.workspace_roots_corrupt.is_empty() {
+        out.push_str(
+            "warning: removing corrupt .ord/workspaces/<name>/root metadata leaves the workspace view entry and any on-disk working directory intact; .ord will be backed up before any changes\n",
+        );
+    }
     out.push_str(
         "dry-run: no changes made; run 'ord verify --repair --yes' to back up .ord and repair local working-copy metadata\n",
     );
@@ -639,6 +644,11 @@ fn confirm_local_metadata_repair(
             "\nWarning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' afterward to reconcile Git refs.",
         );
     }
+    if !issues.workspace_roots_corrupt.is_empty() {
+        warning.push_str(
+            "\nWarning: removing corrupt .ord/workspaces/<name>/root metadata leaves the workspace view entry and any on-disk working directory intact.",
+        );
+    }
     let prompt = format!(
         "Repair will back up .ord and rebuild damaged local working-copy metadata ({items}).{warning}\nProceed? [y/N] "
     );
@@ -666,7 +676,9 @@ fn apply_local_metadata_repair(
     }
     let mut progress = ProgressReporter::new(ctx);
     progress.phase("backing up .ord...");
-    let backup_scope = if issues.git_export_pending_corrupt().is_some() {
+    let backup_scope = if issues.git_export_pending_corrupt().is_some()
+        || !issues.workspace_roots_corrupt.is_empty()
+    {
         RepairBackupScope::SharedAndWorkspace
     } else {
         RepairBackupScope::WorkspaceLocal
@@ -761,6 +773,54 @@ fn apply_local_metadata_repair(
             flush_dir(parent)?;
         }
         repaired_items.push("removed corrupt .ord/git/export-pending".to_owned());
+    }
+
+    for entry in &issues.workspace_roots_corrupt {
+        let escaped_name = escape(entry.name.as_bytes());
+        if !ctx.is_json() {
+            ctx.write_warning(&format!(
+                "removed corrupt .ord/workspaces/{escaped_name}/root (backup saved at {backup_display}); the workspace view entry and any on-disk working directory were not deleted"
+            ));
+        }
+        let root_path = &entry.failure.path;
+        match fs::symlink_metadata(root_path) {
+            Ok(meta) if meta.is_dir() => {
+                fs::remove_dir_all(root_path).map_err(|source| CliError::Io {
+                    path: root_path.clone(),
+                    source,
+                })?
+            }
+            Ok(_) => fs::remove_file(root_path).map_err(|source| CliError::Io {
+                path: root_path.clone(),
+                source,
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(CliError::Io {
+                    path: root_path.clone(),
+                    source,
+                });
+            }
+        }
+        if let Some(parent) = root_path.parent() {
+            match fs::remove_dir(parent) {
+                Ok(()) => {
+                    let ws_parent = repo.dir().join("workspaces");
+                    if ws_parent.is_dir() {
+                        flush_dir(&ws_parent)?;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    if parent.is_dir() {
+                        flush_dir(parent)?;
+                    }
+                }
+            }
+        }
+        repaired_items.push(format!(
+            "removed corrupt .ord/workspaces/{escaped_name}/root"
+        ));
     }
 
     match &issues.wc_state_issue {
@@ -859,99 +919,4 @@ fn rebuild_wc_state_from_view_and_disk(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct PanicReader;
-
-    impl io::Read for PanicReader {
-        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-            panic!("verify --repair must not read stdin when non-interactive");
-        }
-    }
-
-    impl io::BufRead for PanicReader {
-        fn fill_buf(&mut self) -> io::Result<&[u8]> {
-            panic!("verify --repair must not read stdin when non-interactive");
-        }
-
-        fn consume(&mut self, _amt: usize) {}
-    }
-
-    #[test]
-    fn repair_confirmation_blocks_prompt_when_non_interactive_env_or_agent_run() {
-        let mut env = crate::env::EnvGuard::new();
-        env.remove(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR);
-        env.remove(pqvcs_cli_core::keys::AGENT_RUN_VAR);
-        env.remove(pqvcs_cli_core::keys::AGENT_KEY_VAR);
-
-        let base_ctx = RunContext::without_directory(crate::term::Presentation::plain());
-        let mut out = Vec::new();
-
-        // 1. --non-interactive returns NeedsYes without reading stdin even on a TTY.
-        let err = run_repair_confirmation(
-            &base_ctx.clone().with_non_interactive(true),
-            false,
-            true,
-            "Proceed? [y/N] ",
-            &mut PanicReader,
-            &mut out,
-        )
-        .unwrap_err();
-        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
-        assert!(out.is_empty());
-
-        // 2. ORD_NON_INTERACTIVE=1 returns NeedsYes without reading stdin.
-        env.set(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR, "1");
-        let err = run_repair_confirmation(
-            &base_ctx,
-            false,
-            true,
-            "Proceed? [y/N] ",
-            &mut PanicReader,
-            &mut out,
-        )
-        .unwrap_err();
-        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
-
-        // 3. Empty ORD_NON_INTERACTIVE="" is treated as unset and prompts on a TTY.
-        env.set(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR, "");
-        let mut yes_input = io::Cursor::new(b"y\n".to_vec());
-        assert!(run_repair_confirmation(
-            &base_ctx,
-            false,
-            true,
-            "Proceed? [y/N] ",
-            &mut yes_input,
-            &mut out,
-        )
-        .unwrap());
-        env.remove(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR);
-
-        // 4. Active agent run returns NeedsYes without reading stdin.
-        let agent_ctx = base_ctx.clone().with_agent_credentials(
-            pqvcs_cli_core::keys::AgentCredentials::from_str_pair("00112233", "secret-key"),
-        );
-        let err = run_repair_confirmation(
-            &agent_ctx,
-            false,
-            true,
-            "Proceed? [y/N] ",
-            &mut PanicReader,
-            &mut out,
-        )
-        .unwrap_err();
-        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
-
-        // 5. --yes bypasses confirmation even when non-interactive.
-        assert!(run_repair_confirmation(
-            &base_ctx.with_non_interactive(true),
-            true,
-            true,
-            "Proceed? [y/N] ",
-            &mut PanicReader,
-            &mut out,
-        )
-        .unwrap());
-    }
-}
+mod tests;

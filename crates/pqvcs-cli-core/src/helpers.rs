@@ -191,6 +191,30 @@ fn remove_non_dir_entry(path: &Path, meta: &fs::Metadata) -> Result<u64, CliErro
     }
 }
 
+/// Unlinks a single non-directory path (regular file, symlink, Windows
+/// directory symlink/junction, or other special file) without following
+/// symlinks or Windows reparse points, and without deleting real directories.
+///
+/// Returns regular-file bytes removed, or `Ok(0)` when `path` does not exist.
+/// Returns an error if `path` is a real directory.
+pub fn remove_non_dir_no_follow(path: &Path) -> Result<u64, CliError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(source) => return Err(CliError::io(path, source)),
+    };
+    if classify_metadata(&meta) == FsEntryKind::RealDir {
+        return Err(CliError::io(
+            path,
+            io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "refusing to unlink real directory as non-directory entry",
+            ),
+        ));
+    }
+    remove_non_dir_entry(path, &meta)
+}
+
 /// Recursively deletes `root` without ever following symlinks or Windows
 /// reparse points (such as NTFS directory junctions), returning total
 /// regular-file bytes removed.
