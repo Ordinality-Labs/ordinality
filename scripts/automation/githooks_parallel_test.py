@@ -173,12 +173,7 @@ class ParallelPreCommitHooksMixin:
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_runs_multiple_enabled_python_checks_concurrently(self):
-        self.init_hook_repo(
-            cargo_env_fails=True,
-            real_action_pins=True,
-            real_automation_runner=True,
-            real_m8_lab=True,
-        )
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
         custom_tmp = self.tmp_root / "multi_py_tmp"
@@ -490,12 +485,7 @@ class ParallelPrePushHooksMixin:
         self.assertFalse(cargo_log.exists())
 
     def test_pre_push_runs_docs_static_and_other_python_checks_concurrently(self):
-        self.init_hook_repo(
-            cargo_env_fails=True,
-            real_action_pins=True,
-            real_automation_runner=True,
-            real_m8_lab=True,
-        )
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
         custom_tmp = self.tmp_root / "pre_push_multi_py_tmp"
@@ -550,20 +540,20 @@ class ParallelPrePushHooksMixin:
             f"name: sample-multi\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
         )
         write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+            self.repo / "scripts" / "automation" / "trigger.py",
+            "# trigger automation scope\n",
         )
         write_text(
-            self.repo / "scripts" / "m8_lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(3 + 3, 6)\n",
+            self.repo / "scripts" / "m8_lab" / "trigger.py",
+            "# trigger m8_lab scope\n",
         )
         git(
             self.repo,
             "add",
             "docs/parallel_check.md",
             ".github/workflows/sample.yml",
-            "scripts/automation/test_sample.py",
-            "scripts/m8_lab/test_sample.py",
+            "scripts/automation/trigger.py",
+            "scripts/m8_lab/trigger.py",
         )
         git(self.repo, "commit", "-m", "trigger docs_static + action_pins + automation + m8_lab")
         head_sha = git(self.repo, "rev-parse", "HEAD")

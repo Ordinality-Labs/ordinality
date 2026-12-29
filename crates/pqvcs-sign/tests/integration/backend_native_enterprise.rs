@@ -644,7 +644,7 @@ fn rfc3161_https_tsa_client_and_generic_oidc_subject_verification() {
     // and non-GitHub `project_path` claim (as produced by GitLab CI).
     let header = r#"{"alg":"ES256","typ":"JWT","kid":"dev-k1"}"#;
     let payload = format!(
-        r#"{{"iss":"{issuer}","sub":"user-42","email":"dev@example.test","aud":"ordinality-cli","nonce":"pqvcs-sign:{ephem_key_id}","project_path":"acme/platform","iat":{now},"nbf":{now},"exp":{}}}"#,
+        r#"{{"iss":"{issuer}","sub":"user-42","email":"dev@example.test","email_verified":true,"aud":"ordinality-cli","nonce":"pqvcs-sign:{ephem_key_id}","project_path":"acme/platform","iat":{now},"nbf":{now},"exp":{}}}"#,
         now + 600
     );
     let signing_input = format!(

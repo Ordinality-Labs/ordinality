@@ -19,8 +19,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileAttributeTagInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
 };
 
 use crate::wc::state::WcFingerprint;
@@ -134,11 +134,11 @@ fn query_regular_file_info(file: &File) -> io::Result<Option<WindowsFileInfo>> {
 }
 
 /// Queries [`WindowsFileInfo`] for `path` without following reparse points and
-/// without requesting read or write data access (`access_mode(0)`). Returns
-/// `Ok(None)` if `path` is a reparse point or non-regular file.
+/// requesting only `FILE_READ_ATTRIBUTES` (no read or write data access).
+/// Returns `Ok(None)` if `path` is a reparse point or non-regular file.
 pub fn regular_file_info_for_path(path: &Path) -> io::Result<Option<WindowsFileInfo>> {
     let file = OpenOptions::new()
-        .access_mode(0)
+        .access_mode(FILE_READ_ATTRIBUTES)
         .share_mode(SHARE_ALL)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
