@@ -113,7 +113,7 @@ impl SharedTxStore {
     }
 
     fn resolution(&self, operation: &[u8], request_id: &[u8]) -> FencedResolution {
-        let mut store = self.clone();
+        let store = self.clone();
         store.resolve_operation(operation, request_id).unwrap()
     }
 
@@ -157,7 +157,7 @@ impl SharedTxStore {
 }
 
 impl HostedAuditReplay for SharedTxStore {
-    fn read_audit_payloads(&mut self, _subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+    fn read_audit_payloads(&self, _subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
         Ok(self.state_store.all_audit_payloads())
     }
 }
@@ -166,7 +166,7 @@ delegate_hosted_state_store!(SharedTxStore, state_store);
 
 impl FencedTransactionStore for SharedTxStore {
     fn resolve_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
     ) -> Result<FencedResolution, StorageFailure> {
@@ -190,7 +190,7 @@ impl FencedTransactionStore for SharedTxStore {
     }
 
     fn reserve_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         commit: &CommitInput,
     ) -> Result<(), StorageFailure> {
@@ -223,7 +223,7 @@ impl FencedTransactionStore for SharedTxStore {
     }
 
     fn write_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         bytes: &[u8],
     ) -> Result<ImmutableWriteReceipt, StorageFailure> {
@@ -231,7 +231,7 @@ impl FencedTransactionStore for SharedTxStore {
     }
 
     fn delete_no_replace(
-        &mut self,
+        &self,
         path: &StoragePath,
         generation: u64,
         fence: FenceToken,
@@ -240,7 +240,7 @@ impl FencedTransactionStore for SharedTxStore {
     }
 
     fn commit_operation(
-        &mut self,
+        &self,
         intent: &OperationIntent,
         _objects: &[ImmutableObject],
         commit: &CommitInput,
@@ -317,7 +317,7 @@ impl FencedTransactionStore for SharedTxStore {
     }
 
     fn abort_pending_operation(
-        &mut self,
+        &self,
         operation: &[u8],
         request_id: &[u8],
         reservation_fence: u64,
@@ -353,7 +353,7 @@ impl CountingCoverage {
 }
 
 impl TransactionCoverage for CountingCoverage {
-    fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+    fn covers_commit(&self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(self.covered.load(Ordering::SeqCst))
     }
@@ -990,14 +990,14 @@ fn pending_resume_race_committed_by_peer_returns_inert_retry_and_resyncs() {
     }
 
     impl HostedAuditReplay for RaceOnFirstResolve {
-        fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+        fn read_audit_payloads(&self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
             self.inner.read_audit_payloads(subject)
         }
     }
 
     impl FencedTransactionStore for RaceOnFirstResolve {
         fn resolve_operation(
-            &mut self,
+            &self,
             operation: &[u8],
             request_id: &[u8],
         ) -> Result<FencedResolution, StorageFailure> {
@@ -1015,7 +1015,7 @@ fn pending_resume_race_committed_by_peer_returns_inert_retry_and_resyncs() {
         }
 
         fn reserve_operation(
-            &mut self,
+            &self,
             intent: &OperationIntent,
             commit: &CommitInput,
         ) -> Result<(), StorageFailure> {
@@ -1023,7 +1023,7 @@ fn pending_resume_race_committed_by_peer_returns_inert_retry_and_resyncs() {
         }
 
         fn write_no_replace(
-            &mut self,
+            &self,
             path: &StoragePath,
             bytes: &[u8],
         ) -> Result<ImmutableWriteReceipt, StorageFailure> {
@@ -1031,7 +1031,7 @@ fn pending_resume_race_committed_by_peer_returns_inert_retry_and_resyncs() {
         }
 
         fn delete_no_replace(
-            &mut self,
+            &self,
             path: &StoragePath,
             generation: u64,
             fence: FenceToken,
@@ -1040,7 +1040,7 @@ fn pending_resume_race_committed_by_peer_returns_inert_retry_and_resyncs() {
         }
 
         fn commit_operation(
-            &mut self,
+            &self,
             intent: &OperationIntent,
             objects: &[ImmutableObject],
             commit: &CommitInput,
