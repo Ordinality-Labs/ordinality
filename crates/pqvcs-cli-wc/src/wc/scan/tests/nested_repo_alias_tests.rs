@@ -1,10 +1,15 @@
 use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
 
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::helpers::{has_nested_repository, DirListingEntry};
 use crate::wc::scan::verify::verify_wc_matches_state;
 
-use super::*;
+use super::{
+    root, scan_revision_with_store_and_rules_configured, setup, snap, write, Fixture, GitWcRules,
+    RevisionScan, Warning, WcState,
+};
 
 const FIXED_CHANGE_TIME: u64 = 1_700_000_000_000;
 
