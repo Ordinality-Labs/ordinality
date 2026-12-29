@@ -144,7 +144,6 @@ pub(super) fn resolve_signer_kind_with_cached<'a>(
     };
     Ok((kind, verified))
 }
-
 pub(super) fn run_post_save_hooks(
     ctx: &RunContext,
     repo_root: &std::path::Path,

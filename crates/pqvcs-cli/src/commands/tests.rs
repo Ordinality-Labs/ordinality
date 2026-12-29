@@ -486,6 +486,7 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
             allow_empty: true,
             no_verify: false,
             amend: false,
+            no_rebase: false,
             verbose: false,
             patch: false,
             dry_run: false,

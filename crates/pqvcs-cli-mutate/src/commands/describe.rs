@@ -21,7 +21,7 @@ use super::integrate::{
 use super::message::{self, MessageArgs};
 use super::rebase::replay_revision;
 use super::reshape::{
-    change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
+    change_prefix, run_reshape_allowing_rebase, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
 };
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
@@ -129,7 +129,7 @@ fn describe_with_terminal_and_input(
         }
     };
 
-    run_reshape(ctx, key_store, args.force, |repo, store, idx, view| {
+    run_reshape_allowing_rebase(ctx, key_store, args.force, |repo, store, idx, view| {
         compute_describe(repo, store, idx, view, args, &message, false)
     })
 }

@@ -8,12 +8,11 @@ use clap::Args;
 use pqvcs_cli_engine::commands::message::{self, MessageArgs};
 use pqvcs_cli_wc::wc::overlay::{DetachedOverlay, ScanOverlayStore};
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Tree};
 #[cfg(test)]
-use pqvcs_kernel::history::{ChangeId, View};
+use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::op_type;
+#[cfg(test)]
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
@@ -22,17 +21,17 @@ mod agent_proof;
 
 use super::editor;
 use super::file_diff::hunk_select::materialize_selected_tree;
-use super::integrate::load_change;
+use super::integrate::{format_conflict_summary, load_change};
 use super::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json;
 use crate::ops::{record_batch_coalesced, CheckpointPolicy, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::scan::RevisionScan;
 use crate::wc::tree::TreeCache;
 
+mod amend;
 mod dry_run;
 mod format;
 mod hooks;
@@ -47,9 +46,9 @@ use hooks::{
 
 #[cfg(test)]
 use format::format_save_confirmation;
-use format::format_save_confirmation_with_verb;
+use format::{format_save_confirmation_with_verb, format_save_json, SaveReplayDisplay};
 pub use paths::paths_for_repo;
-use paths::{build_scoped_tree, build_scoped_tree_with_cache};
+use paths::{build_scoped_tree, build_scoped_tree_with_cache, empty_tree_id};
 #[cfg(test)]
 use template::TreeDiffSummary;
 use template::{
@@ -80,6 +79,9 @@ pub struct SaveArgs {
     /// Amend the previous saved change (`@-`) instead of creating a new one.
     #[arg(long)]
     pub amend: bool,
+    /// When amending, skip replaying descendant revisions onto the amended change.
+    #[arg(long, requires = "amend")]
+    pub no_rebase: bool,
     /// Show the unified diff in the interactive save editor buffer
     /// (populated from the global `-v`/`--verbose` flag on the CLI or set directly in tests).
     #[arg(skip)]
@@ -166,6 +168,9 @@ fn save_with_terminal_and_input(
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
+    if args.no_rebase && !args.amend {
+        return Err(KernelError::InvalidParams("--no-rebase requires --amend").into());
+    }
     args.message.validate(args.patch, "ord save -p/--patch")?;
     if args.dry_run {
         if args.patch {
@@ -567,7 +572,18 @@ fn save_with_terminal_and_input(
     let empty_tree = empty_tree_id(&repo)?;
     let now = SystemClock.now();
 
-    let (described, next, next_view, saved_change_id, diff, description, verb) = if args.amend {
+    let (
+        described,
+        next,
+        next_view,
+        saved_change_id,
+        diff,
+        description,
+        verb,
+        replayed_revisions,
+        conflicted_revs,
+        moved_branches,
+    ) = if args.amend {
         let prev_rev = current
             .parents
             .first()
@@ -626,34 +642,33 @@ fn save_with_terminal_and_input(
             &empty_tree,
         )?;
         let attached = attached_sync_point_branch(&repo, &idx)?;
-        let amended_change = Change {
-            id: prev_change.id,
-            parents: prev_change.parents.clone(),
-            predecessors: vec![prev_rev.clone()],
-            tree: amended_tree,
-            description: description.clone(),
-            time: now,
-        };
-        let amended_rev = batch.put(&amended_change.encode()?)?;
-        let (next, next_view) = stage_saved_revision_with_next_tree(
+        let staged = amend::stage_amend_with_replay(
             &batch,
+            repo.config().hash,
             repo.workspace_name().as_bytes(),
             &view,
-            &amended_rev,
-            Some(&prev_rev),
+            &working_copy_rev,
+            &prev_rev,
+            &prev_change,
+            amended_tree,
             &current.tree,
+            description.clone(),
             &attached,
+            args.no_rebase,
             now,
         )?;
         let saved_id = prev_change.id;
         (
-            amended_rev,
-            next,
-            next_view,
+            staged.amended_rev,
+            staged.next,
+            staged.next_view,
             saved_id,
             diff,
             description,
             "amended",
+            staged.replayed_revisions,
+            staged.conflicted_revs,
+            staged.moved_branches,
         )
     } else {
         let parent_tree = current
@@ -693,6 +708,7 @@ fn save_with_terminal_and_input(
             &description,
             now,
         )?;
+        let moved_branches = amend::diff_moved_branches(&view, &next_view);
         (
             described,
             next,
@@ -701,6 +717,9 @@ fn save_with_terminal_and_input(
             diff,
             description,
             "saved",
+            Vec::new(),
+            Vec::new(),
+            moved_branches,
         )
     };
     let mut scan = scan;
@@ -767,7 +786,13 @@ fn save_with_terminal_and_input(
         crate::git::sync::StagedSaveExportOutcome::Fallback => (None, false),
         crate::git::sync::StagedSaveExportOutcome::Unavailable => (None, true),
     };
-    let save_created = [described, next];
+    let replayed_count = replayed_revisions.len();
+    let saved_revision = described.clone();
+    let next_working_copy = next.clone();
+    let mut save_created = Vec::with_capacity(replayed_count.saturating_add(2));
+    save_created.push(described);
+    save_created.push(next);
+    save_created.extend(replayed_revisions);
     let snap_changed = scan.changed.clone();
     let pre_export_op_count = if snap_changed.is_some() { 2 } else { 1 };
     let operation_cursor = idx.ops().len().saturating_add(pre_export_op_count);
@@ -886,41 +911,18 @@ fn save_with_terminal_and_input(
     let post_save_root = repo.root().to_path_buf();
     let post_save_config = repo.config().clone();
     if ctx.is_json() {
-        let out = json::success_stream("save", 384, |w| {
-            w.object(|obj| {
-                obj.field_str("schema", SAVE_JSON_SCHEMA);
-                obj.field_bool("dry_run", false);
-                obj.field_str("op_id", &op.render());
-                obj.field_str("change_id", &saved_change_id.render());
-                obj.field_str("revision", &save_created[0].render());
-                obj.field_str("working_copy", &save_created[1].render());
-                obj.field_str("description", &String::from_utf8_lossy(&description));
-                obj.field_object("summary", |sum| {
-                    sum.field_u64("added", diff.added.len() as u64);
-                    sum.field_u64("modified", diff.modified.len() as u64);
-                    sum.field_u64("deleted", diff.deleted.len() as u64);
-                });
-                obj.field_array("added", |arr| {
-                    for p in &diff.added {
-                        arr.str(&String::from_utf8_lossy(p));
-                    }
-                });
-                obj.field_array("modified", |arr| {
-                    for p in &diff.modified {
-                        arr.str(&String::from_utf8_lossy(p));
-                    }
-                });
-                obj.field_array("deleted", |arr| {
-                    for p in &diff.deleted {
-                        arr.str(&String::from_utf8_lossy(p));
-                    }
-                });
-                match &proof_path {
-                    Some(path) => obj.field_str("proof_path", &path.to_string_lossy()),
-                    None => obj.field_null("proof_path"),
-                }
-            });
-        });
+        let out = format_save_json(
+            &op,
+            &saved_change_id,
+            &saved_revision,
+            &next_working_copy,
+            &description,
+            &diff,
+            proof_path.as_deref(),
+            replayed_count,
+            &moved_branches,
+            &conflicted_revs,
+        );
         persist_wc_state()
             .and_then(|()| finish_export(&repo, &mut idx, &mut bridge))
             .and_then(|()| write_stdout(ctx, &out))
@@ -934,6 +936,14 @@ fn save_with_terminal_and_input(
             .chars()
             .take(CHANGE_PREFIX_CHARS)
             .collect();
+        let style = ctx.presentation().style();
+        let conflict_summary = (!conflicted_revs.is_empty())
+            .then(|| format_conflict_summary(&conflicted_revs, &next_working_copy, style));
+        let replay = SaveReplayDisplay {
+            replayed_descendants: replayed_count,
+            moved_branches: &moved_branches,
+            conflict_summary: conflict_summary.as_deref(),
+        };
         let text = format_save_confirmation_with_verb(
             verb,
             &short_id,
@@ -942,7 +952,8 @@ fn save_with_terminal_and_input(
             diff.deleted.len(),
             &description,
             proof_path.as_deref(),
-            ctx.presentation().style(),
+            &replay,
+            style,
         );
         persist_wc_state()
             .and_then(|()| ctx.print_human(&text))
@@ -968,19 +979,14 @@ fn save_with_terminal_and_input(
 }
 
 mod commit;
+use commit::stage_save_objects_with_trees_in_batch;
 pub(crate) use commit::stage_saved_revision_in_batch;
 pub use commit::{
     record_save_commit, record_saved_revision, stage_save_objects_in_batch, RecordedSave,
 };
-use commit::{stage_save_objects_with_trees_in_batch, stage_saved_revision_with_next_tree};
 
 mod branch;
 pub use branch::{attached_sync_point_branch, branch_to_move, SyncPointBranch};
-
-fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
-    let empty = Tree::empty().encode()?;
-    Ok(ObjectId::of_encoded(repo.config().hash, &empty))
-}
 
 pub use pqvcs_cli_engine::commands::save_helpers::{
     id_prefix, print_snapshot_warnings, write_stdout,
