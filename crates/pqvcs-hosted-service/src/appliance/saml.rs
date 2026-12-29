@@ -215,7 +215,7 @@ impl SamlConfig {
 
 /// Parses an X.509 certificate from PEM (`-----BEGIN CERTIFICATE-----`),
 /// raw DER, or base64-encoded DER.
-pub fn parse_idp_cert_bytes(raw: &[u8]) -> Result<Vec<u8>, String> {
+pub(super) fn parse_idp_cert_bytes(raw: &[u8]) -> Result<Vec<u8>, String> {
     if let Ok(text) = std::str::from_utf8(raw) {
         let trimmed = text.trim();
         if trimmed.contains("-----BEGIN CERTIFICATE-----") {

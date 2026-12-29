@@ -15,6 +15,7 @@ mod oidc;
 mod oidc_server;
 mod ops;
 mod saml;
+mod saml_cli;
 mod saml_xml;
 mod scim_api;
 mod scim_discovery;
@@ -28,9 +29,8 @@ pub use admin_client::{
 };
 pub use bootstrap::bootstrap_appliance;
 pub use iam::{
-    configure_oidc, configure_saml, exchange_oidc_token, exchange_saml_assertion,
-    export_audit_jsonl, load_iam_state, register_repository, revoke_user_credential,
-    RegisterRepoOptions,
+    configure_oidc, configure_saml, exchange_oidc_token, export_audit_jsonl, load_iam_state,
+    register_repository, revoke_user_credential, RegisterRepoOptions,
 };
 pub(crate) use iam_license::count_active_oidc_seats;
 pub use jwks_cache::DEFAULT_JWKS_REFRESH_SECS;
@@ -40,7 +40,8 @@ pub use oidc::{
 };
 pub use oidc_server::OidcExchangeServer;
 pub use ops::{export_evidence, publish_policy, record_witness};
-pub use saml::{parse_idp_cert_bytes, sign_saml_response_ecdsa_p256, SamlConfig};
+pub use saml::{sign_saml_response_ecdsa_p256, SamlConfig};
+pub use saml_cli::run_saml_configure_cli;
 pub use siem_forwarder::{SiemPushConfig, SiemPushForwarder};
 
 use std::fs;

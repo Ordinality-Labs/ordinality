@@ -18,15 +18,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pqvcs_hosted_service::appliance::{
     bootstrap_appliance, configure_oidc, export_audit_jsonl, export_evidence, publish_policy,
     record_witness, register_repository, remote_configure_oidc, remote_export_audit,
-    remote_register_repository, remote_revoke_user, revoke_user_credential, AdminAuthConfig,
-    BootstrapOptions, BootstrapOutput, JwkKey, OidcConfig, OidcExchangeServer, OidcGroupBinding,
-    RegisterRepoOptions, RemoteAdminClientConfig, SiemPushConfig,
+    remote_register_repository, remote_revoke_user, revoke_user_credential, run_saml_configure_cli,
+    AdminAuthConfig, BootstrapOptions, BootstrapOutput, JwkKey, OidcConfig, OidcExchangeServer,
+    OidcGroupBinding, RegisterRepoOptions, RemoteAdminClientConfig, SiemPushConfig,
 };
 use pqvcs_hosted_service::license::{
     current_time_ms, inspect_license_file_with_usage, DeploymentMode,
 };
-
-mod saml_cli;
 
 fn main() {
     if let Err(err) = run() {
@@ -78,7 +76,7 @@ fn run() -> Result<(), String> {
         "bootstrap" => run_bootstrap(&args[1..]),
         "repo-add" => run_repo_add(&args[1..]),
         "oidc-configure" => run_oidc_configure(&args[1..]),
-        "saml-configure" => saml_cli::run_saml_configure(&args[1..]),
+        "saml-configure" => run_saml_configure_cli(&args[1..]),
         "oidc-serve" => run_oidc_serve(&args[1..]),
         "user-revoke" => run_user_revoke(&args[1..]),
         "audit-export" => run_audit_export(&args[1..]),

@@ -542,7 +542,7 @@ pub fn exchange_oidc_token(
 /// Exchanges a Base64-encoded signed SAML 2.0 `SAMLResponse` for short-lived
 /// per-user mTLS credentials bound to the verified SAML `NameID` and mapped
 /// `HostedGrant` roles (merging IdP assertion groups with SCIM synced groups).
-pub fn exchange_saml_assertion(
+pub(super) fn exchange_saml_assertion(
     appliance_dir: &Path,
     saml_response_b64: &str,
     requested_repo_id: Option<&str>,
