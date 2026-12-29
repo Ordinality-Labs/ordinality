@@ -247,18 +247,15 @@ fn read_all<S: FloorStorageFs>(
     path: &StoragePath,
 ) -> Result<Option<(Vec<u8>, u64, pqvcs_server_foundation::storage::FenceToken)>, RootOperationError>
 {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
+    use pqvcs_server_foundation::storage::BoundedReadError;
     let (generation, fence) = match storage.object_metadata(path) {
         Ok(metadata) => metadata,
         Err(StorageFailure::NotFound) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    let mut options = BoundedReadOptions::new(8192, None);
-    options.stop_on_short_read = true;
-    let out = match read_bounded_object(storage, path, options) {
-        Ok(output) => output.bytes,
+    let max_bytes = storage.max_object_bytes();
+    let out = match storage.read_object_bounded(path, 0, max_bytes, false) {
+        Ok(bytes) => bytes,
         Err(BoundedReadError::NotFoundAtStart | BoundedReadError::NotFoundMidRead) => {
             return Err(StorageFailure::NotFound.into());
         }

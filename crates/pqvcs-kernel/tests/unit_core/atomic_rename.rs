@@ -6,7 +6,7 @@ use crate::test_dir::TestDir;
 use pqvcs_kernel::atomic_rename::{
     atomic_publish_file, atomic_publish_file_with, is_busy_error, is_busy_error_parts,
     rename_with_retry, rename_with_retry_for_platform, rename_with_retry_using, sync_dir,
-    AtomicPublishOptions, AtomicPublishStep, BUSY_BACKOFF_MS,
+    AtomicPublishOptions, AtomicPublishStep, AtomicPublishSyncMode, BUSY_BACKOFF_MS,
 };
 
 fn remaining_entries(dir: &Path) -> Vec<String> {
@@ -297,4 +297,28 @@ fn atomic_publish_file_sets_private_0600_mode_on_unix() {
 
     let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn atomic_publish_options_default_uses_sync_all_and_builder_sets_sync_modes() {
+    let default_opts = AtomicPublishOptions::default();
+    assert_eq!(default_opts.file_sync, AtomicPublishSyncMode::SyncAll);
+    assert!(default_opts.sync_parent_dir);
+
+    let dir = TestDir::new("atomic-publish-sync-modes");
+    for (name, mode, sync_parent) in [
+        ("sync-all.bin", AtomicPublishSyncMode::SyncAll, true),
+        ("sync-data.bin", AtomicPublishSyncMode::SyncData, true),
+        ("sync-none.bin", AtomicPublishSyncMode::None, false),
+    ] {
+        let target = dir.path().join(name);
+        let payload = format!("payload-{name}");
+        let opts = AtomicPublishOptions::default()
+            .with_file_sync(mode)
+            .with_sync_parent_dir(sync_parent);
+        assert_eq!(opts.file_sync, mode);
+        assert_eq!(opts.sync_parent_dir, sync_parent);
+        atomic_publish_file(&target, payload.as_bytes(), opts).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), payload.as_bytes());
+    }
 }

@@ -1218,8 +1218,8 @@
       "definitionPins": [
         {
           "path": "crates/pqvcs-server-foundation/src/storage.rs",
-          "bytes": 25313,
-          "sha384": "sha384:1b7bfd248c0afa85cf17e34d2b2e3597dc51a4e506ed7d10c542b857b925f99cd9da8f95edc80c0f61f56a8cd5e2e1a5"
+          "bytes": 25321,
+          "sha384": "sha384:f0b833884938fe043c5ec4a7d3f467b17a8c0b5505bec73b0db0548ed1e0142f9ae7bc9267eddc7ffbc2893ff3bd3600"
         }
       ],
       "implementationPins": [
@@ -1255,8 +1255,8 @@
       "definitionPins": [
         {
           "path": "crates/pqvcs-server-foundation/src/storage.rs",
-          "bytes": 25313,
-          "sha384": "sha384:1b7bfd248c0afa85cf17e34d2b2e3597dc51a4e506ed7d10c542b857b925f99cd9da8f95edc80c0f61f56a8cd5e2e1a5"
+          "bytes": 25321,
+          "sha384": "sha384:f0b833884938fe043c5ec4a7d3f467b17a8c0b5505bec73b0db0548ed1e0142f9ae7bc9267eddc7ffbc2893ff3bd3600"
         }
       ],
       "implementationPins": [
