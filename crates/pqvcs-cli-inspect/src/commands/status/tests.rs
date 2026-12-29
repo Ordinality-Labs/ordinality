@@ -5,9 +5,16 @@ use pqvcs_kernel::history::{Change, Conflict, Tree};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::record::op_type;
 
-use super::*;
+use super::{
+    bisect, changed_paths, crlf, parked_git_ref, pending_index_update, render_git_section,
+    render_status, revision_full, revision_prefix, scan, status_attributes, status_json,
+    status_render, BTreeMap, BridgeContext, CliError, Entry, EntryKind, GitConfig, GitObservation,
+    GitState, HashMap, HeadState, LazyStatusAttributes, LineEndings, ObjectId, PathChange,
+    PathChangeKind, Repo, StatusReport, Style, View, WcState, MAX_EXPORT_MARKER_BYTES,
+};
 use crate::git::config::{AutoCrlf, Eol, RefStorage};
 use crate::ops::test_support::fixture;
+use pqvcs_kernel::store::ObjectStore;
 
 fn test_config(autocrlf: AutoCrlf) -> GitConfig {
     GitConfig {

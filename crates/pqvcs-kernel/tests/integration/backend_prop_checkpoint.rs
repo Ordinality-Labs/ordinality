@@ -28,7 +28,9 @@ use pqvcs_kernel::root::{
     issue_log_key_certificate, log_key_certificate_digest, LogKeyCertificate, RootSigner,
     SignedLogKeyCertificate,
 };
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop, prop_assert_eq, prop_oneof, proptest, Just, ProptestConfig, Strategy, TestCaseError,
+};
 use reference::merkle;
 
 fn signing() -> ProptestConfig {

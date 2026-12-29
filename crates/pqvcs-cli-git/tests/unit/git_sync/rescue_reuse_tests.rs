@@ -2,7 +2,11 @@ use std::fs;
 
 use pqvcs_kernel::git::ObjectFormat;
 
-use super::*;
+use super::{
+    build_nested_tree, config, empty_marker, ensure_rescue, git_write_tree, load,
+    read_nested_tree_file, recorded_rescue_base, store, Change, Git, GitId, GitSyncRecord,
+    HeadState, Scratch, TestDirSpec,
+};
 
 #[test]
 fn rescue_reuses_sibling_directories_when_subdir_sets_ident() {
