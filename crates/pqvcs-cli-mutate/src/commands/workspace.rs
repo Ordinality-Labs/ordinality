@@ -23,6 +23,7 @@ use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::git::colocate;
 use crate::git::mapping;
+use crate::helpers::remove_dir_tree_no_follow;
 use crate::json::{self, Json};
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
@@ -239,12 +240,12 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
         Err(err) => {
             if initialized_ord {
                 let _ = workspace_registry::remove_workspace_root(repo.dir(), &name);
-                let _ = fs::remove_dir_all(ws_root.join(".ord"));
+                let _ = remove_dir_tree_no_follow(&ws_root.join(".ord"));
             }
             if created_git_worktree {
                 let _ = run_git_worktree_remove(repo.root(), &ws_root);
             } else if created_dir {
-                let _ = fs::remove_dir_all(&ws_root);
+                let _ = remove_dir_tree_no_follow(&ws_root);
             }
             return Err(err);
         }
