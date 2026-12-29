@@ -281,9 +281,196 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
         server.server_close()
 
 
+def _assert_header_single_line(page, label: str) -> None:
+    metrics = page.evaluate(
+        """() => {
+            const nav = document.querySelector('.unified-header .primary-nav');
+            const tabs = Array.from(document.querySelectorAll('.unified-header .primary-nav > .nav-tab, .unified-header .primary-nav > .more-views-menu'));
+            const tops = tabs.map((el) => Math.round(el.getBoundingClientRect().top));
+            const doc = document.documentElement;
+            return {
+                docOverflow: doc.scrollWidth - doc.clientWidth,
+                navOverflow: nav ? nav.scrollWidth - nav.clientWidth : 0,
+                uniqueTops: Array.from(new Set(tops)),
+            };
+        }"""
+    )
+    assert metrics["docOverflow"] <= 1, f"{label}: document overflow: {metrics}"
+    assert len(metrics["uniqueTops"]) == 1, f"{label}: header nav tabs wrapped across lines: {metrics}"
+
+
+def run_shell_bus_reactive_e2e(screenshots_dir: Path | None = None) -> None:
+    handler = partial(QuietHandler, directory=str(ROOT))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            # 1. Key Trust & Blame: revoke signer key -> Offline Proofs + Action Log + header badges
+            page.goto(f"http://127.0.0.1:{port}/index.html#key-trust-blame", wait_until="load")
+            page.wait_for_selector("#view-key-trust-blame.is-active")
+
+            page.locator("#key-revoke-reason-input").fill("lost-device")
+            page.locator('#key-trust-list [data-key-revoke="8f2a9c8f2a30"]').click()
+
+            # Impact badges appear on Offline Proofs (danger) and Action Log without wrapping header
+            proofs_badge = page.locator('.unified-header .nav-tab[data-view="offline-proofs"] .nav-impact-badge')
+            action_badge = page.locator('.unified-header .nav-tab[data-view="action-log"] .nav-impact-badge')
+            assert proofs_badge.text_content().strip() == "1"
+            assert "is-danger" in (proofs_badge.get_attribute("class") or "")
+            assert action_badge.text_content().strip() == "1"
+            _assert_header_single_line(page, "header-with-revoke-badges")
+
+            # Visit Offline Proofs -> badge clears, pcc_8f2a9c41 is REFUSED with Updated tag & sync banner
+            page.locator('.unified-header .nav-tab[data-view="offline-proofs"]').click()
+            page.wait_for_selector("#view-offline-proofs.is-active")
+            assert proofs_badge.count() == 0, "Offline Proofs impact badge should clear on visit"
+            assert action_badge.count() == 1, "Action Log impact badge should remain until visited"
+            assert page.locator("#proof-detail-verdict").text_content().strip() == "REFUSED (EXIT 1)"
+            assert page.locator("#proof-signer-trust-badge").text_content().strip() == "Revoked"
+            assert page.locator("#inspect-signer-key-btn").is_visible()
+            banner_text = page.locator("#proof-sync-banner").text_content() or ""
+            assert "Synced from Key Trust & Blame" in banner_text
+            assert "agent-runner-04" in banner_text and "lost-device" in banner_text
+            bundle_row = page.locator('#proof-bundles-list button[data-proof-id="pcc_8f2a9c41"]')
+            assert "REFUSED" in (bundle_row.text_content() or "")
+            assert "Updated" in (bundle_row.text_content() or "")
+            sig_check = page.locator('.proof-check-row[data-check-key="signature"]').text_content() or ""
+            assert "REFUSED" in sig_check and "(revoked)" in sig_check
+            _assert_header_single_line(page, "offline-proofs-after-revoke")
+
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(
+                    path=str(screenshots_dir / "offline-proofs-revoked-sync.png"),
+                    full_page=False,
+                )
+
+            # Click "View in Action Log" from sync banner -> Action Log clears badge & shows revocation entry
+            page.locator("#proof-sync-view-action-log").click()
+            page.wait_for_selector("#view-action-log.is-active")
+            assert action_badge.count() == 0, "Action Log impact badge should clear on visit"
+            first_card_text = page.locator("#action-cards .action-card").first.text_content() or ""
+            assert "Signer Key Revoked" in first_card_text
+            assert "Updated" in first_card_text
+
+            # 2. Hosted Policy: Disable Sync -> Pull Requests, Agent Guardrails, Action Log
+            page.locator("#more-views-menu > summary").click()
+            page.locator('#more-views-menu .nav-tab[data-view="hosted-policy-gates"]').click()
+            page.wait_for_selector("#view-hosted-policy-gates.is-active")
+            page.locator("#hosted-toggle-sync-btn").click()
+
+            pr_badge = page.locator('.unified-header .nav-tab[data-view="pr-workbench"] .nav-impact-badge')
+            more_badge = page.locator("#more-views-menu > .more-views-summary .nav-impact-badge")
+            assert pr_badge.text_content().strip() == "1"
+            assert "is-danger" in (pr_badge.get_attribute("class") or "")
+            assert action_badge.text_content().strip() == "1"
+            assert more_badge.text_content().strip() == "1"
+            _assert_header_single_line(page, "header-with-hosted-sync-badges")
+
+            # Visit Pull Requests -> badge clears and lifecycle bar shows Local-Only gate
+            page.locator('.unified-header .nav-tab[data-view="pr-workbench"]').click()
+            page.wait_for_selector("#view-pr-workbench.is-active")
+            assert pr_badge.count() == 0
+            gate_pill = page.locator("#pr-sync-gate-status")
+            assert "Sync Gate: Local-Only" in (gate_pill.text_content() or "")
+            assert "is-local-only" in (gate_pill.get_attribute("class") or "")
+
+            if screenshots_dir is not None:
+                page.screenshot(
+                    path=str(screenshots_dir / "pr-workbench-sync-gate-local-only.png"),
+                    full_page=False,
+                )
+
+            # Visit Agent Guardrails -> shows local-only sync gate and clears More Views badge
+            page.locator("#more-views-menu > summary").click()
+            page.locator('#more-views-menu .nav-tab[data-view="agent-guardrails"]').click()
+            page.wait_for_selector("#view-agent-guardrails.is-active")
+            assert more_badge.count() == 0
+            assert "local-only" in (page.locator("#agent-hosted-sync-gate-btn").text_content() or "").lower()
+
+            # Visit Action Log -> shows Hosted Sync Disabled entry
+            page.locator('.unified-header .nav-tab[data-view="action-log"]').click()
+            page.wait_for_selector("#view-action-log.is-active")
+            assert "Hosted Sync Disabled" in (page.locator("#action-cards .action-card").first.text_content() or "")
+
+            # 3. Working Copy: Revert Hunk & Restore Hunk -> Action Log + Op Diff & Evolog
+            page.locator('.unified-header .nav-tab[data-view="working-copy"]').click()
+            page.wait_for_selector("#view-working-copy.is-active")
+            page.locator("#btn-revert-hunk").click()
+
+            assert action_badge.text_content().strip() == "1"
+            assert more_badge.text_content().strip() == "1"
+            _assert_header_single_line(page, "header-with-hunk-revert-badges")
+
+            # Visit Action Log -> shows Hunk Reverted
+            page.locator('.unified-header .nav-tab[data-view="action-log"]').click()
+            page.wait_for_selector("#view-action-log.is-active")
+            assert "Hunk Reverted" in (page.locator("#action-cards .action-card").first.text_content() or "")
+
+            # Visit Op Diff & Evolog -> shows revert_hunk op with Updated tag and clears More Views badge
+            page.locator("#more-views-menu > summary").click()
+            page.locator('#more-views-menu .nav-tab[data-view="op-diff-evolog"]').click()
+            page.wait_for_selector("#view-op-diff-evolog.is-active")
+            assert more_badge.count() == 0
+            first_op_text = page.locator("#opdiff-op-list .queue-item-btn").first.text_content() or ""
+            assert "revert_hunk" in first_op_text and "Updated" in first_op_text
+
+            if screenshots_dir is not None:
+                page.screenshot(
+                    path=str(screenshots_dir / "op-diff-after-hunk-revert.png"),
+                    full_page=False,
+                )
+
+            # 4. Pending badges & shared state clear cleanly on Reset Fixtures and repo switch
+            page.locator('.unified-header .nav-tab[data-view="working-copy"]').click()
+            page.wait_for_selector("#view-working-copy.is-active")
+            page.locator("#btn-revert-hunk").click()  # Restore Hunk
+            assert page.locator(".unified-header .nav-impact-badge").count() >= 2
+
+            # Reset Fixtures clears all pending badges and restores clean state
+            page.locator("#toggle-settings-btn").click()
+            page.locator("#reset-fixtures-btn").click()
+            assert page.locator(".unified-header .nav-impact-badge").count() == 0
+            page.locator('.unified-header .nav-tab[data-view="offline-proofs"]').click()
+            page.wait_for_selector("#view-offline-proofs.is-active")
+            assert page.locator("#proof-detail-verdict").text_content().strip() == "ACCEPTED (EXIT 0)"
+            assert page.locator("#proof-sync-banner").count() == 0
+
+            # Trigger another cross-view mutation then switch repositories -> clears all pending badges
+            page.locator('.unified-header .nav-tab[data-view="working-copy"]').click()
+            page.locator("#btn-revert-hunk").click()
+            assert page.locator(".unified-header .nav-impact-badge").count() >= 2
+            page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+            assert page.locator(".unified-header .nav-impact-badge").count() == 0
+
+            assert not console_errors, f"Console errors: {console_errors}"
+            assert not page_errors, f"Page errors: {page_errors}"
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 class CrossViewStateSyncTest(unittest.TestCase):
     def test_cross_view_live_state_and_proof_evaluation(self) -> None:
         run_cross_view_e2e(screenshots_dir=None)
+
+    def test_centralized_shell_bus_cross_view_mutations(self) -> None:
+        run_shell_bus_reactive_e2e(screenshots_dir=None)
 
 
 if __name__ == "__main__":
@@ -292,6 +479,7 @@ if __name__ == "__main__":
     args, remaining = parser.parse_known_args()
     if args.screenshots_dir is not None:
         run_cross_view_e2e(screenshots_dir=args.screenshots_dir)
-        print("PASS: Cross-view live state and proof evaluation E2E checks succeeded.")
+        run_shell_bus_reactive_e2e(screenshots_dir=args.screenshots_dir)
+        print("PASS: Cross-view live state and centralized shell-bus E2E checks succeeded.")
     else:
         unittest.main(argv=[__file__, *remaining])
