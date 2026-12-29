@@ -16,8 +16,10 @@ use pqvcs_hosted_store::transaction::{
     CommitInput, FencedCommitReceipt, FencedResolution, FencedTransactionStore, ImmutableObject,
     ImmutableWriteReceipt, OperationIntent, TransactionCoverage,
 };
-use pqvcs_hosted_store::{
-    HostedAuditReplay, HostedStateStore, PendingResolution, StateCommit, StateSnapshot,
+use pqvcs_hosted_store::{HostedAuditReplay, StateSnapshot};
+use pqvcs_hosted_store_test_support::{
+    delegate_hosted_state_store, unavailable_error, FailureMode, InMemoryHostedStateStore,
+    InMemoryStoreConfig,
 };
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -49,31 +51,52 @@ fn audit_binding() -> ControlPlaneOperationsAudit {
 
 #[derive(Default)]
 struct StoreInner {
-    state: Option<StateRecord>,
-    journal: BTreeMap<u64, Vec<u8>>,
     intents: BTreeMap<IntentKey, IntentRow>,
-    audits: Vec<Vec<u8>>,
     written_state_lens: Vec<usize>,
     written_journal_lens: Vec<usize>,
-    load_journal_calls: usize,
     commit_calls: usize,
     fail_commits: bool,
     fail_next_commit_before_write: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct SharedTxStore {
     inner: Arc<Mutex<StoreInner>>,
+    state_store: InMemoryHostedStateStore,
+}
+
+impl Default for SharedTxStore {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(StoreInner::default())),
+            state_store: InMemoryHostedStateStore::with_config(
+                InMemoryStoreConfig::default()
+                    .with_single_subject(true)
+                    .with_audit_recording(true)
+                    .with_append_journal_failure(FailureMode::Always(unavailable_error()))
+                    .with_reserve_pending_failure(FailureMode::Always(unavailable_error()))
+                    .with_complete_pending_failure(FailureMode::Always(unavailable_error())),
+            ),
+        }
+    }
 }
 
 impl SharedTxStore {
     fn snapshot(&self) -> StoreObservation {
         let inner = self.inner.lock().unwrap();
-        (inner.commit_calls, inner.audits.len(), inner.state.clone())
+        let state = self
+            .state_store
+            .state(b"")
+            .map(|s| (s.revision, s.fence.get(), s.bytes));
+        (
+            inner.commit_calls,
+            self.state_store.all_audit_payloads().len(),
+            state,
+        )
     }
 
     fn audit_payloads(&self) -> Vec<Vec<u8>> {
-        self.inner.lock().unwrap().audits.clone()
+        self.state_store.all_audit_payloads()
     }
 
     fn fail_commits(&self, fail: bool) {
@@ -85,7 +108,8 @@ impl SharedTxStore {
     }
 
     fn replace_audit_payloads(&self, payloads: Vec<Vec<u8>>) {
-        self.inner.lock().unwrap().audits = payloads;
+        self.state_store
+            .replace_audits(payloads.into_iter().map(|p| (Vec::new(), p)).collect());
     }
 
     fn resolution(&self, operation: &[u8], request_id: &[u8]) -> FencedResolution {
@@ -100,12 +124,10 @@ impl SharedTxStore {
     }
 
     fn journal_entries(&self) -> Vec<(u64, Vec<u8>)> {
-        self.inner
-            .lock()
-            .unwrap()
-            .journal
-            .iter()
-            .map(|(seq, payload)| (*seq, payload.clone()))
+        self.state_store
+            .journal_entries(b"")
+            .into_iter()
+            .map(|entry| (entry.sequence, entry.payload))
             .collect()
     }
 
@@ -118,136 +140,29 @@ impl SharedTxStore {
     }
 
     fn load_journal_calls(&self) -> usize {
-        self.inner.lock().unwrap().load_journal_calls
+        self.state_store.load_journal_calls()
     }
 
     fn seed_legacy_snapshot(&self, revision: u64, fence: u64, snapshot_bytes: Vec<u8>) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.state = Some((revision, fence, snapshot_bytes));
-        inner.journal.clear();
+        self.state_store.set_state(
+            b"",
+            Some(StateSnapshot {
+                revision,
+                fence: FenceToken::new(fence),
+                bytes: snapshot_bytes,
+            }),
+        );
+        self.state_store.clear_journal(b"");
     }
 }
 
 impl HostedAuditReplay for SharedTxStore {
     fn read_audit_payloads(&mut self, _subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
-        Ok(self.inner.lock().map_err(|_| unavailable())?.audits.clone())
+        Ok(self.state_store.all_audit_payloads())
     }
 }
 
-impl HostedStateStore for SharedTxStore {
-    fn load(&mut self, _subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-        let inner = self.inner.lock().map_err(|_| unavailable())?;
-        Ok(inner
-            .state
-            .as_ref()
-            .map(|(revision, fence, bytes)| StateSnapshot {
-                revision: *revision,
-                fence: FenceToken::new(*fence),
-                bytes: bytes.clone(),
-            }))
-    }
-
-    fn commit(
-        &mut self,
-        _subject: &[u8],
-        expected_revision: u64,
-        expected_fence: FenceToken,
-        next_fence: FenceToken,
-        state: &[u8],
-        audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<StateCommit, StorageFailure> {
-        let mut inner = self.inner.lock().map_err(|_| unavailable())?;
-        let (actual_revision, actual_fence) = inner
-            .state
-            .as_ref()
-            .map_or((0, 0), |(revision, fence, _)| (*revision, *fence));
-        if actual_revision != expected_revision {
-            return Err(StorageFailure::GenerationMismatch {
-                expected: expected_revision,
-                actual: actual_revision,
-            });
-        }
-        if actual_fence != expected_fence.get() {
-            return Err(StorageFailure::FenceMismatch {
-                expected: expected_fence.get(),
-                actual: actual_fence,
-            });
-        }
-        let revision = expected_revision + 1;
-        inner.state = Some((revision, next_fence.get(), state.to_vec()));
-        inner.audits.push(audit.to_vec());
-        Ok(StateCommit {
-            revision,
-            fence: next_fence,
-        })
-    }
-
-    fn load_journal(
-        &mut self,
-        subject: &[u8],
-    ) -> Result<Option<pqvcs_hosted_store::JournalSnapshot>, StorageFailure> {
-        let entries = {
-            let mut inner = self.inner.lock().map_err(|_| unavailable())?;
-            inner.load_journal_calls += 1;
-            inner
-                .journal
-                .iter()
-                .map(|(sequence, payload)| pqvcs_hosted_store::JournalEntry {
-                    sequence: *sequence,
-                    payload: payload.clone(),
-                })
-                .collect()
-        };
-        Ok(self
-            .load(subject)?
-            .map(|head| pqvcs_hosted_store::JournalSnapshot { head, entries }))
-    }
-
-    fn append_journal(
-        &mut self,
-        _subject: &[u8],
-        _expected_revision: u64,
-        _expected_fence: FenceToken,
-        _next_fence: FenceToken,
-        _head: &[u8],
-        _event: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<StateCommit, StorageFailure> {
-        Err(unavailable())
-    }
-
-    fn reserve_pending(
-        &mut self,
-        _operation: &[u8],
-        _request_id: &[u8],
-        _subject: &[u8],
-        _request_digest: [u8; 48],
-    ) -> Result<(), StorageFailure> {
-        Err(unavailable())
-    }
-
-    fn complete_pending(
-        &mut self,
-        _operation: &[u8],
-        _request_id: &[u8],
-        _request_digest: [u8; 48],
-        _result: &[u8],
-        _audit: &[u8],
-        _outbox: &[Vec<u8>],
-    ) -> Result<(), StorageFailure> {
-        Err(unavailable())
-    }
-
-    fn resolve(
-        &mut self,
-        _operation: &[u8],
-        _request_id: &[u8],
-    ) -> Result<PendingResolution, StorageFailure> {
-        Ok(PendingResolution::Absent)
-    }
-}
+delegate_hosted_state_store!(SharedTxStore, state_store);
 
 impl FencedTransactionStore for SharedTxStore {
     fn resolve_operation(
@@ -287,10 +202,10 @@ impl FencedTransactionStore for SharedTxStore {
             }
             return Ok(());
         }
-        let (actual_revision, actual_fence) = inner
-            .state
-            .as_ref()
-            .map_or((0, 0), |(revision, fence, _)| (*revision, *fence));
+        let (actual_revision, actual_fence) = self
+            .state_store
+            .state(b"")
+            .map_or((0, 0), |s| (s.revision, s.fence.get()));
         if actual_revision != commit.expected_revision {
             return Err(StorageFailure::GenerationMismatch {
                 expected: commit.expected_revision,
@@ -336,10 +251,10 @@ impl FencedTransactionStore for SharedTxStore {
             Some((existing, None)) if existing == intent => {}
             _ => return Err(StorageFailure::AlreadyExists),
         }
-        let (actual_revision, actual_fence) = inner
-            .state
-            .as_ref()
-            .map_or((0, 0), |(revision, fence, _)| (*revision, *fence));
+        let (actual_revision, actual_fence) = self
+            .state_store
+            .state(b"")
+            .map_or((0, 0), |s| (s.revision, s.fence.get()));
         if actual_revision != commit.expected_revision {
             return Err(StorageFailure::GenerationMismatch {
                 expected: commit.expected_revision,
@@ -363,16 +278,25 @@ impl FencedTransactionStore for SharedTxStore {
         let fence = actual_fence + 1;
         // This test double mutates state, journal, the intent result and audit
         // only as one committed unit under the same mutex, mirroring the atomic contract.
-        inner.state = Some((revision, fence, commit.state.clone()));
+        self.state_store.set_state(
+            b"",
+            Some(StateSnapshot {
+                revision,
+                fence: FenceToken::new(fence),
+                bytes: commit.state.clone(),
+            }),
+        );
         inner.written_state_lens.push(commit.state.len());
         for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
-            inner.journal.insert((idx as u64) + 1, legacy_entry.clone());
+            self.state_store
+                .insert_journal_entry(b"", (idx as u64) + 1, legacy_entry.clone());
         }
         if let Some(entry) = &commit.journal_entry {
             inner.written_journal_lens.push(entry.len());
-            inner.journal.insert(revision, entry.clone());
+            self.state_store
+                .insert_journal_entry(b"", revision, entry.clone());
         }
-        inner.audits.push(commit.audit.clone());
+        self.state_store.push_audit(b"", commit.audit.clone());
         inner.commit_calls += 1;
         let receipt = FencedCommitReceipt {
             revision,

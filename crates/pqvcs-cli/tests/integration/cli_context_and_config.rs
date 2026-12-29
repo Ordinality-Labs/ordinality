@@ -1,6 +1,7 @@
 //! Integration tests for global `-C` / `-R`/`--repository` flags,
 //! `ord init [<directory>]`, and `ord config`.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 
@@ -9,9 +10,7 @@ use pqvcs_cli::repo::{Config, DEFAULT_MAX_NEW_FILE_SIZE};
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
 
 fn run_in(ord: &OrdHarness, cwd: &Path, args: &[&str]) -> std::process::Output {
-    let mut cmd = ord.command(args);
-    cmd.current_dir(cwd);
-    cmd.output().unwrap()
+    ord.run_in_process_in(cwd, args)
 }
 
 fn assert_no_config_temps(repo_root: &Path) {
@@ -386,7 +385,7 @@ fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
 
 #[test]
 fn relative_pqvcs_key_dir_resolves_against_caller_cwd_under_c_and_r() {
-    let ord = OrdHarness::new("ctx-rel-keydir");
+    let ord = OrdHarness::shared("ctx-rel-keydir");
     let caller = TestDir::new("ctx-key-caller");
     let rel_keys = caller.path().join("my-keys");
     fs::create_dir_all(&rel_keys).unwrap();
@@ -400,20 +399,21 @@ fn relative_pqvcs_key_dir_resolves_against_caller_cwd_under_c_and_r() {
     let repo_str = repo_dir.to_str().unwrap();
 
     // Initialize repo using relative PQVCS_KEY_DIR from caller cwd.
-    let mut init_cmd = ord.command(["init", "--no-git", repo_str]);
-    init_cmd
-        .current_dir(caller.path())
-        .env("PQVCS_KEY_DIR", "my-keys");
-    let init = init_cmd.output().unwrap();
+    let init = ord.run_in_process_with_env(
+        caller.path(),
+        ["init", "--no-git", repo_str],
+        &[("PQVCS_KEY_DIR", Some(OsStr::new("my-keys")))],
+    );
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
     // Running -C and -R with relative PQVCS_KEY_DIR must still find caller/my-keys,
     // not repo_dir/my-keys.
     for flag in ["-C", "-R"] {
-        let mut cmd = ord.command([flag, repo_str, "status"]);
-        cmd.current_dir(caller.path())
-            .env("PQVCS_KEY_DIR", "my-keys");
-        let out = cmd.output().unwrap();
+        let out = ord.run_in_process_with_env(
+            caller.path(),
+            [flag, repo_str, "status"],
+            &[("PQVCS_KEY_DIR", Some(OsStr::new("my-keys")))],
+        );
         assert_eq!(out.status.code(), Some(0), "{flag}: {}", stderr(&out));
         assert!(
             !repo_dir.join("my-keys").exists(),
@@ -656,7 +656,7 @@ fn config_mergetool_set_get_unset_list_and_validation() {
 
 #[test]
 fn config_supports_mutable_hook_keys_and_validates_values() {
-    let ord = OrdHarness::new("config-hooks");
+    let ord = OrdHarness::shared("config-hooks");
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -822,7 +822,7 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     assert_eq!(bad_pre_push.status.code(), Some(1));
     let bad_cmd = ord.run_in_process(["config", "set", "pre_save_hook", "   "]);
     assert_eq!(bad_cmd.status.code(), Some(1));
-    let bad_timeout = ord.run(["config", "set", "hook_timeout_seconds", "-5"]);
+    let bad_timeout = ord.run_in_process(["config", "set", "hook_timeout_seconds", "-5"]);
     assert_eq!(bad_timeout.status.code(), Some(1));
 
     // Unset restores defaults and omits optional lines from rendered config.
@@ -863,7 +863,7 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     let unset_git = ord.run_in_process(["config", "unset", "git_pre_commit_hook"]);
     assert_eq!(unset_git.status.code(), Some(0), "{}", stderr(&unset_git));
     assert_eq!(stdout(&unset_git), "git_pre_commit_hook = false\n");
-    let unset_git_hooks = ord.run(["config", "unset", "git_hooks"]);
+    let unset_git_hooks = ord.run_in_process(["config", "unset", "git_hooks"]);
     assert_eq!(
         unset_git_hooks.status.code(),
         Some(0),
@@ -871,7 +871,7 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
         stderr(&unset_git_hooks)
     );
     assert_eq!(stdout(&unset_git_hooks), "git_hooks = false\n");
-    let unset_pre_push = ord.run(["config", "unset", "git_pre_push_hook"]);
+    let unset_pre_push = ord.run_in_process(["config", "unset", "git_pre_push_hook"]);
     assert_eq!(
         unset_pre_push.status.code(),
         Some(0),
@@ -879,7 +879,7 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
         stderr(&unset_pre_push)
     );
     assert_eq!(stdout(&unset_pre_push), "git_pre_push_hook = false\n");
-    let unset_timeout = ord.run(["config", "unset", "hook_timeout_seconds"]);
+    let unset_timeout = ord.run_in_process(["config", "unset", "hook_timeout_seconds"]);
     assert_eq!(
         unset_timeout.status.code(),
         Some(0),

@@ -3,6 +3,7 @@
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -293,8 +294,7 @@ pub fn format_dry_run_conflicts(
 /// no reachable strict descendants, allowing single-target rewrites to skip
 /// full-history traversal in O(1).
 fn all_view_roots_equal(view: &View, target: &ObjectId) -> bool {
-    &view.working_copy == target
-        && view.workspaces().iter().all(|(_, rev)| rev == target)
+    view.all_working_copies().all(|(_, rev)| rev == target)
         && view.branches().iter().all(|(_, rev)| rev == target)
         && view.tags().iter().all(|(_, rev)| rev == target)
 }
@@ -722,6 +722,55 @@ pub fn parents_tree(
                 conflicts: acc_conflicts,
                 auto_resolved: Vec::new(),
             })
+        }
+    }
+}
+
+/// Computes the `before` tree for `target_change`, enforcing explicit
+/// `--parent <N>` selection for multi-parent merge revisions and validating
+/// parent bounds.
+pub fn select_before_tree(
+    store: &dyn ObjectStore,
+    tree_cache: &mut TreeCache<'_>,
+    target_rev_id: &ObjectId,
+    rev_hex: &str,
+    target_change: &Change,
+    parent: Option<usize>,
+    make_err: impl FnOnce(String) -> CliError,
+) -> Result<ObjectId, CliError> {
+    let parent_count = target_change.parents.len();
+    match (parent_count, parent) {
+        (0, None) => {
+            let empty_id = ObjectId::of_encoded(target_rev_id.alg(), &Tree::empty().encode()?);
+            tree_cache.insert(empty_id.clone(), Rc::new(Tree::empty()));
+            Ok(empty_id)
+        }
+        (0, Some(n)) => Err(make_err(format!(
+            "revision {rev_hex} is a root revision with no parents; --parent {n} cannot be used"
+        ))),
+        (1, None) | (1, Some(1)) => {
+            let parent_id = target_change
+                .parents
+                .first()
+                .ok_or_else(|| make_err(format!("revision {rev_hex} has no parent")))?;
+            Ok(load_change(store, parent_id)?.tree)
+        }
+        (1, Some(n)) => Err(make_err(format!(
+            "--parent {n} is out of range for revision {rev_hex} (it has 1 parent; valid range: 1..=1)"
+        ))),
+        (count, None) => Err(make_err(format!(
+            "revision {rev_hex} is a merge with {count} parents; pass --parent <1..={count}> to choose which parent to reverse against"
+        ))),
+        (count, Some(n)) => {
+            let parent_id = n
+                .checked_sub(1)
+                .and_then(|idx| target_change.parents.get(idx))
+                .ok_or_else(|| {
+                    make_err(format!(
+                        "--parent {n} is out of range for revision {rev_hex} (it has {count} parents; valid range: 1..={count})"
+                    ))
+                })?;
+            Ok(load_change(store, parent_id)?.tree)
         }
     }
 }

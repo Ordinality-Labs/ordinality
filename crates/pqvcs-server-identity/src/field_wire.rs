@@ -728,6 +728,7 @@ impl<'a> Reader<'a> {
     }
 }
 
+#[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn test_b(bytes: &[u8]) -> Vec<u8> {
     let mut out = u32::try_from(bytes.len())

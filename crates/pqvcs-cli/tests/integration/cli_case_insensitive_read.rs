@@ -50,20 +50,28 @@ fn file_commands_respect_case_insensitive_and_strict_modes() {
     );
     b.record_wc(By::You, op_type::SNAPSHOT, &r3);
 
+    let r3_prefix = hex12(&r3);
     let ord = b.finish();
 
     // Case-insensitive mode resolves case-variant paths across all `ord file` subcommands.
     set_case_insensitive(&ord, true);
 
-    let show = ord.run_in_process(["file", "show", "readme.md"]);
+    let show = ord.run_in_process(["file", "show", "-r", &r3_prefix, "readme.md"]);
     assert_eq!(show.status.code(), Some(0), "{}", stderr(&show));
     assert_eq!(stdout(&show), "line one\nneedle_token\nline three\n");
 
-    let list = ord.run_in_process(["file", "list", "readme.md"]);
+    let list = ord.run_in_process(["file", "list", "-r", &r3_prefix, "readme.md"]);
     assert_eq!(list.status.code(), Some(0), "{}", stderr(&list));
     assert_eq!(stdout(&list), "README.md\n");
 
-    let search = ord.run_in_process(["file", "search", "needle_token", "readme.md"]);
+    let search = ord.run_in_process([
+        "file",
+        "search",
+        "-r",
+        &r3_prefix,
+        "needle_token",
+        "readme.md",
+    ]);
     assert_eq!(search.status.code(), Some(0), "{}", stderr(&search));
     assert!(
         stdout(&search).contains("README.md:2:needle_token"),
@@ -71,7 +79,7 @@ fn file_commands_respect_case_insensitive_and_strict_modes() {
         stdout(&search)
     );
 
-    let annotate = ord.run_in_process(["file", "annotate", "readme.md"]);
+    let annotate = ord.run_in_process(["file", "annotate", "-r", &r3_prefix, "readme.md"]);
     assert_eq!(annotate.status.code(), Some(0), "{}", stderr(&annotate));
     let ann_text = stdout(&annotate);
     let ann_lines: Vec<&str> = ann_text.lines().collect();
@@ -95,10 +103,17 @@ fn file_commands_respect_case_insensitive_and_strict_modes() {
     // Strict mode preserves exact byte matching.
     set_case_insensitive(&ord, false);
     for args in [
-        vec!["file", "show", "readme.md"],
-        vec!["file", "list", "readme.md"],
-        vec!["file", "search", "needle_token", "readme.md"],
-        vec!["file", "annotate", "readme.md"],
+        vec!["file", "show", "-r", r3_prefix.as_str(), "readme.md"],
+        vec!["file", "list", "-r", r3_prefix.as_str(), "readme.md"],
+        vec![
+            "file",
+            "search",
+            "-r",
+            r3_prefix.as_str(),
+            "needle_token",
+            "readme.md",
+        ],
+        vec!["file", "annotate", "-r", r3_prefix.as_str(), "readme.md"],
     ] {
         let out = ord.run_in_process(args.clone());
         assert_ne!(
@@ -109,18 +124,25 @@ fn file_commands_respect_case_insensitive_and_strict_modes() {
         );
     }
 
-    let exact_show = ord.run_in_process(["file", "show", "README.md"]);
+    let exact_show = ord.run_in_process(["file", "show", "-r", &r3_prefix, "README.md"]);
     assert_eq!(exact_show.status.code(), Some(0), "{}", stderr(&exact_show));
-    let exact_list = ord.run_in_process(["file", "list", "README.md"]);
+    let exact_list = ord.run_in_process(["file", "list", "-r", &r3_prefix, "README.md"]);
     assert_eq!(exact_list.status.code(), Some(0), "{}", stderr(&exact_list));
-    let exact_search = ord.run_in_process(["file", "search", "needle_token", "README.md"]);
+    let exact_search = ord.run_in_process([
+        "file",
+        "search",
+        "-r",
+        &r3_prefix,
+        "needle_token",
+        "README.md",
+    ]);
     assert_eq!(
         exact_search.status.code(),
         Some(0),
         "{}",
         stderr(&exact_search)
     );
-    let exact_annotate = ord.run_in_process(["file", "annotate", "README.md"]);
+    let exact_annotate = ord.run_in_process(["file", "annotate", "-r", &r3_prefix, "README.md"]);
     assert_eq!(
         exact_annotate.status.code(),
         Some(0),
@@ -140,15 +162,23 @@ fn file_commands_disambiguate_exact_and_error_on_ambiguous_case_siblings() {
     ]);
     let r1 = b.change_with_parents(ChangeId([1; 16]), &[], &t1, b"r1", 1_700_000_000_000);
     b.record_wc(By::You, op_type::INIT, &r1);
+    let r1_prefix = hex12(&r1);
     let ord = b.finish();
 
     set_case_insensitive(&ord, true);
 
     for args in [
-        vec!["file", "show", "readme.md"],
-        vec!["file", "list", "readme.md"],
-        vec!["file", "search", "Content", "readme.md"],
-        vec!["file", "annotate", "readme.md"],
+        vec!["file", "show", "-r", r1_prefix.as_str(), "readme.md"],
+        vec!["file", "list", "-r", r1_prefix.as_str(), "readme.md"],
+        vec![
+            "file",
+            "search",
+            "-r",
+            r1_prefix.as_str(),
+            "Content",
+            "readme.md",
+        ],
+        vec!["file", "annotate", "-r", r1_prefix.as_str(), "readme.md"],
     ] {
         let out = ord.run_in_process(args.clone());
         assert_ne!(
@@ -164,11 +194,11 @@ fn file_commands_disambiguate_exact_and_error_on_ambiguous_case_siblings() {
     }
 
     // Exact spelling resolves unambiguously to README.md only.
-    let show = ord.run_in_process(["file", "show", "README.md"]);
+    let show = ord.run_in_process(["file", "show", "-r", &r1_prefix, "README.md"]);
     assert_eq!(show.status.code(), Some(0), "{}", stderr(&show));
     assert_eq!(stdout(&show), "UPPER_CONTENT\n");
 
-    let list = ord.run_in_process(["file", "list", "README.md"]);
+    let list = ord.run_in_process(["file", "list", "-r", &r1_prefix, "README.md"]);
     assert_eq!(list.status.code(), Some(0), "{}", stderr(&list));
     assert_eq!(stdout(&list), "README.md\n");
 }

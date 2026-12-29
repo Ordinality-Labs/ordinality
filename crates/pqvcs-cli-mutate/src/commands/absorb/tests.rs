@@ -1,7 +1,6 @@
 //! Unit and bounded-complexity regression tests for `ord absorb` ancestry
 //! resolution and incremental hunk validation.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
@@ -16,51 +15,14 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel_test_support::CountingStore;
 
 use super::ancestry::AncestryResolver;
 use super::{compute_absorb, AbsorbArgs};
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 
-struct CountingStore {
-    inner: MemoryStore,
-    gets: Cell<usize>,
-}
-
-impl CountingStore {
-    fn new() -> Self {
-        Self {
-            inner: MemoryStore::new(HashAlgorithm::Sha384),
-            gets: Cell::new(0),
-        }
-    }
-
-    fn reset_gets(&self) {
-        self.gets.set(0);
-    }
-
-    fn get_count(&self) -> usize {
-        self.gets.get()
-    }
-}
-
-impl ObjectStore for CountingStore {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        self.gets.set(self.gets.get().saturating_add(1));
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
-}
-
-fn put_change(store: &CountingStore, parents: Vec<ObjectId>, idx: u64) -> ObjectId {
+fn put_change(store: &CountingStore<MemoryStore>, parents: Vec<ObjectId>, idx: u64) -> ObjectId {
     let empty_tree = store.put(&Tree::empty().encode().unwrap()).unwrap();
     let change = Change {
         id: ChangeId::random().unwrap(),
@@ -75,7 +37,7 @@ fn put_change(store: &CountingStore, parents: Vec<ObjectId>, idx: u64) -> Object
 
 #[test]
 fn ancestry_resolver_bounds_walks_on_deep_history_and_remote_tips() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let mut chain = Vec::with_capacity(600);
     let mut prev: Option<ObjectId> = None;
     for i in 0..600u64 {
@@ -90,7 +52,7 @@ fn ancestry_resolver_bounds_walks_on_deep_history_and_remote_tips() {
     let mut change_cache: HashMap<ObjectId, Rc<Change>> = HashMap::new();
 
     // 1. Local commit near remote tip is proven mutable without walking full history.
-    store.reset_gets();
+    store.reset();
     assert!(!resolver
         .is_remote_immutable(&store, &mut change_cache, &chain[598])
         .unwrap());
@@ -101,7 +63,7 @@ fn ancestry_resolver_bounds_walks_on_deep_history_and_remote_tips() {
     );
 
     // 2. Immutable commit near remote tip is proven immutable in O(distance) reads.
-    store.reset_gets();
+    store.reset();
     assert!(resolver
         .is_remote_immutable(&store, &mut change_cache, &chain[593])
         .unwrap());
@@ -112,7 +74,7 @@ fn ancestry_resolver_bounds_walks_on_deep_history_and_remote_tips() {
     );
 
     // 3. Pairwise context-line ancestry queries avoid full-history walks in both directions.
-    store.reset_gets();
+    store.reset();
     assert!(resolver
         .is_ancestor(&store, &mut change_cache, &chain[597], &chain[599])
         .unwrap());
@@ -138,7 +100,7 @@ fn ancestry_resolver_bounds_walks_on_deep_history_and_remote_tips() {
         .is_remote_immutable(&store, &mut change_cache, &branch_b)
         .unwrap());
 
-    store.reset_gets();
+    store.reset();
     assert!(!resolver
         .is_ancestor(&store, &mut change_cache, &branch_a, &branch_b)
         .unwrap());
@@ -151,7 +113,7 @@ fn ancestry_resolver_bounds_walks_on_deep_history_and_remote_tips() {
 
 #[test]
 fn ancestry_resolver_handles_diamond_merge_dag() {
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let root = put_change(&store, Vec::new(), 1);
     let left = put_change(&store, vec![root.clone()], 2);
     let right = put_change(&store, vec![root.clone()], 3);
@@ -266,7 +228,7 @@ fn compute_absorb_avoids_full_history_walk_and_routes_120_hunks_on_550_commit_re
     let tmp = TempDirGuard::new("deep-history-multi-hunk");
     let repo = Repo::init(&tmp.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let store = CountingStore::new();
+    let store = CountingStore::memory(HashAlgorithm::Sha384);
     let hash_alg = repo.config().hash;
 
     // Build 548 historical commits before the file is introduced.
@@ -377,7 +339,7 @@ fn compute_absorb_avoids_full_history_walk_and_routes_120_hunks_on_550_commit_re
 
     // Verify `plan_file_hunks` performs bounded reads (zero full-history walks)
     // across 550 historical commits and 120 hunks.
-    store.reset_gets();
+    store.reset();
     let mut tree_cache = crate::wc::tree::TreeCache::new(&store);
     let mut change_cache = HashMap::new();
     let mut ancestry = AncestryResolver::new(Vec::new());

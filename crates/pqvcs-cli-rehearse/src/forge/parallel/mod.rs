@@ -22,7 +22,6 @@ pub(crate) const DEFAULT_FORGE_CONCURRENCY: usize = 4;
 /// When multiple invocations fail, returns the first error in input index order.
 /// Worker panics or join errors are converted into [`CliError::Forge`] without
 /// panicking.
-#[cfg(test)]
 pub(crate) fn run_bounded_parallel<T, R, F>(
     items: &[T],
     max_workers: usize,

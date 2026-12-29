@@ -1,0 +1,15 @@
+# Golden Rekor v1 checkpoint key SPKI logID and Key_ID derivation vector (signing on-ramp). Part of the open file-format spec.
+# Uses the RFC 8032 test vector 1 Ed25519 public key and origin "rekor.example/tlog/v1".
+# spki_der = 302a300506032b6570032100 || checkpoint_public_key; log_id = SHA-256(spki_der).
+# encoding = "pqvcs/rekor-key-id/v1" || 0x00 || enc(checkpoint_key_algorithm) || enc(checkpoint_public_key) || enc(origin).
+# log_key_id = SHA-384(encoding).
+# Format: `key = lowercasehex`; text fields are ASCII bytes in hex.
+
+tcId = rekor-key-id
+checkpoint_key_algorithm = 65643235353139
+checkpoint_public_key = d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+origin = 72656b6f722e6578616d706c652f746c6f672f7631
+spki_der = 302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+log_id = 06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9
+encoding = 70717663732f72656b6f722d6b65792d69642f763100000000076564323535313900000020d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a0000001572656b6f722e6578616d706c652f746c6f672f7631
+log_key_id = 70e32bd999eba67da5c8b4bf9cfa7839913406cc166be644da30ca7ccc293e91f31385082919f17880e2bb8896239c1d

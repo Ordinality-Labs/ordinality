@@ -27,8 +27,8 @@ try:
     from scripts.cli_docs_parity import (
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
         build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
-        check_extra_cli_docs, check_guide_subcommands_and_flags, check_pqvcs_sign_docs,
-        extract_action_readme_io, extract_action_yaml_io,
+        check_extra_cli_docs, check_guide_detail_parity, check_guide_subcommands_and_flags,
+        check_pqvcs_sign_docs, extract_action_readme_io, extract_action_yaml_io,
         extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
         load_clap_cli_schema, load_clap_cli_schema_details,
     )
@@ -39,8 +39,8 @@ except ModuleNotFoundError:
     from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
         ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
         build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
-        check_extra_cli_docs, check_guide_subcommands_and_flags, check_pqvcs_sign_docs,
-        extract_action_readme_io, extract_action_yaml_io,
+        check_extra_cli_docs, check_guide_detail_parity, check_guide_subcommands_and_flags,
+        check_pqvcs_sign_docs, extract_action_readme_io, extract_action_yaml_io,
         extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
         load_clap_cli_schema, load_clap_cli_schema_details,
     )
@@ -75,8 +75,11 @@ COMMAND_HEADING_RE = re.compile(
 
 # Matches #[command(..., name = "custom-name", ...)]
 COMMAND_NAME_ATTR_RE = re.compile(r'#\[command\([^]]*\bname\s*=\s*"([^"]+)"')
-# Matches #[command(..., hide = true, ...)]
-COMMAND_HIDE_ATTR_RE = re.compile(r"#\[command\([^]]*\bhide\s*=\s*true\b")
+# Matches #[command(..., hide = true, ...)] and default-build
+# #[cfg_attr(not(feature = "hosted-client"), command(hide = true))]
+COMMAND_HIDE_ATTR_RE = re.compile(
+    r'#\[(?:command|cfg_attr\([^]]*not\s*\(\s*feature\s*=\s*"hosted-client"\s*\)[^]]*,\s*command)\([^]]*\bhide\s*=\s*true\b'
+)
 # Matches #[command(..., subcommand, ...)]
 COMMAND_SUBCOMMAND_ATTR_RE = re.compile(r"#\[command\([^]]*\bsubcommand\b")
 
@@ -932,6 +935,7 @@ def check_coverage_details(
     )
     if run_onramp_checks:
         errors.extend(check_onramp_and_actions_parity(root=root, sign_surface=parsed_sign_surface))
+        errors.extend(check_guide_detail_parity(root=root, commands=ord_commands))
 
     return CoverageResult(
         cli_commands=cli_commands,

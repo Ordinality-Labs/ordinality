@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
@@ -15,49 +14,14 @@ use crate::helpers::load_view;
 use crate::ops::test_support::{fixture, init, Fixture};
 use crate::wc::tree::build_tree;
 
-struct CountingStore<'a> {
-    inner: &'a dyn ObjectStore,
-    gets: RefCell<Vec<ObjectId>>,
-}
+use pqvcs_kernel_test_support::CountingStore;
 
-impl<'a> CountingStore<'a> {
-    fn new(inner: &'a dyn ObjectStore) -> Self {
-        Self {
-            inner,
-            gets: RefCell::new(Vec::new()),
-        }
-    }
-
-    fn total_gets(&self) -> usize {
-        self.gets.borrow().len()
-    }
-
-    fn gets_for(&self, ids: &HashSet<ObjectId>) -> usize {
-        self.gets
-            .borrow()
-            .iter()
-            .filter(|id| ids.contains(*id))
-            .count()
-    }
-
-    fn clear(&self) {
-        self.gets.borrow_mut().clear();
-    }
-}
-
-impl ObjectStore for CountingStore<'_> {
-    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
-    }
-
-    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        self.gets.borrow_mut().push(id.clone());
-        self.inner.get(id)
-    }
-
-    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        self.inner.contains(id)
-    }
+fn gets_for<S: ObjectStore>(store: &CountingStore<S>, ids: &HashSet<ObjectId>) -> usize {
+    store
+        .get_ids()
+        .iter()
+        .filter(|id| ids.contains(*id))
+        .count()
 }
 
 fn file_entry(repo: &Repo, bytes: &[u8]) -> Entry {
@@ -153,7 +117,7 @@ fn colocated_status_performs_zero_file_blob_reads_without_lfs_filter() {
         "fixture must exercise active colocated Git observation"
     );
     assert_eq!(
-        counting.gets_for(&file_blob_ids),
+        gets_for(&counting, &file_blob_ids),
         0,
         "colocated status without filter=lfs must perform 0 file-blob ObjectStore::get calls"
     );
@@ -220,9 +184,9 @@ fn colocated_status_reports_lfs_from_info_and_external_attributes_with_single_pa
         missing_paths,
         vec![&b"asset.ext_bin"[..], &b"asset.info_bin"[..]]
     );
-    assert_eq!(counting.gets_for(&non_lfs_ids), 0);
-    assert_eq!(counting.gets_for(&HashSet::from([info_lfs.target])), 1);
-    assert_eq!(counting.gets_for(&HashSet::from([ext_lfs.target])), 1);
+    assert_eq!(gets_for(&counting, &non_lfs_ids), 0);
+    assert_eq!(gets_for(&counting, &HashSet::from([info_lfs.target])), 1);
+    assert_eq!(gets_for(&counting, &HashSet::from([ext_lfs.target])), 1);
 }
 
 #[test]
@@ -256,8 +220,8 @@ fn lfs_read_count_regression_bounds_fail_without_attribute_gate_or_single_pass_d
             .unwrap();
     assert_eq!(status_report.lfs_missing.len(), 1);
 
-    let lfs_reads = counting.gets_for(&HashSet::from([lfs_entry.target.clone()]));
-    let non_lfs_reads = counting.gets_for(&non_lfs_ids);
+    let lfs_reads = gets_for(&counting, &HashSet::from([lfs_entry.target.clone()]));
+    let non_lfs_reads = gets_for(&counting, &non_lfs_ids);
     assert_eq!(non_lfs_reads, 0, "attribute gate must skip non-LFS paths");
     assert_eq!(
         lfs_reads, 1,
@@ -270,7 +234,7 @@ fn lfs_read_count_regression_bounds_fail_without_attribute_gate_or_single_pass_d
     let _ = double_read_store.get(&lfs_entry.target).unwrap();
     let _ = read_file(&double_read_store, &lfs_entry.target).unwrap();
     assert_eq!(
-        double_read_store.gets_for(&HashSet::from([lfs_entry.target])),
+        gets_for(&double_read_store, &HashSet::from([lfs_entry.target])),
         2
     );
 
@@ -280,7 +244,7 @@ fn lfs_read_count_regression_bounds_fail_without_attribute_gate_or_single_pass_d
     for entry in entries.values() {
         let _ = ungated_store.get(&entry.target).unwrap();
     }
-    assert_eq!(ungated_store.gets_for(&non_lfs_ids), 10);
+    assert_eq!(gets_for(&ungated_store, &non_lfs_ids), 10);
 }
 
 #[test]
@@ -352,7 +316,7 @@ fn bench_collect_status_lfs() {
         let mut missing_len = 0;
 
         for iter in 0..7 {
-            counting.clear();
+            counting.reset();
             let start = Instant::now();
             let status_report = collect_status_with_store(
                 &f.repo,
@@ -366,8 +330,8 @@ fn bench_collect_status_lfs() {
             let elapsed_us = start.elapsed().as_micros();
             times_us.push(elapsed_us);
             if iter == 0 {
-                total_gets = counting.total_gets();
-                file_blob_gets = counting.gets_for(&blob_ids);
+                total_gets = counting.get_count();
+                file_blob_gets = gets_for(&counting, &blob_ids);
                 missing_len = status_report.lfs_missing.len();
             }
         }
@@ -448,7 +412,7 @@ fn colocated_status_reports_lfs_for_root_nested_info_and_external_with_zero_tree
     // and any Tree object read would have to come from LazyStatusAttributes.
     let view_id = f.idx.current_view().unwrap().clone();
     let view = load_view(f.repo.store(), &view_id).unwrap();
-    let wc_change = load_change(f.repo.store(), &view.working_copy).unwrap();
+    let wc_change = load_change(f.repo.store(), view.default_working_copy()).unwrap();
     let root_tree_id = wc_change.tree.clone();
     let cached_trees = TreeCache::new(f.repo.store()).into_cached_trees();
     bridge.set_snapshot_tree(crate::wc::tree::SnapshotTreeState {
@@ -482,7 +446,7 @@ fn colocated_status_reports_lfs_for_root_nested_info_and_external_with_zero_tree
         ]
     );
     assert_eq!(
-        counting.gets_for(&HashSet::from([root_tree_id])),
+        gets_for(&counting, &HashSet::from([root_tree_id])),
         0,
         "LazyStatusAttributes must perform zero Tree object reads when reusing current_entries"
     );

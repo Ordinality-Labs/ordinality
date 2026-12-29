@@ -12,11 +12,6 @@ test = false
 bench = false
 doctest = false
 
-[[example]]
-name = "fs_store_bench"
-path = "examples/fs_store_bench.rs"
-test = false
-
 [features]
 # Spike E2 (docs/spike-e2.md): the context-string path verifies the RFC 10073
 # vectors, so it ships enabled and composite signatures use the RFC algorithm ID.
@@ -33,8 +28,6 @@ fastcdc.workspace = true
 thiserror.workspace = true
 hex.workspace = true
 crc32c.workspace = true
-lz4_flex.workspace = true
-zstd.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
@@ -44,6 +37,7 @@ rustix.workspace = true
 syn.workspace = true
 
 [dev-dependencies]
+pqvcs-kernel-test-support.workspace = true
 proptest.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]

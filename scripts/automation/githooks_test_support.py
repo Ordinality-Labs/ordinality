@@ -203,6 +203,11 @@ def copy_hook_support_into(
         guard_git_target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "scripts" / "guard_git.py", guard_git_target)
 
+    if real_automation_runner:
+        path_maps_target = repo / "scripts" / "automation" / "path_maps.py"
+        path_maps_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts" / "automation" / "path_maps.py", path_maps_target)
+
     for relative, use_real in (
         ("scripts/privacy-guard.py", real_privacy_guard),
         ("scripts/naming-guard.py", real_naming_guard),
@@ -564,7 +569,7 @@ class GitHooksTestBase(unittest.TestCase):
             (("scripts/privacy-guard.py", "scripts/privacy_guard.py"), real_privacy_guard),
             (("scripts/naming-guard.py", "scripts/naming_guard.py"), real_naming_guard),
             (("scripts/check-action-pins.py", "scripts/check_action_pins.py"), real_action_pins),
-            (("scripts/automation/run_tests.py",), real_automation_runner),
+            (("scripts/automation/run_tests.py", "scripts/automation/path_maps.py"), real_automation_runner),
         ):
             for relative in rels if use_real else ():
                 shutil.copy2(ROOT / relative, self.repo / relative)

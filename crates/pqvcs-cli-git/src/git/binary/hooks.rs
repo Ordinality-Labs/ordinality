@@ -1,7 +1,6 @@
 //! Hook-enabled Git invocation helpers extracted from `binary.rs`.
 
 use std::ffi::OsStr;
-use std::io::{self, IsTerminal};
 use std::process::{Command, Stdio};
 
 use pqvcs_cli_core::error::CliError;
@@ -12,9 +11,14 @@ impl Git {
     /// Runs one interactive Git command (specifically `ord git push` when push
     /// hooks are enabled) with inherited stdio and [`super::REMOVED_ENVIRONMENT`]
     /// scrubbing, omitting [`super::HOOKS_OVERRIDE`] so repository hooks such as
-    /// `pre-push` and `git-lfs pre-push` execute normally.
-    pub fn run_interactive_with_hooks(&self, args: &[&OsStr]) -> Result<(), CliError> {
-        self.run_interactive_inner(args, io::stdin().is_terminal(), true)
+    /// `pre-push` and `git-lfs pre-push` execute normally, and setting
+    /// `GIT_TERMINAL_PROMPT=0` whenever `allow_prompts` is `false`.
+    pub fn run_interactive_with_hooks(
+        &self,
+        args: &[&OsStr],
+        allow_prompts: bool,
+    ) -> Result<(), CliError> {
+        self.run_interactive_inner(args, allow_prompts, true)
     }
 
     /// Runs one Git command without inheriting stdio, keeping repository hooks

@@ -29,13 +29,20 @@
 //! provider timeout must preserve the same outcome: [`EngineStatus::Unknown`],
 //! never clean.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
+
+mod nfa;
+
+use self::nfa::{
+    ascii_digit_class, ascii_space_class, ascii_word_class, dot_class, scan_compiled_window,
+    ByteClass, Nfa, ScanFailure, ScanScratch, State, WorkMeter,
+};
 
 use crate::signed_rule_loader::AuthorizedRuleSet;
 use pqvcs_server_error::error::{DomainError, RefusalReason};
 use pqvcs_server_ops::rule_manifest::RuleTier;
-use pqvcs_server_ops::scan_input::{plan_windows, LogicalInput, Window};
+use pqvcs_server_ops::scan_input::{plan_windows, LogicalInput};
 
 /// Default scanning window width in bytes.
 #[doc(hidden)]
@@ -354,11 +361,11 @@ impl DetectorEngine {
             }
             match compile_rule(rule.bytes(), self.limits.max_states) {
                 Ok(rule_nfa) => {
-                    if rule_nfa.max_span > overlap_usize {
+                    if rule_nfa.max_span() > overlap_usize {
                         compile_unknowns.push(EngineUnknown {
                             kind: EngineUnknownKind::SpanExceedsOverlap,
                             rule_index: Some(rule_index),
-                            position: rule_nfa.max_span,
+                            position: rule_nfa.max_span(),
                         });
                     } else {
                         compiled.push(CompiledRule {
@@ -419,11 +426,24 @@ impl DetectorEngine {
         let mut meter = WorkMeter::new(self.limits.max_work_units);
         let mut found: BTreeMap<(usize, usize, usize), EngineMatch> = BTreeMap::new();
         if !windows.is_empty() || logical.is_empty() {
+            let max_states = compiled
+                .rules
+                .iter()
+                .map(|rule| rule.nfa.state_count())
+                .max()
+                .unwrap_or(0);
+            let mut scratch = ScanScratch::new(max_states);
             'rules: for rule in &compiled.rules {
                 for window in &windows {
-                    match scan_compiled_window(&rule.nfa, logical, *window, &mut meter) {
-                        Ok(spans) => {
-                            for (start, end) in spans {
+                    match scan_compiled_window(
+                        &rule.nfa,
+                        logical,
+                        *window,
+                        &mut scratch,
+                        &mut meter,
+                    ) {
+                        Ok(()) => {
+                            for &(start, end) in scratch.spans() {
                                 let key = (start, end, rule.rule_index);
                                 if !found.contains_key(&key)
                                     && found.len() >= self.limits.max_matches
@@ -536,69 +556,6 @@ struct CompileError {
 impl CompileError {
     const fn new(kind: CompileErrorKind, position: usize) -> Self {
         Self { kind, position }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ByteClass {
-    bytes: BTreeSet<u8>,
-}
-
-impl ByteClass {
-    fn one(byte: u8) -> Self {
-        let mut bytes = BTreeSet::new();
-        bytes.insert(byte);
-        Self { bytes }
-    }
-
-    fn set(bytes: BTreeSet<u8>) -> Self {
-        Self { bytes }
-    }
-
-    fn contains(&self, byte: u8) -> bool {
-        self.bytes.contains(&byte)
-    }
-}
-
-fn ascii_word_class() -> ByteClass {
-    let mut bytes = BTreeSet::new();
-    for byte in b'0'..=b'9' {
-        bytes.insert(byte);
-    }
-    for byte in b'a'..=b'z' {
-        bytes.insert(byte);
-    }
-    for byte in b'A'..=b'Z' {
-        bytes.insert(byte);
-    }
-    bytes.insert(b'_');
-    ByteClass::set(bytes)
-}
-
-fn ascii_digit_class() -> ByteClass {
-    ByteClass::set((b'0'..=b'9').collect())
-}
-
-fn ascii_space_class() -> ByteClass {
-    ByteClass::set(
-        [b' ', b'\t', b'\n', b'\r', 0x0b, 0x0c]
-            .into_iter()
-            .collect(),
-    )
-}
-
-fn dot_class() -> ByteClass {
-    ByteClass::set((u8::MIN..=u8::MAX).filter(|byte| *byte != b'\n').collect())
-}
-
-fn expand_ascii_case(bytes: &mut BTreeSet<u8>) {
-    let original: Vec<_> = bytes.iter().copied().collect();
-    for byte in original {
-        if byte.is_ascii_lowercase() {
-            bytes.insert(byte.to_ascii_uppercase());
-        } else if byte.is_ascii_uppercase() {
-            bytes.insert(byte.to_ascii_lowercase());
-        }
     }
 }
 
@@ -820,10 +777,9 @@ impl<'a> Parser<'a> {
 
     fn literal_char(&self, ch: char, position: usize) -> Result<Expr, ParseError> {
         if self.ignore_case && ch.is_ascii_alphabetic() {
-            let mut bytes = BTreeSet::new();
-            bytes.insert(ch.to_ascii_lowercase() as u8);
-            bytes.insert(ch.to_ascii_uppercase() as u8);
-            return Ok(Expr::Class(ByteClass::set(bytes)));
+            let mut class = ByteClass::one(ch as u8);
+            class.expand_ascii_case();
+            return Ok(Expr::Class(class));
         }
         if self.ignore_case && !ch.is_ascii() {
             return Err(ParseError::new(
@@ -841,14 +797,11 @@ impl<'a> Parser<'a> {
     }
 
     fn literal_byte(&self, byte: u8) -> Expr {
+        let mut class = ByteClass::one(byte);
         if self.ignore_case && byte.is_ascii_alphabetic() {
-            let mut bytes = BTreeSet::new();
-            bytes.insert(byte.to_ascii_lowercase());
-            bytes.insert(byte.to_ascii_uppercase());
-            Expr::Class(ByteClass::set(bytes))
-        } else {
-            Expr::Class(ByteClass::one(byte))
+            class.expand_ascii_case();
         }
+        Expr::Class(class)
     }
 
     fn parse_escape(&mut self, start: usize) -> Result<Expr, ParseError> {
@@ -919,7 +872,7 @@ impl<'a> Parser<'a> {
     fn parse_class(&mut self, start: usize) -> Result<Expr, ParseError> {
         self.consume_byte();
         let negated = self.eat_byte(b'^');
-        let mut bytes = BTreeSet::new();
+        let mut class = ByteClass::empty();
         let mut first = true;
         let mut saw_item = false;
         loop {
@@ -943,23 +896,19 @@ impl<'a> Parser<'a> {
                     if low > high {
                         return Err(ParseError::new(ParseErrorKind::UnsupportedConstruct, start));
                     }
-                    for byte in low..=high {
-                        bytes.insert(byte);
-                    }
+                    class.insert_range(low, high);
                 } else {
-                    bytes.insert(low);
+                    class.insert(low);
                     if self.peek_byte() == Some(b'-') && self.peek_second_byte() == Some(b']') {
                         self.consume_byte();
                         pending_dash = true;
                     }
                 }
             } else if let ClassItem::Set(extra) = item {
-                for byte in extra {
-                    bytes.insert(byte);
-                }
+                class.union_with(extra);
             }
             if pending_dash {
-                bytes.insert(b'-');
+                class.insert(b'-');
             }
             first = false;
         }
@@ -967,14 +916,12 @@ impl<'a> Parser<'a> {
             return Err(ParseError::new(ParseErrorKind::UnclosedClass, start));
         }
         if self.ignore_case {
-            expand_ascii_case(&mut bytes);
+            class.expand_ascii_case();
         }
         if negated {
-            bytes = (u8::MIN..=u8::MAX)
-                .filter(|byte| !bytes.contains(byte))
-                .collect();
+            class.negate();
         }
-        Ok(Expr::Class(ByteClass::set(bytes)))
+        Ok(Expr::Class(class))
     }
 
     fn parse_class_item(&mut self, class_start: usize) -> Result<ClassItem, ParseError> {
@@ -985,9 +932,9 @@ impl<'a> Parser<'a> {
             };
             self.consume_byte();
             return match byte {
-                b'd' => Ok(ClassItem::Set(ascii_digit_class().bytes)),
-                b'w' => Ok(ClassItem::Set(ascii_word_class().bytes)),
-                b's' => Ok(ClassItem::Set(ascii_space_class().bytes)),
+                b'd' => Ok(ClassItem::Set(ascii_digit_class())),
+                b'w' => Ok(ClassItem::Set(ascii_word_class())),
+                b's' => Ok(ClassItem::Set(ascii_space_class())),
                 b'n' => Ok(ClassItem::One(b'\n')),
                 b'r' => Ok(ClassItem::One(b'\r')),
                 b't' => Ok(ClassItem::One(b'\t')),
@@ -1018,7 +965,7 @@ impl<'a> Parser<'a> {
 #[derive(Debug)]
 enum ClassItem {
     One(u8),
-    Set(BTreeSet<u8>),
+    Set(ByteClass),
 }
 
 fn digit_value(byte: u8) -> Option<usize> {
@@ -1105,32 +1052,6 @@ fn expr_spans(expr: &Expr) -> (usize, usize) {
     }
 }
 
-#[derive(Debug)]
-struct State {
-    epsilon: Vec<usize>,
-    byte_edges: Vec<(ByteClass, usize)>,
-    boundary_edges: Vec<(bool, usize)>,
-}
-
-impl State {
-    const fn new() -> Self {
-        Self {
-            epsilon: Vec::new(),
-            byte_edges: Vec::new(),
-            boundary_edges: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug)]
-struct Nfa {
-    states: Vec<State>,
-    start: usize,
-    accept: usize,
-    min_span: usize,
-    max_span: usize,
-}
-
 struct Compiler {
     states: Vec<State>,
     max_states: usize,
@@ -1167,7 +1088,7 @@ impl Compiler {
                 let start = self.new_state()?;
                 let end = self.new_state()?;
                 if let Some(state) = self.states.get_mut(start) {
-                    state.byte_edges.push((class.clone(), end));
+                    state.byte_edges.push((*class, end));
                 }
                 Ok((start, end))
             }
@@ -1233,240 +1154,11 @@ fn compile_rule(bytes: &[u8], max_states: usize) -> Result<Nfa, CompileError> {
     }
     let mut compiler = Compiler::new(max_states);
     let (start, accept) = compiler.compile_expr(&expr, 0)?;
-    Ok(Nfa {
-        states: compiler.states,
+    Ok(Nfa::from_forward(
+        compiler.states,
         start,
         accept,
         min_span,
         max_span,
-    })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScanFailure {
-    Timeout,
-    Internal,
-}
-
-struct WorkMeter {
-    used: usize,
-    maximum: usize,
-}
-
-impl WorkMeter {
-    const fn new(maximum: usize) -> Self {
-        Self { used: 0, maximum }
-    }
-
-    fn charge(&mut self, units: usize) -> Result<(), ScanFailure> {
-        let next = self.used.saturating_add(units);
-        if next > self.maximum {
-            Err(ScanFailure::Timeout)
-        } else {
-            self.used = next;
-            Ok(())
-        }
-    }
-
-    const fn used(&self) -> usize {
-        self.used
-    }
-}
-
-fn is_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn is_word_boundary(logical: &[u8], position: usize) -> bool {
-    let previous = position
-        .checked_sub(1)
-        .and_then(|index| logical.get(index))
-        .is_some_and(|byte| is_word_byte(*byte));
-    let next = logical
-        .get(position)
-        .is_some_and(|byte| is_word_byte(*byte));
-    previous != next
-}
-
-fn add_closure(
-    nfa: &Nfa,
-    logical: &[u8],
-    position: usize,
-    state: usize,
-    active: &mut [bool],
-    stack: &mut Vec<usize>,
-    meter: &mut WorkMeter,
-) -> Result<(), ScanFailure> {
-    stack.push(state);
-    while let Some(current) = stack.pop() {
-        let Some(slot) = active.get_mut(current) else {
-            return Err(ScanFailure::Internal);
-        };
-        if *slot {
-            continue;
-        }
-        *slot = true;
-        meter.charge(1)?;
-        let Some(definition) = nfa.states.get(current) else {
-            return Err(ScanFailure::Internal);
-        };
-        for target in &definition.epsilon {
-            stack.push(*target);
-        }
-        for (required, target) in &definition.boundary_edges {
-            meter.charge(1)?;
-            if is_word_boundary(logical, position) == *required {
-                stack.push(*target);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn step_active(
-    nfa: &Nfa,
-    logical: &[u8],
-    consumed: (usize, u8),
-    active: &[bool],
-    next: &mut [bool],
-    stack: &mut Vec<usize>,
-    meter: &mut WorkMeter,
-) -> Result<(), ScanFailure> {
-    let (byte_position, byte) = consumed;
-    let next_position = byte_position.saturating_add(1);
-    for (state_index, present) in active.iter().enumerate() {
-        if !present {
-            continue;
-        }
-        let Some(state) = nfa.states.get(state_index) else {
-            return Err(ScanFailure::Internal);
-        };
-        for (class, target) in &state.byte_edges {
-            meter.charge(1)?;
-            if class.contains(byte) {
-                add_closure(nfa, logical, next_position, *target, next, stack, meter)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn detect_end_positions(
-    nfa: &Nfa,
-    logical: &[u8],
-    window: Window,
-    meter: &mut WorkMeter,
-) -> Result<BTreeSet<usize>, ScanFailure> {
-    let mut ends = BTreeSet::new();
-    let mut active = vec![false; nfa.states.len()];
-    let mut next = vec![false; nfa.states.len()];
-    let mut stack = Vec::new();
-    for position in window.start..=window.end {
-        add_closure(
-            nfa,
-            logical,
-            position,
-            nfa.start,
-            &mut active,
-            &mut stack,
-            meter,
-        )?;
-        if position != window.start && active.get(nfa.accept) == Some(&true) {
-            ends.insert(position);
-        }
-        if position == window.end {
-            break;
-        }
-        let Some(byte) = logical.get(position).copied() else {
-            return Err(ScanFailure::Internal);
-        };
-        next.fill(false);
-        step_active(
-            nfa,
-            logical,
-            (position, byte),
-            &active,
-            &mut next,
-            &mut stack,
-            meter,
-        )?;
-        std::mem::swap(&mut active, &mut next);
-    }
-    Ok(ends)
-}
-
-fn longest_anchored_end(
-    nfa: &Nfa,
-    logical: &[u8],
-    window: Window,
-    start: usize,
-    meter: &mut WorkMeter,
-) -> Result<Option<usize>, ScanFailure> {
-    let mut active = vec![false; nfa.states.len()];
-    let mut next = vec![false; nfa.states.len()];
-    let mut stack = Vec::new();
-    add_closure(
-        nfa,
-        logical,
-        start,
-        nfa.start,
-        &mut active,
-        &mut stack,
-        meter,
-    )?;
-    let limit = window.end.min(start.saturating_add(nfa.max_span));
-    let mut longest = None;
-    for position in start..=limit {
-        if position != start && active.get(nfa.accept) == Some(&true) {
-            longest = Some(position);
-        }
-        if position == limit {
-            break;
-        }
-        let Some(byte) = logical.get(position).copied() else {
-            return Err(ScanFailure::Internal);
-        };
-        next.fill(false);
-        step_active(
-            nfa,
-            logical,
-            (position, byte),
-            &active,
-            &mut next,
-            &mut stack,
-            meter,
-        )?;
-        std::mem::swap(&mut active, &mut next);
-    }
-    Ok(longest)
-}
-
-fn scan_compiled_window(
-    nfa: &Nfa,
-    logical: &[u8],
-    window: Window,
-    meter: &mut WorkMeter,
-) -> Result<BTreeSet<(usize, usize)>, ScanFailure> {
-    let end_positions = detect_end_positions(nfa, logical, window, meter)?;
-    let mut candidates = BTreeSet::new();
-    for end in end_positions {
-        let earliest = end.saturating_sub(nfa.max_span).max(window.start);
-        let latest = end.saturating_sub(nfa.min_span);
-        if earliest > latest {
-            continue;
-        }
-        for start in earliest..=latest {
-            meter.charge(1)?;
-            candidates.insert(start);
-        }
-    }
-    let mut spans = BTreeSet::new();
-    for start in candidates {
-        if let Some(end) = longest_anchored_end(nfa, logical, window, start, meter)?
-            && end > start
-        {
-            spans.insert((start, end));
-        }
-    }
-    Ok(spans)
+    ))
 }

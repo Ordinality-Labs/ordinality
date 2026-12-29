@@ -13,7 +13,6 @@ mod git_tests {
     use pqvcs_kernel::git::{git_object_id, GitObjectType, HeadState, ObjectFormat, Origin};
     use pqvcs_kernel::history::{ChangeId, View};
     use pqvcs_kernel::record::op_type;
-    use pqvcs_kernel::KernelError;
 
     use super::*;
     use pqvcs_cli_core::ops::record;
@@ -624,25 +623,7 @@ mod git_tests {
 
     #[test]
     fn load_read_only_with_store_skips_store_on_warm_cache_and_reads_tail_only() {
-        struct CountingStore<'a, S> {
-            inner: &'a S,
-            reads: std::cell::Cell<usize>,
-        }
-
-        impl<S: ObjectStore> ObjectStore for CountingStore<'_, S> {
-            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-                self.inner.put(encoded)
-            }
-
-            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-                self.reads.set(self.reads.get().saturating_add(1));
-                self.inner.get(id)
-            }
-
-            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-                self.inner.contains(id)
-            }
-        }
+        use pqvcs_kernel_test_support::CountingStore;
 
         let mut f = fixture();
         let wc = init(&mut f);
@@ -664,13 +645,10 @@ mod git_tests {
         let cache_bytes = fs::read(cache_path(&f.repo)).unwrap();
 
         // Warm-cache hit performs zero ObjectStore reads.
-        let counted = CountingStore {
-            inner: f.repo.store(),
-            reads: std::cell::Cell::new(0),
-        };
+        let counted = CountingStore::new(f.repo.store());
         let loaded = load_read_only_with_store(&f.repo, &counted, &f.idx).unwrap();
         assert_eq!(loaded.revision_for_git(&git1), Some(&rev1));
-        assert_eq!(counted.reads.get(), 0);
+        assert_eq!(counted.get_count(), 0);
 
         // Appending a second sync replays only the uncached tail without updating cache.
         let change2 = ChangeId([62; 16]);
@@ -693,15 +671,12 @@ mod git_tests {
         .unwrap();
         record_sync(&mut f, op_type::GIT_EXPORT, &view1, &sync2);
 
-        let counted_tail = CountingStore {
-            inner: f.repo.store(),
-            reads: std::cell::Cell::new(0),
-        };
+        let counted_tail = CountingStore::new(f.repo.store());
         let loaded_tail = load_read_only_with_store(&f.repo, &counted_tail, &f.idx).unwrap();
         assert_eq!(loaded_tail.revision_for_git(&git1), Some(&rev1));
         assert_eq!(loaded_tail.revision_for_git(&git2), Some(&rev2));
         // Only sync2, rec2, and rev2 Change should be read (3 objects, not sync1/rec1/rev1).
-        assert_eq!(counted_tail.reads.get(), 3);
+        assert_eq!(counted_tail.get_count(), 3);
         assert_eq!(fs::read(cache_path(&f.repo)).unwrap(), cache_bytes);
     }
 

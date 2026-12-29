@@ -37,6 +37,7 @@ use crate::repo::Repo;
 use crate::temp_name;
 use crate::wc::tree::TreeStats;
 
+mod framing;
 mod journal;
 mod records;
 mod scoped;
@@ -44,6 +45,8 @@ mod summary;
 
 pub use journal::WcStateDelta;
 pub use records::{FlatEntries, WcRecords};
+
+use framing::{decode_wc_state_bytes, encode_wc_state_bytes};
 
 #[cfg(test)]
 use journal::JOURNAL_MAX_FRAMES;
@@ -420,22 +423,24 @@ impl WcState {
     pub fn load_from_optional(file: &Path) -> Result<Option<Self>, CliError> {
         #[cfg(any(test, debug_assertions))]
         note_load();
-        let bytes = match fs::read(file) {
+        let disk_bytes = match fs::read(file) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(CliError::io(file, e)),
         };
-        let mut state = Self::decode(&bytes).map_err(|e| {
+        let canonical = decode_wc_state_bytes(&disk_bytes).map_err(|e| e.into_cli_error(file))?;
+        let mut state = Self::decode(&canonical).map_err(|e| {
             CliError::corrupt_local_metadata(file, format!("corrupt wc-state: {e}"))
         })?;
-        let base_len = bytes.len() as u64;
+        let base_len = disk_bytes.len() as u64;
+        let base_uncompressed_len = canonical.len() as u64;
         let base_written_ms = state.written_ms;
 
         let jpath = journal_path_for(file);
         let (base_crc32c, journal_exists, journal_len, journal_frames, needs_compaction) =
             match fs::read(&jpath) {
                 Ok(jbytes) => {
-                    let crc = pqvcs_kernel::crc32c(&bytes);
+                    let crc = pqvcs_kernel::crc32c(&disk_bytes);
                     match replay_journal(&mut state, base_len, base_written_ms, crc, &jbytes) {
                         Ok(Some(replay)) => (
                             Some(crc),
@@ -459,6 +464,7 @@ impl WcState {
 
         state.journal_meta = Some(JournalMeta {
             base_len,
+            base_uncompressed_len,
             base_written_ms,
             base_crc32c,
             journal_exists,
@@ -498,13 +504,15 @@ impl WcState {
     }
 
     fn save_base_to(&self, dir: &Path) -> Result<JournalMeta, CliError> {
-        let bytes = self.encode()?;
-        let base_len = bytes.len() as u64;
+        let canonical = self.encode()?;
+        let base_uncompressed_len = canonical.len() as u64;
+        let disk_bytes = encode_wc_state_bytes(&canonical);
+        let base_len = disk_bytes.len() as u64;
         let target = dir.join(FILE_NAME);
         let (temp, mut file) =
             temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_TEMP_PREFIX)
                 .map_err(|(path, source)| CliError::io(path, source))?;
-        let written = file.write_all(&bytes);
+        let written = file.write_all(&disk_bytes);
         drop(file);
         let renamed =
             written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
@@ -521,6 +529,7 @@ impl WcState {
         }
         Ok(JournalMeta {
             base_len,
+            base_uncompressed_len,
             base_written_ms: self.written_ms,
             base_crc32c: None,
             journal_exists: false,
@@ -912,5 +921,7 @@ mod tests;
 mod tests_base_tree;
 #[cfg(test)]
 mod tests_fingerprints;
+#[cfg(test)]
+mod tests_framing;
 #[cfg(test)]
 mod tests_workspace_journal;

@@ -90,8 +90,7 @@ pub(super) fn collect_all_roots(
             .saturating_add(remotes.len())
             .saturating_add(1),
     );
-    roots.push(view.working_copy.clone());
-    for (_, rev) in view.workspaces() {
+    for (_, rev) in view.all_working_copies() {
         roots.push(rev.clone());
     }
     for (_, rev) in view.branches() {

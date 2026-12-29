@@ -16,7 +16,7 @@ use pqvcs_cli_test_support::{
 
 #[test]
 fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
-    let ord = OrdHarness::new("save-tty-draft-persist");
+    let ord = OrdHarness::shared_executable("save-tty-draft-persist");
     init_repo(&ord);
     write(&ord, "work.txt", b"hello\n");
 
@@ -42,7 +42,7 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
     fs::set_permissions(&fail_editor, fs::Permissions::from_mode(0o755)).unwrap();
 
     // Configure a failing pre-save hook.
-    ok(ord.run(["config", "set", "pre_save_hook", "exit 1"]));
+    ok(ord.run_in_process(["config", "set", "pre_save_hook", "exit 1"]));
 
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
     let key_store = KeyStore::file(ord.key_dir());
@@ -87,7 +87,7 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
     }
 
     // 3. Once the hook passes and save succeeds, `.ord/LAST_EDITMSG` is removed.
-    ok(ord.run(["config", "set", "pre_save_hook", "exit 0"]));
+    ok(ord.run_in_process(["config", "set", "pre_save_hook", "exit 0"]));
     {
         let mut env = EnvGuard::new();
         env.remove("VISUAL");
@@ -104,10 +104,10 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
 
 #[test]
 fn save_tty_verbose_template_includes_headers_and_strips_scissor_diff() {
-    let ord = OrdHarness::new("save-tty-verbose");
+    let ord = OrdHarness::shared_executable("save-tty-verbose");
     init_repo(&ord);
     write(&ord, "note.txt", b"line 1\n");
-    ok(ord.run(["save", "-m", "initial commit"]));
+    ok(ord.run_in_process(["save", "-m", "initial commit"]));
 
     write(&ord, "note.txt", b"line 1\nline 2\n");
     write(&ord, "bin.dat", &[0x00, 0x01, 0x02, 0xff]);
@@ -208,10 +208,10 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
     .unwrap();
     fs::set_permissions(&sentinel_editor, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let ord = OrdHarness::new("non-interactive-commands");
+    let ord = OrdHarness::shared_executable("non-interactive-commands");
     init_repo(&ord);
     write(&ord, "base.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base commit"]));
+    ok(ord.run_in_process(["save", "-m", "base commit"]));
 
     let key_store = KeyStore::file(ord.key_dir());
     let base_ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
@@ -442,9 +442,9 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
     env.remove("ORD_NON_INTERACTIVE");
 
     // 4. `ord squash` without -m when both source and dest have descriptions skips $EDITOR.
-    ok(ord.run(["save", "-m", "dest desc"]));
+    ok(ord.run_in_process(["save", "-m", "dest desc"]));
     write(&ord, "d.txt", b"four\n");
-    ok(ord.run(["save", "-m", "source desc"]));
+    ok(ord.run_in_process(["save", "-m", "source desc"]));
     let squash_args = SquashArgs {
         revision: Some("@-".to_owned()),
         from: None,
@@ -468,18 +468,19 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
     );
 
     // 5. `ord merge` without -m on divergent branches skips $EDITOR.
-    ok(ord.run(["branch", "create", "side"]));
+    ok(ord.run_in_process(["branch", "create", "side"]));
     write(&ord, "main_side.txt", b"main\n");
-    ok(ord.run(["save", "-m", "main change"]));
-    ok(ord.run(["switch", "side"]));
+    ok(ord.run_in_process(["save", "-m", "main change"]));
+    ok(ord.run_in_process(["switch", "side"]));
     write(&ord, "other_side.txt", b"side\n");
-    ok(ord.run(["save", "-m", "side change"]));
-    ok(ord.run(["switch", "main"]));
+    ok(ord.run_in_process(["save", "-m", "side change"]));
+    ok(ord.run_in_process(["switch", "main"]));
 
     let merge_args = MergeArgs {
         revisions: vec!["side".to_owned()],
         from_rehearsal: None,
         wave: None,
+        strict_all_candidates: false,
         message: None,
         no_ff: false,
         force: false,
@@ -496,17 +497,17 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
 
 #[test]
 fn non_interactive_rebase_engines_refuse_editor_including_reword_and_squash() {
-    let ord = OrdHarness::new("rebase-non-interactive-guards");
+    let ord = OrdHarness::shared("rebase-non-interactive-guards");
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");
-    ok(ord.run(["save", "-m", "base"]));
-    ok(ord.run(["branch", "create", "base-ref"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
+    ok(ord.run_in_process(["branch", "create", "base-ref"]));
 
     write(&ord, "a.txt", b"a\n");
-    ok(ord.run(["save", "-m", "commit A"]));
+    ok(ord.run_in_process(["save", "-m", "commit A"]));
     write(&ord, "b.txt", b"b\n");
-    ok(ord.run(["save", "-m", "commit B"]));
+    ok(ord.run_in_process(["save", "-m", "commit B"]));
 
     let helper_dir = TestDir::new("rebase-ni-editor-helpers");
     let editor_marker = helper_dir.path().join("editor-invoked");
@@ -688,6 +689,6 @@ fn non_interactive_rebase_engines_refuse_editor_including_reword_and_squash() {
             );
         }
 
-        ok(ord.run(["rebase", "--abort"]));
+        ok(ord.run_in_process(["rebase", "--abort"]));
     }
 }

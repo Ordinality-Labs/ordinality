@@ -182,39 +182,15 @@ impl BlobCache {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::store::MemoryStore;
-    use pqvcs_kernel::KernelError;
+    use pqvcs_kernel_test_support::CountingStore;
 
     use super::*;
 
     #[test]
     fn blob_cache_evicts_lru_within_byte_budget_and_supports_two_active_handles() {
-        struct CountingStore {
-            inner: MemoryStore,
-            gets: Cell<usize>,
-        }
-
-        impl ObjectStore for CountingStore {
-            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-                self.inner.put(encoded)
-            }
-            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-                self.gets.set(self.gets.get() + 1);
-                self.inner.get(id)
-            }
-            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-                self.inner.contains(id)
-            }
-        }
-
-        let store = CountingStore {
-            inner: MemoryStore::new(HashAlgorithm::Sha384),
-            gets: Cell::new(0),
-        };
+        let store = CountingStore::memory(HashAlgorithm::Sha384);
         let params = ChunkerParams::default();
         let a_id = store_file(&store, HashAlgorithm::Sha384, &[b'a'; 64], &params).unwrap();
         let b_id = store_file(&store, HashAlgorithm::Sha384, &[b'b'; 64], &params).unwrap();
@@ -225,22 +201,24 @@ mod tests {
         let a = cache.get_or_load(&store, &a_id).unwrap();
         let b = cache.get_or_load(&store, &b_id).unwrap();
         assert!(
-            a.len() == 64 && b.len() == 64 && cache.total_bytes == 128 && store.gets.get() == 2
+            a.len() == 64 && b.len() == 64 && cache.total_bytes == 128 && store.get_count() == 2
         );
 
         // Refresh `a` so `b` is least recently used.
         let _ = cache.get_or_load(&store, &a_id).unwrap();
-        assert_eq!(store.gets.get(), 2);
+        assert_eq!(store.get_count(), 2);
 
         // Loading `c` evicts `b` while keeping `a` cached; caller still holds `b`.
         let c = cache.get_or_load(&store, &c_id).unwrap();
-        assert!(c.len() == 64 && b[0] == b'b' && cache.total_bytes == 128 && store.gets.get() == 3);
+        assert!(
+            c.len() == 64 && b[0] == b'b' && cache.total_bytes == 128 && store.get_count() == 3
+        );
 
         // `a` is a hit; `b` was evicted so reloading it hits the store.
         let _ = cache.get_or_load(&store, &a_id).unwrap();
-        assert_eq!(store.gets.get(), 3);
+        assert_eq!(store.get_count(), 3);
         let _ = cache.get_or_load(&store, &b_id).unwrap();
-        assert_eq!(store.gets.get(), 4);
+        assert_eq!(store.get_count(), 4);
 
         // Oversized blobs allow two handles and weak reuse without strong retention.
         let mut tiny = BlobCache::new(32);
@@ -250,9 +228,9 @@ mod tests {
         assert_eq!(h2[0], b'b');
         assert!(tiny.entries.is_empty() && tiny.total_bytes == 0);
         let h1_hit = tiny.get_or_load(&store, &a_id).unwrap();
-        assert!(Rc::ptr_eq(&h1, &h1_hit) && store.gets.get() == 6);
+        assert!(Rc::ptr_eq(&h1, &h1_hit) && store.get_count() == 6);
         drop((h1, h1_hit, h2));
         assert_eq!(tiny.get_or_load(&store, &a_id).unwrap()[0], b'a');
-        assert!(store.gets.get() == 7 && tiny.entries.is_empty() && tiny.total_bytes == 0);
+        assert!(store.get_count() == 7 && tiny.entries.is_empty() && tiny.total_bytes == 0);
     }
 }

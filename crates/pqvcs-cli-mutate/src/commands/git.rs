@@ -44,6 +44,8 @@ pub enum GitCommand {
     Lfs(LfsArgs),
     /// Delegate Git submodule operations and keep Ordinality synchronized.
     Submodule(SubmoduleArgs),
+    /// Manage Git sparse-checkout patterns in a colocated repository.
+    Sparse(SparseArgs),
     /// List every Git commit the Repository records, with its Revision.
     Mapping(MappingArgs),
     /// Configure forge-compatible SSH (or dual SSH + .pqsig) Git commit and tag signing.
@@ -169,6 +171,14 @@ pub struct GitPassthroughArgs {
     pub args: Vec<String>,
 }
 
+/// Arguments of `ord git sparse`.
+#[derive(Debug, Args)]
+pub struct SparseArgs {
+    /// Git sparse-checkout subcommand to run.
+    #[command(subcommand)]
+    pub command: super::sparse::SparseCommand,
+}
+
 /// Arguments of `ord git mapping`.
 #[derive(Debug, Args)]
 pub struct MappingArgs {}
@@ -185,6 +195,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
         GitCommand::Push(args) => push(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
         GitCommand::Submodule(args) => git_submodule(args, ctx),
+        GitCommand::Sparse(args) => super::sparse::git_sparse(&args.command, ctx),
         GitCommand::Mapping(args) => mapping(args, ctx),
         GitCommand::SetupSigning(args) => setup_signing::setup_signing(args, ctx),
     }
@@ -373,7 +384,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         let _ = git.run(&git_args, b"")?;
     } else {
-        git.run_interactive(&git_args)?;
+        git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -572,6 +583,27 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.no_verify && signer.is_agent() {
         return Err(CliError::AgentNoVerify);
     }
+    if ctx.in_agent_run() || signer.is_agent() {
+        let mut details = format!("remote: {}", args.remote.as_deref().unwrap_or("<default>"));
+        if args.stack {
+            details.push_str(", stack: true");
+        }
+        if args.tags {
+            details.push_str(", tags: true");
+        }
+        if !args.delete.is_empty() {
+            details.push_str(&format!(", delete: {}", args.delete.join(", ")));
+        }
+        if !args.refspecs.is_empty() {
+            details.push_str(&format!(", refspecs: {}", args.refspecs.join(", ")));
+        }
+        pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
+            ctx,
+            Some(repo.dir()),
+            "ord git push",
+            &details,
+        )?;
+    }
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
@@ -670,9 +702,9 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
             let _ = git.run(&git_args, b"")?;
         }
     } else if run_push_hooks {
-        git.run_interactive_with_hooks(&git_args)?;
+        git.run_interactive_with_hooks(&git_args, ctx.stdin_is_interactive())?;
     } else {
-        git.run_interactive(&git_args)?;
+        git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -757,7 +789,7 @@ fn run_delegated_git_subcommand(
     // Release the repository lock during Git execution / network I/O so
     // concurrent `ord` commands do not block until `LOCK_WAIT`.
     drop(repo);
-    git.run_interactive(&git_args)?;
+    git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
 
     if mutating {
         let (repo, mut idx, key_store) = open_write(ctx)?;

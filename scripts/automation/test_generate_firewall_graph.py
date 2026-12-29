@@ -196,6 +196,32 @@ class GenerateFirewallGraphTest(unittest.TestCase):
         self.assertIn("workspace", str(ctx.exception))
         self.assertIn("syn@3.0.10", str(ctx.exception))
 
+    def test_pqvcs_sign_scope_rejects_forbidden_zstd_sys_and_cryptoki(self) -> None:
+        metadata_payload = json.dumps({"workspace_root": str(self.repo_root)})
+
+        for forbidden in ("zstd-sys", "cryptoki"):
+            def fake_run(
+                cmd: list[str],
+                *,
+                _forbidden: str = forbidden,
+                **kwargs: object,
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd[1] == "metadata":
+                    return _completed(cmd, stdout=metadata_payload)
+                scope = _extract_tree_scope(cmd)
+                _, scope_packages = MOD.TREE_SCOPES[scope]
+                out = _fake_scope_tree_output(scope, scope_packages)
+                if scope == "pqvcs-sign":
+                    out += f"{_forbidden} v1.0.0\tdefault\n"
+                return _completed(cmd, stdout=out)
+
+            with mock.patch.object(MOD.subprocess, "run", side_effect=fake_run):
+                with self.assertRaises(ValueError) as ctx:
+                    MOD.generate_bundle(self.repo_root, [])
+
+            self.assertIn("pqvcs-sign", str(ctx.exception))
+            self.assertIn(forbidden, str(ctx.exception))
+
     def test_unix_only_packages_resolve_empty_on_windows_and_fail_closed_on_unix(
         self,
     ) -> None:
@@ -471,7 +497,7 @@ class CiBuildOverlapContractTest(unittest.TestCase):
         start = text.rindex("if ($CiBuild) {", 0, end)
         block = text[start:end]
 
-        archive_idx = block.index('Step "cargo nextest archive"')
+        archive_idx = block.index('Invoke-NextestArchive "cargo nextest archive"')
         script_idx = block.index("scripts/generate-firewall-graph.py")
         step_idx = block.index('Step "generate precomputed firewall graph"')
 

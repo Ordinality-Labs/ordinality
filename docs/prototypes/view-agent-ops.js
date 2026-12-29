@@ -279,7 +279,32 @@
                 else if (line.type === 'hunk') cls += ' udiff-hunk';
                 else if (line.type === 'add') cls += ' udiff-add';
                 else if (line.type === 'del') cls += ' udiff-del';
-                return '<div class="' + cls + '">' + escapeHtml(line.text) + '</div>';
+                var statusLabel =
+                  window.OrdAriaState && typeof window.OrdAriaState.diffLineStatusLabel === 'function'
+                    ? window.OrdAriaState.diffLineStatusLabel(line.type)
+                    : line.type === 'add'
+                      ? 'Added line '
+                      : line.type === 'del'
+                        ? 'Removed line '
+                        : '';
+                var srLabelHtml = statusLabel
+                  ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>'
+                  : '';
+                var lineText = String(line.text || '');
+                var bodyHtml;
+                if (
+                  (line.type === 'add' || line.type === 'del') &&
+                  (lineText.charAt(0) === '+' || lineText.charAt(0) === '-')
+                ) {
+                  bodyHtml =
+                    '<span class="udiff-sign" aria-hidden="true">' +
+                    escapeHtml(lineText.charAt(0)) +
+                    '</span>' +
+                    escapeHtml(lineText.slice(1));
+                } else {
+                  bodyHtml = escapeHtml(lineText);
+                }
+                return '<div class="' + cls + '">' + srLabelHtml + bodyHtml + '</div>';
               })
               .join('') +
             '</div>';

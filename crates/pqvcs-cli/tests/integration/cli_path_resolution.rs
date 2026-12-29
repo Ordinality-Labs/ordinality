@@ -36,7 +36,7 @@ fn assert_user_path_error(args: &[&str], out: &std::process::Output, expected_ne
 
 #[test]
 fn unnormalized_absolute_paths_work_across_daily_commands() {
-    let ord = OrdHarness::new("unnorm-abs-paths");
+    let ord = OrdHarness::shared("unnorm-abs-paths");
     init_repo(&ord);
     write_work(&ord, "src/main.rs", b"fn main() { println!(\"v1\"); }\n");
     write_work(&ord, "other.txt", b"unrelated\n");
@@ -53,29 +53,29 @@ fn unnormalized_absolute_paths_work_across_daily_commands() {
     let unnorm_str = unnorm_main.to_str().unwrap();
 
     // `ord save` accepts an unnormalized absolute path inside the repo.
-    ok(ord.run(["save", "-m", "initial", unnorm_str]));
+    ok(ord.run_in_process(["save", "-m", "initial", unnorm_str]));
 
     // `ord log`, `ord who`, `ord show`, `ord file show`, `ord file list` all accept it.
-    let log_out = ok(ord.run(["log", unnorm_str]));
+    let log_out = ok(ord.run_in_process(["log", unnorm_str]));
     assert!(
         String::from_utf8_lossy(&log_out.stdout).contains("initial"),
         "expected commit in log output: {}",
         String::from_utf8_lossy(&log_out.stdout)
     );
-    let who_out = ok(ord.run(["who", unnorm_str]));
+    let who_out = ok(ord.run_in_process(["who", unnorm_str]));
     assert!(
         !who_out.stdout.is_empty(),
         "expected history output from ord who"
     );
-    let show_out = ok(ord.run(["show", "@-", unnorm_str]));
+    let show_out = ok(ord.run_in_process(["show", "@-", unnorm_str]));
     assert!(
         String::from_utf8_lossy(&show_out.stdout).contains("src/main.rs"),
         "expected src/main.rs in show output: {}",
         String::from_utf8_lossy(&show_out.stdout)
     );
-    let file_show = ok(ord.run(["file", "show", "-r", "@-", unnorm_str]));
+    let file_show = ok(ord.run_in_process(["file", "show", "-r", "@-", unnorm_str]));
     assert_eq!(file_show.stdout, b"fn main() { println!(\"v1\"); }\n");
-    let file_list = ok(ord.run(["file", "list", "-r", "@-", unnorm_str]));
+    let file_list = ok(ord.run_in_process(["file", "list", "-r", "@-", unnorm_str]));
     assert_eq!(
         String::from_utf8_lossy(&file_list.stdout).trim(),
         "src/main.rs"
@@ -83,13 +83,13 @@ fn unnormalized_absolute_paths_work_across_daily_commands() {
 
     // Modify the file, then inspect with `ord diff` and revert with `ord restore`.
     write_work(&ord, "src/main.rs", b"fn main() { println!(\"v2\"); }\n");
-    let diff_out = ok(ord.run(["diff", unnorm_str]));
+    let diff_out = ok(ord.run_in_process(["diff", unnorm_str]));
     assert!(
         String::from_utf8_lossy(&diff_out.stdout).contains("v2"),
         "expected modified line in diff output: {}",
         String::from_utf8_lossy(&diff_out.stdout)
     );
-    ok(ord.run(["restore", unnorm_str]));
+    ok(ord.run_in_process(["restore", unnorm_str]));
     assert_eq!(
         std::fs::read(work.join("src/main.rs")).unwrap(),
         b"fn main() { println!(\"v1\"); }\n"
@@ -98,10 +98,10 @@ fn unnormalized_absolute_paths_work_across_daily_commands() {
 
 #[test]
 fn out_of_repo_and_invalid_paths_emit_user_diagnostic_without_bug_hint() {
-    let ord = OrdHarness::new("path-diagnostics");
+    let ord = OrdHarness::shared("path-diagnostics");
     init_repo(&ord);
     write_work(&ord, "a.txt", b"one\n");
-    ok(ord.run(["save", "-m", "base"]));
+    ok(ord.run_in_process(["save", "-m", "base"]));
     write_work(&ord, "a.txt", b"two\n");
 
     // Out-of-repository path rejected consistently across paths_for_repo and repo_names commands.
@@ -118,7 +118,7 @@ fn out_of_repo_and_invalid_paths_emit_user_diagnostic_without_bug_hint() {
         &["file", "list", "../outside.rs"],
     ];
     for args in outside_commands {
-        let out = ord.run(args.iter().copied());
+        let out = ord.run_in_process(args.iter().copied());
         assert_user_path_error(args, &out, "outside the repository");
     }
 
@@ -137,7 +137,7 @@ fn out_of_repo_and_invalid_paths_emit_user_diagnostic_without_bug_hint() {
             vec!["who", bad_path],
             vec!["file", "show", bad_path],
         ] {
-            let out = ord.run(args.iter().copied());
+            let out = ord.run_in_process(args.iter().copied());
             assert_user_path_error(&args, &out, needle);
         }
     }
@@ -187,7 +187,7 @@ fn out_of_repo_and_invalid_paths_emit_user_diagnostic_without_bug_hint() {
 fn symlinked_ancestor_paths_work_across_daily_commands() {
     use std::os::unix::fs::symlink;
 
-    let ord = OrdHarness::new("symlink-ancestor-paths");
+    let ord = OrdHarness::shared("symlink-ancestor-paths");
     init_repo(&ord);
     write_work(&ord, "src/main.rs", b"fn main() { println!(\"v1\"); }\n");
     write_work(&ord, "other.txt", b"unrelated\n");
@@ -201,29 +201,29 @@ fn symlinked_ancestor_paths_work_across_daily_commands() {
     let sym_main_str = sym_main.to_str().unwrap();
 
     // `ord save` accepts an existing nested path through a symlinked ancestor.
-    ok(ord.run(["save", "-m", "initial", sym_main_str]));
+    ok(ord.run_in_process(["save", "-m", "initial", sym_main_str]));
 
     // `ord log`, `ord who`, `ord show`, `ord file show`, and `ord file list` all accept it.
-    let log_out = ok(ord.run(["log", sym_main_str]));
+    let log_out = ok(ord.run_in_process(["log", sym_main_str]));
     assert!(
         String::from_utf8_lossy(&log_out.stdout).contains("initial"),
         "expected commit in log output: {}",
         String::from_utf8_lossy(&log_out.stdout)
     );
-    let who_out = ok(ord.run(["who", sym_main_str]));
+    let who_out = ok(ord.run_in_process(["who", sym_main_str]));
     assert!(
         !who_out.stdout.is_empty(),
         "expected history output from ord who"
     );
-    let show_out = ok(ord.run(["show", "@-", sym_main_str]));
+    let show_out = ok(ord.run_in_process(["show", "@-", sym_main_str]));
     assert!(
         String::from_utf8_lossy(&show_out.stdout).contains("src/main.rs"),
         "expected src/main.rs in show output: {}",
         String::from_utf8_lossy(&show_out.stdout)
     );
-    let file_show = ok(ord.run(["file", "show", "-r", "@-", sym_main_str]));
+    let file_show = ok(ord.run_in_process(["file", "show", "-r", "@-", sym_main_str]));
     assert_eq!(file_show.stdout, b"fn main() { println!(\"v1\"); }\n");
-    let file_list = ok(ord.run(["file", "list", "-r", "@-", sym_main_str]));
+    let file_list = ok(ord.run_in_process(["file", "list", "-r", "@-", sym_main_str]));
     assert_eq!(
         String::from_utf8_lossy(&file_list.stdout).trim(),
         "src/main.rs"
@@ -231,13 +231,13 @@ fn symlinked_ancestor_paths_work_across_daily_commands() {
 
     // Modify the file, then inspect with `ord diff`, shelve, and restore via symlinked ancestor.
     write_work(&ord, "src/main.rs", b"fn main() { println!(\"v2\"); }\n");
-    let diff_out = ok(ord.run(["diff", sym_main_str]));
+    let diff_out = ok(ord.run_in_process(["diff", sym_main_str]));
     assert!(
         String::from_utf8_lossy(&diff_out.stdout).contains("v2"),
         "expected modified line in diff output: {}",
         String::from_utf8_lossy(&diff_out.stdout)
     );
-    ok(ord.run(["shelve", "push", "sym-shelf", sym_main_str]));
+    ok(ord.run_in_process(["shelve", "push", "sym-shelf", sym_main_str]));
     assert_eq!(
         std::fs::read(work.join("src/main.rs")).unwrap(),
         b"fn main() { println!(\"v1\"); }\n"
@@ -246,18 +246,18 @@ fn symlinked_ancestor_paths_work_across_daily_commands() {
     // Delete the file on disk and verify `ord log`, `ord file show -r @-`, and `ord restore`
     // work for a missing target through the symlinked ancestor.
     std::fs::remove_file(work.join("src/main.rs")).unwrap();
-    let deleted_log = ok(ord.run(["log", sym_main_str]));
+    let deleted_log = ok(ord.run_in_process(["log", sym_main_str]));
     assert!(
         String::from_utf8_lossy(&deleted_log.stdout).contains("initial"),
         "expected commit in log output for deleted file: {}",
         String::from_utf8_lossy(&deleted_log.stdout)
     );
-    let deleted_file_show = ok(ord.run(["file", "show", "-r", "@-", sym_main_str]));
+    let deleted_file_show = ok(ord.run_in_process(["file", "show", "-r", "@-", sym_main_str]));
     assert_eq!(
         deleted_file_show.stdout,
         b"fn main() { println!(\"v1\"); }\n"
     );
-    ok(ord.run(["restore", sym_main_str]));
+    ok(ord.run_in_process(["restore", sym_main_str]));
     assert_eq!(
         std::fs::read(work.join("src/main.rs")).unwrap(),
         b"fn main() { println!(\"v1\"); }\n"
@@ -265,7 +265,7 @@ fn symlinked_ancestor_paths_work_across_daily_commands() {
 
     // `ord resolve --mark-resolved` accepts the symlinked ancestor path (no conflict error, not
     // an OutsideRepository error).
-    let resolve_out = ord.run(["resolve", "--mark-resolved", sym_main_str]);
+    let resolve_out = ord.run_in_process(["resolve", "--mark-resolved", sym_main_str]);
     let resolve_stderr = String::from_utf8_lossy(&resolve_out.stderr);
     assert!(
         !resolve_stderr.contains("outside the repository"),
@@ -282,7 +282,7 @@ fn symlinked_ancestor_paths_work_across_daily_commands() {
         vec!["restore", outside_str],
         vec!["file", "show", outside_str],
     ] {
-        let out = ord.run(args.iter().copied());
+        let out = ord.run_in_process(args.iter().copied());
         assert_user_path_error(&args, &out, "outside the repository");
     }
 }

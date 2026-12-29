@@ -72,7 +72,7 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
         )
         self.assertIn('} elseif ($CiLane -eq "NoDefaultTests") {', text)
         self.assertIn(
-            'Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration }',
+            'Invoke-NextestArchive "cargo nextest archive (no default features)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $interim + @("--lib", "--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
             text,
         )
         self.assertIn(
@@ -116,6 +116,10 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
                 archive.write_bytes(b"stub-nextest-archive")
                 raise SystemExit(0)
 
+            if args[:1] == ["metadata"]:
+                print(json.dumps({"packages": [{"name": "pqvcs-kernel"}]}))
+                raise SystemExit(0)
+
             if args and args[0] == "test" and "--message-format=json" in args:
                 print(json.dumps({"reason": "build-finished", "success": True}))
                 raise SystemExit(0)
@@ -123,8 +127,39 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             raise SystemExit(0)
             """
         )
+        nextest_stub = textwrap.dedent(
+            """\
+            import os
+            import subprocess
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            if len(args) >= 2 and args[0] == "nextest" and args[1] == "archive":
+                cargo_bin = os.environ.get("CARGO", "cargo")
+                meta = subprocess.run([cargo_bin, "metadata", "--format-version", "1"], capture_output=True, text=True)
+                if meta.returncode != 0:
+                    raise SystemExit(meta.returncode)
+                res = subprocess.run(
+                    [cargo_bin, "test", "--no-run", "--message-format=json", *args[2:]],
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+                if res.returncode != 0:
+                    raise SystemExit(res.returncode)
+                if "build-finished" not in res.stdout:
+                    sys.stderr.write("nextest stub missing build-finished stdout\\n")
+                    raise SystemExit(3)
+                idx = args.index("--archive-file")
+                archive = Path(args[idx + 1])
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                archive.write_bytes(b"stub-nextest-archive")
+                raise SystemExit(0)
+            raise SystemExit(0)
+            """
+        )
         _write_stub_binary(bin_dir, "cargo", cargo_stub)
-        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
+        _write_stub_binary(bin_dir, "cargo-nextest", nextest_stub)
 
         archive_path = self.tmp_root / "no-default-archive.tar.zst"
         active_units_path = self.tmp_root / "no-default-active-units.jsonl"
@@ -151,10 +186,11 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             if line.strip()
         ]
         self.assertEqual(len(invocations), 2, invocations)
-        self.assertEqual(invocations[0][:2], ["nextest", "archive"])
-        self.assertIn("--no-default-features", invocations[0])
-        self.assertIn("--message-format=json", invocations[1])
+        self.assertEqual(invocations[0][:1], ["metadata"])
+        self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
         self.assertIn("--no-default-features", invocations[1])
+        self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
+        self.assertNotIn('"packages"', active_units_path.read_text(encoding="utf-8"))
 
     @unittest.skipUnless(
         shutil.which("pwsh"),
@@ -305,7 +341,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertIn("name: check (windows FaultTests build)", fault_build)
         self.assertIn("needs: [scope]", fault_build)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             fault_build,
         )
         self.assertIn("name: windows-FaultTests-archive", fault_build)
@@ -337,7 +373,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertIn("needs: [scope, windows_secondary_fault_build]", fault_shard)
         self.assertNotIn("windows_secondary_no_default", fault_shard)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             fault_shard,
         )
         self.assertIn("shard: [1, 2]", fault_shard)
@@ -353,7 +389,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertIn("name: check (windows NoDefaultTests build)", no_default_build)
         self.assertIn("needs: [scope]", no_default_build)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             no_default_build,
         )
         self.assertIn("name: windows-NoDefaultTests-archive", no_default_build)
@@ -388,7 +424,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
         self.assertIn("needs: [scope, windows_secondary_no_default_build]", no_default_shard)
         self.assertNotIn("windows_secondary_fault_build", no_default_shard)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             no_default_shard,
         )
         self.assertIn("shard: [1, 2]", no_default_shard)

@@ -119,6 +119,61 @@ def _collect_dep_tables(manifest: dict[str, Any], table_key: str) -> list[dict[s
     return tables
 
 
+def _collect_sidecars(resolved_root: Path) -> list[dict[str, str]]:
+    sidecars_root = resolved_root / "sidecars"
+    if not sidecars_root.is_dir():
+        return []
+    resolved_sidecars_root = sidecars_root.resolve()
+    seen_names: set[str] = set()
+    sidecar_entries: list[dict[str, str]] = []
+    for entry in sorted(sidecars_root.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir():
+            continue
+        manifest_path = entry / "Cargo.toml"
+        if not manifest_path.is_file():
+            continue
+        resolved_entry = entry.resolve()
+        try:
+            rel_inside = resolved_entry.relative_to(resolved_sidecars_root)
+        except ValueError as exc:
+            raise ValueError(
+                f"sidecar directory 'sidecars/{entry.name}' resolves outside 'sidecars/'"
+            ) from exc
+        if len(rel_inside.parts) != 1:
+            raise ValueError(
+                f"sidecar directory 'sidecars/{entry.name}' resolves outside direct 'sidecars/<name>' layout"
+            )
+        rel_path = f"sidecars/{entry.name}"
+        manifest = _load_toml(manifest_path)
+        if not isinstance(manifest.get("workspace"), dict):
+            raise ValueError(f"sidecar manifest {rel_path}/Cargo.toml missing [workspace] table")
+        pkg_table = manifest.get("package")
+        if not isinstance(pkg_table, dict) or not isinstance(pkg_table.get("name"), str):
+            raise ValueError(f"missing [package].name in {rel_path}/Cargo.toml")
+        pkg_name = pkg_table["name"].strip()
+        if not pkg_name:
+            raise ValueError(f"empty [package].name in {rel_path}/Cargo.toml")
+        if pkg_name in seen_names:
+            raise ValueError(f"duplicate sidecar crate name {pkg_name!r}")
+        raw_desc = pkg_table.get("description")
+        if raw_desc is None:
+            description = ""
+        elif isinstance(raw_desc, str):
+            description = raw_desc.strip()
+        else:
+            raise ValueError(f"non-string [package].description in {rel_path}/Cargo.toml")
+        seen_names.add(pkg_name)
+        sidecar_entries.append(
+            {
+                "name": pkg_name,
+                "path": rel_path,
+                "description": description,
+            }
+        )
+    sidecar_entries.sort(key=lambda item: item["path"])
+    return sidecar_entries
+
+
 def build_workspace_map(
     repo_root: Path,
     *,
@@ -228,10 +283,14 @@ def build_workspace_map(
             }
         )
 
+    sidecar_entries = _collect_sidecars(resolved_root)
+
     return {
         "schema": WORKSPACE_MAP_SCHEMA,
         "crateCount": len(crate_entries),
         "crates": crate_entries,
+        "sidecarCount": len(sidecar_entries),
+        "sidecars": sidecar_entries,
     }
 
 

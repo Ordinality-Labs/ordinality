@@ -38,6 +38,21 @@ tls:
   existingSecret: ""
   mountPath: /etc/ordinality/tls
 
+license:
+  # Pre-existing Kubernetes Secret containing a vendor-signed offline ML-DSA-87 license.txt.
+  # Unconfigured deployments fail fast at render time (and fail closed at bootstrap with ERR_LICENSE_MISSING).
+  existingSecret: ""
+  # Key inside existingSecret (or generated inline license Secret) holding the signed license text.
+  secretKey: "license.txt"
+  # Optional inline vendor-signed license text (creates a Kubernetes Secret when existingSecret is empty).
+  inlineText: ""
+  # Read-only mount path inside the bootstrap container for the license secret.
+  mountPath: /etc/ordinality/license
+  # Explicit non-production local evaluation mode (self-mints a 30-day pilot license and writes
+  # deploymentMode=self-hosted-local-evaluation). Must remain false in production clusters and
+  # cannot be combined with license.existingSecret or license.inlineText.
+  localEvaluationPilot: false
+
 oidc:
   enabled: true
   bindPort: 8448
@@ -59,9 +74,21 @@ oidc:
     - "engineering=enrolled-reader,evidence-writer"
     - "security-admins=enrolled-reader,policy-publisher,audit-reader"
 
+admin:
+  # Optional Kubernetes Secret containing `admin-token` (for /v1/admin/*) and/or
+  # `scim-token` (for /scim/v2/*). Operator mTLS certificates are always supported.
+  existingTokenSecret: ""
+
 audit:
   # Path inside the appliance state volume for structured SIEM JSONL audit logs.
   jsonlPath: "/var/lib/ordinality/data/audit/events.jsonl"
+  siemPush:
+    # Optional HTTPS webhook or syslog destination (https://..., syslog+tls://..., syslog://...).
+    webhookUrl: ""
+    # Optional Kubernetes Secret containing `auth-header` (e.g. `Splunk <token>` or `Bearer <token>`).
+    existingAuthSecret: ""
+    # Optional path to a custom CA bundle for verifying the SIEM collector TLS certificate.
+    caCertPath: ""
 
 persistence:
   enabled: true

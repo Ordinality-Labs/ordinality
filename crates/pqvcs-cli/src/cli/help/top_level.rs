@@ -23,6 +23,7 @@ pub(in crate::cli) enum TopLevelHelpKind {
     ShortStdout,
     ShortStderr,
     LongStdout,
+    AllStdout,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,7 +309,7 @@ pub(in crate::cli) fn match_top_level_help_kind(raw_args: &[OsString]) -> Option
             if idx.saturating_add(2) == raw_args.len()
                 && raw_args.get(idx.saturating_add(1)).and_then(|a| a.to_str()) == Some("--all")
             {
-                return Some(TopLevelHelpKind::LongStdout);
+                return Some(TopLevelHelpKind::AllStdout);
             }
             return None;
         }
@@ -331,9 +332,9 @@ pub(in crate::cli) fn resolve_top_level_help(
 ) -> Option<TopLevelHelp> {
     let kind = match_top_level_help_kind(raw_args)?;
     let (stream, exit_code) = match kind {
-        TopLevelHelpKind::ShortStdout | TopLevelHelpKind::LongStdout => {
-            (TopLevelHelpStream::Stdout, 0)
-        }
+        TopLevelHelpKind::ShortStdout
+        | TopLevelHelpKind::LongStdout
+        | TopLevelHelpKind::AllStdout => (TopLevelHelpStream::Stdout, 0),
         TopLevelHelpKind::ShortStderr => (TopLevelHelpStream::Stderr, 2),
     };
     let use_ansi = match color::resolve_clap_color_choice(raw_args) {
@@ -368,6 +369,8 @@ pub(in crate::cli) fn resolve_top_level_help(
         }
         (TopLevelHelpKind::LongStdout, false) => TOP_LEVEL_LONG_HELP_PLAIN,
         (TopLevelHelpKind::LongStdout, true) => TOP_LEVEL_LONG_HELP_ANSI,
+        (TopLevelHelpKind::AllStdout, false) => TOP_LEVEL_ALL_HELP_PLAIN,
+        (TopLevelHelpKind::AllStdout, true) => TOP_LEVEL_ALL_HELP_ANSI,
     };
     Some(TopLevelHelp {
         text,
@@ -376,50 +379,84 @@ pub(in crate::cli) fn resolve_top_level_help(
     })
 }
 
-pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_PLAIN: &str = "\
-Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync
+#[cfg(not(feature = "hosted-client"))]
+macro_rules! short_after_help {
+    () => {
+        "\
+Run `ord --help` for all 51 commands, or `ord help --all` for hidden commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary."
+    };
+}
+#[cfg(feature = "hosted-client")]
+macro_rules! short_after_help {
+    () => {
+        "\
+Run `ord --help` for all 52 commands, or `ord help --all` for hidden commands and additional help topics.
+Interactive terminal UI: run the opt-in `ord-tui` companion binary."
+    };
+}
 
-Usage: ord [OPTIONS] <COMMAND>
+#[cfg(not(feature = "hosted-client"))]
+macro_rules! hosted_category_line {
+    () => {
+        ""
+    };
+}
+#[cfg(feature = "hosted-client")]
+macro_rules! hosted_category_line {
+    () => {
+        concat!("  hosted       ", hosted_about!(), "\n")
+    };
+}
 
+#[cfg(not(feature = "hosted-client"))]
+macro_rules! hidden_commands_section {
+    () => {
+        concat!(
+            "\nHidden and compatibility commands:\n",
+            "  hosted       ",
+            hosted_about!(),
+            "\n",
+            "  sparse       Manage Git sparse-checkout patterns in a colocated repository\n",
+        )
+    };
+}
+#[cfg(feature = "hosted-client")]
+macro_rules! hidden_commands_section {
+    () => {
+        "\nHidden and compatibility commands:\n  sparse       Manage Git sparse-checkout patterns in a colocated repository\n"
+    };
+}
+
+macro_rules! core_commands_body {
+    () => {
+        "\
 Core commands:
-  init    Create a repository in the current or target directory
-  clone   Clone a Git repository and initialize Ordinality colocation in one step
-  pull    Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
-  status  Show what changed in the working copy
-  diff    Show line-level changes in the working copy or between revisions
-  save    Describe the current change and start a new one
-  branch  List, create, move, or delete named branches [aliases: bookmark]
-  switch  Switch the working copy onto a branch or revision [aliases: checkout]
-  log     List revisions or operations
-  undo    Take back the last step, files included
-  redo    Redo the last undone step, files included
-  agent   Run a command (a coding agent) under its own key
-  git     Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
-  pr      Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
+  init     Create a repository in the current or target directory
+  clone    Clone a Git repository and initialize Ordinality colocation in one step
+  pull     Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
+  status   Show what changed in the working copy
+  diff     Show line-level changes in the working copy or between revisions
+  save     Describe the current change and start a new one
+  branch   List, create, move, or delete named branches [aliases: bookmark]
+  switch   Switch the working copy onto a branch or revision [aliases: checkout]
+  resolve  Inspect and resolve working-copy conflicts
+  log      List revisions or operations
+  undo     Take back the last step, files included
+  redo     Redo the last undone step, files included
+  verify   Check the whole repository offline
+  proof    Create, warrant, verify, protect, or show proof bundles
+  doctor   Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
+  agent    Run a command (a coding agent) under its own key
+  git      Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
+  pr       Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab\n"
+    };
+}
 
-Options:
-  -C <PATH>                      Run as if ord was started in <PATH> instead of the current directory. May be repeated; each path is resolved relative to the previous one
-  -R, --repository <PATH>        Path to the repository to operate on without changing external path resolution
-      --color <WHEN>             When to emit ANSI color in human-readable output [possible values: auto, always, never]
-      --no-pager                 Write output directly to standard output without spawning a pager
-      --time <FORMAT>            Timestamp format for human-readable output (defaults to relative on interactive terminals) [possible values: relative, utc]
-      --json                     Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
-      --non-interactive          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
-      --lock-timeout <DURATION>  Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
-  -q, --quiet                    Suppress human-readable output on success and non-error warnings
-  -v, --verbose                  Emit additional diagnostic context on standard error
-  -h, --help                     Print help (see more with '--help')
-  -V, --version                  Print version
-
-Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
-";
-
-pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = concat!(
-    cli_long_about!(),
-    "\n\n",
-    "Usage: ord [OPTIONS] <COMMAND>
-
-Repository and everyday workflow:
+macro_rules! long_categories_body {
+    () => {
+        concat!(
+            "Repository and everyday workflow:
   init         Create a repository in the current or target directory
   clone        Clone a Git repository and initialize Ordinality colocation in one step
   pull         Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
@@ -456,6 +493,7 @@ History editing and conflict resolution:
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
   cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
+  revert       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
@@ -465,10 +503,9 @@ Agent control, proofs, and verification:
   provenance   Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)
   who          Show this computer's key, or who changed a path
   key          Export, list, label, and manage local trust for signer keys
-  hosted       ",
-    hosted_about!(),
-    "
-
+",
+            hosted_category_line!(),
+            "
 Inspection and Git colocation:
   show         Show revision metadata, signer provenance, and diff output
   range-diff   Compare two revision ranges or a revision against its predecessor using Change_IDs
@@ -479,11 +516,15 @@ Inspection and Git colocation:
   blame        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
   bisect       Binary-search revision history to isolate a regression without recording operations
   git          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
-  sparse       Manage Git sparse-checkout patterns in a colocated repository
   pr           Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
-  rehearse     Rehearse integrating several candidates without changing anything
+  rehearse     Rehearse integrating several candidates without changing anything\n"
+        )
+    };
+}
 
-Options:
+macro_rules! long_options_plain {
+    () => {
+        "\nOptions:
   -C <PATH>
           Run as if ord was started in <PATH> instead of the current directory. May be repeated; each path is resolved relative to the previous one
 
@@ -531,53 +572,74 @@ Options:
 
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 24 functions
-  ord help templates   Complete log template placeholders, combinators, and styling rules\n"
-);
+  ord help templates   Complete log template placeholders, combinators, and styling rules
 
-pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_ANSI: &str = "\
-Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync
+Interactive terminal UI:
+  ord-tui              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"
+    };
+}
 
-\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1mord\x1b[0m [OPTIONS] <COMMAND>
+#[cfg(not(feature = "hosted-client"))]
+macro_rules! hosted_category_line_ansi {
+    () => {
+        ""
+    };
+}
+#[cfg(feature = "hosted-client")]
+macro_rules! hosted_category_line_ansi {
+    () => {
+        concat!("  \x1b[1mhosted\x1b[0m       ", hosted_about!(), "\n")
+    };
+}
 
+#[cfg(not(feature = "hosted-client"))]
+macro_rules! hidden_commands_section_ansi {
+    () => {
+        concat!(
+            "\n\x1b[1m\x1b[4mHidden and compatibility commands:\x1b[0m\n",
+            "  \x1b[1mhosted\x1b[0m       ",
+            hosted_about!(),
+            "\n",
+            "  \x1b[1msparse\x1b[0m       Manage Git sparse-checkout patterns in a colocated repository\n",
+        )
+    };
+}
+#[cfg(feature = "hosted-client")]
+macro_rules! hidden_commands_section_ansi {
+    () => {
+        "\n\x1b[1m\x1b[4mHidden and compatibility commands:\x1b[0m\n  \x1b[1msparse\x1b[0m       Manage Git sparse-checkout patterns in a colocated repository\n"
+    };
+}
+
+macro_rules! core_commands_body_ansi {
+    () => {
+        "\
 \x1b[1m\x1b[4mCore commands:\x1b[0m
-  \x1b[1minit\x1b[0m    Create a repository in the current or target directory
-  \x1b[1mclone\x1b[0m   Clone a Git repository and initialize Ordinality colocation in one step
-  \x1b[1mpull\x1b[0m    Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
-  \x1b[1mstatus\x1b[0m  Show what changed in the working copy
-  \x1b[1mdiff\x1b[0m    Show line-level changes in the working copy or between revisions
-  \x1b[1msave\x1b[0m    Describe the current change and start a new one
-  \x1b[1mbranch\x1b[0m  List, create, move, or delete named branches [aliases: bookmark]
-  \x1b[1mswitch\x1b[0m  Switch the working copy onto a branch or revision [aliases: checkout]
-  \x1b[1mlog\x1b[0m     List revisions or operations
-  \x1b[1mundo\x1b[0m    Take back the last step, files included
-  \x1b[1mredo\x1b[0m    Redo the last undone step, files included
-  \x1b[1magent\x1b[0m   Run a command (a coding agent) under its own key
-  \x1b[1mgit\x1b[0m     Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
-  \x1b[1mpr\x1b[0m      Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
+  \x1b[1minit\x1b[0m     Create a repository in the current or target directory
+  \x1b[1mclone\x1b[0m    Clone a Git repository and initialize Ordinality colocation in one step
+  \x1b[1mpull\x1b[0m     Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
+  \x1b[1mstatus\x1b[0m   Show what changed in the working copy
+  \x1b[1mdiff\x1b[0m     Show line-level changes in the working copy or between revisions
+  \x1b[1msave\x1b[0m     Describe the current change and start a new one
+  \x1b[1mbranch\x1b[0m   List, create, move, or delete named branches [aliases: bookmark]
+  \x1b[1mswitch\x1b[0m   Switch the working copy onto a branch or revision [aliases: checkout]
+  \x1b[1mresolve\x1b[0m  Inspect and resolve working-copy conflicts
+  \x1b[1mlog\x1b[0m      List revisions or operations
+  \x1b[1mundo\x1b[0m     Take back the last step, files included
+  \x1b[1mredo\x1b[0m     Redo the last undone step, files included
+  \x1b[1mverify\x1b[0m   Check the whole repository offline
+  \x1b[1mproof\x1b[0m    Create, warrant, verify, protect, or show proof bundles
+  \x1b[1mdoctor\x1b[0m   Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
+  \x1b[1magent\x1b[0m    Run a command (a coding agent) under its own key
+  \x1b[1mgit\x1b[0m      Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
+  \x1b[1mpr\x1b[0m       Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab\n"
+    };
+}
 
-\x1b[1m\x1b[4mOptions:\x1b[0m
-  \x1b[1m-C\x1b[0m <PATH>                      Run as if ord was started in <PATH> instead of the current directory. May be repeated; each path is resolved relative to the previous one
-  \x1b[1m-R\x1b[0m, \x1b[1m--repository\x1b[0m <PATH>        Path to the repository to operate on without changing external path resolution
-      \x1b[1m--color\x1b[0m <WHEN>             When to emit ANSI color in human-readable output [possible values: auto, always, never]
-      \x1b[1m--no-pager\x1b[0m                 Write output directly to standard output without spawning a pager
-      \x1b[1m--time\x1b[0m <FORMAT>            Timestamp format for human-readable output (defaults to relative on interactive terminals) [possible values: relative, utc]
-      \x1b[1m--json\x1b[0m                     Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
-      \x1b[1m--non-interactive\x1b[0m          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
-      \x1b[1m--lock-timeout\x1b[0m <DURATION>  Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
-  \x1b[1m-q\x1b[0m, \x1b[1m--quiet\x1b[0m                    Suppress human-readable output on success and non-error warnings
-  \x1b[1m-v\x1b[0m, \x1b[1m--verbose\x1b[0m                  Emit additional diagnostic context on standard error
-  \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
-  \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
-
-Run `ord --help` or `ord help --all` for all 52 commands and additional help topics.
-";
-
-pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
-    cli_long_about!(),
-    "\n\n",
-    "\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1mord\x1b[0m [OPTIONS] <COMMAND>
-
-\x1b[1m\x1b[4mRepository and everyday workflow:\x1b[0m
+macro_rules! long_categories_body_ansi {
+    () => {
+        concat!(
+            "\x1b[1m\x1b[4mRepository and everyday workflow:\x1b[0m
   \x1b[1minit\x1b[0m         Create a repository in the current or target directory
   \x1b[1mclone\x1b[0m        Clone a Git repository and initialize Ordinality colocation in one step
   \x1b[1mpull\x1b[0m         Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
@@ -614,6 +676,7 @@ pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
   \x1b[1mmerge\x1b[0m        Merge two or more revisions into a multi-parent change
   \x1b[1mduplicate\x1b[0m    Copy revisions with new Change_IDs, optionally onto a new destination
   \x1b[1mcherry-pick\x1b[0m  Replay revisions linearly onto the active branch or working copy [aliases: pick]
+  \x1b[1mrevert\x1b[0m       Create inverse commits that undo the changes of one or more revisions [aliases: backout]
   \x1b[1mresolve\x1b[0m      Inspect and resolve working-copy conflicts
 
 \x1b[1m\x1b[4mAgent control, proofs, and verification:\x1b[0m
@@ -623,10 +686,9 @@ pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
   \x1b[1mprovenance\x1b[0m   Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)
   \x1b[1mwho\x1b[0m          Show this computer's key, or who changed a path
   \x1b[1mkey\x1b[0m          Export, list, label, and manage local trust for signer keys
-  \x1b[1mhosted\x1b[0m       ",
-    hosted_about!(),
-    "
-
+",
+            hosted_category_line_ansi!(),
+            "
 \x1b[1m\x1b[4mInspection and Git colocation:\x1b[0m
   \x1b[1mshow\x1b[0m         Show revision metadata, signer provenance, and diff output
   \x1b[1mrange-diff\x1b[0m   Compare two revision ranges or a revision against its predecessor using Change_IDs
@@ -637,11 +699,15 @@ pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
   \x1b[1mblame\x1b[0m        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
   \x1b[1mbisect\x1b[0m       Binary-search revision history to isolate a regression without recording operations
   \x1b[1mgit\x1b[0m          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
-  \x1b[1msparse\x1b[0m       Manage Git sparse-checkout patterns in a colocated repository
   \x1b[1mpr\x1b[0m           Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
-  \x1b[1mrehearse\x1b[0m     Rehearse integrating several candidates without changing anything
+  \x1b[1mrehearse\x1b[0m     Rehearse integrating several candidates without changing anything\n"
+        )
+    };
+}
 
-\x1b[1m\x1b[4mOptions:\x1b[0m
+macro_rules! long_options_ansi {
+    () => {
+        "\n\x1b[1m\x1b[4mOptions:\x1b[0m
   \x1b[1m-C\x1b[0m <PATH>
           Run as if ord was started in <PATH> instead of the current directory. May be repeated; each path is resolved relative to the previous one
 
@@ -689,5 +755,81 @@ pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
 
 \x1b[1m\x1b[4mAdditional help topics:\x1b[0m
   \x1b[1mord help revsets\x1b[0m     Complete revset syntax, operators, and all 24 functions
-  \x1b[1mord help templates\x1b[0m   Complete log template placeholders, combinators, and styling rules\n"
+  \x1b[1mord help templates\x1b[0m   Complete log template placeholders, combinators, and styling rules
+
+\x1b[1m\x1b[4mInteractive terminal UI:\x1b[0m
+  \x1b[1mord-tui\x1b[0m              Opt-in Ratatui terminal UI over `ord --json` (standalone companion binary)\n"
+    };
+}
+
+pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_PLAIN: &str = concat!(
+    "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync\n\n",
+    "Usage: ord [OPTIONS] <COMMAND>\n\n",
+    core_commands_body!(),
+    "\nOptions:
+  -C <PATH>                      Run as if ord was started in <PATH> instead of the current directory. May be repeated; each path is resolved relative to the previous one
+  -R, --repository <PATH>        Path to the repository to operate on without changing external path resolution
+      --color <WHEN>             When to emit ANSI color in human-readable output [possible values: auto, always, never]
+      --no-pager                 Write output directly to standard output without spawning a pager
+      --time <FORMAT>            Timestamp format for human-readable output (defaults to relative on interactive terminals) [possible values: relative, utc]
+      --json                     Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
+      --non-interactive          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
+      --lock-timeout <DURATION>  Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
+  -q, --quiet                    Suppress human-readable output on success and non-error warnings
+  -v, --verbose                  Emit additional diagnostic context on standard error
+  -h, --help                     Print help (see more with '--help')
+  -V, --version                  Print version\n\n",
+    short_after_help!(),
+    "\n"
+);
+
+pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = concat!(
+    cli_long_about!(),
+    "\n\nUsage: ord [OPTIONS] <COMMAND>\n\n",
+    long_categories_body!(),
+    long_options_plain!()
+);
+
+pub(in crate::cli) const TOP_LEVEL_ALL_HELP_PLAIN: &str = concat!(
+    cli_long_about!(),
+    "\n\nUsage: ord [OPTIONS] <COMMAND>\n\n",
+    long_categories_body!(),
+    hidden_commands_section!(),
+    long_options_plain!()
+);
+
+pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_ANSI: &str = concat!(
+    "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync\n\n",
+    "\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1mord\x1b[0m [OPTIONS] <COMMAND>\n\n",
+    core_commands_body_ansi!(),
+    "\n\x1b[1m\x1b[4mOptions:\x1b[0m
+  \x1b[1m-C\x1b[0m <PATH>                      Run as if ord was started in <PATH> instead of the current directory. May be repeated; each path is resolved relative to the previous one
+  \x1b[1m-R\x1b[0m, \x1b[1m--repository\x1b[0m <PATH>        Path to the repository to operate on without changing external path resolution
+      \x1b[1m--color\x1b[0m <WHEN>             When to emit ANSI color in human-readable output [possible values: auto, always, never]
+      \x1b[1m--no-pager\x1b[0m                 Write output directly to standard output without spawning a pager
+      \x1b[1m--time\x1b[0m <FORMAT>            Timestamp format for human-readable output (defaults to relative on interactive terminals) [possible values: relative, utc]
+      \x1b[1m--json\x1b[0m                     Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
+      \x1b[1m--non-interactive\x1b[0m          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
+      \x1b[1m--lock-timeout\x1b[0m <DURATION>  Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
+  \x1b[1m-q\x1b[0m, \x1b[1m--quiet\x1b[0m                    Suppress human-readable output on success and non-error warnings
+  \x1b[1m-v\x1b[0m, \x1b[1m--verbose\x1b[0m                  Emit additional diagnostic context on standard error
+  \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
+  \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version\n\n",
+    short_after_help!(),
+    "\n"
+);
+
+pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = concat!(
+    cli_long_about!(),
+    "\n\n\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1mord\x1b[0m [OPTIONS] <COMMAND>\n\n",
+    long_categories_body_ansi!(),
+    long_options_ansi!()
+);
+
+pub(in crate::cli) const TOP_LEVEL_ALL_HELP_ANSI: &str = concat!(
+    cli_long_about!(),
+    "\n\n\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1mord\x1b[0m [OPTIONS] <COMMAND>\n\n",
+    long_categories_body_ansi!(),
+    hidden_commands_section_ansi!(),
+    long_options_ansi!()
 );

@@ -26,26 +26,7 @@ fn failure_without_a_snapshot_is_unchanged() {
 fn undo_dry_run_skips_untouched_sibling_directories() {
     use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
     use pqvcs_kernel::store::MemoryStore;
-
-    struct CountingStore<'a> {
-        inner: &'a dyn ObjectStore,
-        gets: std::cell::RefCell<Vec<ObjectId>>,
-    }
-
-    impl ObjectStore for CountingStore<'_> {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.inner.put(encoded)
-        }
-
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.gets.borrow_mut().push(id.clone());
-            self.inner.get(id)
-        }
-
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-    }
+    use pqvcs_kernel_test_support::CountingStore;
 
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let blob = |s: &[u8]| {
@@ -114,10 +95,7 @@ fn undo_dry_run_skips_untouched_sibling_directories() {
         },
     ]);
 
-    let counting = CountingStore {
-        inner: &store,
-        gets: std::cell::RefCell::new(Vec::new()),
-    };
+    let counting = CountingStore::new(&store);
     let rendered = render_dry_run_preview(
         &counting,
         "would undo test",
@@ -135,7 +113,7 @@ fn undo_dry_run_skips_untouched_sibling_directories() {
              3 paths to change: 1 revert, 1 remove, 1 restore\n"
     );
     assert!(
-        !counting.gets.borrow().contains(&untouched),
+        !counting.get_ids().contains(&untouched),
         "untouched sibling directory must not be decoded during undo --dry-run"
     );
 

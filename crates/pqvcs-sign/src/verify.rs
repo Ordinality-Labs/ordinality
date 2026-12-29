@@ -18,8 +18,7 @@ use pqvcs_kernel::artifact::{
     VerifyOptions,
 };
 use pqvcs_kernel::crypto::{KeyId, Profile};
-use pqvcs_kernel::encoding::{Canonical, Decoder};
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::ArtifactError;
 
 use crate::error::ToolError;
@@ -27,9 +26,11 @@ use crate::json;
 use crate::keys::ProfileArg;
 use crate::oidc::{
     check_signing_time_within_oidc_window, check_witnessed_time_within_oidc_window,
-    load_trusted_tsa_keys, resolve_attestation_path, verify_oidc_attestation_with_tsa_keys,
-    JwksResolver, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
+    load_trusted_tsa_keys, resolve_attestation_path, verify_oidc_attestation_text_with_tsa_keys,
+    verify_oidc_attestation_with_tsa_keys, JwksResolver, VerifiedOidcAttestation,
+    DEFAULT_GITHUB_OIDC_ISSUER,
 };
+use crate::oidc_jwks::read_bounded_utf8;
 use crate::output::{BatchOut, OutputMode};
 use crate::regular_file::{
     open_regular_file, open_regular_file_with_metadata, read_regular_file_bounded,
@@ -45,10 +46,11 @@ use crate::tlog::{
 use crate::verify_output::{write_verified_fields, write_verified_human};
 
 mod batch;
-mod cache;
+pub(crate) mod cache;
 #[cfg(test)]
 use batch::size_hint;
 use batch::{batch_worker_count, verify_batch_with_workers};
+use cache::OidcAttestationCacheKey;
 pub(crate) use cache::{BatchVerifyCache, CheckpointCacheKey, RekorCheckpointCacheKey};
 
 /// Maximum size of a `--key-file`, in bytes (64 KiB).
@@ -86,7 +88,7 @@ pub struct VerifyArgs {
     /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
     #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
     pub oidc_repo: Option<String>,
-    /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or `email` claim).
+    /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or verified `email` claim).
     #[arg(long = "oidc-subject", value_name = "SUBJECT")]
     pub oidc_subject: Option<String>,
     /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
@@ -344,9 +346,18 @@ fn verify_oidc_for_sig(
         .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
     let att_path = resolve_attestation_path(sig_path, args.oidc_attestation.as_deref());
     let att = if use_cache {
-        let cached = ctx.batch_cache.get_or_verify_oidc(&att_path, || {
-            verify_oidc_attestation_with_tsa_keys(
+        let att_text = read_bounded_utf8(&att_path, "OIDC attestation")?;
+        let cache_key = OidcAttestationCacheKey::compute(
+            att_text.as_bytes(),
+            issuer,
+            args.oidc_repo.as_deref(),
+            resolver,
+            ctx.tsa_keys.as_deref(),
+        );
+        let cached = ctx.batch_cache.get_or_verify_oidc(cache_key, || {
+            verify_oidc_attestation_text_with_tsa_keys(
                 &att_path,
+                &att_text,
                 resolver,
                 issuer,
                 args.oidc_repo.as_deref(),
@@ -374,8 +385,13 @@ fn verify_oidc_for_sig(
                 .as_deref()
                 .or(att.email.as_deref())
                 .unwrap_or("(missing)");
+            let note = if att.unverified_email_ignored {
+                " (unverified email claim ignored; requires email_verified=true)"
+            } else {
+                ""
+            };
             return Err(ToolError::OidcVerification(format!(
-                "OIDC subject mismatch: expected '{want_sub}', got '{actual}'"
+                "OIDC subject mismatch: expected '{want_sub}', got '{actual}'{note}"
             )));
         }
     }
@@ -651,29 +667,25 @@ fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerif
     verify_one_inner(input, ctx, args, None)
 }
 
-fn extract_statement_payload(sig_bytes: &[u8]) -> Result<&[u8], ToolError> {
-    let mut d = Decoder::new(sig_bytes, SignatureFile::TAG)
-        .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))?;
-    d.bytes()
-        .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))
-}
-
 fn verify_tlog_for_sig_cached(
     sig_path: &Path,
     sig_bytes: &[u8],
-    statement_bytes: &[u8],
-    statement_id: &ObjectId,
     ctx: &VerifyContext,
     args: &VerifyArgs,
 ) -> Result<Option<VerifiedTlogProof>, ToolError> {
     let Some(tlog_path) = resolve_required_tlog_path(sig_path, ctx, args)? else {
         return Ok(None);
     };
+    let sig_file = SignatureFile::decode(sig_bytes)
+        .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))?;
+    let statement_id = sig_file
+        .statement_id()
+        .map_err(|e| ToolError::TlogVerification(format!("cannot compute statement_id: {e}")))?;
     let proof = verify_tlog_proof_file_cached(
         &tlog_path,
         sig_bytes,
-        statement_bytes,
-        statement_id,
+        &sig_file.signed.payload,
+        &statement_id,
         ctx.tlog_key.as_ref(),
         ctx.tlog_root.as_deref(),
         &ctx.batch_cache,
@@ -694,6 +706,11 @@ fn verify_one_with(
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
     let attested = verify_oidc_for_sig(&sig_path, ctx, args, true, allow_oidc_parallel)?;
+    let tlog = if ctx.tlog_key.is_some() || ctx.tlog_root.is_some() || args.tlog_proof.is_some() {
+        verify_tlog_for_sig_cached(&sig_path, &sig, ctx, args)?
+    } else {
+        None
+    };
 
     let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
     let effective_pins: &[KeyId] = match &oidc_pin {
@@ -722,12 +739,6 @@ fn verify_one_with(
             ArtifactError::Io(source) => io_error(input, source),
             other => other.into(),
         })?;
-    let tlog = if ctx.tlog_key.is_some() || ctx.tlog_root.is_some() || args.tlog_proof.is_some() {
-        let statement_bytes = extract_statement_payload(&sig)?;
-        verify_tlog_for_sig_cached(&sig_path, &sig, statement_bytes, &v.statement_id, ctx, args)?
-    } else {
-        None
-    };
     if let Some(ref rev) = ctx.revocations {
         rev.check_not_revoked(&v.key_id)?;
     }

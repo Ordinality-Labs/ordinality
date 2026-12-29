@@ -7,14 +7,16 @@ import unittest
 from pathlib import Path
 
 try:
-    from docs.prototypes.prototype_audit import audit_walkthrough_pages
+    from docs.prototypes.prototype_audit import SUITE_CLUTTER_PATTERNS, audit_walkthrough_pages
+    from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer
     from docs.prototypes.prototype_content_audit import (
         audit_cli_commands,
         audit_distribution_honesty,
         extract_ord_commands_from_text,
     )
 except ModuleNotFoundError:
-    from prototype_audit import audit_walkthrough_pages  # type: ignore[import-not-found,no-redef]
+    from prototype_audit import SUITE_CLUTTER_PATTERNS, audit_walkthrough_pages  # type: ignore[import-not-found,no-redef]
+    from prototype_dag_viewer_audit import audit_html_dag_viewer  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         audit_cli_commands,
         audit_distribution_honesty,
@@ -152,6 +154,39 @@ class PrototypeAuditParityTest(unittest.TestCase):
             self.assertGreaterEqual(report["external_cdn_count"], 1)
             self.assertGreaterEqual(report["nav_error_count"], 1)
             self.assertGreaterEqual(report["disclosure_error_count"], 1)
+
+    def test_html_dag_viewer_audit_passes_shipped_sources_and_rejects_regressions(self) -> None:
+        shipped = audit_html_dag_viewer(SUITE_CLUTTER_PATTERNS)
+        self.assertTrue(shipped["passed"], shipped)
+        self.assertEqual(shipped["clutter_count"], 0)
+        self.assertEqual(shipped["rgba_count"], 0)
+        self.assertEqual(shipped["focus_error_count"], 0)
+        self.assertEqual(shipped["contrast_error_count"], 0)
+        self.assertEqual(shipped["token_error_count"], 0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bad_assets = tmp / "assets.rs"
+            bad_html = tmp / "log_export_html.rs"
+            bad_assets.write_text(
+                'pub(super) const CSS: &str = r#"\n'
+                ":root { --accent: #4f46e5; --legend-bg: rgba(255,255,255,0.9); }\n"
+                ".viewport { background: radial-gradient(#cbd5e1 1px, transparent 1px); }\n"
+                ".legend { box-shadow: 0 1px 3px #000; }\n"
+                ".dag-node { outline: none; }\n"
+                '"#;\n'
+                'pub(super) const JS: &str = r#"function noop() {}"#;\n',
+                encoding="utf-8",
+            )
+            bad_html.write_text('const BAD: &str = "#4f46e5";\n', encoding="utf-8")
+            bad_report = audit_html_dag_viewer(
+                SUITE_CLUTTER_PATTERNS, assets_rs=bad_assets, html_rs=bad_html
+            )
+            self.assertFalse(bad_report["passed"])
+            self.assertGreaterEqual(bad_report["clutter_count"], 2)
+            self.assertGreaterEqual(bad_report["rgba_count"], 1)
+            self.assertGreaterEqual(bad_report["focus_error_count"], 1)
+            self.assertGreaterEqual(bad_report["token_error_count"], 2)
 
 
 if __name__ == "__main__":

@@ -38,11 +38,13 @@ pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
 pqvcs-cli-wc = { path = "../pqvcs-cli-wc", default-features = false }
 pqvcs-cli-git = { path = "../pqvcs-cli-git", default-features = false }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-kernel-store.workspace = true
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 clap.workspace = true
 hex.workspace = true
 
 [dev-dependencies]
+pqvcs-kernel-test-support.workspace = true
 
 [lints]
 workspace = true

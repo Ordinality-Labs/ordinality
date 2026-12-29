@@ -31,7 +31,7 @@ use crate::conformance_index::{
 use crate::validation;
 
 /// Schema/version identifier for this inventory.
-pub const CORPUS_SCHEMA_VERSION: &str = "m4-decoder-corpus/v1";
+pub(crate) const CORPUS_SCHEMA_VERSION: &str = "m4-decoder-corpus/v1";
 /// Required heap-allocation multiplier from requirement 2.2/rule G3.
 pub const ALLOCATION_MULTIPLIER: usize = 8;
 /// Maximum authority-event input: the 1 MiB frame less length and CRC (`W1`).

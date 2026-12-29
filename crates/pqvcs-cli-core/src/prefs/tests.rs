@@ -46,6 +46,12 @@ fn preferences_parse_render_and_roundtrip() {
         )
         .unwrap();
     prefs
+        .set(
+            PrefKey::BlameIgnoreRevsFile,
+            ".git-blame-ignore-revs".to_owned(),
+        )
+        .unwrap();
+    prefs
         .set(PrefKey::Alias("st".to_owned()), "status".to_owned())
         .unwrap();
     prefs
@@ -602,6 +608,33 @@ fn agent_duration_and_scope_violation_action_parsing_and_prefs() {
         empty.effective_get(&PrefKey::AgentOnScopeViolation),
         Some(("revert".to_owned(), PrefScope::Default))
     );
+    assert_eq!(
+        empty.effective_get(&PrefKey::AgentRemoteActions),
+        Some(("prompt".to_owned(), PrefScope::Default))
+    );
+
+    let prompt_and_remote = Preferences::parse(
+        b"agent.on_scope_violation = prompt\n\
+          agent.remote_actions = deny\n\
+          agent.profile.ci.on_scope_violation = prompt\n\
+          agent.profile.ci.remote_actions = allow\n",
+    )
+    .unwrap();
+    assert_eq!(
+        prompt_and_remote.get(&PrefKey::AgentOnScopeViolation),
+        Some("prompt")
+    );
+    assert_eq!(
+        prompt_and_remote.get(&PrefKey::AgentRemoteActions),
+        Some("deny")
+    );
+    assert_eq!(
+        prompt_and_remote.get(&PrefKey::AgentProfile {
+            name: "ci".to_owned(),
+            field: AgentProfileField::RemoteActions,
+        }),
+        Some("allow")
+    );
 
     // Invalid values rejected on parse.
     for bad_line in [
@@ -609,9 +642,11 @@ fn agent_duration_and_scope_violation_action_parsing_and_prefs() {
         "agent.default_ttl = 200h\n",
         "agent.default_timeout = 500ms\n",
         "agent.on_scope_violation = warn\n",
+        "agent.remote_actions = ask\n",
         "agent.profile.ci.ttl = nope\n",
         "agent.profile.ci.timeout = 0s\n",
         "agent.profile.ci.on_scope_violation = ignore\n",
+        "agent.profile.ci.remote_actions = maybe\n",
     ] {
         assert!(
             Preferences::parse(bad_line.as_bytes()).is_err(),

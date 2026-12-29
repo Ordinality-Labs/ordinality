@@ -79,6 +79,19 @@ impl Repo {
     }
 }
 
+/// Truncates `lock_info` while `lock` is held, then explicitly calls `unlock()`
+/// on `lock` before closing it so a concurrently forked child that has not yet
+/// reached `execve` (closing `O_CLOEXEC` descriptors) cannot momentarily retain
+/// the OS `flock` after `Repo` is dropped.
+pub(super) fn release_repo_locks(lock_info: Option<File>, lock: Option<File>) {
+    if let Some(lock_info) = lock_info {
+        let _ = lock_info.set_len(0);
+    }
+    if let Some(lock) = lock {
+        let _ = lock.unlock();
+    }
+}
+
 /// Opens `lock_path` without following symlinks, recreating it safely via
 /// `File::create_new` when missing, and verifies ownership via `check_owner`.
 pub(crate) fn open_or_create_lock_file(
@@ -95,7 +108,11 @@ pub(crate) fn open_or_create_lock_file(
                     created
                         .sync_all()
                         .map_err(|se| CliError::io(lock_path, se))?;
+                    drop(created);
                     flush_dir(workspace_dir)?;
+                    if let Some(name) = lock_path.file_name().and_then(|n| n.to_str()) {
+                        super::set_metadata_entries_owner(workspace_dir, &[name])?;
+                    }
                 }
                 Err(ce) if ce.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(ce) => return Err(CliError::io(lock_path, ce)),
@@ -108,6 +125,39 @@ pub(crate) fn open_or_create_lock_file(
     Ok(file)
 }
 
+/// Verifies ownership of an [`OwnerCheckSubject`] against the current process
+/// owner.
+pub(crate) fn check_current_owner_subject(
+    path: &Path,
+    subject: &OwnerCheckSubject,
+) -> Result<(), CliError> {
+    #[cfg(unix)]
+    {
+        let uid = rustix::process::geteuid().as_raw();
+        super::require_owner(path, subject, uid)
+    }
+    #[cfg(windows)]
+    {
+        super::WindowsOwnerChecker::current_process().check_handle(path, subject)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, subject);
+        Ok(())
+    }
+}
+
+/// Verifies that an already-opened file handle and its metadata are owned by
+/// the current process owner.
+pub(crate) fn check_file_current_owner(
+    path: &Path,
+    file: &File,
+    meta: &std::fs::Metadata,
+) -> Result<(), CliError> {
+    let mut check_owner = check_current_owner_subject;
+    check_file_owner(path, file, meta, &mut check_owner)
+}
+
 /// Like [`open_or_create_lock_file`], verifying ownership against the current
 /// process owner.
 pub(crate) fn open_or_create_lock_file_current_owner(
@@ -115,17 +165,7 @@ pub(crate) fn open_or_create_lock_file_current_owner(
     lock_path: &Path,
     access: FileAccess,
 ) -> Result<File, CliError> {
-    #[cfg(unix)]
-    let uid = rustix::process::geteuid().as_raw();
-    #[cfg(unix)]
-    let mut check_owner =
-        |path: &Path, metadata: &std::fs::Metadata| super::require_owner(path, metadata, uid);
-    #[cfg(windows)]
-    let checker = super::WindowsOwnerChecker::current_process();
-    #[cfg(windows)]
-    let mut check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
-    #[cfg(not(any(unix, windows)))]
-    let mut check_owner = |_: &Path, _: &std::fs::Metadata| Ok(());
+    let mut check_owner = check_current_owner_subject;
     open_or_create_lock_file(workspace_dir, lock_path, access, &mut check_owner)
 }
 
