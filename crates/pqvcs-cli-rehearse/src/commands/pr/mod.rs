@@ -15,6 +15,9 @@ mod comments;
 mod create;
 mod lifecycle;
 mod proof;
+mod provenance;
+#[cfg(test)]
+mod provenance_tests;
 mod render;
 #[cfg(test)]
 mod render_tests;
@@ -47,6 +50,7 @@ pub use self::lifecycle::{
     PrCheckoutArgs, PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs, PrStatusArgs,
 };
 pub use self::proof::{check_proof_for_branch, ProofCheckOutcome};
+pub use self::provenance::{create_with_provenance, sync_with_provenance, ProvenanceRenderer};
 pub use self::stack::{
     branch_revision_and_description, collect_ordered_stack, collect_ordered_stack_without_git,
     git_rev_parse_head,
@@ -57,7 +61,7 @@ use pqvcs_cli_engine::commands::diff_core::render::{render_unified_patch_styled,
 
 use self::render::{
     escape_command, sanitize_multiline, style_branch, style_pr_id, style_pr_id_padded,
-    style_refs_left, style_request_state, style_state_badge,
+    style_refs_left, style_request_state, style_state_badge, summary_to_json,
 };
 use self::resolve::resolve_pr_number;
 use super::RunContext;
@@ -66,9 +70,8 @@ use crate::error::CliError;
 use crate::forge::remote::{resolve_explicit_target, resolve_from_git, ForgeOverrides};
 use crate::forge::{
     adapter_for, require_capability, validate_line_number, validate_list_state,
-    validate_review_path, validate_thread_id, ChangeRequestSummary, ForgeKind, ForgeTarget,
-    ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReviewAction,
-    ReviewRequest,
+    validate_review_path, validate_thread_id, ForgeKind, ForgeTarget, ListChangeRequestFilters,
+    MergeMethod, MergeRequestOptions, PlannedForgeOp, ReviewAction, ReviewRequest,
 };
 use crate::git::binary::Git;
 use crate::json::{self, Json};
@@ -300,6 +303,12 @@ pub struct PrCreateArgs {
     /// Explicit path to an `.ocp` proof bundle (implies `--attach-proof`).
     #[arg(long, value_name = "PATH")]
     pub proof: Option<PathBuf>,
+    /// Attach an offline-verified Markdown provenance summary to the request description.
+    #[arg(long)]
+    pub attach_provenance: bool,
+    /// Evaluate only the repository-local trust store when verifying provenance.
+    #[arg(long)]
+    pub local_trust_only: bool,
     /// Run local readiness checks (`ord pr check`) before pushing or contacting the forge.
     #[arg(long)]
     pub check: bool,
@@ -423,8 +432,8 @@ pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
         PrCommand::List(args) => list(args, ctx),
         PrCommand::View(args) => view(args, ctx),
         PrCommand::Comments(args) => comments::comments(args, ctx),
-        PrCommand::Create(args) => create::create(args, ctx),
-        PrCommand::Sync(args) => sync::sync(args, ctx),
+        PrCommand::Create(args) => create::create(args, ctx, None),
+        PrCommand::Sync(args) => sync::sync(args, ctx, None),
         PrCommand::Checkout(args) => lifecycle::checkout(args, ctx),
         PrCommand::Checks(args) => checks::checks(args, ctx),
         PrCommand::Edit(args) => lifecycle::edit(args, ctx),
@@ -962,17 +971,4 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
             escape(target.repo_arg().as_bytes())
         ))
     }
-}
-
-fn summary_to_json(item: &ChangeRequestSummary) -> Json {
-    Json::Object(vec![
-        ("number", Json::Number(item.number)),
-        ("title", Json::text(&item.title)),
-        ("state", Json::text(&item.state)),
-        ("author", Json::text(&item.author)),
-        ("base_ref", Json::text(&item.base_ref)),
-        ("head_ref", Json::text(&item.head_ref)),
-        ("head_oid", Json::text(&item.head_oid)),
-        ("url", Json::text(&item.url)),
-    ])
 }
