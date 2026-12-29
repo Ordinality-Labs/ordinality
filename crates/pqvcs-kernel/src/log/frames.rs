@@ -578,6 +578,7 @@ pub(super) fn scan_checked_from<T>(
     file_len: u64,
     rule: TailRule,
     start_offset: u64,
+    base_index: u64,
     prefix_frames: Vec<Frame>,
     decode: &mut impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
@@ -586,6 +587,7 @@ pub(super) fn scan_checked_from<T>(
         file_len,
         rule,
         start_offset,
+        base_index,
         prefix_frames,
         &mut |_raw, body| decode(body),
     )
@@ -598,10 +600,19 @@ pub(super) fn scan_checked_from_raw<T>(
     file_len: u64,
     rule: TailRule,
     start_offset: u64,
+    base_index: u64,
     prefix_frames: Vec<Frame>,
     decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
-    let mut scanned = scan_from_raw(file, file_len, rule, start_offset, prefix_frames, decode)?;
+    let mut scanned = scan_from_raw(
+        file,
+        file_len,
+        rule,
+        start_offset,
+        base_index,
+        prefix_frames,
+        decode,
+    )?;
     if scanned.corruption.is_none()
         && let TailRule::Strict {
             max_tail,
@@ -610,7 +621,7 @@ pub(super) fn scan_checked_from_raw<T>(
         && file_len > scanned.end
         && !strict_tail_ok(file, scanned.end, file_len, max_tail, body_prefix)?
     {
-        scanned.corruption = Some(frame_index(&scanned.frames));
+        scanned.corruption = Some(base_index.saturating_add(frame_index(&scanned.frames)));
     }
     Ok(scanned)
 }
@@ -648,7 +659,7 @@ fn scan_file<T>(
 ) -> Result<(File, Scan<T>, u64), KernelError> {
     let (file, metadata) = regular_file::open_with_metadata(path, false)?;
     let file_len = metadata.len();
-    let scan = scan_checked_from(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
+    let scan = scan_checked_from(&file, file_len, rule, 0, 0, Vec::new(), &mut decode)?;
     Ok((file, scan, file_len))
 }
 
@@ -760,7 +771,7 @@ pub fn open<T>(
 
 pub(crate) use super::frames_resume::{
     open_from, open_parallel, open_verified, open_verified_chunked, open_verified_raw, read_from,
-    read_verified, refresh_from,
+    read_from_boundary, read_from_open_file, read_verified, refresh_from,
 };
 
 /// Opens the existing frame file at `path` for reading only and reads every
