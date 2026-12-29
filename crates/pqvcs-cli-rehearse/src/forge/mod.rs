@@ -483,6 +483,8 @@ pub(crate) enum PlannedForgeOp<'a> {
     Merge(&'a MergeRequestOptions),
 }
 
+use pqvcs_cli_runtime::RemoteActionApproval;
+
 /// Multi-forge adapter trait abstracting pull/merge request operations across
 /// GitHub (`gh`), GitLab (`glab`), Gitea/Forgejo (`tea`), and Azure DevOps (`az`).
 pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
@@ -528,6 +530,7 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
+        approval: &RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError>;
 
     /// Edits metadata (title, body, base branch, labels) of an existing change request.
@@ -535,16 +538,32 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
         &self,
         target: &ForgeTarget,
         request: &EditChangeRequest,
+        approval: &RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError>;
 
     /// Closes an open change request.
-    fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError>;
+    fn close(
+        &self,
+        target: &ForgeTarget,
+        request: &CloseChangeRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Reopens a closed change request.
-    fn reopen(&self, target: &ForgeTarget, request: &ReopenChangeRequest) -> Result<(), CliError>;
+    fn reopen(
+        &self,
+        target: &ForgeTarget,
+        request: &ReopenChangeRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Marks a draft change request ready for review (or converts back to draft).
-    fn ready(&self, target: &ForgeTarget, request: &ReadyChangeRequest) -> Result<(), CliError>;
+    fn ready(
+        &self,
+        target: &ForgeTarget,
+        request: &ReadyChangeRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Returns PR/MR status for the current branch and authenticated user.
     fn status(
@@ -554,13 +573,23 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     ) -> Result<ForgeStatus, CliError>;
 
     /// Submits a review (approve, comment, or request changes) on a change request.
-    fn review(&self, target: &ForgeTarget, request: &ReviewRequest) -> Result<(), CliError>;
+    fn review(
+        &self,
+        target: &ForgeTarget,
+        request: &ReviewRequest,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Fetches normalized review decision, top-level reviews/comments, and inline diff threads.
     fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError>;
 
     /// Merges a change request.
-    fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError>;
+    fn merge(
+        &self,
+        target: &ForgeTarget,
+        options: &MergeRequestOptions,
+        approval: &RemoteActionApproval,
+    ) -> Result<(), CliError>;
 
     /// Returns the argv that would be executed for a mutating operation (used by `--dry-run`).
     fn plan_command(&self, target: &ForgeTarget, op: PlannedForgeOp<'_>) -> Vec<String>;
