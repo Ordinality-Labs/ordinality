@@ -13,21 +13,38 @@ class PruneGhaBuildkitMixin:
         self.assertNotIn("buildkit-index", mod.AGE_ONLY_FAMILIES)
         self.assertIn("buildkit-gha", mod.AGE_ONLY_FAMILIES)
 
+        digest_a = "a" * 64
+        digest_b = "b" * 64
+        digest_384 = "c" * 96
         for key, expected in (
             ("index-appliance-container-1-f921bd05#1", ("buildkit-index", "index-appliance-container")),
             ("index-appliance-container-1-f921bd05#4", ("buildkit-index", "index-appliance-container")),
             ("index-appliance-container-1", ("buildkit-index", "index-appliance-container")),
+            ("index-appliance-container-v2-f921bd05#4", ("buildkit-index", "index-appliance-container")),
+            ("index-appliance-container-v2", ("buildkit-index", "index-appliance-container")),
+            ("index-appliance-container-f921bd05#4", ("buildkit-index", "index-appliance-container")),
+            ("index-appliance-container#4", ("buildkit-index", "index-appliance-container")),
+            ("index-appliance-container-f921bd05", ("buildkit-index", "index-appliance-container")),
+            ("index-appliance-container", ("buildkit-index", "index-appliance-container")),
             ("index-buildkit-1-abcdef01#2", ("buildkit-index", "index-buildkit")),
+            ("index-buildkit", ("buildkit-index", "index-buildkit")),
             ("index-my-scope-2-1-deadbeef#3", ("buildkit-index", "index-my-scope-2")),
             ("buildkit-blob-1-sha256:abcdef0123456789", ("buildkit-gha", "buildkit-")),
+            (f"sha256:{digest_a}", ("buildkit-gha", "buildkit-")),
+            (f"sha384:{digest_384}", ("buildkit-gha", "buildkit-")),
+            (f"blob-1-sha256:{digest_b}", ("buildkit-gha", "buildkit-")),
+            (f"blob-appliance-container-sha256:{digest_b}", ("buildkit-gha", "buildkit-")),
+            (f"appliance-container-sha256:{digest_a}", ("buildkit-gha", "buildkit-")),
         ):
             self.assertEqual(mod.classify_cache_key(key), expected, key)
 
         for unmanaged in (
             "index-",
-            "index-appliance-container",
             "index-foo-bar",
             "buildkit-",
+            "blob-",
+            "sha256:short",
+            "appliance-container",
             "rust-toolchain-Linux-X64-1.100.1",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
@@ -45,7 +62,6 @@ class PruneGhaBuildkitMixin:
             caches,
             target_ref="refs/heads/main",
             keep=1,
-            buildkit_max_mib=1024,
             now=mod.parse_iso_timestamp("2026-12-27T17:37:00Z"),
         )
         self.assertEqual({e["id"] for e in plan.kept}, {9404, 9412})
@@ -80,19 +96,28 @@ class PruneGhaBuildkitMixin:
         self.assertEqual(bad.returncode, 2)
         self.assertIn("--buildkit-max-mib must be >= 0", bad.stderr)
 
-        # Default invocation (--buildkit-max-mib 0) purges all buildkit-gha and buildkit-index entries,
-        # while leaving pinned toolchains untouched.
+        # Default invocation (--buildkit-max-mib 1024) expires only >5d stale blob 9501,
+        # retains all fresh BuildKit blobs (420 MiB <= 1024 MiB) and fresh index 9507,
+        # never labels them retired, and leaves pinned toolchains untouched.
         default_run = self.run_script(env, "--now", now_iso)
         self.assertEqual(default_run.returncode, 0, default_run.stdout + default_run.stderr)
         self.assertEqual(
             set(deleted_log.read_text(encoding="utf-8").splitlines()),
-            {"9501", "9502", "9503", "9504", "9505", "9507"},
+            {"9501"},
         )
-        self.assertIn("family=buildkit-index: keeping 0 (0.0 MiB), pruning 1 (0.0 MiB)", default_run.stdout)
-        self.assertIn("family=buildkit-gha: keeping 0 (0.0 MiB), pruning 5 (520.0 MiB)", default_run.stdout)
-        self.assertIn("retired buildkit cache family (buildkit_max_mib=0)", default_run.stdout)
+        self.assertIn("family=buildkit-index: keeping 1 (0.0 MiB), pruning 0 (0.0 MiB)", default_run.stdout)
+        self.assertIn("family=buildkit-gha: keeping 4 (420.0 MiB), pruning 1 (100.0 MiB)", default_run.stdout)
+        self.assertNotIn("retired buildkit cache family (buildkit_max_mib=0)", default_run.stdout)
 
-        # Explicit --buildkit-max-mib 0 purges both BuildKit families identically.
+        # Dry-run with default budget keeps fresh entries and never reports retired-family purge.
+        dry_run = self.run_script(env, "--dry-run", "--now", now_iso)
+        self.assertEqual(dry_run.returncode, 0, dry_run.stdout + dry_run.stderr)
+        self.assertIn("family=buildkit-index: keeping 1 (0.0 MiB), pruning 0 (0.0 MiB)", dry_run.stdout)
+        self.assertIn("family=buildkit-gha: keeping 4 (420.0 MiB), pruning 1 (100.0 MiB)", dry_run.stdout)
+        self.assertNotIn("retired buildkit cache family (buildkit_max_mib=0)", dry_run.stdout)
+
+        # Explicit --buildkit-max-mib 0 purges all buildkit-gha and buildkit-index entries
+        # for operators who explicitly disable BuildKit caching, while leaving toolchains untouched.
         deleted_log.write_text("", encoding="utf-8")
         zero_cap = self.run_script(env, "--buildkit-max-mib", "0", "--now", now_iso)
         self.assertEqual(zero_cap.returncode, 0, zero_cap.stdout + zero_cap.stderr)
@@ -100,6 +125,9 @@ class PruneGhaBuildkitMixin:
             set(deleted_log.read_text(encoding="utf-8").splitlines()),
             {"9501", "9502", "9503", "9504", "9505", "9507"},
         )
+        self.assertIn("family=buildkit-index: keeping 0 (0.0 MiB), pruning 1 (0.0 MiB)", zero_cap.stdout)
+        self.assertIn("family=buildkit-gha: keeping 0 (0.0 MiB), pruning 5 (520.0 MiB)", zero_cap.stdout)
+        self.assertIn("retired buildkit cache family (buildkit_max_mib=0)", zero_cap.stdout)
 
         # --buildkit-max-mib 250 expires 9501 and LRU-evicts 9502 and 9503, keeping 9504, 9505, and 9507.
         deleted_log.write_text("", encoding="utf-8")
@@ -191,6 +219,26 @@ class PruneGhaBuildkitMixin:
         self.assertIn("family=buildkit-index: keeping 1 (", proc.stdout)
         self.assertIn("pruning 3 (", proc.stdout)
         self.assertIn("family=buildkit-gha: keeping ", proc.stdout)
+
+    def test_buildkit_v2_digest_blobs_and_index_respect_default_budget_and_lru(self) -> None:
+        mib = 1024 * 1024
+        now_iso = "2026-12-29T06:00:00Z"
+        caches = [
+            self._cache_entry(9851, "refs/heads/main", "index-appliance-container-f921bd05#1", "2026-12-29T05:10:00Z", "2026-12-29T05:10:00Z", 12_000),
+            self._cache_entry(9852, "refs/heads/main", "index-appliance-container-f921bd05#2", "2026-12-29T05:40:00Z", "2026-12-29T05:40:00Z", 12_400),
+            self._cache_entry(9853, "refs/heads/main", f"sha256:{'1' * 64}", "2026-12-29T05:10:00Z", "2026-12-29T05:15:00Z", 400 * mib),
+            self._cache_entry(9854, "refs/heads/main", f"sha256:{'2' * 64}", "2026-12-29T05:35:00Z", "2026-12-29T05:40:00Z", 400 * mib),
+            self._cache_entry(9855, "refs/heads/main", f"blob-1-sha256:{'3' * 64}", "2026-12-29T05:39:00Z", "2026-12-29T05:41:00Z", 400 * mib),
+        ]
+        env, deleted_log = self.make_gh_stub(caches)
+        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", now_iso)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        # Default 1024 MiB cap deduplicates index #1 -> keeps #2, and LRU-evicts oldest 400 MiB blob 9853
+        # so remaining blobs (800 MiB) fit within 1024 MiB.
+        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9851", "9853"})
+        self.assertIn("family=buildkit-index: keeping 1 (0.0 MiB), pruning 1 (0.0 MiB)", proc.stdout)
+        self.assertIn("family=buildkit-gha: keeping 2 (800.0 MiB), pruning 1 (400.0 MiB)", proc.stdout)
+        self.assertIn("buildkit budget exceeded in buildkit- (> 1024 MiB)", proc.stdout)
 
     def test_ord_tui_target_classification_and_pruning(self) -> None:
         mod = _prune_gha_target_caches

@@ -115,6 +115,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_aws_lc_prefix",
         "test_ci_scope",
         "test_ci_scope_workflow_contracts",
+        "test_gha_sccache_and_scoped_caches",
         "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
@@ -142,7 +143,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/automation/required_checks_support.py": ("test_required_checks",),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
-    ".github/workflows/codeql.yml": ("test_ci_scope_workflows", "test_workflow_cache_keys"),
+    ".github/workflows/codeql.yml": (
+        "test_ci_scope_workflows",
+        "test_gha_sccache_and_scoped_caches",
+        "test_workflow_cache_keys",
+    ),
     ".github/codeql/codeql-config.yml": ("test_ci_scope_workflows",),
     ".github/workflows/check.yml": (
         "test_aws_lc_prefix",
