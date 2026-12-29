@@ -780,7 +780,7 @@ fn batch_finish_rename_failure_cleans_the_current_and_remaining_temp_files() {
 fn batch_put_chunk_flush_rename_failure_cleans_every_temp_file() {
     let dir = TestDir::new("fs-batch-put-flush-rename-failure");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let batch = store.batch();
+    let batch = store.batch_with_pack_config(pqvcs_kernel_store::BatchPackConfig::DISABLED);
     let mut first = None;
     for i in 0..BATCH_CHUNK_SIZE - 1 {
         let encoded = encoded_blob(format!("chunk-failure-{i}").as_bytes());
