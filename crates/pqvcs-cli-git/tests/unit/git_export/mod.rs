@@ -317,9 +317,11 @@ fn with_tree_builder<R>(
     let driver_fingerprints = convert::compute_driver_fingerprints(repo.root(), &cfg);
     let current_snapshot = convert::snapshot_for_attrs(&attrs, &driver_fingerprints);
     let filter_policy = FilterReusePolicy::new(&cfg, &current_snapshot, None);
+    let mut budget_cache = HashMap::new();
     let mut builder = TreeBuilder::new(
         &mut objects,
         &mut attrs_loader,
+        &mut budget_cache,
         &attrs,
         None,
         &filter_policy,

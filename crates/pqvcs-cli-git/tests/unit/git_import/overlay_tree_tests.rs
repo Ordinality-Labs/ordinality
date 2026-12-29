@@ -105,9 +105,8 @@ fn overlay_tree_reuses_session_caches_and_prunes_unchanged_subtrees() {
     );
     let budget_reads = take_tree_budget_reads();
     assert_eq!(
-        budget_reads,
-        candidate_count * 2,
-        "each candidate should only budget-walk its root and 1 changed subtree (got {budget_reads})"
+        budget_reads, 0,
+        "incremental candidate conversions with parent trees should skip root budget walks (got {budget_reads})"
     );
     let probe_reads = take_attribute_probe_tree_reads();
     assert!(

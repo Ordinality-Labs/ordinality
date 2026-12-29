@@ -63,6 +63,7 @@ fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
                 verified_types: HashMap::new(),
             },
             attrs_loader: AttributesLoader::new(&scratch.fixture.repo, &cfg),
+            budget_cache: HashMap::new(),
             scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
             filter_state: FilterState::load(&scratch.fixture.repo),
             driver_fingerprints: convert::compute_driver_fingerprints(
