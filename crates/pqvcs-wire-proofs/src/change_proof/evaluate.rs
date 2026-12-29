@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pqvcs_wire::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
+use pqvcs_wire::merge::{is_supported_merge_engine_version, MERGE_ENGINE_ID};
 
 use super::digests::{
     check_evidence_digest, check_evidence_digest_with_policy, check_protected_v2_evidence,
@@ -441,18 +441,22 @@ pub fn evaluate_inner_impl_with_witness(
     let capsule_bytes = bytes_field(envelope, RecordKind::Capsule, C_BYTES, "capsule.bytes")?;
     let decoded_capsule = pqvcs_wire::capsule::decode(capsule_bytes).ok();
 
+    let merge_engine_version = uint_field(
+        envelope,
+        RecordKind::Integration,
+        2,
+        "integration.mergeEngineVersion",
+    )?;
+    let supported_version = u32::try_from(merge_engine_version)
+        .ok()
+        .is_some_and(is_supported_merge_engine_version);
     if bytes_field(
         envelope,
         RecordKind::Integration,
         1,
         "integration.mergeEngineId",
     )? != MERGE_ENGINE_ID
-        || uint_field(
-            envelope,
-            RecordKind::Integration,
-            2,
-            "integration.mergeEngineVersion",
-        )? != u64::from(MERGE_ENGINE_VERSION)
+        || !supported_version
     {
         return Err(refusal(
             RefusalCode::PccMergeEngineMismatch,
