@@ -1,4 +1,6 @@
-use super::*;
+use std::path::Path;
+
+use super::corrupt_local_metadata_hint;
 
 #[test]
 fn rebase_state_hint_mentions_doctor_repair_and_force_abort() {
