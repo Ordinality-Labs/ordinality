@@ -629,6 +629,11 @@ fn report_local_metadata_dry_run(
             "warning: removing corrupt .ord/workspaces/<name>/root metadata leaves the workspace view entry and any on-disk working directory intact; .ord will be backed up before any changes\n",
         );
     }
+    if !issues.shelves_corrupt.is_empty() {
+        out.push_str(
+            "warning: removing damaged or stray entries under .ord/shelves/ drops any unrecoverable legacy shelf manifests; .ord will be backed up before any changes\n",
+        );
+    }
     out.push_str(
         "dry-run: no changes made; run 'ord verify --repair --yes' to back up .ord and repair local working-copy metadata\n",
     );
@@ -667,6 +672,11 @@ fn confirm_local_metadata_repair(
             "\nWarning: removing corrupt .ord/workspaces/<name>/root metadata leaves the workspace view entry and any on-disk working directory intact.",
         );
     }
+    if !issues.shelves_corrupt.is_empty() {
+        warning.push_str(
+            "\nWarning: removing damaged or stray entries under .ord/shelves/ drops any unrecoverable legacy shelf manifests.",
+        );
+    }
     let prompt = format!(
         "Repair will back up .ord and rebuild damaged local working-copy metadata ({items}).{warning}\nProceed? [y/N] "
     );
@@ -695,6 +705,7 @@ fn apply_local_metadata_repair(
     let mut progress = ProgressReporter::new(ctx);
     progress.phase("backing up .ord...");
     let backup_scope = if !issues.workspace_roots_corrupt.is_empty()
+        || !issues.shelves_corrupt.is_empty()
         || issues.bridge_config_repairable().is_some()
     {
         RepairBackupScope::SharedAndWorkspace
@@ -847,6 +858,45 @@ fn apply_local_metadata_repair(
         repaired_items.push(format!(
             "removed corrupt .ord/workspaces/{escaped_name}/root"
         ));
+    }
+
+    if !issues.shelves_corrupt.is_empty() {
+        for entry in &issues.shelves_corrupt {
+            let label = if entry.is_shelves_dir {
+                ".ord/shelves".to_owned()
+            } else {
+                format!(".ord/shelves/{}", escape(entry.file_name.as_bytes()))
+            };
+            if !ctx.is_json() {
+                ctx.write_warning(&format!(
+                    "removed damaged shelf entry {label} (backup saved at {backup_display}); any unrecoverable legacy shelf manifest was dropped"
+                ));
+            }
+            let target = &entry.failure.path;
+            match fs::symlink_metadata(target) {
+                Ok(meta) if meta.is_dir() => {
+                    remove_dir_tree_no_follow(target)?;
+                }
+                Ok(_) => fs::remove_file(target).map_err(|source| CliError::Io {
+                    path: target.clone(),
+                    source,
+                })?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(CliError::Io {
+                        path: target.clone(),
+                        source,
+                    });
+                }
+            }
+            repaired_items.push(format!("removed damaged shelf entry {label}"));
+        }
+        let shelves_dir = super::shelve_store::shelves_dir(repo);
+        if shelves_dir.is_dir() {
+            flush_dir(&shelves_dir)?;
+        } else {
+            flush_dir(repo.dir())?;
+        }
     }
 
     match &issues.wc_state_issue {

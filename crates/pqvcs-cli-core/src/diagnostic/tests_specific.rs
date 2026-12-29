@@ -168,3 +168,46 @@ fn corrupt_local_metadata_workspace_root_emits_tailored_hint() {
         "{generic_hint}"
     );
 }
+
+#[test]
+fn corrupt_shelf_diagnostics_point_to_doctor_repair_and_force_drop() {
+    let manifest_err = CliError::corrupt_local_metadata(
+        std::path::PathBuf::from("/repo/.ord/shelves/broken.json"),
+        "unexpected EOF",
+    );
+    let manifest_hint = manifest_err.diagnostic().hint.expect("hint");
+    assert!(manifest_hint.contains("ord doctor"), "{manifest_hint}");
+    assert!(
+        manifest_hint.contains("ord verify --repair"),
+        "{manifest_hint}"
+    );
+    assert!(
+        manifest_hint.contains("ord stash drop broken --force"),
+        "{manifest_hint}"
+    );
+    assert!(
+        !manifest_hint.contains("ord shelve list"),
+        "{manifest_hint}"
+    );
+
+    let stray_err = CliError::corrupt_local_metadata(
+        std::path::PathBuf::from("/repo/.ord/shelves/Thumbs.db"),
+        "expected a '<name>.json' manifest file",
+    );
+    let stray_hint = stray_err.diagnostic().hint.expect("hint");
+    assert!(stray_hint.contains("ord doctor"), "{stray_hint}");
+    assert!(stray_hint.contains("ord verify --repair"), "{stray_hint}");
+    assert!(!stray_hint.contains("ord stash drop"), "{stray_hint}");
+
+    let shelve_corrupt = CliError::Shelve(
+        "damaged shelf manifest .ord/shelves/broken.json: unexpected EOF".to_owned(),
+    );
+    let shelve_hint = shelve_corrupt.diagnostic().hint.expect("hint");
+    assert!(shelve_hint.contains("ord doctor"), "{shelve_hint}");
+    assert!(shelve_hint.contains("ord verify --repair"), "{shelve_hint}");
+    assert!(
+        shelve_hint.contains("ord stash drop <name> --force"),
+        "{shelve_hint}"
+    );
+    assert!(!shelve_hint.contains("ord shelve list"), "{shelve_hint}");
+}
