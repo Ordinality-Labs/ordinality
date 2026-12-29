@@ -172,7 +172,7 @@ The only commands excluded from `--json` support are:
 
 - `ord split`;
 - `ord file show` (writes raw verified file bytes) and `ord completions` (writes raw shell completion scripts);
-- `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|watch|review|policy|checkpoint|rollback|close>` support `--json`);
+- `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|watch|review|policy|checkpoint|rollback|compare|promote|close>` support `--json`);
 - `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|mapping|setup-signing|sparse>` support `--json`);
 - `ord proof protect` (`ord proof <create|warrant|show|verify>` support `--json`);
 - `ord hosted <enroll|unenroll|trust-publisher|disable-sync|enable-sync>` (`ord hosted <preview|status|policy-import>`, plus `login`/`policy-pull`/`proof-push`/`sync-status` when built with `hosted-client`, support `--json`);
@@ -551,9 +551,9 @@ ord: the agent run's delegation expired; recording no end operation
 
 Do not treat agent attribution as containment. The agent key is in the environment of the agent's process tree. A process running as the same OS user can also read your device key file. Local agent attribution is cooperative in this preview. Real containment needs a sandbox without access to the key directory.
 
-### `ord agent` subcommands: `list`, `show`, `diff`, `policy`, `close`, `watch`, `review`, `checkpoint`, and `rollback`
+### `ord agent` subcommands: `list`, `show`, `diff`, `policy`, `close`, `watch`, `review`, `checkpoint`, `rollback`, `compare`, and `promote`
 
-In addition to running a child command, `ord agent` provides nine subcommands (`list`, `show`, `diff`, `policy`, `watch`, and `checkpoint list` are read-only under a shared read lock with no working-copy snapshot; `close`, `checkpoint`, and `rollback` acquire an exclusive write lock; `review` prompts lock-free before acquiring a write lock unless `-n`/`--dry-run` is passed):
+In addition to running a child command, `ord agent` provides eleven subcommands (`list`, `show`, `diff`, `policy`, `watch`, `checkpoint list`, and `compare` are read-only under a shared read lock with no working-copy snapshot; `close`, `checkpoint`, `rollback`, and `promote` acquire an exclusive write lock unless `-n`/`--dry-run` is passed; `review` prompts lock-free before acquiring a write lock unless `-n`/`--dry-run` is passed):
 
 - `ord agent list [-n <count>] [--status <active|ended|closed|dead>] [--failed] [--json]`: lists recorded agent runs newest first. Use `-n <count>` to limit results, `--status` to filter by lifecycle status (`active`, `ended`, `closed`, or `dead`), `--failed` to show only runs that exited with a non-zero exit code, and `--json` for `ordinality.cli.v1` output.
 - `ord agent show <Run_ID prefix> [--stat] [--patch] [--json]`: shows metadata, delegation details, lifecycle status, recorded checkpoints, and changed files for a single agent run identified by a unique `Run_ID` hex prefix. Pass `--stat` for per-file change kinds and line counts, `--patch` for unified diffs, and `--json` for `ordinality.cli.v1` output.
@@ -564,6 +564,8 @@ In addition to running a child command, `ord agent` provides nine subcommands (`
 - `ord agent review <Run_ID prefix> [--exclude <path>...] [--save] [-m | --message <text>] [-n | --dry-run] [--json] [<path>...]`: interactively reviews files and hunks changed by a finished agent run with a keep-oriented prompt (`y`, `n`, `s`, `e`, `u`, `q`), reverts rejected changes via a Device-signed `UNDO_RUN` operation (3-way merging or recording conflicts if later human edits exist), and optionally records a Device-signed `SAVE` revision when `--save` or `-m`/`--message` is supplied. Pass `-n`/`--dry-run` (optionally with `--json`) to preview reviewable files and change counts without modifying the repository or working copy.
 - `ord agent checkpoint <name> [-m | --message <text>] [--json]` / `ord agent checkpoint list [--json]`: inside an active agent run, saves a named local checkpoint under `.ord/runs/<run_id>/checkpoints` referencing a standard snapshot (or the current run operation when clean) without creating saved revisions in the DAG. Use `list` (optionally with `--run` for another run) to inspect recorded checkpoints.
 - `ord agent rollback (<name> | --to-start) [--run <prefix>] [-n | --dry-run] [-f | --force] [--json]`: restores the working copy to a named checkpoint or to the run's `run start` state by appending a forward operation-restore record. Pass `--dry-run` to preview the file diff without mutating disk or operation-log state.
+- `ord agent compare <Run_ID prefix> <Run_ID prefix>... [--stat] [--patch] [--path <path>...] [--json]`: compares two or more recorded agent runs side by side under a shared read lock without modifying `.ord/` or the working copy. Resolves each run's actual workspace working-copy tree, reports status, exit codes, timeout state, duration, checkpoints, base-view alignment, diffstats, and file overlap (shared vs. unique paths), and emits deterministic `ordinality.cli.v1` JSON when `--json` is passed.
+- `ord agent promote <Run_ID prefix> [--save] [-m | --message <text>] [--discard <Run_ID prefix>...] [-n | --dry-run] [-f | --force] [--json]`: applies a finished winning agent run's output tree to the current workspace with a forward Device-signed `OP_RESTORE` transaction (optionally recording a Device-signed `SAVE` revision when `--save` or `-m`/`--message` is supplied, and marking losing runs discarded in local `.ord/runs/<run_id>/metadata` via `--discard` without mutating signed history or deleting secondary workspaces). Pass `-n`/`--dry-run` to preview writes, removals, and discard targets without acquiring a write lock or modifying `.ord/`.
 
 ### Ctrl-C and the run closed case
 

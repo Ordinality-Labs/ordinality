@@ -27,6 +27,12 @@ const METADATA_MAGIC: &[u8] = b"ord/run-meta/v1\0";
 /// Magic header and version tag for v2 local run metadata (includes timeout status).
 const METADATA_MAGIC_V2: &[u8] = b"ord/run-meta/v2\0";
 
+/// Magic header and version tag for v3 local run metadata (includes discarded marker and workspace name).
+const METADATA_MAGIC_V3: &[u8] = b"ord/run-meta/v3\0";
+
+/// Maximum UTF-8 byte length allowed for a recorded workspace name in local metadata.
+const MAX_WORKSPACE_NAME_BYTES: usize = 256;
+
 /// Maximum UTF-8 byte length allowed for `ord agent -m / --message`.
 pub(super) const MAX_RUN_MESSAGE_BYTES: usize = 4_096;
 
@@ -52,6 +58,10 @@ pub(super) struct RunMetadata {
     pub(super) timed_out: bool,
     /// Effective deadline duration in milliseconds when the run timed out.
     pub(super) timeout_ms: Option<u64>,
+    /// Local-only marker set by `ord agent promote --discard <run>` without altering signed history.
+    pub(super) discarded: bool,
+    /// Workspace name in which the run executed (recorded when non-default).
+    pub(super) workspace: Option<String>,
 }
 
 /// Path to `.ord/runs/<run_id>/metadata`.
@@ -132,16 +142,34 @@ pub(super) fn exit_code_for_metadata(status: ExitStatus) -> i32 {
 /// [`MAX_METADATA_FILE_BYTES`], trailing arguments are truncated cleanly so
 /// launching a valid command never fails due to metadata size limits.
 pub(super) fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
-    let is_v2 = meta.timed_out || meta.timeout_ms.is_some();
+    let is_v3 = meta.discarded || meta.workspace.is_some();
+    let is_v2 = is_v3 || meta.timed_out || meta.timeout_ms.is_some();
     let mut out = Vec::with_capacity(128);
-    out.extend_from_slice(if is_v2 {
+    out.extend_from_slice(if is_v3 {
+        METADATA_MAGIC_V3
+    } else if is_v2 {
         METADATA_MAGIC_V2
     } else {
         METADATA_MAGIC
     });
 
-    // Reserve space for the trailing exit_code (5 bytes) and optional v2 timeout fields (1 + 1 + 8 bytes).
-    let trailing_reserve: usize = if is_v2 { 15 } else { 5 };
+    // Reserve space for trailing exit_code (5 bytes), optional v2 timeout fields (10 bytes),
+    // and optional v3 discarded (1 byte) + workspace (1 + 4 + len bytes).
+    let workspace_truncated = meta
+        .workspace
+        .as_deref()
+        .map(|ws| truncate_utf8_bytes(ws, MAX_WORKSPACE_NAME_BYTES));
+    let v3_reserve = if is_v3 {
+        let ws_len = workspace_truncated.map_or(0, |ws| 4usize.saturating_add(ws.len()));
+        2usize.saturating_add(ws_len)
+    } else {
+        0
+    };
+    let trailing_reserve: usize = if is_v2 {
+        15usize.saturating_add(v3_reserve)
+    } else {
+        5
+    };
 
     match meta.description.as_deref() {
         Some(desc) => {
@@ -207,6 +235,19 @@ pub(super) fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
         }
     }
 
+    if is_v3 {
+        out.push(u8::from(meta.discarded));
+        match workspace_truncated {
+            Some(ws) => {
+                out.push(1);
+                let len = u32::try_from(ws.len()).unwrap_or(u32::MAX);
+                out.extend_from_slice(&len.to_be_bytes());
+                out.extend_from_slice(ws.as_bytes());
+            }
+            None => out.push(0),
+        }
+    }
+
     out
 }
 
@@ -216,11 +257,13 @@ pub(super) fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
     if bytes.len() > MAX_METADATA_FILE_BYTES {
         return None;
     }
-    let (mut rest, is_v2) = if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V2) {
-        (tail, true)
+    let (mut rest, version) = if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V3) {
+        (tail, 3u8)
+    } else if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V2) {
+        (tail, 2u8)
     } else {
         let tail = bytes.strip_prefix(METADATA_MAGIC)?;
-        (tail, false)
+        (tail, 1u8)
     };
 
     let desc_tag = take_u8(&mut rest)?;
@@ -263,7 +306,7 @@ pub(super) fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         _ => return None,
     };
 
-    let (timed_out, timeout_ms) = if is_v2 {
+    let (timed_out, timeout_ms) = if version >= 2 {
         let timed_out = match take_u8(&mut rest)? {
             0 => false,
             1 => true,
@@ -279,6 +322,29 @@ pub(super) fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         (false, None)
     };
 
+    let (discarded, workspace) = if version >= 3 {
+        let discarded = match take_u8(&mut rest)? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let workspace = match take_u8(&mut rest)? {
+            0 => None,
+            1 => {
+                let len = usize::try_from(take_u32(&mut rest)?).ok()?;
+                if len > MAX_WORKSPACE_NAME_BYTES {
+                    return None;
+                }
+                let raw = take_bytes(&mut rest, len)?;
+                Some(std::str::from_utf8(raw).ok()?.to_owned())
+            }
+            _ => return None,
+        };
+        (discarded, workspace)
+    } else {
+        (false, None)
+    };
+
     if !rest.is_empty() {
         return None;
     }
@@ -289,6 +355,8 @@ pub(super) fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         exit_code,
         timed_out,
         timeout_ms,
+        discarded,
+        workspace,
     })
 }
 
@@ -472,8 +540,7 @@ mod tests {
                 "hello world".to_owned(),
             ]),
             exit_code: Some(-1_073_741_819),
-            timed_out: false,
-            timeout_ms: None,
+            ..RunMetadata::default()
         };
         let encoded = encode_run_metadata(&meta);
         assert_eq!(decode_run_metadata(&encoded), Some(meta));
@@ -487,6 +554,7 @@ mod tests {
             exit_code: Some(143),
             timed_out: true,
             timeout_ms: Some(2_000),
+            ..RunMetadata::default()
         };
         let encoded = encode_run_metadata(&meta);
         assert!(encoded.starts_with(METADATA_MAGIC_V2));
@@ -499,8 +567,7 @@ mod tests {
             description: None,
             command: Some(vec!["true".to_owned()]),
             exit_code: Some(0),
-            timed_out: false,
-            timeout_ms: None,
+            ..RunMetadata::default()
         };
         let encoded = encode_run_metadata(&meta);
         assert_eq!(decode_run_metadata(&encoded), Some(meta));
@@ -515,8 +582,7 @@ mod tests {
             description: Some("ok".to_owned()),
             command: Some(vec!["echo".to_owned(), "hi".to_owned()]),
             exit_code: Some(1),
-            timed_out: false,
-            timeout_ms: None,
+            ..RunMetadata::default()
         });
         // Every strict prefix must fail decoding.
         for len in 0..valid.len() {
@@ -543,8 +609,7 @@ mod tests {
             description: Some("big cmd".to_owned()),
             command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge]),
             exit_code: Some(2),
-            timed_out: false,
-            timeout_ms: None,
+            ..RunMetadata::default()
         };
         let encoded = encode_run_metadata(&meta);
         assert!(encoded.len() <= MAX_METADATA_FILE_BYTES);
