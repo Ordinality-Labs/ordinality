@@ -490,6 +490,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
             Ok(())
         }
         PrefKey::CoreEditor
+        | PrefKey::CommitTemplate
         | PrefKey::UserName
         | PrefKey::UserEmail
         | PrefKey::UiColor
