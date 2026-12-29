@@ -601,7 +601,7 @@ try {
         ArchiveBinAllowlist = "static"
         FileSizeRatchet = "static"
         VisibilityRatchet = "static"
-        BuildFirewall = "static"
+        BuildFirewall = "static"; FeatureParity = "static"
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"
@@ -2076,10 +2076,10 @@ try {
     $runArchiveBinAllowlist = Test-StepEnabled "ArchiveBinAllowlist"
     $runFileSizeRatchet = Test-StepEnabled "FileSizeRatchet"
     $runVisibilityRatchet = Test-StepEnabled "VisibilityRatchet"
-    $runBuildFirewall = Test-StepEnabled "BuildFirewall"
+    $runBuildFirewall = Test-StepEnabled "BuildFirewall"; $runFeatureParity = Test-StepEnabled "FeatureParity"
     $runCargoDeny = Test-StepEnabled "CargoDeny"
-    $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runCargoDeny
-    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runCargoDeny
+    $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
+    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
 
     $localWorkspaceRoot = (Get-Location).Path
     $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
@@ -2159,7 +2159,7 @@ try {
         }
 
         $localPreClippyPython = $null
-        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet) {
+        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity) {
             $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
         }
 
@@ -2196,8 +2196,7 @@ try {
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-cli-mldsa-cfg.py") })
         }
         if ($runArchiveBinAllowlist) {
-            $prefix = Join-Path $localPreClippyTmpDir "archive_bin_allowlist"
-            $localPreClippyOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
+            $prefix = Join-Path $localPreClippyTmpDir "archive_bin_allowlist"; $localPreClippyOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-archive-bin-allowlist.py") })
         }
         if ($runFileSizeRatchet) {
@@ -2215,6 +2214,7 @@ try {
             $localPreClippyOrderedSteps.Add(@{ Name = "locked dependency qualification and build firewall"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 1; Prefix = $prefix; Exe = $firewallExe; Args = @("--metadata-path", $localStaticMetadataPath, ".") })
         }
+        if ($runFeatureParity) { $prefix = Join-Path $localPreClippyTmpDir "feature_parity"; $localPreClippyOrderedSteps.Add(@{ Name = "workspace feature parity"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 8; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-feature-parity.py", "--metadata-path", $localStaticMetadataPath) }) }
         if ($runCargoDeny) {
             $prefix = Join-Path $localPreClippyTmpDir "deny"
             $localPreClippyOrderedSteps.Add(@{ Name = "cargo deny check"; Prefix = $prefix })
@@ -2442,7 +2442,7 @@ try {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }; $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
     }
     if (Test-StepEnabled "StaticGuardTests") {
-        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py") })
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py", "scripts/test_check_feature_parity.py") })
     }
     if (Test-StepEnabled "DocHonesty") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }; $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })

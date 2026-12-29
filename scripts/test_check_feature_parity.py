@@ -143,9 +143,10 @@ class CheckFeatureParityTests(unittest.TestCase):
             self.assertIn("Workspace feature parity check passed", stdout.getvalue())
 
     def test_check_sh_invokes_feature_parity_guard_in_ci_static(self) -> None:
-        check_sh = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
-        self.assertIn("scripts/check-feature-parity.py", check_sh)
-        self.assertIn("scripts/test_check_feature_parity.py", check_sh)
+        for script_name in ("check.sh", "check.ps1"):
+            script_text = (ROOT / "scripts" / script_name).read_text(encoding="utf-8")
+            self.assertIn("scripts/check-feature-parity.py", script_text, script_name)
+            self.assertIn("scripts/test_check_feature_parity.py", script_text, script_name)
 
 
 if __name__ == "__main__":
