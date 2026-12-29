@@ -326,6 +326,20 @@ jobs:
           printf '%s\n' "$sign_json"
           grep -Fq '"https_transport":true' <<< "$sign_json"
           ./sidecars/ord-tui/target/aarch64-pc-windows-msvc/release/ord-tui.exe --help >/dev/null
+      - name: Verify Windows PE eager and delay-load imports
+        shell: bash
+        run: |
+          set -euo pipefail
+          py="python"
+          if ! "$py" --version >/dev/null 2>&1; then
+            py="python3"
+          fi
+          "$py" scripts/check-pe-imports.py \
+            --forbid-eager shell32.dll \
+            --forbid-eager ws2_32.dll \
+            --require-delayload ws2_32.dll \
+            target/aarch64-pc-windows-msvc/release-dist/ord.exe \
+            target/aarch64-pc-windows-msvc/release-dist/pqvcs-sign.exe
       - name: Package Windows ARM64 archives
         shell: pwsh
         env:
@@ -451,6 +465,19 @@ jobs:
             Write-Host $signJson
             if ($signJson -notlike '*"https_transport":true*') { throw "Expected https_transport:true in pqvcs-sign.exe --version --json, got: $signJson" }
           }
+      - name: Verify Windows PE eager and delay-load imports (env a)
+        if: matrix.env == 'a'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $py = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
+          & $py scripts/check-pe-imports.py `
+            --forbid-eager shell32.dll `
+            --forbid-eager ws2_32.dll `
+            --require-delayload ws2_32.dll `
+            dist-windows/ord.exe `
+            dist-windows/pqvcs-sign.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PE import verification failed' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: record-${{ matrix.env }}
