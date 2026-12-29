@@ -3,13 +3,7 @@ use std::fs;
 use super::*;
 
 fn small_config(seed: u64) -> PackfileSuiteConfig {
-    PackfileSuiteConfig {
-        seed,
-        warmup_trials: 0,
-        trials: 1,
-        pack_groups: 3,
-        objects_per_group: 8,
-    }
+    PackfileSuiteConfig::small(seed)
 }
 
 #[test]

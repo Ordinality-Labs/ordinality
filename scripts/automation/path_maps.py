@@ -124,12 +124,14 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
     ),
     ".github/workflows/preview-release.yml": (
+        "test_check_pe_imports",
         "test_ci_scope_workflow_contracts",
         "test_preview_release",
         "test_release_distribution",
         "test_workflow_cache_keys",
     ),
     ".github/workflows/release.yml": (
+        "test_check_pe_imports",
         "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
         "test_preview_release",
@@ -278,6 +280,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/prune_gha_target_caches.py": ("test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
     "scripts/diff_pe_summary.py": ("test_diff_pe_summary",),
+    "scripts/check-pe-imports.py": ("test_check_pe_imports",),
+    "scripts/check_pe_imports.py": ("test_check_pe_imports",),
     "scripts/install-ord.sh": ("test_install_ord", "test_release_distribution"),
     "scripts/install-ord.ps1": ("test_install_ord", "test_release_distribution"),
     "scripts/fetch-release-binary.sh": ("test_release_distribution",),

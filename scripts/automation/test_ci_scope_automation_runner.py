@@ -574,6 +574,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 [".github/workflows/preview-release.yml"],
                 [
+                    "test_check_pe_imports",
                     "test_ci_scope_workflow_contracts",
                     "test_preview_release",
                     "test_release_distribution",
@@ -583,6 +584,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 [".github/workflows/release.yml"],
                 [
+                    "test_check_pe_imports",
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_preview_release",
