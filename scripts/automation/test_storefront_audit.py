@@ -18,10 +18,12 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 
 try:
     from scripts.automation import storefront_audit
+    from scripts.automation import storefront_workflow_runs
     from scripts.automation import test_workflow_concurrency as wf_concurrency
     from scripts.automation import test_workflow_permissions as wf_permissions
 except ModuleNotFoundError:
     import storefront_audit
+    import storefront_workflow_runs
     import test_workflow_concurrency as wf_concurrency
     import test_workflow_permissions as wf_permissions
 
@@ -346,6 +348,65 @@ class StorefrontAuditLogicTests(unittest.TestCase):
         self.assertEqual(len(wf_drift), 2)
         self.assertIn("51397033708", wf_drift[1])
         self.assertIn("cancelled", wf_drift[1])
+
+    def test_cli_fetches_main_run_history_to_recognize_superseded_runs(self) -> None:
+        requested: list[str] = []
+
+        def fake_get_json(url: str, *, token: str | None, timeout: int = 30):
+            requested.append(url)
+            if url.endswith("/repos/Ordinality-Labs/ordinality"):
+                return make_clean_repo_data(), {}
+            if url.endswith("/community/profile"):
+                return make_clean_profile_data(), {}
+            if "/actions/workflows/" in url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 3,
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "created_at": "2026-12-29T03:30:00Z",
+                        },
+                        {
+                            "id": 2,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "created_at": "2026-12-29T03:20:00Z",
+                        },
+                    ]
+                }, {}
+            raise AssertionError(f"unexpected URL: {url}")
+
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"}, clear=False),
+            mock.patch.object(storefront_audit, "github_api_get_json", side_effect=fake_get_json),
+            mock.patch.object(
+                storefront_audit,
+                "github_api_get_paginated",
+                side_effect=lambda url, *, token, max_pages=50: [],
+            ),
+            mock.patch.object(
+                storefront_audit, "check_walkthrough_url", return_value=(True, "HTTP 200")
+            ),
+            mock.patch.object(
+                storefront_audit,
+                "check_domain_mx_records",
+                return_value=(True, "3 MX record(s)"),
+            ),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            rc = storefront_audit.main([])
+
+        self.assertEqual(rc, 0)
+        runs_urls = [url for url in requested if "/actions/workflows/" in url]
+        self.assertEqual(len(runs_urls), len(storefront_audit.REQUIRED_MAIN_WORKFLOWS))
+        self.assertGreater(storefront_workflow_runs.WORKFLOW_RUN_HISTORY, 1)
+        for url in runs_urls:
+            self.assertIn("?branch=main&", url)
+            self.assertNotIn("status=completed", url)
+            self.assertIn("direction=desc", url)
+            self.assertIn(f"per_page={storefront_workflow_runs.WORKFLOW_RUN_HISTORY}", url)
 
     def test_branch_classification_preserves_all_mandatory_exclusions(self) -> None:
         branches = [
