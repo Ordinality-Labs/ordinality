@@ -255,15 +255,6 @@ impl StreamingPackWriter {
         Ok(())
     }
 
-    /// Streams a raw object into the packfile if not already present.
-    pub(crate) fn emit_raw(&mut self, id: ObjectId, raw: Vec<u8>) -> Result<(), KernelError> {
-        if self.id_to_hit.contains_key(&id) {
-            return Ok(());
-        }
-        let entry = Self::prepare_single(id, raw)?;
-        self.emit_prepared(entry)
-    }
-
     /// Prepares a read handle and `LookupHit` for reading `id` back before `finish`.
     ///
     /// Flushes the buffered pack writer only if the requested entry has not yet

@@ -171,6 +171,14 @@ fn persist_staged_map(
     if written.is_empty() {
         return Ok(());
     }
+    let expected_objects = u64::try_from(written.len()).unwrap_or(u64::MAX);
+    let expected_bytes = written.values().fold(0u64, |acc, staged| match staged {
+        StagedObject::InMemory(prepared) => {
+            acc.saturating_add(u64::try_from(prepared.as_bytes().len()).unwrap_or(u64::MAX))
+        }
+        StagedObject::Spilled { .. } => acc,
+    });
+    target.hint_expected_size(expected_objects, expected_bytes);
     if spill_dir.is_none() {
         let mut objects = Vec::with_capacity(written.len());
         for staged in written.values() {
