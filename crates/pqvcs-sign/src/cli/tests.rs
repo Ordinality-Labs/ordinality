@@ -137,7 +137,7 @@ fn two_stage_registry_covers_every_top_and_key_subcommand_and_key_flags() {
             assert_eq!(canonical_args, base_args);
         }
     }
-    assert_eq!(top_count, 7);
+    assert_eq!(top_count, 9);
 }
 
 #[test]
@@ -436,12 +436,14 @@ fn stage_one_falls_back_on_non_utf8_flag_tokens() {
 #[test]
 fn scoped_commands_only_build_matched_subcommand_path() {
     let full_count = count_subcommands(&Cli::command());
-    assert_eq!(full_count, 10, "expected 7 top + 3 key subcommands");
+    assert_eq!(full_count, 12, "expected 9 top + 3 key subcommands");
 
     for (args, expected_subcommands) in [
         (&["pqvcs-sign", "sign", "file.bin"][..], 1usize),
         (&["pqvcs-sign", "verify", "--key", "00", "file.bin"], 1),
         (&["pqvcs-sign", "inspect", "file.pqsig", "--json"], 1),
+        (&["pqvcs-sign", "attest", "file.bin"], 1),
+        (&["pqvcs-sign", "verify-attestation", "file.bin"], 1),
         (&["pqvcs-sign", "key", "--key-file", "ci.key", "--json"], 1),
         (&["pqvcs-sign", "setup-ci", "--repo", "o/n"], 1),
         (&["pqvcs-sign", "keygen", "-o", "ci.key"], 1),
