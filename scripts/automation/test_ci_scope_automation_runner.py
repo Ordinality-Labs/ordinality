@@ -656,6 +656,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_check_archive_bin_allowlist",
                     "test_check_debuginfo",
+                    "test_check_scope_e5",
                     "test_check_static_workers",
                     "test_ci_scope_push_doctest",
                     "test_file_size_ratchet",
@@ -673,6 +674,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_archive_bin_allowlist",
                     "test_check_debuginfo",
                     "test_check_ps1",
+                    "test_check_scope_e5",
                     "test_check_static_workers",
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph",

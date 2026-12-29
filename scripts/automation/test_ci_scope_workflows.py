@@ -253,6 +253,17 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
         self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT"', windows_static_body)
+        linux_build_body = self._extract_check_workflow_job_body(workflow_text, "linux_build")
+        self.assertIn("SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}", linux_build_body)
+        self.assertIn('scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}"', linux_build_body)
+        self.assertIn("if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'", linux_build_body)
+        windows_build_body = self._extract_check_workflow_job_body(workflow_text, "windows_build")
+        self.assertIn("SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}", windows_build_body)
+        self.assertIn('./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5"', windows_build_body)
+        self.assertIn(
+            "if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')",
+            windows_build_body,
+        )
         for job_name in ("linux_build", "linux_secondary", "windows_build", "windows_secondary_fault_build", "windows_pr_core_build"):
             with self.subTest(ord_build_commit_job=job_name):
                 self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(workflow_text, job_name))
