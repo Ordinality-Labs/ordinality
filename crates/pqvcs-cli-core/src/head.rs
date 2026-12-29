@@ -155,6 +155,34 @@ pub fn lookup_before(repo: &Repo, op_id: &ObjectId) -> Result<Option<Option<Loca
         .map(|entry| entry.before.clone()))
 }
 
+/// Scans `.ord/head`'s local transition history in reverse to find the most
+/// recent prior attached branch that differs from the current HEAD and still
+/// exists in `view.branches()`.
+///
+/// A recorded `None` entry (when `.ord/head` did not exist yet in the primary
+/// workspace) is treated as the implicit `main` branch if `main` exists in
+/// `view` and differs from the current HEAD.
+pub fn previous_attached_branch(repo: &Repo, view: &View) -> Result<Option<Vec<u8>>, CliError> {
+    let Some(file) = read_file(repo)? else {
+        return Ok(None);
+    };
+    let is_primary = repo.workspace_name() == Repo::DEFAULT_WORKSPACE_NAME;
+    for entry in file.history.iter().rev() {
+        let candidate: &[u8] = match &entry.before {
+            Some(LocalHead::Attached(name)) => name.as_slice(),
+            None if is_primary => b"main",
+            Some(LocalHead::Detached) | None => continue,
+        };
+        if matches!(&file.current, LocalHead::Attached(cur) if cur.as_slice() == candidate) {
+            continue;
+        }
+        if view.branch(candidate).is_some() {
+            return Ok(Some(candidate.to_vec()));
+        }
+    }
+    Ok(None)
+}
+
 /// Atomically writes `head` to `.ord/head` with an empty local transition
 /// history, replacing any corrupt or non-regular entry at `.ord/head`.
 ///
@@ -641,5 +669,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod prev_branch_tests;
 #[cfg(test)]
 mod staged_tests;
