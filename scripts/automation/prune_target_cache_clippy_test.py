@@ -298,3 +298,113 @@ class PruneTargetCacheClippyMixin:
         self.assertIn("Checking crate_a", recheck.stderr)
         self.assertIn("Checking crate_b", recheck.stderr)
         self.assertIn("Checking crate_c", recheck.stderr)
+
+    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
+    def test_restore_mtimes_uses_blob_oid_and_size_without_hashing_and_falls_back_for_legacy(self) -> None:
+        import hashlib
+        from unittest import mock
+
+        from scripts import prune_target_cache as mod
+
+        repo = self.tmp_root / "fast-mtimes-repo"
+        (repo / "crates" / "alpha" / "src").mkdir(parents=True)
+        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
+        tracked = repo / "crates" / "alpha" / "src" / "lib.rs"
+        tracked.write_text("pub fn fast() -> u32 { 7 }\n", encoding="utf-8")
+        self.init_git_repo(repo)
+        self.git_commit_all(repo, "initial")
+
+        old_ns = 1_700_000_000_111_222_300
+        os.utime(tracked, ns=(old_ns, old_ns))
+        recorded_ns = tracked.stat().st_mtime_ns
+        expected_size = tracked.stat().st_size
+
+        target = repo / "target"
+        target.mkdir(parents=True)
+        prune_proc = self.run_script("--target", str(target), cwd=repo)
+        self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
+
+        manifest_path = target / ".ci-source-mtimes.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entry = manifest["files"]["crates/alpha/src/lib.rs"]
+        self.assertIn("blob_oid", entry)
+        self.assertEqual(len(entry["blob_oid"]), 40)
+        self.assertEqual(entry["size"], expected_size)
+        self.assertEqual(entry["sha256"], hashlib.sha256(tracked.read_bytes()).hexdigest())
+
+        # 1. Fast path restores mtime by (blob_oid, st_size) without calling sha256_file.
+        fresh_ns = int((time.time() + 5.0) * 1_000_000_000)
+        os.utime(tracked, ns=(fresh_ns, fresh_ns))
+        with mock.patch.object(mod, "sha256_file", side_effect=AssertionError("fast restore must not hash")):
+            restore_fast = self.run_script("--restore-mtimes", "--target", str(target), cwd=repo)
+        self.assertEqual(restore_fast.returncode, 0, restore_fast.stdout + restore_fast.stderr)
+        self.assertEqual(tracked.stat().st_mtime_ns, recorded_ns)
+
+        # 2. Size mismatch in manifest causes mismatch without restoring mtime.
+        os.utime(tracked, ns=(fresh_ns, fresh_ns))
+        fresh_actual_ns = tracked.stat().st_mtime_ns
+        bad_size_manifest = json.loads(json.dumps(manifest))
+        bad_size_manifest["files"]["crates/alpha/src/lib.rs"]["size"] = expected_size + 1
+        manifest_path.write_text(json.dumps(bad_size_manifest) + "\n", encoding="utf-8")
+        with mock.patch.object(mod, "sha256_file", side_effect=AssertionError("size mismatch must not hash")):
+            restore_bad_size = self.run_script("--restore-mtimes", "--target", str(target), cwd=repo)
+        self.assertEqual(restore_bad_size.returncode, 0, restore_bad_size.stdout + restore_bad_size.stderr)
+        self.assertIn("hash-mismatch", restore_bad_size.stdout)
+        self.assertEqual(tracked.stat().st_mtime_ns, fresh_actual_ns)
+
+        # 3. Legacy manifest lacking blob_oid/size falls back to sha256_file.
+        legacy_manifest = {
+            "version": 1,
+            "files": {
+                "crates/alpha/src/lib.rs": {
+                    "sha256": entry["sha256"],
+                    "mtime_ns": recorded_ns,
+                }
+            },
+        }
+        manifest_path.write_text(json.dumps(legacy_manifest) + "\n", encoding="utf-8")
+        with mock.patch.object(mod, "sha256_file", wraps=mod.sha256_file) as mock_sha:
+            restore_legacy = self.run_script("--restore-mtimes", "--target", str(target), cwd=repo)
+        self.assertEqual(restore_legacy.returncode, 0, restore_legacy.stdout + restore_legacy.stderr)
+        mock_sha.assert_called_once()
+        self.assertEqual(tracked.stat().st_mtime_ns, recorded_ns)
+
+    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
+    def test_combined_restore_mtimes_and_prepare_executes_both_in_one_invocation(self) -> None:
+        repo = self.tmp_root / "combined-repo"
+        (repo / "crates" / "beta" / "src").mkdir(parents=True)
+        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
+        tracked = repo / "crates" / "beta" / "src" / "lib.rs"
+        tracked.write_text("pub fn combined() -> u32 { 1 }\n", encoding="utf-8")
+        self.init_git_repo(repo)
+        self.git_commit_all(repo, "initial")
+
+        old_ns = 1_700_000_000_333_444_500
+        os.utime(tracked, ns=(old_ns, old_ns))
+        recorded_ns = tracked.stat().st_mtime_ns
+
+        target = repo / "target"
+        target.mkdir(parents=True)
+        self.assertEqual(self.run_script("--target", str(target), cwd=repo).returncode, 0)
+
+        fresh_ns = int((time.time() + 5.0) * 1_000_000_000)
+        os.utime(tracked, ns=(fresh_ns, fresh_ns))
+        marker = self.tmp_root / "combined-marker.json"
+
+        proc = self.run_script(
+            "--restore-mtimes",
+            "--prepare",
+            "--skip-atime-rewind",
+            "--target",
+            str(target),
+            "--marker",
+            str(marker),
+            cwd=repo,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("restored mtimes for", proc.stdout)
+        self.assertIn("prepared marker at", proc.stdout)
+        self.assertEqual(tracked.stat().st_mtime_ns, recorded_ns)
+        marker_data = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertFalse(marker_data["atime_supported"])
+        self.assertIsInstance(marker_data["build_start"], float)

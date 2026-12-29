@@ -139,7 +139,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertIn("does not exist", ok.stdout)
 
-        bad = self.run_script("--prepare", "--restore-mtimes")
+        bad = self.run_script("--dry-run", "--prepare")
         self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
         self.assertIn("cannot be combined", bad.stderr)
 

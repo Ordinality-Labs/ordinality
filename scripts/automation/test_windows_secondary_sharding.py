@@ -72,7 +72,7 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
         )
         self.assertIn('} elseif ($CiLane -eq "NoDefaultTests") {', text)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (no default features)" (@("--archive-file", $ArchiveFile, "--zstd-level", "1", "--locked") + $cargoWrapperArgs + $interim + @("--lib", "--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
+            'Invoke-NextestArchive "cargo nextest archive (no default features)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interim + @("--lib", "--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
             text,
         )
         self.assertIn(
