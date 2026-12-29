@@ -12,12 +12,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 #[cfg(target_os = "linux")]
-use std::{
-    collections::HashSet,
-    fs::File,
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
+use std::{fs::File, io::Write, path::PathBuf};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::head::{self, HeadTransition, StagedHead};
@@ -27,8 +22,6 @@ use pqvcs_cli_core::ops::{
 };
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_kernel::hash::ObjectId;
-#[cfg(target_os = "linux")]
-use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_kernel_store::FsStoreBatch;
@@ -37,8 +30,6 @@ use super::dir_cache;
 use super::fault::{self, Point};
 use super::plan::{plan_and_diff_trees, Plan};
 use super::staging::PreparedWrite;
-#[cfg(target_os = "linux")]
-use super::sync::{PendingSync, SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES};
 use super::{
     abs_path, ancestors, depth, dirs_of, is_real_dir, random_hex, run_with_coalesced, split_last,
     write_marker, CheckoutReport, Marker, MarkerDirty, Mode,
@@ -53,11 +44,15 @@ mod finalize;
 mod hooks;
 #[cfg(all(test, target_os = "linux"))]
 mod hooks_tests;
+#[cfg(target_os = "linux")]
+mod prestage;
 pub(super) use self::finalize::{
     finalize_coalesced, note_resume_dirty_dirs, write_entries_with_prestaged,
 };
 use self::hooks::NoopCheckoutTxHooks;
 pub use self::hooks::{CheckoutTxHooks, ExtraPendingOp};
+#[cfg(target_os = "linux")]
+use self::prestage::pre_stage_writes_linux;
 
 /// Parameters for executing a coalesced checkout transaction.
 #[derive(Debug)]
@@ -435,153 +430,6 @@ fn compute_upfront_plan(
         exported_trees,
         exported_blobs,
     ))
-}
-
-/// Pre-stages eligible regular-file writes into temp files on Linux before
-/// Barrier 2 (`record_batch_coalesced_with_op_ids`'s `syncfs(2)`), without
-/// mutating any existing working-copy file or directory.
-#[cfg(target_os = "linux")]
-fn pre_stage_writes_linux(
-    repo: &Repo,
-    upfront: &UpfrontPlan,
-    cached_blobs: Option<&CachedBlobs>,
-    nonce: &str,
-    repo_dev: u64,
-    out: &mut PreStagedWrites,
-) -> Result<(), CliError> {
-    use std::os::unix::fs::MetadataExt;
-
-    let writes = &upfront.precomputed.writes;
-    if writes.is_empty() || writes.len() > SYNCFS_WAVE_MAX_FILES {
-        return Ok(());
-    }
-
-    let removals: HashSet<&[u8]> = upfront
-        .precomputed
-        .removals
-        .iter()
-        .map(Vec::as_slice)
-        .collect();
-    let folding = repo.config().name_folding();
-    let mut seen_paths: HashSet<Vec<u8>> = HashSet::new();
-    let mut verified_parents: HashSet<PathBuf> = HashSet::new();
-    let mut total_bytes: usize = 0;
-    let mut seq: u64 = 1;
-    let store = repo.store();
-
-    for (path, entry) in writes {
-        if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
-            break;
-        }
-        if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
-            break;
-        }
-        // Skip if any ancestor is being removed or written in this checkout.
-        let ancestor_conflict = ancestors(path).any(|anc| {
-            removals.contains(anc)
-                || seen_paths.contains(anc)
-                || (folding.any() && seen_paths.contains(&folding.key(anc)))
-        });
-        if ancestor_conflict {
-            break;
-        }
-        let Some(abs) = abs_path(repo.root(), path) else {
-            break;
-        };
-        let parent = abs.parent().unwrap_or_else(|| repo.root());
-        if !verified_parents.contains(parent) {
-            if !fs::symlink_metadata(parent).is_ok_and(|m| is_real_dir(&m) && m.dev() == repo_dev) {
-                break;
-            }
-            verified_parents.insert(parent.to_path_buf());
-        }
-
-        // Check cached planning blobs before reading from the object store.
-        let cached = cached_blobs.and_then(|blobs| blobs.get(&entry.target));
-        let owned_bytes;
-        let (bytes, was_hit): (&[u8], bool) = if let Some(ref b) = cached {
-            (b, true)
-        } else {
-            owned_bytes = pqvcs_kernel::chunk::read_file(store, &entry.target)?;
-            (&owned_bytes, false)
-        };
-        if total_bytes.saturating_add(bytes.len()) > SYNCFS_WAVE_MAX_BYTES {
-            break;
-        }
-        if was_hit {
-            dir_cache::note_blob_handoff_hit();
-        } else {
-            dir_cache::note_blob_handoff_miss();
-        }
-
-        let temp = create_prestaged_temp(
-            &abs,
-            bytes,
-            entry.kind == EntryKind::Executable,
-            nonce,
-            &mut seq,
-        )?;
-        total_bytes = total_bytes.saturating_add(bytes.len());
-        seen_paths.insert(if folding.any() {
-            folding.key(path)
-        } else {
-            path.clone()
-        });
-        out.insert(
-            path.clone(),
-            PreparedWrite::Staged {
-                abs,
-                staged: Staged::Temp {
-                    temp,
-                    dir_link: false,
-                    state: PathState::Normal(entry.clone()),
-                },
-                pending_sync: PendingSync::None,
-            },
-        );
-    }
-
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn create_prestaged_temp(
-    abs: &Path,
-    bytes: &[u8],
-    exec: bool,
-    nonce: &str,
-    seq: &mut u64,
-) -> Result<PathBuf, CliError> {
-    let mut attempts: usize = 0;
-    loop {
-        let candidate = super::temp_path_with(abs, nonce, *seq);
-        *seq = seq.saturating_add(1);
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(mut file) => {
-                let res = file.write_all(bytes).and_then(|()| {
-                    if exec {
-                        super::set_exec(&file, true)
-                    } else {
-                        Ok(())
-                    }
-                });
-                drop(file);
-                if let Err(err) = res {
-                    let _ = fs::remove_file(&candidate);
-                    return Err(CliError::io(candidate.as_path(), err));
-                }
-                return Ok(candidate);
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && attempts < 16 => {
-                attempts = attempts.saturating_add(1);
-            }
-            Err(err) => return Err(CliError::io(candidate.as_path(), err)),
-        }
-    }
 }
 
 /// Executes a coalesced checkout transaction:
