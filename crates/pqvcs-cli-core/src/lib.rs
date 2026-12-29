@@ -36,6 +36,7 @@ mod ops_checkpoint_guard;
 mod ops_rebase;
 mod ops_recovery;
 pub mod prefs;
+pub mod private_fs;
 pub mod protected_compose;
 pub mod repo;
 mod repo_workspace;
