@@ -693,16 +693,36 @@ fn os_eq_ci(a: &OsStr, b: &OsStr, folding: NameFolding) -> bool {
     }
 }
 
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
+/// Converts an [`OsStr`] into raw bytes: the underlying bytes on Unix,
+/// UTF-8 bytes on non-Unix targets, or `None` if the value is not valid
+/// Unicode on non-Unix targets.
+pub fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(s.as_bytes().to_vec())
+    }
+    #[cfg(not(unix))]
+    {
+        s.to_str().map(|s| s.as_bytes().to_vec())
+    }
 }
 
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
+/// Converts raw bytes into an [`OsStr`]: directly on Unix, or via UTF-8
+/// validation on non-Unix targets (returning `None` for invalid UTF-8).
+pub fn os_str_from_bytes(bytes: &[u8]) -> Option<&OsStr> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(bytes).ok().map(OsStr::new)
+    }
 }
 
+#[cfg(test)]
+mod os_str_tests;
 #[cfg(test)]
 mod tests;
