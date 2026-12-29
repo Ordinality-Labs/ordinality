@@ -15,6 +15,8 @@ mod iam_types;
 mod jwks_cache;
 mod oidc;
 mod oidc_server;
+#[cfg(test)]
+mod oidc_server_tests;
 mod ops;
 mod saml;
 mod saml_cli;
@@ -23,6 +25,7 @@ mod scim_api;
 mod scim_discovery;
 mod scim_groups;
 mod siem_forwarder;
+mod siem_transport;
 
 pub use admin_api::AdminAuthConfig;
 pub use admin_client::{

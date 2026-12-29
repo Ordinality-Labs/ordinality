@@ -537,3 +537,49 @@ fn discover_dir_outside_repo_does_not_query_windows_owner_token() {
         token_info_before
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn write_config_assigns_the_current_user_as_metadata_owner() {
+    let dir = TestDir::new();
+    let mut repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let user = crate::windows_owner::current_process_sid().unwrap();
+
+    let mut updated = repo.config().clone();
+    updated.max_new_file_size = 0;
+
+    security_handle_log::reset();
+    repo.write_config(updated).unwrap();
+    assert_eq!(
+        security_handle_log::count(),
+        1,
+        "write_config should normalize only the temporary config file"
+    );
+    assert!(
+        owner_sid_is(&repo.dir().join("config"), user).unwrap(),
+        ".ord/config"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn write_workspace_pointer_assigns_the_current_user_as_metadata_owner() {
+    let primary_dir = TestDir::new();
+    let primary = Repo::init(&primary_dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let secondary_dir = TestDir::new();
+    let secondary_ord = secondary_dir.0.join(".ord");
+    fs::create_dir(&secondary_ord).unwrap();
+    let user = crate::windows_owner::current_process_sid().unwrap();
+
+    security_handle_log::reset();
+    Repo::write_workspace_pointer(&secondary_ord, "renamed", primary.dir()).unwrap();
+    assert_eq!(
+        security_handle_log::count(),
+        1,
+        "write_workspace_pointer should normalize only the temporary workspace pointer file"
+    );
+    assert!(
+        owner_sid_is(&secondary_ord.join("workspace"), user).unwrap(),
+        ".ord/workspace"
+    );
+}

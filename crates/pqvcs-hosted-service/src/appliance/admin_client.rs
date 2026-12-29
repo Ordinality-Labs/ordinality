@@ -187,7 +187,9 @@ pub(super) fn validate_admin_request<'a>(
     route: &str,
 ) -> Result<ValidatedAdminRequest<'a>, String> {
     if method.is_empty() || has_control_or_whitespace(method) {
-        return Err("admin HTTP method is malformed".to_owned());
+        return Err(
+            "admin HTTP method contains invalid whitespace or control characters".to_owned(),
+        );
     }
     if route.is_empty()
         || !route.starts_with('/')
@@ -205,44 +207,51 @@ pub(super) fn validate_admin_request<'a>(
         Some(idx) => (&rest[..idx], rest[idx..].trim_end_matches('/')),
         None => (rest, ""),
     };
-    if authority.is_empty()
-        || authority.contains('@')
-        || authority.contains('?')
-        || authority.contains('#')
-        || has_control_or_whitespace(authority)
-    {
-        return Err("--admin-endpoint authority is malformed".to_owned());
+    if authority.is_empty() {
+        return Err("--admin-endpoint authority must not be empty".to_owned());
     }
-    if has_control_or_whitespace(base_path) || base_path.contains('?') || base_path.contains('#') {
-        return Err("--admin-endpoint path is malformed".to_owned());
+    if authority.contains('@') {
+        return Err("--admin-endpoint must not contain userinfo (`@`)".to_owned());
+    }
+    if has_control_or_whitespace(authority) {
+        return Err(
+            "--admin-endpoint authority contains invalid whitespace or control characters"
+                .to_owned(),
+        );
+    }
+    if authority.contains('?') || authority.contains('#') {
+        return Err("--admin-endpoint must not contain query or fragment delimiters".to_owned());
     }
     let (host, port) = parse_host_port(authority)?;
     if host.is_empty() {
         return Err("--admin-endpoint host must not be empty".to_owned());
     }
+    if has_control_or_whitespace(base_path) {
+        return Err(
+            "--admin-endpoint path contains invalid whitespace or control characters".to_owned(),
+        );
+    }
+    if base_path.contains('?') || base_path.contains('#') {
+        return Err("--admin-endpoint must not contain query or fragment delimiters".to_owned());
+    }
 
-    let bearer_token = match &cfg.admin_token {
-        Some(token) => {
-            let trimmed_tok = token.trim();
-            if trimmed_tok.is_empty() {
-                None
-            } else if has_control_or_whitespace(trimmed_tok) {
+    let bearer_token = match cfg.admin_token.as_deref().map(str::trim) {
+        Some(tok) if !tok.is_empty() => {
+            if has_control_or_whitespace(tok) {
                 return Err(
-                    "admin_token contains invalid whitespace or control characters".to_owned(),
+                    "admin token contains invalid whitespace or control characters".to_owned(),
                 );
-            } else {
-                Some(trimmed_tok)
             }
+            Some(tok)
         }
-        None => None,
+        _ => None,
     };
 
-    let full_path = format!("{base_path}{route}");
     Ok(ValidatedAdminRequest {
         host,
         port,
         authority,
-        full_path,
+        full_path: format!("{base_path}{route}"),
         bearer_token,
     })
 }
