@@ -4,24 +4,7 @@ use pqvcs_kernel::history::ChangeId;
 use super::*;
 use crate::commands::absorb::route::{AbsorbHunkRecord, SkipReason, SkippedHunkRecord};
 use crate::commands::absorb::{RewrittenRevRecord, RewrittenRole};
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for ch in chars.by_ref() {
-                if ch == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
+use crate::term::strip_ansi;
 
 fn fake_oid(seed: &[u8]) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, seed)
