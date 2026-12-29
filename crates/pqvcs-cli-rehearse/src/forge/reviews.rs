@@ -76,6 +76,8 @@ pub(crate) struct InlineComment {
 /// One inline diff review thread anchored to a file path and optional line number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InlineThread {
+    /// Stable forge-assigned thread identifier for reply/resolve actions (empty if unavailable).
+    pub id: String,
     /// Repository-relative file path.
     pub path: String,
     /// 1-based line number in the diff (when available).
