@@ -587,3 +587,351 @@ fn concurrent_v2_delta_reads_across_small_and_large_frames() {
     });
     assert!(cache.delta_cache_bytes() > 0);
 }
+
+fn make_blob_with_alg(alg: HashAlgorithm, content: &[u8]) -> (ObjectId, Vec<u8>) {
+    let encoded = Blob {
+        content: content.to_vec(),
+    }
+    .encode()
+    .unwrap();
+    let id = ObjectId::of_encoded(alg, &encoded);
+    (id, encoded)
+}
+
+fn write_named_pack(
+    packs_dir: &std::path::Path,
+    stem: &str,
+    alg: HashAlgorithm,
+    objects: Vec<(ObjectId, Vec<u8>)>,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let summary = pack::write_pack(packs_dir, alg, objects).unwrap();
+    let pack_path = packs_dir.join(format!("{stem}.pack"));
+    let idx_path = packs_dir.join(format!("{stem}.idx"));
+    fs::copy(&summary.pack_path, &pack_path).unwrap();
+    fs::copy(&summary.idx_path, &idx_path).unwrap();
+    fs::remove_file(&summary.pack_path).unwrap();
+    fs::remove_file(&summary.idx_path).unwrap();
+    (pack_path, idx_path)
+}
+
+#[test]
+fn append_packs_before_between_after_and_mixed_algorithms_match_full_rebuild() {
+    let dir = TestDir::new("pack-cache-append-order-parity");
+    let packs = dir.path().join("packs");
+
+    let p20: Vec<_> = (0..6)
+        .map(|i| make_blob(format!("p20-obj-{i}").as_bytes()))
+        .collect();
+    let p40: Vec<_> = (0..6)
+        .map(|i| make_blob(format!("p40-obj-{i}").as_bytes()))
+        .collect();
+    write_named_pack(&packs, "pack-0020", HashAlgorithm::Sha384, p20.clone());
+    write_named_pack(&packs, "pack-0040", HashAlgorithm::Sha384, p40.clone());
+
+    let incremental = PackCache::new(packs.clone());
+    assert_eq!(incremental.snapshot().unwrap().pack_count(), 2);
+    assert_eq!(incremental.index_load_count(), 2);
+
+    // Append a pack that sorts BEFORE existing packs.
+    let p10: Vec<_> = (0..6)
+        .map(|i| make_blob(format!("p10-obj-{i}").as_bytes()))
+        .collect();
+    write_named_pack(&packs, "pack-0010", HashAlgorithm::Sha384, p10.clone());
+    assert_eq!(incremental.snapshot().unwrap().pack_count(), 3);
+    assert_eq!(incremental.index_load_count(), 3);
+
+    // Append a pack that sorts BETWEEN existing packs.
+    let p30: Vec<_> = (0..6)
+        .map(|i| make_blob(format!("p30-obj-{i}").as_bytes()))
+        .collect();
+    write_named_pack(&packs, "pack-0030", HashAlgorithm::Sha384, p30.clone());
+    assert_eq!(incremental.snapshot().unwrap().pack_count(), 4);
+    assert_eq!(incremental.index_load_count(), 4);
+
+    // Append a pack that sorts AFTER existing packs.
+    let p50: Vec<_> = (0..6)
+        .map(|i| make_blob(format!("p50-obj-{i}").as_bytes()))
+        .collect();
+    write_named_pack(&packs, "pack-0050", HashAlgorithm::Sha384, p50.clone());
+    assert_eq!(incremental.snapshot().unwrap().pack_count(), 5);
+    assert_eq!(incremental.index_load_count(), 5);
+
+    // Append a Sha512 pack sorting BEFORE all Sha384 packs (shifts Sha384 pack_slots)
+    // and another Sha512 pack sorting AFTER all packs.
+    let p05_512: Vec<_> = (0..4)
+        .map(|i| make_blob_with_alg(HashAlgorithm::Sha512, format!("p05-512-{i}").as_bytes()))
+        .collect();
+    write_named_pack(&packs, "pack-0005", HashAlgorithm::Sha512, p05_512.clone());
+    assert_eq!(incremental.snapshot().unwrap().pack_count(), 6);
+    assert_eq!(incremental.index_load_count(), 6);
+
+    let p60_512: Vec<_> = (0..4)
+        .map(|i| make_blob_with_alg(HashAlgorithm::Sha512, format!("p60-512-{i}").as_bytes()))
+        .collect();
+    write_named_pack(&packs, "pack-0060", HashAlgorithm::Sha512, p60_512.clone());
+    assert_eq!(incremental.snapshot().unwrap().pack_count(), 7);
+    assert_eq!(incremental.index_load_count(), 7);
+
+    // Compare byte-for-byte lookup parity against a fresh full rebuild.
+    let cold = PackCache::new(packs);
+    let inc_snap = incremental.snapshot().unwrap();
+    let cold_snap = cold.snapshot().unwrap();
+    assert_eq!(inc_snap.pack_count(), cold_snap.pack_count());
+
+    let mut all_items = Vec::new();
+    all_items.extend(p05_512);
+    all_items.extend(p10);
+    all_items.extend(p20);
+    all_items.extend(p30);
+    all_items.extend(p40);
+    all_items.extend(p50);
+    all_items.extend(p60_512);
+
+    for (id, expected) in &all_items {
+        assert!(inc_snap.contains(id).unwrap());
+        assert_eq!(
+            inc_snap.contains(id).unwrap(),
+            cold_snap.contains(id).unwrap()
+        );
+        assert_eq!(
+            inc_snap.lookup_uncompressed_len(id).unwrap(),
+            cold_snap.lookup_uncompressed_len(id).unwrap()
+        );
+        assert_eq!(incremental.get(id).unwrap(), Some(expected.clone()));
+        assert_eq!(cold.get(id).unwrap(), Some(expected.clone()));
+    }
+
+    let (missing_384, _) = make_blob(b"not-in-any-pack-384");
+    let (missing_512, _) = make_blob_with_alg(HashAlgorithm::Sha512, b"not-in-any-pack-512");
+    for missing in [&missing_384, &missing_512] {
+        assert!(!inc_snap.contains(missing).unwrap());
+        assert_eq!(
+            inc_snap.contains(missing).unwrap(),
+            cold_snap.contains(missing).unwrap()
+        );
+        assert_eq!(
+            inc_snap.lookup_uncompressed_len(missing).unwrap(),
+            cold_snap.lookup_uncompressed_len(missing).unwrap()
+        );
+        assert_eq!(incremental.get(missing).unwrap(), None);
+        assert_eq!(cold.get(missing).unwrap(), None);
+    }
+}
+
+#[test]
+fn append_packs_duplicate_digest_keeps_lowest_pack_slot_across_remaps() {
+    let (dup_id, dup_bytes) = make_blob(&b"duplicate-tie-break-payload-".repeat(16));
+    let (unique_old, unique_old_bytes) = make_blob(b"unique-in-old-pack");
+    let (unique_new, unique_new_bytes) = make_blob(b"unique-in-new-pack");
+
+    // Case 1: new pack sorts BEFORE existing pack -> new pack (slot 0) must win over remapped old pack (slot 1).
+    {
+        let dir = TestDir::new("pack-cache-dup-before");
+        let packs = dir.path().join("packs");
+        let (old_pack, _) = write_named_pack(
+            &packs,
+            "pack-0020",
+            HashAlgorithm::Sha384,
+            vec![
+                (dup_id.clone(), dup_bytes.clone()),
+                (unique_old.clone(), unique_old_bytes.clone()),
+            ],
+        );
+        let cache = PackCache::new(packs.clone());
+        assert_eq!(cache.snapshot().unwrap().pack_count(), 1);
+
+        let (_new_pack, _) = write_named_pack(
+            &packs,
+            "pack-0010",
+            HashAlgorithm::Sha384,
+            vec![
+                (dup_id.clone(), dup_bytes.clone()),
+                (unique_new.clone(), unique_new_bytes.clone()),
+            ],
+        );
+        assert_eq!(cache.snapshot().unwrap().pack_count(), 2);
+
+        // Corrupt the higher-slot old pack's payload; reading `dup_id` must still
+        // succeed because slot 0 (`pack-0010`) won the tie-break.
+        let mut data = fs::read(&old_pack).unwrap();
+        let mid = data.len() / 2;
+        data[mid] ^= 0xFF;
+        fs::write(&old_pack, &data).unwrap();
+
+        assert_eq!(cache.get(&dup_id).unwrap(), Some(dup_bytes.clone()));
+        assert_eq!(
+            cache.get(&unique_new).unwrap(),
+            Some(unique_new_bytes.clone())
+        );
+    }
+
+    // Case 2: new pack sorts AFTER existing pack -> existing pack (slot 0) must win over new pack (slot 1).
+    {
+        let dir = TestDir::new("pack-cache-dup-after");
+        let packs = dir.path().join("packs");
+        let (_old_pack, _) = write_named_pack(
+            &packs,
+            "pack-0010",
+            HashAlgorithm::Sha384,
+            vec![
+                (dup_id.clone(), dup_bytes.clone()),
+                (unique_old.clone(), unique_old_bytes.clone()),
+            ],
+        );
+        let cache = PackCache::new(packs.clone());
+        assert_eq!(cache.snapshot().unwrap().pack_count(), 1);
+
+        let (new_pack, _) = write_named_pack(
+            &packs,
+            "pack-0020",
+            HashAlgorithm::Sha384,
+            vec![
+                (dup_id.clone(), dup_bytes.clone()),
+                (unique_new.clone(), unique_new_bytes.clone()),
+            ],
+        );
+        assert_eq!(cache.snapshot().unwrap().pack_count(), 2);
+
+        // Corrupt the higher-slot new pack's payload; reading `dup_id` must still
+        // succeed because slot 0 (`pack-0010`) won the tie-break.
+        let mut data = fs::read(&new_pack).unwrap();
+        let mid = data.len() / 2;
+        data[mid] ^= 0xFF;
+        fs::write(&new_pack, &data).unwrap();
+
+        assert_eq!(cache.get(&dup_id).unwrap(), Some(dup_bytes));
+        assert_eq!(cache.get(&unique_old).unwrap(), Some(unique_old_bytes));
+    }
+}
+
+#[test]
+fn cold_start_loading_below_and_above_parallel_threshold_matches_incremental() {
+    for pack_count in [12usize, 40usize] {
+        let dir = TestDir::new(&format!("pack-cache-threshold-{pack_count}"));
+        let packs = dir.path().join("packs");
+        let (dup_id, dup_bytes) = make_blob(b"shared-threshold-duplicate");
+        let mut all_items = Vec::new();
+
+        let half = pack_count / 2;
+        for p in 0..half {
+            let alg = if p % 5 == 0 {
+                HashAlgorithm::Sha512
+            } else {
+                HashAlgorithm::Sha384
+            };
+            let mut batch = Vec::new();
+            if alg == HashAlgorithm::Sha384 && p % 4 == 1 {
+                batch.push((dup_id.clone(), dup_bytes.clone()));
+            }
+            for j in 0..3 {
+                let item = make_blob_with_alg(alg, format!("th-{pack_count}-p{p}-j{j}").as_bytes());
+                batch.push(item.clone());
+                all_items.push(item);
+            }
+            write_named_pack(&packs, &format!("pack-{p:04}"), alg, batch);
+        }
+
+        let incremental = PackCache::new(packs.clone());
+        assert_eq!(incremental.snapshot().unwrap().pack_count(), half);
+        assert_eq!(incremental.index_load_count(), half);
+
+        for p in half..pack_count {
+            let alg = if p % 5 == 0 {
+                HashAlgorithm::Sha512
+            } else {
+                HashAlgorithm::Sha384
+            };
+            let mut batch = Vec::new();
+            if alg == HashAlgorithm::Sha384 && p % 4 == 1 {
+                batch.push((dup_id.clone(), dup_bytes.clone()));
+            }
+            for j in 0..3 {
+                let item = make_blob_with_alg(alg, format!("th-{pack_count}-p{p}-j{j}").as_bytes());
+                batch.push(item.clone());
+                all_items.push(item);
+            }
+            write_named_pack(&packs, &format!("pack-{p:04}"), alg, batch);
+        }
+
+        let inc_snap = incremental.snapshot().unwrap();
+        assert_eq!(inc_snap.pack_count(), pack_count);
+        assert_eq!(incremental.index_load_count(), pack_count);
+
+        let cold = PackCache::new(packs);
+        let cold_snap = cold.snapshot().unwrap();
+        assert_eq!(cold_snap.pack_count(), pack_count);
+        assert_eq!(cold.index_load_count(), pack_count);
+
+        for (id, expected) in &all_items {
+            assert_eq!(
+                inc_snap.contains(id).unwrap(),
+                cold_snap.contains(id).unwrap()
+            );
+            assert_eq!(
+                inc_snap.lookup_uncompressed_len(id).unwrap(),
+                cold_snap.lookup_uncompressed_len(id).unwrap()
+            );
+            assert_eq!(incremental.get(id).unwrap(), Some(expected.clone()));
+            assert_eq!(cold.get(id).unwrap(), Some(expected.clone()));
+        }
+        assert_eq!(incremental.get(&dup_id).unwrap(), Some(dup_bytes.clone()));
+        assert_eq!(cold.get(&dup_id).unwrap(), Some(dup_bytes));
+    }
+}
+
+#[test]
+fn parallel_load_returns_first_corrupt_index_error_deterministically() {
+    let dir = TestDir::new("pack-cache-parallel-corrupt");
+    let packs = dir.path().join("packs");
+
+    let mut idx_paths = Vec::new();
+    let mut sample_item = None;
+    for p in 0..40usize {
+        let item = make_blob(format!("parallel-corrupt-pack-{p}").as_bytes());
+        if p == 0 {
+            sample_item = Some(item.clone());
+        }
+        let (_, idx_path) = write_named_pack(
+            &packs,
+            &format!("pack-{p:04}"),
+            HashAlgorithm::Sha384,
+            vec![item],
+        );
+        idx_paths.push(idx_path);
+    }
+
+    // Corrupt two `.idx` files in different parallel worker chunks; the earliest
+    // path in sorted order (`pack-0005.idx`) must be returned deterministically.
+    for corrupt_slot in [5usize, 35usize] {
+        let mut idx = fs::read(&idx_paths[corrupt_slot]).unwrap();
+        idx[17] ^= 0x01;
+        fs::write(&idx_paths[corrupt_slot], &idx).unwrap();
+    }
+
+    let cache = PackCache::new(packs);
+    for _ in 0..3 {
+        let err = cache.snapshot().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KernelError::PackIndex { ref path, ref reason }
+                    if *path == idx_paths[5] && !reason.is_empty()
+            ),
+            "expected deterministic error for {:?}, got {err:?}",
+            idx_paths[5]
+        );
+    }
+    assert_eq!(cache.index_load_count(), 0);
+
+    // Repair both corrupt `.idx` files and verify cache recovers cleanly.
+    for corrupt_slot in [5usize, 35usize] {
+        let mut idx = fs::read(&idx_paths[corrupt_slot]).unwrap();
+        idx[17] ^= 0x01;
+        fs::write(&idx_paths[corrupt_slot], &idx).unwrap();
+    }
+    let snap = cache.snapshot().unwrap();
+    assert_eq!(snap.pack_count(), 40);
+    assert_eq!(cache.index_load_count(), 40);
+    let (id0, bytes0) = sample_item.unwrap();
+    assert_eq!(cache.get(&id0).unwrap(), Some(bytes0));
+}

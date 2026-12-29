@@ -80,11 +80,11 @@ pub struct AgentCheckpointArgs {
 
 /// One local, unsigned checkpoint entry persisted under `.ord/runs/<run_id>/checkpoints`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CheckpointEntry {
+pub struct CheckpointEntry {
     /// Unique checkpoint label within the run.
-    pub(super) name: String,
+    pub name: String,
     /// Optional human-readable note.
-    pub(super) message: Option<String>,
+    pub message: Option<String>,
     /// Creation timestamp (Unix milliseconds).
     pub(super) created_at: u64,
     /// Operation ID (`SNAPSHOT`, `RUN_START`, or current run operation) captured by this checkpoint.
@@ -107,7 +107,7 @@ pub(super) fn checkpoints_path(repo: &Repo, run: &[u8; 16]) -> PathBuf {
 /// empty vector so historical runs and damaged local checkpoint files never
 /// break `ord agent list`, `ord agent show`, `ord agent checkpoint list`, or
 /// `ord verify`.
-pub(super) fn read_run_checkpoints(repo: &Repo, run: &[u8]) -> Vec<CheckpointEntry> {
+pub fn read_run_checkpoints(repo: &Repo, run: &[u8]) -> Vec<CheckpointEntry> {
     let Ok(run16) = <[u8; 16]>::try_from(run) else {
         return Vec::new();
     };

@@ -2,32 +2,12 @@
 
 use std::fs;
 
+use pqvcs_cli::term::strip_ansi;
+
 use pqvcs_cli_test_support::git::ok_ord_in_process;
 use pqvcs_cli_test_support::{inspect, stderr, stdout, OrdHarness};
 
 use crate::cli_json::assert_valid_envelope;
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-            i += 2;
-            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
-                i += 1;
-            }
-            if i < bytes.len() {
-                i += 1;
-            }
-        } else {
-            let ch = s[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    out
-}
 
 #[test]
 fn stash_show_patch_stat_json_and_styling_parity() {
