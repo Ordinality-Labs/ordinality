@@ -54,6 +54,7 @@ def _init_mini_git_repo(base: Path) -> Path:
     )
     (base / "crates" / "pqvcs-kernel").mkdir(parents=True, exist_ok=True)
     (base / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+    (base / "spannercg.json").write_text('{"exclude": ["Cargo.lock"]}\n', encoding="utf-8")
     ctx_dir = base / "docs" / "agent-context"
     ctx_dir.mkdir(parents=True, exist_ok=True)
     (ctx_dir / "architecture.md").write_text(
@@ -961,6 +962,16 @@ class StitchLoopSyncTest(unittest.TestCase):
             # Missing file inside repo root is rejected.
             with self.assertRaisesRegex(SYNC.SyncError, "not found"):
                 SYNC.load_spannercg_ignore_file(repo, {"SPANNERCG_IGNORE_FILE": ".does-not-exist"})
+
+            # CLI mode validates root spannercg.json exists, parses as JSON, and defines exclude.
+            cg_file = tmp_path / "cli-status.json"
+            cg_file.write_text(json.dumps(_sample_spannercg()), encoding="utf-8")
+            (repo / "spannercg.json").unlink()
+            for raw_cfg in (None, "{bad-json", "[]", "{}", '{"exclude": []}', '{"exclude": [123]}'):
+                if raw_cfg is not None:
+                    (repo / "spannercg.json").write_text(raw_cfg, encoding="utf-8")
+                with self.assertRaises(SYNC.SyncError):
+                    SYNC.fetch_spannercg_status(spannercg_json_path=cg_file, env={}, commit_sha="a" * 40, dry_run=True, timeout=5.0, secrets=[], repo_root=repo)
 
     def test_stitch_production_modules_stay_at_or_below_800_lines(self) -> None:
         automation_dir = ROOT / "scripts" / "automation"

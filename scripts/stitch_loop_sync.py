@@ -294,6 +294,13 @@ def load_spannercg_ignore_file(
     return _import_support().load_spannercg_ignore_file(repo_root, env, sync_error_cls=SyncError)
 
 
+def load_spannercg_project_config(
+    repo_root: str | os.PathLike[str],
+) -> tuple[str, list[str]]:
+    """Validate and load root `spannercg.json` for CLI-mode SpannerCG sync."""
+    return _import_support().load_spannercg_project_config(repo_root, sync_error_cls=SyncError)
+
+
 def fetch_spannercg_status(
     *,
     spannercg_json_path: str | os.PathLike[str] | None,
@@ -318,6 +325,7 @@ def fetch_spannercg_status(
     import json
 
     if spannercg_json_path is not None:
+        load_spannercg_project_config(repo_root)
         cg_path = os.fspath(spannercg_json_path)
         if not os.path.isfile(cg_path):
             raise SyncError(f"SpannerCG status file not found: {spannercg_json_path}")

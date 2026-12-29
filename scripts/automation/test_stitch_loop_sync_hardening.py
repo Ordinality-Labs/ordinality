@@ -824,6 +824,62 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
             self.assertEqual(stderr_clean.getvalue(), "")
             self.assertNotIn(canary_secret, stderr_clean.getvalue())
 
+    def test_cli_mode_fetch_spannercg_status_validates_root_spannercg_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _init_mini_git_repo(tmp_path / "repo")
+            cg_file = tmp_path / "status.json"
+            cg_file.write_text(json.dumps(_sample_spannercg()), encoding="utf-8")
+
+            # Valid root spannercg.json succeeds in CLI mode.
+            result = SYNC.fetch_spannercg_status(
+                spannercg_json_path=cg_file,
+                env={},
+                commit_sha="a" * 40,
+                dry_run=True,
+                timeout=5.0,
+                secrets=[],
+                repo_root=repo,
+            )
+            self.assertEqual(result["status"], "ready")
+
+            # Missing root spannercg.json raises SyncError.
+            config_path = repo / "spannercg.json"
+            config_path.unlink()
+            with self.assertRaisesRegex(SYNC.SyncError, "root spannercg.json not found"):
+                SYNC.fetch_spannercg_status(
+                    spannercg_json_path=cg_file,
+                    env={},
+                    commit_sha="a" * 40,
+                    dry_run=True,
+                    timeout=5.0,
+                    secrets=[],
+                    repo_root=repo,
+                )
+
+            # Malformed JSON or invalid exclude array raises SyncError.
+            cases = (
+                ("malformed_json", "{not-json", "invalid JSON in spannercg.json"),
+                ("non_object", '["Cargo.lock"]', "must contain a JSON object"),
+                ("missing_exclude", "{}", "non-empty 'exclude' array"),
+                ("empty_exclude", '{"exclude": []}', "non-empty 'exclude' array"),
+                ("non_string_entry", '{"exclude": ["Cargo.lock", 42]}', "non-empty pattern string"),
+                ("blank_entry", '{"exclude": ["   "]}', "non-empty pattern string"),
+            )
+            for label, content, expected_regex in cases:
+                with self.subTest(case=label):
+                    config_path.write_text(content, encoding="utf-8")
+                    with self.assertRaisesRegex(SYNC.SyncError, expected_regex):
+                        SYNC.fetch_spannercg_status(
+                            spannercg_json_path=cg_file,
+                            env={},
+                            commit_sha="a" * 40,
+                            dry_run=True,
+                            timeout=5.0,
+                            secrets=[],
+                            repo_root=repo,
+                        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -211,6 +211,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".ignore",
     "scripts/.ignore",
     ".spannercgignore",
+    "spannercg.json",
     ".mergify.yml",
     ".githooks/*",
     "scripts/guard_git.py",
