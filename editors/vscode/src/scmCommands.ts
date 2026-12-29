@@ -460,10 +460,28 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
       }
     ),
 
-    vscode.commands.registerCommand("ordinality.toggleInlineBlame", () => {
-      const enabled = inlineBlame.toggle();
+    vscode.commands.registerCommand("ordinality.toggleInlineBlame", async () => {
+      const nextEnabled = !inlineBlame.isEnabled();
+      const cfg = vscode.workspace.getConfiguration?.("ordinality");
+      if (cfg && typeof cfg.update === "function") {
+        const hasWorkspaceFolder =
+          (vscode.workspace.workspaceFolders?.length ?? 0) > 0;
+        const target = hasWorkspaceFolder
+          ? vscode.ConfigurationTarget?.Workspace
+          : vscode.ConfigurationTarget?.Global;
+        try {
+          await cfg.update("inlineBlame.enabled", nextEnabled, target);
+          if (inlineBlame.isEnabled() !== nextEnabled) {
+            inlineBlame.setEnabled(nextEnabled);
+          }
+        } catch {
+          inlineBlame.setEnabled(nextEnabled);
+        }
+      } else {
+        inlineBlame.setEnabled(nextEnabled);
+      }
       void vscode.window.showInformationMessage(
-        `Ordinality inline blame ${enabled ? "enabled" : "disabled"}.`
+        `Ordinality inline blame ${inlineBlame.isEnabled() ? "enabled" : "disabled"}.`
       );
     }),
   ];
