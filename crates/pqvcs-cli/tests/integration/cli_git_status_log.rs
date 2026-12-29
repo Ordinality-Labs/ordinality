@@ -11,7 +11,7 @@ mod tests {
         run_ord_in_process_with_env,
     };
     #[cfg(not(windows))]
-    use pqvcs_cli_test_support::git::{colocated_with_bare_remote, disable_git_maintenance_at};
+    use pqvcs_cli_test_support::git::{colocated_with_bare_origin, disable_git_maintenance_at};
     use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
     fn save(ord: &OrdHarness, path: &str, bytes: &[u8], message: &str) {
@@ -552,7 +552,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn clean_cloned_repo_status_spawns_zero_git_processes() {
-        let (ord, _bare, _peer) = colocated_with_bare_remote("git-cloned-status-zero-spawns");
+        let (ord, _bare) = colocated_with_bare_origin("git-cloned-status-zero-spawns");
 
         let log_path = ord.dir().join("status-cloned-spawns.log");
         let wrapper = make_counting_git_wrapper(ord.dir(), &log_path);

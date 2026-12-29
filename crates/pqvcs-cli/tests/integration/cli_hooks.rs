@@ -9,7 +9,7 @@ use pqvcs_kernel::record::op_type;
 
 use pqvcs_cli_test_support::git::{colocated_repo, git, ord_command, run_ord_in_process};
 #[cfg(not(windows))]
-use pqvcs_cli_test_support::git::{colocated_with_bare_remote, init_git};
+use pqvcs_cli_test_support::git::{colocated_with_bare_origin, init_git};
 use pqvcs_cli_test_support::{
     binary, init_repo_with_snapshot as init_repo, ok_output as ok, op_types, stderr, stdout,
     write_work as write, OrdHarness, TestDir,
@@ -541,7 +541,7 @@ fn git_hooks_runs_pre_commit_prepare_commit_msg_and_commit_msg_in_order() {
 fn git_push_executes_pre_push_hook_when_enabled_and_enforces_no_verify_guard() {
     use std::os::unix::fs::symlink;
 
-    let (ord, _bare, _peer) = colocated_with_bare_remote("hook-git-pre-push");
+    let (ord, _bare) = colocated_with_bare_origin("hook-git-pre-push");
     write(&ord, "a.txt", b"v1\n");
     ok(run_colocated(&ord, &["save", "-m", "initial"]));
 
@@ -773,7 +773,7 @@ fn save_runs_pre_save_commit_msg_and_post_save_in_order_and_warns_on_post_save_f
 #[cfg(not(windows))]
 #[test]
 fn git_push_runs_native_and_configured_pre_push_and_warns_when_git_hook_disabled() {
-    let (ord, _bare, _peer) = colocated_with_bare_remote("hook-native-pre-push");
+    let (ord, _bare) = colocated_with_bare_origin("hook-native-pre-push");
     write(&ord, "a.txt", b"v1\n");
     ok(run_colocated(&ord, &["save", "-m", "initial"]));
 
