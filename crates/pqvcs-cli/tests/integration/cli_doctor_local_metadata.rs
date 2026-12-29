@@ -815,11 +815,12 @@ fn verify_repair_linked_workspace_targets_workspace_dir_and_shared_subdirs() {
         "expected clean linked workspace status: {ws2_status_stdout}"
     );
 
-    // 2. Shared-state repair from linked workspace (`.ord/git/export-pending`)
+    // 2. Shared-state repair from linked workspace (`.ord/workspaces/ws2/root`)
     //    backs up both `repo.dir()` and `repo.workspace_dir()` into `primary/` and `workspace/`.
-    fs::create_dir_all(primary_ord.join("git")).unwrap();
-    let corrupt_marker = b"corrupt-export-pending-marker";
-    fs::write(primary_ord.join("git/export-pending"), corrupt_marker).unwrap();
+    let ws2_root_file = primary_ord.join("workspaces/ws2/root");
+    fs::create_dir_all(ws2_root_file.parent().unwrap()).unwrap();
+    let corrupt_root = b"\xff\xfe-invalid-utf8-workspace-root";
+    fs::write(&ws2_root_file, corrupt_root).unwrap();
 
     let rep_shared = ord.run_in_process(["-C", ws2_arg, "verify", "--repair", "--yes", "--json"]);
     assert_ok(&rep_shared, "linked workspace shared repair");
@@ -831,8 +832,8 @@ fn verify_repair_linked_workspace_targets_workspace_dir_and_shared_subdirs() {
         shared_backup.display()
     );
     assert_eq!(
-        fs::read(shared_backup.join("primary/git/export-pending")).unwrap(),
-        corrupt_marker
+        fs::read(shared_backup.join("primary/workspaces/ws2/root")).unwrap(),
+        corrupt_root
     );
     assert!(
         shared_backup.join("workspace/workspace").is_file(),

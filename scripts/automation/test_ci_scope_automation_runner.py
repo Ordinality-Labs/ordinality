@@ -613,6 +613,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_ci_scope",
                     "test_ci_scope_action_cold",
+                    "test_ci_scope_appliance_container",
                     "test_ci_scope_automation_runner",
                     "test_ci_scope_gha_events",
                     "test_ci_scope_push_doctest",
@@ -737,6 +738,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 ["Cargo.toml"],
                 [
+                    "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_enterprise_license_manifests",
                     "test_preview_release",
