@@ -350,7 +350,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 20,
+            ".github/workflows/check.yml": 21,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
             ".github/workflows/release.yml": 1,
@@ -374,7 +374,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_verify_proof_action",
         "linux_ord_tui", "linux_vscode_extension",
         "windows_ord_tui", "windows_vscode_extension",
-        "macos_clippy", "macos_secondary",
+        "macos_clippy", "macos_pr_core_build", "macos_secondary",
         "macos_ord_tui", "macos_vscode_extension",
     }
     for job_name in sorted(save_producers | readonly_consumers):
