@@ -1,5 +1,12 @@
 # Ordinality Self-Hosted Appliance Helm Chart
 
+> **Early developer preview.** This self-hosted governance appliance Helm chart
+> is early developer preview software under active development—not a production
+> release, a production-readiness claim, or a compatibility promise. File formats
+> are drafts and not frozen, neither the default composite profile nor the strict
+> ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build
+> or cryptographic certification is offered.
+
 This Helm chart deploys the single-tenant self-hosted Ordinality governance
 appliance on Kubernetes:
 
@@ -171,7 +178,10 @@ helm upgrade --install ordinality deploy/helm/ordinality-appliance \
 
 ## Security Posture
 
-- Single-tenant self-hosted deployment only (`deploymentMode = self-hosted-single-tenant`).
+- Production installs run in single-tenant self-hosted mode
+  (`deploymentMode = self-hosted-single-tenant`); opt-in non-production
+  `license.localEvaluationPilot=true` installs use
+  `deploymentMode = self-hosted-local-evaluation`.
 - Runs as non-root UID/GID `1001` with `allowPrivilegeEscalation: false` and all
   Linux capabilities dropped.
 - All `.ocp` change proofs remain independently verifiable offline with

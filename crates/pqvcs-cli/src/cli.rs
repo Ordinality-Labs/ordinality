@@ -16,6 +16,8 @@ mod color_tests;
 mod command_name;
 mod complete;
 #[cfg(test)]
+mod complete_coverage_tests;
+#[cfg(test)]
 mod complete_tests;
 mod dispatch;
 mod early_error;
@@ -27,6 +29,8 @@ mod fast_path_tests;
 mod help;
 #[cfg(test)]
 mod help_topic_tests;
+#[cfg(test)]
+mod hint_guard_tests;
 mod in_process;
 mod metadata;
 #[cfg(test)]

@@ -19,7 +19,12 @@ use pqvcs_kernel::KernelError;
 use crate::git::binary::Git;
 use crate::git::mapping::Mapping;
 
+mod tracking;
 mod upstream;
+pub use self::tracking::{
+    clear_branch_upstream, rename_branch_tracking_config, set_branch_upstream, validate_upstream,
+    ResolvedUpstream,
+};
 pub use self::upstream::observe_branch_upstream;
 
 /// Upstream tracking status for a local Git branch.
