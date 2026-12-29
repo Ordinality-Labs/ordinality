@@ -31,8 +31,8 @@ use pqvcs_cli_test_support::fixture::{
 };
 use pqvcs_cli_test_support::git::{git_executable, init_git};
 use pqvcs_cli_test_support::git::{
-    git_ok, init_default_in_process, ord_command, run_agent_in_process, save_message_in_process,
-    undo_run_in_process,
+    git_ok, init_default_in_process, ord_command, rebase_config_cache, run_agent_in_process,
+    save_message_in_process, undo_run_in_process,
 };
 use pqvcs_cli_test_support::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
@@ -603,6 +603,7 @@ fn run_case(case: u64, template: &Template) {
     let scenario = Scenario::generate(case);
     let ord = OrdHarness::sharing_keys(&format!("prop-git-agent-{case}"), &template.ord);
     copy_dir_linking_objects(&template.ord.work(), &ord.work());
+    rebase_config_cache(&template.ord, &ord);
     let steps = plan_steps(case, &scenario);
     let plan = ord.dir().join("prop14-plan");
     write_plan(&plan, &steps);
@@ -780,6 +781,7 @@ fn cli_agent_child_status_and_undo_run_subprocess_smoke() {
     let template_ref = template();
     let ord = OrdHarness::sharing_keys("prop-git-agent-cli-smoke", &template_ref.ord);
     copy_dir_linking_objects(&template_ref.ord.work(), &ord.work());
+    rebase_config_cache(&template_ref.ord, &ord);
     let before = base_files();
     let mut after = before.clone();
     let updated_shared = b"agent cli smoke edit\n".to_vec();

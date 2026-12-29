@@ -281,6 +281,18 @@ pub enum CliError {
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
+    /// A shell command run via `ord rebase --exec` or an `exec` todo step failed.
+    #[error(
+        "exec command failed (exit status {exit_status}): {}",
+        crate::display::escape(.command.as_bytes()),
+        exit_status = .status.map_or_else(|| "signal".to_owned(), |code| code.to_string())
+    )]
+    RebaseExecFailed {
+        /// The shell command that failed, before display escaping.
+        command: String,
+        /// The exit status, if the command exited normally rather than by signal.
+        status: Option<i32>,
+    },
     /// `ord apply` failed to parse, validate, or apply a patch.
     #[error("{0}")]
     Apply(String),
@@ -647,6 +659,7 @@ impl CliError {
             Self::Resolve(_) => "resolve_error",
             Self::DiffTool(_) => "diff_tool_error",
             Self::Integrate(_) => "integration_error",
+            Self::RebaseExecFailed { .. } => "rebase_exec_failed",
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::InteractiveRequired { .. } => "interactive_required",

@@ -693,7 +693,7 @@ pub fn build_evidence(opts: &BuildOptions<'_>) {
                 let object_id = format!("{fanout_name}{leaf_name}");
                 assert_eq!(object_id.len(), 96);
                 let raw = fs::read(&leaf_path).expect("read source object");
-                let data = pqvcs_kernel::store::decode_loose_sha384_hex(&object_id, raw).unwrap();
+                let data = pqvcs_kernel_store::decode_loose_sha384_hex(&object_id, raw).unwrap();
                 assert_eq!(hex::encode(sha384(&data)), object_id);
                 put_obj(&objects_dir, &data);
             }

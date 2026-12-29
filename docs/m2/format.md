@@ -4,7 +4,7 @@
 
 This document defines the M2 history objects, the Operation_Log and the files next to it, so that an independent verifier can be written from it and the M1 format specification alone. M2 changes no M1 tag or encoding (M2 Requirement 2.1).
 
-Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`, `store/pack.rs`, `store/pack/writer.rs`, `store/pack/delta.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/history/` (checked by `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs`), and the draft packfile golden vectors in `crates/pqvcs-kernel/vectors/pack/` (checked by `crates/pqvcs-kernel/tests/integration/golden_pack.rs` against both the kernel and an independent reference decoder). Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
+Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`, plus packfile storage in `crates/pqvcs-kernel-store/src/pack.rs`, `pack/writer.rs`, `pack/delta.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/history/` (checked by `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs`), and the draft packfile golden vectors in `crates/pqvcs-kernel/vectors/pack/` (checked by `crates/pqvcs-kernel-store/tests/integration/golden_pack/mod.rs` against both the kernel store and an independent reference decoder). Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
 
 ## 1. Conventions
 
@@ -941,9 +941,9 @@ Precedence: when both files are loaded, repo-local entries override user-global 
 
 ### Packfiles and indexes (`.ord/objects/packs/`, DRAFT)
 
-> **Status: DRAFT (not frozen until M8).** This packfile, index, and delta wire format is a draft early-preview storage layout matching `crates/pqvcs-kernel/src/store/pack.rs`, `store/pack/writer.rs`, and `store/pack/delta.rs`, with golden vectors in `crates/pqvcs-kernel/vectors/pack/`. It is not a transfer format and may change before 1.0.
+> **Status: DRAFT (not frozen until M8).** This packfile, index, and delta wire format is a draft early-preview storage layout matching `crates/pqvcs-kernel-store/src/pack.rs`, `pack/writer.rs`, and `pack/delta.rs`, with golden vectors in `crates/pqvcs-kernel/vectors/pack/`. It is not a transfer format and may change before 1.0.
 
-After `ord gc` compacts reachable loose objects and unlinks their superseded loose files ([02-objects.md, 2.8](../format-spec/02-objects.md#28-object-store-layout-informative)), an independent verifier MUST read published packs under `.ord/objects/packs/` (in addition to any remaining loose objects under `.ord/objects/<alg>/`). Every object read from a packfile MUST still be re-hashed against its `Object_ID`.
+After `ord gc` compacts reachable loose objects and unlinks their superseded loose files ([02-objects.md, 2.8](../format-spec/02-objects.md#28-object-store-layout-informative)), an independent verifier MUST read published packs under `.ord/objects/packs/` in addition to any remaining loose objects under `.ord/objects/<alg>/` (which may be stored raw or wrapped in `\0ORDLO\x01` compression framing as specified in [02-objects.md, 2.8](../format-spec/02-objects.md#28-object-store-layout-informative)). Every object read from a loose file or packfile MUST still be re-hashed from its decoded canonical bytes against its `Object_ID`.
 
 #### Discovery, naming, and two-phase atomic publication
 
@@ -971,7 +971,7 @@ All multi-byte integers in `.pack` and `.idx` are **big-endian** unsigned intege
 
 | Bytes | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
-| `0..8` | magic | `ORDPACK\x01` (`4f52445041434b01`, v1) or `ORDPACK\x02` (`4f52445041434b02`, v2) | exact match to v1 or v2 |
+| `0..8` | magic | `ORDPACK\x01` (`4f52445041434b01`, v1), `ORDPACK\x02` (`4f52445041434b02`, v2), or `ORDPACK\x03` (`4f52445041434b03`, v3) | exact match to v1, v2, or v3 |
 | `8` | `alg` | `u8`: `1` = SHA-384, `2` = SHA-512 | must be `1` or `2` and match the sibling `.idx` and requested `Object_ID` |
 | `9..12` | reserved | 3 bytes (`000000` written by writers) | reserved |
 | `12..16` | `object_count` | `u32` big-endian | number of sequential entries in the pack |
@@ -982,7 +982,7 @@ Each entry consists of a 9-byte header, a `stored_len`-byte payload, and a 4-byt
 
 | Bytes | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
-| `0` | `comp` | `u8` compression/delta mode (`0..=3`) | must be `0`, `1`, `2`, or `3`; `2` and `3` are rejected in `ORDPACK\x01` |
+| `0` | `comp` | `u8` compression/delta mode (`0..=5`) | must be `0..=5`; `2` and `3` are rejected in `ORDPACK\x01`; `4` and `5` are valid only in `ORDPACK\x03` (rejected in `ORDPACK\x01` and `ORDPACK\x02`); `0..=3` remain valid in `ORDPACK\x03` |
 | `1..5` | `uncompressed_len` | `u32` big-endian | `<= MAX_OBJECT_LEN` (`256 MiB` = `268,435,456`); for indexed entries, must match `.idx` `uncompressed_len` |
 | `5..9` | `stored_len` | `u32` big-endian | `<= MAX_OBJECT_LEN` (`256 MiB`); for indexed entries, must match `.idx` `stored_len` |
 | `9..9+stored_len` | `payload` | mode-specific bytes (table below) | decoded per `comp` |
@@ -992,17 +992,19 @@ Each entry consists of a 9-byte header, a `stored_len`-byte payload, and a 4-byt
 
 | Mode | Name | Allowed in | Payload layout and validation |
 | --- | --- | --- | --- |
-| `0` | `COMP_RAW` | v1, v2 | Raw canonical object bytes. `stored_len` MUST equal `uncompressed_len`. |
-| `1` | `COMP_LZ4` | v1, v2 | Raw LZ4 block (`lz4_flex::block`, no prepended size prefix). Decompressing with expected size `uncompressed_len` MUST succeed and yield exactly `uncompressed_len` bytes. |
-| `2` | `COMP_OFS_DELTA_RAW` | v2 only | `base_rel_offset` (`u64` BE, 8 bytes) followed by a raw LEB128 delta stream (`stored_len - 8` bytes). |
-| `3` | `COMP_OFS_DELTA_LZ4` | v2 only | `base_rel_offset` (`u64` BE, 8 bytes), `raw_delta_len` (`u32` BE, 4 bytes, `<= MAX_OBJECT_LEN`), followed by a raw LZ4 block (`stored_len - 12` bytes) that decompresses to exactly `raw_delta_len` bytes of LEB128 delta stream. |
+| `0` | `COMP_RAW` | v1, v2, v3 | Raw canonical object bytes. `stored_len` MUST equal `uncompressed_len`. |
+| `1` | `COMP_LZ4` | v1, v2, v3 | Raw LZ4 block (`lz4_flex::block`, no prepended size prefix). Decompressing with expected size `uncompressed_len` MUST succeed and yield exactly `uncompressed_len` bytes. |
+| `2` | `COMP_OFS_DELTA_RAW` | v2, v3 | `base_rel_offset` (`u64` BE, 8 bytes) followed by a raw LEB128 delta stream (`stored_len - 8` bytes). |
+| `3` | `COMP_OFS_DELTA_LZ4` | v2, v3 | `base_rel_offset` (`u64` BE, 8 bytes), `raw_delta_len` (`u32` BE, 4 bytes, `<= MAX_OBJECT_LEN`), followed by a raw LZ4 block (`stored_len - 12` bytes) that decompresses to exactly `raw_delta_len` bytes of LEB128 delta stream. |
+| `4` | `COMP_ZSTD` | v3 only | Single non-empty standard Zstandard frame (`stored_len` bytes, no dictionary; writers compress at level 3 without an embedded content checksum). Decompressing into an exact-size buffer bounded by `MAX_OBJECT_LEN` (`256 MiB`) MUST succeed and yield exactly `uncompressed_len` bytes. |
+| `5` | `COMP_OFS_DELTA_ZSTD` | v3 only | `base_rel_offset` (`u64` BE, 8 bytes), `raw_delta_len` (`u32` BE, 4 bytes, `<= MAX_OBJECT_LEN` = `256 MiB`), followed by a single non-empty standard Zstandard frame (`stored_len - 12` bytes, no dictionary) that decompresses into an exact-size buffer and yields exactly `raw_delta_len` bytes of LEB128 delta stream. |
 
 **File-level `.pack` trailer:** the last 4 bytes of the `.pack` file are the big-endian CRC32C over every preceding byte of the `.pack` file (the 16-byte header plus all entry frames including their 4-byte per-entry CRC32C trailers). Random-access readers verify each entry's per-entry CRC32C and final `Object_ID` hash; full-file verifiers also check this file-level trailer.
 
-**Intra-pack offset-delta chain rules (v2):**
+**Intra-pack offset-delta chain rules (v2 and v3):**
 
 - For any delta entry at file offset `offset`, `base_rel_offset` MUST be `> 0`, `offset - base_rel_offset` MUST not underflow, and `base_offset = offset - base_rel_offset` MUST be `>= 16` (`HEADER_LEN`).
-- **Chain depth bound (`MAX_DELTA_CHAIN_DEPTH`):** `32` delta hops maximum. Following a chain of up to 32 delta entries to a full (`COMP_RAW` or `COMP_LZ4`) base entry is valid; encountering a 33rd delta hop MUST be rejected.
+- **Chain depth bound (`MAX_DELTA_CHAIN_DEPTH`):** `32` delta hops maximum. Following a chain of up to 32 delta entries to a full (`COMP_RAW`, `COMP_LZ4`, or `COMP_ZSTD`) base entry is valid; encountering a 33rd delta hop MUST be rejected.
 - Applying each delta in reverse walk order (base to target) MUST produce `reconstructed.len() == entry.uncompressed_len` at every step, and the final reconstructed bytes MUST hash to the requested `Object_ID`.
 
 #### Sorted index layout (`.idx`)
@@ -1090,6 +1092,31 @@ df8901c901901101b7911277405a010026605a5a5a5a5a5a ; raw LZ4 block (24 bytes)
 77368dcd                          ; entry CRC32C
 ```
 
+Vector `pack/pack-v3.txt`, case `v3-sha384-raw-and-zstd`: complete `ORDPACK\x03` file with one `COMP_ZSTD` (`4`) blob (48 `'A'` bytes) and one `COMP_RAW` (`0`) blob (`"hi"`):
+
+```hex pack/pack-v3.txt v3-sha384-raw-and-zstd pack
+4f52445041434b03                  ; magic "ORDPACK\x03"
+01 000000                         ; alg 1 (SHA-384), 3 reserved zero bytes
+00000002                          ; object_count = 2
+04 00000042 00000022              ; entry 0 (offset 0x10): COMP_ZSTD (4), uncompressed=66, stored=34
+28b52ffd2042cd00009870717663732f626c6f622f76310000000030410100894018 ; Zstd frame (34 bytes)
+082a6337                          ; entry 0 CRC32C
+00 00000014 00000014              ; entry 1 (offset 0x3f): COMP_RAW (0), uncompressed=20, stored=20
+{obj_bytes[1]}                    ; raw canonical Blob("hi")
+97ed05d1                          ; entry 1 CRC32C
+44d52844                          ; file-level CRC32C trailer
+```
+
+Vector `pack/pack-v3.txt`, case `v3-sha384-delta-zstd`: the `COMP_OFS_DELTA_ZSTD` (`5`) entry frame showing `base_rel_offset`, `raw_delta_len` (`0x4c` = 76 bytes), and the Zstandard-compressed delta frame:
+
+```hex pack/pack-v3.txt v3-sha384-delta-zstd pack contains
+05 000000c9 00000028              ; COMP_OFS_DELTA_ZSTD (5), uncompressed=201, stored=40
+0000000000000094                  ; base_rel_offset = 0x94 (0xa4 - 0x94 = 0x10)
+0000004c                          ; raw_delta_len = 76 bytes
+28b52ffd204c9d0000688901c901901101b7911277405a010094c017 ; Zstd frame (28 bytes)
+8accc15e                          ; entry CRC32C
+```
+
 Vector `pack/delta.txt`: standalone LEB128 delta streams illustrating COPY/INSERT, `copy_len == 0` meaning `0x10000` (65,536 bytes), and the rejected reserved opcode `0x00`:
 
 ```hex pack/delta.txt copy-and-insert delta
@@ -1123,6 +1150,6 @@ Every `hex` and `text` worked example above is verified on every `cargo test` ru
 1. parses each `.txt` vector file in `crates/pqvcs-kernel/vectors/history/` and `crates/pqvcs-kernel/vectors/pack/` into `tcId` cases of `key = hex` lines, preserving repeated keys in order;
 2. for each ```` ```hex <file> <tcId> <field> ```` or ```` ```text <file> <tcId> <field> ```` block, joins its hex items and substitutes each `{key}` or `{key[n]}` with that case's bytes, then requires the result to equal `<field>` (or `<field>[n]`) byte for byte, or, for `contains` blocks, to appear as a contiguous slice inside it (`text` blocks are compared as ASCII);
 3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/` and `crates/pqvcs-kernel/vectors/pack/` to appear in at least one verified worked example block;
-4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table and that every `ConflictOrigin` code is documented in section 7.
+4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table, every `ConflictOrigin` code is documented in section 7, and every packfile magic version and `comp` mode defined in `crates/pqvcs-kernel-store/src/pack.rs` is documented in section 10.
 
-Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel/tests/integration/golden_pack.rs` verifies the kernel and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/delta.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints) against `WcState::decode` and `WcState::encode`.
+Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel-store/tests/integration/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints) against `WcState::decode` and `WcState::encode`.

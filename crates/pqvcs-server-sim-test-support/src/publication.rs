@@ -374,6 +374,7 @@ pub fn witness_payload(
     )
 }
 
+#[derive(Clone)]
 pub struct WitnessFixture {
     pub fs: SimFs,
     pub head: PublicationHead,

@@ -95,6 +95,8 @@ impl OpIndex {
             return Ok(false);
         }
         let alg = repo.config().hash;
+        let prev_frame_count = self.log.frames().len();
+        let prev_end = self.log.end_offset();
         let expected_last = self.index.ops.last().map(|op| op.op_id.clone());
         let mut staged: Vec<(ObjectId, LocalOperationRecord, GitSyncApply)> = Vec::new();
         if let Some((_report, replay_err)) = self.log.refresh_tail_and_stream(
@@ -133,7 +135,44 @@ impl OpIndex {
             }
             self.hydrated.take();
             self.log_file_len = self.log.end_offset();
-            crate::ops_checkpoint::write_checkpoint(repo, &self.log, &self.index);
+            self.chain_state = match self.chain_state.take() {
+                Some(state) if state.oplog_offset == prev_end => {
+                    if let Some(tail_frames) = self.log.frames().get(prev_frame_count..)
+                        && !tail_frames.is_empty()
+                    {
+                        self.log
+                            .file
+                            .as_ref()
+                            .and_then(|file| {
+                                crate::ops_checkpoint::advance_chain_from_file(
+                                    file,
+                                    alg,
+                                    state.digest,
+                                    tail_frames,
+                                )
+                            })
+                            .map(|digest| crate::ops_checkpoint::ChainDigestState {
+                                oplog_offset: self.log_file_len,
+                                digest,
+                                needs_settle: false,
+                            })
+                    } else if self.log_file_len == prev_end {
+                        Some(crate::ops_checkpoint::ChainDigestState {
+                            needs_settle: false,
+                            ..state
+                        })
+                    } else {
+                        crate::ops_checkpoint::compute_chain_state(alg, &self.log)
+                    }
+                }
+                _ => crate::ops_checkpoint::compute_chain_state(alg, &self.log),
+            };
+            crate::ops_checkpoint::write_checkpoint(
+                repo,
+                &self.log,
+                &self.index,
+                self.chain_state.as_ref(),
+            );
             return Ok(true);
         }
 
@@ -151,7 +190,13 @@ impl OpIndex {
         self.index = index;
         self.hydrated.take();
         self.log_file_len = self.log.end_offset();
-        crate::ops_checkpoint::write_checkpoint(repo, &self.log, &self.index);
+        self.chain_state = crate::ops_checkpoint::compute_chain_state(alg, &self.log);
+        crate::ops_checkpoint::write_checkpoint(
+            repo,
+            &self.log,
+            &self.index,
+            self.chain_state.as_ref(),
+        );
         Ok(true)
     }
 }

@@ -6,7 +6,7 @@
 //! cleans up `.discarded-*` sidecars.
 
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::{LooseObjectStats, PackSummary};
+use pqvcs_kernel_store::{BatchPackConfig, LooseObjectStats, PackSummary};
 
 use crate::error::CliError;
 use crate::repo::{parse_size, Config, Repo};
@@ -28,6 +28,37 @@ pub(crate) struct AutoPackSummary {
     pub pack: Option<PackSummary>,
     /// Number of superseded loose object files removed.
     pub loose_removed: u64,
+}
+
+/// Minimum direct-to-pack object threshold used by `ord save` so very small
+/// `auto_pack_loose_objects` settings still let `maybe_auto_pack` combine
+/// pre-existing loose objects and the new save into one packfile.
+const MIN_SAVE_DIRECT_PACK_OBJECTS: u64 = 128;
+
+/// Minimum direct-to-pack byte threshold used by `ord save` (1 MiB).
+const MIN_SAVE_DIRECT_PACK_BYTES: u64 = 1024 * 1024;
+
+/// Resolves the [`BatchPackConfig`] for `ord save`'s [`FsStoreBatch`].
+///
+/// Honors `ORD_AUTO_PACK=0|false` and `(0, 0)` config thresholds by returning
+/// [`BatchPackConfig::DISABLED`].
+pub(crate) fn batch_pack_config(config: &Config) -> BatchPackConfig {
+    let (count_threshold, bytes_threshold) = effective_thresholds(config);
+    if count_threshold == 0 && bytes_threshold == 0 {
+        return BatchPackConfig::DISABLED;
+    }
+    BatchPackConfig {
+        object_threshold: if count_threshold > 0 {
+            count_threshold.max(MIN_SAVE_DIRECT_PACK_OBJECTS)
+        } else {
+            0
+        },
+        byte_threshold: if bytes_threshold > 0 {
+            bytes_threshold.max(MIN_SAVE_DIRECT_PACK_BYTES)
+        } else {
+            0
+        },
+    }
 }
 
 /// Effective `(loose_objects_threshold, loose_bytes_threshold)` resolved from

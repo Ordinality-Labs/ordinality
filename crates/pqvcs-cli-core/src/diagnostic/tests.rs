@@ -768,6 +768,14 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             CliError::Integrate("rebase conflict".to_owned()),
             true,
         ),
+        (
+            "RebaseExecFailed",
+            CliError::RebaseExecFailed {
+                command: "cargo test".to_owned(),
+                status: Some(1),
+            },
+            true,
+        ),
         ("Apply", CliError::Apply("corrupt patch".to_owned()), true),
         (
             "Editor",

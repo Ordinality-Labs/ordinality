@@ -335,6 +335,16 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord status' or 'ord log' to inspect repository state before retrying",
         ),
+        CliError::RebaseExecFailed { command, status } => {
+            let exit_status = status.map_or_else(|| "signal".to_owned(), |code| code.to_string());
+            CliDiagnostic::with_hint(
+                format!(
+                    "exec command failed (exit status {exit_status}): {}",
+                    escape(command.as_bytes())
+                ),
+                "fix the issue and run 'ord rebase --continue' or 'ord rebase --abort'",
+            )
+        }
         CliError::Apply(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "check the patch file and working-copy state with 'ord status', then retry",
@@ -543,11 +553,7 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
                 escape_path(path),
                 escape_controls(reason)
             ),
-            if path.file_name().and_then(|name| name.to_str()) == Some("bisect-state.json") {
-                "run 'ord doctor' to inspect repository health, 'ord verify --repair' to back up .ord and remove the damaged file, or 'ord bisect reset --force' to clear it directly"
-            } else {
-                "run 'ord doctor' to inspect repository health, or 'ord verify --repair --dry-run' and 'ord verify --repair' to rebuild damaged local metadata"
-            },
+            metadata_hint::corrupt_local_metadata_hint(path),
         ),
         CliError::Io { path, source } => CliDiagnostic::with_hint(
             format!("{}: {}", escape_path(path), format_io_summary(source)),
@@ -869,6 +875,7 @@ mod artifact;
 mod extra_tests;
 mod forge;
 mod helpers;
+mod metadata_hint;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
