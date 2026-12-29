@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CHART_DIR = ROOT / "deploy" / "helm" / "ordinality-appliance"
+README_FILE = CHART_DIR / "README.md"
 VALUES_FILE = CHART_DIR / "values.yaml"
 SECRETS_TEMPLATE = CHART_DIR / "templates" / "secrets.yaml"
 BOOTSTRAP_TEMPLATE = CHART_DIR / "templates" / "bootstrap-job.yaml"
@@ -32,6 +33,91 @@ def _require_helm(test_case: unittest.TestCase) -> str:
 
 def _split_yaml_docs(rendered: str) -> list[str]:
     return [doc.strip() for doc in re.split(r"(?m)^---\s*$", rendered) if doc.strip()]
+
+
+_YAML_KEY_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:\s*(.*))?$")
+_HELM_SET_KEY_RE = re.compile(
+    r"""--set(?:-(?:string|file|json))?\s+["']?([A-Za-z_][A-Za-z0-9_.-]*?)(?:\[\d+\])?="""
+)
+_INLINE_BACKTICK_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
+_BACKTICK_HELM_KEY_RE = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+)(?:=.*)?$"
+)
+_NON_HELM_DOTTED_SUFFIXES = frozenset(
+    {
+        "com",
+        "conf",
+        "der",
+        "dev",
+        "html",
+        "io",
+        "json",
+        "jsonl",
+        "local",
+        "md",
+        "net",
+        "ocp",
+        "org",
+        "pem",
+        "py",
+        "rs",
+        "sh",
+        "toml",
+        "txt",
+        "yaml",
+        "yml",
+    }
+)
+
+
+def _extract_yaml_value_paths(values_text: str) -> set[str]:
+    """Extract all dotted YAML key paths from values.yaml without third-party packages."""
+    paths: set[str] = set()
+    stack: list[tuple[int, str]] = []
+    block_scalar_indent: int | None = None
+    for raw_line in values_text.splitlines():
+        if not raw_line.strip():
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if block_scalar_indent is not None:
+            if indent > block_scalar_indent:
+                continue
+            block_scalar_indent = None
+        stripped = raw_line.lstrip(" ")
+        if stripped.startswith("#") or stripped.startswith("-"):
+            continue
+        match = _YAML_KEY_LINE_RE.match(stripped)
+        if not match:
+            continue
+        key = match.group(1)
+        rest = (match.group(2) or "").strip()
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        stack.append((indent, key))
+        paths.add(".".join(name for _, name in stack))
+        if rest.startswith(("|", ">")):
+            block_scalar_indent = indent
+    return paths
+
+
+def _extract_readme_helm_value_keys(readme_text: str, top_level_keys: set[str]) -> set[str]:
+    """Extract Helm value keys from --set* flags and backticked dotted paths in README.md."""
+    keys: set[str] = set()
+    for match in _HELM_SET_KEY_RE.finditer(readme_text):
+        keys.add(match.group(1))
+    for match in _INLINE_BACKTICK_RE.finditer(readme_text):
+        span = match.group(1).strip()
+        key_match = _BACKTICK_HELM_KEY_RE.match(span)
+        if not key_match:
+            continue
+        candidate = key_match.group(1)
+        parts = candidate.split(".")
+        if parts[0] not in top_level_keys:
+            continue
+        if parts[-1].lower() in _NON_HELM_DOTTED_SUFFIXES:
+            continue
+        keys.add(candidate)
+    return keys
 
 
 def _extract_block(text: str, header_line: str) -> str:
@@ -74,6 +160,47 @@ class ApplianceHelmChartTest(unittest.TestCase):
         postgres_text = POSTGRES_TEMPLATE.read_text(encoding="utf-8")
         self.assertIn(".Values.postgres.podSecurityContext", postgres_text)
         self.assertIn(".Values.postgres.containerSecurityContext", postgres_text)
+
+    def test_static_readme_value_keys_exist_in_values_yaml(self) -> None:
+        values_paths = _extract_yaml_value_paths(VALUES_FILE.read_text(encoding="utf-8"))
+        top_level_keys = {path for path in values_paths if "." not in path}
+        readme_text = README_FILE.read_text(encoding="utf-8")
+        referenced_keys = _extract_readme_helm_value_keys(readme_text, top_level_keys)
+
+        # Ensure key families documented in README.md are actually extracted and checked.
+        for expected in (
+            "admin.existingTokenSecret",
+            "audit.siemPush.existingAuthSecret",
+            "audit.siemPush.webhookUrl",
+            "license.existingSecret",
+            "license.inlineText",
+            "license.localEvaluationPilot",
+            "oidc.audience",
+            "oidc.issuer",
+            "oidc.jwksJson",
+            "postgres.password",
+            "service.endpoint",
+            "service.identity",
+        ):
+            self.assertIn(expected, referenced_keys)
+
+        unknown = sorted(referenced_keys - values_paths)
+        self.assertEqual(
+            unknown,
+            [],
+            f"deploy/helm/ordinality-appliance/README.md references unknown values.yaml keys: {unknown}",
+        )
+
+        # Verify the extractor flags nonexistent dotted keys and ignores filenames/hostnames.
+        sample_keys = _extract_readme_helm_value_keys(
+            "Configure `audit.siemPush.authHeaderSecret`, `license.txt`, `jwks.json`, "
+            "`appliance.internal.example.com`, and `--set license.bogusKey=1`.",
+            top_level_keys,
+        )
+        self.assertEqual(
+            sample_keys,
+            {"audit.siemPush.authHeaderSecret", "license.bogusKey"},
+        )
 
     def test_default_values_and_placeholder_password_fail_rendering(self) -> None:
         default_res = self._helm_template()
