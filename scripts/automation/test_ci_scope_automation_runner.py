@@ -536,6 +536,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -547,6 +548,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_storefront_audit",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -579,6 +581,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_preview_release",
                     "test_release_distribution",
                     "test_workflow_cache_keys",
+                    "test_workflow_defender_shell",
                 ],
             ),
             (
@@ -605,7 +608,11 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/install-ord.ps1"], ["test_file_size_ratchet", "test_install_ord", "test_release_distribution"]),
             (
                 [".github/workflows/sample.yml"],
-                ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
+                [
+                    "test_ci_scope_workflow_contracts",
+                    "test_workflow_cache_keys",
+                    "test_workflow_defender_shell",
+                ],
             ),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner", "test_file_size_ratchet"]),
             (
