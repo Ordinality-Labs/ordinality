@@ -17,6 +17,36 @@ fn sample_id() -> GitId {
     GitId::new(ObjectFormat::Sha1, &[0x11; 20]).unwrap()
 }
 
+fn files_test_config() -> crate::git::config::GitConfig {
+    crate::git::config::GitConfig {
+        autocrlf: crate::git::config::AutoCrlf::False,
+        eol: crate::git::config::Eol::Native,
+        symlinks: true,
+        ignorecase: false,
+        name: None,
+        email: None,
+        editor: None,
+        excludes_file: None,
+        attributes_file: None,
+        attributes_file_exists: false,
+        info_attributes_exists: false,
+        object_format: ObjectFormat::Sha1,
+        ref_storage: crate::git::config::RefStorage::Files,
+        sparse_checkout: false,
+        worktree: None,
+        bare: false,
+        hooks_path: None,
+        lfs_storage: None,
+        filters: BTreeMap::new(),
+        filter_required: std::collections::BTreeSet::new(),
+        non_deterministic_filters: std::collections::BTreeSet::new(),
+        partial_clone_remote: None,
+        branch_remotes: BTreeMap::new(),
+        branch_merges: BTreeMap::new(),
+        remote_fetches: BTreeMap::new(),
+    }
+}
+
 #[test]
 fn packed_df_conflict_checks_ancestors_descendants_and_prefix_edges() {
     let mut packed = BTreeMap::new();
@@ -279,4 +309,89 @@ fn packed_refs_loader_defers_parsing_on_ignorecase_loose_updates() {
         .has_ignorecase_packed_conflict(&[&update_main])
         .unwrap());
     assert_eq!(bad_loader.parse_calls, 0);
+}
+
+#[test]
+fn packed_refs_lock_contention_falls_back_and_cleans_up_locks_and_dirs() {
+    let dir = TestDir::new("files-txn-packed-lock-busy");
+    let work = dir.path();
+    let init = crate::git::binary::test_support::real_git(work, &["init", "-q", "-b", "main"]);
+    assert!(init.status.success(), "git init failed: {init:?}");
+    let git = crate::git::binary::Git::find(work).unwrap();
+    let cfg = files_test_config();
+    let id = sample_id();
+    let hex_id = format!("{}\n", hex::encode(id.bytes()));
+
+    let common_dir = git.common_dir();
+    fs::write(common_dir.join("refs/heads/main"), &hex_id).unwrap();
+    fs::write(common_dir.join("refs/heads/to-delete"), &hex_id).unwrap();
+
+    // Hold packed-refs.lock externally to simulate a concurrent git pack-refs.
+    let packed_lock_path = common_dir.join("packed-refs.lock");
+    fs::write(&packed_lock_path, b"held").unwrap();
+
+    let updates = [
+        super::RefUpdate {
+            name: b"refs/heads/nested-dir/child".to_vec(),
+            new: Some(id.clone()),
+            old: None,
+        },
+        super::RefUpdate {
+            name: b"refs/heads/to-delete".to_vec(),
+            new: None,
+            old: Some(id.clone()),
+        },
+    ];
+    let head = super::HeadUpdate {
+        old: pqvcs_kernel::git::HeadState::Attached(b"refs/heads/main".to_vec()),
+        new: pqvcs_kernel::git::HeadState::Attached(b"refs/heads/main".to_vec()),
+    };
+
+    let outcome =
+        super::try_apply_files_transaction(&cfg, &git, &updates, Some(&head), "ord: busy").unwrap();
+    assert!(matches!(outcome, super::FilesTxnOutcome::FallbackToGit));
+    assert!(packed_lock_path.is_file(), "external lock must stay intact");
+    assert!(!git.git_dir().join("HEAD.lock").exists());
+    assert!(!common_dir.join("refs/heads/to-delete.lock").exists());
+    assert!(!common_dir.join("refs/heads/nested-dir/child.lock").exists());
+    assert!(
+        !common_dir.join("refs/heads/nested-dir").exists(),
+        "empty parent dir created in Step 1 must be pruned on fallback"
+    );
+    assert!(common_dir.join("refs/heads/to-delete").is_file());
+}
+
+#[test]
+fn post_lock_packed_df_conflict_falls_back_and_prunes_created_dirs() {
+    let dir = TestDir::new("files-txn-packed-df-prune");
+    let work = dir.path();
+    let init = crate::git::binary::test_support::real_git(work, &["init", "-q", "-b", "main"]);
+    assert!(init.status.success(), "git init failed: {init:?}");
+    let git = crate::git::binary::Git::find(work).unwrap();
+    let cfg = files_test_config();
+    let id = sample_id();
+
+    let common_dir = git.common_dir();
+    fs::write(
+        common_dir.join("packed-refs"),
+        format!(
+            "# pack-refs with: peeled fully-peeled sorted \n{} refs/heads/foo\n",
+            hex::encode(id.bytes())
+        ),
+    )
+    .unwrap();
+
+    let updates = [super::RefUpdate {
+        name: b"refs/heads/foo/bar".to_vec(),
+        new: Some(id),
+        old: None,
+    }];
+    let outcome =
+        super::try_apply_files_transaction(&cfg, &git, &updates, None, "ord: df").unwrap();
+    assert!(matches!(outcome, super::FilesTxnOutcome::FallbackToGit));
+    assert!(!common_dir.join("refs/heads/foo/bar.lock").exists());
+    assert!(
+        !common_dir.join("refs/heads/foo").exists(),
+        "empty parent dir created in Step 1 must be pruned on packed D/F fallback"
+    );
 }
