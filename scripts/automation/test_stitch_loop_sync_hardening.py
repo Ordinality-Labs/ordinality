@@ -492,7 +492,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
             self.assertEqual(telemetry["references_resolved_pct"], 57.4)
 
     def test_workflow_supports_keyless_wif_spannercg_cli_fallback(self) -> None:
-        wf_text = (ROOT / ".github" / "workflows" / "stitch-loop-sync.yml").read_text(encoding="utf-8")
+        wf_text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "stitch-loop-sync.yml").read_text(encoding="utf-8")
         self.assertIn("google-github-actions/auth@", wf_text)
         self.assertIn("@google-cloud/spannercg@", wf_text)
         self.assertIn('status_source="cli"', wf_text)
