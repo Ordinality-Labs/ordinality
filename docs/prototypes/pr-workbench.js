@@ -140,9 +140,10 @@
           '</div>' +
         '</aside>' +
       '</div>' +
-      '<section class="card pr-output-strip" aria-label="Pull request CLI output">' +
+      '<section class="card pr-output-strip" id="pr-output-strip" aria-label="Pull request CLI output">' +
         '<div class="card-header"><h2 class="section-label">PR CLI OUTPUT</h2><span class="code-chip" id="pr-cli-output-cmd">ord pr view 1786</span></div>' +
         '<pre class="pr-output-pre wb-2d-scroll" id="pr-cli-output-pre" tabindex="0" role="region" aria-label="Pull request CLI output log"></pre>' +
+        '<div class="pr-output-toolbar-bar"><div class="pr-output-toolbar" role="group" aria-label="PR CLI output controls"><label class="sr-only" for="pr-cli-output-filter">Filter PR CLI output lines</label><input type="search" class="pr-output-filter-input" id="pr-cli-output-filter" placeholder="Filter lines..." autocomplete="off"><button type="button" class="btn btn-xs" id="pr-cli-output-copy-btn">Copy Output</button><button type="button" class="btn btn-xs" id="pr-cli-output-expand-btn" aria-expanded="false" aria-controls="pr-cli-output-pre">Expand</button></div><span class="pr-output-status mono" id="pr-cli-output-status" aria-live="polite"></span></div>' +
       '</section>';
   }
 
@@ -251,13 +252,14 @@
       return buildCreateCommand();
     }
 
+    var outputToolbar = null;
     function setOutput(cmd, payload, opts) {
       var o = opts || {};
       var outText = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
       state.lastOutput = '$ ' + cmd + '\n' + outText;
       var pre = document.getElementById('pr-cli-output-pre');
       var cmdBadge = document.getElementById('pr-cli-output-cmd');
-      if (pre) pre.textContent = state.lastOutput;
+      if (outputToolbar) outputToolbar.onNewOutput(); else if (pre) pre.textContent = state.lastOutput;
       if (cmdBadge) cmdBadge.textContent = cmd;
       if (!o.skipCliDrawer) logToCli('$ ' + cmd, outText);
     }
@@ -919,6 +921,7 @@
       var detail = (e && e.detail) || {};
       if (detail.repoId && detail.repoId !== state.repoId) setRepository(detail.repoId, { silent: true });
     });
+    outputToolbar = global.OrdPrWorkbenchCli && global.OrdPrWorkbenchCli.bindOutputToolbar ? global.OrdPrWorkbenchCli.bindOutputToolbar({ getLastOutput: function () { return state.lastOutput; }, announce: announce }) : null;
     commentsCtrl = global.OrdPrWorkbenchComments ? global.OrdPrWorkbenchComments.create({ getForge: getForge, getSelectedPr: getSelectedPr, forgeSuffix: forgeSuffix, setOutput: setOutput, preserveFocus: preserveFocus, announce: announce }) : null;
     if (global.OrdShellBus && global.OrdShellBus.store) {
       var onSyncGate = function () { renderLifecycleBar(getSelectedPr()); };
@@ -928,8 +931,7 @@
     renderAllPr(); renderInitialOutput();
     var cliRunner = global.OrdPrWorkbenchCli ? global.OrdPrWorkbenchCli.create({ getRepoData: getRepoData, getForge: getForge, getSelectedPr: getSelectedPr, getDefaultProof: getDefaultProof, relDiffPath: relDiffPath, setOutput: setOutput, renderAllPr: renderAllPr, announce: announce }) : null;
     global.OrdPrWorkbench = {
-      setRepo: setRepository,
-      setRepository: setRepository,
+      setRepo: setRepository, setRepository: setRepository,
       getRepository: function () { return state.repoId; },
       executeCommand: function (rawCmd) { if (cliRunner) cliRunner.executeCommand(rawCmd); },
       reset: function () { state = createState(global.ORD_PR_FIXTURES.defaultRepo); renderAllPr(); renderInitialOutput(); }
@@ -989,12 +991,6 @@
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function () {
-      initPrWorkbench();
-      initGitBridgeClonePull();
-    });
-  } else {
-    initPrWorkbench();
-    initGitBridgeClonePull();
-  }
+    document.addEventListener('DOMContentLoaded', function () { initPrWorkbench(); initGitBridgeClonePull(); });
+  } else { initPrWorkbench(); initGitBridgeClonePull(); }
 })(window);
