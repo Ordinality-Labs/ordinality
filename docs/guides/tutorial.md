@@ -106,8 +106,17 @@ $ ord undo
 ```
 
 Check `ord op log` to see that both the original operations and the undo
-operations remain in the signed operation log—nothing is silently erased. If
-you change your mind, `ord redo` replays the undone operation.
+operations remain in the signed operation log—nothing is silently erased. To
+replay the undone snapshot and then clean up `scratch.txt` again, run `ord redo`
+followed by `ord undo`:
+
+```console
+$ ord redo
+$ ord undo
+```
+
+The final `ord undo` removes `scratch.txt` again so your working copy stays
+clean for Step 4's `src/**` scope.
 
 ---
 
