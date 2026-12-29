@@ -27,7 +27,7 @@ use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope}
 use crate::control_plane::plane::Plane;
 use crate::control_plane::{
     bad, done, fixed, key, rb, rej, ru, store_err, wire_scope, ControlPlaneReadState,
-    ReadStateDelta, SUBJECT,
+    FencedOperationExecutor, ReadStateDelta, SUBJECT,
 };
 use crate::control_plane_audit::{
     replay_subject_audit_rows, AuditReplayError, ControlPlaneAuditState,
@@ -39,12 +39,14 @@ use crate::payload;
 ///
 /// Read and admission paths borrow an `Arc` clone of the latest immutable
 /// [`ControlPlaneReadSnapshot`] under a brief `RwLock` read guard and never
-/// wait on in-flight storage or custody I/O. Mutating operations serialize
-/// through `writer`, build the next snapshot in memory after durable commit,
-/// and atomically swap the published snapshot before returning.
+/// wait on in-flight storage or custody I/O. Transactional mutations run
+/// durable storage and custody I/O through the shared `transaction_executor`
+/// outside `writer`, acquiring `writer` only for brief in-memory preparation
+/// and atomic post-commit snapshot publication.
 pub struct ControlPlaneService<S> {
-    read_state: RwLock<ControlPlaneReadState>,
-    writer: Mutex<Plane<S>>,
+    pub(super) read_state: RwLock<ControlPlaneReadState>,
+    pub(super) writer: Mutex<Plane<S>>,
+    pub(super) transaction_executor: RwLock<Option<Arc<dyn FencedOperationExecutor + Send + Sync>>>,
 }
 
 impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
@@ -55,6 +57,7 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         Ok(Self {
             read_state: RwLock::new(read_state),
             writer: Mutex::new(plane),
+            transaction_executor: RwLock::new(None),
         })
     }
 
@@ -69,10 +72,11 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         Ok(Self {
             read_state: RwLock::new(read_state),
             writer: Mutex::new(plane),
+            transaction_executor: RwLock::new(None),
         })
     }
 
-    fn sync_read_state(&self, plane: &mut Plane<S>) -> Result<(), TransportError> {
+    pub(super) fn sync_read_state(&self, plane: &mut Plane<S>) -> Result<(), TransportError> {
         ControlPlaneReadState::sync_from_plane(&self.read_state, plane)
     }
 
@@ -84,13 +88,13 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
     /// durability boundary.
     pub fn install_transaction_coordinator<St, C>(
         &self,
-        mut transaction_store: St,
+        transaction_store: St,
         coverage: C,
         operations_audit: ControlPlaneOperationsAudit,
     ) -> Result<(), TransportError>
     where
-        St: FencedTransactionStore + HostedAuditReplay + Send + 'static,
-        C: TransactionCoverage + Send + 'static,
+        St: FencedTransactionStore + HostedAuditReplay + Send + Sync + 'static,
+        C: TransactionCoverage + Send + Sync + 'static,
     {
         let mut plane = self
             .writer
@@ -108,10 +112,13 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
                     AuditReplayError::Store(e) => store_err(e),
                     AuditReplayError::Validation(msg) => rej(format!("control-plane {msg}")),
                 })?;
-        plane.transaction_executor = Some(Box::new(TransactionCoordinator::new(
-            transaction_store,
-            coverage,
-        )));
+        let executor: Arc<dyn FencedOperationExecutor + Send + Sync> =
+            Arc::new(TransactionCoordinator::new(transaction_store, coverage));
+        plane.transaction_executor = Some(Arc::clone(&executor));
+        *self
+            .transaction_executor
+            .write()
+            .map_err(|_| rej("control-plane executor lock poisoned"))? = Some(executor);
         plane.operations_audit = Some(ControlPlaneAuditState {
             binding: operations_audit,
             chains: replayed.chains,
@@ -249,7 +256,8 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         identity: &str,
         request: HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
-        if Plane::<S>::durable_kind_for(&request, false)?.is_none() {
+        let durable_kind = Plane::<S>::durable_kind_for(&request, false)?;
+        if durable_kind.is_none() {
             let rs = self
                 .read_state
                 .read()
@@ -260,6 +268,13 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
             if !rs.state_dirty {
                 return rs.handle_read_only(identity, request);
             }
+        } else if let Some(executor) = self
+            .transaction_executor
+            .read()
+            .map_err(|_| rej("control-plane executor lock poisoned"))?
+            .clone()
+        {
+            return self.dispatch_transactional(&*executor, identity, request);
         }
         let mut plane = self
             .writer

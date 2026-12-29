@@ -11,8 +11,9 @@ use crate::client::{ClientError, OrdClient, ProcessHandle};
 use crate::model::{
     AbandonData, AgentListData, AgentShowData, BlameData, BranchCreateData, BranchDeleteData,
     BranchListData, DescribeData, DiffData, EvologData, FileListData, LogData, ProofShowData,
-    RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData, ResolveListData, RestoreData,
-    SaveData, SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData,
+    RebaseData, RedoOpData, RehearsePlanData, ResolveApplyData, ResolveListData, ResolveShowData,
+    RestoreData, SaveData, SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData,
+    VerifyData,
 };
 use crate::model_remote::{
     GitFetchData, GitPushData, GitSyncData, PrCheckoutData, PrChecksData, PrCommentsData,
@@ -38,6 +39,7 @@ pub enum CancelSlot {
     Blame,
     Evolog,
     Conflicts,
+    ConflictShow,
     Agents,
     AgentShow,
     Verify,
@@ -87,6 +89,9 @@ pub enum RequestKind {
         target: String,
     },
     Conflicts,
+    ConflictShow {
+        path: String,
+    },
     Agents,
     AgentShow {
         run_id: String,
@@ -249,6 +254,7 @@ impl RequestKind {
             Self::Blame { .. } => CancelSlot::Blame,
             Self::Evolog { .. } => CancelSlot::Evolog,
             Self::Conflicts => CancelSlot::Conflicts,
+            Self::ConflictShow { .. } => CancelSlot::ConflictShow,
             Self::Agents => CancelSlot::Agents,
             Self::AgentShow { .. } => CancelSlot::AgentShow,
             Self::Verify => CancelSlot::Verify,
@@ -323,6 +329,7 @@ pub enum WorkerPayload {
         result: Result<EvologData, ClientError>,
     },
     Conflicts(Result<ResolveListData, ClientError>),
+    ConflictShow(Result<ResolveShowData, ClientError>),
     Agents(Result<AgentListData, ClientError>),
     AgentShow(Result<AgentShowData, ClientError>),
     Verify(Result<VerifyData, ClientError>),
