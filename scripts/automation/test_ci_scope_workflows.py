@@ -395,6 +395,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             m8_lab_lines,
         )
 
+        prototype_audit_lines = auto_step_lines("Audit prototype content and CLI syntax")
+        self.assertIn(
+            "if: needs.scope.outputs.linux_rust != 'true' && (needs.scope.outputs.prototype_browser == 'true' || needs.scope.outputs.docs_static == 'true' || needs.scope.outputs.conformance_static == 'true')",
+            prototype_audit_lines,
+        )
+        self.assertIn("python3 docs/prototypes/prototype_audit.py", prototype_audit_lines)
+        self.assertIn("python3 -m unittest docs/prototypes/test_prototype_audit.py", prototype_audit_lines)
+
         review_lines = auto_step_lines("Check M4 review risks")
         self.assertIn(
             "if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'",
@@ -608,7 +616,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn('echo "::add-mask::$key"', sign_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_body)
         self.assertIn('"$pqvcs_sign_bin" keygen --profile default --out "$keygen_file"', sign_body)
-        self.assertIn("PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign", sign_body)
+        self.assertIn("PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release/pqvcs-sign", sign_body)
         self.assertIn("bash scripts/onramp-action-test.sh default", sign_body)
         self.assertIn("bash scripts/onramp-action-test.sh strict", sign_body)
         self.assertNotIn("cargo run", sign_body)
@@ -847,11 +855,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "actions/cache/save@",
         ):
             self.assertIn(snippet, appliance_body)
-        for forbidden in (
-            "docker/setup-buildx-action",
-            "docker/build-push-action",
-            "type=gha",
-        ):
+        for forbidden in ("docker/setup-buildx-action", "docker/build-push-action", "type=gha"):
             self.assertNotIn(forbidden, appliance_body)
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
