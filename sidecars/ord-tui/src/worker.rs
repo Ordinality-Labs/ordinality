@@ -12,6 +12,11 @@ use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
     ProofShowData, RehearsePlanData, ResolveListData, StatusData, UndoPlanData, VerifyData,
 };
+use crate::model_remote::{
+    GitFetchData, GitPushData, GitSyncData, PrCheckoutData, PrChecksData, PrCommentsData,
+    PrCreateData, PrListData, PrReadinessData, PrReadyData, PrStackStatusData, PrStatusData,
+    PrSyncData, PrViewData, PullData,
+};
 
 /// Number of background worker threads executing `ord --json` subprocesses concurrently.
 /// Four threads allow `Tab::ProofAndWaves` (`verify`, `proof_show`, `rehearse_plan`) to run
@@ -38,6 +43,15 @@ pub enum CancelSlot {
     RehearsePlan,
     UndoDryRun,
     UndoConfirm,
+    RemoteSync,
+    PrStatus,
+    PrStackStatus,
+    PrList,
+    PrDetail,
+    PrChecks,
+    PrComments,
+    PrCheck,
+    PrAction,
 }
 
 /// Kind of `ord --json` query or action to execute on the background worker pool.
@@ -76,6 +90,55 @@ pub enum RequestKind {
     UndoConfirm {
         run_id: String,
     },
+    GitFetch {
+        prune: bool,
+    },
+    Pull {
+        stack: bool,
+        dry_run: bool,
+    },
+    GitPush {
+        dry_run: bool,
+        force_with_lease: bool,
+    },
+    GitSync,
+    PrStatus,
+    PrStackStatus,
+    PrList {
+        state: String,
+        limit: usize,
+    },
+    PrView {
+        number: u64,
+    },
+    PrChecks {
+        number: u64,
+    },
+    PrComments {
+        number: u64,
+    },
+    PrCheck {
+        stack: bool,
+    },
+    PrCreate {
+        title: Option<String>,
+        stack: bool,
+        draft: bool,
+        push: bool,
+        dry_run: bool,
+    },
+    PrSync {
+        dry_run: bool,
+    },
+    PrCheckout {
+        number: u64,
+        dry_run: bool,
+    },
+    PrReady {
+        number: u64,
+        undo: bool,
+        dry_run: bool,
+    },
 }
 
 impl RequestKind {
@@ -96,6 +159,20 @@ impl RequestKind {
             Self::RehearsePlan => CancelSlot::RehearsePlan,
             Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
             Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
+            Self::GitFetch { .. } | Self::Pull { .. } | Self::GitPush { .. } | Self::GitSync => {
+                CancelSlot::RemoteSync
+            }
+            Self::PrStatus => CancelSlot::PrStatus,
+            Self::PrStackStatus => CancelSlot::PrStackStatus,
+            Self::PrList { .. } => CancelSlot::PrList,
+            Self::PrView { .. } => CancelSlot::PrDetail,
+            Self::PrChecks { .. } => CancelSlot::PrChecks,
+            Self::PrComments { .. } => CancelSlot::PrComments,
+            Self::PrCheck { .. } => CancelSlot::PrCheck,
+            Self::PrCreate { .. }
+            | Self::PrSync { .. }
+            | Self::PrCheckout { .. }
+            | Self::PrReady { .. } => CancelSlot::PrAction,
         }
     }
 }
@@ -135,6 +212,48 @@ pub enum WorkerPayload {
     UndoConfirm {
         run_id: String,
         result: Result<UndoPlanData, ClientError>,
+    },
+    GitFetch(Result<GitFetchData, ClientError>),
+    Pull {
+        stack: bool,
+        dry_run: bool,
+        result: Result<PullData, ClientError>,
+    },
+    GitPush {
+        dry_run: bool,
+        force_with_lease: bool,
+        result: Result<GitPushData, ClientError>,
+    },
+    GitSync(Result<GitSyncData, ClientError>),
+    PrStatus(Result<PrStatusData, ClientError>),
+    PrStackStatus(Result<PrStackStatusData, ClientError>),
+    PrList(Result<PrListData, ClientError>),
+    PrView(Result<PrViewData, ClientError>),
+    PrChecks(Result<PrChecksData, ClientError>),
+    PrComments(Result<PrCommentsData, ClientError>),
+    PrCheck(Result<PrReadinessData, ClientError>),
+    PrCreate {
+        title: Option<String>,
+        stack: bool,
+        draft: bool,
+        push: bool,
+        dry_run: bool,
+        result: Result<PrCreateData, ClientError>,
+    },
+    PrSync {
+        dry_run: bool,
+        result: Result<PrSyncData, ClientError>,
+    },
+    PrCheckout {
+        number: u64,
+        dry_run: bool,
+        result: Result<PrCheckoutData, ClientError>,
+    },
+    PrReady {
+        number: u64,
+        undo: bool,
+        dry_run: bool,
+        result: Result<PrReadyData, ClientError>,
     },
     /// Request was superseded or cancelled before completing.
     Skipped,
@@ -417,6 +536,106 @@ fn execute_request(
             client.undo_run_confirm_cancellable(run_id, handle),
             |result| WorkerPayload::UndoConfirm {
                 run_id: run_id.clone(),
+                result,
+            },
+        ),
+        RequestKind::GitFetch { prune } => map_cancelled(
+            client.git_fetch_cancellable(*prune, handle),
+            WorkerPayload::GitFetch,
+        ),
+        RequestKind::Pull { stack, dry_run } => map_cancelled(
+            client.pull_cancellable(*stack, *dry_run, handle),
+            |result| WorkerPayload::Pull {
+                stack: *stack,
+                dry_run: *dry_run,
+                result,
+            },
+        ),
+        RequestKind::GitPush {
+            dry_run,
+            force_with_lease,
+        } => map_cancelled(
+            client.git_push_cancellable(*dry_run, *force_with_lease, handle),
+            |result| WorkerPayload::GitPush {
+                dry_run: *dry_run,
+                force_with_lease: *force_with_lease,
+                result,
+            },
+        ),
+        RequestKind::GitSync => {
+            map_cancelled(client.git_sync_cancellable(handle), WorkerPayload::GitSync)
+        }
+        RequestKind::PrStatus => map_cancelled(
+            client.pr_status_cancellable(handle),
+            WorkerPayload::PrStatus,
+        ),
+        RequestKind::PrStackStatus => map_cancelled(
+            client.pr_stack_status_cancellable(handle),
+            WorkerPayload::PrStackStatus,
+        ),
+        RequestKind::PrList { state, limit } => map_cancelled(
+            client.pr_list_cancellable(state, *limit, handle),
+            WorkerPayload::PrList,
+        ),
+        RequestKind::PrView { number } => map_cancelled(
+            client.pr_view_cancellable(*number, handle),
+            WorkerPayload::PrView,
+        ),
+        RequestKind::PrChecks { number } => map_cancelled(
+            client.pr_checks_cancellable(*number, handle),
+            WorkerPayload::PrChecks,
+        ),
+        RequestKind::PrComments { number } => map_cancelled(
+            client.pr_comments_cancellable(*number, handle),
+            WorkerPayload::PrComments,
+        ),
+        RequestKind::PrCheck { stack } => map_cancelled(
+            client.pr_check_cancellable(*stack, handle),
+            WorkerPayload::PrCheck,
+        ),
+        RequestKind::PrCreate {
+            title,
+            stack,
+            draft,
+            push,
+            dry_run,
+        } => map_cancelled(
+            client.pr_create_cancellable(title.as_deref(), *stack, *draft, *push, *dry_run, handle),
+            |result| WorkerPayload::PrCreate {
+                title: title.clone(),
+                stack: *stack,
+                draft: *draft,
+                push: *push,
+                dry_run: *dry_run,
+                result,
+            },
+        ),
+        RequestKind::PrSync { dry_run } => {
+            map_cancelled(client.pr_sync_cancellable(*dry_run, handle), |result| {
+                WorkerPayload::PrSync {
+                    dry_run: *dry_run,
+                    result,
+                }
+            })
+        }
+        RequestKind::PrCheckout { number, dry_run } => map_cancelled(
+            client.pr_checkout_cancellable(*number, *dry_run, handle),
+            |result| WorkerPayload::PrCheckout {
+                number: *number,
+                dry_run: *dry_run,
+                result,
+            },
+        ),
+        RequestKind::PrReady {
+            number,
+            undo,
+            dry_run,
+        } => map_cancelled(
+            client.pr_ready_cancellable(*number, *undo, *dry_run, handle),
+            |result| WorkerPayload::PrReady {
+                number: *number,
+                undo: *undo,
+                dry_run: *dry_run,
                 result,
             },
         ),

@@ -665,6 +665,9 @@ impl App {
                 }
                 self.preview_rebase(revision, trimmed);
             }
+            PromptAction::PrCreateTitle { stack, draft } => {
+                self.handle_pr_create_title_submit(trimmed, stack, draft);
+            }
         }
     }
 
@@ -761,6 +764,11 @@ impl App {
                     }
                     Err(err) => self.set_active_error(&err),
                 }
+            }
+            action @ (PickerAction::PullMode
+            | PickerAction::PushMode
+            | PickerAction::PrCreateMode) => {
+                self.handle_remote_picker_submit(action, item.value);
             }
         }
     }
@@ -915,6 +923,14 @@ impl App {
                     }
                     Err(err) => self.set_active_error(&err),
                 }
+            }
+            action @ (ConfirmAction::Pull { .. }
+            | ConfirmAction::GitPush { .. }
+            | ConfirmAction::PrSync
+            | ConfirmAction::PrCreate { .. }
+            | ConfirmAction::PrCheckout { .. }
+            | ConfirmAction::PrReady { .. }) => {
+                self.execute_remote_confirm(action);
             }
         }
     }
