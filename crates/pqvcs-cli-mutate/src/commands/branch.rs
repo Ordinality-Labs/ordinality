@@ -1,12 +1,14 @@
-//! `ord branch {list, set, delete}`: local named branches stored in `View`
-//! and synced with colocated Git `refs/heads/*`.
+//! `ord branch {list, create, set, rename, track, untrack, delete}`: local
+//! named branches stored in `View` and synced with colocated Git `refs/heads/*`.
+
+mod manage;
 
 use std::collections::{hash_map::Entry, HashMap};
 use std::fmt::Write as _;
 
 use clap::{Args, Subcommand};
 use pqvcs_cli_git::git::remotes::{
-    has_configured_branch_upstream, observe_all_upstreams, BranchUpstream,
+    has_configured_branch_upstream, observe_all_upstreams, set_branch_upstream, BranchUpstream,
 };
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -49,6 +51,12 @@ pub enum BranchCommand {
     Create(BranchCreateArgs),
     /// Create or move a local branch pointing to a saved revision.
     Set(BranchSetArgs),
+    /// Rename a local branch (defaults to the active branch when `<old>` is omitted).
+    Rename(BranchRenameArgs),
+    /// Configure upstream tracking for a local branch in colocated `.git/config`.
+    Track(BranchTrackArgs),
+    /// Clear upstream tracking for a local branch in colocated `.git/config`.
+    Untrack(BranchUntrackArgs),
     /// Delete a local branch from the current view.
     Delete(BranchDeleteArgs),
 }
@@ -69,6 +77,9 @@ pub struct BranchCreateArgs {
     /// Target revision (defaults to `@-`).
     #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
+    /// Configure upstream tracking for the new branch (e.g. `origin/main`).
+    #[arg(long, value_name = "UPSTREAM")]
+    pub track: Option<String>,
 }
 
 /// Arguments of `ord branch set`.
@@ -82,6 +93,36 @@ pub struct BranchSetArgs {
     /// Move an existing branch with the same name.
     #[arg(short = 'f', long)]
     pub force: bool,
+}
+
+/// Arguments of `ord branch rename`.
+#[derive(Debug, Args)]
+pub struct BranchRenameArgs {
+    /// Existing branch name to rename (omit to rename the currently active branch), or new branch name when only one argument is given.
+    #[arg(value_name = "OLD_OR_NEW")]
+    pub first: String,
+    /// New branch name (when renaming a named branch).
+    #[arg(value_name = "NEW")]
+    pub second: Option<String>,
+    /// Overwrite an existing target branch or rename a branch checked out in another workspace.
+    #[arg(short = 'f', long)]
+    pub force: bool,
+}
+
+/// Arguments of `ord branch track`.
+#[derive(Debug, Args)]
+pub struct BranchTrackArgs {
+    /// Upstream ref to track (e.g. `origin/main` or `refs/remotes/origin/main`).
+    pub upstream: String,
+    /// Local branch to configure (defaults to the currently active branch).
+    pub branch: Option<String>,
+}
+
+/// Arguments of `ord branch untrack`.
+#[derive(Debug, Args)]
+pub struct BranchUntrackArgs {
+    /// Local branch whose upstream tracking to clear (defaults to the currently active branch).
+    pub branch: Option<String>,
 }
 
 /// Arguments of `ord branch delete`.
@@ -103,6 +144,7 @@ pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
             &create_args.name,
             create_args.revision.as_deref(),
             false,
+            create_args.track.as_deref(),
             "branch create",
             ctx,
         ),
@@ -110,9 +152,13 @@ pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
             &set_args.name,
             set_args.revision.as_deref(),
             set_args.force,
+            None,
             "branch set",
             ctx,
         ),
+        Some(BranchCommand::Rename(rename_args)) => manage::rename(rename_args, ctx),
+        Some(BranchCommand::Track(track_args)) => manage::track(track_args, ctx),
+        Some(BranchCommand::Untrack(untrack_args)) => manage::untrack(untrack_args, ctx),
         Some(BranchCommand::Delete(del_args)) => delete(del_args, ctx),
     }
 }
@@ -132,6 +178,20 @@ pub(crate) fn find_branch_conflict<'a>(
 ) -> Option<&'a [u8]> {
     branches
         .iter()
+        .find(|(existing, _)| branch_path_collides(existing.as_slice(), candidate))
+        .map(|(existing, _)| existing.as_slice())
+}
+
+/// Finds an existing branch in `branches` (excluding `exclude`) whose name has
+/// a path-prefix collision with `candidate`.
+pub(crate) fn find_branch_conflict_excluding<'a>(
+    branches: &'a [(Vec<u8>, ObjectId)],
+    candidate: &[u8],
+    exclude: &[u8],
+) -> Option<&'a [u8]> {
+    branches
+        .iter()
+        .filter(|(existing, _)| existing.as_slice() != exclude)
         .find(|(existing, _)| branch_path_collides(existing.as_slice(), candidate))
         .map(|(existing, _)| existing.as_slice())
 }
@@ -383,12 +443,21 @@ fn set_branch(
     name: &str,
     revision: Option<&str>,
     force: bool,
+    track: Option<&str>,
     json_cmd: &'static str,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     validate_branch_name(name)?;
 
     let repo = ctx.open_repo(LockMode::Write)?;
+    let resolved_track = match track {
+        Some(upstream) => Some(manage::validate_colocated_track(
+            &repo,
+            upstream,
+            "use '--track'",
+        )?),
+        None => None,
+    };
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
@@ -451,30 +520,36 @@ fn set_branch(
 
     let name_bytes = name.as_bytes();
     let created = previous.is_none();
+    let tracked_display = resolved_track.as_ref().map(|(_, up)| up.display.as_str());
     let output = if ctx.is_json() {
-        json::success(
-            json_cmd,
-            Json::Object(vec![
-                ("name", Json::text(escape(name_bytes))),
-                ("revision", Json::text(format_object_id(&target))),
-                ("change_id", Json::text(target_change.id.render())),
-                ("created", Json::Bool(created)),
-                (
-                    "previous_revision",
-                    previous
-                        .as_ref()
-                        .map_or(Json::Null, |id| Json::text(format_object_id(id))),
-                ),
-                ("op_id", Json::text(format_object_id(&op))),
-            ]),
-        )
+        let mut fields = vec![
+            ("name", Json::text(escape(name_bytes))),
+            ("revision", Json::text(format_object_id(&target))),
+            ("change_id", Json::text(target_change.id.render())),
+            ("created", Json::Bool(created)),
+            (
+                "previous_revision",
+                previous
+                    .as_ref()
+                    .map_or(Json::Null, |id| Json::text(format_object_id(id))),
+            ),
+            ("op_id", Json::text(format_object_id(&op))),
+        ];
+        if let Some(up) = tracked_display {
+            fields.push(("upstream", Json::text(up)));
+        }
+        json::success(json_cmd, Json::Object(fields))
     } else {
         let style = ctx.presentation().style();
         let verb = if created { "created" } else { "moved" };
         let change_id = target_change.id.render();
         let rev_hex = hex::encode(target.digest());
+        let suffix = match tracked_display {
+            Some(up) => format!(", tracking {up}"),
+            None => String::new(),
+        };
         format!(
-            "{} branch {} -> {} {}\n",
+            "{} branch {} -> {} {}{suffix}\n",
             style.ok(verb),
             style.branch_badge(&escape(name_bytes)),
             style.format_unique_prefix(
@@ -492,6 +567,9 @@ fn set_branch(
 
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         .and_then(|()| {
+            if let Some((git, resolved)) = &resolved_track {
+                set_branch_upstream(git, name, resolved)?;
+            }
             if ctx.is_json() {
                 write_stdout(ctx, &output)
             } else {
