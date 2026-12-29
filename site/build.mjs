@@ -34,8 +34,7 @@ function renderPage(path, id, title, description) {
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
   const bodyClass = id === '404' ? 'not-found' : id;
   const parts = { id: bodyClass, nav, title, description, path, origin, repo, docs,
-    main: read(`${id}.html`).replaceAll('{{repo}}', repo).replaceAll('{{docs}}', docs),
-    art: id === 'home' ? '<script defer src="/assets/limit.js"></script>' : '' };
+    main: read(`${id}.html`).replaceAll('{{repo}}', repo).replaceAll('{{docs}}', docs) };
   return layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 }
 for (const [path, id, title, description] of pages) {
@@ -52,9 +51,9 @@ add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${pages.map(([path]) => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
 </urlset>`);
+add('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'));
 add('/assets/site.css', 'text/css', read('site.css'));
 add('/assets/site.js', 'text/javascript', read('site.js'));
-add('/assets/limit.js', 'text/javascript', read('limit.js'));
 add('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'));
 add('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')));
 

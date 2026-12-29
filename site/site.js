@@ -1,21 +1,4 @@
 const byId = id => document.getElementById(id);
-const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-
-function syncMotion() {
-  document.body.classList.toggle('moving', !reduced.matches);
-  if (reduced.matches) document.getAnimations().forEach(animation => animation.cancel());
-  document.dispatchEvent(new Event('motionchange'));
-}
-reduced.addEventListener('change', syncMotion);
-syncMotion();
-
-function reveal(element) {
-  if (!document.body.classList.contains('moving')) return;
-  element.animate([
-    { opacity: .25, transform: 'translateY(10px)' },
-    { opacity: 1, transform: 'translateY(0)' }
-  ], { duration: 420, easing: 'cubic-bezier(.2,.7,.2,1)' });
-}
 
 function selector(container, select) {
   const group = document.querySelector(container);
@@ -79,10 +62,9 @@ if (byId('commands')) {
 
   const groups = document.querySelectorAll('.commands > div');
   const commands = [...document.querySelectorAll('.commands button')];
-  const choose = selector('.commands', (_, button, initial) => {
+  const choose = selector('.commands', (_, button) => {
     byId('example').textContent = button.dataset.example;
     byId('note').textContent = button.dataset.note;
-    if (!initial) reveal(byId('note'));
   });
   selector('.families', (index, _, initial) => {
     groups.forEach((group, i) => group.hidden = i !== index);

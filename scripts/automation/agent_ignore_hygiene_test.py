@@ -87,7 +87,6 @@ SITE_SEARCHABLE_SOURCE_PATHS: tuple[str, ...] = (
     "site/build.mjs",
     "site/handler.mjs",
     "site/site.js",
-    "site/limit.js",
     "site/site.css",
     "site/home.html",
     "site/docs.html",
