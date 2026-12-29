@@ -137,7 +137,7 @@
     "crates/pqvcs-cli/tests/integration/cli_resolve.rs": 2557,
     "crates/pqvcs-cli/tests/integration/git_commands.rs": 1271,
     "crates/pqvcs-cli/tests/integration/m8_evidence.rs": 1044,
-    "crates/pqvcs-cli/tests/integration/proof_verify.rs": 1214,
+    "crates/pqvcs-cli/tests/integration/proof_verify.rs": 1201,
     "crates/pqvcs-cli/tests/integration/prop_git_export.rs": 1088,
     "crates/pqvcs-cli/tests/integration/prop_git_import.rs": 1245,
     "crates/pqvcs-cli/tests/integration/undo_run.rs": 1404,
