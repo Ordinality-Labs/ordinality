@@ -730,7 +730,7 @@ pub(crate) fn probe_postgres(
             "postgres.rootCertificatePem",
         )?);
     }
-    let mut store = PgHostedStore::new(config, scope)
+    let store = PgHostedStore::new(config, scope)
         .map_err(|_| "ERR_M8_ADAPTER_CONFIG: invalid PostgreSQL hosted scope".to_owned())?;
     let endpoint_observation = store.probe_tls_endpoint().map_err(|error| {
         format!("ERR_M8_ADAPTER_CASE: PostgreSQL TLS endpoint probe failed: {error}")
@@ -805,7 +805,7 @@ pub(crate) fn topology_refs(case: &Value) -> Result<Vec<String>, String> {
 pub(crate) struct AllowCoverage;
 
 impl TransactionCoverage for AllowCoverage {
-    fn covers_commit(&mut self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
+    fn covers_commit(&self, _commit: &FencedCommitReceipt) -> Result<bool, StorageFailure> {
         Ok(true)
     }
 }
