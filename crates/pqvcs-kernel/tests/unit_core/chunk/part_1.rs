@@ -653,6 +653,7 @@ fn streaming_readers_detect_corrupted_chunks_and_bad_manifests() {
     ));
 
     let mut reader = open_file(&corrupt, &id).unwrap();
+    assert!(reader.next_chunk().unwrap().is_some());
     assert!(matches!(
         reader.next_chunk(),
         Err(KernelError::Integrity(ref bad)) if *bad == second_chunk_id

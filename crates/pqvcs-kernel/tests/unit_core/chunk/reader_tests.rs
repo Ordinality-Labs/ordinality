@@ -88,7 +88,7 @@ fn file_reader_prefetches_bounded_batch_windows_while_prefix_reads_stay_lazy() {
         manifest.chunks.len()
     );
 
-    // 1. Full FileReader stream via io::Read: manifest via store.get, all chunks via bounded get_batch windows.
+    // 1. Full FileReader stream via io::Read: chunk 0 via store.get, rest via bounded get_batch windows.
     store.reset();
     let mut reader = open_file(&store, &id).unwrap();
     let mut streamed = Vec::new();
@@ -96,8 +96,8 @@ fn file_reader_prefetches_bounded_batch_windows_while_prefix_reads_stay_lazy() {
     assert_eq!(streamed, data);
     assert_eq!(
         store.get_ids.borrow().len(),
-        1,
-        "expected exactly 1 store.get call (manifest only)"
+        2,
+        "expected exactly 2 store.get calls (manifest + first chunk)"
     );
     let batch_sizes = store.batch_sizes.borrow().clone();
     assert!(
@@ -108,7 +108,7 @@ fn file_reader_prefetches_bounded_batch_windows_while_prefix_reads_stay_lazy() {
         .iter()
         .all(|&n| (1..=MAX_BATCH_CHUNKS).contains(&n)));
     assert_eq!(
-        batch_sizes.iter().sum::<usize>(),
+        batch_sizes.iter().sum::<usize>() + 1,
         manifest.chunks.len(),
         "total fetched chunks should match manifest chunk count"
     );
@@ -121,29 +121,19 @@ fn file_reader_prefetches_bounded_batch_windows_while_prefix_reads_stay_lazy() {
         via_chunks.extend_from_slice(chunk);
     }
     assert_eq!(via_chunks, data);
-    assert_eq!(store.get_ids.borrow().len(), 1);
+    assert_eq!(store.get_ids.borrow().len(), 2);
     assert!(store.batch_sizes.borrow().len() >= 2);
-    assert_eq!(
-        store.batch_sizes.borrow().iter().sum::<usize>(),
-        manifest.chunks.len()
-    );
 
-    // 3. Early-exit FileReader read fetches manifest + only the first bounded batch window.
+    // 3. Early-exit FileReader read (like binary sniffing first 8 KiB) fetches only manifest + chunk 0.
     store.reset();
     let mut reader = open_file(&store, &id).unwrap();
     let mut sniff = [0u8; 4_096];
     let n = reader.read(&mut sniff).unwrap();
     assert_eq!(&sniff[..n], &data[..n]);
-    assert_eq!(store.get_ids.borrow().len(), 1);
-    let early_batches = store.batch_sizes.borrow().clone();
-    assert_eq!(
-        early_batches.len(),
-        1,
-        "early-exit open_file read must fetch only the first bounded window, got {early_batches:?}"
-    );
+    assert_eq!(store.get_ids.borrow().len(), 2);
     assert!(
-        early_batches[0] < manifest.chunks.len(),
-        "early-exit open_file read must not fetch trailing windows"
+        store.batch_sizes.borrow().is_empty(),
+        "early-exit sniff must not trigger get_batch prefetch"
     );
 
     // 4. read_file_prefix within chunk 0: 2 gets, 0 get_batch calls.

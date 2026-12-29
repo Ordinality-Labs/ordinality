@@ -113,10 +113,7 @@ impl FileReader<'_> {
                 };
                 let encoded = if let Some(cached) = prefetched.pop_front() {
                     cached
-                } else if *next_chunk == 0
-                    && (manifest.chunks.len() == 1
-                        || prefix_limit.is_some_and(|limit| *expected_len >= limit))
-                {
+                } else if *next_chunk == 0 {
                     store.get(chunk_id)?
                 } else {
                     let remaining = manifest.chunks.get(*next_chunk..).unwrap_or_default();
