@@ -950,17 +950,13 @@ class StitchSnapshotTest(unittest.TestCase):
     def test_validate_spannercg_block_checks_ready_status_and_commit_sha(self) -> None:
         base = _sample_spannercg()
         sha = "a" * 40
-        self.assertEqual(
-            stitch_snapshot.validate_spannercg_block(
-                {**base, "commit_sha": sha}, expected_commit_sha=sha
-            ),
-            [],
-        )
-
-        mismatch_errors = stitch_snapshot.validate_spannercg_block(
-            {**base, "commit_sha": "b" * 40}, expected_commit_sha=sha
-        )
-        self.assertTrue(any("commit_sha mismatch" in e for e in mismatch_errors), mismatch_errors)
+        for field in ("commit_sha", "indexed_commit_sha"):
+            self.assertEqual(stitch_snapshot.validate_spannercg_block({**base, field: sha}, expected_commit_sha=sha), [])
+            mismatch = stitch_snapshot.validate_spannercg_block({**base, field: "b" * 40}, expected_commit_sha=sha)
+            self.assertTrue(any(f"{field} mismatch" in e for e in mismatch), mismatch)
+            for blank in ("", "   ", None):
+                blank_err = stitch_snapshot.validate_spannercg_block({**base, field: blank}, expected_commit_sha=sha)
+                self.assertTrue(any(f"{field} must be a non-empty string" in e for e in blank_err), blank_err)
 
         for status in ("stale", "indexing", "pending", "queued"):
             status_errors = stitch_snapshot.validate_spannercg_block({**base, "status": status})
