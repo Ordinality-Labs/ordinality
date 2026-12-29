@@ -3,7 +3,7 @@
 # agent.profile.<name>.* guardrails, out-of-scope refusal with zero Git
 # mutations, offline .ocp proof verification, and one-command ord undo --run.
 #
-# Operates exclusively in a temporary directory with a disposable PQVCS_KEY_DIR
+# Operates exclusively in a temporary directory with a disposable ORD_KEY_DIR
 # and never mutates the caller's repository or real key store.
 set -euo pipefail
 
@@ -98,10 +98,11 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 export HOME="$TMP_ROOT/home"
 export XDG_CONFIG_HOME="$TMP_ROOT/xdg-config"
 export XDG_DATA_HOME="$TMP_ROOT/xdg-data"
-export PQVCS_KEY_DIR="$TMP_ROOT/ord-keys"
+export ORD_KEY_DIR="$TMP_ROOT/ord-keys"
+unset PQVCS_KEY_DIR ORD_CONFIG_HOME
 export ORD="$ORD_BIN"
-mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$PQVCS_KEY_DIR" "$TMP_ROOT/repo"
-chmod 700 "$PQVCS_KEY_DIR"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$ORD_KEY_DIR" "$TMP_ROOT/repo"
+chmod 700 "$ORD_KEY_DIR"
 
 echo "==> Using ord binary: $ORD"
 echo "==> Disposable workspace: $TMP_ROOT"

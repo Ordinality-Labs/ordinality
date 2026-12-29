@@ -26,7 +26,6 @@ use super::input::EntryLookup;
 use super::meta::{
     list_dir_with_handle, probe_entry_meta, DirEntryKind, DirListing, EntryMeta, LazyPath,
 };
-use super::old_tree::OldTree;
 use super::paths::{ancestors, store_blob, under};
 use super::{Scan, ScopeMatch};
 
@@ -748,15 +747,32 @@ impl<'a> Scan<'a> {
     }
 
     /// Step 4, and the paths kept in step 3.
-    pub(super) fn add_back(&mut self, opaque: &[Vec<u8>]) {
+    ///
+    /// Returns `true` when any restored non-directory kept entry did not have a
+    /// matching record in `old_state.records`.
+    pub(super) fn add_back(&mut self, opaque: &[Vec<u8>]) -> bool {
         let old = self.input.old;
         let old_state = self.input.old_state;
+        let mut kept_missing_record = false;
         for prefix in std::mem::take(&mut self.kept) {
-            if let OldTree::Flattened(flat) = old {
-                for (k, e) in flat.iter_under(&prefix) {
-                    self.put_entry(k.to_vec(), e.clone());
+            old.for_each_under(&prefix, |k, kind, target| {
+                let recorded_by_opaque = kind == EntryKind::Submodule
+                    && (!self.has_path_scope() || self.in_path_scope(k));
+                if kind != EntryKind::Directory
+                    && !recorded_by_opaque
+                    && old_state.records.get(k).and_then(|r| r.state.entry_ref())
+                        != Some((kind, target))
+                {
+                    kept_missing_record = true;
                 }
-            }
+                self.put_entry(
+                    k.to_vec(),
+                    Entry {
+                        kind,
+                        target: target.clone(),
+                    },
+                );
+            });
             for k in old_state.records.keys_under(&prefix) {
                 if let Some(r) = old_state.records.get(&k) {
                     // Not looked at now, so never trusted without reading.
@@ -861,5 +877,6 @@ impl<'a> Scan<'a> {
                 self.record_state_only(path, rec);
             }
         }
+        kept_missing_record
     }
 }

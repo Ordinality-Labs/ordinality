@@ -1,18 +1,77 @@
 //! Unified `update-ref --stdin -z` transaction planning and `HEAD` updates.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 
 use pqvcs_kernel::git::{GitId, HeadState};
 
 use super::super::binary::Git;
-use super::super::config::GitConfig;
+use super::super::config::{GitConfig, RefStorage};
 use super::{
-    files_ignorecase, read_head_link, valid_head_ref_name, HeadLink, HeadUpdate, RefError,
-    RefUpdate, SYMREF_TXN_VERSION,
+    read_head_link, valid_head_ref_name, HeadLink, HeadUpdate, RefError, RefUpdate,
+    SYMREF_TXN_VERSION,
 };
 use pqvcs_cli_core::helpers::os_str_from_bytes;
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
+
+/// Returns the effective [`NameFolding`] rule for `cfg`'s ref backend.
+///
+/// Returns `NameFolding::default()` for `RefStorage::Reftable` so reftable
+/// repositories pay zero folding overhead.
+pub(in crate::git) fn files_name_folding(cfg: &GitConfig) -> NameFolding {
+    match cfg.ref_storage {
+        RefStorage::Files => NameFolding {
+            case: cfg.ignorecase,
+            normalization: cfg.normalization,
+        },
+        RefStorage::Reftable => NameFolding::default(),
+    }
+}
+
+/// Computes the folded comparison key for a Git ref name or component, keeping
+/// ASCII-only names on a fast path without Unicode decomposition allocations.
+pub(in crate::git) fn fold_ref_key(folding: NameFolding, name: &[u8]) -> Vec<u8> {
+    if name.is_ascii() {
+        return if folding.case {
+            name.to_ascii_uppercase()
+        } else {
+            name.to_vec()
+        };
+    }
+    folding.key(name)
+}
+
+pub(super) fn find_folded_ref<'a>(
+    refs: &'a BTreeMap<Vec<u8>, GitId>,
+    target: &[u8],
+    folding: NameFolding,
+) -> Option<&'a Vec<u8>> {
+    let wanted = fold_ref_key(folding, target);
+    refs.keys()
+        .find(|name| fold_ref_key(folding, name) == wanted)
+}
+
+pub(super) fn evict_folded_ref(
+    folding: NameFolding,
+    folded: &mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
+    ref_name: &[u8],
+    refs: &mut BTreeMap<Vec<u8>, GitId>,
+    mut raw_tag_oids: Option<&mut BTreeMap<Vec<u8>, GitId>>,
+) {
+    let key = fold_ref_key(folding, ref_name);
+    if let Some(existing) = folded.remove(&key) {
+        for old_name in existing {
+            if old_name.as_slice() != ref_name {
+                refs.remove(&old_name);
+                if let Some(raw) = raw_tag_oids.as_deref_mut() {
+                    raw.remove(&old_name);
+                }
+            }
+        }
+    }
+    folded.insert(key, vec![ref_name.to_vec()]);
+}
 
 pub(super) enum HeadTxnOp<'a> {
     SymrefUpdateFromRef {
@@ -243,10 +302,11 @@ pub(super) fn ref_error(error: CliError) -> RefError {
 // Attached and unborn compare only the branch name: whether that branch
 // exists is a ref value, checked by the branch transaction.
 #[doc(hidden)]
-pub fn head_link_matches(link: &HeadLink, state: &HeadState, ignorecase: bool) -> bool {
+pub fn head_link_matches(link: &HeadLink, state: &HeadState, folding: NameFolding) -> bool {
     match (link, state) {
         (HeadLink::Symbolic(now), HeadState::Attached(name) | HeadState::Unborn(name)) => {
-            now == name || (ignorecase && fold_key(now) == fold_key(name))
+            now == name
+                || (folding.any() && fold_ref_key(folding, now) == fold_ref_key(folding, name))
         }
         (HeadLink::Detached(now), HeadState::Detached(id)) => now == id,
         _ => false,
@@ -293,7 +353,7 @@ pub(super) fn update_head(
     message: &str,
 ) -> Result<(), RefError> {
     let target = &update.new;
-    if head_link_matches(&verified.link, target, false) {
+    if head_link_matches(&verified.link, target, NameFolding::default()) {
         return Ok(());
     }
     let reason = OsString::from(message);
@@ -326,7 +386,7 @@ pub(super) fn update_head(
             );
             result.map_err(ref_error)?;
             let after = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-            if head_link_matches(&after, target, false) {
+            if head_link_matches(&after, target, NameFolding::default()) {
                 Ok(())
             } else {
                 Err(RefError::Moved)
@@ -380,7 +440,7 @@ pub(super) fn is_mixed_case_head(
     git: &Git,
     head: Option<&HeadUpdate>,
 ) -> Result<bool, RefError> {
-    if !files_ignorecase(cfg) {
+    if !files_name_folding(cfg).any() {
         return Ok(false);
     }
     let Some(update) = head else {
@@ -390,7 +450,11 @@ pub(super) fn is_mixed_case_head(
         return Ok(false);
     }
     let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-    Ok(!head_link_matches(&link, &update.old, false))
+    Ok(!head_link_matches(
+        &link,
+        &update.old,
+        NameFolding::default(),
+    ))
 }
 
 pub(super) fn run_update_ref_stdin(git: &Git, input: &[u8], reason: &str) -> Result<(), RefError> {

@@ -15,7 +15,7 @@ use super::binary::Git;
 use super::config::{GitConfig, RefStorage};
 use super::mapping::Mapping;
 use pqvcs_cli_core::helpers::{os_bytes, os_str_from_bytes};
-use pqvcs_cli_core::wc::portable::fold_key;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 
 #[doc(hidden)]
@@ -32,9 +32,10 @@ pub use barriers::file_sync_log;
 pub use barriers::flush_barriers;
 use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
 pub(crate) use txn::can_unify_transaction;
+pub(super) use txn::{files_name_folding, fold_ref_key};
 use txn::{
-    is_mixed_case_head, plan_unified_head, reftable_expected_absence_holds, run_update_ref_stdin,
-    transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
+    find_folded_ref, is_mixed_case_head, plan_unified_head, reftable_expected_absence_holds,
+    run_update_ref_stdin, transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
 };
 
 /// Git 2.45 added `--include-root-refs` to `for-each-ref`.
@@ -319,18 +320,6 @@ impl LooseRefBudget {
     }
 }
 
-pub(super) fn files_ignorecase(cfg: &GitConfig) -> bool {
-    matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase
-}
-
-pub(super) fn find_folded_ref<'a>(
-    refs: &'a BTreeMap<Vec<u8>, GitId>,
-    target: &[u8],
-) -> Option<&'a Vec<u8>> {
-    let wanted = fold_key(target);
-    refs.keys().find(|name| fold_key(name) == wanted)
-}
-
 #[cfg(debug_assertions)]
 mod counters;
 #[cfg(debug_assertions)]
@@ -345,7 +334,7 @@ pub fn read_files_state_with_mapping(
     git_dir: &Path,
     common_dir: &Path,
     format: ObjectFormat,
-    ignorecase: bool,
+    folding: NameFolding,
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
 ) -> Result<FastRead, CliError> {
@@ -353,7 +342,7 @@ pub fn read_files_state_with_mapping(
         git_dir,
         common_dir,
         format,
-        ignorecase,
+        folding,
         MAX_PACKED_REFS_BYTES,
         mapping,
         sync_point,
@@ -367,7 +356,7 @@ pub fn read_files_state_with_limits(
     git_dir: &Path,
     common_dir: &Path,
     format: ObjectFormat,
-    ignorecase: bool,
+    folding: NameFolding,
     max_packed_refs_bytes: u64,
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
@@ -377,7 +366,7 @@ pub fn read_files_state_with_limits(
         git_dir,
         common_dir,
         format,
-        ignorecase,
+        folding,
         max_packed_refs_bytes,
         mapping,
         sync_point,
@@ -590,13 +579,13 @@ pub(crate) fn read_files_state_fast(
     git_dir: &Path,
     common_dir: &Path,
     format: ObjectFormat,
-    ignorecase: bool,
+    folding: NameFolding,
     mapping: Option<&Mapping>,
     sync_point: Option<&GitSyncRecord>,
 ) -> Result<Option<GitState>, CliError> {
     Ok(
         match read_files_state_with_mapping(
-            git_dir, common_dir, format, ignorecase, mapping, sync_point,
+            git_dir, common_dir, format, folding, mapping, sync_point,
         )? {
             FastRead::State(state) => Some(state),
             FastRead::Fallback => None,
@@ -640,7 +629,7 @@ pub(crate) fn read_state_with_known_commits(
                 git_dir,
                 git.common_dir(),
                 cfg.object_format,
-                cfg.ignorecase,
+                files_name_folding(cfg),
                 mapping,
                 sync_point,
             )? {
@@ -708,12 +697,16 @@ fn exact_loose_ref_spelling(git_dir: &Path, name: &[u8]) -> Result<bool, CliErro
 // on-disk component spelling so a case-colliding loose ref does not trigger
 // false `RefError::Moved` retry loops.
 #[doc(hidden)]
-pub fn files_ref_present(git_dir: &Path, name: &[u8], ignorecase: bool) -> Result<bool, CliError> {
+pub fn files_ref_present(
+    git_dir: &Path,
+    name: &[u8],
+    folding: NameFolding,
+) -> Result<bool, CliError> {
     let path = loose_ref_path(git_dir, name)?;
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_dir() => Ok(false),
         Ok(_) => {
-            if ignorecase {
+            if folding.any() {
                 exact_loose_ref_spelling(git_dir, name)
             } else {
                 Ok(true)
@@ -750,7 +743,7 @@ fn reftable_symbolic_ref_present(git: &Git, name: &[u8]) -> Result<bool, CliErro
 
 fn raw_ref_present(cfg: &GitConfig, git: &Git, name: &[u8]) -> Result<bool, CliError> {
     match &cfg.ref_storage {
-        RefStorage::Files => files_ref_present(git.common_dir(), name, cfg.ignorecase),
+        RefStorage::Files => files_ref_present(git.common_dir(), name, files_name_folding(cfg)),
         RefStorage::Reftable => reftable_symbolic_ref_present(git, name),
     }
 }

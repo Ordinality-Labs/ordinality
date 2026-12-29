@@ -395,6 +395,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             m8_lab_lines,
         )
 
+        prototype_audit_lines = auto_step_lines("Audit prototype content and CLI syntax")
+        self.assertIn(
+            "if: needs.scope.outputs.linux_rust != 'true' && (needs.scope.outputs.prototype_browser == 'true' || needs.scope.outputs.docs_static == 'true' || needs.scope.outputs.conformance_static == 'true')",
+            prototype_audit_lines,
+        )
+        self.assertIn("python3 docs/prototypes/prototype_audit.py", prototype_audit_lines)
+        self.assertIn("python3 -m unittest docs/prototypes/test_prototype_audit.py", prototype_audit_lines)
+
         review_lines = auto_step_lines("Check M4 review risks")
         self.assertIn(
             "if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'",
@@ -575,7 +583,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("path: ${{ runner.temp }}/ord-bin", cli_smoke_body)
         self.assertIn('chmod +x "$ord_bin"', cli_smoke_body)
         self.assertIn('if [[ ! -x "$ord_bin" ]]; then', cli_smoke_body)
-        self.assertIn('bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn('ORD_KEY_DIR="$canary_dir" bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn('ORD_KEY_DIR="$canary_dir" bash scripts/tutorial-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn('ORD_KEY_DIR="$canary_dir" bash examples/parallel-agents-demo/run.sh --ord "$ORD_BIN"', cli_smoke_body)
         self.assertIn('python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"', cli_smoke_body)
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
@@ -829,7 +839,15 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
             "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
-            "docker build -f deploy/appliance/Dockerfile -t ordinality-appliance:ci-smoke .",
+            "uses: docker/setup-buildx-action@",
+            "uses: docker/build-push-action@",
+            "context: .",
+            "file: deploy/appliance/Dockerfile",
+            "load: true",
+            "tags: ordinality-appliance:ci-smoke",
+            "cache-from: type=gha,scope=appliance-container",
+            "type=gha,mode=max,scope=appliance-container",
+            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
             "/usr/local/bin/pqvcs-m8-production-service",
             "/usr/local/bin/pqvcs-hosted-service",
             "/usr/local/bin/pqvcs-appliance",
@@ -841,12 +859,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "--local-evaluation-pilot",
         ):
             self.assertIn(snippet, appliance_body)
-        for forbidden in (
-            "docker/setup-buildx-action",
-            "docker/build-push-action",
-            "type=gha",
-        ):
-            self.assertNotIn(forbidden, appliance_body)
+        self.assertNotIn("docker build ", appliance_body)
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)

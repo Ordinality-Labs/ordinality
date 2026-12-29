@@ -1,0 +1,49 @@
+name: Site Audit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "README.md"
+      - "docs/format-spec/README.md"
+      - "docs/index.md"
+      - "docs/SUMMARY.md"
+      - ".github/workflows/site-audit.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "README.md"
+      - "docs/format-spec/README.md"
+      - "docs/index.md"
+      - "docs/SUMMARY.md"
+      - ".github/workflows/site-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-audit-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  site-audit:
+    name: Site build and parity audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Run site build, parity, CSS, and 404 audit
+        run: |
+          set -euo pipefail
+          python3 site/site_audit.py
+          python3 site/site_audit.py --json > /dev/null
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'

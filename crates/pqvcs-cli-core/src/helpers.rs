@@ -215,6 +215,62 @@ pub fn remove_non_dir_no_follow(path: &Path) -> Result<u64, CliError> {
     remove_non_dir_entry(path, &meta)
 }
 
+/// Removes one empty real directory without following symlinks or Windows
+/// reparse points (such as NTFS directory junctions).
+///
+/// Refuses non-directories, symlinks, and Windows reparse points. On Windows,
+/// when `fs::remove_dir` fails with `PermissionDenied`, verifies that `path` is
+/// still an empty real directory before clearing `FILE_ATTRIBUTE_READONLY`
+/// without following links and retrying once.
+pub fn remove_empty_dir_no_follow(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if !is_real_dir_metadata(&meta) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "refusing to remove non-directory or link as empty directory",
+        ));
+    }
+    #[cfg(not(windows))]
+    {
+        fs::remove_dir(path)
+    }
+    #[cfg(windows)]
+    {
+        match fs::remove_dir(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                // On Windows, `fs::remove_dir` can return `PermissionDenied` on a
+                // read-only directory before checking emptiness. Re-verify that
+                // `path` is still an empty real directory so we never clear
+                // `FILE_ATTRIBUTE_READONLY` on a non-empty directory or link.
+                let current_meta = fs::symlink_metadata(path)?;
+                if !is_real_dir_metadata(&current_meta) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotADirectory,
+                        "refusing to remove non-directory or link as empty directory",
+                    ));
+                }
+                let is_empty = {
+                    let mut entries = fs::read_dir(path)?;
+                    match entries.next() {
+                        None => true,
+                        Some(Ok(_)) => false,
+                        Some(Err(read_err)) => return Err(read_err),
+                    }
+                };
+                if !is_empty {
+                    return Err(io::Error::new(
+                        io::ErrorKind::DirectoryNotEmpty,
+                        "directory is not empty",
+                    ));
+                }
+                retry_remove_after_clearing_readonly(path, err, || fs::remove_dir(path))
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
 /// Recursively deletes `root` without ever following symlinks or Windows
 /// reparse points (such as NTFS directory junctions), returning total
 /// regular-file bytes removed.
@@ -666,5 +722,7 @@ pub fn os_str_from_bytes(bytes: &[u8]) -> Option<&OsStr> {
     }
 }
 
+#[cfg(test)]
+mod os_str_tests;
 #[cfg(test)]
 mod tests;

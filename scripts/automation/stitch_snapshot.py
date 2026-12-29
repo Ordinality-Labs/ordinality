@@ -45,8 +45,13 @@ SNAPSHOT_INDEX_DIRS: tuple[tuple[str, str], ...] = (
 CANONICAL_SPANNERCG_REPO = "Ordinality-Labs/ordinality"
 RETIRED_SPANNERCG_REPOS = frozenset({"danielrwhitaker/ordinality"})
 PULUMI_ESC_DEV_REL_PATH = "infra/pulumi/esc/ordinality-dev.yaml"
+PLACEHOLDER_API_KEYS = frozenset({"PASTE_STITCH_API_KEY_HERE", "YOUR_STITCH_API_KEY"})
+PLACEHOLDER_URL_HOSTS = frozenset({"example", "example.com", "example.net", "example.org"})
+PLACEHOLDER_URL_HOST_SUFFIXES = (".example", ".example.com", ".example.net", ".example.org")
 _RE_PATTERNS: dict[str, str] = {
     "spannercg_repo_id": r"^\s*SPANNERCG_REPO_ID\s*:\s*(.*?)\s*$",
+    "spannercg_api_url": r"^\s*SPANNERCG_API_URL\s*:\s*(.*?)\s*$",
+    "stitch_api_key": r"^\s*STITCH_API_KEY\s*:\s*(.*?)\s*$",
     "arch_crate": r"^\s*-\s+`crates/([A-Za-z0-9_-]+)/`",
     "arch_sidecar": r"^\s*-\s+`sidecars/([A-Za-z0-9_-]+)/`",
     "md_link": r"\[[^\]]*\]\(([^)]+)\)",
@@ -639,6 +644,8 @@ def build_snapshot(
 
 
 _SUPPORT_MODULE: Any = None
+_WORKSPACE_MAP_MODULE: Any = None
+_CLI_MODULE: Any = None
 
 
 def _import_support() -> Any:
@@ -647,46 +654,60 @@ def _import_support() -> Any:
         return _SUPPORT_MODULE
     if not __package__:
         try:
-            import stitch_snapshot_support
+            import stitch_snapshot_support as mod
+            _SUPPORT_MODULE = mod
+            return mod
         except ModuleNotFoundError:
             pass
-        else:
-            _SUPPORT_MODULE = stitch_snapshot_support
-            return _SUPPORT_MODULE
     try:
-        from scripts.automation import stitch_snapshot_support
+        from scripts.automation import stitch_snapshot_support as mod
     except ModuleNotFoundError:
         try:
-            from automation import stitch_snapshot_support
+            from automation import stitch_snapshot_support as mod
         except ModuleNotFoundError:
-            import stitch_snapshot_support
-    _SUPPORT_MODULE = stitch_snapshot_support
-    return _SUPPORT_MODULE
+            import stitch_snapshot_support as mod
+    _SUPPORT_MODULE = mod
+    return mod
 
 
 def _parse_yaml_scalar(raw: str) -> str:
     return _import_support().parse_yaml_scalar(raw)
 
 
-def check_pulumi_esc_spannercg_repo(repo_root: str | os.PathLike[str]) -> list[str]:
-    """Validate `SPANNERCG_REPO_ID` in `infra/pulumi/esc/ordinality-dev.yaml` when present."""
+def check_pulumi_esc_spannercg_repo(
+    repo_root: str | os.PathLike[str],
+    *,
+    warnings: list[str] | None = None,
+) -> list[str]:
+    """Validate `SPANNERCG_REPO_ID` and detect placeholder credentials in `infra/pulumi/esc/ordinality-dev.yaml`."""
     return _import_support().check_pulumi_esc_spannercg_repo(
-        repo_root, esc_rel_path=PULUMI_ESC_DEV_REL_PATH, spannercg_re=_rx("spannercg_repo_id"),
-        canonical_repo=CANONICAL_SPANNERCG_REPO, retired_repos=RETIRED_SPANNERCG_REPOS,
+        repo_root,
+        esc_rel_path=PULUMI_ESC_DEV_REL_PATH,
+        spannercg_re=_rx("spannercg_repo_id"),
+        canonical_repo=CANONICAL_SPANNERCG_REPO,
+        retired_repos=RETIRED_SPANNERCG_REPOS,
+        spannercg_api_url_re=_rx("spannercg_api_url"),
+        stitch_api_key_re=_rx("stitch_api_key"),
+        placeholder_url_hosts=PLACEHOLDER_URL_HOSTS,
+        placeholder_url_suffixes=PLACEHOLDER_URL_HOST_SUFFIXES,
+        placeholder_api_keys=PLACEHOLDER_API_KEYS,
+        warnings=warnings,
     )
 
 
-def run_offline_check(repo_root: str | os.PathLike[str]) -> list[str]:
+def run_offline_check(
+    repo_root: str | os.PathLike[str],
+    *,
+    warnings: list[str] | None = None,
+) -> list[str]:
     """Run offline context-doc drift and snapshot contract checks (no network calls)."""
     return _import_support().run_offline_check(
         repo_root, check_pulumi_fn=check_pulumi_esc_spannercg_repo, parse_crates_fn=parse_workspace_crates,
         collect_doc_hashes_fn=collect_doc_hashes, validate_snapshot_fn=validate_snapshot,
         snapshot_schema=SNAPSHOT_SCHEMA, default_repo_name=DEFAULT_REPO_NAME,
         cli_schema=CLI_SCHEMA, canonical_spannercg_repo=CANONICAL_SPANNERCG_REPO,
+        warnings=warnings,
     )
-
-
-_WORKSPACE_MAP_MODULE: Any = None
 
 
 def _import_workspace_map() -> Any:
@@ -695,21 +716,20 @@ def _import_workspace_map() -> Any:
         return _WORKSPACE_MAP_MODULE
     if not __package__:
         try:
-            import stitch_workspace_map
+            import stitch_workspace_map as mod
+            _WORKSPACE_MAP_MODULE = mod
+            return mod
         except ModuleNotFoundError:
             pass
-        else:
-            _WORKSPACE_MAP_MODULE = stitch_workspace_map
-            return _WORKSPACE_MAP_MODULE
     try:
-        from scripts.automation import stitch_workspace_map
+        from scripts.automation import stitch_workspace_map as mod
     except ModuleNotFoundError:
         try:
-            from automation import stitch_workspace_map
+            from automation import stitch_workspace_map as mod
         except ModuleNotFoundError:
-            import stitch_workspace_map
-    _WORKSPACE_MAP_MODULE = stitch_workspace_map
-    return _WORKSPACE_MAP_MODULE
+            import stitch_workspace_map as mod
+    _WORKSPACE_MAP_MODULE = mod
+    return mod
 
 
 def build_workspace_map(repo_root: str | os.PathLike[str]) -> dict[str, Any]:
@@ -719,110 +739,46 @@ def build_workspace_map(repo_root: str | os.PathLike[str]) -> dict[str, Any]:
     return _import_workspace_map().build_workspace_map(Path(repo_root), parse_crates_fn=parse_workspace_crates)
 
 
-class _ParsedArgs:
-    def __init__(self, **kwargs: Any) -> None:
-        self.__dict__.update(kwargs)
+def _import_cli() -> Any:
+    global _CLI_MODULE
+    if _CLI_MODULE is not None:
+        return _CLI_MODULE
+    if not __package__:
+        try:
+            import stitch_snapshot_cli as mod
+            _CLI_MODULE = mod
+            return mod
+        except ModuleNotFoundError:
+            pass
+    try:
+        from scripts.automation import stitch_snapshot_cli as mod
+    except ModuleNotFoundError:
+        try:
+            from automation import stitch_snapshot_cli as mod
+        except ModuleNotFoundError:
+            import stitch_snapshot_cli as mod
+    _CLI_MODULE = mod
+    return mod
 
 
-def _fast_parse_args(argv: list[str]) -> _ParsedArgs | None:
-    if not argv or any(tok in ("-h", "--help", "--") for tok in argv):
-        return None
-    cmd, rest = argv[0], argv[1:]
-    specs: dict[str, tuple[dict[str, Any], dict[str, tuple[str, Any]], dict[str, str], str | None]] = {
-        "check": ({"command": "check", "repo_root": default_repo_root()}, {"--repo-root": ("repo_root", str)}, {}, None),
-        "workspace-map": ({"command": "workspace-map", "repo_root": default_repo_root(), "compact": False}, {"--repo-root": ("repo_root", str)}, {"--compact": "compact"}, None),
-        "build": (
-            {"command": "build", "repo_root": default_repo_root(), "spannercg_json": None, "ord_bin": None,
-             "allow_dirty": False, "allow_missing_spannercg": False, "compact": False, "recent_commits": None, "output": None},
-            {"--repo-root": ("repo_root", str), "--spannercg-json": ("spannercg_json", str),
-             "--ord-bin": ("ord_bin", str), "--recent-commits": ("recent_commits", int), "--output": ("output", str)},
-            {"--allow-dirty": "allow_dirty", "--allow-missing-spannercg": "allow_missing_spannercg", "--compact": "compact"},
-            None,
-        ),
-        "validate": (
-            {"command": "validate", "snapshot": None, "repo_root": None, "allow_dirty": False, "allow_missing_spannercg": False},
-            {"--repo-root": ("repo_root", str)}, {"--allow-dirty": "allow_dirty", "--allow-missing-spannercg": "allow_missing_spannercg"}, "snapshot",
-        ),
-    }
-    if cmd not in specs:
-        return None
-    ns, val_flags, bool_flags, pos_key = specs[cmd]
-    idx = 0
-    while idx < len(rest):
-        tok = rest[idx]
-        if tok in bool_flags:
-            ns[bool_flags[tok]], idx = True, idx + 1
-        elif ("=" in tok and tok.startswith("--")) or tok in val_flags:
-            if "=" in tok and tok.startswith("--"):
-                flag, raw_val, step = *tok.split("=", 1), 1
-            else:
-                if idx + 1 >= len(rest):
-                    return None
-                flag, raw_val, step = tok, rest[idx + 1], 2
-            if flag not in val_flags:
-                return None
-            dest, conv = val_flags[flag]
-            try:
-                ns[dest] = conv(raw_val)
-            except ValueError:
-                return None
-            idx += step
-        elif not tok.startswith("-") and pos_key is not None and ns[pos_key] is None:
-            ns[pos_key], idx = tok, idx + 1
-        else:
-            return None
-    return None if pos_key is not None and ns[pos_key] is None else _ParsedArgs(**ns)
+def _fast_parse_args(argv: list[str]) -> Any:
+    return _import_cli().fast_parse_args(argv, default_repo_root=default_repo_root)
 
 
 def _parse_args_argparse(argv: list[str] | None) -> Any:
-    return _import_support().parse_args_argparse(argv, default_repo_root=default_repo_root)
-
-
-def _report_errors(errors: list[str], ok_message: str) -> int:
-    if errors:
-        for err in errors:
-            print(f"error: {err}", file=sys.stderr)
-        return 1
-    print(ok_message)
-    return 0
+    return _import_cli().parse_args_argparse(argv, default_repo_root=default_repo_root)
 
 
 def main(argv: list[str] | None = None) -> int:
-    raw_argv = sys.argv[1:] if argv is None else list(argv)
-    args = _fast_parse_args(raw_argv) or _parse_args_argparse(raw_argv)
-    if args.command == "check":
-        return _report_errors(run_offline_check(os.path.realpath(os.fspath(args.repo_root))), "OK: workspace crates, context docs, and snapshot schema checks passed.")
-    if args.command == "workspace-map":
-        from pathlib import Path
-
-        return _import_workspace_map().run_workspace_map_cli(Path(args.repo_root).resolve(), compact=args.compact, parse_crates_fn=parse_workspace_crates)
-    if args.command == "build":
-        try:
-            payload = build_snapshot(
-                os.path.realpath(os.fspath(args.repo_root)), spannercg_json=args.spannercg_json, ord_bin=args.ord_bin,
-                require_clean=not args.allow_dirty, require_spannercg=not args.allow_missing_spannercg, compact=args.compact, recent_commits=args.recent_commits,
-            )
-        except ValueError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
-        import json
-
-        rendered = (json.dumps(payload, separators=(",", ":")) if args.compact else json.dumps(payload, indent=2)) + "\n"
-        if args.output is not None:
-            with open(os.fspath(args.output), "w", encoding="utf-8") as fh:
-                fh.write(rendered)
-        else:
-            sys.stdout.write(rendered)
-        return 0
-    if args.command == "validate":
-        import json
-
-        with open(os.fspath(args.snapshot), encoding="utf-8") as fh:
-            payload = json.load(fh)
-        repo_root = os.path.realpath(os.fspath(args.repo_root)) if args.repo_root is not None else None
-        errors = validate_snapshot(payload, repo_root=repo_root, require_clean=not args.allow_dirty, require_spannercg=not args.allow_missing_spannercg)
-        return _report_errors(errors, "OK: snapshot payload is valid.")
-    return 2
+    return _import_cli().run_cli(
+        argv,
+        default_repo_root=default_repo_root,
+        run_offline_check=run_offline_check,
+        import_workspace_map=_import_workspace_map,
+        parse_workspace_crates=parse_workspace_crates,
+        build_snapshot=build_snapshot,
+        validate_snapshot=validate_snapshot,
+    )
 
 
 if __name__ == "__main__":

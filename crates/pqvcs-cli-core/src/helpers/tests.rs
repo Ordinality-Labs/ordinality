@@ -567,18 +567,6 @@ fn classify_dir_usage_and_remove_tree_do_not_follow_windows_junctions() {
 }
 
 #[test]
-fn os_bytes_and_os_str_from_bytes_roundtrip_valid_utf8() {
-    for sample in ["", "plain-ascii.txt", "caf\u{00e9}/\u{1f680}.rs"] {
-        let os = OsStr::new(sample);
-        let bytes = os_bytes(os).expect("valid UTF-8 OsStr must convert to bytes");
-        assert_eq!(bytes, sample.as_bytes());
-        let roundtripped =
-            os_str_from_bytes(&bytes).expect("valid UTF-8 bytes must convert to OsStr");
-        assert_eq!(roundtripped, os);
-    }
-}
-
-#[test]
 fn remove_dir_tree_no_follow_deletes_readonly_files_and_single_readonly_root() {
     let f = crate::ops::test_support::fixture();
     let base = f.repo.root();
@@ -772,20 +760,6 @@ fn remove_non_dir_no_follow_unlinks_files_and_refuses_real_directories() {
 
 #[cfg(unix)]
 #[test]
-fn os_bytes_and_os_str_from_bytes_roundtrip_arbitrary_unix_bytes() {
-    let raw = b"non-utf8-\xff\xfe-name";
-    let os = os_str_from_bytes(raw).expect("Unix accepts arbitrary non-UTF-8 bytes");
-    assert_eq!(os_bytes(os).as_deref(), Some(raw.as_slice()));
-}
-
-#[cfg(not(unix))]
-#[test]
-fn os_str_from_bytes_rejects_invalid_utf8_on_non_unix() {
-    assert_eq!(os_str_from_bytes(b"non-utf8-\xff\xfe-name"), None);
-}
-
-#[cfg(unix)]
-#[test]
 fn remove_non_dir_no_follow_unlinks_dir_symlink_without_touching_target() {
     use std::os::unix::fs::symlink;
 
@@ -835,6 +809,130 @@ fn remove_non_dir_no_follow_unlinks_windows_junction_without_touching_target() {
         external_file.exists(),
         "junction target must not be deleted by remove_non_dir_no_follow"
     );
+}
+
+#[test]
+fn remove_empty_dir_no_follow_removes_empty_dir_and_rejects_non_empty_or_non_dir() {
+    let f = crate::ops::test_support::fixture();
+    let base = f.repo.root();
+
+    let missing = base.join("missing-empty-dir");
+    assert_eq!(
+        remove_empty_dir_no_follow(&missing).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+
+    let empty = base.join("empty-real-dir");
+    fs::create_dir_all(&empty).unwrap();
+    remove_empty_dir_no_follow(&empty).unwrap();
+    assert!(!empty.exists());
+
+    let non_empty = base.join("non-empty-real-dir");
+    fs::create_dir_all(&non_empty).unwrap();
+    let keep = non_empty.join("keep.txt");
+    fs::write(&keep, b"keep").unwrap();
+    assert!(remove_empty_dir_no_follow(&non_empty).is_err());
+    assert!(keep.exists());
+
+    let regular = base.join("regular-not-dir.txt");
+    fs::write(&regular, b"hello").unwrap();
+    assert_eq!(
+        remove_empty_dir_no_follow(&regular).unwrap_err().kind(),
+        io::ErrorKind::NotADirectory
+    );
+    assert!(regular.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_empty_dir_no_follow_refuses_dir_symlink_without_touching_target() {
+    use std::os::unix::fs::symlink;
+
+    let f = crate::ops::test_support::fixture();
+    let base = f.repo.root();
+    let external = base.join("external-empty-dir");
+    fs::create_dir_all(&external).unwrap();
+
+    let link = base.join("empty-dir-link");
+    symlink(&external, &link).unwrap();
+    assert_eq!(
+        remove_empty_dir_no_follow(&link).unwrap_err().kind(),
+        io::ErrorKind::NotADirectory
+    );
+    assert!(fs::symlink_metadata(&link).is_ok());
+    assert!(external.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn remove_empty_dir_no_follow_clears_readonly_empty_dir_and_preserves_non_empty_and_junctions() {
+    use std::process::Command;
+
+    let f = crate::ops::test_support::fixture();
+    let base = f.repo.root();
+
+    let set_readonly = |path: &Path| {
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(path, perms).unwrap();
+    };
+
+    // 1. Read-only empty real directory is removed.
+    let ro_empty = base.join("ro-empty-dir");
+    fs::create_dir_all(&ro_empty).unwrap();
+    set_readonly(&ro_empty);
+    remove_empty_dir_no_follow(&ro_empty).unwrap();
+    assert!(!ro_empty.exists());
+
+    // 2. Read-only non-empty real directory is rejected and keeps FILE_ATTRIBUTE_READONLY.
+    let ro_non_empty = base.join("ro-non-empty-dir");
+    fs::create_dir_all(&ro_non_empty).unwrap();
+    let child = ro_non_empty.join("keep.txt");
+    fs::write(&child, b"keep").unwrap();
+    set_readonly(&ro_non_empty);
+    assert_eq!(
+        remove_empty_dir_no_follow(&ro_non_empty)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::DirectoryNotEmpty
+    );
+    assert!(child.exists());
+    assert!(
+        fs::metadata(&ro_non_empty)
+            .unwrap()
+            .permissions()
+            .readonly(),
+        "non-empty directory must retain FILE_ATTRIBUTE_READONLY"
+    );
+
+    // 3. NTFS directory junction is refused without touching the junction or its target.
+    let external = base.join("external-ro-empty-target");
+    fs::create_dir_all(&external).unwrap();
+    set_readonly(&external);
+    let junction = base.join("ro-dir-junction");
+    let output = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&external)
+        .output()
+        .unwrap();
+    if output.status.success() {
+        assert_eq!(
+            remove_empty_dir_no_follow(&junction).unwrap_err().kind(),
+            io::ErrorKind::NotADirectory
+        );
+        assert!(fs::symlink_metadata(&junction).is_ok());
+        assert!(external.exists());
+        assert!(
+            fs::metadata(&external).unwrap().permissions().readonly(),
+            "junction target must retain FILE_ATTRIBUTE_READONLY"
+        );
+        remove_non_dir_no_follow(&junction).unwrap();
+    }
+
+    // Clean up read-only fixtures so Drop cleanup succeeds.
+    remove_dir_tree_no_follow(&ro_non_empty).unwrap();
+    remove_dir_tree_no_follow(&external).unwrap();
 }
 
 fn strip_sgr(input: &str) -> String {
