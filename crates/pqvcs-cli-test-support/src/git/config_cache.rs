@@ -97,6 +97,72 @@ pub fn rebase_config_cache(from: &OrdHarness, to: &OrdHarness) {
     let _ = write_cache(&cache_path, &cache);
 }
 
+/// Rewrites `.ord/git/config-cache` paths inside `from_dir/work` from
+/// `from_dir` to `to_dir` before an atomic directory rename publishes
+/// `from_dir` at `to_dir`.
+///
+/// File sizes and modification timestamps are preserved because renaming the
+/// containing directory does not alter file metadata.
+pub(crate) fn rebase_config_cache_in_place(from_dir: &Path, to_dir: &Path) {
+    let cache_path = from_dir
+        .join("work")
+        .join(".ord")
+        .join("git")
+        .join("config-cache");
+    let Some(mut cache) = read_cache(&cache_path) else {
+        return;
+    };
+
+    if let Some(rebased) = rebase_path(&cache.git_dir, from_dir, to_dir) {
+        cache.git_dir = rebased;
+    }
+
+    let from_home_bytes = from_dir.as_os_str().as_encoded_bytes();
+    let to_home_bytes = to_dir.as_os_str().as_encoded_bytes();
+    if cache.home.as_deref() == Some(from_home_bytes) {
+        cache.home = Some(to_home_bytes.to_vec());
+    }
+    if cache.userprofile.as_deref() == Some(from_home_bytes) {
+        cache.userprofile = Some(to_home_bytes.to_vec());
+    }
+
+    let from_xdg = from_dir.join(".config");
+    let to_xdg = to_dir.join(".config");
+    if cache.xdg_config_home.as_deref() == Some(from_xdg.as_os_str().as_encoded_bytes()) {
+        cache.xdg_config_home = Some(to_xdg.as_os_str().as_encoded_bytes().to_vec());
+    }
+
+    for file in &mut cache.files {
+        if let Some(rebased) = rebase_path(&file.path, from_dir, to_dir) {
+            file.path = rebased;
+        }
+    }
+
+    for candidate in &mut cache.candidates {
+        if let Some(rebased) = rebase_path(&candidate.path, from_dir, to_dir) {
+            candidate.path = rebased.clone();
+            if let Some(key) = candidate.key.as_mut() {
+                key.path = rebased;
+            }
+        }
+    }
+
+    for opt_path in [
+        &mut cache.config.excludes_file,
+        &mut cache.config.attributes_file,
+        &mut cache.config.lfs_storage,
+        &mut cache.config.hooks_path,
+    ] {
+        if let Some(path) = opt_path.as_mut()
+            && let Some(rebased) = rebase_path(path, from_dir, to_dir)
+        {
+            *path = rebased;
+        }
+    }
+
+    let _ = write_cache(&cache_path, &cache);
+}
+
 fn rebase_path(path: &Path, from_dir: &Path, to_dir: &Path) -> Option<PathBuf> {
     path.strip_prefix(from_dir).ok().map(|rel| to_dir.join(rel))
 }

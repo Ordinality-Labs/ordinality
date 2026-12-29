@@ -108,6 +108,22 @@ impl OrdHarness {
         Self { dir, keys: None }
     }
 
+    /// Wraps an already-published read-only cached template directory without
+    /// modifying or deleting it on drop.
+    pub(crate) fn from_persistent_dir(path: PathBuf) -> Self {
+        pqvcs_cli::commands::RunContext::forbid_platform_default_key_store_for_test();
+        Self {
+            dir: TestDir::persistent(path),
+            keys: None,
+        }
+    }
+
+    /// Initializes a staging harness in `path` (which is managed externally by
+    /// the caller's staging guard rather than deleted by `TestDir::drop`).
+    pub(crate) fn in_staging_dir(path: PathBuf) -> Self {
+        Self::with_dir(TestDir::persistent(path))
+    }
+
     fn with_shared_keys(dir: TestDir, keys: (PathBuf, PathBuf)) -> Self {
         pqvcs_cli::commands::RunContext::forbid_platform_default_key_store_for_test();
         std::fs::create_dir_all(dir.path().join("work")).unwrap();
@@ -504,13 +520,19 @@ pub fn agent_signer(
     agent_signer_with_key(repo, device, key, run, workload, publish)
 }
 
-/// Opens the isolated file [`KeyStore`] for `ord`, ensuring Unix `0o700` permissions.
+/// Opens the isolated file [`KeyStore`] for `ord`, ensuring Unix group/other
+/// permission bits are cleared while preserving read-only (`0o500`) cached
+/// template key directories.
 pub fn key_store(ord: &OrdHarness) -> KeyStore {
     let dir = ord.key_dir();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if let Ok(meta) = std::fs::metadata(&dir)
+            && meta.permissions().mode() & 0o077 != 0
+        {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
     KeyStore::file(dir)
 }
