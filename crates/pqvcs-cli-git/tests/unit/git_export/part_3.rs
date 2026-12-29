@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    blob, config, entry, export_with_config, load, mapping, plan_refs, tree, BTreeMap, Change,
+    EntryKind, ExportReport, GitId, GitState, HashMap, HeadState, RefStorage, Scratch, View,
+    FORMAT, MAIN_REF,
+};
 
 #[test]
 fn plan_refs_skips_case_colliding_branches_on_ignorecase_files_backend() {

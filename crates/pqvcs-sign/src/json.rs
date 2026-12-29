@@ -158,7 +158,7 @@ pub fn write_error_stream(command: &str, error: &ToolError) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{error, success, Json, PathBuf, ToolError, SCHEMA};
     use pqvcs_kernel::ArtifactError;
 
     #[test]

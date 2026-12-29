@@ -219,7 +219,9 @@ fn aws_lc_itself_is_strict_der_and_accepts_high_s() {
 mod lane_b {
     use std::sync::Arc;
 
-    use super::*;
+    use super::{
+        der, verify_signature, HashAlgorithm, KernelError, KeyPair, Profile, SignedRecord,
+    };
     use pqvcs_kernel::clock::FixedClock;
     use pqvcs_kernel::encoding::Canonical;
     use pqvcs_kernel::identity::{KeyStateModel, RecoveryPolicy};
