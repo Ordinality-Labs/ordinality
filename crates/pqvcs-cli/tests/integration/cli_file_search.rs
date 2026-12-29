@@ -3,29 +3,12 @@
 
 use std::fs;
 
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind};
 use pqvcs_kernel::record::op_type;
 
 use pqvcs_cli_test_support::fixture::{Built, By};
 use pqvcs_cli_test_support::{stderr, stdout};
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for seq in chars.by_ref() {
-                if ('@'..='~').contains(&seq) {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
 
 #[test]
 fn search_highlights_match_spans_and_escapes_control_bytes_with_ansi_parity() {
