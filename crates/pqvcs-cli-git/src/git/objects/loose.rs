@@ -3,12 +3,15 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use pqvcs_kernel::atomic_rename::rename_with_retry;
-use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
+use pqvcs_kernel::chunk::{read_file_length, read_file_to_writer};
+use pqvcs_kernel::git::{git_object_id, GitId, GitObjectHasher, GitObjectType, ObjectFormat};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::store::ObjectStore;
 
 use pqvcs_cli_core::repo::flush_dir;
 #[cfg(unix)]
@@ -17,7 +20,7 @@ use pqvcs_cli_core::temp_name;
 use pqvcs_cli_core::CliError;
 
 use super::zlib::{
-    read_loose_zlib, read_stored_zlib, write_stored_zlib_with_buf,
+    read_loose_zlib, read_stored_zlib, write_stored_zlib_with_buf, StoredZlibWriter,
     MAX_LOOSE_INFLATE_COMPRESSED_BYTES, MAX_LOOSE_INFLATE_UNCOMPRESSED_BYTES,
 };
 
@@ -46,6 +49,16 @@ struct StagedObject {
     #[cfg(target_os = "linux")]
     file: Option<File>,
     #[cfg(not(target_os = "linux"))]
+    file: File,
+}
+
+struct PreparedObject {
+    id: GitId,
+    ty: GitObjectType,
+    temp: PathBuf,
+    target: PathBuf,
+    dir: PathBuf,
+    replace_existing: bool,
     file: File,
 }
 
@@ -137,22 +150,17 @@ impl LooseWriter {
         }
     }
 
-    /// Writes an object and returns its ID without replacing a valid existing
-    /// object (zero-length or corrupt colliding files are atomically replaced).
-    pub fn write(&self, ty: GitObjectType, body: &[u8]) -> Result<GitId, CliError> {
-        let id = git_object_id(self.format, ty, body);
-        let mut state = self.state.borrow_mut();
-        if state.staged_objects.contains_key(&id) {
-            return Ok(id);
-        }
-
+    fn ensure_shard_dir(
+        &self,
+        state: &mut WriterState,
+        id: &GitId,
+    ) -> Result<(PathBuf, PathBuf, bool), CliError> {
         let hex = hex::encode(id.bytes());
         let (shard, name) = hex
             .split_at_checked(2)
             .ok_or(CliError::GitData("object ID"))?;
         let dir = self.objects_dir.join(shard);
         let target = dir.join(name);
-
         let dir_existed = if state.known_dirs.contains(&dir) {
             true
         } else {
@@ -167,35 +175,22 @@ impl LooseWriter {
             state.known_dirs.insert(dir.clone());
             existed
         };
+        Ok((dir, target, dir_existed))
+    }
 
-        let mut replace_existing = false;
-        if dir_existed
-            && target
-                .try_exists()
-                .map_err(|source| CliError::io(&target, source))?
-        {
-            if existing_loose_object_is_valid(&target, self.format, &id, body.len())
-                .map_err(|source| CliError::io(&target, source))?
-            {
-                // The bytes were made durable by whoever published this object;
-                // what this writer must still confirm before depending on it is
-                // the directory entry. That barrier is deferred to `flush`.
-                state.touched_dirs.insert(dir);
-                return Ok(id);
-            }
-            replace_existing = true;
-        }
-
-        let (temp, mut file) = create_temp(&dir)?;
-        let header = format!("{} {}\0", ty.as_str(), body.len());
-        if let Err(source) =
-            write_stored_zlib_with_buf(&mut file, header.as_bytes(), body, &mut state.zlib_buf)
-        {
-            drop(file);
-            let _ = fs::remove_file(&temp);
-            return Err(CliError::io(&temp, source));
-        }
-
+    fn stage_written_file(
+        state: &mut WriterState,
+        prepared: PreparedObject,
+    ) -> Result<GitId, CliError> {
+        let PreparedObject {
+            id,
+            ty,
+            temp,
+            target,
+            dir,
+            replace_existing,
+            file,
+        } = prepared;
         #[cfg(target_os = "linux")]
         {
             let next_len = state.staged.len().saturating_add(1);
@@ -242,10 +237,169 @@ impl LooseWriter {
                 file,
             });
             if state.staged.len() >= BATCH_CHUNK_SIZE {
-                flush_staged_chunk(&mut state)?;
+                flush_staged_chunk(state)?;
             }
         }
         Ok(id)
+    }
+
+    /// Writes an object and returns its ID without replacing a valid existing
+    /// object (zero-length or corrupt colliding files are atomically replaced).
+    pub fn write(&self, ty: GitObjectType, body: &[u8]) -> Result<GitId, CliError> {
+        let id = git_object_id(self.format, ty, body);
+        let mut state = self.state.borrow_mut();
+        if state.staged_objects.contains_key(&id) {
+            return Ok(id);
+        }
+
+        let (dir, target, dir_existed) = self.ensure_shard_dir(&mut state, &id)?;
+        let mut replace_existing = false;
+        if dir_existed
+            && target
+                .try_exists()
+                .map_err(|source| CliError::io(&target, source))?
+        {
+            let expected_len = u64::try_from(body.len()).unwrap_or(u64::MAX);
+            if existing_loose_object_is_valid(&target, self.format, &id, expected_len)
+                .map_err(|source| CliError::io(&target, source))?
+            {
+                // The bytes were made durable by whoever published this object;
+                // what this writer must still confirm before depending on it is
+                // the directory entry. That barrier is deferred to `flush`.
+                state.touched_dirs.insert(dir);
+                return Ok(id);
+            }
+            replace_existing = true;
+        }
+
+        let (temp, mut file) = create_temp(&dir)?;
+        let header = format!("{} {}\0", ty.as_str(), body.len());
+        if let Err(source) =
+            write_stored_zlib_with_buf(&mut file, header.as_bytes(), body, &mut state.zlib_buf)
+        {
+            drop(file);
+            let _ = fs::remove_file(&temp);
+            return Err(CliError::io(&temp, source));
+        }
+
+        Self::stage_written_file(
+            &mut state,
+            PreparedObject {
+                id,
+                ty,
+                temp,
+                target,
+                dir,
+                replace_existing,
+                file,
+            },
+        )
+    }
+
+    /// Streams a stored blob or chunked `FileManifest` directly from `store`
+    /// into a staged temporary file in `objects_dir`, hashing and writing
+    /// stored-zlib blocks in a single pass without buffering the full file.
+    pub fn write_blob_from_store(
+        &self,
+        store: &dyn ObjectStore,
+        id: &ObjectId,
+    ) -> Result<GitId, CliError> {
+        let body_len = read_file_length(store, id)?;
+        self.write_stream(GitObjectType::Blob, body_len, |mut writer| {
+            Ok(read_file_to_writer(store, id, &mut writer)?)
+        })
+    }
+
+    /// Streams an object of known byte length `body_len` by teeing bytes from
+    /// `feed` into an incremental [`GitObjectHasher`] and [`StoredZlibWriter`]
+    /// backed by a temporary file in `objects_dir`.
+    #[doc(hidden)]
+    pub fn write_stream<F>(
+        &self,
+        ty: GitObjectType,
+        body_len: u64,
+        feed: F,
+    ) -> Result<GitId, CliError>
+    where
+        F: FnOnce(&mut dyn Write) -> Result<u64, CliError>,
+    {
+        {
+            let mut state = self.state.borrow_mut();
+            if !state.known_dirs.contains(&self.objects_dir) {
+                let existed = self
+                    .objects_dir
+                    .try_exists()
+                    .map_err(|source| CliError::io(&self.objects_dir, source))?;
+                if !existed {
+                    record_missing_parents(&self.objects_dir, &mut state.created_parents)
+                        .map_err(|source| CliError::io(&self.objects_dir, source))?;
+                    fs::create_dir_all(&self.objects_dir)
+                        .map_err(|source| CliError::io(&self.objects_dir, source))?;
+                }
+                state.known_dirs.insert(self.objects_dir.clone());
+            }
+        }
+
+        let (temp, file) = create_temp(&self.objects_dir)?;
+        // Guard is declared before `file`/`tee` so the file handle is always
+        // closed before `remove_file` runs on any error or dedup return.
+        let mut temp_guard = TempCleanupGuard(Some(temp.clone()));
+
+        let header = format!("{} {body_len}\0", ty.as_str());
+        let zlib = StoredZlibWriter::new(file, header.as_bytes())
+            .map_err(|source| CliError::io(&temp, source))?;
+        let mut tee = HashAndZlibTee {
+            hasher: GitObjectHasher::new(self.format, ty, body_len),
+            zlib,
+        };
+
+        let written = feed(&mut tee)?;
+        if written != body_len {
+            return Err(CliError::GitData("streamed object length mismatch"));
+        }
+
+        let HashAndZlibTee { hasher, zlib } = tee;
+        let file = zlib
+            .finish()
+            .map_err(|source| CliError::io(&temp, source))?;
+        let id = hasher.finish();
+
+        let mut state = self.state.borrow_mut();
+        if state.staged_objects.contains_key(&id) {
+            drop(file);
+            return Ok(id);
+        }
+
+        let (dir, target, dir_existed) = self.ensure_shard_dir(&mut state, &id)?;
+        let mut replace_existing = false;
+        if dir_existed
+            && target
+                .try_exists()
+                .map_err(|source| CliError::io(&target, source))?
+        {
+            if existing_loose_object_is_valid(&target, self.format, &id, body_len)
+                .map_err(|source| CliError::io(&target, source))?
+            {
+                drop(file);
+                state.touched_dirs.insert(dir);
+                return Ok(id);
+            }
+            replace_existing = true;
+        }
+
+        let staged_temp = temp_guard.0.take().unwrap_or(temp);
+        Self::stage_written_file(
+            &mut state,
+            PreparedObject {
+                id,
+                ty,
+                temp: staged_temp,
+                target,
+                dir,
+                replace_existing,
+                file,
+            },
+        )
     }
 
     /// Returns whether this writer has any staged objects or pending directory
@@ -369,7 +523,7 @@ fn existing_loose_object_is_valid(
     path: &Path,
     format: ObjectFormat,
     expected_id: &GitId,
-    expected_body_len: usize,
+    expected_body_len: u64,
 ) -> io::Result<bool> {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
@@ -379,9 +533,8 @@ fn existing_loose_object_is_valid(
     if !meta.is_file() || meta.len() == 0 {
         return Ok(false);
     }
-    if meta.len() > MAX_LOOSE_INFLATE_COMPRESSED_BYTES
-        || expected_body_len > MAX_LOOSE_INFLATE_UNCOMPRESSED_BYTES
-    {
+    let max_uncompressed = u64::try_from(MAX_LOOSE_INFLATE_UNCOMPRESSED_BYTES).unwrap_or(u64::MAX);
+    if meta.len() > MAX_LOOSE_INFLATE_COMPRESSED_BYTES || expected_body_len > max_uncompressed {
         return Ok(true);
     }
     match read_loose_zlib(path) {
@@ -652,6 +805,33 @@ fn is_syncfs_unsupported(err: &io::Error) -> bool {
             if code == rustix::io::Errno::NOSYS.raw_os_error()
                 || code == rustix::io::Errno::PERM.raw_os_error()
     )
+}
+
+struct TempCleanupGuard(Option<PathBuf>);
+
+impl Drop for TempCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+struct HashAndZlibTee<W: Write> {
+    hasher: GitObjectHasher,
+    zlib: StoredZlibWriter<W>,
+}
+
+impl<W: Write> Write for HashAndZlibTee<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.zlib.write_all(buf)?;
+        self.hasher.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.zlib.flush()
+    }
 }
 
 fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {

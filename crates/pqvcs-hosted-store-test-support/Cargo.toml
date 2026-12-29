@@ -11,6 +11,9 @@ test = true
 bench = false
 doctest = false
 
+[features]
+default = ["pqvcs-hosted-store/default"]
+
 [dependencies]
 pqvcs-hosted-store.workspace = true
 pqvcs-server-error.workspace = true
