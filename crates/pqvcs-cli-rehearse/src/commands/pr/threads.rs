@@ -75,7 +75,18 @@ pub(super) fn reply(args: &PrReplyArgs, ctx: &RunContext) -> Result<(), CliError
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::ReplyThread(&request));
 
     if !args.dry_run {
-        adapter.reply_thread(&target, &request)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} thread {} in {} [{}]",
+            target.kind.short_label(),
+            args.number,
+            args.thread,
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr reply", &summary)?;
+        adapter.reply_thread(&target, &request, &approval)?;
     }
 
     if ctx.is_json() {
@@ -138,7 +149,18 @@ pub(super) fn resolve_thread(args: &PrResolveThreadArgs, ctx: &RunContext) -> Re
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::ResolveThread(&request));
 
     if !args.dry_run {
-        adapter.set_thread_resolved(&target, &request)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} thread {} in {} [{}]",
+            target.kind.short_label(),
+            args.number,
+            args.thread,
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr resolve-thread", &summary)?;
+        adapter.set_thread_resolved(&target, &request, &approval)?;
     }
 
     let verb = if resolved { "resolve" } else { "unresolve" };
