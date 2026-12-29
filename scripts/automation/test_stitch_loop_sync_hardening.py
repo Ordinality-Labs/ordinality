@@ -562,6 +562,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
     def test_workflow_supports_keyless_wif_spannercg_cli_fallback(self) -> None:
         wf_text = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "stitch-loop-sync.yml").read_text(encoding="utf-8")
         self.assertIn("google-github-actions/auth@", wf_text)
+        self.assertIn("actions/cache@", wf_text)
         self.assertIn("@google-cloud/spannercg@", wf_text)
         self.assertIn('status_source="cli"', wf_text)
         self.assertIn("vars.GCP_WIF_INDEX_SERVICE_ACCOUNT", wf_text)
@@ -569,10 +570,17 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
         self.assertIn("sync --no-local-state", wf_text)
         self.assertIn("trap cleanup EXIT", wf_text)
         self.assertIn("spannercg.json", wf_text)
+        self.assertIn("SPANNER_DISABLE_BUILTIN_METRICS: 'true'", wf_text)
+        self.assertIn("steps.spannercg_cli_cache.outputs.cache-hit != 'true'", wf_text)
+        self.assertIn("~/.cache/spannercg-cli/node_modules/.bin/spannercg", wf_text)
+        self.assertNotIn("npx --yes @google-cloud/spannercg@", wf_text)
+        install_pos = wf_text.find("Install SpannerCG CLI")
         index_pos = wf_text.find("Incrementally index repository in SpannerCG")
         status_pos = wf_text.find("Query SpannerCG status via CLI")
+        self.assertNotEqual(install_pos, -1)
         self.assertNotEqual(index_pos, -1)
         self.assertNotEqual(status_pos, -1)
+        self.assertLess(install_pos, index_pos)
         self.assertLess(index_pos, status_pos)
 
     def test_resolve_commit_sha_fast_path_and_packed_refs_fallback(self) -> None:

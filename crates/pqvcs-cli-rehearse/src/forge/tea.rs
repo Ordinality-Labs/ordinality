@@ -136,6 +136,7 @@ impl ForgeAdapter for TeaAdapter {
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_branch_name(&request.base_ref)?;
@@ -181,6 +182,7 @@ impl ForgeAdapter for TeaAdapter {
         &self,
         _target: &ForgeTarget,
         _request: &EditChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         Err(CliError::Forge(format!(
             "pr edit is not supported by the {} adapter",
@@ -188,7 +190,12 @@ impl ForgeAdapter for TeaAdapter {
         )))
     }
 
-    fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError> {
+    fn close(
+        &self,
+        target: &ForgeTarget,
+        request: &CloseChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_close_args(target, request);
@@ -196,7 +203,12 @@ impl ForgeAdapter for TeaAdapter {
         Ok(())
     }
 
-    fn reopen(&self, target: &ForgeTarget, request: &ReopenChangeRequest) -> Result<(), CliError> {
+    fn reopen(
+        &self,
+        target: &ForgeTarget,
+        request: &ReopenChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_reopen_args(target, request);
@@ -204,7 +216,12 @@ impl ForgeAdapter for TeaAdapter {
         Ok(())
     }
 
-    fn ready(&self, _target: &ForgeTarget, _request: &ReadyChangeRequest) -> Result<(), CliError> {
+    fn ready(
+        &self,
+        _target: &ForgeTarget,
+        _request: &ReadyChangeRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         require_capability(self.kind, self.capabilities().draft_toggle, "pr ready")
     }
 
@@ -227,7 +244,12 @@ impl ForgeAdapter for TeaAdapter {
         })
     }
 
-    fn review(&self, target: &ForgeTarget, request: &ReviewRequest) -> Result<(), CliError> {
+    fn review(
+        &self,
+        target: &ForgeTarget,
+        request: &ReviewRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         if request.path.is_some() || request.line.is_some() {
@@ -258,6 +280,7 @@ impl ForgeAdapter for TeaAdapter {
         &self,
         _target: &ForgeTarget,
         _request: &ThreadReplyRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         require_capability(self.kind, self.capabilities().thread_actions, "pr reply")
     }
@@ -266,6 +289,7 @@ impl ForgeAdapter for TeaAdapter {
         &self,
         _target: &ForgeTarget,
         _request: &ResolveThreadRequest,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         require_capability(
             self.kind,
@@ -283,7 +307,12 @@ impl ForgeAdapter for TeaAdapter {
         .map(|()| String::new())
     }
 
-    fn merge(&self, target: &ForgeTarget, options: &MergeRequestOptions) -> Result<(), CliError> {
+    fn merge(
+        &self,
+        target: &ForgeTarget,
+        options: &MergeRequestOptions,
+        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
         if options.queue {

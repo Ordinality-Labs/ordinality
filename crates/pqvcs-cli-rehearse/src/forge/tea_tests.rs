@@ -82,7 +82,12 @@ fn plans_tea_commands_and_enforces_capabilities() {
         queue: true,
         ..merge
     };
-    let err = adapter.merge(&target, &queue_merge).unwrap_err();
+    let approval =
+        pqvcs_cli_runtime::RunContext::without_directory(crate::term::Presentation::plain())
+            .without_agent_credentials()
+            .authorize_remote_action(None, "ord pr merge", "test")
+            .unwrap();
+    let err = adapter.merge(&target, &queue_merge, &approval).unwrap_err();
     assert!(err.to_string().contains("merge queue"), "{err}");
 }
 
