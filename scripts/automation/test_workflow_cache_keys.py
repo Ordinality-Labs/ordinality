@@ -17,9 +17,11 @@ try:
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
-        assert_target_cache_encodes_linker_rustflags_hash,
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
+    )
+    from scripts.automation.workflow_linker_hash_support import (
+        assert_target_cache_encodes_linker_rustflags_hash,
     )
 except ModuleNotFoundError:
     from harness_helpers import (
@@ -35,9 +37,11 @@ except ModuleNotFoundError:
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
         assert_target_cache_encodes_aws_lc_prefix_state,
-        assert_target_cache_encodes_linker_rustflags_hash,
         assert_verify_proof_source_hash_closure_and_pruning,
         assert_visual_tools_cache_and_ci_tools_contract,
+    )
+    from workflow_linker_hash_support import (
+        assert_target_cache_encodes_linker_rustflags_hash,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
