@@ -2628,11 +2628,7 @@ try {
                 }
             }
         } else {
-            $archiveBinAllowlistPath = ".config/nextest-archive-bins.txt"
-            if (-not (Test-Path -LiteralPath $archiveBinAllowlistPath -PathType Leaf)) { throw "Missing archive binary allowlist: $archiveBinAllowlistPath" }
-            $archiveTargetArgs = @("--lib", "--tests")
-            foreach ($rawBinLine in Get-Content -LiteralPath $archiveBinAllowlistPath) { $binName = ($rawBinLine -replace '#.*$', '').Trim(); if ($binName -ne "") { $archiveTargetArgs += @("--bin", $binName) } }
-            if ($archiveTargetArgs.Count -le 2) { throw "Archive binary allowlist is empty: $archiveBinAllowlistPath" }
+            $archiveTargetArgs = @("--tests")
             Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed windows shard list)" {

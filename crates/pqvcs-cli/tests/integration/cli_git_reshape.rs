@@ -131,3 +131,53 @@ fn colocated_git_absorb_respects_remote_branch_boundary_into_override_and_undoes
     );
     ok_ord(&ord, &["verify"]);
 }
+
+#[test]
+fn colocated_git_branch_refs_match_remapped_view_after_mid_stack_save_amend() {
+    let ord = colocated_repo("colocated-mid-stack-save-amend");
+
+    write_work(&ord, "base.txt", b"base v1\n");
+    ok_ord(&ord, &["save", "-m", "base"]);
+    let base_rev = inspect_read_only(&ord, |repo, idx| {
+        current_view(repo, idx).branch(b"main").unwrap().clone()
+    });
+
+    ok_ord(&ord, &["branch", "create", "feat-stack"]);
+    ok_ord(&ord, &["switch", "feat-stack"]);
+    write_work(&ord, "feat.txt", b"feat v1\n");
+    ok_ord(&ord, &["save", "-m", "feat commit"]);
+
+    let git_feat_before = text(&git_ok(&ord, &["rev-parse", "refs/heads/feat-stack"]));
+    let git_main_before = text(&git_ok(&ord, &["rev-parse", "refs/heads/main"]));
+
+    // Checkout base detached and amend mid-stack.
+    ok_ord(&ord, &["switch", "--detach", &obj_hex(&base_rev)[..12]]);
+    write_work(&ord, "base.txt", b"base v2\n");
+    ok_ord(&ord, &["save", "--amend"]);
+    ok_ord(&ord, &["verify"]);
+
+    let git_feat_after = text(&git_ok(&ord, &["rev-parse", "refs/heads/feat-stack"]));
+    let git_main_after = text(&git_ok(&ord, &["rev-parse", "refs/heads/main"]));
+    assert_ne!(git_feat_after.trim(), git_feat_before.trim());
+    assert_ne!(git_main_after.trim(), git_main_before.trim());
+
+    // In Git, `feat-stack`'s parent is now the amended `main` commit and its tree has `base v2`.
+    let feat_parent = text(&git_ok(&ord, &["rev-parse", "refs/heads/feat-stack^"]));
+    assert_eq!(feat_parent.trim(), git_main_after.trim());
+    let feat_base_blob = text(&git_ok(&ord, &["show", "refs/heads/feat-stack:base.txt"]));
+    assert_eq!(feat_base_blob, "base v2\n");
+    let feat_blob = text(&git_ok(&ord, &["show", "refs/heads/feat-stack:feat.txt"]));
+    assert_eq!(feat_blob, "feat v1\n");
+
+    // Single undo restores both Git branch refs to their exact prior commits.
+    ok_ord(&ord, &["undo"]);
+    ok_ord(&ord, &["verify"]);
+    assert_eq!(
+        text(&git_ok(&ord, &["rev-parse", "refs/heads/feat-stack"])).trim(),
+        git_feat_before.trim()
+    );
+    assert_eq!(
+        text(&git_ok(&ord, &["rev-parse", "refs/heads/main"])).trim(),
+        git_main_before.trim()
+    );
+}
