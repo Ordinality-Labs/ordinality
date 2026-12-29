@@ -3,12 +3,9 @@
 
 from __future__ import annotations
 
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import tempfile
-import threading
 import unittest
 
 from docs.prototypes.prototype_audit import audit
@@ -20,12 +17,12 @@ from docs.prototypes.prototype_cli_coverage import (
 )
 from docs.prototypes.prototype_content_audit import CLI_COMMAND_DIRS, CLI_RS
 
+try:
+    from docs.prototypes.browser_test_harness import serve_prototypes
+except ModuleNotFoundError:
+    from browser_test_harness import serve_prototypes
+
 PROTOTYPES_DIR = Path(__file__).resolve().parent
-
-
-class _QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
 
 
 class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
@@ -171,15 +168,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -390,9 +382,6 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 self.assertFalse(overflow_after, "PR workbench has horizontal overflow after interactions")
 
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
@@ -403,15 +392,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 for width, height in ((1280, 800), (320, 640)):
@@ -523,9 +507,6 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
 
                     page.close()
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
@@ -536,15 +517,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -622,9 +598,6 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                 )
 
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
@@ -635,15 +608,10 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
         except ImportError:
             self.skipTest("playwright not installed")
 
-        handler = partial(_QuietHandler, directory=str(PROTOTYPES_DIR))
-        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
         console_errors: list[str] = []
         page_errors: list[str] = []
 
-        try:
+        with serve_prototypes(PROTOTYPES_DIR) as port:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
@@ -744,9 +712,6 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     self.assertIn(token, help_out)
 
                 browser.close()
-        finally:
-            server.shutdown()
-            server.server_close()
 
         self.assertEqual(console_errors, [])
         self.assertEqual(page_errors, [])
