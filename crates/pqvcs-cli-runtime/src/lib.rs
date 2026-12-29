@@ -22,6 +22,7 @@ mod console;
 mod console_tests;
 pub mod json;
 pub mod op_resolve;
+pub mod remote_gate;
 pub mod run_context;
 #[cfg(test)]
 mod run_context_cache_tests;
@@ -30,6 +31,7 @@ mod run_context_interactive_tests;
 pub mod term;
 pub mod trust;
 
+pub use remote_gate::RemoteActionApproval;
 pub use run_context::{OutputBuffer, RunContext};
 
 pub(crate) use pqvcs_cli_core::display;
