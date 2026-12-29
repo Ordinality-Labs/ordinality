@@ -586,7 +586,17 @@ exit 1
     );
     assert!(!no_diff_text.contains("diff --git"), "{no_diff_text}");
 
-    // `--json` emits CLI v1 envelope with metadata and diff.
+    // `ord rehearse --help` hides the deprecated `pr` subcommand.
+    let rehearse_help = ord.run(["rehearse", "--help"]);
+    assert!(rehearse_help.status.success(), "{rehearse_help:?}");
+    let rehearse_help_text = stdout(&rehearse_help);
+    assert!(
+        !rehearse_help_text.contains("\n  pr "),
+        "expected `pr` to be hidden in `ord rehearse --help`:\n{rehearse_help_text}"
+    );
+
+    // `--json` emits CLI v1 envelope with metadata and diff, and deprecation
+    // warning goes only to stderr.
     let json_out = run_ord_in_process_with_env(
         &ord,
         &ord.work(),
@@ -595,6 +605,15 @@ exit 1
     );
     assert!(json_out.status.success(), "{json_out:?}");
     let json_text = stdout(&json_out);
+    let json_err = String::from_utf8_lossy(&json_out.stderr);
+    assert!(
+        json_err.contains("deprecated") && json_err.contains("ord pr view"),
+        "expected deprecation warning on stderr, got: {json_err}"
+    );
+    assert!(
+        !json_text.contains("deprecated") && json_text.starts_with('{'),
+        "expected clean JSON on stdout, got: {json_text}"
+    );
     assert!(
         json_text.contains("\"command\":\"rehearse pr\""),
         "{json_text}"

@@ -1,8 +1,12 @@
 //! Subprocess client for invoking `ord --json` and parsing `ordinality.cli.v1` envelopes.
 
 use std::fmt;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use serde::de::DeserializeOwned;
 
@@ -13,6 +17,76 @@ use crate::model::{
     ResolveListData, RestoreData, SaveData, SquashData, StatusData, SwitchData, UndoOpData,
     UndoPlanData, VerifyData, ENVELOPE_SCHEMA,
 };
+
+/// Upper bound on bytes read from a single `ord --json` stdout pipe (32 MiB).
+pub(crate) const MAX_STDOUT_BYTES: usize = 32 * 1024 * 1024;
+/// Upper bound on bytes read from a single `ord --json` stderr pipe (4 MiB).
+pub(crate) const MAX_STDERR_BYTES: usize = 4 * 1024 * 1024;
+
+/// Cooperative and preemptive cancellation handle for a single spawned `ord` subprocess.
+#[derive(Debug, Default)]
+pub struct ProcessHandle {
+    cancelled: AtomicBool,
+    child: Mutex<Option<Child>>,
+}
+
+impl ProcessHandle {
+    /// Creates a fresh uncancelled process handle.
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Returns `true` if cancellation or shutdown has been requested.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Attaches a freshly spawned child process. Returns `false` (after killing and
+    /// reaping the child) if cancellation was already requested before attachment.
+    pub(crate) fn attach(&self, mut child: Child) -> bool {
+        let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        *guard = Some(child);
+        true
+    }
+
+    /// Marks the handle cancelled and immediately kills any attached child process
+    /// without blocking to reap it (the owning worker thread reaps it on unwind).
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(child) = guard.as_mut() {
+            let _ = child.kill();
+        }
+    }
+
+    /// Marks the handle cancelled and immediately kills and reaps any attached child
+    /// process. Used during clean shutdown so no orphan child process survives exit.
+    pub fn terminate_and_reap(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        let child = {
+            let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Takes ownership of the attached child (if not already reaped by shutdown) and waits for it.
+    pub(crate) fn reap(&self) -> Option<io::Result<ExitStatus>> {
+        let child = {
+            let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        child.map(|mut c| c.wait())
+    }
+}
 
 /// Errors returned by [`OrdClient`] when invoking `ord --json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +100,8 @@ pub enum ClientError {
     },
     /// Output was not a valid `ordinality.cli.v1` JSON envelope.
     Protocol { command: String, detail: String },
+    /// Request was cancelled because a newer request superseded it or the app exited.
+    Cancelled { command: String },
 }
 
 impl ClientError {
@@ -34,7 +110,7 @@ impl ClientError {
         match self {
             Self::Envelope { error, .. } => error.hint.as_deref(),
             Self::Spawn { .. } => Some("ensure `ord` is on PATH or pass `--ord-bin /path/to/ord`"),
-            Self::Protocol { .. } => None,
+            Self::Protocol { .. } | Self::Cancelled { .. } => None,
         }
     }
 
@@ -44,6 +120,7 @@ impl ClientError {
             Self::Envelope { error, .. } => error.kind.as_str(),
             Self::Spawn { .. } => "spawn_failed",
             Self::Protocol { .. } => "protocol_error",
+            Self::Cancelled { .. } => "cancelled",
         }
     }
 }
@@ -63,6 +140,9 @@ impl fmt::Display for ClientError {
             }
             Self::Protocol { command, detail } => {
                 write!(f, "invalid JSON from `ord {command}`: {detail}")
+            }
+            Self::Cancelled { command } => {
+                write!(f, "ord {command} cancelled")
             }
         }
     }
@@ -105,8 +185,32 @@ impl OrdClient {
 
     /// Runs an `ord` command with `--json` and parses the `ordinality.cli.v1` envelope.
     pub fn call_json<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T, ClientError> {
+        self.call_json_with_handle(args, None)
+    }
+
+    /// Runs an `ord` command with `--json`, binding the spawned subprocess to `handle`
+    /// so it can be cancelled or terminated cleanly by the worker coordinator.
+    pub fn call_json_cancellable<T: DeserializeOwned>(
+        &self,
+        args: &[&str],
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<T, ClientError> {
+        self.call_json_with_handle(args, Some(handle))
+    }
+
+    fn call_json_with_handle<T: DeserializeOwned>(
+        &self,
+        args: &[&str],
+        handle: Option<&Arc<ProcessHandle>>,
+    ) -> Result<T, ClientError> {
         let label = args.first().copied().unwrap_or("ord");
-        let output = Command::new(&self.binary)
+        if handle.is_some_and(|h| h.is_cancelled()) {
+            return Err(ClientError::Cancelled {
+                command: label.to_owned(),
+            });
+        }
+
+        let mut child = Command::new(&self.binary)
             .arg("-C")
             .arg(&self.repo_dir)
             .arg("--lock-timeout")
@@ -114,15 +218,206 @@ impl OrdClient {
             .arg("--no-pager")
             .arg("--json")
             .args(args)
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|err| ClientError::Spawn {
                 binary: self.binary.display().to_string(),
                 detail: err.to_string(),
             })?;
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        parse_envelope(label, &stdout, &stderr, output.status.code())
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+
+        let mut local_child = if let Some(h) = handle {
+            if !h.attach(child) {
+                return Err(ClientError::Cancelled {
+                    command: label.to_owned(),
+                });
+            }
+            None
+        } else {
+            Some(child)
+        };
+
+        let stderr_thread =
+            stderr_pipe.map(|pipe| thread::spawn(move || read_bounded(pipe, MAX_STDERR_BYTES)));
+
+        let (stdout_bytes, stdout_truncated) = match stdout_pipe {
+            Some(pipe) => {
+                read_bounded(pipe, MAX_STDOUT_BYTES).unwrap_or_else(|_| (Vec::new(), false))
+            }
+            None => (Vec::new(), false),
+        };
+
+        if stdout_truncated {
+            if let Some(h) = handle {
+                h.cancel();
+            } else if let Some(c) = local_child.as_mut() {
+                let _ = c.kill();
+            }
+        }
+
+        let status = if let Some(h) = handle {
+            h.reap().and_then(Result::ok)
+        } else {
+            local_child.as_mut().and_then(|c| c.wait().ok())
+        };
+
+        let (stderr_bytes, _stderr_truncated) = match stderr_thread {
+            Some(t) => t
+                .join()
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_else(|| (Vec::new(), false)),
+            None => (Vec::new(), false),
+        };
+
+        if handle.is_some_and(|h| h.is_cancelled()) && !stdout_truncated {
+            return Err(ClientError::Cancelled {
+                command: label.to_owned(),
+            });
+        }
+
+        if stdout_truncated {
+            return Err(ClientError::Protocol {
+                command: label.to_owned(),
+                detail: format!("stdout exceeded {MAX_STDOUT_BYTES} byte limit"),
+            });
+        }
+
+        let stdout = String::from_utf8_lossy(&stdout_bytes);
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        parse_envelope(label, &stdout, &stderr, status.and_then(|s| s.code()))
+    }
+
+    pub(crate) fn status_cancellable(
+        &self,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<StatusData, ClientError> {
+        self.call_json_cancellable(&["status", "--no-snapshot"], handle)
+    }
+
+    pub(crate) fn log_revset_cancellable(
+        &self,
+        revset: Option<&str>,
+        limit: usize,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<LogData, ClientError> {
+        let args = build_log_args(revset, limit);
+        self.call_json_owned_cancellable(&args, handle)
+    }
+
+    pub(crate) fn diff_cancellable(
+        &self,
+        revision: Option<&str>,
+        path: Option<&str>,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<DiffData, ClientError> {
+        let mut args: Vec<&str> = vec!["diff"];
+        if let Some(rev) = revision {
+            args.push("-r");
+            args.push(rev);
+        }
+        if let Some(p) = path {
+            args.push("--");
+            args.push(p);
+        }
+        self.call_json_cancellable(&args, handle)
+    }
+
+    pub(crate) fn file_list_cancellable(
+        &self,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<FileListData, ClientError> {
+        self.call_json_cancellable(&["file", "list"], handle)
+    }
+
+    pub(crate) fn blame_cancellable(
+        &self,
+        path: &str,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<BlameData, ClientError> {
+        self.call_json_cancellable(&["blame", "--", path], handle)
+    }
+
+    pub(crate) fn evolog_cancellable(
+        &self,
+        revision: &str,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<EvologData, ClientError> {
+        self.call_json_cancellable(&["evolog", "-r", revision], handle)
+    }
+
+    pub(crate) fn conflicts_cancellable(
+        &self,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<ResolveListData, ClientError> {
+        self.call_json_cancellable(&["resolve", "--list"], handle)
+    }
+
+    pub(crate) fn agent_list_cancellable(
+        &self,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<AgentListData, ClientError> {
+        self.call_json_cancellable(&["agent", "list"], handle)
+    }
+
+    pub(crate) fn agent_show_cancellable(
+        &self,
+        run_id: &str,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<AgentShowData, ClientError> {
+        self.call_json_cancellable(&["agent", "show", run_id], handle)
+    }
+
+    pub(crate) fn undo_run_dry_run_cancellable(
+        &self,
+        run_id: &str,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<UndoPlanData, ClientError> {
+        self.call_json_cancellable(&["undo", "--run", run_id, "--dry-run"], handle)
+    }
+
+    pub(crate) fn undo_run_confirm_cancellable(
+        &self,
+        run_id: &str,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<UndoPlanData, ClientError> {
+        self.call_json_cancellable(&["undo", "--run", run_id, "--yes"], handle)
+    }
+
+    pub(crate) fn verify_cancellable(
+        &self,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<VerifyData, ClientError> {
+        self.call_json_cancellable(&["verify"], handle)
+    }
+
+    pub(crate) fn proof_show_cancellable(
+        &self,
+        path: &Path,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<ProofShowData, ClientError> {
+        let p = path.to_string_lossy();
+        self.call_json_cancellable(&["proof", "show", "--", &p], handle)
+    }
+
+    pub(crate) fn rehearse_plan_cancellable(
+        &self,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<RehearsePlanData, ClientError> {
+        self.call_json_cancellable(&["rehearse", "plan"], handle)
+    }
+
+    fn call_json_owned_cancellable<T: DeserializeOwned>(
+        &self,
+        args: &[String],
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<T, ClientError> {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.call_json_cancellable(&refs, handle)
     }
 
     /// Read-only working-copy status (`ord status --no-snapshot --json`).
@@ -540,6 +835,31 @@ pub(crate) fn build_redo_args(dry_run: bool) -> Vec<String> {
         args.push("--dry-run".to_owned());
     }
     args
+}
+
+/// Reads from `reader` up to `limit` bytes. Returns `(bytes, truncated)`.
+pub(crate) fn read_bounded<R: Read>(mut reader: R, limit: usize) -> io::Result<(Vec<u8>, bool)> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        let remaining = limit.saturating_sub(out.len());
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        if n > remaining {
+            out.extend_from_slice(&chunk[..remaining]);
+            truncated = true;
+            break;
+        }
+        out.extend_from_slice(&chunk[..n]);
+    }
+    Ok((out, truncated))
 }
 
 /// Parses `ordinality.cli.v1` JSON from stdout or stderr.

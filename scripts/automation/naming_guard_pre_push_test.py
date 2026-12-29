@@ -32,7 +32,7 @@ class PrePushNamingGuardHookMixin:
 
     def setUp(self) -> None:
         super().setUp()
-        self.init_hook_repo(cargo_env_fails=True, real_m8_lab=True)
+        self.init_hook_repo(cargo_env_fails=True)
 
     def _run_pre_push(
         self, env: dict[str, str], stdin_text: str

@@ -103,7 +103,7 @@
       }
       entry.name = newName;
       if (ws.activeWorkspaceName === oldName) ws.activeWorkspaceName = newName;
-      ui.renderWorkspaceSelector();
+      ui.renderWorkspaceSelector({ renamedFrom: oldName, renamedTo: newName });
       host.setCommandOutput('Renamed workspace "' + oldName + '" to "' + newName + '".', 0, 'Renamed workspace to ' + newName + '.');
       return true;
     }
