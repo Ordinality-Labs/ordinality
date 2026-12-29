@@ -52,6 +52,7 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "completions": "Shell completion script generator for bash, zsh, fish, and PowerShell; terminal-only utility.",
     "describe": "Revision description editor; terminal-first commit message update command.",
     "duplicate": "Revision duplication with new Change_IDs; terminal-first history utility.",
+    "fix": "Configured code formatter runner across mutable revision stacks; terminal-first formatting utility.",
     "gc": "Loose object packing and repository garbage collection; low-level maintenance CLI utility.",
     "merge": "Multi-parent merge revision creation; deferred until multi-parent graph merge UX is modeled.",
     "pick": "Visible compatibility alias for `ord cherry-pick`; deferred alongside cherry-pick.",
