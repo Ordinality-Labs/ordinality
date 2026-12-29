@@ -293,20 +293,27 @@ def validate_live_spannercg_env(
 def validate_stitch_api_url(
     stitch_url: str, *, hosts: frozenset[str], suffixes: tuple[str, ...], error_cls: type[Exception]
 ) -> None:
-    """Validate required STITCH_API_URL for --update publishing."""
-    hint = "Pulumi ESC (infra/pulumi/esc/ordinality-dev.yaml) or GitHub Actions secrets/variables (see infra/pulumi/README.md)."
-    if not stitch_url:
-        raise error_cls(f"missing STITCH_API_URL for --update publish. Configure a real https:// endpoint in {hint}")
+    """Validate that STITCH_API_URL is a non-empty, non-placeholder https:// endpoint."""
     from urllib.parse import urlparse
 
+    cleaned = stitch_url.strip()
     try:
-        parsed = urlparse(stitch_url)
+        parsed = urlparse(cleaned)
     except ValueError:
         parsed = None
-    if parsed is None or parsed.scheme != "https" or not parsed.hostname:
-        raise error_cls(f"STITCH_API_URL must be a valid https:// URL with a host (got {stitch_url!r}); configure a real endpoint in {hint}")
-    if is_placeholder_url(stitch_url, hosts=hosts, suffixes=suffixes):
-        raise error_cls(f"STITCH_API_URL is still set to a placeholder host ({stitch_url}); configure a real https:// endpoint in {hint}")
+    if not cleaned:
+        reason = "missing STITCH_API_URL for --update publishing"
+    elif parsed is None or parsed.scheme.lower() != "https" or not parsed.hostname:
+        reason = "STITCH_API_URL must be a valid https:// URL with a hostname"
+    elif is_placeholder_url(cleaned, hosts=hosts, suffixes=suffixes):
+        reason = "STITCH_API_URL is still set to a placeholder host"
+    else:
+        return
+    raise error_cls(
+        f"{reason}; configure a verified https:// endpoint in Pulumi ESC "
+        "(infra/pulumi/esc/ordinality-dev.yaml) or GitHub Actions secrets/variables "
+        "(see infra/pulumi/README.md)."
+    )
 
 
 def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:

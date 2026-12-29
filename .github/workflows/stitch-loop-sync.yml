@@ -44,7 +44,7 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          DISPATCH_MODE: ${{ inputs.mode }}
+          DISPATCH_MODE: ${{ inputs.mode || '' }}
           ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}
           HAS_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER != '' }}
           HAS_WIF_SA: ${{ vars.GCP_WIF_SERVICE_ACCOUNT != '' }}
@@ -78,10 +78,14 @@ jobs:
           if [[ "$HAS_STITCH_KEY" != "true" ]]; then
             missing+=("STITCH_API_KEY")
           fi
-          if [[ "$EVENT_NAME" == "push" || ( "$EVENT_NAME" == "workflow_dispatch" && "${DISPATCH_MODE:-}" == "update" ) ]]; then
-            if [[ "${HAS_STITCH_URL:-}" != "true" ]]; then
-              missing+=("STITCH_API_URL")
-            fi
+          needs_update="false"
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            needs_update="true"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" && "${DISPATCH_MODE:-}" == "update" ]]; then
+            needs_update="true"
+          fi
+          if [[ "$needs_update" == "true" && "${HAS_STITCH_URL:-false}" != "true" ]]; then
+            missing+=("STITCH_API_URL")
           fi
 
           echo "auth_mode=$auth_mode" >> "$GITHUB_OUTPUT"

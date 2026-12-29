@@ -31,13 +31,17 @@ import time
 import traceback
 import unittest
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
 CARGO_METADATA_ENV_VAR = "ORD_AUTOMATION_CARGO_METADATA_FILE"
 PARALLEL_RUNNER_ENV_VAR = "ORD_AUTOMATION_PARALLEL_RUNNER"
+ISOLATED_TIMING_SUFFIXES = (
+    ".test_live_repo_compact_build_median_latency_under_80ms",
+    ".test_live_repo_compact_cli_median_latency_under_80ms",
+)
 CARGO_METADATA_MODULES: frozenset[str] = frozenset(
     {
         "test_check_ps1",
@@ -252,6 +256,23 @@ def _run_batch(start_dir: str, test_ids: list[str]) -> dict[str, Any]:
     result = _BatchResult()
     suite.run(result)
     return result.to_payload()
+
+
+def _run_batches(
+    start_dir: str, batches: list[list[str]], isolated_test_ids: list[str],
+    workers: int, start_method: str | None,
+) -> Iterator[dict[str, Any]]:
+    if workers <= 1:
+        yield from (_run_batch(start_dir, batch) for batch in batches)
+    else:
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=multiprocessing.get_context(start_method),
+        ) as executor:
+            futures = [executor.submit(_run_batch, start_dir, batch) for batch in batches]
+            yield from (future.result() for future in concurrent.futures.as_completed(futures))
+    if isolated_test_ids:
+        yield _run_batch(start_dir, isolated_test_ids)
 
 
 _DEFAULT_TEST_WEIGHT: float = 1.0
@@ -623,12 +644,15 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     test_ids: list[str] = []
+    isolated_test_ids: list[str] = []
     discovery_failures: list[unittest.TestCase] = []
     for case in _iter_test_cases(discovered):
         if _is_failed_discovery_test(case):
             discovery_failures.append(case)
         else:
-            test_ids.append(case.id())
+            test_id = case.id()
+            target_ids = isolated_test_ids if test_id.endswith(ISOLATED_TIMING_SUFFIXES) else test_ids
+            target_ids.append(test_id)
 
     if discovery_failures:
         res = _BatchResult()
@@ -652,43 +676,21 @@ def main(argv: list[str] | None = None) -> int:
             os.environ[CARGO_METADATA_ENV_VAR] = str(shared_metadata_path)
 
     previous_parallel_runner_env = os.environ.get(PARALLEL_RUNNER_ENV_VAR)
-    set_parallel_runner_env = effective_workers > 1
+    set_parallel_runner_env = workers > 1 and len(batches) + len(isolated_test_ids) > 1
     if set_parallel_runner_env:
         os.environ[PARALLEL_RUNNER_ENV_VAR] = "1"
 
     try:
-        if effective_workers <= 1:
-            for batch in batches:
-                payload = _run_batch(start_dir_str, batch)
-                total_run += payload["tests_run"]
-                passed.extend(payload["passed"])
-                failures.extend(payload["failures"])
-                errors.extend(payload["errors"])
-                skipped.extend(payload["skipped"])
-                expected_failures.extend(payload["expected_failures"])
-                unexpected_successes.extend(payload["unexpected_successes"])
-        else:
-            mp_ctx = (
-                multiprocessing.get_context(args.start_method)
-                if args.start_method is not None
-                else multiprocessing.get_context()
-            )
-            with concurrent.futures.ProcessPoolExecutor(
-                max_workers=effective_workers,
-                mp_context=mp_ctx,
-            ) as executor:
-                futures = [
-                    executor.submit(_run_batch, start_dir_str, batch) for batch in batches
-                ]
-                for future in concurrent.futures.as_completed(futures):
-                    payload = future.result()
-                    total_run += payload["tests_run"]
-                    passed.extend(payload["passed"])
-                    failures.extend(payload["failures"])
-                    errors.extend(payload["errors"])
-                    skipped.extend(payload["skipped"])
-                    expected_failures.extend(payload["expected_failures"])
-                    unexpected_successes.extend(payload["unexpected_successes"])
+        for payload in _run_batches(
+            start_dir_str, batches, isolated_test_ids, effective_workers, args.start_method
+        ):
+            total_run += payload["tests_run"]
+            passed.extend(payload["passed"])
+            failures.extend(payload["failures"])
+            errors.extend(payload["errors"])
+            skipped.extend(payload["skipped"])
+            expected_failures.extend(payload["expected_failures"])
+            unexpected_successes.extend(payload["unexpected_successes"])
     finally:
         if set_parallel_runner_env:
             if previous_parallel_runner_env is None:

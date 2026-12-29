@@ -23,6 +23,7 @@ use crate::git::{GitCommitRecord, GitLink, GitSyncRecord};
 use crate::hash::ObjectId;
 use crate::history::{Change, Conflict, MultiConflict, Tree, View};
 use crate::record::{AgentChangeWarrant, Payload, Signable};
+use crate::tag::Tag;
 
 /// A whole small file (under the 1 MiB chunking threshold).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +259,8 @@ pub enum ObjectKind {
     Change,
     /// An M2 [`View`].
     View,
+    /// A native annotated or signed [`Tag`].
+    Tag,
     /// An M2 [`Conflict`].
     Conflict,
     /// An M3 [`GitCommitRecord`].
@@ -294,6 +297,8 @@ pub enum InspectedObject {
     Change(Change),
     /// A decoded [`View`].
     View(View),
+    /// A decoded [`Tag`].
+    Tag(Tag),
     /// A decoded [`Conflict`].
     Conflict(Conflict),
     /// A decoded [`MultiConflict`].
@@ -313,6 +318,8 @@ pub enum InspectedObject {
 pub enum ChildExpect {
     /// Target must be a [`Change`].
     Change,
+    /// Target must be a [`Tag`].
+    Tag,
     /// Target must be a [`Tree`].
     Tree,
     /// Target must be a [`Chunk`] with the declared payload length.
@@ -345,6 +352,7 @@ impl InspectedObject {
             Self::Tree(_) => ObjectKind::Tree,
             Self::Change(_) => ObjectKind::Change,
             Self::View(_) => ObjectKind::View,
+            Self::Tag(_) => ObjectKind::Tag,
             Self::Conflict(_) | Self::MultiConflict(_) => ObjectKind::Conflict,
             Self::GitCommit(_) => ObjectKind::GitCommit,
             Self::GitSync(_) => ObjectKind::GitSync,
@@ -364,7 +372,8 @@ impl InspectedObject {
                 let cap = 1usize
                     .saturating_add(view.branches().len())
                     .saturating_add(view.tags().len())
-                    .saturating_add(view.workspaces().len());
+                    .saturating_add(view.workspaces().len())
+                    .saturating_add(view.tag_objects().len());
                 let mut out = Vec::with_capacity(cap);
                 out.push(ChildRef {
                     id: view.working_copy.clone(),
@@ -388,8 +397,18 @@ impl InspectedObject {
                         expect: ChildExpect::Change,
                     });
                 }
+                for (_, tag_obj) in view.tag_objects() {
+                    out.push(ChildRef {
+                        id: tag_obj.clone(),
+                        expect: ChildExpect::Tag,
+                    });
+                }
                 out
             }
+            Self::Tag(tag) => vec![ChildRef {
+                id: tag.target.clone(),
+                expect: ChildExpect::Change,
+            }],
             Self::Change(change) => {
                 let cap = change
                     .parents
@@ -495,8 +514,14 @@ pub fn inspect_object(encoded: &[u8]) -> Result<InspectedObject, DecodeError> {
         Tree::decode(encoded).map(InspectedObject::Tree)
     } else if has_tag(Change::TAG) {
         Change::decode(encoded).map(InspectedObject::Change)
-    } else if has_tag(View::TAG) || has_tag(DomainTag::VIEW_V2) || has_tag(DomainTag::VIEW_V3) {
+    } else if has_tag(View::TAG)
+        || has_tag(DomainTag::VIEW_V2)
+        || has_tag(DomainTag::VIEW_V3)
+        || has_tag(DomainTag::VIEW_V4)
+    {
         View::decode(encoded).map(InspectedObject::View)
+    } else if has_tag(Tag::TAG) {
+        Tag::decode(encoded).map(InspectedObject::Tag)
     } else if has_tag(Conflict::TAG) {
         Conflict::decode(encoded).map(InspectedObject::Conflict)
     } else if has_tag(MultiConflict::TAG) {

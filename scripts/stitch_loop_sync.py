@@ -231,7 +231,6 @@ def validate_required_env(
         )
 
     stitch_url = env.get("STITCH_API_URL", "").strip()
-    config["STITCH_API_URL"] = stitch_url
     if not dry_run:
         _import_support().validate_stitch_api_url(
             stitch_url,
@@ -239,6 +238,7 @@ def validate_required_env(
             suffixes=PLACEHOLDER_URL_HOST_SUFFIXES,
             error_cls=SyncError,
         )
+    config["STITCH_API_URL"] = stitch_url
 
     return config
 
