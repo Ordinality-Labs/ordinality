@@ -30,6 +30,8 @@ pub(super) const CSS: &str = r#"
   --badge-tag-bg: #fff7ed; --badge-tag-fg: #802a00;
   --badge-remote-bg: #eff6ff; --badge-remote-fg: #1a43b8;
   --copied-bg: #f0fdf4; --copied-fg: #166534; --copied-border: #15803d;
+  --lineage-ancestor: #0f766e; --lineage-ancestor-bg: #f0fdfa;
+  --lineage-descendant: #9a3412; --lineage-descendant-bg: #fff7ed;
   --radius-sm: 2px;
   --radius-md: 4px;
   --target-size-min: 24px;
@@ -66,6 +68,8 @@ pub(super) const CSS: &str = r#"
     --badge-tag-bg: #451a03; --badge-tag-fg: #fcd34d;
     --badge-remote-bg: #0c4a6e; --badge-remote-fg: #7dd3fc;
     --copied-bg: #052e16; --copied-fg: #86efac; --copied-border: #4ade80;
+    --lineage-ancestor: #5eead4; --lineage-ancestor-bg: #042f2e;
+    --lineage-descendant: #fbbf24; --lineage-descendant-bg: #451a03;
   }
 }
 :root[data-theme="dark"] {
@@ -97,6 +101,8 @@ pub(super) const CSS: &str = r#"
   --badge-tag-bg: #451a03; --badge-tag-fg: #fcd34d;
   --badge-remote-bg: #0c4a6e; --badge-remote-fg: #7dd3fc;
   --copied-bg: #052e16; --copied-fg: #86efac; --copied-border: #4ade80;
+  --lineage-ancestor: #5eead4; --lineage-ancestor-bg: #042f2e;
+  --lineage-descendant: #fbbf24; --lineage-descendant-bg: #451a03;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); }
@@ -174,28 +180,24 @@ body { display: flex; flex-direction: column; }
 .card-refs.run-accent-0 { fill: var(--run-accent-0); } .card-refs.run-accent-1 { fill: var(--run-accent-1); }
 .card-refs.run-accent-2 { fill: var(--run-accent-2); } .card-refs.run-accent-3 { fill: var(--run-accent-3); }
 .card-refs.run-accent-4 { fill: var(--run-accent-4); } .card-refs.run-accent-5 { fill: var(--run-accent-5); }
-.card-desc { fill: var(--desc-text); }
-.card-desc-empty { fill: var(--desc-empty); }
+.card-desc { fill: var(--desc-text); } .card-desc-empty { fill: var(--desc-empty); }
 .dag-node { cursor: pointer; user-select: none; }
 .dag-node:hover .node-card { stroke: var(--accent); stroke-width: 2; }
 .dag-node.selected .node-card { stroke: var(--accent); stroke-width: 2.4; fill: var(--card-selected-bg); }
+.dag-node.lineage-ancestor .node-card { stroke: var(--lineage-ancestor); stroke-width: 2; fill: var(--lineage-ancestor-bg); }
+.dag-node.lineage-descendant .node-card { stroke: var(--lineage-descendant); stroke-width: 2; fill: var(--lineage-descendant-bg); }
+.dag-edge.lineage-ancestor { stroke: var(--lineage-ancestor); stroke-width: 3; }
+.dag-edge.lineage-descendant { stroke: var(--lineage-descendant); stroke-width: 3; }
+.dag-node.lineage-dimmed, .dag-edge.lineage-dimmed { opacity: 0.22; }
 .dag-node.compare .node-card { stroke: var(--compare-accent); stroke-width: 2.4; stroke-dasharray: 6 3; fill: var(--compare-bg); }
 .dag-node:focus-visible { outline: 2px solid transparent; }
 .dag-node:focus-visible .node-card { stroke: var(--focus-ring); stroke-width: 2.4; }
 .dag-node:focus-visible .node-focus-ring { stroke: var(--focus-ring); stroke-width: 2; }
-.controls select:focus-visible,
-.controls input:focus-visible,
-.controls button:focus-visible,
-.conflict-chip:focus-visible,
-.legend-btn:focus-visible,
-.filter-pill:focus-visible,
-.range-clear-btn:focus-visible,
-.copy-btn:focus-visible,
-.parent-btn:focus-visible,
-.badge.run:focus-visible,
-.cli-copy-btn:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+.controls select:focus-visible, .controls input:focus-visible, .controls button:focus-visible,
+.conflict-chip:focus-visible, .legend-btn:focus-visible, .filter-pill:focus-visible,
+.range-clear-btn:focus-visible, .copy-btn:focus-visible, .parent-btn:focus-visible,
+.file-btn:focus-visible, .badge.run:focus-visible, .cli-copy-btn:focus-visible {
+  outline: 2px solid var(--focus-ring); outline-offset: 2px;
 }
 .dag-node.dimmed, .dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }
 .legend {
@@ -285,6 +287,37 @@ body { display: flex; flex-direction: column; }
   font-family: var(--mono); font-size: 12px;
 }
 .parent-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); }
+.changed-files-list { display: flex; flex-direction: column; gap: 6px; }
+.file-row { display: flex; align-items: center; gap: 6px; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 3px 6px; }
+.file-status { min-width: 20px; justify-content: center; padding: 2px 5px; }
+.file-status-A { background: var(--badge-branch-bg); color: var(--badge-branch-fg); }
+.file-status-M { background: var(--badge-remote-bg); color: var(--badge-remote-fg); }
+.file-status-D { background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); }
+.file-status-C { background: var(--badge-tag-bg); color: var(--badge-tag-fg); }
+.file-btn {
+  flex: 1; min-width: var(--target-size-min); min-height: var(--target-size-min);
+  text-align: left; border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text); font-family: var(--mono); font-size: 11.5px;
+  padding: 2px 4px; cursor: pointer; overflow-wrap: anywhere;
+}
+.file-btn:hover { border-color: var(--accent); background: var(--card-selected-bg); }
+.file-stat { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+.shortcut-guide {
+  position: absolute; top: 14px; right: 14px; z-index: 10; width: 320px; max-width: calc(100% - 28px);
+  background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-md);
+  padding: 12px 14px; color: var(--text);
+}
+.shortcut-guide[hidden] { display: none; }
+.shortcut-guide-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.shortcut-guide-title { margin: 0; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.shortcut-list { margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.shortcut-list > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.shortcut-list dt, .shortcut-list dd { margin: 0; }
+.shortcut-list dd { color: var(--muted); text-align: right; }
+.shortcut-list kbd {
+  font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--text);
+  background: var(--surface-subtle); border: 1px solid var(--control-border); border-radius: var(--radius-sm); padding: 1px 5px;
+}
 .cli-actions {
   border-top: 1px solid var(--border); padding-top: 14px; margin-top: 4px;
   display: flex; flex-direction: column; gap: 8px;
@@ -331,6 +364,9 @@ pub(super) const JS: &str = r#"
   var btnReset = document.getElementById('zoom-reset');
   var shortcutsToggle = document.getElementById('shortcuts-toggle');
   var themeToggle = document.getElementById('theme-toggle');
+  var helpToggle = document.getElementById('help-toggle');
+  var helpClose = document.getElementById('help-close');
+  var shortcutGuide = document.getElementById('shortcut-guide');
   var detailBody = document.getElementById('detail-body');
   if (!svg || !canvas || !viewport) return;
 
@@ -339,22 +375,11 @@ pub(super) const JS: &str = r#"
   var naturalH = (vb && vb.height) ? vb.height : (Number(svg.getAttribute('height')) || 600);
   svg.removeAttribute('viewBox');
 
-  var VIEW_PAD = 16;
-  var MAX_SCALE = 3;
-  var BASE_MIN_SCALE = 0.2;
-  var ABS_MIN_SCALE = 0.01;
-  var scale = 1;
-  var tx = 0;
-  var ty = 0;
-  var selectedIdx = nodes.length > 0 ? 0 : -1;
-  var compareIdx = -1;
-  var activeKind = '';
-  var conflictOnly = false;
-  var matchedMap = {};
-
-  var themeModes = ['auto', 'light', 'dark'];
+  var VIEW_PAD = 16, MAX_SCALE = 3, BASE_MIN_SCALE = 0.2, ABS_MIN_SCALE = 0.01;
+  var scale = 1, tx = 0, ty = 0, selectedIdx = nodes.length > 0 ? 0 : -1, compareIdx = -1;
+  var activeKind = '', conflictOnly = false, matchedMap = {};
+  var themeModes = ['auto', 'light', 'dark'], themeIdx = 0;
   var themeLabels = { auto: 'Theme: Auto', light: 'Theme: Light', dark: 'Theme: Dark' };
-  var themeIdx = 0;
 
   function applyTheme(mode) {
     document.documentElement.setAttribute('data-theme', mode);
@@ -365,22 +390,15 @@ pub(super) const JS: &str = r#"
     }
   }
   applyTheme(themeModes[themeIdx]);
-  if (themeToggle) {
-    themeToggle.addEventListener('click', function () {
-      themeIdx = (themeIdx + 1) % themeModes.length;
-      applyTheme(themeModes[themeIdx]);
-    });
-  }
+  if (themeToggle) themeToggle.addEventListener('click', function () {
+    themeIdx = (themeIdx + 1) % themeModes.length;
+    applyTheme(themeModes[themeIdx]);
+  });
 
-  var SHORTCUTS_STORAGE_KEY = 'ord-dag-shortcuts-enabled';
-  var shortcutsEnabled = true;
+  var SHORTCUTS_STORAGE_KEY = 'ord-dag-shortcuts-enabled', shortcutsEnabled = true;
   try {
-    var savedShortcuts = window.localStorage && window.localStorage.getItem(SHORTCUTS_STORAGE_KEY);
-    if (savedShortcuts === 'false') shortcutsEnabled = false;
-  } catch (_err) {
-    // Ignore storage errors in restricted file:// or private contexts.
-  }
-
+    if (window.localStorage && window.localStorage.getItem(SHORTCUTS_STORAGE_KEY) === 'false') shortcutsEnabled = false;
+  } catch (_err) {}
   function applyShortcutsState() {
     if (shortcutsToggle) {
       shortcutsToggle.setAttribute('aria-pressed', shortcutsEnabled ? 'true' : 'false');
@@ -388,19 +406,11 @@ pub(super) const JS: &str = r#"
     }
   }
   applyShortcutsState();
-  if (shortcutsToggle) {
-    shortcutsToggle.addEventListener('click', function () {
-      shortcutsEnabled = !shortcutsEnabled;
-      applyShortcutsState();
-      try {
-        if (window.localStorage) {
-          window.localStorage.setItem(SHORTCUTS_STORAGE_KEY, shortcutsEnabled ? 'true' : 'false');
-        }
-      } catch (_err) {
-        // Ignore storage errors in restricted file:// or private contexts.
-      }
-    });
-  }
+  if (shortcutsToggle) shortcutsToggle.addEventListener('click', function () {
+    shortcutsEnabled = !shortcutsEnabled;
+    applyShortcutsState();
+    try { if (window.localStorage) window.localStorage.setItem(SHORTCUTS_STORAGE_KEY, shortcutsEnabled ? 'true' : 'false'); } catch (_err) {}
+  });
 
   function applyTransform() {
     canvas.setAttribute('transform', 'translate(' + tx + ' ' + ty + ') scale(' + scale + ')');
@@ -522,56 +532,81 @@ pub(super) const JS: &str = r#"
     ta.value = text; ta.setAttribute('readonly', '');
     ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
     document.body.appendChild(ta); ta.focus(); ta.select();
-    try { document.execCommand('copy'); } catch (_err) { /* ignore */ }
+    try { document.execCommand('copy'); } catch (_err) {}
     document.body.removeChild(ta);
   }
-
   function copyText(text, btn) {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       navigator.clipboard.writeText(text).then(function () { showCopied(btn); }).catch(function () { fallbackCopy(text); showCopied(btn); });
-    } else {
-      fallbackCopy(text); showCopied(btn);
-    }
+    } else { fallbackCopy(text); showCopied(btn); }
   }
-
   function shellSafeArg(val) {
     var s = String(val == null ? '' : val);
-    if (/^[A-Za-z0-9._:@\/-]+$/.test(s)) return s;
-    return "'" + s.replace(/'/g, "'\\''") + "'";
+    return /^[A-Za-z0-9._:@\/-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'";
   }
-
   function makeCliActionRow(cmd, ariaLabel) {
-    var row = document.createElement('div');
-    row.className = 'cli-action-row';
-    var code = document.createElement('code');
-    code.className = 'cli-cmd';
-    code.textContent = cmd;
-    var btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'copy-btn cli-copy-btn';
-    btn.setAttribute('aria-label', ariaLabel);
-    btn.textContent = 'Copy';
+    var row = document.createElement('div'); row.className = 'cli-action-row';
+    var code = document.createElement('code'); code.className = 'cli-cmd'; code.textContent = cmd;
+    var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'copy-btn cli-copy-btn';
+    btn.setAttribute('aria-label', ariaLabel); btn.textContent = 'Copy';
     btn.addEventListener('click', function () { copyText(cmd, btn); });
-    row.appendChild(code);
-    row.appendChild(btn);
-    return row;
+    row.appendChild(code); row.appendChild(btn); return row;
+  }
+  function makeCopyableKvValue(value, ariaLabel) {
+    var row = document.createElement('div'); row.className = 'kv-row';
+    var val = document.createElement('div'); val.className = 'kv-val'; val.textContent = value;
+    var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'copy-btn';
+    btn.setAttribute('aria-label', ariaLabel); btn.textContent = 'Copy';
+    btn.addEventListener('click', function () { copyText(value, btn); });
+    row.appendChild(val); row.appendChild(btn); return row;
   }
 
-  function makeCopyableKvValue(value, ariaLabel) {
-    var row = document.createElement('div');
-    row.className = 'kv-row';
-    var val = document.createElement('div');
-    val.className = 'kv-val';
-    val.textContent = value;
-    var btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'copy-btn';
-    btn.setAttribute('aria-label', ariaLabel);
-    btn.textContent = 'Copy';
-    btn.addEventListener('click', function () { copyText(value, btn); });
-    row.appendChild(val);
-    row.appendChild(btn);
-    return row;
+  function setGuideOpen(open) {
+    if (!shortcutGuide) return;
+    shortcutGuide.hidden = !open;
+    if (helpToggle) helpToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open && helpClose) helpClose.focus();
+    else if (!open && helpToggle && shortcutGuide.contains(document.activeElement)) helpToggle.focus();
+  }
+  if (helpToggle) helpToggle.addEventListener('click', function () { setGuideOpen(shortcutGuide && shortcutGuide.hidden); });
+  if (helpClose) helpClose.addEventListener('click', function () { setGuideOpen(false); });
+
+  function collectLineage(startIdx, field) {
+    var seen = {};
+    var queue = [startIdx];
+    while (queue.length) {
+      var cur = nodes[queue.shift()];
+      var list = (cur && cur[field]) || [];
+      for (var i = 0; i < list.length; i++) {
+        var nextIdx = list[i].idx;
+        if (!seen[nextIdx]) {
+          seen[nextIdx] = true;
+          queue.push(nextIdx);
+        }
+      }
+    }
+    return seen;
+  }
+
+  function makeLinkButtons(items, emptyText) {
+    var wrap = document.createElement('div');
+    wrap.className = 'badges';
+    if (!items || !items.length) {
+      var none = document.createElement('span');
+      none.className = 'detail-empty';
+      none.textContent = emptyText;
+      wrap.appendChild(none);
+    } else {
+      items.forEach(function (item) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'parent-btn';
+        btn.textContent = item.change + ' ' + item.rev;
+        btn.addEventListener('click', function () { selectNode(item.idx, false); centerNode(item.idx); });
+        wrap.appendChild(btn);
+      });
+    }
+    return wrap;
   }
 
   function syncFilterPillStates() {
@@ -612,13 +647,31 @@ pub(super) const JS: &str = r#"
   function selectNode(idx, keepCompare) {
     selectedIdx = idx;
     if (!keepCompare || compareIdx === idx) compareIdx = -1;
+    var ancestors = collectLineage(idx, 'parents');
+    var descendants = collectLineage(idx, 'children');
     var allNodes = svg.querySelectorAll('.dag-node');
     for (var i = 0; i < allNodes.length; i++) {
       var nIdx = Number(allNodes[i].getAttribute('data-idx'));
       var isSelected = nIdx === idx;
+      var isCompare = compareIdx !== -1 && nIdx === compareIdx;
+      var isAnc = !!ancestors[nIdx];
+      var isDesc = !!descendants[nIdx];
       allNodes[i].classList.toggle('selected', isSelected);
-      allNodes[i].classList.toggle('compare', compareIdx !== -1 && nIdx === compareIdx);
+      allNodes[i].classList.toggle('compare', isCompare);
       allNodes[i].setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+      allNodes[i].classList.toggle('lineage-ancestor', isAnc);
+      allNodes[i].classList.toggle('lineage-descendant', isDesc);
+      allNodes[i].classList.toggle('lineage-dimmed', !(isSelected || isCompare || isAnc || isDesc));
+    }
+    var allEdges = svg.querySelectorAll('.dag-edge');
+    for (var e = 0; e < allEdges.length; e++) {
+      var from = Number(allEdges[e].getAttribute('data-from'));
+      var to = Number(allEdges[e].getAttribute('data-to'));
+      var isAncEdge = (from === idx || !!ancestors[from]) && !!ancestors[to];
+      var isDescEdge = !!descendants[from] && (to === idx || !!descendants[to]);
+      allEdges[e].classList.toggle('lineage-ancestor', isAncEdge);
+      allEdges[e].classList.toggle('lineage-descendant', isDescEdge);
+      allEdges[e].classList.toggle('lineage-dimmed', !(isAncEdge || isDescEdge));
     }
     var node = nodes[idx];
     if (!node || !detailBody) return;
@@ -627,25 +680,17 @@ pub(super) const JS: &str = r#"
     var compareNode = (compareIdx !== -1 && compareIdx !== idx) ? nodes[compareIdx] : null;
     if (compareNode) {
       var banner = document.createElement('div');
-      banner.id = 'range-compare-banner';
-      banner.className = 'range-banner';
-      var lbl = document.createElement('span');
-      lbl.className = 'range-banner-label';
+      banner.id = 'range-compare-banner'; banner.className = 'range-banner';
+      var lbl = document.createElement('span'); lbl.className = 'range-banner-label';
       lbl.textContent = 'Range Compare: ' + node.change + ' .. ' + compareNode.change;
       var clr = document.createElement('button');
-      clr.id = 'clear-compare-btn';
-      clr.type = 'button';
-      clr.className = 'range-clear-btn';
-      clr.textContent = 'Clear';
-      clr.setAttribute('aria-label', 'Clear range comparison');
+      clr.id = 'clear-compare-btn'; clr.type = 'button'; clr.className = 'range-clear-btn';
+      clr.textContent = 'Clear'; clr.setAttribute('aria-label', 'Clear range comparison');
       clr.addEventListener('click', clearCompare);
-      banner.appendChild(lbl);
-      banner.appendChild(clr);
-      detailBody.appendChild(banner);
+      banner.appendChild(lbl); banner.appendChild(clr); detailBody.appendChild(banner);
     }
 
-    var badges = document.createElement('div');
-    badges.className = 'badges';
+    var badges = document.createElement('div'); badges.className = 'badges';
     badges.appendChild(makeBadge(node.kind, 'kind-' + node.kindClass));
     if (node.hasConflict) badges.appendChild(makeBadge('conflict', 'kind-conflicted'));
     detailBody.appendChild(badges);
@@ -654,91 +699,81 @@ pub(super) const JS: &str = r#"
     addKv(detailBody, 'Revision', makeCopyableKvValue(node.rev, 'Copy Revision'));
 
     if (node.signer) {
-      var signerWrap = document.createElement('div');
-      signerWrap.className = 'badges';
+      var signerWrap = document.createElement('div'); signerWrap.className = 'badges';
       signerWrap.appendChild(makeFilterPill(node.signer, '', node.signer, 'Filter by signer ' + node.signer));
       addKv(detailBody, 'Signer', signerWrap);
     } else {
-      var signerVal = document.createElement('div');
-      signerVal.className = 'kv-val';
-      signerVal.textContent = 'unknown signer';
-      addKv(detailBody, 'Signer', signerVal);
+      var signerVal = document.createElement('div'); signerVal.className = 'kv-val';
+      signerVal.textContent = 'unknown signer'; addKv(detailBody, 'Signer', signerVal);
     }
 
-    var timeVal = document.createElement('div');
-    timeVal.className = 'kv-val';
-    timeVal.textContent = node.timestamp || '(unknown)';
-    addKv(detailBody, 'Timestamp', timeVal);
+    var timeVal = document.createElement('div'); timeVal.className = 'kv-val';
+    timeVal.textContent = node.timestamp || '(unknown)'; addKv(detailBody, 'Timestamp', timeVal);
 
     if (node.runId) {
-      var runWrap = document.createElement('div');
-      runWrap.className = 'badges';
+      var runWrap = document.createElement('div'); runWrap.className = 'badges';
       var runBtn = document.createElement('button');
-      runBtn.type = 'button';
-      runBtn.className = 'badge run';
+      runBtn.type = 'button'; runBtn.className = 'badge run';
       runBtn.textContent = 'Agent run ' + node.runId + ' (filter)';
       runBtn.addEventListener('click', function () {
-        if (runFilter) {
-          runFilter.value = 'run:' + node.runId;
-          applyFilters();
-        }
+        if (runFilter) { runFilter.value = 'run:' + node.runId; applyFilters(); }
       });
-      runWrap.appendChild(runBtn);
-      addKv(detailBody, 'Agent Run', runWrap);
+      runWrap.appendChild(runBtn); addKv(detailBody, 'Agent Run', runWrap);
     }
 
     if (node.branches.length || node.tags.length || node.remotes.length) {
-      var refWrap = document.createElement('div');
-      refWrap.className = 'badges';
+      var refWrap = document.createElement('div'); refWrap.className = 'badges';
       node.branches.forEach(function (b) { refWrap.appendChild(makeFilterPill(b, 'badge branch', b, 'Filter by branch ' + b)); });
       node.tags.forEach(function (t) { refWrap.appendChild(makeFilterPill('tag:' + t, 'badge tag', t, 'Filter by tag ' + t)); });
       node.remotes.forEach(function (r) { refWrap.appendChild(makeFilterPill(r, 'badge remote', r, 'Filter by remote ' + r)); });
       addKv(detailBody, 'Refs', refWrap);
     }
 
-    var desc = document.createElement('pre');
-    desc.className = 'desc-box';
-    desc.textContent = node.description || '(no description)';
-    addKv(detailBody, 'Description', desc);
+    var desc = document.createElement('pre'); desc.className = 'desc-box';
+    desc.textContent = node.description || '(no description)'; addKv(detailBody, 'Description', desc);
 
-    var parentsWrap = document.createElement('div');
-    parentsWrap.className = 'badges';
-    if (!node.parents.length) {
-      var none = document.createElement('span');
-      none.className = 'detail-empty';
-      none.textContent = 'Root revision (no displayed parents)';
-      parentsWrap.appendChild(none);
+    addKv(detailBody, 'Parents', makeLinkButtons(node.parents, 'Root revision (no displayed parents)'));
+    addKv(detailBody, 'Children', makeLinkButtons(node.children, 'Leaf revision (no displayed children)'));
+
+    var filesWrap = document.createElement('div'); filesWrap.className = 'changed-files-list';
+    var nodeFiles = node.files || [];
+    if (!nodeFiles.length) {
+      var noFiles = document.createElement('span'); noFiles.className = 'detail-empty';
+      noFiles.textContent = 'No changed files recorded'; filesWrap.appendChild(noFiles);
     } else {
-      node.parents.forEach(function (p) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'parent-btn';
-        btn.textContent = p.change + ' ' + p.rev;
-        btn.addEventListener('click', function () {
-          selectNode(p.idx, false);
-          centerNode(p.idx);
+      nodeFiles.forEach(function (f) {
+        var row = document.createElement('div'); row.className = 'file-row';
+        row.appendChild(makeBadge(f.status, 'file-status file-status-' + f.status));
+        var pathBtn = document.createElement('button');
+        pathBtn.type = 'button'; pathBtn.className = 'file-btn';
+        pathBtn.textContent = f.path; pathBtn.title = 'Filter revisions touching ' + f.path;
+        pathBtn.addEventListener('click', function () {
+          if (searchInput) { searchInput.value = f.path; applyFilters(); }
         });
-        parentsWrap.appendChild(btn);
+        row.appendChild(pathBtn);
+        if (f.stat) {
+          var statEl = document.createElement('span'); statEl.className = 'file-stat';
+          statEl.textContent = f.stat; row.appendChild(statEl);
+        }
+        filesWrap.appendChild(row);
       });
+      if (node.filesOverflow > 0) {
+        var more = document.createElement('span'); more.className = 'detail-empty';
+        more.textContent = '+' + node.filesOverflow + ' more ' + (node.filesOverflow === 1 ? 'file' : 'files') + ' omitted';
+        filesWrap.appendChild(more);
+      }
     }
-    addKv(detailBody, 'Parents', parentsWrap);
+    addKv(detailBody, 'Changed Files', filesWrap);
 
-    var cliSection = document.createElement('div');
-    cliSection.className = 'cli-actions';
-    var cliHeading = document.createElement('h3');
-    cliHeading.className = 'cli-actions-title';
+    var cliSection = document.createElement('div'); cliSection.className = 'cli-actions';
+    var cliHeading = document.createElement('h3'); cliHeading.className = 'cli-actions-title';
     cliHeading.textContent = compareNode ? 'CLI Actions (Range Compare)' : 'CLI Actions';
     cliSection.appendChild(cliHeading);
 
-    var safeRev = shellSafeArg(node.rev);
-    var safeChange = shellSafeArg(node.change);
-    var cliCommands = [];
-    if (node.hasConflict) {
-      cliCommands.push({ cmd: 'ord resolve --show ' + safeRev, label: 'Copy resolve command' });
-    }
+    var safeRev = shellSafeArg(node.rev), safeChange = shellSafeArg(node.change), cliCommands = [];
+    if (node.hasConflict) cliCommands.push({ cmd: 'ord resolve --show ' + safeRev, label: 'Copy resolve command' });
     if (compareNode) {
-      var safeRevB = shellSafeArg(compareNode.rev);
-      var safeChangeB = shellSafeArg(compareNode.change);
+      var safeRevB = shellSafeArg(compareNode.rev), safeChangeB = shellSafeArg(compareNode.change);
       var rangeSpec = safeRev + '..' + safeRevB;
       cliCommands.push({ cmd: 'ord diff -r ' + rangeSpec, label: 'Copy range diff command' });
       cliCommands.push({ cmd: 'ord range-diff ' + rangeSpec, label: 'Copy range-diff command' });
@@ -748,13 +783,9 @@ pub(super) const JS: &str = r#"
       cliCommands.push({ cmd: 'ord evolog -r ' + safeRev, label: 'Copy evolog command' });
       cliCommands.push({ cmd: 'ord rebase -s ' + safeChange + ' -d main', label: 'Copy rebase command' });
       cliCommands.push({ cmd: 'ord proof show ' + safeRev, label: 'Copy proof command' });
-      if (node.runId) {
-        cliCommands.push({ cmd: 'ord undo --run ' + shellSafeArg(node.runId), label: 'Copy undo run command' });
-      }
+      if (node.runId) cliCommands.push({ cmd: 'ord undo --run ' + shellSafeArg(node.runId), label: 'Copy undo run command' });
     }
-    cliCommands.forEach(function (item) {
-      cliSection.appendChild(makeCliActionRow(item.cmd, item.label));
-    });
+    cliCommands.forEach(function (item) { cliSection.appendChild(makeCliActionRow(item.cmd, item.label)); });
     detailBody.appendChild(cliSection);
   }
 
@@ -790,8 +821,9 @@ pub(super) const JS: &str = r#"
 
       var okSearch = true;
       if (q) {
+        var filePaths = (n.files || []).map(function (f) { return f.path; });
         var hay = [n.change, n.rev, n.description, n.runId || '', n.signer || '', n.timestamp || '']
-          .concat(n.branches, n.tags, n.remotes)
+          .concat(n.branches, n.tags, n.remotes, filePaths)
           .join(' ')
           .toLowerCase();
         okSearch = hay.indexOf(q) !== -1;
@@ -843,7 +875,7 @@ pub(super) const JS: &str = r#"
       nextPos = Math.min(visible.length - 1, Math.max(0, pos + delta));
     }
     var targetIdx = visible[nextPos];
-    selectNode(targetIdx);
+    selectNode(targetIdx, false);
     centerNode(targetIdx);
   }
 
@@ -854,68 +886,36 @@ pub(super) const JS: &str = r#"
     var inInput = tag === 'input' || tag === 'textarea' || tag === 'select' || (target && target.isContentEditable);
 
     if (e.key === 'Escape') {
-      if (compareIdx !== -1) {
-        clearCompare();
-        return;
-      }
+      if (shortcutGuide && !shortcutGuide.hidden) { e.preventDefault(); setGuideOpen(false); return; }
+      if (compareIdx !== -1) { clearCompare(); return; }
       if (target === searchInput) {
-        if (searchInput.value) {
-          searchInput.value = '';
-          applyFilters();
-        }
+        if (searchInput.value) { searchInput.value = ''; applyFilters(); }
         searchInput.blur();
       } else if (inInput && target && typeof target.blur === 'function') {
         target.blur();
       } else if (searchInput && searchInput.value) {
-        searchInput.value = '';
-        applyFilters();
+        searchInput.value = ''; applyFilters();
       } else if (activeKind || conflictOnly) {
-        activeKind = '';
-        conflictOnly = false;
-        applyFilters();
+        activeKind = ''; conflictOnly = false; applyFilters();
       }
       return;
     }
 
     if (inInput) return;
 
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      stepSelection(1);
-      return;
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      stepSelection(-1);
-      return;
-    }
+    if (e.key === 'ArrowDown') { e.preventDefault(); stepSelection(1); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); stepSelection(-1); return; }
 
     if (!shortcutsEnabled) return;
 
-    if (e.key === '/') {
-      e.preventDefault();
-      if (searchInput) {
-        searchInput.focus();
-        searchInput.select();
-      }
-    } else if (e.key === 'j') {
-      e.preventDefault();
-      stepSelection(1);
-    } else if (e.key === 'k') {
-      e.preventDefault();
-      stepSelection(-1);
-    } else if (e.key === '+' || e.key === '=') {
-      e.preventDefault();
-      zoomBy(1.2);
-    } else if (e.key === '-' || e.key === '_') {
-      e.preventDefault();
-      zoomBy(1 / 1.2);
-    } else if (e.key === '0') {
-      e.preventDefault();
-      resetView();
-    } else if (e.key === 'f' || e.key === 'F') {
-      e.preventDefault();
-      fitView();
-    }
+    if (e.key === '/') { e.preventDefault(); if (searchInput) { searchInput.focus(); searchInput.select(); } }
+    else if (e.key === 'j') { e.preventDefault(); stepSelection(1); }
+    else if (e.key === 'k') { e.preventDefault(); stepSelection(-1); }
+    else if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1.2); }
+    else if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBy(1 / 1.2); }
+    else if (e.key === '0') { e.preventDefault(); resetView(); }
+    else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); fitView(); }
+    else if (e.key === '?') { e.preventDefault(); setGuideOpen(shortcutGuide && shortcutGuide.hidden); }
   });
 
   function handleNodeActivate(idx, shiftKey) {
