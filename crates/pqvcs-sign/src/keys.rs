@@ -39,7 +39,7 @@ use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
 use crate::oidc::{self, AttestOidcArgs};
-use crate::output::OutputMode;
+use crate::output::{OutputFormat, OutputMode};
 use crate::revocation::{self, KeyRevokeArgs, KeyRotateArgs};
 use crate::version::interim_key_note;
 
@@ -418,7 +418,10 @@ pub(crate) fn select_existing_key_metadata_with_env_and_mode(
     } else if let Some(text) = key_from_environment(&env)? {
         SecretKey::metadata_from_text(&text).inspect_err(|_| {
             if !mode.is_json() {
-                errln!("pqvcs-sign: the key in {SIGNING_KEY_VAR} can't be used");
+                errln!(
+                    "{} the key in {SIGNING_KEY_VAR} can't be used",
+                    mode.stderr_style().err("pqvcs-sign:")
+                );
             }
         })?
     } else {
@@ -449,7 +452,7 @@ pub fn select_key_with_env(
     profile: Option<Profile>,
     env: impl Fn(&str) -> Option<OsString>,
 ) -> Result<SelectedKey, ToolError> {
-    select_key_with_env_and_mode(key_file, profile, env, OutputMode::Human)
+    select_key_with_env_and_mode(key_file, profile, env, OutputMode::HUMAN)
 }
 
 /// Like [`select_key_with_env`], controlling whether advisory and pre-error
@@ -468,7 +471,10 @@ pub fn select_key_with_env_and_mode(
     } else if let Some(text) = key_from_environment(&env)? {
         let pair = load_text(&text).inspect_err(|_| {
             if !mode.is_json() {
-                errln!("pqvcs-sign: the key in {SIGNING_KEY_VAR} can't be used");
+                errln!(
+                    "{} the key in {SIGNING_KEY_VAR} can't be used",
+                    mode.stderr_style().err("pqvcs-sign:")
+                );
             }
         })?;
         SelectedKey {
@@ -500,7 +506,7 @@ struct SelectedKeyMetadata {
 /// `pqvcs-sign key`: prints the Key_ID and Profile it would sign with
 /// (Requirement 3.7), creating a Laptop_Key if needed.
 pub fn key(args: &KeyArgs) -> Result<(), ToolError> {
-    key_with_mode(args, OutputMode::Human)
+    key_with_mode(args, OutputMode::HUMAN)
 }
 
 /// Like [`key`], formatting output according to `mode`.
@@ -522,16 +528,25 @@ fn key_with_env_and_mode(
     }
     let selected = select_key_metadata_for_args_with_env_and_mode(args, env, mode)?;
     let profile = selected.alg.profile();
-    match mode {
-        OutputMode::Human => {
-            outln!("key      {}", hex::encode(selected.key_id.as_bytes()));
-            outln!("profile  {}", profile_label_for(profile, selected.alg));
-            outln!("backend  {}", selected.backend);
-            outln!("source   {}", selected.source.describe());
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
+            outln!(
+                "{}      {}",
+                style.label("key"),
+                style.key_id(&hex::encode(selected.key_id.as_bytes()))
+            );
+            outln!(
+                "{}  {}",
+                style.label("profile"),
+                profile_label_for(profile, selected.alg)
+            );
+            outln!("{}  {}", style.label("backend"), selected.backend);
+            outln!("{}   {}", style.label("source"), selected.source.describe());
             Ok(())
         }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
+        OutputFormat::Quiet => Ok(()),
+        OutputFormat::Json => {
             let (source_kind, source_path, created) = match &selected.source {
                 KeySource::KeyFile(p) => ("key_file", Some(p.display().to_string()), false),
                 KeySource::Environment => ("environment", None, false),
@@ -594,7 +609,10 @@ fn select_key_metadata_with_env_and_mode(
     } else if let Some(text) = key_from_environment(&env)? {
         let (key_id, alg) = SecretKey::metadata_from_text(&text).inspect_err(|_| {
             if !mode.is_json() {
-                errln!("pqvcs-sign: the key in {SIGNING_KEY_VAR} can't be used");
+                errln!(
+                    "{} the key in {SIGNING_KEY_VAR} can't be used",
+                    mode.stderr_style().err("pqvcs-sign:")
+                );
             }
         })?;
         SelectedKeyMetadata {
@@ -683,7 +701,11 @@ fn load_key_file_with<T>(
         .and_then(decode)
         .map_err(|e| {
             if !mode.is_json() {
-                errln!("pqvcs-sign: the key in {} can't be used", path.display());
+                errln!(
+                    "{} the key in {} can't be used",
+                    mode.stderr_style().err("pqvcs-sign:"),
+                    path.display()
+                );
             }
             e.into()
         })
@@ -728,16 +750,21 @@ fn laptop_key(
     };
     let created = created == Created::New;
     if created && !mode.is_json() {
+        let err_style = mode.stderr_style();
         errln!(
-            "Created a laptop signing key {} ({})\n  in {}\n\
-             Publish this Key_ID, for example in your README, so others can verify \
-             your files.",
-            hex::encode(pair.key_id().as_bytes()),
+            "{} {} ({})\n  {} {}\n{}",
+            err_style.ok("Created a laptop signing key"),
+            err_style.key_id(&hex::encode(pair.key_id().as_bytes())),
             profile_label(&pair),
-            path.display()
+            err_style.label("in"),
+            path.display(),
+            err_style.dim(
+                "Publish this Key_ID, for example in your README, so others can verify \
+                 your files."
+            )
         );
         if let Some(note) = interim_key_note(pair.alg()) {
-            errln!("{note}");
+            errln!("{}", err_style.warn(&note));
         }
     }
     Ok(SelectedKey {
@@ -778,16 +805,21 @@ fn laptop_key_metadata(
         .map_err(|e| store_error(e, &path, mode))?;
     let created = created == Created::New;
     if created && !mode.is_json() {
+        let err_style = mode.stderr_style();
         errln!(
-            "Created a laptop signing key {} ({})\n  in {}\n\
-             Publish this Key_ID, for example in your README, so others can verify \
-             your files.",
-            hex::encode(pair.key_id().as_bytes()),
+            "{} {} ({})\n  {} {}\n{}",
+            err_style.ok("Created a laptop signing key"),
+            err_style.key_id(&hex::encode(pair.key_id().as_bytes())),
             profile_label(&pair),
-            path.display()
+            err_style.label("in"),
+            path.display(),
+            err_style.dim(
+                "Publish this Key_ID, for example in your README, so others can verify \
+                 your files."
+            )
         );
         if let Some(note) = interim_key_note(pair.alg()) {
-            errln!("{note}");
+            errln!("{}", err_style.warn(&note));
         }
     }
     Ok(SelectedKeyMetadata {
@@ -823,8 +855,9 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
         KeyStoreError::Kernel(KernelError::ContextUnavailable) => {
             if !mode.is_json() {
                 errln!(
-                    "pqvcs-sign: the laptop key {} uses the RFC 10073 algorithm, which this \
+                    "{} the laptop key {} uses the RFC 10073 algorithm, which this \
                      interim build can't sign with; use a default build",
+                    mode.stderr_style().err("pqvcs-sign:"),
                     key_path.display()
                 );
             }
