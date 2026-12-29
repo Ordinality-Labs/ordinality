@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    blob, entry, export, fs, get, git_hex, init_view, loose_object_count, loose_object_exists,
+    mapping, observe, parse_commit_body, store, tree, tree_body, with_tree_builder, BuildError,
+    ChangeId, CliError, Conflict, ConflictOrigin, ConflictSide, EntryKind, ExportedCommit,
+    ForeignEntry, GitId, GitLink, GitObjectType, GitTreeEntry, HeadState, KernelError, Origin,
+    Scratch, Tree, FORMAT, MAIN_REF,
+};
 
 #[test]
 fn writes_parent_first_with_git_modes_and_reuses_unchanged_directory() {
