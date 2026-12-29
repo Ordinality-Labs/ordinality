@@ -516,6 +516,35 @@ class AwsLcPrefixTest(unittest.TestCase):
         self.assertIn("uses: ./actions/restore-aws-lc-prefix", tier4_match.group(1))
         self.assertNotIn("retry-on-miss:", tier4_match.group(1))
 
+        milestone_match = re.search(
+            r"^  tier4_milestone_python:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            nightly_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(milestone_match, "missing tier4_milestone_python job in nightly.yml")
+        assert milestone_match is not None
+        milestone_body = milestone_match.group(1)
+        milestone_prefix_step = re.search(
+            r"^      - name: Restore AWS-LC static prefix\n(.*?)(?=^      - |\Z)",
+            milestone_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(
+            milestone_prefix_step,
+            "tier4_milestone_python missing Restore AWS-LC static prefix step",
+        )
+        assert milestone_prefix_step is not None
+        milestone_prefix_body = milestone_prefix_step.group(1)
+        self.assertIn("uses: ./actions/restore-aws-lc-prefix", milestone_prefix_body)
+        self.assertIn("env.PQVCS_RUN_AWS_LC_INTEGRATION != '0'", milestone_prefix_body)
+        self.assertIn("steps.boundary_cache.outputs.cache-hit != 'true'", milestone_prefix_body)
+        self.assertIn("runner.environment == 'github-hosted'", milestone_prefix_body)
+        self.assertNotIn("retry-on-miss:", milestone_prefix_body)
+        self.assertLess(
+            milestone_body.index("- name: Restore AWS-LC static prefix"),
+            milestone_body.index("- name: Prebuild aws_lc_primitive_boundary"),
+        )
+
     def test_repro_yml_unsets_aws_lc_sys_system_dir(self) -> None:
         text = REPRO_YML.read_text(encoding="utf-8")
         step_idx = text.find("- name: Record build")

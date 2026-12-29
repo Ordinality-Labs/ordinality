@@ -83,10 +83,10 @@ jobs:
         run: |
           cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- atc12_at09_
           cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- df02_storage_performance
-      - name: Build release ord and run live prototype CLI audit
+      - name: Build debug ord and run live prototype CLI audit
         run: |
-          cargo build --locked --release -p pqvcs-cli --bin ord
-          python3 docs/prototypes/prototype_audit.py --exec-ord-bin target/release/ord
+          cargo build --locked -p pqvcs-cli --bin ord
+          python3 docs/prototypes/prototype_audit.py --exec-ord-bin target/debug/ord
 
   tier4_milestone_python:
     name: nightly (docs/m4..m8 python suites)
@@ -111,6 +111,10 @@ jobs:
       - name: Restore Cargo cache
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
         uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
       - name: Prebuild aws_lc_primitive_boundary
         if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true'
         env:
