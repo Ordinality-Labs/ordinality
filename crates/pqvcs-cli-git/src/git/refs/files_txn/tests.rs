@@ -531,3 +531,254 @@ fn post_lock_packed_df_conflict_falls_back_and_prunes_created_dirs() {
         "empty parent dir created in Step 1 must be pruned on packed D/F fallback"
     );
 }
+
+#[test]
+fn intra_transaction_exact_df_conflict_falls_back_in_both_orders() {
+    let dir = TestDir::new("files-txn-intra-exact-df");
+    let work = dir.path();
+    let init = crate::git::binary::test_support::real_git(work, &["init", "-q", "-b", "main"]);
+    assert!(init.status.success(), "git init failed: {init:?}");
+    let git = crate::git::binary::Git::find(work).unwrap();
+    let cfg = files_test_config();
+    let id = sample_id();
+    let common_dir = git.common_dir();
+
+    let parent_first = [
+        RefUpdate {
+            name: b"refs/heads/foo".to_vec(),
+            new: Some(id.clone()),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/foo/bar".to_vec(),
+            new: Some(id.clone()),
+            old: None,
+        },
+    ];
+    let outcome =
+        super::try_apply_files_transaction(&cfg, &git, &parent_first, None, "ord: df").unwrap();
+    assert!(matches!(outcome, super::FilesTxnOutcome::FallbackToGit));
+    assert!(!common_dir.join("refs/heads/foo").exists());
+    assert!(!common_dir.join("refs/heads/foo.lock").exists());
+
+    let child_first = [
+        RefUpdate {
+            name: b"refs/heads/foo/bar".to_vec(),
+            new: Some(id.clone()),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/foo".to_vec(),
+            new: Some(id.clone()),
+            old: None,
+        },
+    ];
+    let outcome =
+        super::try_apply_files_transaction(&cfg, &git, &child_first, None, "ord: df").unwrap();
+    assert!(matches!(outcome, super::FilesTxnOutcome::FallbackToGit));
+    assert!(!common_dir.join("refs/heads/foo").exists());
+    assert!(!common_dir.join("refs/heads/foo.lock").exists());
+
+    // Prefix edge case without `/` boundary must still apply in process.
+    let non_conflicting = [
+        RefUpdate {
+            name: b"refs/heads/foo".to_vec(),
+            new: Some(id.clone()),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/foobar".to_vec(),
+            new: Some(id),
+            old: None,
+        },
+    ];
+    let outcome =
+        super::try_apply_files_transaction(&cfg, &git, &non_conflicting, None, "ord: ok").unwrap();
+    assert!(matches!(outcome, super::FilesTxnOutcome::Applied));
+    assert!(common_dir.join("refs/heads/foo").is_file());
+    assert!(common_dir.join("refs/heads/foobar").is_file());
+}
+
+#[test]
+fn intra_transaction_case_folded_df_conflict_falls_back_in_both_orders() {
+    let dir = TestDir::new("files-txn-intra-folded-df");
+    let work = dir.path();
+    let init = crate::git::binary::test_support::real_git(work, &["init", "-q", "-b", "main"]);
+    assert!(init.status.success(), "git init failed: {init:?}");
+    let git = crate::git::binary::Git::find(work).unwrap();
+    let mut cfg = files_test_config();
+    cfg.ignorecase = true;
+    let id = sample_id();
+    let common_dir = git.common_dir();
+
+    let parent_first = [
+        RefUpdate {
+            name: b"refs/heads/Foo".to_vec(),
+            new: Some(id.clone()),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/foo/bar".to_vec(),
+            new: Some(id.clone()),
+            old: None,
+        },
+    ];
+    let outcome =
+        super::try_apply_files_transaction(&cfg, &git, &parent_first, None, "ord: df").unwrap();
+    assert!(matches!(outcome, super::FilesTxnOutcome::FallbackToGit));
+    assert!(!common_dir.join("refs/heads/Foo").exists());
+    assert!(!common_dir.join("refs/heads/Foo.lock").exists());
+    assert!(!common_dir.join("refs/heads/foo").exists());
+
+    let child_first = [
+        RefUpdate {
+            name: b"refs/heads/foo/bar".to_vec(),
+            new: Some(id.clone()),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/Foo".to_vec(),
+            new: Some(id),
+            old: None,
+        },
+    ];
+    let outcome =
+        super::try_apply_files_transaction(&cfg, &git, &child_first, None, "ord: df").unwrap();
+    assert!(matches!(outcome, super::FilesTxnOutcome::FallbackToGit));
+    assert!(!common_dir.join("refs/heads/Foo").exists());
+    assert!(!common_dir.join("refs/heads/Foo.lock").exists());
+    assert!(!common_dir.join("refs/heads/foo").exists());
+}
+
+#[test]
+fn step1_and_step2_aborts_prune_empty_dirs_and_preserve_non_empty_and_roots() {
+    let dir = TestDir::new("files-txn-abort-prune-dirs");
+    let work = dir.path();
+    let init = crate::git::binary::test_support::real_git(work, &["init", "-q", "-b", "main"]);
+    assert!(init.status.success(), "git init failed: {init:?}");
+    let git = crate::git::binary::Git::find(work).unwrap();
+    let cfg = files_test_config();
+    let id1 = sample_id();
+    let id2 = GitId::new(ObjectFormat::Sha1, &[0x22; 20]).unwrap();
+    let hex1 = format!("{}\n", hex::encode(id1.bytes()));
+    let common_dir = git.common_dir();
+
+    fs::write(common_dir.join("refs/heads/main"), &hex1).unwrap();
+    fs::create_dir_all(common_dir.join("refs/heads/existing")).unwrap();
+    fs::write(common_dir.join("refs/heads/existing/sibling"), &hex1).unwrap();
+
+    // Step 1 lock-acquire failure: hold a lock on a later sorted ref.
+    let held_lock = common_dir.join("refs/heads/z-busy.lock");
+    fs::write(&held_lock, b"held").unwrap();
+
+    let step1_updates = [
+        RefUpdate {
+            name: b"refs/heads/existing/new-leaf".to_vec(),
+            new: Some(id1.clone()),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/fresh/deep/a".to_vec(),
+            new: Some(id1.clone()),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/fresh/deep/b".to_vec(),
+            new: Some(id1.clone()),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/z-busy".to_vec(),
+            new: Some(id1.clone()),
+            old: None,
+        },
+    ];
+    let outcome =
+        super::try_apply_files_transaction(&cfg, &git, &step1_updates, None, "ord: busy").unwrap();
+    assert!(matches!(outcome, super::FilesTxnOutcome::FallbackToGit));
+    assert!(held_lock.is_file(), "external lock must stay intact");
+    assert!(!common_dir.join("refs/heads/fresh").exists());
+    assert!(!common_dir
+        .join("refs/heads/existing/new-leaf.lock")
+        .exists());
+    assert!(common_dir.join("refs/heads/existing/sibling").is_file());
+    assert!(common_dir.join("refs/heads").is_dir());
+    fs::remove_file(&held_lock).unwrap();
+
+    // Step 2 CAS abort (RefError::Moved): newly created shared parent dirs must be pruned.
+    let step2_updates = [
+        RefUpdate {
+            name: b"refs/heads/aborted/nested/a".to_vec(),
+            new: Some(id1.clone()),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/aborted/nested/b".to_vec(),
+            new: Some(id1),
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/main".to_vec(),
+            new: Some(id2.clone()),
+            old: Some(id2),
+        },
+    ];
+    let err = super::try_apply_files_transaction(&cfg, &git, &step2_updates, None, "ord: cas")
+        .err()
+        .expect("CAS mismatch must abort with RefError::Moved");
+    assert!(matches!(err, super::RefError::Moved));
+    assert!(!common_dir.join("refs/heads/aborted").exists());
+    assert!(!common_dir.join("refs/heads/main.lock").exists());
+    assert!(common_dir.join("refs/heads").is_dir());
+}
+
+#[test]
+fn committed_absence_check_prunes_empty_parent_dirs() {
+    let dir = TestDir::new("files-txn-absence-check-prune");
+    let work = dir.path();
+    let init = crate::git::binary::test_support::real_git(work, &["init", "-q", "-b", "main"]);
+    assert!(init.status.success(), "git init failed: {init:?}");
+    let git = crate::git::binary::Git::find(work).unwrap();
+    let cfg = files_test_config();
+    let id = sample_id();
+    let common_dir = git.common_dir();
+
+    let updates = [
+        RefUpdate {
+            name: b"refs/heads/absent-dir/deep/leaf-a".to_vec(),
+            new: None,
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/absent-dir/deep/leaf-b".to_vec(),
+            new: None,
+            old: None,
+        },
+        RefUpdate {
+            name: b"refs/heads/created".to_vec(),
+            new: Some(id.clone()),
+            old: None,
+        },
+    ];
+    let outcome =
+        super::try_apply_files_transaction(&cfg, &git, &updates, None, "ord: absent").unwrap();
+    assert!(matches!(outcome, super::FilesTxnOutcome::Applied));
+    assert!(common_dir.join("refs/heads/created").is_file());
+    assert!(
+        !common_dir.join("refs/heads/absent-dir").exists(),
+        "empty parent dirs created for (None, None) absence checks must be pruned"
+    );
+    assert!(common_dir.join("refs/heads").is_dir());
+
+    // Creating a ref at the former parent directory path must now succeed in process.
+    let create_parent = [RefUpdate {
+        name: b"refs/heads/absent-dir".to_vec(),
+        new: Some(id),
+        old: None,
+    }];
+    let outcome =
+        super::try_apply_files_transaction(&cfg, &git, &create_parent, None, "ord: create")
+            .unwrap();
+    assert!(matches!(outcome, super::FilesTxnOutcome::Applied));
+    assert!(common_dir.join("refs/heads/absent-dir").is_file());
+}
