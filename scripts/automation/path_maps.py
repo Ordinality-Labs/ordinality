@@ -43,6 +43,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/badges/.ignore": ("test_agent_navigation_hygiene",),
     "crates/pqvcs-kernel/vectors/.ignore": ("test_agent_navigation_hygiene",),
     ".spannercgignore": ("test_agent_navigation_hygiene",),
+    "spannercg.json": ("test_agent_navigation_hygiene",),
     ".gitignore": ("test_stitch_loop_sync_hardening",),
     "infra/pulumi/esc/ordinality-dev.yaml": (
         "test_agent_navigation_hygiene",

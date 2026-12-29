@@ -281,7 +281,7 @@ class CiScopeToolchainContractsMixin:
         except ModuleNotFoundError:
             import run_tests
 
-        for path in (".ignore", ".spannercgignore"):
+        for path in (".ignore", ".spannercgignore", "spannercg.json"):
             with self.subTest(path=path):
                 for mode in ("check", "codeql"):
                     parsed = self.run_classify_stdin(
