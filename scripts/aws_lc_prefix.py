@@ -166,20 +166,33 @@ def detect_compiler_version(target_os: str) -> str:
         program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
         vswhere = Path(program_files_x86) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
         if vswhere.is_file():
-            vs_ver = _run_version_cmd(
-                [str(vswhere), "-latest", "-products", "*", "-property", "installationVersion"]
-            )
-            if vs_ver:
-                parts.append(f"vs={vs_ver}")
-            vs_path = _run_version_cmd(
-                [str(vswhere), "-latest", "-products", "*", "-property", "installationPath"]
-            )
-            if vs_path:
-                msvc_dir = Path(vs_path) / "VC" / "Tools" / "MSVC"
-                if msvc_dir.is_dir():
-                    toolsets = sorted(p.name for p in msvc_dir.iterdir() if p.is_dir())
-                    if toolsets:
-                        parts.append(f"msvc={toolsets[-1]}")
+            try:
+                proc = subprocess.run(
+                    [str(vswhere), "-latest", "-products", "*", "-format", "json"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+            except OSError:
+                proc = None
+            if proc is not None and proc.returncode == 0 and proc.stdout.strip():
+                try:
+                    installs = json.loads(proc.stdout)
+                except (ValueError, TypeError):
+                    installs = []
+                if isinstance(installs, list) and installs and isinstance(installs[0], dict):
+                    entry = installs[0]
+                    vs_ver = str(entry.get("installationVersion") or "").strip()
+                    if vs_ver:
+                        parts.append(f"vs={vs_ver}")
+                    vs_path = str(entry.get("installationPath") or "").strip()
+                    if vs_path:
+                        msvc_dir = Path(vs_path) / "VC" / "Tools" / "MSVC"
+                        if msvc_dir.is_dir():
+                            toolsets = sorted(p.name for p in msvc_dir.iterdir() if p.is_dir())
+                            if toolsets:
+                                parts.append(f"msvc={toolsets[-1]}")
         cl_exe = shutil.which("cl.exe") or shutil.which("cl")
         if cl_exe:
             cl_ver = _run_version_cmd([cl_exe])
@@ -348,6 +361,7 @@ def verify_prefix(
     cargo_lock: Path,
     target_os: str,
     target_arch: str,
+    fast: bool = False,
 ) -> tuple[bool, str]:
     version = read_aws_lc_sys_version(cargo_lock)
     expected_symbol_prefix = symbol_prefix_for_version(version)
@@ -424,13 +438,23 @@ def verify_prefix(
             f"got {manifest.get('target_os')}/{manifest.get('target_arch')}",
         )
 
-    actual_sha256 = hashlib.sha256(archive_path.read_bytes()).hexdigest()
-    if manifest.get("archive_sha256") != actual_sha256:
-        return (
-            False,
-            f"archive SHA-256 mismatch for {archive_path}: "
-            f"expected {manifest.get('archive_sha256')}, got {actual_sha256}",
-        )
+    expected_size = manifest.get("archive_size")
+    if fast and type(expected_size) is int and expected_size > 0:
+        actual_size = archive_path.stat().st_size
+        if actual_size != expected_size:
+            return (
+                False,
+                f"archive size mismatch for {archive_path}: "
+                f"expected {expected_size}, got {actual_size}",
+            )
+    else:
+        actual_sha256 = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        if manifest.get("archive_sha256") != actual_sha256:
+            return (
+                False,
+                f"archive SHA-256 mismatch for {archive_path}: "
+                f"expected {manifest.get('archive_sha256')}, got {actual_sha256}",
+            )
 
     return (
         True,
@@ -493,6 +517,7 @@ def extract_prefix(
             cleaned_bindings, encoding="utf-8", newline="\n"
         )
 
+        archive_bytes = archive_dst.read_bytes()
         manifest = {
             "schema": PREFIX_SCHEMA_VERSION,
             "aws_lc_sys_version": version,
@@ -501,7 +526,8 @@ def extract_prefix(
             "target_arch": target_arch,
             "profile": profile,
             "archive_filename": install_archive,
-            "archive_sha256": hashlib.sha256(archive_dst.read_bytes()).hexdigest(),
+            "archive_size": len(archive_bytes),
+            "archive_sha256": hashlib.sha256(archive_bytes).hexdigest(),
         }
         (staging / MANIFEST_FILENAME).write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
@@ -561,6 +587,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit 0 with valid=false when the prefix is missing or invalid (clean source fallback).",
     )
+    p_verify.add_argument(
+        "--fast",
+        action="store_true",
+        help="Verify archive_size instead of SHA-256 on exact cache hits (falls back to SHA-256 if archive_size is absent).",
+    )
 
     p_extract = sub.add_parser(
         "extract", help="Extract a verified AWS-LC static prefix from Cargo build output."
@@ -611,6 +642,7 @@ def main(argv: list[str] | None = None) -> int:
             cargo_lock=Path(args.cargo_lock),
             target_os=normalize_os(args.runner_os),
             target_arch=normalize_arch(args.runner_arch),
+            fast=args.fast,
         )
         print(msg)
         if args.github_output:
