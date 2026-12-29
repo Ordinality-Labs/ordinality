@@ -1,4 +1,9 @@
-use super::*;
+#[cfg(not(windows))]
+use super::exact_utf16_units;
+use super::{
+    is_any_repository_alias, is_hfs_repository_alias, is_windows_reserved_device,
+    portability_warnings, windows_name_problem, Path, PathBuf, Problem,
+};
 
 #[cfg(not(windows))]
 #[test]
@@ -180,6 +185,43 @@ fn hfs_repository_alias_detects_control_bytes_unicode_folding_and_format_chars()
         assert!(
             !is_hfs_repository_alias(name),
             "expected non-alias for {name:?}"
+        );
+    }
+}
+
+#[test]
+fn any_repository_alias_reexport_covers_all_alias_classes() {
+    for alias in [
+        ".ord",
+        ".git",
+        ".ORD",
+        ".GIT",
+        ".g\u{200c}it",
+        ".o\u{feff}rd",
+        ".g\u{0131}t",
+        ".git.",
+        ".ord ",
+        ".git:$DATA",
+        "ORD~1",
+        "GIT~1",
+    ] {
+        assert!(
+            is_any_repository_alias(alias.as_bytes()),
+            "expected unified repository alias match for {alias:?}"
+        );
+    }
+    for ordinary in [
+        b"README.md".as_slice(),
+        b".gitignore",
+        b".ordignore",
+        b"git",
+        b"ord",
+        b"ORD~",
+        b".g\xffit",
+    ] {
+        assert!(
+            !is_any_repository_alias(ordinary),
+            "expected non-alias for {ordinary:?}"
         );
     }
 }

@@ -47,7 +47,10 @@ pub(super) fn finish_exit_code(
                 }
                 return *exit_code;
             }
-            if let CliError::RehearseExit { exit_code } | CliError::DoctorExit { exit_code } = &e {
+            if let CliError::RehearseExit { exit_code }
+            | CliError::DoctorExit { exit_code }
+            | CliError::ForgeExit { exit_code } = &e
+            {
                 return *exit_code;
             }
             if let Some(command) = json_cmd {
@@ -142,6 +145,24 @@ fn execute_fast_path_in_process(
 /// starting from `caller_cwd`, capturing stdout and stderr without mutating
 /// the process working directory or process-wide environment.
 pub fn run_in_process<I, S>(caller_cwd: &Path, args: I) -> InProcessOutput
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run_in_process_inner(caller_cwd, args, None)
+}
+
+/// Variant of [`run_in_process`] that injects `stdin` bytes as an in-memory
+/// standard input buffer for commands that read from stdin (such as `ord apply`).
+pub fn run_in_process_with_stdin<I, S>(caller_cwd: &Path, args: I, stdin: &[u8]) -> InProcessOutput
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run_in_process_inner(caller_cwd, args, Some(stdin.to_vec()))
+}
+
+fn run_in_process_inner<I, S>(caller_cwd: &Path, args: I, stdin: Option<Vec<u8>>) -> InProcessOutput
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -346,6 +367,7 @@ where
         &cli,
         Some(caller_cwd),
         Some((stdout_buf.clone(), stderr_buf.clone())),
+        stdin,
         presentation,
         startup.ui_prefs.pager,
         startup.resolved_ctx,

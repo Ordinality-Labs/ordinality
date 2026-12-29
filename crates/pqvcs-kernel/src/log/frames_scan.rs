@@ -11,7 +11,9 @@ use crate::error::KernelError;
 
 #[cfg(not(unix))]
 use super::frames::SCAN_READ_BUF_CAPACITY;
-use super::frames::{all_zero_from_file, frame_index, frame_size, Frame, Scan, PREFIX_LEN};
+use super::frames::{
+    all_zero_from_buffered, frame_index, frame_size, Frame, Scan, TailRule, PREFIX_LEN,
+};
 use super::frames_resume::{refill_chunk_buf, RawFrameSpan, PARALLEL_PROCESS_THRESHOLD};
 
 /// Target chunk size for zero-copy sequential log scans (2 MiB).
@@ -81,7 +83,7 @@ fn init_scan_reader(
     #[cfg(not(unix))]
     {
         let mut reader = BufReader::with_capacity(SCAN_READ_BUF_CAPACITY, file);
-        if start_offset > 0 && start_offset < file_len {
+        if start_offset < file_len {
             reader.seek(SeekFrom::Start(start_offset))?;
         }
         Ok(Some(reader))
@@ -132,6 +134,9 @@ fn collect_chunk_spans(
             .and_then(|s| <[u8; 4]>::try_from(s).ok())
             .ok_or(KernelError::Corrupt { index: cur_index })?;
         let len = u32::from_be_bytes(prefix_bytes);
+        if len == 0 && !raw_batch.is_empty() {
+            break;
+        }
         let size = frame_size(len);
         // The declared size is checked against the file before anything is
         // allocated, so a hostile prefix can't ask for more than the file holds.
@@ -182,6 +187,10 @@ fn collect_chunk_spans(
         batch_bytes = batch_bytes.saturating_add(frame_len_usize);
         *buf_cursor = crc_end;
         *scan_pos = frame_end;
+
+        if len == 0 {
+            break;
+        }
     }
 
     Ok(batch_bytes)
@@ -211,13 +220,17 @@ fn scan_batch_workers(frame_count: usize, batch_bytes: usize) -> usize {
 fn scan_from_single_pass<T>(
     file: &File,
     file_len: u64,
+    rule: TailRule,
     start_offset: u64,
+    base_index: u64,
     mut frames: Vec<Frame>,
-    decode: &mut impl FnMut(&[u8]) -> Option<T>,
+    decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
     let mut seq_reader = init_scan_reader(file, file_len, start_offset)?;
     let mut bodies = Vec::new();
     let mut corruption = None;
+    let mut tail_known_all_zero = false;
+    let mut tail_limit = file_len;
     let mut buf_guard = ScanBufGuard::take();
     let mut buf_cursor: usize = 0;
     let mut buf_len: usize = 0;
@@ -227,6 +240,9 @@ fn scan_from_single_pass<T>(
     loop {
         let remaining_file = file_len.saturating_sub(pos);
         if remaining_file < PREFIX_LEN {
+            if remaining_file == 0 {
+                tail_known_all_zero = true;
+            }
             break;
         }
         if buf_len.saturating_sub(buf_cursor) < 4 {
@@ -243,7 +259,7 @@ fn scan_from_single_pass<T>(
             )?;
         }
 
-        let index = frame_index(&frames);
+        let index = base_index.saturating_add(frame_index(&frames));
         let prefix_end = buf_cursor.saturating_add(4);
         let prefix_bytes = buf_guard
             .buf
@@ -276,6 +292,10 @@ fn scan_from_single_pass<T>(
         let body_start = buf_cursor.saturating_add(4);
         let body_end = body_start.saturating_add(body_len);
         let crc_end = body_end.saturating_add(4);
+        let raw_frame = buf_guard
+            .buf
+            .get(buf_cursor..crc_end)
+            .ok_or(KernelError::Corrupt { index })?;
         let body = buf_guard
             .buf
             .get(body_start..body_end)
@@ -289,10 +309,23 @@ fn scan_from_single_pass<T>(
         let frame_end = pos.saturating_add(size);
 
         let crc_ok = crc32c::crc32c(body) == expected_crc;
-        if !crc_ok && frame_end == file_len {
-            break;
+        if !crc_ok {
+            if frame_end == file_len {
+                break;
+            }
+            if rule.is_preallocated()
+                && all_zero_from_buffered(
+                    file,
+                    file_len,
+                    frame_end,
+                    buf_guard.buf.get(crc_end..buf_len).unwrap_or(&[]),
+                )?
+            {
+                tail_limit = frame_end;
+                break;
+            }
         }
-        match crc_ok.then(|| decode(body)).flatten() {
+        match crc_ok.then(|| decode(raw_frame, body)).flatten() {
             Some(decoded) => {
                 if !reserved {
                     let est = usize::try_from(remaining_file.checked_div(size).unwrap_or(1))
@@ -308,7 +341,16 @@ fn scan_from_single_pass<T>(
                 buf_cursor = crc_end;
                 shrink_oversized_chunk_buf(&mut buf_guard.buf, &mut buf_cursor, &mut buf_len);
             }
-            None if all_zero_from_file(file, pos)? => break,
+            None if all_zero_from_buffered(
+                file,
+                file_len,
+                pos,
+                buf_guard.buf.get(buf_cursor..buf_len).unwrap_or(&[]),
+            )? =>
+            {
+                tail_known_all_zero = true;
+                break;
+            }
             None => {
                 corruption = Some(index);
                 break;
@@ -321,6 +363,8 @@ fn scan_from_single_pass<T>(
         end: pos,
         bodies,
         corruption,
+        tail_known_all_zero,
+        tail_limit,
     })
 }
 
@@ -333,6 +377,7 @@ enum BatchStep {
 fn process_batch_sequential<T>(
     file: &File,
     file_len: u64,
+    rule: TailRule,
     buf: &[u8],
     raw_batch: &[RawFrameSpan],
     base_index: u64,
@@ -340,18 +385,44 @@ fn process_batch_sequential<T>(
     bodies: &mut Vec<T>,
     good_end: &mut u64,
     corruption: &mut Option<u64>,
-    decode: &mut impl FnMut(&[u8]) -> Option<T>,
+    tail_known_all_zero: &mut bool,
+    tail_limit: &mut u64,
+    decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
 ) -> Result<BatchStep, KernelError> {
     for (i, &span) in raw_batch.iter().enumerate() {
         let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
+        let raw_start = span
+            .body_start
+            .checked_sub(4)
+            .ok_or(KernelError::Corrupt { index })?;
+        let crc_end = span
+            .body_end
+            .checked_add(4)
+            .ok_or(KernelError::Corrupt { index })?;
+        let raw_frame = buf
+            .get(raw_start..crc_end)
+            .ok_or(KernelError::Corrupt { index })?;
         let body = buf
             .get(span.body_start..span.body_end)
             .ok_or(KernelError::Corrupt { index })?;
         let crc_ok = crc32c::crc32c(body) == span.expected_crc;
-        if !crc_ok && span.frame_end == file_len {
-            return Ok(BatchStep::Stop);
+        if !crc_ok {
+            if span.frame_end == file_len {
+                return Ok(BatchStep::Stop);
+            }
+            if rule.is_preallocated()
+                && all_zero_from_buffered(
+                    file,
+                    file_len,
+                    span.frame_end,
+                    buf.get(crc_end..).unwrap_or(&[]),
+                )?
+            {
+                *tail_limit = span.frame_end;
+                return Ok(BatchStep::Stop);
+            }
         }
-        match crc_ok.then(|| decode(body)).flatten() {
+        match crc_ok.then(|| decode(raw_frame, body)).flatten() {
             Some(decoded) => {
                 bodies.push(decoded);
                 frames.push(Frame {
@@ -360,7 +431,16 @@ fn process_batch_sequential<T>(
                 });
                 *good_end = span.frame_end;
             }
-            None if all_zero_from_file(file, span.offset)? => return Ok(BatchStep::Stop),
+            None if all_zero_from_buffered(
+                file,
+                file_len,
+                span.offset,
+                buf.get(raw_start..).unwrap_or(&[]),
+            )? =>
+            {
+                *tail_known_all_zero = true;
+                return Ok(BatchStep::Stop);
+            }
             None => {
                 *corruption = Some(index);
                 return Ok(BatchStep::Stop);
@@ -453,27 +533,41 @@ fn eval_decode_batch_parallel<T: Send>(
 
 /// Reads every frame from `start_offset`, stopping at an unacknowledged tail.
 /// A frame is good when its CRC is valid and `decode` returns `Some`.
+/// Passes each frame's raw on-disk bytes (`u32 BE len || body || u32 BE CRC32C`)
+/// alongside its body slice to `decode`.
 ///
 /// CRC32C verification fans out across worker threads when a chunk batch
 /// exceeds the parallel threshold while `decode` stays sequential in exact
 /// index order for stateful `FnMut` callers.
-pub(super) fn scan_from<T>(
+pub(super) fn scan_from_raw<T>(
     file: &File,
     file_len: u64,
+    rule: TailRule,
     start_offset: u64,
+    base_index: u64,
     mut frames: Vec<Frame>,
-    decode: &mut impl FnMut(&[u8]) -> Option<T>,
+    decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
     let remaining = file_len.saturating_sub(start_offset);
     if remaining < u64::try_from(PARALLEL_CRC_MIN_BYTES).unwrap_or(u64::MAX)
         || crate::store::available_parallel_workers() <= 1
     {
-        return scan_from_single_pass(file, file_len, start_offset, frames, decode);
+        return scan_from_single_pass(
+            file,
+            file_len,
+            rule,
+            start_offset,
+            base_index,
+            frames,
+            decode,
+        );
     }
 
     let mut seq_reader = init_scan_reader(file, file_len, start_offset)?;
     let mut bodies = Vec::new();
     let mut corruption = None;
+    let mut tail_known_all_zero = false;
+    let mut tail_limit = file_len;
     let mut buf_guard = ScanBufGuard::take();
     let mut buf_cursor: usize = 0;
     let mut buf_len: usize = 0;
@@ -482,12 +576,12 @@ pub(super) fn scan_from<T>(
     let mut raw_batch: Vec<RawFrameSpan> = Vec::new();
 
     'outer: loop {
-        let base_index = frame_index(&frames);
+        let batch_base_index = base_index.saturating_add(frame_index(&frames));
         let batch_bytes = collect_chunk_spans(
             file,
             &mut seq_reader,
             file_len,
-            base_index,
+            batch_base_index,
             &mut buf_guard.buf,
             &mut buf_cursor,
             &mut buf_len,
@@ -495,25 +589,32 @@ pub(super) fn scan_from<T>(
             &mut raw_batch,
         )?;
         if raw_batch.is_empty() {
+            if good_end == file_len {
+                tail_known_all_zero = true;
+            }
             break;
         }
 
         frames.reserve(raw_batch.len());
         bodies.reserve(raw_batch.len());
 
+        let active_buf = buf_guard.buf.get(..buf_len).unwrap_or(&[]);
         let workers = scan_batch_workers(raw_batch.len(), batch_bytes);
         if workers <= 1 {
             if matches!(
                 process_batch_sequential(
                     file,
                     file_len,
-                    &buf_guard.buf,
+                    rule,
+                    active_buf,
                     &raw_batch,
-                    base_index,
+                    batch_base_index,
                     &mut frames,
                     &mut bodies,
                     &mut good_end,
                     &mut corruption,
+                    &mut tail_known_all_zero,
+                    &mut tail_limit,
                     decode,
                 )?,
                 BatchStep::Stop
@@ -522,22 +623,46 @@ pub(super) fn scan_from<T>(
             }
         } else {
             let crc_chunks =
-                verify_crc_batch_parallel(&buf_guard.buf, &raw_batch, batch_bytes, workers)?;
+                verify_crc_batch_parallel(active_buf, &raw_batch, batch_bytes, workers)?;
             for (i, (&span, crc_ok)) in raw_batch
                 .iter()
                 .zip(crc_chunks.into_iter().flatten())
                 .enumerate()
             {
-                let index = base_index.saturating_add(u64::try_from(i).unwrap_or(0));
-                if !crc_ok && span.frame_end == file_len {
-                    break 'outer;
+                let index = batch_base_index.saturating_add(u64::try_from(i).unwrap_or(0));
+                if !crc_ok {
+                    if span.frame_end == file_len {
+                        break 'outer;
+                    }
+                    let crc_end = span.body_end.saturating_add(4);
+                    if rule.is_preallocated()
+                        && all_zero_from_buffered(
+                            file,
+                            file_len,
+                            span.frame_end,
+                            active_buf.get(crc_end..).unwrap_or(&[]),
+                        )?
+                    {
+                        tail_limit = span.frame_end;
+                        break 'outer;
+                    }
                 }
                 let decoded = if crc_ok {
-                    let body = buf_guard
-                        .buf
+                    let raw_start = span
+                        .body_start
+                        .checked_sub(4)
+                        .ok_or(KernelError::Corrupt { index })?;
+                    let crc_end = span
+                        .body_end
+                        .checked_add(4)
+                        .ok_or(KernelError::Corrupt { index })?;
+                    let raw_frame = active_buf
+                        .get(raw_start..crc_end)
+                        .ok_or(KernelError::Corrupt { index })?;
+                    let body = active_buf
                         .get(span.body_start..span.body_end)
                         .ok_or(KernelError::Corrupt { index })?;
-                    decode(body)
+                    decode(raw_frame, body)
                 } else {
                     None
                 };
@@ -550,7 +675,18 @@ pub(super) fn scan_from<T>(
                         });
                         good_end = span.frame_end;
                     }
-                    None if all_zero_from_file(file, span.offset)? => break 'outer,
+                    None if all_zero_from_buffered(
+                        file,
+                        file_len,
+                        span.offset,
+                        active_buf
+                            .get(span.body_start.saturating_sub(4)..)
+                            .unwrap_or(&[]),
+                    )? =>
+                    {
+                        tail_known_all_zero = true;
+                        break 'outer;
+                    }
                     None => {
                         corruption = Some(index);
                         break 'outer;
@@ -567,15 +703,18 @@ pub(super) fn scan_from<T>(
         end: good_end,
         bodies,
         corruption,
+        tail_known_all_zero,
+        tail_limit,
     })
 }
 
-/// Like [`scan_from`], but runs both CRC32C verification and pure `decode`
+/// Like [`scan_from_raw`], but runs both CRC32C verification and pure `decode`
 /// calls in parallel across worker threads when a chunk batch exceeds the
 /// parallel threshold.
 pub(super) fn scan_from_parallel<T: Send>(
     file: &File,
     file_len: u64,
+    rule: TailRule,
     start_offset: u64,
     mut frames: Vec<Frame>,
     decode: &(impl Fn(&[u8]) -> Option<T> + Sync),
@@ -584,13 +723,23 @@ pub(super) fn scan_from_parallel<T: Send>(
     if remaining < u64::try_from(PARALLEL_CRC_MIN_BYTES).unwrap_or(u64::MAX)
         || crate::store::available_parallel_workers() <= 1
     {
-        let mut seq_decode = |body: &[u8]| decode(body);
-        return scan_from_single_pass(file, file_len, start_offset, frames, &mut seq_decode);
+        let mut seq_decode = |_raw: &[u8], body: &[u8]| decode(body);
+        return scan_from_single_pass(
+            file,
+            file_len,
+            rule,
+            start_offset,
+            0,
+            frames,
+            &mut seq_decode,
+        );
     }
 
     let mut seq_reader = init_scan_reader(file, file_len, start_offset)?;
     let mut bodies = Vec::new();
     let mut corruption = None;
+    let mut tail_known_all_zero = false;
+    let mut tail_limit = file_len;
     let mut buf_guard = ScanBufGuard::take();
     let mut buf_cursor: usize = 0;
     let mut buf_len: usize = 0;
@@ -612,26 +761,33 @@ pub(super) fn scan_from_parallel<T: Send>(
             &mut raw_batch,
         )?;
         if raw_batch.is_empty() {
+            if good_end == file_len {
+                tail_known_all_zero = true;
+            }
             break;
         }
 
         frames.reserve(raw_batch.len());
         bodies.reserve(raw_batch.len());
 
+        let active_buf = buf_guard.buf.get(..buf_len).unwrap_or(&[]);
         let workers = scan_batch_workers(raw_batch.len(), batch_bytes);
         if workers <= 1 {
-            let mut seq_decode = |body: &[u8]| decode(body);
+            let mut seq_decode = |_raw: &[u8], body: &[u8]| decode(body);
             if matches!(
                 process_batch_sequential(
                     file,
                     file_len,
-                    &buf_guard.buf,
+                    rule,
+                    active_buf,
                     &raw_batch,
                     base_index,
                     &mut frames,
                     &mut bodies,
                     &mut good_end,
                     &mut corruption,
+                    &mut tail_known_all_zero,
+                    &mut tail_limit,
                     &mut seq_decode,
                 )?,
                 BatchStep::Stop
@@ -639,13 +795,8 @@ pub(super) fn scan_from_parallel<T: Send>(
                 break 'outer;
             }
         } else {
-            let outcome_chunks = eval_decode_batch_parallel(
-                &buf_guard.buf,
-                &raw_batch,
-                batch_bytes,
-                workers,
-                decode,
-            )?;
+            let outcome_chunks =
+                eval_decode_batch_parallel(active_buf, &raw_batch, batch_bytes, workers, decode)?;
             for (i, (&span, outcome)) in raw_batch
                 .iter()
                 .zip(outcome_chunks.into_iter().flatten())
@@ -662,14 +813,43 @@ pub(super) fn scan_from_parallel<T: Send>(
                         good_end = span.frame_end;
                     }
                     Some(ParallelDecodeOutcome::BadCrc) => {
-                        if span.frame_end == file_len || all_zero_from_file(file, span.offset)? {
+                        let raw_start = span.body_start.saturating_sub(4);
+                        let crc_end = span.body_end.saturating_add(4);
+                        if span.frame_end == file_len {
+                            break 'outer;
+                        }
+                        if rule.is_preallocated()
+                            && all_zero_from_buffered(
+                                file,
+                                file_len,
+                                span.frame_end,
+                                active_buf.get(crc_end..).unwrap_or(&[]),
+                            )?
+                        {
+                            tail_limit = span.frame_end;
+                            break 'outer;
+                        }
+                        if all_zero_from_buffered(
+                            file,
+                            file_len,
+                            span.offset,
+                            active_buf.get(raw_start..).unwrap_or(&[]),
+                        )? {
+                            tail_known_all_zero = true;
                             break 'outer;
                         }
                         corruption = Some(index);
                         break 'outer;
                     }
                     Some(ParallelDecodeOutcome::BadDecode) => {
-                        if all_zero_from_file(file, span.offset)? {
+                        let raw_start = span.body_start.saturating_sub(4);
+                        if all_zero_from_buffered(
+                            file,
+                            file_len,
+                            span.offset,
+                            active_buf.get(raw_start..).unwrap_or(&[]),
+                        )? {
+                            tail_known_all_zero = true;
                             break 'outer;
                         }
                         corruption = Some(index);
@@ -691,5 +871,7 @@ pub(super) fn scan_from_parallel<T: Send>(
         end: good_end,
         bodies,
         corruption,
+        tail_known_all_zero,
+        tail_limit,
     })
 }

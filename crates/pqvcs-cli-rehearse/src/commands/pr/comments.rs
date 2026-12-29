@@ -159,14 +159,17 @@ pub(super) fn append_reviews_human(
                 None => style.path(&path),
             };
             let status_badge = style_thread_status_badge(style, thread.is_resolved);
-            if thread.id.is_empty() {
-                let _ = writeln!(out, "  {loc} {status_badge}");
-            } else {
-                let _ = writeln!(
-                    out,
-                    "  {loc} {status_badge} {}",
-                    style.dim(&format!("(id: {})", escape(thread.id.as_bytes())))
-                );
+            match thread.id.as_deref().filter(|s| !s.is_empty()) {
+                Some(id) => {
+                    let _ = writeln!(
+                        out,
+                        "  {loc} {status_badge} {}",
+                        style.dim(&format!("(id: {})", escape(id.as_bytes())))
+                    );
+                }
+                None => {
+                    let _ = writeln!(out, "  {loc} {status_badge}");
+                }
             }
             for comment in &thread.comments {
                 let author = style_author(style, &comment.author);
@@ -225,6 +228,7 @@ fn thread_to_json(thread: &InlineThread) -> Json {
         .iter()
         .map(|c| {
             Json::Object(vec![
+                ("id", c.id.as_deref().map_or(Json::Null, Json::text)),
                 ("author", Json::text(&c.author)),
                 ("body", Json::text(&c.body)),
                 ("created_at", Json::text(&c.created_at)),
@@ -232,7 +236,7 @@ fn thread_to_json(thread: &InlineThread) -> Json {
         })
         .collect();
     Json::Object(vec![
-        ("id", Json::text(&thread.id)),
+        ("id", thread.id.as_deref().map_or(Json::Null, Json::text)),
         ("path", Json::text(&thread.path)),
         ("line", thread.line.map_or(Json::Null, Json::Number)),
         ("resolved", Json::Bool(thread.is_resolved)),

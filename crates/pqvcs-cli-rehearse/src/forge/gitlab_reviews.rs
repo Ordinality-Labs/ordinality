@@ -4,8 +4,8 @@ use pqvcs_kernel::json::JsonValue as Value;
 
 use crate::error::CliError;
 use crate::forge::{
-    parse_forge_json, ForgeTarget, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
-    TopLevelComment,
+    parse_forge_json, ForgeTarget, InlineComment, InlineThread, ResolveThreadRequest, ReviewEntry,
+    ReviewFeedback, ThreadReplyRequest, TopLevelComment,
 };
 
 pub(crate) fn build_approvals_api_args(target: &ForgeTarget, number: u64) -> Vec<String> {
@@ -58,6 +58,13 @@ pub(crate) fn build_discussion_reply_args(
     args
 }
 
+pub(crate) fn build_reply_thread_args(
+    target: &ForgeTarget,
+    request: &ThreadReplyRequest,
+) -> Vec<String> {
+    build_discussion_reply_args(target, request.number, &request.thread_id, &request.body)
+}
+
 pub(crate) fn build_discussion_resolve_args(
     target: &ForgeTarget,
     number: u64,
@@ -80,6 +87,23 @@ pub(crate) fn build_discussion_resolve_args(
     args
 }
 
+pub(crate) fn build_resolve_thread_args(
+    target: &ForgeTarget,
+    request: &ResolveThreadRequest,
+) -> Vec<String> {
+    build_discussion_resolve_args(target, request.number, &request.thread_id, request.resolved)
+}
+
+pub(crate) fn build_job_trace_args(target: &ForgeTarget, job_id: &str) -> Vec<String> {
+    let mut args = vec!["api".to_owned()];
+    if let Some(host) = target.host.as_deref() {
+        args.push("--hostname".to_owned());
+        args.push(host.to_owned());
+    }
+    let encoded_repo = target.repo.replace('/', "%2F");
+    args.push(format!("projects/{encoded_repo}/jobs/{job_id}/trace"));
+    args
+}
 pub(crate) fn parse_gitlab_reviews(
     approvals_stdout: &str,
     discussions_stdout: &str,
@@ -215,9 +239,11 @@ pub(crate) fn parse_gitlab_discussions_json(
                     .and_then(|note| note.get("resolved").and_then(Value::as_bool))
                     .unwrap_or(false)
             };
+            let discussion_id = extract_gitlab_id(disc_obj);
             let thread_comments = non_system
                 .iter()
                 .map(|note| InlineComment {
+                    id: extract_gitlab_id(note),
                     author: extract_gitlab_author(note),
                     body: note
                         .get("body")
@@ -231,16 +257,8 @@ pub(crate) fn parse_gitlab_discussions_json(
                         .to_owned(),
                 })
                 .collect();
-            let id = disc_obj
-                .get("id")
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| v.as_u64().map(|n| n.to_string()))
-                })
-                .unwrap_or_default();
             threads.push(InlineThread {
-                id,
+                id: discussion_id,
                 path,
                 line,
                 is_resolved,
@@ -281,4 +299,33 @@ fn extract_gitlab_author(note: &std::collections::BTreeMap<String, Value>) -> St
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+pub(crate) fn extract_gitlab_id(obj: &std::collections::BTreeMap<String, Value>) -> Option<String> {
+    let val = obj.get("id")?;
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    } else if let Some(n) = val.as_u64() {
+        return Some(n.to_string());
+    }
+    None
+}
+
+pub(crate) fn extract_gitlab_job_id_from_url(url: &str) -> Option<String> {
+    let trimmed = url.split(['?', '#']).next().unwrap_or(url);
+    let segments: Vec<&str> = trimmed.split('/').collect();
+    for (idx, seg) in segments.iter().enumerate() {
+        if *seg == "jobs"
+            && let Some(candidate) = segments.get(idx.saturating_add(1))
+            && !candidate.is_empty()
+            && candidate.bytes().all(|b| b.is_ascii_digit())
+            && candidate.bytes().any(|b| b != b'0')
+        {
+            return Some((*candidate).to_owned());
+        }
+    }
+    None
 }

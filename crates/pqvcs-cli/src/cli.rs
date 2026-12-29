@@ -45,7 +45,7 @@ mod version_tests;
 
 pub use binary::run_binary;
 use in_process::finish_exit_code;
-pub use in_process::{run_in_process, InProcessOutput};
+pub use in_process::{run_in_process, run_in_process_with_stdin, InProcessOutput};
 
 use alias::expand_cli_aliases_with_state;
 #[cfg(test)]
@@ -100,6 +100,7 @@ use crate::commands::split::{self, SplitArgs};
 use crate::commands::squash::{self, SquashArgs};
 use crate::commands::stash::{self, StashArgs};
 use crate::commands::status::{self, StatusArgs};
+use crate::commands::step::{self, StepArgs};
 use crate::commands::switch::{self, SwitchArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -245,6 +246,10 @@ enum Command {
     /// Switch the working copy onto a branch or revision.
     #[command(visible_alias = "checkout")]
     Switch(SwitchArgs),
+    /// Step the working-copy parent forward to a child revision.
+    Next(StepArgs),
+    /// Step the working-copy parent backward to a parent revision.
+    Prev(StepArgs),
     /// Stash, list, pop, or drop uncommitted working-copy edits.
     Stash(StashArgs),
     /// Update the description of a revision.
@@ -408,6 +413,7 @@ fn run_with_sinks(
     cli: &Cli,
     caller_cwd: Option<&Path>,
     sinks: Option<(OutputBuffer, OutputBuffer)>,
+    stdin: Option<Vec<u8>>,
     presentation: Presentation,
     pager_cmd: Option<String>,
     preloaded_ctx: Option<RunContext>,
@@ -497,6 +503,10 @@ fn run_with_sinks(
     let ctx = match sinks {
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
         None => resolved,
+    };
+    let ctx = match stdin {
+        Some(bytes) => ctx.with_stdin_bytes(bytes),
+        None => ctx,
     }
     .with_presentation(presentation)
     .with_non_interactive(cli.global.non_interactive)
@@ -520,6 +530,8 @@ fn run_with_sinks(
         Command::Save(a) => save::save(a, &ctx),
         Command::Branch(a) => branch::branch(a, &ctx),
         Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Next(a) => step::next(a, &ctx),
+        Command::Prev(a) => step::prev(a, &ctx),
         Command::Stash(a) => stash::stash(a, &ctx),
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),

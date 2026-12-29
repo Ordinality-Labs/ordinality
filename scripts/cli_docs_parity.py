@@ -6,11 +6,15 @@ Imported by `scripts/check-cli-docs-coverage.py` (stdlib-only, zero external dep
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+_CLAP_FILE_MARKERS: tuple[str, ...] = ("clap", "Parser", "Args", "Subcommand", "#[arg(", "#[command(", "#[derive(")
+_RUST_DECL_CACHE: dict[tuple[str, int, int, bool], tuple[list[tuple[str, str]], list[tuple[str, str]], bool]] = {}
 
 _STRUCT_DEF_RE = re.compile(r"struct\s+([A-Z][A-Za-z0-9_]*)\s*\{")
 _ENUM_DEF_RE = re.compile(r"enum\s+([A-Z][A-Za-z0-9_]*)\s*\{")
@@ -42,20 +46,15 @@ _HEADING_RE = re.compile(r"^(#{2,4})\s+`ord\s+([a-z][a-z0-9-]*)([^`]*)`(.*)$")
 _PQVCS_SIGN_HEADING_RE = re.compile(r"^#{2,4}\s+`pqvcs-sign\s+([a-z][a-z0-9-]*)(?:\s|`)")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
-_NON_COMMAND_SECOND_TOKENS = frozenset({
-    "is", "are", "was", "were", "will", "can", "could", "does", "do", "has", "have",
-    "in", "on", "to", "for", "with", "and", "or", "the", "a", "an", "of", "at", "by", "from",
-    "binary", "cli", "command", "commands", "verb", "verbs", "workflow", "workflows",
-    "repository", "repositories", "repo", "operation", "operations", "output", "outputs",
-    "snapshot", "snapshots", "working", "local", "proofs", "receipt", "change", "changes",
-    "tree", "graph", "bridge", "colocation", "colocated", "syntax", "never", "exits",
-    "writes", "reads", "opens", "takes", "shows", "prints", "returns", "checks", "runs",
-    "builds", "ships", "uses", "stores", "records", "tracks", "keeps", "only", "also",
-    "not", "no", "all", "each", "any", "new", "old", "now", "still", "may", "must",
-    "should", "would", "might", "if", "when", "where", "how", "what", "which", "that",
-    "this", "these", "those", "it", "its", "as", "into", "out", "up", "about", "after",
-    "before", "during", "without", "under", "over", "between", "through", "across",
-})
+_NON_COMMAND_SECOND_TOKENS = frozenset(
+    "is are was were will can could does do has have in on to for with and or the a an of at by from "
+    "binary cli command commands verb verbs workflow workflows repository repositories repo operation "
+    "operations output outputs snapshot snapshots working local proofs receipt change changes tree graph "
+    "bridge colocation colocated syntax never exits writes reads opens takes shows prints returns checks "
+    "runs builds ships uses stores records tracks keeps only also not no all each any new old now still "
+    "may must should would might if when where how what which that this these those it its as into out up "
+    "about after before during without under over between through across".split()
+)
 
 
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", flags=re.DOTALL)
@@ -110,13 +109,7 @@ def _pascal_to_kebab(name: str) -> str:
 
 def _parse_struct_body(body: str) -> _StructSpec:
     if "#[" not in body:
-        return _StructSpec(
-            flags={},
-            subcommand_enum=None,
-            flattened_structs=[],
-            primary_longs=[],
-            primary_shorts=[],
-        )
+        return _StructSpec({}, None, [], [], [])
     flags: dict[str, bool] = {}
     subcommand_enum: str | None = None
     flattened: list[str] = []
@@ -227,13 +220,42 @@ def _parse_struct_body(body: str) -> _StructSpec:
         for flag in longs | shorts:
             flags[flag] = takes_value
 
-    return _StructSpec(
-        flags=flags,
-        subcommand_enum=subcommand_enum,
-        flattened_structs=flattened,
-        primary_longs=primary_longs,
-        primary_shorts=primary_shorts,
-    )
+    return _StructSpec(flags, subcommand_enum, flattened, primary_longs, primary_shorts)
+
+
+def _scan_rust_file_decls(
+    fpath: str, require_clap: bool
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]], bool]:
+    """Return (structs, enums, skipped_non_clap) for a Rust file, cached by (path, mtime_ns, size, require_clap)."""
+    st = os.stat(fpath)
+    key = (fpath, st.st_mtime_ns, st.st_size, require_clap)
+    cached = _RUST_DECL_CACHE.get(key)
+    if cached is not None:
+        return cached
+    with open(fpath, encoding="utf-8") as fh:
+        raw_text = fh.read()
+    if "struct " not in raw_text and "enum " not in raw_text:
+        res: tuple[list[tuple[str, str]], list[tuple[str, str]], bool] = ([], [], False)
+        _RUST_DECL_CACHE[key] = res
+        return res
+    if require_clap and not any(m in raw_text for m in _CLAP_FILE_MARKERS):
+        res = ([], [], True)
+        _RUST_DECL_CACHE[key] = res
+        return res
+    text = _strip_rust_comments(raw_text)
+    structs: list[tuple[str, str]] = []
+    enums: list[tuple[str, str]] = []
+    for sm in _STRUCT_DEF_RE.finditer(text):
+        if sm.start() > 0 and (text[sm.start() - 1].isalnum() or text[sm.start() - 1] == "_"):
+            continue
+        structs.append((sm.group(1), _extract_brace_block(text, sm.end() - 1)))
+    for em in _ENUM_DEF_RE.finditer(text):
+        if em.start() > 0 and (text[em.start() - 1].isalnum() or text[em.start() - 1] == "_"):
+            continue
+        enums.append((em.group(1), _extract_brace_block(text, em.end() - 1)))
+    res = (structs, enums, False)
+    _RUST_DECL_CACHE[key] = res
+    return res
 
 
 def load_clap_cli_schema_details(
@@ -245,42 +267,56 @@ def load_clap_cli_schema_details(
     global_primary_structs: Sequence[str] = ("GlobalArgs", "Cli"),
 ) -> tuple[dict[str, bool], dict[str, CommandFlagsSpec], list[str], list[str]]:
     """Parse clap Parser/Args structs and Subcommand enums into (global_flags, commands, global_primary_longs, global_primary_shorts)."""
-    rust_files: list[Path] = []
-    seen_paths: set[Path] = set()
+    rust_files: list[tuple[str, bool]] = []
+    seen_paths: set[str] = set()
     for p in entry_files:
         if p.is_file():
-            resolved = p.resolve()
+            resolved = os.path.realpath(os.fspath(p))
             if resolved not in seen_paths:
                 seen_paths.add(resolved)
-                rust_files.append(p)
+                rust_files.append((resolved, False))
     for d in source_dirs:
         if d.is_dir():
-            for rs in sorted(d.rglob("*.rs")):
-                if rs.name == "tests.rs" or "/tests/" in rs.as_posix():
-                    continue
-                resolved = rs.resolve()
-                if resolved not in seen_paths:
-                    seen_paths.add(resolved)
-                    rust_files.append(rs)
+            d_real = os.path.realpath(os.fspath(d))
+            dir_files: list[str] = []
+            for dirpath, dirnames, filenames in os.walk(d_real):
+                dirnames[:] = [dn for dn in dirnames if dn != "tests"]
+                for fname in filenames:
+                    if fname.endswith(".rs") and fname != "tests.rs":
+                        dir_files.append(os.path.join(dirpath, fname))
+            dir_files.sort()
+            for fpath in dir_files:
+                if fpath not in seen_paths:
+                    seen_paths.add(fpath)
+                    rust_files.append((fpath, True))
 
     raw_structs: dict[str, list[str]] = {}
     raw_enums: dict[str, str] = {}
+    skipped_files: list[str] = []
 
-    for rs_path in rust_files:
-        raw_text = rs_path.read_text(encoding="utf-8")
-        if "struct " not in raw_text and "enum " not in raw_text:
-            continue
-        text = _strip_rust_comments(raw_text)
-        for sm in _STRUCT_DEF_RE.finditer(text):
-            if sm.start() > 0 and (text[sm.start() - 1].isalnum() or text[sm.start() - 1] == "_"):
-                continue
-            raw_structs.setdefault(sm.group(1), []).append(_extract_brace_block(text, sm.end() - 1))
-        for em in _ENUM_DEF_RE.finditer(text):
-            if em.start() > 0 and (text[em.start() - 1].isalnum() or text[em.start() - 1] == "_"):
-                continue
-            enum_name = em.group(1)
-            if enum_name not in raw_enums:
-                raw_enums[enum_name] = _extract_brace_block(text, em.end() - 1)
+    def _merge_decls(structs: list[tuple[str, str]], enums: list[tuple[str, str]]) -> None:
+        for sname, sbody in structs:
+            raw_structs.setdefault(sname, []).append(sbody)
+        for ename, ebody in enums:
+            if ename not in raw_enums:
+                raw_enums[ename] = ebody
+
+    for fpath, require_clap in rust_files:
+        structs, enums, skipped = _scan_rust_file_decls(fpath, require_clap)
+        if skipped:
+            skipped_files.append(fpath)
+        elif structs or enums:
+            _merge_decls(structs, enums)
+
+    def _ensure_fallback_scanned() -> None:
+        if not skipped_files:
+            return
+        pending = list(skipped_files)
+        skipped_files.clear()
+        for fpath in pending:
+            structs, enums, _ = _scan_rust_file_decls(fpath, False)
+            if structs or enums:
+                _merge_decls(structs, enums)
 
     parsed_structs: dict[str, list[_StructSpec]] = {}
     parsed_enums: dict[str, dict[str, tuple[str | None, bool, bool, _StructSpec | None, bool]]] = {}
@@ -373,7 +409,11 @@ def load_clap_cli_schema_details(
 
     def resolve_struct(struct_name: str, seen: set[str] | None = None) -> tuple[dict[str, bool], str | None]:
         visited = set() if seen is None else set(seen)
-        if struct_name in visited or struct_name not in raw_structs:
+        if struct_name in visited:
+            return {}, None
+        if struct_name not in raw_structs and skipped_files:
+            _ensure_fallback_scanned()
+        if struct_name not in raw_structs:
             return {}, None
         visited.add(struct_name)
         merged: dict[str, bool] = {}
@@ -419,7 +459,11 @@ def load_clap_cli_schema_details(
 
     def build_enum(enum_name: str, seen_enums: set[str] | None = None) -> dict[str, CommandFlagsSpec]:
         visited = set() if seen_enums is None else set(seen_enums)
-        if enum_name in visited or enum_name not in raw_enums:
+        if enum_name in visited:
+            return {}
+        if enum_name not in raw_enums and skipped_files:
+            _ensure_fallback_scanned()
+        if enum_name not in raw_enums:
             return {}
         visited.add(enum_name)
         out: dict[str, CommandFlagsSpec] = {}
@@ -430,23 +474,16 @@ def load_clap_cli_schema_details(
                     fflags, _ = resolve_struct(flat)
                     flags.update(fflags)
                 subs = build_enum(inline_spec.subcommand_enum, visited) if inline_spec.subcommand_enum else {}
-                out[cmd_name] = CommandFlagsSpec(
-                    cmd_name, hidden, flags, subs, is_alias=is_alias,
-                    primary_longs=tuple(inline_spec.primary_longs),
-                    primary_shorts=tuple(inline_spec.primary_shorts),
-                )
+                out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, flags, subs, is_alias=is_alias, primary_longs=tuple(inline_spec.primary_longs), primary_shorts=tuple(inline_spec.primary_shorts))
             elif payload_type is None:
                 out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, {}, {}, is_alias=is_alias)
-            elif is_subcmd and payload_type in raw_enums:
+            elif is_subcmd and (payload_type in raw_enums or (skipped_files and (_ensure_fallback_scanned() or payload_type in raw_enums))):
                 out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, {}, build_enum(payload_type, visited), is_alias=is_alias)
-            elif payload_type in raw_structs:
+            elif payload_type in raw_structs or (skipped_files and (_ensure_fallback_scanned() or payload_type in raw_structs)):
                 sflags, ssub = resolve_struct(payload_type)
                 subs = build_enum(ssub, visited) if ssub else {}
                 plongs, pshorts = direct_struct_primary_flags(payload_type)
-                out[cmd_name] = CommandFlagsSpec(
-                    cmd_name, hidden, sflags, subs, is_alias=is_alias,
-                    primary_longs=plongs, primary_shorts=pshorts,
-                )
+                out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, sflags, subs, is_alias=is_alias, primary_longs=plongs, primary_shorts=pshorts)
             else:
                 out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, {}, {}, is_alias=is_alias)
         return out
@@ -795,6 +832,7 @@ def check_guide_subcommands_and_flags(
                     f"Visible subcommand `ord {cmd} {sub}` is missing from the `ord {cmd}` user guide documentation."
                 )
 
+    errors.extend(check_reverse_primary_flags(cmd_sections, commands))
     return errors
 
 
@@ -944,53 +982,7 @@ def check_extra_cli_docs(
     return errors
 
 
-ACTION_TABLE_ROW_RE = re.compile(r"^\|\s*`([a-z][a-z0-9-]*)`\s*\|", re.MULTILINE)
-YAML_SECTION_RE = re.compile(r"^([A-Za-z0-9_-]+):\s*(?:#.*)?$")
-YAML_ITEM_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
-ACTION_PARITY_NAMES: tuple[str, ...] = ("sign", "verify-proof")
-
-
-def extract_markdown_section_by_heading(
-    text: str, heading_re: re.Pattern[str], level: int
-) -> str | None:
-    match = heading_re.search(text)
-    if not match:
-        return None
-    after = text[match.end() :]
-    stop_re = re.compile(rf"^#{{1,{level}}}\s+", re.MULTILINE)
-    stop = stop_re.search(after)
-    return after[: stop.start()] if stop else after
-
-
-def extract_action_yaml_io(action_yml_text: str) -> tuple[list[str], list[str]]:
-    """Extract top-level input and output names from a GitHub Action action.yml."""
-    inputs: list[str] = []
-    outputs: list[str] = []
-    section: str | None = None
-    for line in action_yml_text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        top_match = YAML_SECTION_RE.match(line)
-        if top_match:
-            key = top_match.group(1)
-            section = key if key in ("inputs", "outputs") else None
-            continue
-        if section is not None:
-            item_match = YAML_ITEM_RE.match(line)
-            if item_match:
-                target = inputs if section == "inputs" else outputs
-                target.append(item_match.group(1))
-    return inputs, outputs
-
-
-def extract_action_readme_io(readme_text: str) -> tuple[list[str], list[str]]:
-    """Extract documented input and output names from an Action README.md."""
-    inputs_section = extract_markdown_section_by_heading(readme_text, re.compile(r"^##\s+Inputs\s*$", re.MULTILINE), level=2) or ""
-    outputs_section = extract_markdown_section_by_heading(readme_text, re.compile(r"^##\s+Outputs\s*$", re.MULTILINE), level=2) or ""
-    return ACTION_TABLE_ROW_RE.findall(inputs_section), ACTION_TABLE_ROW_RE.findall(outputs_section)
-
-
 try:
-    from scripts.cli_docs_drift import check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_revsets_help_paths
+    from scripts.cli_docs_drift import ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, REVERSE_FLAG_PARITY_COMMANDS, YAML_ITEM_RE, YAML_SECTION_RE, check_agent_exit_status_subcommands, check_agent_scope_violation_modes, check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_reverse_primary_flags, check_revsets_help_paths, extract_action_readme_io, extract_action_yaml_io, extract_markdown_section_by_heading
 except ModuleNotFoundError:
-    from cli_docs_drift import check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_revsets_help_paths  # type: ignore[import-not-found,no-redef]
+    from cli_docs_drift import ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, REVERSE_FLAG_PARITY_COMMANDS, YAML_ITEM_RE, YAML_SECTION_RE, check_agent_exit_status_subcommands, check_agent_scope_violation_modes, check_config_and_pref_keys_parity, check_guide_detail_parity, check_json_exclusions_parity, check_reverse_primary_flags, check_revsets_help_paths, extract_action_readme_io, extract_action_yaml_io, extract_markdown_section_by_heading  # type: ignore[import-not-found,no-redef]

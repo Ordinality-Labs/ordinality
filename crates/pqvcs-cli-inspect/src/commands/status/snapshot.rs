@@ -193,6 +193,9 @@ pub(super) fn rescue_items(
     idx: &OpIndex,
     cache: &mut TreeCache<'_>,
 ) -> Result<Vec<RescueItem>, CliError> {
+    if !idx.has_rescue_ops() {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::new();
     for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
         for revision in &op.created {

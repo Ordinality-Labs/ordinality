@@ -1,7 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use super::*;
+use super::{
+    verify_batch_with_workers, verify_one_with_parallelism, verify_tlog_proof_file_cached,
+    BatchVerifyCache, Canonical, CheckpointCacheKey, KeyId, RekorCheckpointCacheKey, VerifyArgs,
+    VerifyContext,
+};
 
 mod oidc;
 
@@ -61,6 +65,7 @@ fn test_verify_args(files: Vec<PathBuf>, keys: Vec<KeyId>) -> VerifyArgs {
         revocation_authorities: Vec::new(),
         sig: None,
         sig_dir: None,
+        bundle: None,
         digest: None,
         profile: None,
         name: None,

@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    action, append, clock, config, delegation, enrollment, key, mpsc, repo, signed, snapshot,
+    world, ActionLog, ActionRecord, BatchBlock, ConcurrentActionLog, CountingStorage, DecodeError,
+    DelegationError, FileLogStorage, KernelError, KeyPair, KeyState, LogKind, Profile,
+    ReleaseOnDrop, ServerEnvelope, SigError, Signature, SignedRecord, StoredEntry, TestDir, ALG,
+    MAX_DELEGATION_MS, T0,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::log::LogStorage;
 
 #[test]
 fn leader_panic_during_commit_batch_wakes_all_waiters_with_poisoned() {
@@ -324,7 +332,9 @@ fn open_file_matches_open_recovers_torn_tail_and_detects_corruption() {
         expected_envelopes.push(append(&mut log, &s, &w).unwrap());
     }
     let expected_snap = snapshot(&log);
-    let clean_bytes = std::fs::read(&path).unwrap();
+    let clean_end = usize::try_from(log.storage().end).unwrap();
+    let clean_bytes = std::fs::read(&path).unwrap()[..clean_end].to_vec();
+    let allocated = std::fs::metadata(&path).unwrap().len();
     drop(log);
 
     // Parity between ActionLog::open_file and FileLogStorage::open + ActionLog::open.
@@ -332,6 +342,7 @@ fn open_file_matches_open_recovers_torn_tail_and_detects_corruption() {
         ActionLog::open_file(&path, config(LogKind::Repo), clock().1).unwrap();
     assert_eq!(fast_report.discarded_tail_bytes, 0);
     assert_eq!(fast_report.sidecar, None);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), allocated);
     assert_eq!(snapshot(&reopened_fast), expected_snap);
     for (i, env) in expected_envelopes.iter().enumerate() {
         assert_eq!(reopened_fast.index_of(&env.entry_id), Some(i as u64));
@@ -344,7 +355,7 @@ fn open_file_matches_open_recovers_torn_tail_and_detects_corruption() {
     assert_eq!(snapshot(&reopened_slow), expected_snap);
     drop(reopened_slow);
 
-    // Torn tail appended to disk is moved to a sidecar and truncated away.
+    // Torn tail appended to disk is moved to a sidecar and zeroed in place.
     let torn_tail = [0xde, 0xad, 0xbe, 0xef, 0x42];
     let mut with_tail = clean_bytes.clone();
     with_tail.extend_from_slice(&torn_tail);
@@ -356,7 +367,10 @@ fn open_file_matches_open_recovers_torn_tail_and_detects_corruption() {
     let sidecar = tail_report.sidecar.expect("torn tail sidecar");
     assert_eq!(std::fs::read(&sidecar).unwrap(), torn_tail);
     std::fs::remove_file(sidecar).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), clean_bytes);
+    let recovered_disk = std::fs::read(&path).unwrap();
+    assert_eq!(recovered_disk.len(), with_tail.len());
+    assert_eq!(&recovered_disk[..clean_bytes.len()], clean_bytes.as_slice());
+    assert!(recovered_disk[clean_bytes.len()..].iter().all(|&b| b == 0));
     assert_eq!(snapshot(&recovered), expected_snap);
 
     // Post-open corruption on disk is still detected by get and storage().iter().
@@ -429,8 +443,9 @@ fn open_file_multi_batch_recovers_tails_and_leaves_corrupt_log_with_tail_untouch
     let path = dir.path().join("repo.log");
     let (mut fs, _) = FileLogStorage::open(&path).unwrap();
     fs.append_batch(&entries).unwrap();
+    let clean_end = usize::try_from(fs.end).unwrap();
     drop(fs);
-    let clean_bytes = std::fs::read(&path).unwrap();
+    let clean_bytes = std::fs::read(&path).unwrap()[..clean_end].to_vec();
 
     let (baseline_storage, _) = FileLogStorage::open(&path).unwrap();
     let baseline = ActionLog::open(baseline_storage, config(LogKind::Repo), clock().1).unwrap();
@@ -449,29 +464,34 @@ fn open_file_multi_batch_recovers_tails_and_leaves_corrupt_log_with_tail_untouch
     let sidecar = report.sidecar.expect("torn tail sidecar");
     assert_eq!(std::fs::read(&sidecar).unwrap(), torn_tail);
     std::fs::remove_file(sidecar).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), clean_bytes);
+    let disk_after_torn = std::fs::read(&path).unwrap();
+    assert_eq!(disk_after_torn.len(), with_torn.len());
+    assert_eq!(
+        &disk_after_torn[..clean_bytes.len()],
+        clean_bytes.as_slice()
+    );
+    assert!(disk_after_torn[clean_bytes.len()..].iter().all(|&b| b == 0));
     assert_eq!(recovered.len(), count as u64);
     assert_eq!(recovered.root().unwrap(), expected_root);
     drop(recovered);
 
-    // 2. Zero-filled tail after > REPLAY_OPEN_BATCH_SIZE entries.
+    // 2. Zero-filled tail after > REPLAY_OPEN_BATCH_SIZE entries is clean preallocated space.
     let zero_tail = [0u8; 64];
     let mut with_zeros = clean_bytes.clone();
     with_zeros.extend_from_slice(&zero_tail);
     std::fs::write(&path, &with_zeros).unwrap();
     let (recovered, report) =
         ActionLog::open_file(&path, config(LogKind::Repo), clock().1).unwrap();
-    assert_eq!(report.discarded_tail_bytes, zero_tail.len() as u64);
+    assert_eq!(report.discarded_tail_bytes, 0);
     assert_eq!(report.discarded_tail_offset, clean_bytes.len() as u64);
-    let sidecar = report.sidecar.expect("zero tail sidecar");
-    assert_eq!(std::fs::read(&sidecar).unwrap(), zero_tail);
-    std::fs::remove_file(sidecar).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), clean_bytes);
+    assert_eq!(report.sidecar, None);
+    assert_eq!(std::fs::read(&path).unwrap(), with_zeros);
     assert_eq!(recovered.len(), count as u64);
     assert_eq!(recovered.root().unwrap(), expected_root);
     drop(recovered);
 
-    // 3. Complete final frame with a bad CRC after > REPLAY_OPEN_BATCH_SIZE entries.
+    // 3. Complete final frame with a bad CRC after > REPLAY_OPEN_BATCH_SIZE entries
+    //    (followed by trailing zeros inside a preallocated extent).
     let mut bad_final_frame = pqvcs_kernel::log::frames::encode_frame(b"torn-final-body")
         .unwrap()
         .0;
@@ -479,14 +499,25 @@ fn open_file_multi_batch_recovers_tails_and_leaves_corrupt_log_with_tail_untouch
     bad_final_frame[last_byte] ^= 0xff;
     let mut with_bad_final = clean_bytes.clone();
     with_bad_final.extend_from_slice(&bad_final_frame);
+    with_bad_final.extend_from_slice(&[0u8; 4096]);
     std::fs::write(&path, &with_bad_final).unwrap();
+    let non_zero_len = bad_final_frame
+        .iter()
+        .rposition(|&b| b != 0)
+        .map_or(0, |i| i + 1);
     let (recovered, report) =
         ActionLog::open_file(&path, config(LogKind::Repo), clock().1).unwrap();
-    assert_eq!(report.discarded_tail_bytes, bad_final_frame.len() as u64);
+    assert_eq!(report.discarded_tail_bytes, non_zero_len as u64);
     let sidecar = report.sidecar.expect("bad final crc sidecar");
-    assert_eq!(std::fs::read(&sidecar).unwrap(), bad_final_frame);
+    assert_eq!(
+        std::fs::read(&sidecar).unwrap(),
+        &bad_final_frame[..non_zero_len]
+    );
     std::fs::remove_file(sidecar).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), clean_bytes);
+    let disk_after_bad = std::fs::read(&path).unwrap();
+    assert_eq!(disk_after_bad.len(), with_bad_final.len());
+    assert_eq!(&disk_after_bad[..clean_bytes.len()], clean_bytes.as_slice());
+    assert!(disk_after_bad[clean_bytes.len()..].iter().all(|&b| b == 0));
     assert_eq!(recovered.len(), count as u64);
     assert_eq!(recovered.root().unwrap(), expected_root);
     drop(recovered);
@@ -500,8 +531,9 @@ fn open_file_multi_batch_recovers_tails_and_leaves_corrupt_log_with_tail_untouch
     let corrupt_path = corrupt_dir.path().join("repo.log");
     let (mut cfs, _) = FileLogStorage::open(&corrupt_path).unwrap();
     cfs.append_batch(&corrupt_entries).unwrap();
+    let corrupt_end = usize::try_from(cfs.end).unwrap();
     drop(cfs);
-    let mut corrupt_with_tail = std::fs::read(&corrupt_path).unwrap();
+    let mut corrupt_with_tail = std::fs::read(&corrupt_path).unwrap()[..corrupt_end].to_vec();
     corrupt_with_tail.extend_from_slice(&torn_tail);
     std::fs::write(&corrupt_path, &corrupt_with_tail).unwrap();
 

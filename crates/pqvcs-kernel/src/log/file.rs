@@ -53,6 +53,42 @@ use crate::encoding::Canonical;
 use crate::error::KernelError;
 use crate::regular_file;
 
+/// Initial pre-zeroed extent size for progressive [`FileLogStorage`] growth (1 MiB).
+const INITIAL_EXTENT_SIZE: u64 = 1024 * 1024;
+
+/// Default maximum pre-zeroed extent size for [`FileLogStorage`] (8 MiB).
+pub const DEFAULT_EXTENT_SIZE: u64 = 8 * 1024 * 1024;
+
+/// Policy for sizing pre-zeroed extents when growing a [`FileLogStorage`] file.
+#[derive(Debug, Clone, Copy)]
+enum ExtentSizing {
+    /// Grow in fixed-size extents (used by [`FileLogStorage::open_with_extent_size`]).
+    Fixed(u64),
+    /// Start at `initial` and double as `allocated_len` grows, capped at `max`.
+    Progressive { initial: u64, max: u64 },
+}
+
+impl ExtentSizing {
+    const DEFAULT_PROGRESSIVE: Self = Self::Progressive {
+        initial: INITIAL_EXTENT_SIZE,
+        max: DEFAULT_EXTENT_SIZE,
+    };
+
+    fn chunk_size_for(self, allocated_len: u64) -> u64 {
+        match self {
+            Self::Fixed(size) => size.max(1),
+            Self::Progressive { initial, max } => {
+                let mut chunk = initial.max(1);
+                let cap = max.max(chunk);
+                while chunk < cap && allocated_len >= chunk {
+                    chunk = chunk.saturating_mul(2).min(cap);
+                }
+                chunk
+            }
+        }
+    }
+}
+
 fn frames_lock_poisoned() -> KernelError {
     KernelError::InvalidParams("file log storage frame lock poisoned")
 }
@@ -134,9 +170,19 @@ impl<F: FnMut(&File) -> io::Result<()>> AppendIo for CustomSyncFile<'_, F> {
         self.rolling_back = true;
         self.file.set_len(len)
     }
+
+    fn zero_range(&mut self, offset: u64, len: u64) -> io::Result<()> {
+        self.rolling_back = true;
+        frames::zero_range_file(self.file, offset, len)
+    }
+
+    fn extend_zeroed(&mut self, current_len: u64, grow_bytes: u64) -> io::Result<()> {
+        frames::zero_range_file(self.file, current_len, grow_bytes)?;
+        self.file.sync_data()
+    }
 }
 
-/// A log in one append-only file.
+/// A log in one append-only file grown in pre-zeroed extents.
 #[derive(Debug)]
 pub struct FileLogStorage {
     path: PathBuf,
@@ -145,25 +191,52 @@ pub struct FileLogStorage {
     /// Where the next frame goes: the end of the last acknowledged frame.
     #[doc(hidden)]
     pub end: u64,
+    /// Current pre-allocated file length on disk (`allocated_len >= end`).
+    allocated_len: u64,
+    /// Policy used when growing the file with pre-zeroed extents.
+    extent_sizing: ExtentSizing,
     append_state: AppendState,
 }
 
 impl FileLogStorage {
-    /// Opens the log at `path`, creating an empty file if there is none.
+    /// Opens the log at `path`, creating an empty file if there is none,
+    /// using progressive pre-zeroed extent growth starting at 1 MiB and
+    /// doubling up to [`DEFAULT_EXTENT_SIZE`] (8 MiB).
     ///
-    /// An unacknowledged tail is copied to a sidecar file, then truncated away
-    /// and reported. Nothing is deleted without a copy. See the module
-    /// documentation for what counts as unacknowledged.
+    /// Trailing all-zero preallocated space is left intact with zero discarded
+    /// bytes and no sidecar. A torn or damaged unacknowledged tail is copied
+    /// (non-zero bytes only) to a sidecar file, then zero-overwritten and
+    /// synced without shrinking the file. Nothing is deleted without a copy.
     ///
     /// - [`KernelError::Corrupt`] with the index of the first damaged frame
     ///   that is not part of an unacknowledged tail. The file is left as it
     ///   was and no sidecar is made.
-    /// - [`KernelError::Io`] if the file can't be opened, read or truncated,
+    /// - [`KernelError::Io`] if the file can't be opened, read or synced,
     ///   or the sidecar can't be written. If the sidecar can't be written the
     ///   log file is left as it was.
     pub fn open(path: impl AsRef<Path>) -> Result<(Self, OpenReport), KernelError> {
+        Self::open_with_sizing(path, ExtentSizing::DEFAULT_PROGRESSIVE)
+    }
+
+    /// Opens the log at `path` with a custom fixed pre-zeroed extent size in bytes.
+    ///
+    /// Returns [`KernelError::InvalidParams`] if `extent_size == 0`.
+    pub fn open_with_extent_size(
+        path: impl AsRef<Path>,
+        extent_size: u64,
+    ) -> Result<(Self, OpenReport), KernelError> {
+        if extent_size == 0 {
+            return Err(KernelError::InvalidParams("extent size must be non-zero"));
+        }
+        Self::open_with_sizing(path, ExtentSizing::Fixed(extent_size))
+    }
+
+    fn open_with_sizing(
+        path: impl AsRef<Path>,
+        extent_sizing: ExtentSizing,
+    ) -> Result<(Self, OpenReport), KernelError> {
         let path = path.as_ref().to_path_buf();
-        let opened = frames::open_parallel(&path, TailRule::M1, |body| {
+        let opened = frames::open_parallel(&path, TailRule::M1Preallocated, |body| {
             StoredEntry::decode_ref(body).ok().map(|_| ())
         })?;
         Ok((
@@ -172,10 +245,17 @@ impl FileLogStorage {
                 file: Arc::new(opened.file),
                 frames: Arc::new(RwLock::new(opened.frames)),
                 end: opened.end,
+                allocated_len: opened.allocated_len,
+                extent_sizing,
                 append_state: AppendState::default(),
             },
             opened.report,
         ))
+    }
+
+    /// Returns the current pre-allocated file length on disk in bytes.
+    pub fn allocated_len(&self) -> u64 {
+        self.allocated_len
     }
 
     /// Opens the log at `path` and streams verified frames in bounded batches
@@ -183,7 +263,7 @@ impl FileLogStorage {
     ///
     /// `process_entry` runs per frame (in parallel for large batches) on a
     /// zero-copy [`StoredEntryRef`], and `fold_entry` runs sequentially in
-    /// exact index order. Torn-tail sidecar creation, truncation, and
+    /// exact index order. Torn-tail sidecar creation, zero-overwrite, and
     /// `sync_data` run only after all batches scan and fold cleanly.
     pub(crate) fn open_streaming<T: Send + Sync>(
         path: impl AsRef<Path>,
@@ -195,7 +275,7 @@ impl FileLogStorage {
         let path = path.as_ref().to_path_buf();
         let opened = frames::open_verified_chunked(
             &path,
-            TailRule::M1,
+            TailRule::M1Preallocated,
             max_batch_entries,
             max_batch_bytes,
             |_, _| Ok(()),
@@ -215,6 +295,8 @@ impl FileLogStorage {
                 file: Arc::new(opened.file),
                 frames: Arc::new(RwLock::new(opened.frames)),
                 end: opened.end,
+                allocated_len: opened.allocated_len,
+                extent_sizing: ExtentSizing::DEFAULT_PROGRESSIVE,
                 append_state: AppendState::default(),
             },
             opened.report,
@@ -236,15 +318,20 @@ impl FileLogStorage {
             file,
             frames,
             end,
+            allocated_len,
             bodies,
             report,
-        } = frames::open_parallel(&path, TailRule::M1, |body| StoredEntry::decode(body).ok())?;
+        } = frames::open_parallel(&path, TailRule::M1Preallocated, |body| {
+            StoredEntry::decode(body).ok()
+        })?;
         Ok((
             Self {
                 path,
                 file: Arc::new(file),
                 frames: Arc::new(RwLock::new(frames)),
                 end,
+                allocated_len,
+                extent_sizing: ExtentSizing::DEFAULT_PROGRESSIVE,
                 append_state: AppendState::default(),
             },
             report,
@@ -261,9 +348,12 @@ impl FileLogStorage {
         io: &mut impl AppendIo,
         entries: &[StoredEntry],
     ) -> Result<(), KernelError> {
-        let (pending_frames, new_end) = frames::write_batch_with(
+        let extent_size = self.extent_sizing.chunk_size_for(self.allocated_len);
+        let (pending_frames, new_end) = frames::write_batch_preallocated_with(
             io,
             self.end,
+            &mut self.allocated_len,
+            extent_size,
             &mut self.append_state,
             entries,
             StoredEntry::encoded_len_hint,

@@ -2,10 +2,8 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::CliError;
 use pqvcs_cli_git::git::MAX_MAPPING_CACHE_BYTES;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitId, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::ObjectStore;
 
 mod git_tests {
     use std::fs::{self, File};
@@ -14,7 +12,10 @@ mod git_tests {
     use pqvcs_kernel::history::{ChangeId, View};
     use pqvcs_kernel::record::op_type;
 
-    use super::*;
+    use super::{
+        CliError, GitCommitRecord, GitId, GitSyncRecord, LockMode, ObjectId, OpIndex, Repo,
+        MAX_MAPPING_CACHE_BYTES,
+    };
     use pqvcs_cli_core::ops::record;
     use pqvcs_cli_core::ops::test_support::{fixture, init, revision, undo, view, Fixture};
     use pqvcs_cli_git::git::mapping::{
@@ -23,6 +24,8 @@ mod git_tests {
         load_read_only_with_store, load_single_pass_with_store, read_cache,
         reset_cache_read_counts, write_cache,
     };
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::store::ObjectStore;
 
     const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -546,27 +549,29 @@ mod git_tests {
         let _ = load(&f.repo, &f.idx).unwrap();
         let path = cache_path(&f.repo);
         let good = fs::read(&path).unwrap();
-        assert_eq!(&good[..8], b"ORDMAP\x00\x02");
+        assert_eq!(&good[..8], b"ORDMAP\x00\x03");
 
-        // 1. Legacy ORDMAP\x00\x01 magic triggers safe fallback.
-        let mut legacy = good.clone();
-        legacy[7] = 1;
-        fs::write(&path, &legacy).unwrap();
-        assert_eq!(load_cached_sync_point(&f.repo, &f.idx).unwrap(), None);
-        let ro = load_read_only(&f.repo, &f.idx).unwrap();
-        assert_eq!(ro.revision_for_git(&git), Some(&rev));
-        assert_eq!(ro.sync_point(), Some(&sync));
-        // Strictly read-only: legacy file untouched by load_read_only.
-        assert_eq!(fs::read(&path).unwrap(), legacy);
-        // Write-mode load recovers and rewrites v2 cache.
-        let recovered = load(&f.repo, &f.idx).unwrap();
-        assert_eq!(recovered.sync_point(), Some(&sync));
-        assert_eq!(&fs::read(&path).unwrap()[..8], b"ORDMAP\x00\x02");
+        // 1. Legacy ORDMAP\x00\x01 and ORDMAP\x00\x02 magics trigger safe fallback.
+        for legacy_ver in [1u8, 2u8] {
+            let mut legacy = good.clone();
+            legacy[7] = legacy_ver;
+            fs::write(&path, &legacy).unwrap();
+            assert_eq!(load_cached_sync_point(&f.repo, &f.idx).unwrap(), None);
+            let ro = load_read_only(&f.repo, &f.idx).unwrap();
+            assert_eq!(ro.revision_for_git(&git), Some(&rev));
+            assert_eq!(ro.sync_point(), Some(&sync));
+            // Strictly read-only: legacy file untouched by load_read_only.
+            assert_eq!(fs::read(&path).unwrap(), legacy);
+            // Write-mode load recovers and rewrites v3 cache.
+            let recovered = load(&f.repo, &f.idx).unwrap();
+            assert_eq!(recovered.sync_point(), Some(&sync));
+            assert_eq!(&fs::read(&path).unwrap()[..8], b"ORDMAP\x00\x03");
+        }
 
         // 2. Corrupted header_digest triggers safe fallback.
         let sync_bytes_len = sync.encode().unwrap().len();
-        let last_sync_id_len = 1 + f.repo.config().hash.len();
-        let header_digest_offset = 8 + 16 + 8 + last_sync_id_len + 4 + sync_bytes_len;
+        let last_sync_id_len = f.repo.config().hash.len();
+        let header_digest_offset = 56 + last_sync_id_len + sync_bytes_len;
         let mut bad_header = good.clone();
         bad_header[header_digest_offset] ^= 0xff;
         fs::write(&path, &bad_header).unwrap();
@@ -575,7 +580,7 @@ mod git_tests {
         let recovered = load(&f.repo, &f.idx).unwrap();
         assert_eq!(recovered.revision_for_git(&git), Some(&rev));
 
-        // 3. Corrupted body_digest still validates the intact header, while full load falls back.
+        // 3. Corrupted page digest still validates the intact header, while full load falls back.
         let mut bad_body = good.clone();
         let last = bad_body.len() - 1;
         bad_body[last] ^= 0xff;
@@ -590,7 +595,7 @@ mod git_tests {
 
         // 4. Forged huge sync_len in header is rejected cleanly without panicking.
         let mut huge_sync_len = good.clone();
-        let sync_len_offset = 8 + 16 + 8 + last_sync_id_len;
+        let sync_len_offset = 48;
         huge_sync_len[sync_len_offset..sync_len_offset + 4]
             .copy_from_slice(&u32::MAX.to_le_bytes());
         fs::write(&path, &huge_sync_len).unwrap();

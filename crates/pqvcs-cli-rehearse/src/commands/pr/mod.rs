@@ -6,6 +6,8 @@
 //! and `glab` (`ORD_GLAB`) subprocesses through [`crate::forge::ForgeAdapter`].
 //! Repository locks are always released before invoking external forge CLIs.
 
+pub(crate) mod checks;
+#[cfg(test)]
 mod checks_watch;
 #[cfg(test)]
 mod checks_watch_tests;
@@ -31,6 +33,7 @@ mod sync_render;
 mod templates;
 #[cfg(test)]
 mod templates_tests;
+mod threads;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -38,10 +41,10 @@ use std::path::PathBuf;
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
 
+pub use self::checks::PrChecksArgs;
 pub use self::comments::PrCommentsArgs;
 pub use self::lifecycle::{
-    PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs,
-    PrStatusArgs,
+    PrCheckoutArgs, PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs, PrStatusArgs,
 };
 pub use self::proof::{check_proof_for_branch, ProofCheckOutcome};
 pub use self::stack::{
@@ -49,6 +52,7 @@ pub use self::stack::{
     git_rev_parse_head,
 };
 pub use self::sync::PrSyncArgs;
+pub use self::threads::{PrReplyArgs, PrResolveThreadArgs};
 use pqvcs_cli_engine::commands::diff_core::render::{render_unified_patch_styled, PatchRenderMode};
 
 use self::render::{
@@ -106,6 +110,10 @@ pub enum PrCommand {
     Status(PrStatusArgs),
     /// Submit a review (approve, comment, request changes, or inline comment) on a request.
     Review(PrReviewArgs),
+    /// Reply to an existing inline review thread.
+    Reply(PrReplyArgs),
+    /// Resolve or unresolve an existing inline review thread.
+    ResolveThread(PrResolveThreadArgs),
     /// Merge a pull request or merge request.
     Merge(PrMergeArgs),
 }
@@ -418,7 +426,7 @@ pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
         PrCommand::Create(args) => create::create(args, ctx),
         PrCommand::Sync(args) => sync::sync(args, ctx),
         PrCommand::Checkout(args) => lifecycle::checkout(args, ctx),
-        PrCommand::Checks(args) => lifecycle::checks(args, ctx),
+        PrCommand::Checks(args) => checks::checks(args, ctx),
         PrCommand::Edit(args) => lifecycle::edit(args, ctx),
         PrCommand::Close(args) => lifecycle::close(args, ctx),
         PrCommand::Reopen(args) => lifecycle::reopen(args, ctx),
@@ -426,6 +434,8 @@ pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
         PrCommand::Diff(args) => lifecycle::diff(args, ctx),
         PrCommand::Status(args) => lifecycle::status(args, ctx),
         PrCommand::Review(args) => review(args, ctx),
+        PrCommand::Reply(args) => threads::reply(args, ctx),
+        PrCommand::ResolveThread(args) => threads::resolve_thread(args, ctx),
         PrCommand::Merge(args) => merge(args, ctx),
     }
 }
@@ -644,6 +654,14 @@ pub(super) fn view_with_command_name(
     }
 }
 
+pub(super) fn run_approved_git_push(
+    git: &Git,
+    args: &[&std::ffi::OsStr],
+    _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+) -> Result<Vec<u8>, CliError> {
+    git.run(args, b"")
+}
+
 fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(path) = args.path.as_deref() {
         validate_review_path(path)?;
@@ -749,7 +767,18 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Review(&request));
 
     if !args.dry_run {
-        adapter.review(&target, &request)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} ({}) in {} [{}]",
+            target.kind.short_label(),
+            number,
+            action.as_str(),
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr review", &summary)?;
+        adapter.review(&target, &request, &approval)?;
     }
 
     if ctx.is_json() {
@@ -868,24 +897,18 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Merge(&options));
 
     if !args.dry_run {
-        if ctx.in_agent_run() {
-            let repo_dir = ctx.discover_repo_dir()?;
-            let summary = format!(
-                "{} #{} ({}) in {} [{}]",
-                target.kind.short_label(),
-                number,
-                method.as_str(),
-                target.repo_arg(),
-                planned_cmd.join(" "),
-            );
-            pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
-                ctx,
-                repo_dir.as_deref(),
-                "ord pr merge",
-                &summary,
-            )?;
-        }
-        adapter.merge(&target, &options)?;
+        let repo_dir = ctx.discover_repo_dir()?;
+        let summary = format!(
+            "{} #{} ({}) in {} [{}]",
+            target.kind.short_label(),
+            number,
+            method.as_str(),
+            target.repo_arg(),
+            planned_cmd.join(" "),
+        );
+        let approval =
+            ctx.authorize_remote_action(repo_dir.as_deref(), "ord pr merge", &summary)?;
+        adapter.merge(&target, &options, &approval)?;
     }
 
     if ctx.is_json() {

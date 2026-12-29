@@ -181,6 +181,7 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         name: None,
         email: None,
         editor: None,
+        commit_template: None,
         excludes_file: None,
         attributes_file: None,
         attributes_file_exists: false,
@@ -383,6 +384,7 @@ fn logging_git_wrapper(bin_dir: &Path, log_path: &Path) -> PathBuf {
 }
 
 mod files_txn_tests;
+mod flush_barriers_tests;
 mod ignorecase_tests;
 mod loose_tag_tests;
 mod normalization_tests;

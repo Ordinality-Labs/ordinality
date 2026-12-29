@@ -14,13 +14,18 @@ mod client_tests;
 pub mod graph;
 pub mod modal;
 pub mod model;
+mod model_oplog;
 pub mod model_remote;
+mod model_workspaces;
 pub mod sanitize;
 #[cfg(test)]
 mod sanitize_tests;
 pub mod ui;
+mod ui_conflicts;
 pub mod ui_modals;
+mod ui_oplog;
 mod ui_pr;
 mod ui_views;
+mod ui_workspaces;
 pub mod worker;
 mod worker_exec;

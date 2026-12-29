@@ -6,11 +6,12 @@
 //! oracle. Real Git supplies the object store and refs, and the signed
 //! Operation_Log supplies the Mapping checks.
 
+mod template;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::LazyLock;
 
 use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli::git::mapping;
@@ -18,21 +19,21 @@ use pqvcs_cli::git::objects::LooseWriter;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::test_env::EnvGuard;
-use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::history::View;
 use proptest::prelude::*;
 
-use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{
-    git_executable, git_id_from_hex as git_id, git_ok, git_refs as refs, init_default_in_process,
-    init_git, isolate_git, rebase_config_cache, save_message_in_process, test_git_shim,
-    try_git_sync_with_git_shim_in_process, try_save_with_git_shim_in_process, write_loose_commit,
+    git_executable, git_id_from_hex as git_id, git_ok, git_refs as refs, init_git, isolate_git,
+    test_git_shim, try_git_sync_with_git_shim_in_process, try_save_with_git_shim_in_process,
+    write_loose_commit,
 };
 use pqvcs_cli_test_support::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
 };
 use pqvcs_cli_test_support::run_property_shard;
 use pqvcs_cli_test_support::{current_view as load_view, trimmed_text as text, OrdHarness};
+
+use self::template::{copy_template, template, Template};
 
 const CASES: u32 = 100;
 const BASE: Commit = 1;
@@ -157,76 +158,6 @@ fn write(ord: &OrdHarness, path: &str, bytes: &[u8]) {
     let absolute = ord.work().join(path);
     fs::create_dir_all(absolute.parent().unwrap()).unwrap();
     fs::write(absolute, bytes).unwrap();
-}
-
-/// Builds one synchronized repository with a head branch, a second branch,
-/// a historical parked branch, and an unmanaged `refs/ord/` ref. Cases copy
-/// this template so a hundred signed setups do not cost a hundred key and
-/// object-store initializations.
-struct Template {
-    ord: OrdHarness,
-    race_git: PathBuf,
-    base: String,
-    parked: String,
-    unmanaged: String,
-    base_tree: String,
-    object_format: ObjectFormat,
-}
-
-static TEMPLATE: LazyLock<Template> = LazyLock::new(build_template);
-
-fn template() -> &'static Template {
-    &TEMPLATE
-}
-
-fn build_template() -> Template {
-    let ord = OrdHarness::new("git-drift-template");
-    init_default_in_process(&ord);
-    write(&ord, "story.txt", b"base\n");
-    save_message_in_process(&ord, "base", false);
-    let base = text(&git_ok(&ord, &["rev-parse", "--verify", MAIN_REF]));
-    let base_tree = text(&git_ok(
-        &ord,
-        &["rev-parse", "--verify", &format!("{base}^{{tree}}")],
-    ));
-    let object_format = git_id(&base).format();
-    git_ok(&ord, &["branch", "topic", &base]);
-    let writer = LooseWriter::new(ord.work().join(".git/objects"), object_format);
-    let parked = write_loose_commit(&writer, &base_tree, None, "historical parked commit");
-    let unmanaged = write_loose_commit(&writer, &base_tree, None, "unmanaged ord ref");
-    writer.flush().unwrap();
-    git_ok(&ord, &["update-ref", PARKED_REF, &parked]);
-    git_ok(&ord, &["update-ref", UNMANAGED_REF, &unmanaged]);
-    let race_git = test_git_shim("race_git");
-    try_git_sync_with_git_shim_in_process(&ord, &race_git, |env| {
-        env.set("TEST_REAL_GIT", git_executable());
-        env.remove("TEST_DONE");
-    })
-    .unwrap_or_else(|error| panic!("template ord git sync with race_git failed: {error}"));
-    assert_eq!(
-        text(&git_ok(&ord, &["rev-parse", "--verify", MAIN_REF])),
-        base
-    );
-    assert_eq!(
-        text(&git_ok(&ord, &["rev-parse", "--verify", PARKED_REF])),
-        parked
-    );
-    Template {
-        ord,
-        race_git,
-        base,
-        parked,
-        unmanaged,
-        base_tree,
-        object_format,
-    }
-}
-
-fn copy_template(template: &Template, seed: u64) -> OrdHarness {
-    let ord = OrdHarness::sharing_keys(&format!("git-drift-case-{seed:016x}"), &template.ord);
-    copy_dir_linking_objects(&template.ord.work(), &ord.work());
-    rebase_config_cache(&template.ord, &ord);
-    ord
 }
 
 struct RaceGit {
@@ -523,7 +454,7 @@ fn run_race(
 ) -> Result<(), TestCaseError> {
     let race = RaceGit::new(&prepared.ord, &template.race_git);
     let save_args = SaveArgs {
-        message: Some(prepared.subject.clone()),
+        message: (Some(prepared.subject.clone())).into(),
         include: Vec::new(),
         allow_empty: false,
         amend: false,

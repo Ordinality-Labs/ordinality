@@ -16,9 +16,14 @@ use serde_json::{json, Value};
 
 use super::admin_api::{handle_admin_request, AdminAuthConfig, HttpRequestContext, HttpResponse};
 use super::iam::{exchange_oidc_token, exchange_saml_assertion, load_iam_state};
+use super::jwks_cache::with_allowed_private_jwks_hosts;
+use super::observability::{
+    render_prometheus_metrics, HttpMetrics, ReadinessChecker, SiemMetrics,
+    DEFAULT_READYZ_CACHE_TTL, DEFAULT_SIEM_MAX_LAG_BYTES,
+};
 use super::saml::{build_sp_login_redirect, render_sp_metadata_xml};
 use super::scim_api::{handle_scim_request, percent_decode};
-use super::siem_forwarder::{SiemPushConfig, SiemPushForwarder};
+use super::siem_forwarder::{SiemForwarderHandle, SiemPushConfig, SiemPushForwarder};
 
 /// Default bounded HTTP request size limit (64 KiB) for OIDC and admin routes.
 const MAX_HTTP_REQUEST_BYTES: usize = 64 * 1024;
@@ -48,13 +53,17 @@ fn default_oidc_queue_capacity(worker_count: usize) -> usize {
 }
 
 /// TLS 1.3 HTTPS server exposing `/v1/oidc/exchange`, `/v1/admin/*`,
-/// `/scim/v2/*`, `/healthz`, and `/readyz`.
+/// `/scim/v2/*`, `/healthz`, `/readyz`, and `/metrics`.
 pub struct OidcExchangeServer {
     appliance_dir: PathBuf,
     listener: TcpListener,
     tls_config: Arc<ServerConfig>,
     auth_config: Arc<AdminAuthConfig>,
     siem_push: Option<SiemPushConfig>,
+    postgres_url: Option<String>,
+    readyz_cache_ttl: Duration,
+    siem_max_lag_bytes: u64,
+    allowed_private_jwks_hosts: Arc<[String]>,
     worker_count: usize,
     queue_capacity: usize,
 }
@@ -63,6 +72,7 @@ pub struct OidcExchangeServer {
 pub struct OidcExchangeServerHandle {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
+    siem_stop: Option<Arc<AtomicBool>>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -71,6 +81,14 @@ impl OidcExchangeServerHandle {
     #[must_use]
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Signals the background SIEM forwarder (if configured) to stop without
+    /// stopping the HTTPS server itself.
+    pub fn stop_siem_forwarder(&self) {
+        if let Some(siem_stop) = &self.siem_stop {
+            siem_stop.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Signals the background server to shut down and joins its thread.
@@ -134,6 +152,10 @@ impl OidcExchangeServer {
             tls_config: Arc::new(tls_config),
             auth_config: Arc::new(AdminAuthConfig::default()),
             siem_push: None,
+            postgres_url: None,
+            readyz_cache_ttl: DEFAULT_READYZ_CACHE_TTL,
+            siem_max_lag_bytes: DEFAULT_SIEM_MAX_LAG_BYTES,
+            allowed_private_jwks_hosts: Arc::from([]),
             worker_count,
             queue_capacity,
         })
@@ -146,11 +168,40 @@ impl OidcExchangeServer {
         self
     }
 
+    /// Configures an explicit host-side allowlist of private JWKS hosts for
+    /// internal enterprise IdPs.
+    #[must_use]
+    pub fn with_allowed_private_jwks_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.allowed_private_jwks_hosts = Arc::from(hosts);
+        self
+    }
+
     /// Configures a decoupled background SIEM push forwarder managed alongside
     /// the HTTPS server lifecycle.
     #[must_use]
     pub fn with_siem_push(mut self, siem_push: SiemPushConfig) -> Self {
         self.siem_push = Some(siem_push);
+        self
+    }
+
+    /// Configures an explicit PostgreSQL URL for `/readyz` reachability checks.
+    #[must_use]
+    pub fn with_postgres_url(mut self, postgres_url: String) -> Self {
+        self.postgres_url = Some(postgres_url);
+        self
+    }
+
+    /// Configures the cache TTL for expensive `/readyz` checks (license and PostgreSQL).
+    #[must_use]
+    pub fn with_readyz_cache_ttl(mut self, ttl: Duration) -> Self {
+        self.readyz_cache_ttl = ttl;
+        self
+    }
+
+    /// Configures the maximum unsent SIEM byte lag permitted before `/readyz` fails closed.
+    #[must_use]
+    pub fn with_siem_max_lag_bytes(mut self, max_lag_bytes: u64) -> Self {
+        self.siem_max_lag_bytes = max_lag_bytes;
         self
     }
 
@@ -169,27 +220,47 @@ impl OidcExchangeServer {
             .map_err(|err| format!("local_addr: {err}"))
     }
 
-    /// Spawns the server loop in a background thread.
-    pub fn spawn(self) -> Result<OidcExchangeServerHandle, String> {
+    /// Spawns the server loop in a background thread, failing fast if
+    /// configured SIEM push settings are invalid or cannot be initialized.
+    pub fn spawn(mut self) -> Result<OidcExchangeServerHandle, String> {
         let addr = self.local_addr()?;
+        let siem_handle = match self.siem_push.take() {
+            Some(cfg) => Some(SiemPushForwarder::spawn(cfg)?),
+            None => None,
+        };
+        let siem_stop = siem_handle.as_ref().map(SiemForwarderHandle::stop_flag);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let join = thread::spawn(move || {
-            self.serve_loop(&stop_flag);
+            self.serve_loop_with_siem(siem_handle, &stop_flag);
         });
         Ok(OidcExchangeServerHandle {
             addr,
             stop,
+            siem_stop,
             join: Some(join),
         })
     }
 
     /// Runs the nonblocking accept loop backed by a bounded queue and fixed
-    /// worker thread pool until `stop` becomes `true`.
-    pub fn serve_loop(self, stop: &AtomicBool) {
+    /// worker thread pool until `stop` becomes `true`, returning a startup
+    /// error if configured SIEM push settings fail to initialize.
+    pub fn try_serve_loop(mut self, stop: &AtomicBool) -> Result<(), String> {
+        let siem_handle = match self.siem_push.take() {
+            Some(cfg) => Some(SiemPushForwarder::spawn(cfg)?),
+            None => None,
+        };
+        self.serve_loop_with_siem(siem_handle, stop);
+        Ok(())
+    }
+
+    fn serve_loop_with_siem(self, siem_handle: Option<SiemForwarderHandle>, stop: &AtomicBool) {
         let worker_count = self.worker_count.max(1);
         let queue_capacity = self.queue_capacity.max(1);
         if self.listener.set_nonblocking(true).is_err() {
+            if let Some(handle) = siem_handle {
+                handle.shutdown();
+            }
             return;
         }
 
@@ -197,10 +268,17 @@ impl OidcExchangeServer {
         let rx = Arc::new(Mutex::new(rx));
         let tls_config = self.tls_config;
         let auth_config = self.auth_config;
+        let allowed_private_jwks_hosts = self.allowed_private_jwks_hosts;
         let appliance_dir = self.appliance_dir;
-        let siem_handle = self
-            .siem_push
-            .and_then(|cfg| SiemPushForwarder::spawn(cfg).ok());
+        let http_metrics = Arc::new(HttpMetrics::new());
+        let siem_metrics = siem_handle.as_ref().map(SiemForwarderHandle::metrics);
+        let readiness = Arc::new(ReadinessChecker::new(
+            appliance_dir.clone(),
+            self.postgres_url,
+            siem_metrics.clone(),
+            self.siem_max_lag_bytes,
+            self.readyz_cache_ttl,
+        ));
 
         thread::scope(|scope| {
             let mut workers = Vec::with_capacity(worker_count);
@@ -208,6 +286,10 @@ impl OidcExchangeServer {
                 let rx = Arc::clone(&rx);
                 let tls_config = Arc::clone(&tls_config);
                 let auth_config = Arc::clone(&auth_config);
+                let http_metrics = Arc::clone(&http_metrics);
+                let siem_metrics = siem_metrics.clone();
+                let readiness = Arc::clone(&readiness);
+                let allowed_private_jwks_hosts = Arc::clone(&allowed_private_jwks_hosts);
                 let appliance_dir = appliance_dir.as_path();
                 match thread::Builder::new()
                     .name(format!("oidc-exchange-worker-{index}"))
@@ -227,13 +309,18 @@ impl OidcExchangeServer {
                             break;
                         }
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            handle_tls_connection(
-                                stream,
-                                &tls_config,
-                                &auth_config,
-                                appliance_dir,
-                                stop,
-                            );
+                            with_allowed_private_jwks_hosts(&allowed_private_jwks_hosts, || {
+                                handle_tls_connection(
+                                    stream,
+                                    &tls_config,
+                                    &auth_config,
+                                    appliance_dir,
+                                    &http_metrics,
+                                    siem_metrics.as_deref(),
+                                    &readiness,
+                                    stop,
+                                );
+                            });
                         }));
                     }) {
                     Ok(handle) => workers.push(handle),
@@ -281,11 +368,15 @@ impl OidcExchangeServer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_tls_connection(
     stream: TcpStream,
     tls_config: &Arc<ServerConfig>,
     auth_config: &AdminAuthConfig,
     appliance_dir: &Path,
+    http_metrics: &HttpMetrics,
+    siem_metrics: Option<&SiemMetrics>,
+    readiness: &ReadinessChecker,
     stop: &AtomicBool,
 ) {
     let _ = stream.set_nonblocking(false);
@@ -296,34 +387,77 @@ fn handle_tls_connection(
         return;
     };
     let mut tls = StreamOwned::new(conn, stream);
-    let _ = handle_http_connection(&mut tls, auth_config, appliance_dir, stop);
+    let _ = handle_http_connection(
+        &mut tls,
+        auth_config,
+        appliance_dir,
+        http_metrics,
+        siem_metrics,
+        readiness,
+        stop,
+    );
 }
 
-enum ContentLengthError {
-    Invalid,
-    TooLarge,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RequestFramingError {
+    InvalidContentLength,
+    ContentLengthTooLarge,
+    ConflictingTransferEncoding,
+    UnsupportedTransferEncoding,
 }
 
-fn parse_content_length(head: &str) -> Result<usize, ContentLengthError> {
+pub(super) fn parse_content_length(head: &str) -> Result<usize, RequestFramingError> {
     let mut parsed: Option<usize> = None;
+    let mut has_content_length = false;
+    let mut has_transfer_encoding = false;
+    let mut content_length_err: Option<RequestFramingError> = None;
+
     for line in head.lines().skip(1) {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let name = k.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            has_transfer_encoding = true;
+            continue;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            has_content_length = true;
+            if content_length_err.is_some() {
+                continue;
+            }
             let val = v.trim();
             if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(ContentLengthError::Invalid);
+                content_length_err = Some(RequestFramingError::InvalidContentLength);
+                continue;
             }
             let len = match val.parse::<usize>() {
                 Ok(len) => len,
-                Err(_) if parsed.is_some() => return Err(ContentLengthError::Invalid),
-                Err(_) => return Err(ContentLengthError::TooLarge),
+                Err(_) if parsed.is_some() => {
+                    content_length_err = Some(RequestFramingError::InvalidContentLength);
+                    continue;
+                }
+                Err(_) => {
+                    content_length_err = Some(RequestFramingError::ContentLengthTooLarge);
+                    continue;
+                }
             };
             if parsed.is_some_and(|prev| prev != len) {
-                return Err(ContentLengthError::Invalid);
+                content_length_err = Some(RequestFramingError::InvalidContentLength);
+                continue;
             }
             parsed = Some(len);
         }
+    }
+
+    if has_transfer_encoding {
+        if has_content_length {
+            return Err(RequestFramingError::ConflictingTransferEncoding);
+        }
+        return Err(RequestFramingError::UnsupportedTransferEncoding);
+    }
+    if let Some(err) = content_length_err {
+        return Err(err);
     }
     Ok(parsed.unwrap_or(0))
 }
@@ -332,6 +466,9 @@ fn handle_http_connection(
     stream: &mut StreamOwned<ServerConnection, TcpStream>,
     auth_config: &AdminAuthConfig,
     appliance_dir: &Path,
+    http_metrics: &HttpMetrics,
+    siem_metrics: Option<&SiemMetrics>,
+    readiness: &ReadinessChecker,
     stop: &AtomicBool,
 ) -> Result<(), String> {
     let mut buf = Vec::new();
@@ -397,7 +534,7 @@ fn handle_http_connection(
             }
             let content_length = match parse_content_length(head_str) {
                 Ok(len) => len,
-                Err(ContentLengthError::Invalid) => {
+                Err(RequestFramingError::InvalidContentLength) => {
                     return write_http_json(
                         stream,
                         400,
@@ -405,7 +542,23 @@ fn handle_http_connection(
                         &json!({"error": "invalid Content-Length header"}),
                     );
                 }
-                Err(ContentLengthError::TooLarge) => {
+                Err(RequestFramingError::ConflictingTransferEncoding) => {
+                    return write_http_json(
+                        stream,
+                        400,
+                        "Bad Request",
+                        &json!({"error": "conflicting Transfer-Encoding and Content-Length headers"}),
+                    );
+                }
+                Err(RequestFramingError::UnsupportedTransferEncoding) => {
+                    return write_http_json(
+                        stream,
+                        501,
+                        "Not Implemented",
+                        &json!({"error": "Transfer-Encoding is not supported"}),
+                    );
+                }
+                Err(RequestFramingError::ContentLengthTooLarge) => {
                     return write_http_json(
                         stream,
                         413,
@@ -494,16 +647,41 @@ fn handle_http_connection(
         } else {
             handle_scim_request(&req)
         };
+        http_metrics.record(path, resp.status);
         return write_http_response(stream, &resp);
     }
 
     match (method, path) {
-        ("GET", "/healthz") => write_http_json(stream, 200, "OK", &json!({"status": "ok"})),
-        ("GET", "/readyz") => write_http_json(stream, 200, "OK", &json!({"status": "ready"})),
+        ("GET", "/healthz") => {
+            http_metrics.record(path, 200);
+            write_http_json(stream, 200, "OK", &json!({"status": "ok"}))
+        }
+        ("GET", "/readyz") => {
+            let (ready, body) = readiness.check();
+            let (status, reason) = if ready {
+                (200, "OK")
+            } else {
+                (503, "Service Unavailable")
+            };
+            http_metrics.record(path, status);
+            write_http_json(stream, status, reason, &body)
+        }
+        ("GET", "/metrics") => {
+            http_metrics.record(path, 200);
+            let body = render_prometheus_metrics(http_metrics, siem_metrics);
+            write_http_text(
+                stream,
+                200,
+                "OK",
+                "text/plain; version=0.0.4; charset=utf-8",
+                &body,
+            )
+        }
         ("POST", "/v1/oidc/exchange") => {
             let parsed: Value = match serde_json::from_slice(body) {
                 Ok(v) => v,
                 Err(err) => {
+                    http_metrics.record(path, 400);
                     return write_http_json(
                         stream,
                         400,
@@ -513,6 +691,7 @@ fn handle_http_connection(
                 }
             };
             let Some(id_token) = parsed.get("id_token").and_then(Value::as_str) else {
+                http_metrics.record(path, 400);
                 return write_http_json(
                     stream,
                     400,
@@ -529,45 +708,79 @@ fn handle_http_connection(
                 .unwrap_or_default()
                 .as_millis() as u64;
             match exchange_oidc_token(appliance_dir, id_token, repo_id, now_ms) {
-                Ok(result) => write_http_json(
-                    stream,
-                    200,
-                    "OK",
-                    &json!({
-                        "schema": "pqvcs/oidc-exchange-response/v1",
-                        "identity": result.peer_identity,
-                        "subject": result.subject,
-                        "expires_at_ms": result.expires_at_ms,
-                        "leaf_digest_hex": result.leaf_digest_hex,
-                        "grants": result.grants,
-                        "repository_ids": result.repository_ids,
-                        "credentials_conf": result.credentials_conf,
-                    }),
-                ),
+                Ok(result) => {
+                    http_metrics.record(path, 200);
+                    write_http_json(
+                        stream,
+                        200,
+                        "OK",
+                        &json!({
+                            "schema": "pqvcs/oidc-exchange-response/v1",
+                            "identity": result.peer_identity,
+                            "subject": result.subject,
+                            "expires_at_ms": result.expires_at_ms,
+                            "leaf_digest_hex": result.leaf_digest_hex,
+                            "grants": result.grants,
+                            "repository_ids": result.repository_ids,
+                            "credentials_conf": result.credentials_conf,
+                        }),
+                    )
+                }
                 Err(err) => {
-                    let (code, reason) =
-                        if err.contains("host-deny-scope") || err.contains("ERR_LICENSE_") {
-                            (403, "Forbidden")
-                        } else {
-                            (401, "Unauthorized")
-                        };
-                    write_http_json(stream, code, reason, &json!({"error": err}))
+                    eprintln!("oidc-exchange error: {err}");
+                    let (code, reason, client_error) = sanitize_oidc_exchange_error(&err);
+                    http_metrics.record(path, code);
+                    write_http_json(stream, code, reason, &json!({"error": client_error}))
                 }
             }
         }
         ("GET", "/v1/saml/metadata") => {
             let resp = handle_saml_metadata(appliance_dir);
+            http_metrics.record(path, resp.status);
             write_http_response(stream, &resp)
         }
         ("GET", "/v1/saml/login") => {
             let resp = handle_saml_login(appliance_dir, query);
+            http_metrics.record(path, resp.status);
             write_http_response(stream, &resp)
         }
         ("POST", "/v1/saml/acs") => {
             let resp = handle_saml_acs(appliance_dir, body);
+            http_metrics.record(path, resp.status);
             write_http_response(stream, &resp)
         }
-        _ => write_http_json(stream, 404, "Not Found", &json!({"error": "not found"})),
+        _ => {
+            http_metrics.record(path, 404);
+            write_http_json(stream, 404, "Not Found", &json!({"error": "not found"}))
+        }
+    }
+}
+
+fn extract_license_error_code(err: &str) -> Option<&str> {
+    let start = err.find("ERR_LICENSE_")?;
+    let tail = &err[start..];
+    let len = tail
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    (len > "ERR_LICENSE_".len()).then_some(&tail[..len])
+}
+
+fn sanitize_oidc_exchange_error(err: &str) -> (u16, &'static str, String) {
+    if let Some(license_code) = extract_license_error_code(err) {
+        (
+            403,
+            "Forbidden",
+            format!("{license_code}: OIDC token exchange denied"),
+        )
+    } else if err.contains("host-deny-scope") {
+        (
+            403,
+            "Forbidden",
+            "host-deny-scope: OIDC authentication denied".to_owned(),
+        )
+    } else {
+        (401, "Unauthorized", "OIDC authentication failed".to_owned())
     }
 }
 
@@ -745,23 +958,34 @@ fn write_http_response<S: Write>(stream: &mut S, resp: &HttpResponse) -> Result<
         .map_err(|err| format!("write HTTP response: {err}"))
 }
 
-fn write_http_json<S: Write>(
+fn write_http_text<S: Write>(
     stream: &mut S,
     status: u16,
     reason: &str,
-    body: &Value,
+    content_type: &str,
+    body: &str,
 ) -> Result<(), String> {
-    let payload = serde_json::to_vec(body).map_err(|err| format!("encode JSON: {err}"))?;
+    let payload = body.as_bytes();
     let resp = format!(
         "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: application/json\r\n\
+         Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n\r\n",
         payload.len()
     );
     stream
         .write_all(resp.as_bytes())
-        .and_then(|()| stream.write_all(&payload))
+        .and_then(|()| stream.write_all(payload))
         .and_then(|()| stream.flush())
-        .map_err(|err| format!("write OIDC response: {err}"))
+        .map_err(|err| format!("write HTTP text response: {err}"))
+}
+
+fn write_http_json<S: Write>(
+    stream: &mut S,
+    status: u16,
+    reason: &str,
+    body: &Value,
+) -> Result<(), String> {
+    let payload = serde_json::to_string(body).map_err(|err| format!("encode JSON: {err}"))?;
+    write_http_text(stream, status, reason, "application/json", &payload)
 }

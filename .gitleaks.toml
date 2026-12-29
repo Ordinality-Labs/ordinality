@@ -203,6 +203,23 @@ commits = ["350cd5335969fc869a43d5fec4d4346fac5c3674"]
 paths = ['''^scripts/automation/test_stitch_loop_sync_hardening\.py$''']
 regexes = ['''^stale-keepalive-secret-98765$''']
 
+[[rules.allowlists]]
+description = "Allowlist historical synthetic resolution cache key test literals in commit 726d7f71"
+condition = "AND"
+commits = ["726d7f71ea92b6c61a79442d48af80d0173358f3"]
+paths = ['''^crates/pqvcs-cli-mutate/src/commands/resolve/tests/format_and_cache\.rs$''']
+regexes = [
+  '''^0123456789abcdef0123456789abcdef$''',
+  '''^fedcba9876543210fedcba9876543210$''',
+]
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic JWKS security test JWT literal in commit 5e094501"
+condition = "AND"
+commits = ["5e0945018feeb4155e2668d8f9fbd0f8a34d2a95"]
+paths = ['''^crates/pqvcs-hosted-service/tests/integration/unit/appliance_jwks_security\.rs$''']
+regexes = ['''^eyJhbGciOiJFUzI1NiJ9\.e30\.AA$''']
+
 [[rules]]
 id = "private-key"
 
@@ -247,3 +264,24 @@ paths = ['''^scripts/artifact_schema_fixtures\.py$''']
 regexes = [
   '''^eyJhbGciOiJFUzI1NiJ9\.eyJpc3MiOiJodHRwczovL3Rva2VuLmFjdGlvbnMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIn0\.c2lnbmF0dXJl$''',
 ]
+
+[[rules]]
+id = "sourcegraph-access-token"
+
+[[rules.allowlists]]
+description = "Allowlist pinned GitHub Actions commit SHAs in spannercg-scip-index.yml (triggered by @sourcegraph/scip-* package names) in commit 741b98ff"
+condition = "AND"
+commits = ["741b98ff72cbd876494c73a1da1d3561b0d2743a"]
+paths = ['''^\.github/workflows/spannercg-scip-index\.yml$''']
+regexes = [
+  '''^3d3c42e5aac5ba805825da76410c181273ba90b1$''',
+  '''^9f7340860df7cdfaba9f643d21e26ff0024a5e77$''',
+  '''^249970729cb0ef3589644e2896645e5dc5ba9c38$''',
+]
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic headShaFull test fixture literal in commit 741b98ff"
+condition = "AND"
+commits = ["741b98ff72cbd876494c73a1da1d3561b0d2743a"]
+paths = ['''^scripts/automation/test_stitch_loop_sync_hardening\.py$''']
+regexes = ['''^fcd78a2f58eaee07e418b93142dafd5efbb3913e$''']
