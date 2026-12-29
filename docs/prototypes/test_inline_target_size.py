@@ -3,14 +3,13 @@
 
 from __future__ import annotations
 
-from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-import threading
-
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent
+try:
+    from docs.prototypes.browser_test_harness import serve_prototypes
+except ModuleNotFoundError:
+    from browser_test_harness import serve_prototypes
+
 VIEWPORTS: tuple[tuple[int, int], ...] = (
     (1280, 800),
     (375, 812),
@@ -34,20 +33,9 @@ CONTROL_SELECTORS: tuple[str, ...] = (
 MIN_TARGET_PX = 24.0
 
 
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
 def run_verification() -> None:
-    handler = partial(QuietHandler, directory=str(ROOT))
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    base_url = f"http://127.0.0.1:{port}/index.html"
-
-    try:
+    with serve_prototypes() as port:
+        base_url = f"http://127.0.0.1:{port}/index.html"
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             for width, height in VIEWPORTS:
@@ -139,8 +127,6 @@ def run_verification() -> None:
                 )
                 context.close()
             browser.close()
-    finally:
-        server.shutdown()
 
     print("PASS: Inline stepper, chip, and button 24px target sizes, focus rings, and 320px reflow verified.")
 

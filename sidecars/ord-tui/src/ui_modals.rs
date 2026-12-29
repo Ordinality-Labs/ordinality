@@ -245,12 +245,12 @@ fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal) {
 
 /// Renders the global keybinding help overlay.
 pub fn render_help_modal(frame: &mut Frame<'_>) {
-    let area = centered_rect(80, 86, frame.area());
+    let area = centered_rect(84, 94, frame.area());
     frame.render_widget(Clear, area);
     let lines = vec![
         Line::from("Ordinality TUI Keybindings (all reads & mutations via `ord --json`)"),
-        Line::from(""),
-        Line::from("  1..9,0 / [ / ]         : Switch tabs (9:PRs is opt-in offline by default)"),
+        Line::from("  1..9, 0, - / [ / ]     : Switch tabs (9:PRs is opt-in offline by default)"),
+        Line::from("  w / a / c (Workspaces) : Toggle live watch / All vs Selected / Clear stream"),
         Line::from("  Tab / Shift+Tab        : Toggle focus between left and right panes"),
         Line::from("  j / k / Up / Down      : Move selection or scroll focused detail pane"),
         Line::from("  g / G                  : Jump to top / bottom of focused pane"),

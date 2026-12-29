@@ -2,9 +2,10 @@
 //! caching for `ord fix`.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use pqvcs_cli_core::prefs::FixToolConfig;
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -129,9 +130,19 @@ fn execute_pipe_tool(argv: &[String], input: &[u8], work_dir: &Path) -> ToolRunO
         };
     };
 
-    let mut child = match Command::new(program)
+    let mut command =
+        match pqvcs_cli_core::executable::command_for_script(OsStr::new(program), Some(work_dir)) {
+            Ok(command) => command,
+            Err(err) => {
+                return ToolRunOutcome::Failed {
+                    exit_code: None,
+                    stderr: format!("failed to spawn '{program}': {err}"),
+                };
+            }
+        };
+
+    let mut child = match command
         .args(args)
-        .current_dir(work_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -4,7 +4,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::{
-    AgentRunSummary, DiffFile, LogRevision, OpEntry, ResolveConflict, StatusChange,
+    AgentRunSummary, DiffFile, LogRevision, OpEntry, ResolveConflict, StatusChange, WatchEvent,
+    WorkspaceStatusEntry,
 };
 
 fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
@@ -180,6 +181,45 @@ impl App {
         self.oplog.operations.get(idx)
     }
 
+    /// Returns filtered indices into `self.workspaces.workspaces`.
+    pub fn filtered_workspace_indices(&self) -> Vec<usize> {
+        let q = self.filter_for(Tab::Workspaces).to_lowercase();
+        self.workspaces
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| {
+                contains_icase(&w.name, &q)
+                    || contains_icase(&w.description, &q)
+                    || w.active_runs.iter().any(|r| contains_icase(r, &q))
+                    || w.path.as_deref().is_some_and(|p| contains_icase(p, &q))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn selected_workspace(&self) -> Option<&WorkspaceStatusEntry> {
+        let idx = *self
+            .filtered_workspace_indices()
+            .get(self.workspace_selected)?;
+        self.workspaces.workspaces.get(idx)
+    }
+
+    /// Returns live watch events visible in the right pane of `Tab::Workspaces`
+    /// (all workspaces, or filtered to the currently selected workspace).
+    pub fn visible_watch_events(&self) -> Vec<&WatchEvent> {
+        if !self.watch_filter_selected {
+            return self.watch_events.iter().collect();
+        }
+        let Some(ws) = self.selected_workspace() else {
+            return self.watch_events.iter().collect();
+        };
+        self.watch_events
+            .iter()
+            .filter(|ev| ev.workspace == ws.name)
+            .collect()
+    }
+
     pub(crate) fn active_list_len(&self, tab: Tab) -> usize {
         match tab {
             Tab::Status => self.filtered_status_indices().len(),
@@ -191,6 +231,7 @@ impl App {
             Tab::Agents => self.filtered_agent_indices().len(),
             Tab::ProofAndWaves => 0,
             Tab::PullRequests => self.filtered_pr_indices().len(),
+            Tab::Workspaces => self.filtered_workspace_indices().len(),
             Tab::Oplog => self.filtered_oplog_indices().len(),
         }
     }
@@ -238,6 +279,11 @@ impl App {
             Tab::PullRequests => {
                 if self.pr_selected > max_idx {
                     self.pr_selected = max_idx;
+                }
+            }
+            Tab::Workspaces => {
+                if self.workspace_selected > max_idx {
+                    self.workspace_selected = max_idx;
                 }
             }
             Tab::Oplog => {
@@ -291,6 +337,7 @@ impl App {
             (Tab::ProofAndWaves, PaneFocus::Left) => Some(&mut self.proof_scroll),
             (Tab::ProofAndWaves, PaneFocus::Right) => Some(&mut self.waves_scroll),
             (Tab::PullRequests, PaneFocus::Right) => Some(&mut self.pr_scroll),
+            (Tab::Workspaces, PaneFocus::Right) => Some(&mut self.watch_scroll),
             (Tab::Oplog, PaneFocus::Right) => Some(&mut self.oplog_scroll),
             _ => None,
         }
@@ -309,6 +356,7 @@ impl App {
                 PaneFocus::Right => Some(&mut self.waves_scroll),
             },
             Tab::PullRequests => Some(&mut self.pr_scroll),
+            Tab::Workspaces => Some(&mut self.watch_scroll),
             Tab::Oplog => Some(&mut self.oplog_scroll),
             Tab::Evolog => None,
         }
@@ -403,6 +451,14 @@ impl App {
                     }
                 }
             },
+            (Tab::Workspaces, _) => {
+                let events = self.visible_watch_events();
+                let mut count = 2usize;
+                for ev in events {
+                    count += 1 + ev.files.len() + ev.reverted.len();
+                }
+                count.max(1)
+            }
             (Tab::Oplog, _) => match &self.oplog_detail {
                 Some(detail) => {
                     12 + detail.created_revisions.len().max(1) + detail.branches.len().max(1)
@@ -480,6 +536,15 @@ impl App {
                 if next != self.pr_selected {
                     self.pr_selected = next;
                     self.pr_scroll = 0;
+                }
+            }
+            Tab::Workspaces => {
+                let next = step_index(self.workspace_selected);
+                if next != self.workspace_selected {
+                    self.workspace_selected = next;
+                    if self.watch_filter_selected {
+                        self.watch_scroll = 0;
+                    }
                 }
             }
             Tab::Oplog => {

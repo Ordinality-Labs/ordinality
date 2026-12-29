@@ -1,7 +1,7 @@
 //! Application state machine and keyboard interaction logic for `ord-tui`.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use crate::modal::ActiveModal;
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
     OpLogData, OpShowData, ProofShowData, RehearsePlanData, ResolveListData, ResolveShowEntry,
-    StatusData, VerifyData,
+    StatusData, VerifyData, WatchEvent, WorkspaceListData,
 };
 use crate::model_remote::{
     PrChecksData, PrCommentsData, PrListData, PrReadinessData, PrStackStatusData, PrStatusData,
@@ -22,6 +22,10 @@ use crate::worker::{CancelSlot, RequestId, RequestKind, WorkerHandle};
 
 /// Debounce window for selection-triggered fetches in `Tab::Blame`, `Tab::Conflicts`, `Tab::Agents`, and `Tab::Oplog`.
 pub const SELECTION_DEBOUNCE: Duration = Duration::from_millis(120);
+/// Maximum number of live watch events retained in memory for `Tab::Workspaces`.
+pub const MAX_WATCH_EVENTS: usize = 500;
+/// Default polling interval passed to `ord agent watch --all --json`.
+pub const DEFAULT_WATCH_INTERVAL: &str = "500ms";
 
 /// Top-level navigation tabs in `ord-tui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,11 +39,12 @@ pub enum Tab {
     Agents,
     ProofAndWaves,
     PullRequests,
+    Workspaces,
     Oplog,
 }
 
 impl Tab {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Status,
         Self::Log,
         Self::Diff,
@@ -49,6 +54,7 @@ impl Tab {
         Self::Agents,
         Self::ProofAndWaves,
         Self::PullRequests,
+        Self::Workspaces,
         Self::Oplog,
     ];
 
@@ -63,7 +69,8 @@ impl Tab {
             Self::Agents => "7:Agents",
             Self::ProofAndWaves => "8:Proof/Waves",
             Self::PullRequests => "9:PRs",
-            Self::Oplog => "0:Oplog",
+            Self::Workspaces => "0:Workspaces",
+            Self::Oplog => "-:Oplog",
         }
     }
 
@@ -79,7 +86,8 @@ impl Tab {
             Self::Agents => "7:Agents",
             Self::ProofAndWaves => "8:Proof",
             Self::PullRequests => "9:PRs",
-            Self::Oplog => "0:Ops",
+            Self::Workspaces => "0:Ws",
+            Self::Oplog => "-:Ops",
         }
     }
 
@@ -94,7 +102,8 @@ impl Tab {
             Self::Agents => 6,
             Self::ProofAndWaves => 7,
             Self::PullRequests => 8,
-            Self::Oplog => 9,
+            Self::Workspaces => 9,
+            Self::Oplog => 10,
         }
     }
 
@@ -221,6 +230,15 @@ pub struct App {
     pub proof_scroll: u16,
     pub waves_scroll: u16,
 
+    pub workspaces: WorkspaceListData,
+    pub workspace_selected: usize,
+    pub watch_events: VecDeque<WatchEvent>,
+    pub watch_active: bool,
+    pub watch_filter_selected: bool,
+    pub watch_scroll: u16,
+    pub watch_error: Option<String>,
+    pub watch_interval: String,
+
     pub pr_loaded_from_forge: bool,
     pub pr_status: Option<PrStatusData>,
     pub pr_stack: Option<PrStackStatusData>,
@@ -341,6 +359,14 @@ impl App {
             rehearse_error: None,
             proof_scroll: 0,
             waves_scroll: 0,
+            workspaces: WorkspaceListData::default(),
+            workspace_selected: 0,
+            watch_events: VecDeque::new(),
+            watch_active: false,
+            watch_filter_selected: false,
+            watch_scroll: 0,
+            watch_error: None,
+            watch_interval: DEFAULT_WATCH_INTERVAL.to_owned(),
             pr_loaded_from_forge: false,
             pr_status: None,
             pr_stack: None,
@@ -458,7 +484,20 @@ impl App {
         self.pending_conflict_debounce = None;
         self.pending_agent_debounce = None;
         self.pending_oplog_debounce = None;
+        self.watch_active = false;
         self.worker.shutdown();
+    }
+
+    /// Starts (or restarts) the background `ord agent watch --all --json` stream.
+    pub fn start_watch(&mut self) {
+        self.watch_error = None;
+        self.watch_active = self.worker.start_watch_stream(&self.watch_interval);
+    }
+
+    /// Stops and reaps any active `ord agent watch --all --json` child process.
+    pub fn stop_watch(&mut self) {
+        self.watch_active = false;
+        self.worker.stop_watch_stream();
     }
 
     /// Returns the active filter string for `tab`.
@@ -689,7 +728,8 @@ impl App {
             KeyCode::Char('7') => self.select_tab(Tab::Agents),
             KeyCode::Char('8') => self.select_tab(Tab::ProofAndWaves),
             KeyCode::Char('9') => self.select_tab(Tab::PullRequests),
-            KeyCode::Char('0') => self.select_tab(Tab::Oplog),
+            KeyCode::Char('0') => self.select_tab(Tab::Workspaces),
+            KeyCode::Char('-') => self.select_tab(Tab::Oplog),
             KeyCode::Down | KeyCode::Char('j') => self.move_down(),
             KeyCode::Up | KeyCode::Char('k') => self.move_up(),
             KeyCode::Char('g') => self.jump_top(),
@@ -739,6 +779,23 @@ impl App {
             }
             KeyCode::Char('m') if self.active_tab == Tab::Conflicts => {
                 self.preview_resolve_mark_resolved();
+            }
+            KeyCode::Char('w') if self.active_tab == Tab::Workspaces => {
+                if self.watch_active {
+                    self.stop_watch();
+                    self.set_info("stopped live agent watch stream");
+                } else {
+                    self.start_watch();
+                    self.set_info("started live agent watch stream (`ord agent watch --all`)");
+                }
+            }
+            KeyCode::Char('a') if self.active_tab == Tab::Workspaces => {
+                self.watch_filter_selected = !self.watch_filter_selected;
+                self.watch_scroll = 0;
+            }
+            KeyCode::Char('c') if self.active_tab == Tab::Workspaces => {
+                self.watch_events.clear();
+                self.watch_scroll = 0;
             }
             KeyCode::Char('F') => self.request_remote_fetch(),
             KeyCode::Char('p') => self.open_pull_picker(),

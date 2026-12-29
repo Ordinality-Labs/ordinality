@@ -97,6 +97,10 @@ pub(crate) fn execute_request(
                 result,
             },
         ),
+        RequestKind::Workspaces => map_cancelled(
+            client.workspace_list_status_cancellable(handle),
+            WorkerPayload::Workspaces,
+        ),
         RequestKind::GitFetch { prune } => map_cancelled(
             client.git_fetch_cancellable(*prune, handle),
             WorkerPayload::GitFetch,

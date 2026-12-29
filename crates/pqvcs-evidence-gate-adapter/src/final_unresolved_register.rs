@@ -479,14 +479,13 @@ fn parse_packet<'a>(value: &'a Value) -> Result<PacketParts<'a>, AdapterError> {
     })
 }
 
-/// Parse and evaluate one final unresolved-items packet against exact freeze IDs.
-pub fn verify_final_unresolved_register_packet(
-    path: &Path,
+/// Evaluate one already-parsed final unresolved-items packet value against exact freeze IDs.
+pub fn verify_final_unresolved_register_value(
+    value: &Value,
     commit: &str,
     tree: &str,
 ) -> Result<FinalUnresolvedRegisterVerification, AdapterError> {
-    let value = read_json_file(path)?;
-    let mut parts = parse_packet(&value)?;
+    let mut parts = parse_packet(value)?;
     parts.approval.scope_dispositions = &parts.scopes;
     parts.register.items = &parts.items;
     let packet = FinalUnresolvedPacket {
@@ -500,4 +499,14 @@ pub fn verify_final_unresolved_register_packet(
     };
     evaluate_final_unresolved_register(FreezeTree { commit, tree }, &packet)
         .map_err(AdapterError::FinalUnresolvedRegister)
+}
+
+/// Parse and evaluate one final unresolved-items packet against exact freeze IDs.
+pub fn verify_final_unresolved_register_packet(
+    path: &Path,
+    commit: &str,
+    tree: &str,
+) -> Result<FinalUnresolvedRegisterVerification, AdapterError> {
+    let value = read_json_file(path)?;
+    verify_final_unresolved_register_value(&value, commit, tree)
 }

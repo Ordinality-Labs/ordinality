@@ -933,6 +933,9 @@ pub use crate::model_oplog::{
     BranchDelta, OpCreatedRevision, OpEntry, OpGitSync, OpLogData, OpRestoreData, OpShowData,
     OpWorkingCopyDelta,
 };
+pub use crate::model_workspaces::{
+    WatchEvent, WatchEventFile, WorkspaceListData, WorkspaceStatusEntry,
+};
 
 /// Shorten a hex, digest (`sha384:...`), or change ID for compact terminal display.
 pub fn short_id(id: &str, len: usize) -> &str {
