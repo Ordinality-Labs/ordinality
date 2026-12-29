@@ -223,7 +223,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         ("scripts/naming-guard.py",),
         ("scripts/check-no-path-attrs.py",),
         ("scripts/check-file-size-ratchet.py", "--check-slack"),
-        ("scripts/check-wildcard-reexports.py",),
+        ("scripts/check-wildcard-reexports.py", "--check-slack"),
         ("scripts/check-cli-mldsa-cfg.py",),
         ("scripts/check-visibility-ratchet.py",),
     }

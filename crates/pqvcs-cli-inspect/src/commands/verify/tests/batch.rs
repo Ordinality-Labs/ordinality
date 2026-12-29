@@ -1,4 +1,10 @@
-use super::*;
+use super::super::{diagnose_repo_with_len, RepairDiagnosis};
+use super::{
+    fs, init_test_repo, op_type, operation, verify_repo, CliError, GitCommitRecord, GitSyncRecord,
+    KeyPair, ObjectId, OpLogFile, Profile, StoredRecord, Verify, View,
+};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 #[test]
 fn multi_root_check_objects_dispatches_parallel_batches_across_operations() {

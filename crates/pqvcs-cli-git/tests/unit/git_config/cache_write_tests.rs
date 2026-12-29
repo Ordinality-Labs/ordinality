@@ -1,4 +1,10 @@
-use super::*;
+#[cfg(unix)]
+use super::Path;
+use super::{
+    fs, init_repos, isolate_git_env, parse_cache, read, read_cache, read_cache_valid, render_cache,
+    sample_cache, write_cache, CandidateFile, EnvGuard, FileKey, Git, HashAlgorithm, PathBuf,
+    Profile, RefStorage, Repo, TestDir,
+};
 
 #[test]
 fn config_candidates_deduplicates_paths_present_in_config_files() {

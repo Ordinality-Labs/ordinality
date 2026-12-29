@@ -79,7 +79,7 @@ fn civil(ms: u64) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{escape, utc_time};
 
     #[test]
     fn escape_examples() {
