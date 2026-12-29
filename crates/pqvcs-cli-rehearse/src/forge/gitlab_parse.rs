@@ -2,6 +2,7 @@
 
 use pqvcs_kernel::json::JsonValue as Value;
 
+use super::gitlab_reviews::{extract_gitlab_id, extract_gitlab_job_id_from_url};
 use super::{parse_forge_json, ChangeRequestSummary, ChangeRequestView, CheckStatus};
 use crate::error::CliError;
 
@@ -113,6 +114,7 @@ pub(crate) fn parse_mr_checks_json(stdout: &str) -> Result<Vec<CheckStatus>, Cli
         return Ok(Vec::new());
     };
 
+    let pipeline_id = extract_gitlab_id(pipeline);
     if let Some(jobs) = pipeline.get("jobs").and_then(Value::as_array)
         && !jobs.is_empty()
     {
@@ -125,6 +127,13 @@ pub(crate) fn parse_mr_checks_json(stdout: &str) -> Result<Vec<CheckStatus>, Cli
                 .get("status")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
+            let url = job_obj
+                .get("web_url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let job_id =
+                extract_gitlab_id(job_obj).or_else(|| extract_gitlab_job_id_from_url(&url));
             checks.push(CheckStatus {
                 name: job_obj
                     .get("name")
@@ -133,11 +142,9 @@ pub(crate) fn parse_mr_checks_json(stdout: &str) -> Result<Vec<CheckStatus>, Cli
                     .to_owned(),
                 state: raw_state.to_ascii_uppercase(),
                 bucket: normalize_gitlab_check_bucket(raw_state),
-                url: job_obj
-                    .get("web_url")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                url,
+                job_id,
+                run_id: pipeline_id.clone(),
                 required: job_obj
                     .get("allow_failure")
                     .and_then(Value::as_bool)
@@ -164,6 +171,8 @@ pub(crate) fn parse_mr_checks_json(stdout: &str) -> Result<Vec<CheckStatus>, Cli
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        job_id: None,
+        run_id: pipeline_id,
         required: None,
     }])
 }
