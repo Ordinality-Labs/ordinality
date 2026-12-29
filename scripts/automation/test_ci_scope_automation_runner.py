@@ -521,6 +521,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [".github/workflows/check.yml"],
                 [
                     "test_aws_lc_prefix",
+                    "test_check_archive_bin_allowlist",
                     "test_ci_scope_action_cold",
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes",
@@ -747,21 +748,18 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_windows_secondary_sharding",
                 ],
             ),
-            (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_cli_docs_coverage", "test_cli_docs_drift", "test_stitch_snapshot"]),
-            (["README.md", ".github/workflows/privacy-guard.yml"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_required_checks", "test_workflow_concurrency"]),
+            (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
+            (["README.md", ".github/workflows/privacy-guard.yml"], ["test_required_checks", "test_workflow_concurrency"]),
             (["scripts/automation/README.md", "scripts/check-action-pins.py"], ["test_check_action_pins", "test_file_size_ratchet", "test_githooks_guards"]),
         )
         for paths, expected in targeted_cases:
             with self.subTest(paths=paths):
                 self.assertEqual(run_tests.select_modules_for_paths(paths, discovered), expected)
-        for cli_doc_path in ("README.md", "docs/README.md", "docs/reference/cli-commands.md"):
-            with self.subTest(cli_doc_path=cli_doc_path):
-                self.assertEqual(run_tests.select_modules_for_paths([cli_doc_path], discovered), ["test_cli_docs_coverage", "test_cli_docs_drift"])
         for cli_src_path in ("crates/pqvcs-cli/src/cli.rs", "crates/pqvcs-cli/src/cli/help.rs", "crates/pqvcs-cli/src/cli/dispatch.rs", "crates/pqvcs-cli/src/commands/status.rs", "crates/pqvcs-cli-inspect/src/commands/file.rs"):
             with self.subTest(cli_src_path=cli_src_path):
                 self.assertEqual(run_tests.select_modules_for_paths([cli_src_path], discovered), ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet"])
 
-        fail_open_cases = ([], [""], ["scripts/automation/run_tests.py"], ["scripts/automation/unmapped_helper.py"], ["scripts/automation/test_deleted_module.py"], ["docs/architecture.md"])
+        fail_open_cases = ([], [""], ["scripts/automation/run_tests.py"], ["scripts/automation/unmapped_helper.py"], ["scripts/automation/test_deleted_module.py"], ["docs/architecture.md"], ["README.md"], ["docs/README.md"], ["docs/reference/cli-commands.md"])
         for paths in fail_open_cases:
             with self.subTest(fail_open_paths=paths):
                 self.assertEqual(run_tests.select_modules_for_paths(paths, discovered), discovered)
