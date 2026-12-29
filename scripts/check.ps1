@@ -14,7 +14,7 @@
 #   -Worker       local static checks plus targeted nextest runs with
 #                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for Windows CI shards
-#                 (or FaultTests / NoDefaultTests / PR core archive with -CiLane or -CiPrCore).
+#                 (or FaultTests / NoDefaultTests / E5 / PR core archive with -CiLane or -CiPrCore).
 #   -CiStatic     run the Windows CI static checks (default workspace Clippy
 #                 and scoped secondary Clippy passes; OS-independent
 #                 formatting, cargo-deny, firewall, and Python checks are
@@ -32,10 +32,9 @@
 #                 build a shared archive + list, or -CiShard/-CiShardCount/-ArchiveFile/
 #                 -TestListJson to run a weighted bin-packed archive shard.
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
-#                 NoDefaultTests, or E5). FaultTests and NoDefaultTests may also
-#                 be combined with -CiBuild and -ArchiveFile to build a shared
-#                 lane archive, or with -CiShard, -CiShardCount, and optional
-#                 -ArchiveFile to run a partitioned shard.
+#                 NoDefaultTests, or E5). Combine with -CiBuild and -ArchiveFile
+#                 to build a lane archive, or (FaultTests/NoDefaultTests) with
+#                 -CiShard, -CiShardCount, and optional -ArchiveFile for shards.
 #   -CiShard      run this Windows CI shard's balanced partition of the main
 #                 nextest suite (plus EvidenceGate on shard 1 when configured),
 #                 or of FaultTests / NoDefaultTests when combined with -CiLane.
@@ -81,7 +80,7 @@ param(
 )
 
 $isArchiveCapableLane = ($CiLane -eq "FaultTests" -or $CiLane -eq "NoDefaultTests")
-$isLaneArchiveBuild = ($CiBuild -and $isArchiveCapableLane)
+$isLaneArchiveBuild = ($CiBuild -and ($isArchiveCapableLane -or $CiLane -eq "E5"))
 $isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq "")
 $isShardedLane = (($isArchiveCapableLane -or $CiPrCore) -and $CiShard -ne 0)
 if ($CiBuild -and $CiShard -ne 0) {
@@ -95,7 +94,7 @@ if ($CiPrCore -and -not $isPrCoreArchiveBuild) { $ciModeCount++ }
 if ($CiLane -ne "" -and -not $isLaneArchiveBuild) { $ciModeCount++ }
 if ($CiShard -ne 0 -and -not $isShardedLane) { $ciModeCount++ }
 if ($ciModeCount -gt 1) {
-    throw "-CiBuild, -CiStatic, -CiDoctests, -CiPrCore, -CiLane, and -CiShard cannot be combined (except -CiPrCore or -CiLane FaultTests/NoDefaultTests with -CiBuild or -CiShard)."
+    throw "-CiBuild, -CiStatic, -CiDoctests, -CiPrCore, -CiLane, and -CiShard cannot be combined (except -CiPrCore or -CiLane FaultTests/NoDefaultTests with -CiBuild or -CiShard, or -CiLane E5 with -CiBuild)."
 }
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
     throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
@@ -114,7 +113,7 @@ if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -E
     exit 2
 }
 if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0 -and $CiLane -ne "E5") {
-    throw "-ArchiveFile requires -CiBuild (optionally with -CiPrCore or -CiLane FaultTests or NoDefaultTests), -CiLane E5, or -CiShard <1-N> (optionally with -CiPrCore or -CiLane FaultTests or NoDefaultTests and -CiShardCount <N>)."
+    throw "-ArchiveFile requires -CiBuild (optionally with -CiPrCore or -CiLane FaultTests, NoDefaultTests, or E5), -CiLane E5, or -CiShard <1-N> (optionally with -CiPrCore or -CiLane FaultTests or NoDefaultTests and -CiShardCount <N>)."
 }
 if ($ArchiveFile -ne "" -and $CiLane -ne "" -and -not $isArchiveCapableLane -and $CiLane -ne "E5") {
     throw "-ArchiveFile cannot be combined with -CiLane $CiLane."
@@ -601,7 +600,7 @@ try {
         ArchiveBinAllowlist = "static"
         FileSizeRatchet = "static"
         VisibilityRatchet = "static"
-        BuildFirewall = "static"
+        BuildFirewall = "static"; FeatureParity = "static"
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"
@@ -1727,12 +1726,12 @@ try {
         Restore-SparseRegistryConfig
     }
 
-    # Active interim-backend crates (7 total: 5 --lib, 4 integration); $interim kept for single-archive builds.
-    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-engine", "-p", "pqvcs-cli", "--no-default-features")
+    # Active interim-backend crates (7 total: 5 --lib, 4 integration), split into lib and integration sets.
     $interimLib = @("-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-agent", "-p", "pqvcs-cli-engine", "--no-default-features")
     $interimTests = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "-p", "pqvcs-cli", "--no-default-features")
+    function Get-NoDefaultLibArchivePath([string]$archivePath) { if ($archivePath -match '(?i)-archive\.tar\.zst$') { return ($archivePath -replace '(?i)-archive\.tar\.zst$', '-lib-archive.tar.zst') }; if ($archivePath -match '(?i)\.tar\.zst$') { return ($archivePath -replace '(?i)\.tar\.zst$', '-lib.tar.zst') }; return "$archivePath.lib" }
     # Pass 3 Clippy only lints the three crates with mldsa-context cfg gates; CLI crates
-    # are guarded by scripts/check-cli-mldsa-cfg.py and still built/tested via $interim.
+    # are guarded by scripts/check-cli-mldsa-cfg.py and still built/tested via $interimLib/$interimTests.
     $interimClippy = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-keystore", "--no-default-features")
     $clippyMessageFormatArgs = @()
     if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
@@ -2077,10 +2076,10 @@ try {
     $runArchiveBinAllowlist = Test-StepEnabled "ArchiveBinAllowlist"
     $runFileSizeRatchet = Test-StepEnabled "FileSizeRatchet"
     $runVisibilityRatchet = Test-StepEnabled "VisibilityRatchet"
-    $runBuildFirewall = Test-StepEnabled "BuildFirewall"
+    $runBuildFirewall = Test-StepEnabled "BuildFirewall"; $runFeatureParity = Test-StepEnabled "FeatureParity"
     $runCargoDeny = Test-StepEnabled "CargoDeny"
-    $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runCargoDeny
-    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runCargoDeny
+    $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
+    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
 
     $localWorkspaceRoot = (Get-Location).Path
     $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
@@ -2160,7 +2159,7 @@ try {
         }
 
         $localPreClippyPython = $null
-        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet) {
+        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity) {
             $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
         }
 
@@ -2196,8 +2195,7 @@ try {
             $prefix = Join-Path $localPreClippyTmpDir "internal_feature_forwarding"; $localPreClippyOrderedSteps.Add(@{ Name = "internal feature forwarding guard"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-feature-parity.py", "--internal-forwarding-only") })
         }
         if ($runArchiveBinAllowlist) {
-            $prefix = Join-Path $localPreClippyTmpDir "archive_bin_allowlist"
-            $localPreClippyOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
+            $prefix = Join-Path $localPreClippyTmpDir "archive_bin_allowlist"; $localPreClippyOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-archive-bin-allowlist.py") })
         }
         if ($runFileSizeRatchet) {
@@ -2215,6 +2213,7 @@ try {
             $localPreClippyOrderedSteps.Add(@{ Name = "locked dependency qualification and build firewall"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 1; Prefix = $prefix; Exe = $firewallExe; Args = @("--metadata-path", $localStaticMetadataPath, ".") })
         }
+        if ($runFeatureParity) { $prefix = Join-Path $localPreClippyTmpDir "feature_parity"; $localPreClippyOrderedSteps.Add(@{ Name = "workspace feature parity"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 8; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-feature-parity.py", "--metadata-path", $localStaticMetadataPath) }) }
         if ($runCargoDeny) {
             $prefix = Join-Path $localPreClippyTmpDir "deny"
             $localPreClippyOrderedSteps.Add(@{ Name = "cargo deny check"; Prefix = $prefix })
@@ -2442,7 +2441,7 @@ try {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }; $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
     }
     if (Test-StepEnabled "StaticGuardTests") {
-        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py") })
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py", "scripts/test_check_feature_parity.py") })
     }
     if (Test-StepEnabled "DocHonesty") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }; $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })
@@ -2505,10 +2504,8 @@ try {
     if (($CiShard -ne 0 -or $CiBuild -or $CiPrCore -or $CiLane -ne "") -and -not $hasNextest) {
         throw "cargo-nextest is required for Windows CI build, PR core, lane, and shard execution."
     }
-    $prCorePackages = @(
-        "-p", "pqvcs-kernel", "-p", "pqvcs-kernel-store", "-p", "pqvcs-keystore", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core",
-        "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-test-git-shim"
-    )
+    $prCorePackages = @("-p", "pqvcs-kernel", "-p", "pqvcs-kernel-store", "-p", "pqvcs-keystore", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-test-git-shim")
+    $e5Packages = @("-p", "pqvcs-server-admission", "-p", "pqvcs-server-concealment", "-p", "pqvcs-server-foundation", "-p", "pqvcs-server-governance", "-p", "pqvcs-server-hosted-lifecycle", "-p", "pqvcs-server-hosted-ops", "-p", "pqvcs-server-hosted-runtime", "-p", "pqvcs-server-identity", "-p", "pqvcs-server-ops-core", "-p", "pqvcs-server-ops-workflows", "-p", "pqvcs-server-proofs-aux", "-p", "pqvcs-server-proofs-change", "-p", "pqvcs-server-proofs-core", "-p", "pqvcs-server-proofs-custody", "-p", "pqvcs-server-proofs-witness", "-p", "pqvcs-server-qualification")
     $ciArchiveExcludeArgs = @("--exclude", "pqvcs-e5-test-adapter", "--exclude", "pqvcs-feature-qualification-adapter")
     $e5ExcludeArgs = @("--exclude", "pqvcs-server-admission", "--exclude", "pqvcs-server-concealment", "--exclude", "pqvcs-server-foundation", "--exclude", "pqvcs-server-governance", "--exclude", "pqvcs-server-hosted", "--exclude", "pqvcs-server-hosted-lifecycle", "--exclude", "pqvcs-server-hosted-ops", "--exclude", "pqvcs-server-hosted-runtime", "--exclude", "pqvcs-server-identity", "--exclude", "pqvcs-server-ops", "--exclude", "pqvcs-server-ops-core", "--exclude", "pqvcs-server-ops-workflows", "--exclude", "pqvcs-server-proofs", "--exclude", "pqvcs-server-proofs-aux", "--exclude", "pqvcs-server-proofs-change", "--exclude", "pqvcs-server-proofs-core", "--exclude", "pqvcs-server-proofs-custody", "--exclude", "pqvcs-server-proofs-witness", "--exclude", "pqvcs-server-qualification") + $ciArchiveExcludeArgs
     function Write-TextUtf8NoBom([string]$Path, [string]$Content) {
@@ -2595,13 +2592,13 @@ try {
         function Invoke-NextestArchive([string]$name, [string[]]$archiveArgs) {
             if ([string]::IsNullOrEmpty($ActiveUnitsFile)) { Step $name { cargo nextest archive @archiveArgs }; return }
             $p = Split-Path -Parent $ActiveUnitsFile; if ($p -and -not (Test-Path -LiteralPath $p)) { New-Item -ItemType Directory -Force -Path $p | Out-Null }; $w = if ($IsLinux -or $IsMacOS) { Join-Path (Get-Location).Path "scripts/cargo-tee-active-units.sh" } else { Join-Path (Get-Location).Path "scripts\cargo-tee-active-units.cmd" }; $py = if ($IsLinux -or $IsMacOS) { "" } else { Resolve-PythonCommand "Cargo active-unit tee wrapper" }; $realCargo = if ($env:ORD_REAL_CARGO) { $env:ORD_REAL_CARGO } elseif ($env:CARGO -and $env:CARGO -ne $w) { $env:CARGO } else { (Get-Command cargo -ErrorAction Stop).Source }
-            $orig = @{ CARGO = $env:CARGO; ORD_REAL_CARGO = $env:ORD_REAL_CARGO; ORD_ACTIVE_UNITS_FILE = $env:ORD_ACTIVE_UNITS_FILE; ORD_TEE_PYTHON = $env:ORD_TEE_PYTHON }; $had = @{}; foreach ($k in @($orig.Keys)) { $had[$k] = Test-Path "Env:$k" }
+            $orig = @{ CARGO = $env:CARGO; ORD_REAL_CARGO = $env:ORD_REAL_CARGO; ORD_ACTIVE_UNITS_FILE = $env:ORD_ACTIVE_UNITS_FILE; ORD_TEE_PYTHON = $env:ORD_TEE_PYTHON }; $had = @{}; foreach ($k in @($orig.Keys)) { $had[$k] = Test-Path "Env:$k" }; $preLen = if (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf) { (Get-Item -LiteralPath $ActiveUnitsFile).Length } else { 0 }
             try { $env:CARGO = $w; $env:ORD_REAL_CARGO = $realCargo; $env:ORD_ACTIVE_UNITS_FILE = $ActiveUnitsFile; if ($py) { $env:ORD_TEE_PYTHON = $py }; Step $name { cargo-nextest nextest archive @archiveArgs } } finally { foreach ($k in @($orig.Keys)) { if ($had[$k]) { Set-Item "Env:$k" $orig[$k] } else { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } } }
             # Fail-safe: the tee wrapper only records units when nextest routes its build
             # through $env:CARGO and emits JSON on stdout. If it did not, no units land in
             # $ActiveUnitsFile and the prune step would fail closed for lack of a units file,
             # so record them from an explicit `cargo test --no-run` JSON stream instead.
-            if (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf) -or (Get-Item -LiteralPath $ActiveUnitsFile).Length -eq 0) {
+            if (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf) -or (Get-Item -LiteralPath $ActiveUnitsFile).Length -le $preLen) {
                 $recordArgs = @()
                 for ($i = 0; $i -lt $archiveArgs.Count; $i++) {
                     if ($archiveArgs[$i] -in @("--archive-file", "--zstd-level", "--archive-format", "--workspace-remap")) { $i++; continue }
@@ -2613,7 +2610,12 @@ try {
         if ($CiLane -eq "FaultTests") {
             Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))
         } elseif ($CiLane -eq "NoDefaultTests") {
-            Invoke-NextestArchive "cargo nextest archive (no default features)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interim + @("--lib", "--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))
+            $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile
+            Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))
+            Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))
+        } elseif ($CiLane -eq "E5") {
+            Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("-p", "pqvcs-cli", "--lib", "--tests", "--bin", "ord") + $featureArgs)
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter } } else { Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter } }
         } elseif ($CiPrCore) {
             $prCorePython = Resolve-PythonCommand "Windows PR core archive binary allowlist resolution"; $prCoreTargetArgs = @("--lib", "--tests")
             foreach ($binName in (& $prCorePython scripts/check-archive-bin-allowlist.py --print-bins @prCorePackages)) { if ($binName.Trim() -ne "") { $prCoreTargetArgs += @("--bin", $binName.Trim()) } }
@@ -2626,11 +2628,7 @@ try {
                 }
             }
         } else {
-            $archiveBinAllowlistPath = ".config/nextest-archive-bins.txt"
-            if (-not (Test-Path -LiteralPath $archiveBinAllowlistPath -PathType Leaf)) { throw "Missing archive binary allowlist: $archiveBinAllowlistPath" }
-            $archiveTargetArgs = @("--lib", "--tests")
-            foreach ($rawBinLine in Get-Content -LiteralPath $archiveBinAllowlistPath) { $binName = ($rawBinLine -replace '#.*$', '').Trim(); if ($binName -ne "") { $archiveTargetArgs += @("--bin", $binName) } }
-            if ($archiveTargetArgs.Count -le 2) { throw "Archive binary allowlist is empty: $archiveBinAllowlistPath" }
+            $archiveTargetArgs = @("--tests")
             Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed windows shard list)" {
@@ -2696,20 +2694,18 @@ try {
                 Step "E5 qualified-test execution comparison" { Invoke-E5TestAdapter ($e5AdapterArgs + $cargoWrapperArgs + $featureArgs) }
                 if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                     if ([string]::IsNullOrEmpty($env:PQVCS_E5_TEST_ADAPTER_BIN)) { Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter } }
-                    Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted-lifecycle -p pqvcs-server-hosted-ops -p pqvcs-server-hosted-runtime -p pqvcs-server-identity -p pqvcs-server-ops-core -p pqvcs-server-ops-workflows -p pqvcs-server-proofs-aux -p pqvcs-server-proofs-change -p pqvcs-server-proofs-core -p pqvcs-server-proofs-custody -p pqvcs-server-proofs-witness -p pqvcs-server-qualification @featureArgs }
+                    Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @e5Packages @featureArgs }
                 }
                 if (Test-StepEnabled "ConformanceBinary") { Invoke-BinaryConformanceSuites }
             }
         } elseif (Test-StepEnabled "ConformanceBinary") { Invoke-BinaryConformanceSuites }
         if (Test-StepEnabled "NoDefaultTests") {
-            $noDefaultPartitionArgs = @()
-            if ($CiShard -ne 0) {
-                $noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
-            }
+            $noDefaultPartitionArgs = @(); if ($CiShard -ne 0) { $noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}") }
             if ($ArchiveFile -ne "") {
-                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
+                $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile; foreach ($archivePath in @($noDefaultLibArchiveFile, $ArchiveFile)) { if (-not (Test-Path -LiteralPath $archivePath -PathType Leaf)) { throw "Nextest archive not found: $archivePath" } }
                 $workspaceRoot = (Get-Location).Path
-                Step-TestRun "cargo nextest run (archive, no default features, backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
+                Step-TestRun "cargo nextest run (archive, no default features, lib backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $noDefaultLibArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
+                Step-TestRun "cargo nextest run (archive, no default features, integration backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
             } else {
                 Step-TestRun "cargo nextest run (no default features, lib backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimLib --lib -E 'test(backend_)' }
                 Step-TestRun "cargo nextest run (no default features, integration backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interimTests --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }

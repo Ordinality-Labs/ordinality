@@ -373,11 +373,11 @@ cat "{caches_file.as_posix()}"
             )
             if job_name == "windows_e5":
                 expected_export_if = (
-                    f"if: needs.windows_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
                     f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 )
                 expected_sccache_if = (
-                    f"if: needs.windows_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 )
             else:
@@ -448,7 +448,8 @@ cat "{caches_file.as_posix()}"
             'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
-        self.assertIn("load_ci_archive_target_args", check_sh)
+        self.assertIn("ci_archive_target_args=(--tests)", check_sh)
+        self.assertNotIn("load_ci_archive_target_args", check_sh)
 
     def test_lane_cache_hash_is_scoped_to_transitive_crate_closure(self) -> None:
         graph_mod = _load_ci_scope_graph_module()
