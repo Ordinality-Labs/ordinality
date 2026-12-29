@@ -414,11 +414,6 @@ impl App {
         self.worker.shutdown();
     }
 
-    /// Returns the number of background requests currently in flight.
-    pub fn in_flight_count(&self) -> usize {
-        self.in_flight.len()
-    }
-
     /// Returns the active filter string for `tab`.
     pub fn filter_for(&self, tab: Tab) -> &str {
         &self.tab_filters[tab.index()]

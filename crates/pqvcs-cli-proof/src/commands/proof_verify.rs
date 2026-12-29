@@ -74,7 +74,7 @@ pub(crate) fn load_witness_trust_anchors(path: &Path) -> Result<WitnessTrustAnch
             });
         }
         Ok(BoundedFile::TooLarge) => {
-            return Err(CliError::Proof(
+            return Err(CliError::WitnessTrustAnchors(
                 "witness trust anchors file exceeds maximum byte limit".to_owned(),
             ));
         }
@@ -85,8 +85,9 @@ pub(crate) fn load_witness_trust_anchors(path: &Path) -> Result<WitnessTrustAnch
             });
         }
     };
-    WitnessTrustAnchors::decode(&bytes)
-        .map_err(|err| CliError::Proof(format!("invalid witness trust anchors: {err:?}")))
+    WitnessTrustAnchors::decode(&bytes).map_err(|err| {
+        CliError::WitnessTrustAnchors(format!("invalid witness trust anchors: {err}"))
+    })
 }
 
 pub(crate) fn validate_read_only(path: &Path) -> Result<(), CliError> {

@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 
 use pqvcs_wire_proofs::change_proof::{
     self, canonical_digest_preimage, domain_digest, evaluate_verified_with_objects, DigestDomain,
-    PccValue, ProofEnvelope, ProofTrustAnchors, ProofVerdict, ProofVersion, RecordKind,
+    MissingDependency, PccValue, ProofEnvelope, ProofTrustAnchors, ProofVerdict, ProofVersion,
+    RecordKind,
 };
 use pqvcs_wire_proofs::protected_proof::WitnessTrustAnchors;
 
@@ -52,6 +53,29 @@ fn replace_field(
     Ok(())
 }
 
+fn format_missing_dependency(dependency: &MissingDependency) -> String {
+    match dependency {
+        MissingDependency::Object { field, object_id } => {
+            if object_id.is_empty() {
+                format!("{} for {field}", dependency.category())
+            } else {
+                format!(
+                    "{} for {field} ({})",
+                    dependency.category(),
+                    hex::encode(object_id)
+                )
+            }
+        }
+        MissingDependency::CapsuleSection(section) => {
+            format!("{} {section}", dependency.category())
+        }
+        MissingDependency::ProofComposition(dep) => {
+            format!("{} ({})", dependency.category(), dep.as_str())
+        }
+        _ => dependency.category().to_owned(),
+    }
+}
+
 fn verdict_error(prefix: &str, verdict: ProofVerdict) -> String {
     match verdict {
         ProofVerdict::Accepted(_) => format!("{prefix}: unexpected acceptance"),
@@ -62,9 +86,9 @@ fn verdict_error(prefix: &str, verdict: ProofVerdict) -> String {
             let missing = incomplete
                 .missing
                 .iter()
-                .map(|dependency| format!("{dependency:?}"))
+                .map(format_missing_dependency)
                 .collect::<Vec<_>>()
-                .join(",");
+                .join(", ");
             format!("{prefix}: incomplete evidence ({missing})")
         }
     }
