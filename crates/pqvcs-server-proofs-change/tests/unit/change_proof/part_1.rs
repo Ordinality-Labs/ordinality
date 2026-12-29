@@ -240,7 +240,10 @@ fn integration_facts_distinguish_true_and_mutated_conflict_evidence() {
     let mut envelope = positive_envelope();
     let facts = |envelope: &ProofEnvelope, conflict_set: Vec<Vec<u8>>| PccIntegrationEvaluation {
         engine_id: MERGE_ENGINE_ID.to_vec(),
-        engine_version: u64::from(MERGE_ENGINE_VERSION),
+        engine_version: record_field(envelope, RecordKind::Integration)
+            .unwrap()
+            .uint(2)
+            .unwrap(),
         maximal_bases: record_field(envelope, RecordKind::Integration)
             .unwrap()
             .bytes_list(3)
@@ -397,7 +400,10 @@ fn integration_facts_classify_stale_base_evidence_as_ambiguous() {
     );
     let facts = PccIntegrationEvaluation {
         engine_id: MERGE_ENGINE_ID.to_vec(),
-        engine_version: u64::from(MERGE_ENGINE_VERSION),
+        engine_version: record_field(&envelope, RecordKind::Integration)
+            .unwrap()
+            .uint(2)
+            .unwrap(),
         maximal_bases: vec![id48(0x70)],
         base_tree: record_bytes(&envelope, RecordKind::Integration, I_BASE_TREE),
         main_tree: record_bytes(&envelope, RecordKind::Integration, 5),
@@ -892,4 +898,68 @@ fn composed_pcc_reports_first_hard_mismatch_in_design_order() {
         panic!("expected refusal");
     };
     assert_eq!(error.code, RefusalCode::PccMergeEngineMismatch);
+}
+
+#[test]
+fn evaluate_and_capture_accept_v1_and_v2_and_refuse_v3() {
+    use pqvcs_wire::merge::{MERGE_ENGINE_VERSION_V1, MERGE_ENGINE_VERSION_V2};
+
+    let policy = integration_policy();
+    let base_tree = integration_snapshot(vec![(b"a.txt", integration_blob(1, b"base\n"))]);
+    let main_tree = base_tree.clone();
+    let source_tree =
+        integration_snapshot(vec![(b"a.txt", integration_blob(2, b"base\nsource\n"))]);
+    let base_id = id48(0x81);
+    let bases = vec![BaseSnapshot {
+        entry_id: base_id.clone(),
+        tree: base_tree,
+    }];
+    let recomputed = vec![base_id];
+    let result_id = id48(0x82);
+    let hasher = TestIntegrationTreeHash;
+
+    for version in [MERGE_ENGINE_VERSION_V1, MERGE_ENGINE_VERSION_V2] {
+        let captured = capture_integration(integration_capture_input(
+            &bases,
+            &main_tree,
+            &source_tree,
+            &policy,
+            &recomputed,
+            &result_id,
+            &hasher,
+            version,
+        ))
+        .unwrap();
+        assert_eq!(captured.record.uint(2), Some(u64::from(version)));
+        assert_eq!(captured.evaluation().engine_version, u64::from(version));
+
+        let mut envelope = positive_envelope();
+        let record = envelope
+            .records
+            .iter_mut()
+            .find(|r| r.kind == RecordKind::Integration)
+            .unwrap();
+        record.fields.iter_mut().find(|f| f.id == 2).unwrap().value =
+            PccValue::Uint(u64::from(version));
+        refresh_fixture_digests(&mut envelope);
+        let bytes = encode(&envelope).unwrap();
+        assert!(matches!(evaluate(&bytes), ProofVerdict::Accepted(_)));
+    }
+
+    let mut v3_envelope = positive_envelope();
+    let v3_record = v3_envelope
+        .records
+        .iter_mut()
+        .find(|r| r.kind == RecordKind::Integration)
+        .unwrap();
+    v3_record
+        .fields
+        .iter_mut()
+        .find(|f| f.id == 2)
+        .unwrap()
+        .value = PccValue::Uint(3);
+    refresh_fixture_digests(&mut v3_envelope);
+    let v3_bytes = encode(&v3_envelope).unwrap();
+    let err = refusal(&v3_bytes);
+    assert_eq!(err.code, RefusalCode::PccMergeEngineMismatch);
 }
