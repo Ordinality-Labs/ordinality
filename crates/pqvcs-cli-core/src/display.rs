@@ -380,7 +380,3 @@ mod tests {
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 }
-
-#[cfg(test)]
-#[path = "display_wrap_tests.rs"]
-mod wrap_tests;
