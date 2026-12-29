@@ -2,6 +2,7 @@
 
 mod cli_absorb;
 mod cli_agent_checkpoint;
+mod cli_agent_compare_promote;
 mod cli_agent_inspect;
 mod cli_agent_metadata;
 mod cli_agent_review;
@@ -49,6 +50,7 @@ mod cli_restore;
 mod cli_revert;
 mod cli_shelve;
 mod cli_show_range_diff;
+mod cli_step_nav;
 mod cli_switch_coalesce;
 mod cli_switch_dirty;
 mod cli_tree_stats_cache;

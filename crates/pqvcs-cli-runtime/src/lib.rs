@@ -17,10 +17,12 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+mod commands;
 mod console;
 #[cfg(test)]
 mod console_tests;
 pub mod json;
+pub use commands::message;
 pub mod op_resolve;
 pub mod remote_gate;
 pub mod run_context;

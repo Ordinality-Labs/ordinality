@@ -51,6 +51,7 @@ docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-de
 docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview</code></pre>
       <p role="status"></p>
     </div>
+    <p>Optional fallback: build the container image locally from a repository checkout with <code>docker build -t ordinality-eval .</code> (pass <code>--build-arg ORD_OFFLINE_ONLY=true</code> for an offline-only image).</p>
     <p>From a repository checkout, run the automated five-minute agent-proof demo locally:</p>
     <div class="snippet">
       <div class="row"><span class="micro">5-minute demo &middot; Linux &amp; macOS / Bash</span><button class="copy" aria-label="Copy Unix five-minute demo command" hidden>Copy</button></div>
@@ -104,10 +105,10 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button class="copy" aria-label="Copy macOS quickstart" hidden>Copy</button></div>
         <pre><code>(
   set -eu
-  ORD="${ORD:-$PWD/target/release/ord}"
+  ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   DEMO="$(mktemp -d "${TMPDIR:-/tmp}/ord-preview.XXXXXX")"
   echo "$DEMO"
-  export PQVCS_KEY_DIR="$DEMO/ord-keys"
+  export ORD_KEY_DIR="$DEMO/ord-keys"
   mkdir "$DEMO/repo"
   cd "$DEMO/repo"
   git init
@@ -124,10 +125,10 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <div class="row"><span class="micro">Linux / Bash</span><button class="copy" aria-label="Copy Linux quickstart" hidden>Copy</button></div>
         <pre><code>(
   set -eu
-  ORD="${ORD:-$PWD/target/release/ord}"
+  ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   DEMO="$(mktemp -d)"
   echo "$DEMO"
-  export PQVCS_KEY_DIR="$DEMO/ord-keys"
+  export ORD_KEY_DIR="$DEMO/ord-keys"
   mkdir "$DEMO/repo"
   cd "$DEMO/repo"
   git init
@@ -144,14 +145,14 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <div class="row"><span class="micro">Windows / PowerShell 7</span><button class="copy" aria-label="Copy Windows quickstart" hidden>Copy</button></div>
         <pre><code>&amp; {
   $ErrorActionPreference = 'Stop'
-  $Ord = if ($env:ORD) { $env:ORD } else { (Resolve-Path 'target\release\ord.exe').Path }
+  $Ord = if ($env:ORD) { $env:ORD } elseif (Test-Path 'target\release\ord.exe') { (Resolve-Path 'target\release\ord.exe').Path } elseif (Get-Command ordinality -ErrorAction SilentlyContinue) { (Get-Command ordinality).Source } else { (Get-Command ord).Source }
   $Demo = Join-Path $env:TEMP ("ord-preview-" + [guid]::NewGuid())
   Write-Output $Demo
   New-Item -ItemType Directory -Path "$Demo\repo" | Out-Null
-  $Prior = $env:PQVCS_KEY_DIR
+  $Prior = $env:ORD_KEY_DIR
   Push-Location -LiteralPath "$Demo\repo"
   try {
-    $env:PQVCS_KEY_DIR = "$Demo\ord-keys"
+    $env:ORD_KEY_DIR = "$Demo\ord-keys"
     git init
     &amp; $Ord init
     Set-Content notes.txt 'first draft'
@@ -161,7 +162,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
     &amp; $Ord git mapping --json
   } finally {
     Pop-Location
-    $env:PQVCS_KEY_DIR = $Prior
+    $env:ORD_KEY_DIR = $Prior
   }
 }</code></pre>
         <p role="status"></p>
@@ -191,9 +192,9 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button class="copy" aria-label="Copy macOS proof check" hidden>Copy</button></div>
         <pre><code>(
   set -eu
-  ORD="${ORD:-$PWD/target/release/ord}"
+  ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   CHECK="$(mktemp -d "${TMPDIR:-/tmp}/ord-check.XXXXXX")"
-  export PQVCS_KEY_DIR="$CHECK/ord-keys"
+  export ORD_KEY_DIR="$CHECK/ord-keys"
   mkdir "$CHECK/repo" "$CHECK/verify"
   cd "$CHECK/repo"
   "$ORD" init --no-git
@@ -210,9 +211,9 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <div class="row"><span class="micro">Linux / Bash</span><button class="copy" aria-label="Copy Linux proof check" hidden>Copy</button></div>
         <pre><code>(
   set -eu
-  ORD="${ORD:-$PWD/target/release/ord}"
+  ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   CHECK="$(mktemp -d)"
-  export PQVCS_KEY_DIR="$CHECK/ord-keys"
+  export ORD_KEY_DIR="$CHECK/ord-keys"
   mkdir "$CHECK/repo" "$CHECK/verify"
   cd "$CHECK/repo"
   "$ORD" init --no-git
@@ -229,13 +230,13 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <div class="row"><span class="micro">Windows / PowerShell 7</span><button class="copy" aria-label="Copy Windows proof check" hidden>Copy</button></div>
         <pre><code>&amp; {
   $ErrorActionPreference = 'Stop'
-  $Ord = if ($env:ORD) { $env:ORD } else { (Resolve-Path 'target\release\ord.exe').Path }
+  $Ord = if ($env:ORD) { $env:ORD } elseif (Test-Path 'target\release\ord.exe') { (Resolve-Path 'target\release\ord.exe').Path } elseif (Get-Command ordinality -ErrorAction SilentlyContinue) { (Get-Command ordinality).Source } else { (Get-Command ord).Source }
   $Check = Join-Path $env:TEMP ("ord-check-" + [guid]::NewGuid())
   New-Item -ItemType Directory -Path "$Check\repo", "$Check\verify" | Out-Null
-  $Prior = $env:PQVCS_KEY_DIR
+  $Prior = $env:ORD_KEY_DIR
   Push-Location -LiteralPath "$Check\repo"
   try {
-    $env:PQVCS_KEY_DIR = "$Check\ord-keys"
+    $env:ORD_KEY_DIR = "$Check\ord-keys"
     &amp; $Ord init --no-git
     Set-Content notes.txt 'signed change'
     &amp; $Ord proof create -m 'signed change' --output change.ocp
@@ -245,7 +246,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
     &amp; $Ord proof verify change.ocp --trust-anchors signers --json
   } finally {
     Pop-Location
-    $env:PQVCS_KEY_DIR = $Prior
+    $env:ORD_KEY_DIR = $Prior
   }
 }</code></pre>
         <p role="status"></p>
@@ -283,7 +284,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       </div>
       <div>
         <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --trust-anchors signers --json" data-note="Check the signatures and permissions in a proof against copied public signer keys.">proof verify</button>
-        <button type="button" data-cmd="proof-warrant" data-example="ord proof warrant --help" data-note="From outside the active agent run, use the delegating device to authorize it. This command needs the full run ID and an output path.">proof warrant</button>
+        <button type="button" data-cmd="proof-warrant" data-example="ord proof warrant --help" data-note="From outside the active agent run, use the delegating device to authorize it. Pass --run with an unambiguous hex prefix (or --latest) and an --output path.">proof warrant</button>
         <button type="button" data-cmd="proof-create" data-example="ord proof create --warrant allowed.acw --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
         <button type="button" data-cmd="proof-show" data-example="ord proof show change.ocp" data-note="See what the proof contains. Use proof verify to check the evidence.">proof show</button>
         <button type="button" data-cmd="proof-protect" data-example="ord proof protect --help" data-note="Review the local evidence and options required to compose a protected proof.">proof protect</button>
