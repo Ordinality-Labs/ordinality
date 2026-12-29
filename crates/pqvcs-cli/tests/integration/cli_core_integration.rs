@@ -46,6 +46,7 @@ mod cli_preferences_ui_diff;
 mod cli_presentation;
 mod cli_recovery_bugreport;
 mod cli_save;
+mod cli_save_amend_replay;
 #[cfg(unix)]
 mod cli_save_editor;
 mod cli_stash_show;
