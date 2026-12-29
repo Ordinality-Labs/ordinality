@@ -40,7 +40,6 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json::{self, Json};
-use crate::keys::LazySigner;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutTx};
@@ -337,9 +336,8 @@ fn push_with_terminal_and_input(
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = crate::keys::device_key_store()?;
-    let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
 
     if let Some(name) = args.name.as_deref()
@@ -678,9 +676,8 @@ pub(crate) fn apply_or_pop(
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = crate::keys::device_key_store()?;
-    let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
 
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
     let batch = repo.store().batch();
