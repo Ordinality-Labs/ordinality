@@ -216,6 +216,8 @@ fn colocated_text_log_staleness_check_skips_full_mapping_cache_decode() {
         name_status: false,
         patch: false,
         whitespace: crate::commands::diff::DiffWhitespaceArgs::default(),
+        no_patch: false,
+        line_ranges: vec![],
         reverse: false,
         follow: false,
         find_renames: None,

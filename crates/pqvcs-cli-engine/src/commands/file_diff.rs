@@ -585,7 +585,7 @@ fn format_hunk_context_line(raw: &[u8]) -> Option<String> {
 /// Scans backward from `first_old` to find the nearest enclosing function,
 /// type, or Markdown heading line, returning a trimmed, escaped, and width-capped
 /// header suitable for appending after `@@ ... @@ `.
-fn find_hunk_context(old_lines: &[&[u8]], first_old: Option<usize>) -> Option<String> {
+pub fn find_hunk_context(old_lines: &[&[u8]], first_old: Option<usize>) -> Option<String> {
     let start_idx = first_old?;
     let mut idx = start_idx;
     while idx > 0 {
@@ -602,7 +602,7 @@ fn find_hunk_context(old_lines: &[&[u8]], first_old: Option<usize>) -> Option<St
 
 /// Returns `true` when `raw` looks like a function, type, module, or Markdown
 /// heading declaration.
-fn is_hunk_context_line(raw: &[u8]) -> bool {
+pub fn is_hunk_context_line(raw: &[u8]) -> bool {
     let text = String::from_utf8_lossy(raw);
     let no_nl = text.trim_end_matches(['\r', '\n']);
     if no_nl.is_empty() {
