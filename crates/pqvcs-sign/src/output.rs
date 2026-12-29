@@ -305,7 +305,7 @@ pub fn is_closed_stdout(e: &ToolError) -> bool {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use super::*;
+    use super::{io, is_closed_stdout, BatchOut, TestWriter, Write, BATCH_FLUSH_THRESHOLD};
 
     #[derive(Default)]
     struct RecordingWriter {
