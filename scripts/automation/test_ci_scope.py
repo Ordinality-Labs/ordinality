@@ -679,6 +679,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
 
     def test_classify_stdin_os_scoped_scripts_and_mixed_diffs(self) -> None:
         linux_only_paths = (
+            (".cargo/linux-x86_64-linker.sh", "true", "false"),
             ("scripts/check.sh", "true", "false"),
             ("scripts/cargo-env.sh", "true", "false"),
         )

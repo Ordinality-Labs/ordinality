@@ -947,6 +947,11 @@ class CiRunnerContractTest(ContainerImagePinContractMixin, unittest.TestCase):
                     f"COPY source does not exist under scripts/ci-runner/: {src}",
                 )
 
+    def test_containerfile_installs_mold_without_rustflags_override(self) -> None:
+        text = CONTAINERFILE.read_text(encoding="utf-8")
+        self.assertIn("mold", text)
+        self.assertNotIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", text)
+
     def test_run_sh_parses_runner_version_from_containerfile(self) -> None:
         run_text = RUN_SH.read_text(encoding="utf-8")
         containerfile_text = CONTAINERFILE.read_text(encoding="utf-8")
