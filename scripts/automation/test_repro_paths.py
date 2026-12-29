@@ -95,13 +95,26 @@ def compute_repro_closure_paths(
     return closure_pkgs, required_paths
 
 
+_ROOT_REPRO_CLOSURE_CACHE: tuple[frozenset[str], set[str]] | None = None
+
+
+def _get_root_repro_closure_paths() -> tuple[frozenset[str], set[str]]:
+    global _ROOT_REPRO_CLOSURE_CACHE
+    if _ROOT_REPRO_CLOSURE_CACHE is None:
+        _ROOT_REPRO_CLOSURE_CACHE = compute_repro_closure_paths(ROOT)
+    return _ROOT_REPRO_CLOSURE_CACHE
+
+
 def find_missing_repro_paths(
     workflow_text: str,
     repo_root: Path,
     roots: tuple[str, ...] = REPRO_ROOTS,
+    *,
+    required_paths: set[str] | frozenset[str] | None = None,
 ) -> dict[str, list[str]]:
     """Return missing `crates/<crate>/**` entries per trigger (`push`, `pull_request`)."""
-    _, required_paths = compute_repro_closure_paths(repo_root, roots=roots)
+    if required_paths is None:
+        _, required_paths = compute_repro_closure_paths(repo_root, roots=roots)
     trigger_paths = extract_trigger_paths(workflow_text)
     missing: dict[str, list[str]] = {}
     for event in ("push", "pull_request"):
@@ -141,7 +154,7 @@ class ReproWorkflowPathsTest(unittest.TestCase):
             )
 
     def test_repro_workflow_covers_non_dev_closure_of_cli_and_sign(self) -> None:
-        closure_pkgs, required_paths = compute_repro_closure_paths(ROOT)
+        closure_pkgs, required_paths = _get_root_repro_closure_paths()
         self.assertNotIn(
             "pqvcs-dev-feature-unify",
             closure_pkgs,
@@ -181,7 +194,7 @@ class ReproWorkflowPathsTest(unittest.TestCase):
         )
 
         text = REPRO_WORKFLOW.read_text(encoding="utf-8")
-        missing = find_missing_repro_paths(text, ROOT)
+        missing = find_missing_repro_paths(text, ROOT, required_paths=required_paths)
         self.assertEqual(
             missing,
             {},
@@ -191,7 +204,7 @@ class ReproWorkflowPathsTest(unittest.TestCase):
 
     def test_drift_check_fails_when_any_closure_crate_is_omitted(self) -> None:
         text = REPRO_WORKFLOW.read_text(encoding="utf-8")
-        _, required_paths = compute_repro_closure_paths(ROOT)
+        _, required_paths = _get_root_repro_closure_paths()
 
         for crate_path in sorted(required_paths):
             with self.subTest(omitted_path=crate_path):
@@ -199,7 +212,9 @@ class ReproWorkflowPathsTest(unittest.TestCase):
                     line for line in text.splitlines() if f"'{crate_path}'" not in line
                 ]
                 mutated_text = "\n".join(mutated_lines) + "\n"
-                missing = find_missing_repro_paths(mutated_text, ROOT)
+                missing = find_missing_repro_paths(
+                    mutated_text, ROOT, required_paths=required_paths
+                )
                 self.assertEqual(
                     missing,
                     {

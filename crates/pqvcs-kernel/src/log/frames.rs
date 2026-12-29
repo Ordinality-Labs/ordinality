@@ -38,7 +38,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::frames_scan::{scan_from, scan_from_parallel};
+use super::frames_scan::{scan_from_parallel, scan_from_raw};
 use crate::clock::{Clock, SystemClock};
 use crate::error::KernelError;
 use crate::regular_file;
@@ -581,7 +581,27 @@ pub(super) fn scan_checked_from<T>(
     prefix_frames: Vec<Frame>,
     decode: &mut impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
-    let mut scanned = scan_from(file, file_len, rule, start_offset, prefix_frames, decode)?;
+    scan_checked_from_raw(
+        file,
+        file_len,
+        rule,
+        start_offset,
+        prefix_frames,
+        &mut |_raw, body| decode(body),
+    )
+}
+
+/// Like [`scan_checked_from`], exposing each frame's raw on-disk bytes
+/// (`u32 BE len || body || u32 BE CRC32C`) alongside its body slice.
+pub(super) fn scan_checked_from_raw<T>(
+    file: &File,
+    file_len: u64,
+    rule: TailRule,
+    start_offset: u64,
+    prefix_frames: Vec<Frame>,
+    decode: &mut impl FnMut(&[u8], &[u8]) -> Option<T>,
+) -> Result<Scan<T>, KernelError> {
+    let mut scanned = scan_from_raw(file, file_len, rule, start_offset, prefix_frames, decode)?;
     if scanned.corruption.is_none()
         && let TailRule::Strict {
             max_tail,
@@ -739,8 +759,8 @@ pub fn open<T>(
 }
 
 pub(crate) use super::frames_resume::{
-    open_from, open_parallel, open_verified, open_verified_chunked, read_from, read_verified,
-    refresh_from,
+    open_from, open_parallel, open_verified, open_verified_chunked, open_verified_raw, read_from,
+    read_verified, refresh_from,
 };
 
 /// Opens the existing frame file at `path` for reading only and reads every

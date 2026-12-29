@@ -8,7 +8,7 @@ on:
       max_runs:
         description: Number of recent completed main check.yml runs with all 8 shard JUnit artifacts to aggregate
         required: false
-        default: '8'
+        default: '3'
       drift_threshold_secs:
         description: Minimum max absolute weight drift in seconds required to open a PR
         required: false
@@ -45,7 +45,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          MAX_RUNS: ${{ inputs.max_runs || '8' }}
+          MAX_RUNS: ${{ inputs.max_runs || '3' }}
         run: |
           set -euo pipefail
           junit_dir="${RUNNER_TEMP}/windows-shard-junits"
