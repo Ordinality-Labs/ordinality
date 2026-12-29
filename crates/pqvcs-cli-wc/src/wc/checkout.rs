@@ -2996,32 +2996,24 @@ fn run_with_coalesced(
         Some(state) => state,
         None => WcState::load(repo)?,
     };
-    let prior_unmat: BTreeSet<Vec<u8>> = old
-        .records
-        .iter()
-        .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
-        .map(|(p, _)| p.to_vec())
-        .collect();
     let parent = rescue_parent(repo, idx)?;
     let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();
-    let mut cache = plan::warm_tree_cache(repo, cached_trees, from, blob_budget, max_blob_bytes);
-    let to_root = cache.load(to)?;
-    let from_root = cache.load(from)?;
-    let mut plan = Plan::default();
-    plan_and_diff_trees(
-        &mut cache,
-        Some(&from_root),
-        &to_root,
-        b"",
-        0,
-        repo.config().name_folding(),
-        &prior_unmat,
-        false,
-        false,
-        false,
-        &mut plan,
-    )?;
-    let to_unmat: BTreeSet<Vec<u8>> = plan.unmat.keys().cloned().collect();
+    let precomputed = coalesced.as_mut().and_then(|c| c.precomputed_plan.take());
+    let cached_blobs = coalesced.as_mut().and_then(|c| c.cached_blobs.take());
+    let mut cache = plan::warm_tree_cache(
+        repo.store(),
+        repo,
+        cached_trees,
+        cached_blobs,
+        from,
+        blob_budget,
+        max_blob_bytes,
+    );
+    let pre = match precomputed {
+        Some(pre) => pre,
+        None => transaction::build_precomputed_plan(repo, &mut cache, from, to, &old)?,
+    };
+    let to_unmat: BTreeSet<Vec<u8>> = pre.plan.unmat.keys().cloned().collect();
     let mut ctx = Ctx::new(
         repo,
         idx,
@@ -3035,25 +3027,13 @@ fn run_with_coalesced(
         true,
         marker_nonce.clone(),
     )?;
-
-    // Step 1: the changes. A source leaf goes when the target has another
-    // entry there that isn't written (none, or one that can't be), or when
-    // it is now at or below an Unmaterialized_Path (such as a new case clash).
-    // Paths at or below a Submodule_Entry in either source or target Tree were
-    // already excluded during `plan_and_diff_trees` (Requirement 11.2).
-    let mut removals: Vec<Vec<u8>> = Vec::new();
-    for p in plan.removal_candidates {
-        if ctx.was_materialized(&p) && !plan.wanted.contains_key(&p) {
-            removals.push(p);
-        }
-    }
-    let mut writes: Vec<(Vec<u8>, Entry)> = Vec::new();
-    for (p, e) in &plan.wanted {
-        let changed = plan.diff.get(p).is_some_and(|d| d.old.as_ref() != Some(e));
-        if changed || !ctx.was_materialized(p) {
-            writes.push((p.clone(), e.clone()));
-        }
-    }
+    let (prior_unmat, plan, from_empty, removals, writes) = (
+        pre.prior_unmat,
+        pre.plan,
+        pre.from_empty,
+        pre.removals,
+        pre.writes,
+    );
     // The write plan is a function of the Trees and the WC_State saved
     // before the interrupted run, so its parents are where that run staged.
     if mode == Mode::Resume
@@ -3065,8 +3045,6 @@ fn run_with_coalesced(
             .collect();
         ctx.cleanup_abandoned_temps(nonce, &staging)?;
     }
-    removals.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
-    writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
     let mut empty_dirs: Vec<Vec<u8>> = Vec::new();
     for d in dirs_of(removals.iter()) {
         if !ctx.has_materialized_to_dir(&d)? {
@@ -3180,7 +3158,6 @@ fn run_with_coalesced(
     if mode == Mode::Resume {
         transaction::note_resume_dirty_dirs(&mut ctx, &removals, &empty_dirs, &writes)?;
     }
-    let from_empty = from_root.entries().is_empty();
     if let Some(c) = coalesced {
         return transaction::finalize_coalesced(
             ctx,
@@ -3218,8 +3195,8 @@ mod transaction;
 #[cfg(unix)]
 use self::dir_cache::DirLookup;
 #[cfg(test)]
-use self::plan::name_problem_for_platform;
-use self::plan::{plan_and_diff_trees, rescue_parent, working_copy_tree, Plan};
+use self::plan::{name_problem_for_platform, plan_and_diff_trees, Plan};
+use self::plan::{rescue_parent, working_copy_tree};
 pub use self::transaction::{
     execute_transaction, execute_transaction_with_hooks, CheckoutTx, CheckoutTxHooks,
     ExtraPendingOp,
@@ -3228,6 +3205,8 @@ pub use self::transaction::{
 mod dir_cache_tests;
 #[cfg(test)]
 mod journal_tests;
+#[cfg(test)]
+mod plan_reuse_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(all(test, target_os = "linux"))]

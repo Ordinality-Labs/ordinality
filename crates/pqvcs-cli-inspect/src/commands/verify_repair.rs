@@ -37,7 +37,7 @@ use super::{open_index_read_only, open_index_write, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::sync as git_sync;
-use crate::helpers::load_view;
+use crate::helpers::{load_view, remove_dir_tree_no_follow};
 use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -755,10 +755,7 @@ fn apply_local_metadata_repair(
         let marker = git_sync::marker_path(repo);
         match fs::symlink_metadata(&marker) {
             Ok(meta) if meta.is_dir() => {
-                fs::remove_dir_all(&marker).map_err(|source| CliError::Io {
-                    path: marker.clone(),
-                    source,
-                })?
+                remove_dir_tree_no_follow(&marker)?;
             }
             Ok(_) => fs::remove_file(&marker).map_err(|source| CliError::Io {
                 path: marker.clone(),
