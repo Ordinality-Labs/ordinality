@@ -1,11 +1,31 @@
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::parallel::{
-    default_worker_budget, last_scan_bg_threads, last_scan_queue_notifies,
-    reset_worker_budget_probe_count, run_panic_shutdown_probe, worker_budget_probe_count,
-    PARALLEL_MIN_ENTRIES,
+    default_worker_budget, last_scan_bg_threads, last_scan_lookup_searches,
+    last_scan_preread_fallbacks, last_scan_preread_files, last_scan_queue_notifies,
+    reset_worker_budget_probe_count, run_panic_shutdown_probe, set_preread_budget_override,
+    worker_budget_probe_count, WalkEvent, WorkQueue, PARALLEL_MIN_ENTRIES,
 };
+use crate::wc::scan::parallel_worker::classify_file;
+#[cfg(unix)]
+use crate::wc::scan::parallel_worker::classify_symlink;
+use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
 
 use super::*;
+
+struct PrereadBudgetGuard;
+
+impl PrereadBudgetGuard {
+    fn set(limit: usize) -> Self {
+        set_preread_budget_override(Some(limit));
+        Self
+    }
+}
+
+impl Drop for PrereadBudgetGuard {
+    fn drop(&mut self) {
+        set_preread_budget_override(None);
+    }
+}
 
 const FIXED_CHANGE_TIME: u64 = 1_700_000_000_000;
 
@@ -548,4 +568,278 @@ fn work_queue_gates_notifications_when_single_threaded_and_batches_deep_trees() 
         "expected waiter-gated notifications ({notifies_deep}) to be far fewer than directories ({dir_count})"
     );
     assert_scans_equivalent(&serial_deep, &par_deep);
+}
+
+#[test]
+fn parallel_preread_matches_serial_for_small_large_symlinks_symlink_as_file_and_unreadable() {
+    let mut f = setup();
+    for d in 0..4usize {
+        write(
+            &f,
+            &format!("d{d}/small.txt"),
+            format!("initial-small-{d}").as_bytes(),
+        );
+    }
+    write(&f, "d0/empty.txt", b"initial-nonempty");
+    let large_init = vec![b'x'; usize::try_from(CHUNK_THRESHOLD).unwrap() + 4096];
+    write(&f, "d1/large.bin", &large_init);
+    write(&f, "d2/link_as_file", b"old/target/path");
+    write(&f, "d3/unreadable.txt", b"secret-before");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("small.txt", root(&f).join("d0/sym_tracked")).unwrap();
+
+    let r = snap_with(&mut f, &["d1/large.bin"]);
+    assert!(r.too_large.is_empty(), "{:?}", r.too_large);
+
+    // Record d2/link_as_file as PathState::SymlinkAsFile in WcState.
+    let old_link_target = blob(&f, b"old/target/path");
+    let mut s = state(&f);
+    s.records.insert(
+        b"d2/link_as_file".to_vec(),
+        WcRecord {
+            state: PathState::SymlinkAsFile {
+                target: old_link_target,
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    s.save(&f.repo).unwrap();
+
+    // Dirty small files, empty file, large file, SymlinkAsFile, symlinks, and new untracked file.
+    for d in 0..4usize {
+        write(
+            &f,
+            &format!("d{d}/small.txt"),
+            format!("edited-small-{d}-payload").as_bytes(),
+        );
+    }
+    write(&f, "d0/empty.txt", b"");
+    let large_edited = vec![b'y'; usize::try_from(CHUNK_THRESHOLD).unwrap() + 8192];
+    write(&f, "d1/large.bin", &large_edited);
+    write(&f, "d2/link_as_file", b"new/target/path");
+    write(&f, "d3/new_untracked.txt", b"hello-untracked");
+    #[cfg(unix)]
+    {
+        let sym = root(&f).join("d0/sym_tracked");
+        fs::remove_file(&sym).unwrap();
+        std::os::unix::fs::symlink("empty.txt", &sym).unwrap();
+        std::os::unix::fs::symlink("d3/new_untracked.txt", root(&f).join("d3/sym_new")).unwrap();
+    }
+
+    #[cfg(unix)]
+    let unreadable_file = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root(&f).join("d3/unreadable.txt");
+        write(&f, "d3/unreadable.txt", b"secret-dirty-unreadable");
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o000));
+        path
+    };
+
+    reset_file_open_count();
+    let (serial, serial_bg) = scan_with_config(&f, &[], 1, 0);
+    let serial_opens = file_open_count();
+
+    reset_file_open_count();
+    let (par, par_bg) = scan_with_config(&f, &[], 4, 0);
+    let par_opens = file_open_count();
+    let preread_files = last_scan_preread_files();
+    let preread_fallbacks = last_scan_preread_fallbacks();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&unreadable_file, fs::Permissions::from_mode(0o644));
+    }
+
+    assert_eq!(serial_bg, 0);
+    assert!(par_bg > 0);
+    assert!(
+        preread_files >= 7,
+        "expected small dirty files and SymlinkAsFile to be pre-read on workers, got {preread_files}"
+    );
+    assert_eq!(
+        preread_fallbacks, 1,
+        "expected large file >= CHUNK_THRESHOLD to fall back to DirtyFile"
+    );
+    assert_eq!(
+        par_opens, serial_opens,
+        "worker file_opens aggregation must match serial file_open_count"
+    );
+    assert_scans_equivalent(&serial, &par);
+    let entries = &par.snapshot_tree.as_ref().unwrap().entries;
+    assert_eq!(
+        entries.get(b"d2/link_as_file".as_slice()).map(|e| e.kind),
+        Some(EntryKind::Symlink)
+    );
+}
+
+#[test]
+fn parallel_preread_budget_overflow_falls_back_cleanly_with_identical_results() {
+    let mut f = setup();
+    let mut total_entries = 0usize;
+    for d in 0..4usize {
+        for i in 0..5usize {
+            write(
+                &f,
+                &format!("b{d}/item_{i}.txt"),
+                format!("base-{d}-{i}").as_bytes(),
+            );
+            total_entries = total_entries.saturating_add(1);
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("item_0.txt", root(&f).join(format!("b{d}/link_{d}")))
+                .unwrap();
+            total_entries = total_entries.saturating_add(1);
+        }
+    }
+    let _ = snap(&mut f);
+
+    // Modify every file to ~512 bytes and update symlinks.
+    for d in 0..4usize {
+        for i in 0..5usize {
+            let body = vec![b'a' + u8::try_from((d + i) % 26).unwrap(); 512];
+            write(&f, &format!("b{d}/item_{i}.txt"), &body);
+        }
+        #[cfg(unix)]
+        {
+            let link = root(&f).join(format!("b{d}/link_{d}"));
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink("item_1.txt", &link).unwrap();
+        }
+    }
+
+    reset_file_open_count();
+    let (serial, _) = scan_with_config(&f, &[], 1, 0);
+    let serial_opens = file_open_count();
+
+    // Partial budget: enough for a few files, forcing the rest to fall back to DirtyFile.
+    {
+        let _guard = PrereadBudgetGuard::set(2048);
+        reset_file_open_count();
+        let (par, par_bg) = scan_with_config(&f, &[], 4, 0);
+        let par_opens = file_open_count();
+        let preread = last_scan_preread_files();
+        let fallbacks = last_scan_preread_fallbacks();
+        let searches = last_scan_lookup_searches();
+
+        assert!(par_bg > 0);
+        assert!(
+            preread > 0,
+            "expected some small files to pre-read within partial budget"
+        );
+        assert!(
+            fallbacks > 0,
+            "expected remaining small files to fall back once budget is full"
+        );
+        assert_eq!(preread.saturating_add(fallbacks), 20);
+        assert_eq!(par_opens, serial_opens);
+        assert_eq!(searches, total_entries);
+        assert_scans_equivalent(&serial, &par);
+    }
+
+    // Zero budget: all 20 files fall back to DirtyFile with zero pre-reads.
+    {
+        let _guard = PrereadBudgetGuard::set(0);
+        reset_file_open_count();
+        let (par_zero, par_zero_bg) = scan_with_config(&f, &[], 4, 0);
+        let par_zero_opens = file_open_count();
+        assert!(par_zero_bg > 0);
+        assert_eq!(last_scan_preread_files(), 0);
+        assert_eq!(last_scan_preread_fallbacks(), 20);
+        assert_eq!(par_zero_opens, serial_opens);
+        assert_eq!(last_scan_lookup_searches(), total_entries);
+        assert_scans_equivalent(&serial, &par_zero);
+    }
+}
+
+#[test]
+fn worker_preread_vanished_file_and_symlink_emit_unmark_seen_and_release_budget() {
+    use std::collections::{BTreeSet, HashSet};
+    use std::ffi::OsStr;
+    use std::sync::atomic::AtomicUsize;
+
+    let f = setup();
+    let dir = root(&f);
+    write(&f, "vanished.txt", b"temporary-content");
+    let file_meta = meta::EntryMeta::Std(fs::symlink_metadata(dir.join("vanished.txt")).unwrap());
+    fs::remove_file(dir.join("vanished.txt")).unwrap();
+
+    let old_state = WcState::new(0);
+    let input = ScanInput {
+        max_new: 0,
+        include: &[],
+        path_scope: Vec::new(),
+        scope_folded: Vec::new(),
+        old: OldTree::State(&old_state.records),
+        old_state: &old_state,
+        started: 0,
+        symlinks_as_files: false,
+        folding: NameFolding {
+            case: false,
+            normalization: crate::wc::portable::Normalization::None,
+        },
+        skip_paths: BTreeSet::new(),
+        skip_folded: BTreeSet::new(),
+        watch_seen: HashSet::new(),
+        lookup_binary_searches: AtomicUsize::new(0),
+    };
+
+    let queue = WorkQueue::new_with_budget(64 << 20);
+    let mut file_events = Vec::new();
+    let mut file_opens = 0usize;
+    let file_lookup = input.lookup_entry(b"vanished.txt");
+    classify_file(
+        &dir,
+        OsStr::new("vanished.txt"),
+        b"vanished.txt",
+        file_meta,
+        file_lookup,
+        &input,
+        &queue,
+        &mut file_events,
+        &mut file_opens,
+    );
+    assert_eq!(
+        queue.preread_bytes_used(),
+        0,
+        "vanished file must release budget"
+    );
+    assert_eq!(file_opens, 1);
+    assert!(matches!(
+        file_events.as_slice(),
+        [WalkEvent::UnmarkSeen(p)] if p == b"vanished.txt"
+    ));
+
+    #[cfg(unix)]
+    {
+        let link_path = dir.join("vanished_link");
+        std::os::unix::fs::symlink("target.txt", &link_path).unwrap();
+        let link_meta = meta::EntryMeta::Std(fs::symlink_metadata(&link_path).unwrap());
+        fs::remove_file(&link_path).unwrap();
+
+        let mut link_events = Vec::new();
+        let link_lookup = input.lookup_entry(b"vanished_link");
+        classify_symlink(
+            &dir,
+            OsStr::new("vanished_link"),
+            b"vanished_link",
+            link_meta,
+            link_lookup,
+            &input,
+            &queue,
+            &mut link_events,
+        );
+        assert_eq!(
+            queue.preread_bytes_used(),
+            0,
+            "vanished symlink must release budget"
+        );
+        assert!(matches!(
+            link_events.as_slice(),
+            [WalkEvent::UnmarkSeen(p)] if p == b"vanished_link"
+        ));
+    }
 }

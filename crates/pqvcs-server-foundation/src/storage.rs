@@ -13,10 +13,11 @@ use pqvcs_server_error::error::{
 
 mod bounded_read;
 use bounded_read::read_object_bounded_default;
+#[cfg(test)]
+use bounded_read::{read_bounded_object, read_bounded_object_with_scratch};
 #[doc(hidden)]
 pub use bounded_read::{
-    read_bounded_object, read_bounded_object_with_scratch, verify_bounded_object_equals,
-    BoundedReadError, BoundedReadOptions, BoundedReadOutput, OutOfRangePolicy,
+    verify_bounded_object_equals, BoundedReadError, BoundedReadOptions, OutOfRangePolicy,
 };
 
 /// Maximum number of path segments accepted by [`StoragePath`].
@@ -230,7 +231,7 @@ pub trait StorageFs {
     /// When `stop_at_limit` is `true`, reading stops cleanly once `max_bytes`
     /// bytes have been read.
     ///
-    /// The default implementation delegates to [`read_bounded_object`] using
+    /// The default implementation delegates to `read_bounded_object` using
     /// adaptive chunk sizing (`8 KiB` escalating to [`StorageFs::max_read_bytes`])
     /// and `stop_on_short_read = true`.
     fn read_object_bounded(
