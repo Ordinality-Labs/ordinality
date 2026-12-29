@@ -300,6 +300,44 @@ impl OrdHarness {
     }
 }
 
+/// Runs `ord` in-process in `cwd` with per-call thread-local [`EnvGuard`]
+/// overrides (`(key, Some(val) | None)`) and captured stdout/stderr.
+///
+/// Suitable for [`TestDir`]-based tests (such as offline `proof verify`
+/// invocations) that do not require an [`OrdHarness`].
+pub fn run_in_process_with_env<I, S>(
+    cwd: &Path,
+    args: I,
+    extra_env: &[(&str, Option<&OsStr>)],
+) -> Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut guard = pqvcs_cli::test_env::EnvGuard::new();
+    guard.remove("ORD_AGENT_RUN");
+    guard.remove("ORD_AGENT_KEY");
+    for (name, value) in extra_env {
+        match value {
+            Some(v) => guard.set(name, v),
+            None => guard.remove(name),
+        }
+    }
+    let result = pqvcs_cli::run_in_process(cwd, args);
+    drop(guard);
+    in_process_to_output(result)
+}
+
+/// Runs `ord` in-process in `cwd` with captured stdout/stderr and no extra
+/// environment overrides.
+pub fn run_in_process_in<I, S>(cwd: &Path, args: I) -> Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run_in_process_with_env(cwd, args, &[])
+}
+
 /// `path` with symlinks resolved and any Windows verbatim prefix stripped,
 /// falling back to `path` when it cannot be canonicalized.
 fn canonical_path(path: &Path) -> PathBuf {
@@ -756,8 +794,8 @@ pub fn shard_case_count(default_cases: u32, shard: usize, shards: usize, offset:
 
 pub fn workers_from(
     override_var: Option<&OsStr>,
-    nextest_var: Option<&OsStr>,
-    available_parallelism: Option<std::num::NonZeroUsize>,
+    _nextest_var: Option<&OsStr>,
+    _available_parallelism: Option<std::num::NonZeroUsize>,
 ) -> usize {
     if let Some(override_count) = override_var
         .and_then(|raw| raw.to_str())
@@ -766,18 +804,14 @@ pub fn workers_from(
     {
         return override_count;
     }
-    if nextest_var.is_some_and(|value| !value.is_empty()) {
-        return 1;
-    }
-    available_parallelism.map_or(2, |n| n.get().min(2))
+    1
 }
 
 /// Threads [`run_parallel`] and property test worker pools use:
-/// `ORD_TEST_WORKERS` when set (e.g. `2` under `[profile.ci-fault]` matching
-/// `threads-required = 2`, or a caller override), else 1 under `cargo-nextest`
-/// (matching `threads-required = 1` in `[profile.default]` and `[profile.ci]`
-/// so nextest schedules one shard per CPU slot without internal thread
-/// oversubscription), else the machine's parallelism capped at 2.
+/// `ORD_TEST_WORKERS` when set to a positive integer (e.g. `2` under
+/// `[profile.ci-fault]` matching `threads-required = 2`, or a caller override),
+/// else `1` so both `cargo test` and `cargo-nextest` avoid internal thread
+/// oversubscription across concurrent test threads.
 pub fn workers() -> usize {
     workers_from(
         std::env::var_os("ORD_TEST_WORKERS").as_deref(),
