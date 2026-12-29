@@ -14,7 +14,7 @@ use pqvcs_kernel::history::{EntryKind, View};
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
-use crate::wc::portable::Problem;
+use crate::wc::portable::{is_any_repository_alias, Problem};
 use crate::wc::state::{FlatEntries, PathState, WcRecord, WcState, WcStateDelta};
 use crate::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::display::escape;
@@ -381,26 +381,14 @@ pub(super) fn build_watch_seen<'a>(
     watch_seen
 }
 
-/// Whether a directory with listing `names` at `abs` holds a `.ord` or `.git`
-/// entry, using `names` to skip `symlink_metadata` probes on the common path.
-pub(super) fn has_nested_repository(abs: &Path, names: &[DirListingEntry]) -> io::Result<bool> {
-    let mut case_variant_marker = false;
-    for entry in names {
-        let Some(n) = entry.name.as_deref() else {
-            continue;
-        };
-        if n == b".ord" || n == b".git" {
-            return Ok(true);
-        }
-        if n.eq_ignore_ascii_case(b".ord") || n.eq_ignore_ascii_case(b".git") {
-            case_variant_marker = true;
-        }
-    }
-    if case_variant_marker {
-        nested_repository(abs)
-    } else {
-        Ok(false)
-    }
+/// Whether a directory with listing `names` holds a `.ord` or `.git` entry or
+/// any repository-alias spelling (ASCII/Unicode case variants, trailing dots or
+/// spaces, NTFS stream suffixes, Windows 8.3 short names, or HFS+ ignorable-
+/// codepoint aliases), without issuing extra `symlink_metadata` probes.
+pub(super) fn has_nested_repository(_abs: &Path, names: &[DirListingEntry]) -> io::Result<bool> {
+    Ok(names
+        .iter()
+        .any(|entry| entry.name.as_deref().is_some_and(is_any_repository_alias)))
 }
 
 pub(super) fn build_watch_seen_from_state<'a>(
