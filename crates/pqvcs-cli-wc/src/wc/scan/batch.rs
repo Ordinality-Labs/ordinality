@@ -9,9 +9,10 @@ use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::conflict;
-use crate::wc::state::{Entry, PathState, WcFingerprint, WcRecord};
+use crate::wc::state::{Entry, PathState, WcFingerprint, WcRecord, WcRecords};
 
 use super::helpers::{ReusableBufReader, READ_BUF_CAPACITY};
+use super::parallel::{DirResult, WalkEvent};
 use super::Scan;
 
 /// Maximum number of small-file blobs accumulated before flushing via `put_batch`.
@@ -19,6 +20,86 @@ pub(super) const SMALL_BATCH_MAX_FILES: usize = 64;
 
 /// Soft byte cap on encoded small-file blob buffers held in RAM before flushing.
 pub(super) const SMALL_BATCH_MAX_BYTES: usize = 16 << 20;
+
+/// Counts dirty regular files and symlinks (plus total raw file bytes) in a
+/// completed [`DirResult`] tree so [`Scan`] can hint the expected batch size
+/// before staging its first object.
+///
+/// Paths whose size and mtime still match their record are re-read only to
+/// recheck content that is normally already stored, so they are not counted.
+fn count_dirty_candidates(root: &DirResult, records: &WcRecords) -> (u64, u64) {
+    let changed = |rec_idx: Option<usize>, size: u64, mtime: u64| {
+        rec_idx
+            .and_then(|i| records.get_index(i))
+            .is_none_or(|(_, r)| r.size != size || r.mtime_ns != mtime || mtime == 0)
+    };
+    let mut count: u64 = 0;
+    let mut bytes: u64 = 0;
+    let mut stack: Vec<&DirResult> = vec![root];
+    while let Some(dir) = stack.pop() {
+        for event in &dir.events {
+            match event {
+                WalkEvent::Subtree(slot) => {
+                    if let Some(child) = slot.get() {
+                        stack.push(child);
+                    }
+                }
+                WalkEvent::PreReadFile {
+                    size,
+                    mtime,
+                    rec_idx,
+                    ..
+                } if changed(*rec_idx, *size, *mtime) => {
+                    count = count.saturating_add(1);
+                    bytes = bytes.saturating_add(*size);
+                }
+                WalkEvent::PreReadSymlink {
+                    path, size, mtime, ..
+                } if changed(records.index_of(path), *size, *mtime) => {
+                    count = count.saturating_add(1);
+                }
+                WalkEvent::DirtyFile { meta, rec_idx, .. }
+                    if changed(*rec_idx, meta.len(), meta.mtime_ns()) =>
+                {
+                    count = count.saturating_add(1);
+                    bytes = bytes.saturating_add(meta.len());
+                }
+                WalkEvent::DirtySymlink { meta, rec_idx, .. }
+                    if changed(*rec_idx, meta.len(), meta.mtime_ns()) =>
+                {
+                    count = count.saturating_add(1);
+                }
+                WalkEvent::PreReadFile { .. }
+                | WalkEvent::PreReadSymlink { .. }
+                | WalkEvent::DirtyFile { .. }
+                | WalkEvent::DirtySymlink { .. }
+                | WalkEvent::FreshUnchanged { .. }
+                | WalkEvent::FreshFile { .. }
+                | WalkEvent::FreshSymlink { .. }
+                | WalkEvent::MarkSeen(_)
+                | WalkEvent::UnmarkSeen(_)
+                | WalkEvent::Kept(_)
+                | WalkEvent::TooLarge(_, _)
+                | WalkEvent::Warning(_) => {}
+            }
+        }
+    }
+    (count, bytes)
+}
+
+impl Scan<'_> {
+    /// Hints the batch with `root`'s dirty candidates, then replays it.
+    pub(super) fn apply_dir_result_with_size_hint(
+        &mut self,
+        root: DirResult,
+    ) -> Result<(), CliError> {
+        let (count, bytes) = count_dirty_candidates(&root, &self.input.old_state.records);
+        if count > 0 {
+            self.batch.hint_expected_size(count, bytes);
+        }
+        self.apply_dir_result(root)
+    }
+}
 
 /// Metadata needed to record a scanned file once its `ObjectId` is known.
 pub(super) struct FileOutcome<'a> {

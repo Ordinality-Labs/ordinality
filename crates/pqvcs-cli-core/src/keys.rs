@@ -773,11 +773,8 @@ pub fn read_signer(repo: &Repo, id: &KeyId) -> Result<Option<PublicKey>, CliErro
 
 /// Makes sure `.ord/signers/<Key_ID hex>` holds `key` (Requirements 5.9, 7.8).
 ///
-/// An existing file must hold exactly this key's `pqvcs/publickey/v1` bytes;
-/// anything else is a corrupt signer file, and the file is left as it is. When
-/// the file is absent, the bytes are staged in a unique temporary file in
-/// `repo.dir()`, flushed with `sync_all`, closed, renamed atomically into
-/// `signers/<Key_ID hex>`, and `signers/` is flushed before this returns.
+/// Rejects corrupt existing files. When absent, stages in `repo.dir()`,
+/// flushes with `sync_all`, renames into `signers/`, and flushes `signers/`.
 pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> {
     let path = signer_path(repo, &key.key_id());
     let bytes = PublicKeyFile { key: key.clone() }.encode()?;
@@ -787,13 +784,10 @@ pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> 
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(source) => return Err(CliError::io(path, source)),
     }
-
     #[cfg(target_os = "linux")]
     if repo.defer_staging_sync {
-        fs::write(&path, &bytes).map_err(|source| CliError::io(path.as_path(), source))?;
-        return Ok(());
+        return fs::write(&path, &bytes).map_err(|source| CliError::io(path.as_path(), source));
     }
-
     atomic_publish_file(
         &path,
         &bytes,
@@ -803,10 +797,7 @@ pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> 
             .with_sync_parent_dir(false),
     )
     .map_err(|err| CliError::io(err.path, err.source))?;
-    match path.parent() {
-        Some(dir) => flush_dir(dir),
-        None => Ok(()),
-    }
+    path.parent().map_or(Ok(()), flush_dir)
 }
 
 /// Publishes run `run`'s Delegation (Requirements 5.9, 13.2): first the

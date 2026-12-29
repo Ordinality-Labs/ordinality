@@ -37,17 +37,10 @@ def _is_placeholder_url(
 
 
 def check_pulumi_esc_spannercg_repo(
-    repo_root: str | os.PathLike[str],
-    *,
-    esc_rel_path: str | os.PathLike[str],
-    spannercg_re: Any,
-    canonical_repo: str,
-    retired_repos: frozenset[str],
-    spannercg_api_url_re: Any = None,
-    stitch_api_key_re: Any = None,
-    placeholder_url_hosts: frozenset[str] = frozenset(),
-    placeholder_url_suffixes: tuple[str, ...] = (),
-    placeholder_api_keys: frozenset[str] = frozenset(),
+    repo_root: str | os.PathLike[str], *, esc_rel_path: str | os.PathLike[str], spannercg_re: Any,
+    canonical_repo: str, retired_repos: frozenset[str], spannercg_api_url_re: Any = None,
+    stitch_api_key_re: Any = None, placeholder_url_hosts: frozenset[str] = frozenset(),
+    placeholder_url_suffixes: tuple[str, ...] = (), placeholder_api_keys: frozenset[str] = frozenset(),
     warnings: list[str] | None = None,
 ) -> list[str]:
     """Validate `SPANNERCG_REPO_ID` and detect placeholder credentials in `infra/pulumi/esc/ordinality-dev.yaml`."""
@@ -103,13 +96,8 @@ def check_pulumi_esc_spannercg_repo(
 
 
 def validate_spannercg_block(
-    spannercg: Any,
-    *,
-    expected_commit_sha: str | None = None,
-    forbidden_keys: frozenset[str],
-    canonical_repo: str,
-    retired_repos: frozenset[str],
-    unhealthy_statuses: frozenset[str],
+    spannercg: Any, *, expected_commit_sha: str | None = None, forbidden_keys: frozenset[str],
+    canonical_repo: str, retired_repos: frozenset[str], unhealthy_statuses: frozenset[str],
     ready_statuses: frozenset[str],
 ) -> list[str]:
     """Validate the `spannercg` status block in a snapshot payload."""
@@ -138,14 +126,15 @@ def validate_spannercg_block(
             errors.append(
                 f"spannercg.status reports non-ready indexing state {status!r}; expected a ready state such as 'ready'"
             )
-    if expected_commit_sha and "commit_sha" in spannercg and spannercg["commit_sha"] is not None:
-        actual_sha = spannercg["commit_sha"]
-        if not isinstance(actual_sha, str) or not actual_sha.strip():
-            errors.append("spannercg.commit_sha must be a non-empty string when present")
-        elif actual_sha.strip().lower() != expected_commit_sha.strip().lower():
-            errors.append(
-                f"spannercg.commit_sha mismatch (stale index): expected {expected_commit_sha.strip()!r}, got {actual_sha.strip()!r}"
-            )
+    for sha_field in ("commit_sha", "indexed_commit_sha"):
+        if sha_field in spannercg:
+            actual_sha = spannercg[sha_field]
+            if not isinstance(actual_sha, str) or not actual_sha.strip():
+                errors.append(f"spannercg.{sha_field} must be a non-empty string when present")
+            elif expected_commit_sha and actual_sha.strip().lower() != expected_commit_sha.strip().lower():
+                errors.append(
+                    f"spannercg.{sha_field} mismatch (stale index): expected {expected_commit_sha.strip()!r}, got {actual_sha.strip()!r}"
+                )
     stats = spannercg.get("stats")
     sources = (spannercg, stats) if isinstance(stats, dict) else (spannercg,)
     has_metric = any(
@@ -174,6 +163,24 @@ def validate_spannercg_block(
         errors.append(
             "spannercg.references_resolved_pct must be a number greater than 0 and at most 100"
         )
+    for pct_field in ("compiler_verified_pct", "scip_coverage_pct"):
+        if pct_field in spannercg and spannercg[pct_field] is not None:
+            pct_val = spannercg[pct_field]
+            if not (
+                isinstance(pct_val, (int, float))
+                and not isinstance(pct_val, bool)
+                and math.isfinite(pct_val)
+                and 0 <= pct_val <= 100
+            ):
+                errors.append(f"spannercg.{pct_field} must be a number between 0 and 100 when present")
+    if "unresolved_refs" in spannercg and spannercg["unresolved_refs"] is not None:
+        unres = spannercg["unresolved_refs"]
+        if not (isinstance(unres, int) and not isinstance(unres, bool) and unres >= 0):
+            errors.append("spannercg.unresolved_refs must be a non-negative integer when present")
+    if "top_unresolved_refs" in spannercg and spannercg["top_unresolved_refs"] is not None:
+        top_unres = spannercg["top_unresolved_refs"]
+        if not isinstance(top_unres, list):
+            errors.append("spannercg.top_unresolved_refs must be a list when present")
     return errors
 
 
@@ -390,46 +397,43 @@ def _expand_braces(pattern: str, *, rx_fn: Callable[[str], Any], max_results: in
 
 
 def _is_repo_path_token(
-    token: str, repo_root: str, *, repo_path_roots: frozenset[str]
+    token: str, repo_root: str, *, repo_path_roots: frozenset[str], isdir_cache: dict[str, bool] | None = None
 ) -> bool:
-    if not token or any(ch.isspace() for ch in token):
-        return False
-    if any(ch in token for ch in ("<", ">", ":", "=")):
-        return False
-    if token.startswith(("http://", "https://", "mailto:", "/", "-", "~", "#")):
+    if "/" not in token or token[0] in "/-~#" or "<" in token or ">" in token or ":" in token or "=" in token or len(token.split()) != 1:
         return False
     normalized = token[2:] if token.startswith("./") else token
-    if "/" not in normalized:
+    slash = normalized.find("/")
+    if slash <= 0:
         return False
-    first_segment = normalized.split("/", 1)[0]
-    if not first_segment or first_segment in (".", ".."):
+    first = normalized[:slash]
+    if first in (".", ".."):
         return False
-    return first_segment in repo_path_roots or os.path.isdir(os.path.join(repo_root, first_segment))
+    if first in repo_path_roots:
+        return True
+    target = os.path.join(repo_root, first)
+    if isdir_cache is None:
+        return os.path.isdir(target)
+    if target not in isdir_cache:
+        isdir_cache[target] = os.path.isdir(target)
+    return isdir_cache[target]
 
 
 def _check_context_doc_paths(
-    repo_root: str,
-    *,
-    workspace_crates: list[str],
-    rx_fn: Callable[[str], Any],
-    repo_path_roots: frozenset[str],
+    repo_root: str, *, workspace_crates: list[str], rx_fn: Callable[[str], Any], repo_path_roots: frozenset[str]
 ) -> list[str]:
     """Check relative Markdown links, backticked repo paths, and crate tokens in `docs/agent-context/*.md`."""
     errors: list[str] = []
     context_dir = os.path.join(repo_root, "docs", "agent-context")
     if not os.path.isdir(context_dir):
         return errors
-
     crate_set = set(workspace_crates)
     md_link_re, inline_code_re, crate_token_re = rx_fn("md_link"), rx_fn("inline_code"), rx_fn("crate_token")
-
+    exists_cache, isdir_cache, link_cache, glob_cache = {}, {}, {}, {}
+    glob_mod = fnmatch_mod = None
     with os.scandir(context_dir) as entries:
-        md_entries = sorted(
-            (e.name, e.path) for e in entries if e.name.endswith(".md") and e.is_file()
-        )
+        md_entries = sorted((e.name, e.path) for e in entries if e.name.endswith(".md") and e.is_file())
     for md_name, md_path in md_entries:
-        rel_md = f"docs/agent-context/{md_name}"
-        in_fence = False
+        rel_md, in_fence = f"docs/agent-context/{md_name}", False
         with open(md_path, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
         for line_no, line in enumerate(lines, start=1):
@@ -438,37 +442,56 @@ def _check_context_doc_paths(
                 continue
             if in_fence:
                 continue
-            for match in md_link_re.finditer(line):
-                raw_target = match.group(1).strip()
-                if not raw_target:
-                    continue
-                target = raw_target.split()[0].strip("<>")
-                if target.startswith(("http://", "https://", "mailto:", "#")):
-                    continue
-                target_path = target.split("#", 1)[0].split("?", 1)[0]
-                if target_path and not os.path.exists(os.path.realpath(os.path.join(context_dir, target_path))):
-                    errors.append(f"{rel_md}:{line_no}: broken relative link '{raw_target}' (target does not exist)")
+            if "](" in line:
+                for match in md_link_re.finditer(line):
+                    raw_target = match.group(1).strip()
+                    if not raw_target:
+                        continue
+                    target = raw_target.split()[0].strip("<>")
+                    if target.startswith(("http://", "https://", "mailto:", "#")):
+                        continue
+                    target_path = target.split("#", 1)[0].split("?", 1)[0]
+                    if target_path:
+                        if target_path not in link_cache:
+                            link_cache[target_path] = os.path.exists(os.path.realpath(os.path.join(context_dir, target_path)))
+                        if not link_cache[target_path]:
+                            errors.append(f"{rel_md}:{line_no}: broken relative link '{raw_target}' (target does not exist)")
+            if "`" not in line:
+                continue
             for match in inline_code_re.finditer(line):
                 token = match.group(1).strip()
-                if _is_repo_path_token(token, repo_root, repo_path_roots=repo_path_roots):
+                if _is_repo_path_token(token, repo_root, repo_path_roots=repo_path_roots, isdir_cache=isdir_cache):
                     normalized = token[2:] if token.startswith("./") else token
-                    for candidate in _expand_braces(normalized, rx_fn=rx_fn):
+                    for candidate in (_expand_braces(normalized, rx_fn=rx_fn) if "{" in normalized else (normalized,)):
                         if "*" in candidate or "?" in candidate:
-                            import glob
-
-                            if next(glob.iglob(os.path.join(repo_root, candidate), recursive=True), None) is None:
+                            if candidate not in glob_cache:
+                                if candidate.endswith("/*") and "*" not in candidate[:-2] and "?" not in candidate[:-2]:
+                                    parent = os.path.join(repo_root, candidate[:-2])
+                                    try:
+                                        with os.scandir(parent) as entries:
+                                            glob_cache[candidate] = any(not e.name.startswith(".") for e in entries)
+                                    except OSError:
+                                        glob_cache[candidate] = False
+                                else:
+                                    if glob_mod is None:
+                                        import glob as glob_mod
+                                    glob_cache[candidate] = next(glob_mod.iglob(os.path.join(repo_root, candidate), recursive=True), None) is not None
+                            if not glob_cache[candidate]:
                                 errors.append(f"{rel_md}:{line_no}: broken path pattern '{candidate}' (no matching files or directories)")
                         else:
                             target = os.path.join(repo_root, candidate.rstrip("/"))
-                            if not (os.path.isdir(target) if candidate.endswith("/") else os.path.exists(target)):
+                            cache, probe = (isdir_cache, os.path.isdir) if candidate.endswith("/") else (exists_cache, os.path.exists)
+                            if target not in cache:
+                                cache[target] = probe(target)
+                            if not cache[target]:
                                 errors.append(f"{rel_md}:{line_no}: missing repository path '{candidate}'")
                     continue
-                if crate_token_re.match(token):
+                if token.startswith("pqvcs-") and crate_token_re.match(token):
                     candidate = token.rstrip("/")
                     if "*" in candidate or "?" in candidate:
-                        import fnmatch
-
-                        if not any(fnmatch.fnmatchcase(crate, candidate) for crate in workspace_crates):
+                        if fnmatch_mod is None:
+                            import fnmatch as fnmatch_mod
+                        if not any(fnmatch_mod.fnmatchcase(crate, candidate) for crate in workspace_crates):
                             errors.append(f"{rel_md}:{line_no}: unknown workspace crate pattern '{candidate}' (matches no workspace crates)")
                     elif candidate not in crate_set:
                         errors.append(f"{rel_md}:{line_no}: unknown workspace crate '{candidate}'")
@@ -478,15 +501,14 @@ def _check_context_doc_paths(
 def _extract_at_includes(path: str, *, rx_fn: Callable[[str], Any]) -> list[tuple[int, str]]:
     """Extract normalized `@`-include targets outside fenced and inline code."""
     inline_code_re, at_include_re = rx_fn("inline_code"), rx_fn("at_include")
-    includes: list[tuple[int, str]] = []
-    in_fence = False
+    includes, in_fence = [], False
     with open(path, encoding="utf-8") as fh:
         lines = fh.read().splitlines()
     for line_no, line in enumerate(lines, start=1):
         if line.lstrip().startswith("```"):
             in_fence = not in_fence
             continue
-        if in_fence:
+        if in_fence or "@" not in line:
             continue
         for match in at_include_re.finditer(inline_code_re.sub("", line)):
             raw_target = match.group(1)
@@ -516,15 +538,10 @@ def _check_duplicate_agent_includes(repo_root: str, *, rx_fn: Callable[[str], An
 
 
 def check_context_doc_drift(
-    repo_root: str | os.PathLike[str],
-    expected_hashes: dict[str, dict[str, Any]] | None = None,
-    *,
-    workspace_crates: list[str] | None = None,
-    actual_hashes: dict[str, dict[str, Any]] | None = None,
-    parse_crates_fn: Callable[[Any], list[str]],
-    parse_sidecars_fn: Callable[[Any], list[str]] | None = None,
-    collect_doc_hashes_fn: Callable[[Any], dict[str, dict[str, Any]]],
-    rx_fn: Callable[[str], Any],
+    repo_root: str | os.PathLike[str], expected_hashes: dict[str, dict[str, Any]] | None = None, *,
+    workspace_crates: list[str] | None = None, actual_hashes: dict[str, dict[str, Any]] | None = None,
+    parse_crates_fn: Callable[[Any], list[str]], parse_sidecars_fn: Callable[[Any], list[str]] | None = None,
+    collect_doc_hashes_fn: Callable[[Any], dict[str, dict[str, Any]]], rx_fn: Callable[[str], Any],
     repo_path_roots: frozenset[str],
 ) -> list[str]:
     """Verify `docs/agent-context/architecture.md` crate/sidecar coverage, doc links/paths, and hashes."""
@@ -538,31 +555,20 @@ def check_context_doc_drift(
         errors.append("missing docs/agent-context/architecture.md")
     else:
         doc_crates = parse_architecture_doc_crates(arch_doc, rx_fn=rx_fn)
-        missing = sorted(set(workspace_crates) - set(doc_crates))
-        extra = sorted(set(doc_crates) - set(workspace_crates))
+        missing, extra = sorted(set(workspace_crates) - set(doc_crates)), sorted(set(doc_crates) - set(workspace_crates))
         if missing:
             errors.append("docs/agent-context/architecture.md is missing workspace crates: " + ", ".join(missing))
         if extra:
             errors.append("docs/agent-context/architecture.md lists unknown crates not in Cargo.toml: " + ", ".join(extra))
         if parse_sidecars_fn is not None:
             doc_sidecars = parse_architecture_doc_sidecars(arch_doc, rx_fn=rx_fn)
-            missing_sidecars = sorted(set(workspace_sidecars) - set(doc_sidecars))
-            extra_sidecars = sorted(set(doc_sidecars) - set(workspace_sidecars))
-            if missing_sidecars:
-                errors.append(
-                    "docs/agent-context/architecture.md is missing standalone sidecars under ## Sidecars: "
-                    + ", ".join(missing_sidecars)
-                )
-            if extra_sidecars:
-                errors.append(
-                    "docs/agent-context/architecture.md lists unknown sidecars not in sidecars/*/Cargo.toml: "
-                    + ", ".join(extra_sidecars)
-                )
-    errors.extend(
-        _check_context_doc_paths(
-            root, workspace_crates=workspace_crates, rx_fn=rx_fn, repo_path_roots=repo_path_roots
-        )
-    )
+            missing_sc = sorted(set(workspace_sidecars) - set(doc_sidecars))
+            extra_sc = sorted(set(doc_sidecars) - set(workspace_sidecars))
+            if missing_sc:
+                errors.append("docs/agent-context/architecture.md is missing standalone sidecars under ## Sidecars: " + ", ".join(missing_sc))
+            if extra_sc:
+                errors.append("docs/agent-context/architecture.md lists unknown sidecars not in sidecars/*/Cargo.toml: " + ", ".join(extra_sc))
+    errors.extend(_check_context_doc_paths(root, workspace_crates=workspace_crates, rx_fn=rx_fn, repo_path_roots=repo_path_roots))
     errors.extend(_check_duplicate_agent_includes(root, rx_fn=rx_fn))
     if actual_hashes is None:
         actual_hashes = collect_doc_hashes_fn(root)
@@ -743,31 +749,45 @@ def _finish_ord_json(proc: Any, subcommand: str) -> dict[str, Any]:
     return parsed
 
 
-def collect_ord_cli(
-    repo_root: str | os.PathLike[str],
-    ord_bin: str | None = None,
-    *,
-    resolve_ord_fn: Callable[[Any, str | None], str | None],
-    cleanup_procs_fn: Callable[..., None],
-) -> dict[str, Any]:
+def start_ord_cli(
+    repo_root: str | os.PathLike[str], ord_bin: str | None = None, *,
+    resolve_ord_fn: Callable[[Any, str | None], str | None], cleanup_procs_fn: Callable[..., None],
+) -> tuple[str | None, Any, Any]:
     root = os.fspath(repo_root)
     binary = resolve_ord_fn(root, ord_bin)
     if binary is None:
-        return {"available": False, "binary": None, "version": None, "status": None}
-    version_proc, status_proc = _start_ord_json(binary, root, "version"), None
+        return None, None, None
+    version_proc = _start_ord_json(binary, root, "version")
     try:
         status_proc = _start_ord_json(binary, root, "status")
+    except BaseException:
+        cleanup_procs_fn(version_proc)
+        raise
+    return binary, version_proc, status_proc
+
+
+def finish_ord_cli(
+    repo_root: str | os.PathLike[str], binary: str | None, version_proc: Any, status_proc: Any, *,
+    cleanup_procs_fn: Callable[..., None],
+) -> dict[str, Any]:
+    if binary is None:
+        return {"available": False, "binary": None, "version": None, "status": None}
+    try:
         version_env, status_env = _finish_ord_json(version_proc, "version"), _finish_ord_json(status_proc, "status")
     finally:
         cleanup_procs_fn(version_proc, status_proc)
-    resolved_bin = os.path.realpath(binary)
-    resolved_root = os.path.realpath(root)
+    resolved_bin, resolved_root = os.path.realpath(binary), os.path.realpath(os.fspath(repo_root))
     try:
         inside = os.path.commonpath([resolved_bin, resolved_root]) == resolved_root
     except ValueError:
         inside = False
-    if inside and resolved_bin != resolved_root:
-        rel_binary = os.path.relpath(resolved_bin, resolved_root).replace("\\", "/")
-    else:
-        rel_binary = os.path.basename(binary)
+    rel_binary = os.path.relpath(resolved_bin, resolved_root).replace("\\", "/") if inside and resolved_bin != resolved_root else os.path.basename(binary)
     return {"available": True, "binary": rel_binary, "version": version_env, "status": status_env}
+
+
+def collect_ord_cli(
+    repo_root: str | os.PathLike[str], ord_bin: str | None = None, *,
+    resolve_ord_fn: Callable[[Any, str | None], str | None], cleanup_procs_fn: Callable[..., None],
+) -> dict[str, Any]:
+    binary, version_proc, status_proc = start_ord_cli(repo_root, ord_bin, resolve_ord_fn=resolve_ord_fn, cleanup_procs_fn=cleanup_procs_fn)
+    return finish_ord_cli(repo_root, binary, version_proc, status_proc, cleanup_procs_fn=cleanup_procs_fn)

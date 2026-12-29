@@ -149,17 +149,11 @@ impl StagedSaveExport {
     /// Flushes `batch`, staged Git loose objects, and `.ord/git/export-pending`
     /// when `RefStorage::Files` is active.
     ///
-    /// On Linux same-mount batches at or above `LINUX_SYNCFS_THRESHOLD`, stages
-    /// `.ord/git/export-pending` to a sibling temporary file before Barrier 1,
-    /// runs Phase 1 `syncfs(2)` before renaming any staged Ordinality or Git
-    /// loose object, runs Phase 2 `syncfs(2)` to persist loose object directory
-    /// entries, and then renames `.ord/git/export-pending` into place and
-    /// flushes `.ord/git` with `flush_dir`. Below the threshold, on non-Linux
-    /// targets, on cross-mount repositories, or when `syncfs(2)` falls back,
-    /// drops any staged temporary marker, writes the marker with
-    /// `WriteDurability::FULL`, and sets `defer_barrier = false` so subsequent
-    /// pre-oplog steps use full per-step durability while preserving pre-oplog
-    /// Git rollback parity.
+    /// On Linux same-mount batches `>= LINUX_SYNCFS_THRESHOLD`, stages
+    /// `.ord/git/export-pending` before Barrier 1, runs two-phase `syncfs(2)`,
+    /// then renames the marker and flushes `.ord/git`. Otherwise drops any
+    /// staged marker, writes it with `WriteDurability::FULL`, and clears
+    /// `defer_barrier` so pre-oplog steps use full per-step durability.
     pub fn flush_with_batch_and_marker(
         &mut self,
         repo: &Repo,
@@ -170,11 +164,9 @@ impl StagedSaveExport {
         let files_ref_storage = matches!(self.cfg.ref_storage, RefStorage::Files);
         let write_marker_in_barrier = self.defer_barrier && files_ref_storage;
         #[cfg(target_os = "linux")]
-        let mut staged_marker = if write_marker_in_barrier {
-            Some(StagedExportMarker::stage(repo, &self.marker)?)
-        } else {
-            None
-        };
+        let mut staged_marker = write_marker_in_barrier
+            .then(|| StagedExportMarker::stage(repo, &self.marker))
+            .transpose()?;
         let used_syncfs = super::super::export::batch::flush_export_batch_and_writer_with_hook(
             repo,
             &self.git,
@@ -297,8 +289,7 @@ impl StagedSaveExport {
         self.marker_durable
     }
 
-    /// Returns whether Git ref, `HEAD`, and index durability barriers were
-    /// deferred to the coalesced oplog `syncfs(2)` barrier.
+    /// Returns whether ref/HEAD/index barriers are deferred to coalesced `syncfs(2)`.
     pub fn defer_barrier(&self) -> bool {
         self.defer_barrier
     }
@@ -431,6 +422,7 @@ impl StagedSaveExport {
             &self.mapping,
             &self.report.observed,
             &self.updates,
+            &self.report.peeled_targets,
             planned_ws_head,
             apply_outcome == ApplyRefsOutcome::Atomic && !pending,
         )?;
@@ -649,6 +641,7 @@ impl StagedSaveExport {
             &self.mapping,
             &self.report.observed,
             &self.updates,
+            &self.report.peeled_targets,
             planned_ws_head,
             apply_outcome == ApplyRefsOutcome::Atomic && !pending,
         )?;
@@ -706,17 +699,19 @@ impl StagedSaveExport {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_actual_state(
     git: &Git,
     cfg: &GitConfig,
     mapping: &Mapping,
     observed: &GitState,
     updates: &[RefUpdate],
+    peeled_targets: &BTreeMap<Vec<u8>, GitId>,
     planned_ws_head: &HeadState,
     can_derive: bool,
 ) -> Result<(GitState, bool), CliError> {
     if can_derive {
-        let derived = derive_post_export_state(observed, updates, planned_ws_head);
+        let derived = derive_post_export_state(observed, updates, peeled_targets, planned_ws_head);
         let (current_head, current_commit) = refs::read_head_and_commit(git.git_dir(), cfg, git)?;
         if current_head == *planned_ws_head && current_commit.as_ref() == derived.head_commit() {
             return Ok((derived, true));
@@ -811,7 +806,7 @@ pub fn try_stage_save_export(
     }
 
     let updates = copy_updates(&report.updates);
-    let planned_ref_map = planned_refs(&report.observed, &updates);
+    let planned_ref_map = planned_refs(&report.observed, &updates, &report.peeled_targets);
     let head = match &report.head {
         Some(target) => {
             let head_ref_ready = match target {

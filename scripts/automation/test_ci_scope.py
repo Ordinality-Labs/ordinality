@@ -644,7 +644,6 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ("scripts/rust_lexer.py", "false", "false", "true", "false"),
             ("scripts/privacy-guard.py", "false", "false", "true", "false"),
             ("scripts/prune-gha-target-caches.py", "false", "false", "true", "true"),
-            ("scripts/update-third-party-notice.py", "false", "false", "false", "false"),
         )
         for path, expected_deps, expected_pins, expected_automation, expected_cache_pruning in excluded_cases:
             with self.subTest(path=path):
@@ -679,6 +678,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
 
     def test_classify_stdin_os_scoped_scripts_and_mixed_diffs(self) -> None:
         linux_only_paths = (
+            (".cargo/linux-x86_64-linker.sh", "true", "false"),
             ("scripts/check.sh", "true", "false"),
             ("scripts/cargo-env.sh", "true", "false"),
         )
@@ -752,7 +752,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             },
         )
 
-        # Unknown files fail open to both OSes.
+        # Unknown files fail open to both OSes and trigger automation contract checks.
         self.assertEqual(
             self.run_classify_stdin("scripts/unclassified-new-helper.sh\n", mode="check"),
             {
@@ -762,7 +762,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
-                "automation": "false",
+                "automation": "true",
                 "m8_lab": "false",
                 "cache_pruning": "false",
                 "sign_action": "false",
@@ -794,30 +794,27 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "scripts/m5-demo-contract.sh", "scripts/m5-handoff.ps1", "scripts/m6-local-baseline.sh",
             "scripts/m7-qualify.py", "scripts/m7_incident_contract.py", "scripts/m8_matrix.py",
             "scripts/qualify_common.py", "scripts/experiment-2.sh", "scripts/experiment-2/selftest.sh",
-            "scripts/evidence-gate.sh", "scripts/final-unresolved-items-register.ps1",
-            "scripts/independent-acceptance.sh",
-            "scripts/public-release-gate.sh", "scripts/repro-record.ps1",
-            "scripts/update-third-party-notice.py", "scripts/verifier-admission-checkpoint.sh",
+            "scripts/evidence-gate.sh", "scripts/final-unresolved-items-register.ps1", "scripts/independent-acceptance.sh",
+            "scripts/public-release-gate.sh", "scripts/repro-record.ps1", "scripts/verifier-admission-checkpoint.sh",
             ".github/dependabot.yml", ".github/hooks/entire.json", ".gitleaks.toml", ".gitattributes",
-            "examples/ci/sign-release.yml", "examples/ci/verify-proofs.yml",
-            "examples/parallel-agents-demo/README.md", "examples/parallel-agents-demo/run.sh",
-            "examples/parallel-agents-demo/starter/src/lib.rs",
+            "examples/ci/sign-release.yml", "examples/ci/verify-proofs.yml", "examples/parallel-agents-demo/README.md",
+            "examples/parallel-agents-demo/run.sh", "examples/parallel-agents-demo/starter/src/lib.rs",
             "actions/compare-repro-records/action.yml", "actions/sign/action.yml", "actions/sign/run.sh",
-            "actions/verify-proof/action.yml", "actions/verify-proof/run.sh",
-            "actions/fetch-preview-binary.sh",
-            "deploy/appliance/.env.example", "deploy/appliance/Dockerfile",
-            "deploy/appliance/README.md", "deploy/appliance/docker-compose.yml",
-            "packaging/homebrew/ordinality.rb.tmpl",
-            "pyproject.toml",
-            "scripts/__init__.py", "scripts/automation/release_workflow_test_support.py",
-            "scripts/render-homebrew-formula.py",
-            "scripts/fetch-release-binary.sh", "scripts/automation/test_preview_release.py",
-            "scripts/automation/test_release_distribution.py",
+            "actions/verify-proof/action.yml", "actions/verify-proof/run.sh", "actions/fetch-preview-binary.sh",
+            "deploy/appliance/.env.example", "deploy/appliance/Dockerfile", "deploy/appliance/README.md",
+            "deploy/appliance/docker-compose.yml", "packaging/homebrew/ordinality.rb.tmpl", "pyproject.toml",
+            "scripts/__init__.py", "scripts/automation/release_workflow_test_support.py", "scripts/render-homebrew-formula.py",
+            "scripts/fetch-release-binary.sh", "scripts/automation/test_preview_release.py", "scripts/automation/test_release_distribution.py",
         )
         for path in excluded_non_rust_paths:
             with self.subTest(excluded_non_rust_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual((out["rust"], out["linux_rust"], out["windows_rust"], out["macos_rust"], out["deps"]), ("false", "false", "false", "false", "false"))
+
+        for path, exp_static, exp_auto in (("NOTICE", "false", "false"), ("scripts/update-third-party-notice.py", "true", "true"), ("scripts/update_third_party_notice.py", "true", "true")):
+            with self.subTest(notice_static_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual((out["linux_rust_static"], out["static_scripts"], out["automation"], out["rust"], out["linux_rust"], out["windows_rust"], out["macos_rust"], out["deps"]), ("true", exp_static, exp_auto, "false", "false", "false", "false", "false"))
 
         for policy_path in ("deny.toml", "supply-chain/approved-graph.toml"):
             with self.subTest(policy_path=policy_path):

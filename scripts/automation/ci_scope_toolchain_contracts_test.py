@@ -29,6 +29,7 @@ class CiScopeToolchainContractsMixin:
             "windows_sentry_sidecar",
             "macos_build",
             "macos_clippy",
+            "macos_pr_core_build",
             "macos_secondary",
         )
         for job_name in compile_jobs:
@@ -144,6 +145,7 @@ class CiScopeToolchainContractsMixin:
             "windows_secondary_fault_shard",
             "windows_secondary_no_default_shard",
             "windows_pr_core_shard",
+            "macos_pr_core_shard",
             "macos_shard",
         ):
             with self.subTest(job=job_name):
@@ -281,7 +283,7 @@ class CiScopeToolchainContractsMixin:
         except ModuleNotFoundError:
             import run_tests
 
-        for path in (".ignore", ".spannercgignore"):
+        for path in (".ignore", ".spannercgignore", "spannercg.json"):
             with self.subTest(path=path):
                 for mode in ("check", "codeql"):
                     parsed = self.run_classify_stdin(

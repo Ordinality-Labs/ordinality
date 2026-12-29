@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    config, detect_interference, empty_marker, fault, interrupt_export_at, op_type, record,
+    split_df_swap_deletions, store, BTreeMap, Change, ChangeId, Git, GitId, GitState,
+    GitSyncRecord, HeadState, ObjectFormat, ObjectId, RefUpdate, Scratch, Tree, View,
+};
 
 #[test]
 fn split_df_swap_deletions_splits_folded_renames_and_df_swaps_only_on_ignorecase_files() {
@@ -218,6 +222,7 @@ fn recovery_does_not_flag_unborn_head_after_prerequisite_delete_as_interference(
         head_commit: None,
         refs: BTreeMap::new(),
         raw_tag_oids: BTreeMap::new(),
+        skipped_non_commit_tags: Vec::new(),
     };
     let interference = detect_interference(&current, None, &marker, &planned);
     assert!(interference.refs.is_empty(), "{:?}", interference.refs);

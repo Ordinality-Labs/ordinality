@@ -60,6 +60,8 @@ fn run_log(dir: &std::path::Path, show_signature: bool, json: bool) -> String {
         stat: false,
         name_status: false,
         patch: false,
+        no_patch: false,
+        line_ranges: vec![],
         reverse: false,
         follow: false,
         find_renames: None,

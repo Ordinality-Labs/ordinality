@@ -338,7 +338,7 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(export_count, 15)
+        self.assertEqual(export_count, 16)
         target_cached_jobs = {
             "linux_build": ("Restore target cache", "target_cache"),
             "linux_secondary": ("Restore target cache", "target_cache"),
@@ -353,13 +353,13 @@ cat "{caches_file.as_posix()}"
             "windows_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
             "windows_pr_core_build": ("Restore target cache", "target_cache"),
             "macos_build": ("Restore target cache", "target_cache"),
+            "macos_pr_core_build": ("Restore target cache", "target_cache"),
             "macos_secondary": ("Restore target cache", "target_cache"),
         }
         for job_name, (restore_name, cache_id) in target_cached_jobs.items():
             job_match = re.search(
                 rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                text,
-                flags=re.MULTILINE | re.DOTALL,
+                text, flags=re.MULTILINE | re.DOTALL,
             )
             self.assertIsNotNone(job_match, f"missing job {job_name}")
             assert job_match is not None

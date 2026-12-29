@@ -848,14 +848,11 @@ fn save_with_terminal_and_input(
         });
     }
     let mut wc_state_persisted = false;
-    let force_syncfs = prepared_export.is_some()
-        && staged_export
-            .as_ref()
-            .is_some_and(|staged| staged.defer_barrier());
-    let checkpoint = if prepared_export.is_none() && staged_export.is_some() {
-        CheckpointPolicy::Defer
-    } else {
-        CheckpointPolicy::Write
+    let defer = staged_export.as_ref().is_some_and(|s| s.defer_barrier());
+    let force_syncfs = prepared_export.is_some() && defer;
+    let checkpoint = match (prepared_export.is_none(), staged_export.is_some()) {
+        (true, true) => CheckpointPolicy::Defer,
+        _ => CheckpointPolicy::Write,
     };
     let mut pre_sync = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
@@ -981,18 +978,12 @@ fn save_with_terminal_and_input(
     Ok(())
 }
 
-mod commit;
-use commit::stage_save_objects_with_trees_in_batch;
-pub(crate) use commit::stage_saved_revision_in_batch;
-pub use commit::{
-    record_save_commit, record_saved_revision, stage_save_objects_in_batch, RecordedSave,
-};
-
-mod branch;
-pub use branch::{attached_sync_point_branch, branch_to_move, SyncPointBranch};
-
+use pqvcs_cli_engine::commands::save_helpers::stage_save_objects_with_trees_in_batch;
+pub(crate) use pqvcs_cli_engine::commands::save_helpers::stage_saved_revision_in_batch;
 pub use pqvcs_cli_engine::commands::save_helpers::{
-    id_prefix, print_snapshot_warnings, write_stdout,
+    attached_sync_point_branch, branch_to_move, id_prefix, print_snapshot_warnings,
+    record_save_commit, record_saved_revision, stage_save_objects_in_batch, write_stdout,
+    RecordedSave, SyncPointBranch,
 };
 
 #[cfg(test)]

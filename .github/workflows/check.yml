@@ -26,6 +26,65 @@ concurrency:
   group: check-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Shared Apple Silicon macOS package list: all 36 Cargo.toml default-members
+  # plus pqvcs-test-git-shim (helper binaries required by CLI archive shards).
+  MACOS_TESTED_PACKAGES: >-
+    -p pqvcs-path-guard
+    -p pqvcs-kernel
+    -p pqvcs-kernel-store
+    -p pqvcs-sign
+    -p pqvcs-cli-core
+    -p pqvcs-cli-bridge-api
+    -p pqvcs-cli-wc
+    -p pqvcs-cli-git
+    -p pqvcs-cli-runtime
+    -p pqvcs-cli-hosted
+    -p pqvcs-cli-engine
+    -p pqvcs-cli-proof
+    -p pqvcs-cli-rehearse
+    -p pqvcs-cli-agent
+    -p pqvcs-cli-inspect
+    -p pqvcs-cli-mutate
+    -p pqvcs-cli
+    -p pqvcs-hosted-client
+    -p pqvcs-platform-signers
+    -p pqvcs-keystore
+    -p pqvcs-server-error
+    -p pqvcs-wire
+    -p pqvcs-wire-proofs
+    -p pqvcs-proof-verifier
+    -p pqvcs-server-foundation
+    -p pqvcs-server-hosted-ops
+    -p pqvcs-server-hosted-runtime
+    -p pqvcs-server-identity
+    -p pqvcs-server-ops-core
+    -p pqvcs-server-proofs-change
+    -p pqvcs-server-proofs-core
+    -p pqvcs-server-proofs-custody
+    -p pqvcs-server-proofs-witness
+    -p pqvcs-hosted-store
+    -p pqvcs-hosted-net
+    -p pqvcs-hosted-service
+    -p pqvcs-test-git-shim
+  # Core package subset executed on standard non-full-ci pull requests.
+  MACOS_PR_CORE_PACKAGES: >-
+    -p pqvcs-path-guard
+    -p pqvcs-kernel
+    -p pqvcs-kernel-store
+    -p pqvcs-keystore
+    -p pqvcs-sign
+    -p pqvcs-cli-core
+    -p pqvcs-cli-bridge-api
+    -p pqvcs-cli-wc
+    -p pqvcs-cli-git
+    -p pqvcs-cli
+    -p pqvcs-wire
+    -p pqvcs-wire-proofs
+    -p pqvcs-proof-verifier
+    -p pqvcs-platform-signers
+    -p pqvcs-test-git-shim
+
 jobs:
   scope:
     name: check (scope)
@@ -61,6 +120,7 @@ jobs:
       ord_tui: ${{ steps.scope.outputs.ord_tui }}
       vscode_extension: ${{ steps.scope.outputs.vscode_extension }}
       pulumi: ${{ steps.scope.outputs.pulumi }}
+      site: ${{ steps.scope.outputs.site }}
       appliance_container: ${{ steps.scope.outputs.appliance_container }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
@@ -73,6 +133,10 @@ jobs:
       macos_no_default: ${{ steps.scope.outputs.macos_no_default }}
       e5: ${{ steps.scope.outputs.e5 }}
       doctest: ${{ steps.scope.outputs.doctest }}
+      static_clippy_packages: ${{ steps.scope.outputs.static_clippy_packages }}
+      no_default_clippy: ${{ steps.scope.outputs.no_default_clippy }}
+      sign_https_clippy: ${{ steps.scope.outputs.sign_https_clippy }}
+      firewall_provenance_clippy: ${{ steps.scope.outputs.firewall_provenance_clippy }}
       linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}
       macos_secondary_lanes: ${{ steps.scope.outputs.macos_secondary_lanes }}
       windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
@@ -392,6 +456,25 @@ jobs:
           path: ~/.npm
           key: ${{ steps.npm_cache.outputs.cache-primary-key }}
 
+  linux_site:
+    name: check (linux site)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Build and smoke-test site worker
+        run: |
+          set -euo pipefail
+          node site/build.mjs
+          node site/smoke.mjs
+
   linux_appliance_container:
     name: check (linux appliance container)
     needs: [scope]
@@ -447,17 +530,68 @@ jobs:
             echo "Expected conflicting Helm license configuration to fail rendering" >&2
             exit 1
           fi
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Build appliance container image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Restore target cache
+        id: appliance_target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          context: .
-          file: deploy/appliance/Dockerfile
-          load: true
-          tags: ordinality-appliance:ci-smoke
-          cache-from: type=gha,scope=appliance-container
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=appliance-container' || '' }}
+          path: target-appliance
+          key: rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/build-appliance-binaries.sh', 'scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/build-appliance-binaries.sh', 'scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from appliance target cache
+        if: runner.environment == 'github-hosted' && steps.appliance_target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target-appliance
+      - name: Prepare appliance target cache pruning
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.appliance_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        run: |
+          mkdir -p target-appliance
+          rm -f "${RUNNER_TEMP}/appliance-active-units.jsonl"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target-appliance --marker "${RUNNER_TEMP}/appliance-target-cache-marker.json"
+      - name: Build appliance binaries in Bookworm container
+        run: |
+          set -euo pipefail
+          rust_image="$(sed -n 's/^ARG RUST_IMAGE=//p' deploy/appliance/Dockerfile | head -n 1)"
+          if [ -z "$rust_image" ]; then
+            echo "Failed to extract RUST_IMAGE from deploy/appliance/Dockerfile" >&2
+            exit 1
+          fi
+          mkdir -p "${HOME}/.cargo/registry" "${HOME}/.cargo/git" target-appliance dist-appliance-ci
+          rm -f "${RUNNER_TEMP}/appliance-active-units.jsonl"
+          docker run --rm \
+            -v "${PWD}:/src" \
+            -v "${HOME}/.cargo/registry:/tmp/cargo-home/registry" \
+            -v "${HOME}/.cargo/git:/tmp/cargo-home/git" \
+            -v "${PWD}/target-appliance:/cache/target" \
+            -v "${PWD}/dist-appliance-ci:/out" \
+            -v "${RUNNER_TEMP}:/runner-temp" \
+            -w /src \
+            -e "HOST_UID=$(id -u)" \
+            -e "HOST_GID=$(id -g)" \
+            "$rust_image" \
+            bash -euo pipefail -c '
+              apt-get update && apt-get install -y --no-install-recommends \
+                cmake \
+                clang \
+                pkg-config \
+                libssl-dev
+              mkdir -p /tmp/cargo-home
+              chown "${HOST_UID}:${HOST_GID}" /tmp/cargo-home
+              setpriv --reuid="${HOST_UID}" --regid="${HOST_GID}" --clear-groups \
+                env HOME=/tmp/cargo-home CARGO_HOME=/tmp/cargo-home \
+                bash /src/scripts/build-appliance-binaries.sh \
+                  --target-dir /cache/target \
+                  --out-dir /out \
+                  --active-units-file /runner-temp/appliance-active-units.jsonl
+            '
+      - name: Build appliance container image
+        run: |
+          set -euo pipefail
+          docker build -f deploy/appliance/Dockerfile --target runtime-prebuilt --build-context prebuilt=dist-appliance-ci -t ordinality-appliance:ci-smoke .
       - name: Verify appliance OCI metadata and bootstrap contracts
         run: |
           set -euo pipefail
@@ -496,6 +630,79 @@ jobs:
             test -s /tmp/ci-bootstrap-pilot/license.txt
             /usr/local/bin/pqvcs-appliance license-status --appliance-dir /tmp/ci-bootstrap-pilot
           '
+      - name: Prune stale appliance target artifacts
+        id: prune_appliance_target_cache
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.appliance_target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CACHE_MATCHED_KEY: ${{ steps.appliance_target_cache.outputs.cache-matched-key }}
+          CACHE_KEY_PREFIX: rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/build-appliance-binaries.sh', 'scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+        run: |
+          marker_path="${RUNNER_TEMP}/appliance-target-cache-marker.json"
+          prune_args=(--target target-appliance --marker "$marker_path" --active-units "${RUNNER_TEMP}/appliance-active-units.jsonl")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
+          should_save="true"
+          if [[ -n "$CACHE_MATCHED_KEY" && "$CACHE_MATCHED_KEY" == "${CACHE_KEY_PREFIX}"* && -f "$marker_path" ]]; then
+            if ! python3 - "$marker_path" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          marker = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          build_start = float(marker["build_start"])
+          target = Path("target-appliance")
+          profile_dirs = []
+          if target.is_dir():
+              for child in target.iterdir():
+                  if not child.is_dir():
+                      continue
+                  if any((child / sub).is_dir() for sub in ("deps", "build", ".fingerprint")):
+                      profile_dirs.append(child)
+                  else:
+                      for grandchild in child.iterdir():
+                          if grandchild.is_dir() and any((grandchild / sub).is_dir() for sub in ("deps", "build", ".fingerprint")):
+                              profile_dirs.append(grandchild)
+          for profile_dir in profile_dirs:
+              for sub in ("deps", "build", ".fingerprint"):
+                  sub_path = profile_dir / sub
+                  if not sub_path.is_dir():
+                      continue
+                  for root, _, files in os.walk(sub_path):
+                      for fname in files:
+                          try:
+                              if os.stat(os.path.join(root, fname)).st_mtime >= build_start:
+                                  raise SystemExit(0)
+                          except OSError:
+                              continue
+          raise SystemExit(1)
+          PY
+            then
+              should_save="false"
+              echo "No appliance target artifacts were rebuilt since build_start; skipping Save appliance target cache."
+            fi
+          fi
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            rm -rf \
+              target-appliance/release/incremental \
+              target-appliance/release/pqvcs-m8-production-service \
+              target-appliance/release/pqvcs-m8-production-service.d \
+              target-appliance/release/pqvcs-hosted-service \
+              target-appliance/release/pqvcs-hosted-service.d \
+              target-appliance/release/pqvcs-appliance \
+              target-appliance/release/pqvcs-appliance.d \
+              target-appliance/release/deps/pqvcs_m8_production_service-* \
+              target-appliance/release/deps/pqvcs_hosted_service-* \
+              target-appliance/release/deps/pqvcs_appliance-*
+          fi
+          echo "should_save=${should_save}" >> "$GITHUB_OUTPUT"
+      - name: Save appliance target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.appliance_target_cache.outputs.cache-hit != 'true' && steps.prune_appliance_target_cache.outputs.should_save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target-appliance
+          key: ${{ steps.appliance_target_cache.outputs.cache-primary-key }}
 
   linux_build:
     name: check (linux build)
@@ -524,24 +731,6 @@ jobs:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        id: linux_linker
-        if: runner.environment == 'github-hosted'
-        run: |
-          linker_mode="default"
-          effective_rustflags="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            linker_mode="mold"
-            effective_rustflags="-C link-arg=-fuse-ld=mold"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-          normalized_rustflags="$(printf '%s' "$effective_rustflags" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
-          rustflags_hash="$(printf 'linker=%s\nrustflags=%s' "$linker_mode" "$normalized_rustflags" | sha256sum | cut -c1-12)"
-          echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"
-          echo "using rustflags_hash: ${rustflags_hash} (linker=${linker_mode})"
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'
@@ -552,12 +741,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Export GitHub Actions cache env
@@ -582,7 +771,9 @@ jobs:
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Build Linux nextest archive
-        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+        env:
+          SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
+        run: scripts/check.sh --ci-build --scope-e5 "${SCOPE_E5}" --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Stage cargo-nextest for archive artifact
         run: |
           nextest_bin="$(command -v cargo-nextest)"
@@ -607,6 +798,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Upload Linux E5 test adapter
+        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-e5-test-adapter
@@ -648,7 +840,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           CACHE_MATCHED_KEY: ${{ steps.target_cache.outputs.cache-matched-key }}
-          CACHE_KEY_PREFIX: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+          CACHE_KEY_PREFIX: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
         run: |
           marker_path="${RUNNER_TEMP}/target-cache-marker.json"
           prune_args=(--target target --marker "$marker_path" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
@@ -744,24 +936,6 @@ jobs:
         uses: ./actions/cargo-registry-cache
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Configure mold
-        id: linux_linker
-        if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted'
-        run: |
-          linker_mode="default"
-          effective_rustflags="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            linker_mode="mold"
-            effective_rustflags="-C link-arg=-fuse-ld=mold"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-          normalized_rustflags="$(printf '%s' "$effective_rustflags" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
-          rustflags_hash="$(printf 'linker=%s\nrustflags=%s' "$linker_mode" "$normalized_rustflags" | sha256sum | cut -c1-12)"
-          echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"
-          echo "using rustflags_hash: ${rustflags_hash} (linker=${linker_mode})"
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted'
@@ -774,12 +948,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          key: rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
-            rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-static-${{ runner.os }}-${{ runner.arch }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -804,9 +978,12 @@ jobs:
       - name: Run Linux static checks
         env:
           SCOPE_LINUX_RUST: ${{ (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && 'true' || 'false' }}
-          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
-          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
-        run: scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+          SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}
+          SCOPE_FAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.static_clippy_packages != 'workspace') && needs.scope.outputs.fault || 'true' }}
+          SCOPE_NO_DEFAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.no_default_clippy || 'true' }}
+          SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}
+          SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}
+        run: scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}" --scope-sign-https "${SCOPE_SIGN_HTTPS}" --scope-firewall-provenance "${SCOPE_FIREWALL_PROVENANCE}" --scope-clippy-packages "${SCOPE_CLIPPY_PACKAGES}" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Run Linux doctests
         if: needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.doctest == 'true'
         run: scripts/check.sh --ci-doctests
@@ -863,24 +1040,6 @@ jobs:
         uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        id: linux_linker
-        if: runner.environment == 'github-hosted'
-        run: |
-          linker_mode="default"
-          effective_rustflags="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            linker_mode="mold"
-            effective_rustflags="-C link-arg=-fuse-ld=mold"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-          normalized_rustflags="$(printf '%s' "$effective_rustflags" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
-          rustflags_hash="$(printf 'linker=%s\nrustflags=%s' "$linker_mode" "$normalized_rustflags" | sha256sum | cut -c1-12)"
-          echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"
-          echo "using rustflags_hash: ${rustflags_hash} (linker=${linker_mode})"
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'
@@ -899,12 +1058,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ steps.lane_cache_key.outputs.manifest_hash }}-${{ needs.scope.outputs.cache_bucket }}
+          key: rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.lane_cache_key.outputs.manifest_hash }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
-            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-${{ matrix.lane }}-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Export GitHub Actions cache env
@@ -1294,15 +1453,6 @@ jobs:
         uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted'
@@ -1680,15 +1830,6 @@ jobs:
       - name: Cache Cargo registry and tools
         if: needs.scope.outputs.linux_rust != 'true'
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
@@ -2389,24 +2530,6 @@ jobs:
         uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        id: linux_linker
-        if: runner.environment == 'github-hosted'
-        run: |
-          linker_mode="default"
-          effective_rustflags="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            linker_mode="mold"
-            effective_rustflags="-C link-arg=-fuse-ld=mold"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-          normalized_rustflags="$(printf '%s' "$effective_rustflags" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
-          rustflags_hash="$(printf 'linker=%s\nrustflags=%s' "$linker_mode" "$normalized_rustflags" | sha256sum | cut -c1-12)"
-          echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"
-          echo "using rustflags_hash: ${rustflags_hash} (linker=${linker_mode})"
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
@@ -2417,12 +2540,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -2557,24 +2680,6 @@ jobs:
       - name: Cache Cargo registry and tools
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'
         uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        id: linux_linker
-        if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
-        run: |
-          linker_mode="default"
-          effective_rustflags="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}"
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            linker_mode="mold"
-            effective_rustflags="-C link-arg=-fuse-ld=mold"
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-          normalized_rustflags="$(printf '%s' "$effective_rustflags" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
-          rustflags_hash="$(printf 'linker=%s\nrustflags=%s' "$linker_mode" "$normalized_rustflags" | sha256sum | cut -c1-12)"
-          echo "rustflags_hash=${rustflags_hash}" >> "$GITHUB_OUTPUT"
-          echo "using rustflags_hash: ${rustflags_hash} (linker=${linker_mode})"
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
         if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
@@ -2585,12 +2690,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
           restore-keys: |
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ steps.linux_linker.outputs.rustflags_hash }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Restore source mtimes from target cache
@@ -2645,7 +2750,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_vscode_extension, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_vscode_extension, prune_target_caches_dry_run]
     if: always() && !cancelled()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -2677,6 +2782,7 @@ jobs:
           SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}
           SCOPE_VSCODE_EXTENSION: ${{ needs.scope.outputs.vscode_extension }}
           SCOPE_PULUMI: ${{ needs.scope.outputs.pulumi }}
+          SCOPE_SITE: ${{ needs.scope.outputs.site }}
           SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
@@ -2690,6 +2796,7 @@ jobs:
           LINUX_DOCS_STATIC_RESULT: ${{ needs.linux_docs_static.result }}
           LINUX_PROTOTYPE_BROWSER_RESULT: ${{ needs.linux_prototype_browser.result }}
           LINUX_PULUMI_RESULT: ${{ needs.linux_pulumi.result }}
+          LINUX_SITE_RESULT: ${{ needs.linux_site.result }}
           LINUX_APPLIANCE_CONTAINER_RESULT: ${{ needs.linux_appliance_container.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
@@ -2719,16 +2826,19 @@ jobs:
           SCOPE_ACTION_COLD="${SCOPE_ACTION_COLD:-false}"
           SCOPE_ORD_TUI="${SCOPE_ORD_TUI:-false}"
           SCOPE_VSCODE_EXTENSION="${SCOPE_VSCODE_EXTENSION:-false}"
+          SCOPE_SITE="${SCOPE_SITE:-false}"
           LINUX_ORD_TUI_RESULT="${LINUX_ORD_TUI_RESULT:-skipped}"
           LINUX_VSCODE_EXTENSION_RESULT="${LINUX_VSCODE_EXTENSION_RESULT:-skipped}"
+          LINUX_SITE_RESULT="${LINUX_SITE_RESULT:-skipped}"
           LINUX_SIGN_ACTION_COLD_RESULT="${LINUX_SIGN_ACTION_COLD_RESULT:-$LINUX_SIGN_ACTION_RESULT}"
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="${LINUX_VERIFY_PROOF_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROOF_ACTION_RESULT}"
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, site=$SCOPE_SITE, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
           echo "linux_prototype_browser result: $LINUX_PROTOTYPE_BROWSER_RESULT"
           echo "linux_pulumi result: $LINUX_PULUMI_RESULT"
+          echo "linux_site result: $LINUX_SITE_RESULT"
           echo "linux_appliance_container result: $LINUX_APPLIANCE_CONTAINER_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
@@ -2875,6 +2985,20 @@ jobs:
               linux_pulumi_ok=true
             fi
           fi
+          need_linux_site=false
+          if [[ "$SCOPE_SITE" == "true" ]]; then
+            need_linux_site=true
+          fi
+          linux_site_ok=false
+          if [[ "$need_linux_site" == "true" ]]; then
+            if [[ "$LINUX_SITE_RESULT" == "success" ]]; then
+              linux_site_ok=true
+            fi
+          else
+            if [[ "$LINUX_SITE_RESULT" == "skipped" || "$LINUX_SITE_RESULT" == "success" ]]; then
+              linux_site_ok=true
+            fi
+          fi
           need_linux_appliance_container=false
           if [[ "$SCOPE_APPLIANCE_CONTAINER" == "true" ]]; then
             need_linux_appliance_container=true
@@ -2895,6 +3019,7 @@ jobs:
                   ( "$LINUX_DOCS_STATIC_RESULT" == "skipped" || "$LINUX_DOCS_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_PROTOTYPE_BROWSER_RESULT" == "skipped" || "$LINUX_PROTOTYPE_BROWSER_RESULT" == "success" ) &&
                   ( "$LINUX_PULUMI_RESULT" == "skipped" || "$LINUX_PULUMI_RESULT" == "success" ) &&
+                  ( "$LINUX_SITE_RESULT" == "skipped" || "$LINUX_SITE_RESULT" == "success" ) &&
                   ( "$LINUX_APPLIANCE_CONTAINER_RESULT" == "skipped" || "$LINUX_APPLIANCE_CONTAINER_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
@@ -2992,6 +3117,7 @@ jobs:
                   "$linux_docs_static_ok" == "true" &&
                   "$prototype_browser_ok" == "true" &&
                   "$linux_pulumi_ok" == "true" &&
+                  "$linux_site_ok" == "true" &&
                   "$linux_appliance_container_ok" == "true" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   "$linux_static_ok" == "true" &&
@@ -3029,6 +3155,9 @@ jobs:
             fi
             if [[ "$linux_pulumi_ok" != "true" ]]; then
               echo "linux_pulumi failed, was cancelled, or did not complete (result=$LINUX_PULUMI_RESULT, required=$need_linux_pulumi)."
+            fi
+            if [[ "$linux_site_ok" != "true" ]]; then
+              echo "linux_site failed, was cancelled, or did not complete (result=$LINUX_SITE_RESULT, required=$need_linux_site)."
             fi
             if [[ "$linux_appliance_container_ok" != "true" ]]; then
               echo "linux_appliance_container failed, was cancelled, or did not complete (result=$LINUX_APPLIANCE_CONTAINER_RESULT, required=$need_linux_appliance_container)."
@@ -3098,6 +3227,10 @@ jobs:
           fi
           if [[ "$linux_pulumi_ok" != "true" ]]; then
             echo "linux_pulumi failed, was cancelled, or did not complete (result=$LINUX_PULUMI_RESULT, required=$need_linux_pulumi)."
+            failed=1
+          fi
+          if [[ "$linux_site_ok" != "true" ]]; then
+            echo "linux_site failed, was cancelled, or did not complete (result=$LINUX_SITE_RESULT, required=$need_linux_site)."
             failed=1
           fi
           if [[ "$linux_appliance_container_ok" != "true" ]]; then
@@ -3193,7 +3326,7 @@ jobs:
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -3296,7 +3429,9 @@ jobs:
           echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\cargo-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Build Windows nextest archive
         shell: pwsh
-        run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+        env:
+          SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
+        run: ./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5" -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Stage cargo-nextest for archive artifact
         shell: pwsh
         run: |
@@ -3316,7 +3451,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Upload Windows E5 test adapter
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-e5-test-adapter
@@ -3421,7 +3556,7 @@ jobs:
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -3505,9 +3640,11 @@ jobs:
       - name: Run Windows static checks
         shell: pwsh
         env:
-          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
-          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
-        run: ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+          SCOPE_CLIPPY_PACKAGES: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.static_clippy_packages || 'workspace' }}
+          SCOPE_FAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.static_clippy_packages != 'workspace') && needs.scope.outputs.fault || 'true' }}
+          SCOPE_NO_DEFAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.no_default_clippy || 'true' }}
+          SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}
+        run: ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Run Windows doctests
         if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.doctest == 'true'
         shell: pwsh
@@ -3574,7 +3711,7 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -3749,7 +3886,7 @@ jobs:
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -3970,7 +4107,7 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4033,7 +4170,7 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4255,7 +4392,7 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4320,7 +4457,7 @@ jobs:
       PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4391,7 +4528,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4528,7 +4665,7 @@ jobs:
       ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -4692,7 +4829,7 @@ jobs:
       PROPTEST_CASES: 32
     steps:
       - name: Disable Defender real-time scanning
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
@@ -5054,29 +5191,6 @@ jobs:
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
-      MACOS_TESTED_PACKAGES: >-
-        -p pqvcs-path-guard
-        -p pqvcs-kernel
-        -p pqvcs-kernel-store
-        -p pqvcs-keystore
-        -p pqvcs-sign
-        -p pqvcs-cli-core
-        -p pqvcs-cli-wc
-        -p pqvcs-cli-git
-        -p pqvcs-cli-runtime
-        -p pqvcs-cli-hosted
-        -p pqvcs-cli-engine
-        -p pqvcs-cli-proof
-        -p pqvcs-cli-rehearse
-        -p pqvcs-cli-agent
-        -p pqvcs-cli-inspect
-        -p pqvcs-cli-mutate
-        -p pqvcs-cli
-        -p pqvcs-wire
-        -p pqvcs-wire-proofs
-        -p pqvcs-proof-verifier
-        -p pqvcs-hosted-client
-        -p pqvcs-test-git-shim
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5225,7 +5339,7 @@ jobs:
   macos_clippy:
     name: check (macos clippy)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -5233,29 +5347,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
       ORD_BUILD_COMMIT: static-check
-      MACOS_TESTED_PACKAGES: >-
-        -p pqvcs-path-guard
-        -p pqvcs-kernel
-        -p pqvcs-kernel-store
-        -p pqvcs-keystore
-        -p pqvcs-sign
-        -p pqvcs-cli-core
-        -p pqvcs-cli-wc
-        -p pqvcs-cli-git
-        -p pqvcs-cli-runtime
-        -p pqvcs-cli-hosted
-        -p pqvcs-cli-engine
-        -p pqvcs-cli-proof
-        -p pqvcs-cli-rehearse
-        -p pqvcs-cli-agent
-        -p pqvcs-cli-inspect
-        -p pqvcs-cli-mutate
-        -p pqvcs-cli
-        -p pqvcs-wire
-        -p pqvcs-wire-proofs
-        -p pqvcs-proof-verifier
-        -p pqvcs-hosted-client
-        -p pqvcs-test-git-shim
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -5321,6 +5412,173 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
+
+  macos_pr_core_build:
+    name: check (macos pr core build)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.macos_specific != 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Cache Cargo registry and tools
+        uses: ./actions/cargo-registry-cache
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-macosbuild-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == ''
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
+      - name: Build macOS PR core crates on Apple Silicon
+        run: |
+          read -r -a macos_pr_core_pkgs <<< "$MACOS_PR_CORE_PACKAGES"
+          macos_pr_core_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pr_core_pkgs[@]}")"
+          macos_pr_core_target_args=(--lib --tests)
+          while IFS= read -r bin_name; do
+            if [[ -n "$bin_name" ]]; then
+              macos_pr_core_target_args+=(--bin "$bin_name")
+            fi
+          done <<< "$macos_pr_core_bins"
+          if [[ "${#macos_pr_core_target_args[@]}" -le 2 ]]; then
+            echo "Expected at least one allowlisted macOS PR core archive binary" >&2
+            exit 1
+          fi
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo build --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}" --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+          else
+            cargo build --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
+          fi
+      - name: Package macOS PR core nextest archive
+        run: |
+          read -r -a macos_pr_core_pkgs <<< "$MACOS_PR_CORE_PACKAGES"
+          macos_pr_core_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pr_core_pkgs[@]}")"
+          macos_pr_core_target_args=(--lib --tests)
+          while IFS= read -r bin_name; do
+            if [[ -n "$bin_name" ]]; then
+              macos_pr_core_target_args+=(--bin "$bin_name")
+            fi
+          done <<< "$macos_pr_core_bins"
+          if [[ "${#macos_pr_core_target_args[@]}" -le 2 ]]; then
+            echo "Expected at least one allowlisted macOS PR core archive binary" >&2
+            exit 1
+          fi
+          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
+          cargo nextest list --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-pr-core-list.json"
+          nextest_bin="$(command -v cargo-nextest)"
+          cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
+      - name: Upload macOS PR core nextest archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-pr-core-archive
+          path: |
+            ${{ runner.temp }}/macos-pr-core-archive.tar.zst
+            ${{ runner.temp }}/macos-pr-core-list.json
+            ${{ runner.temp }}/cargo-nextest
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Prune stale target artifacts
+        if: runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
+        run: |
+          python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl" --max-age-days 1 --dry-run
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  macos_pr_core_shard:
+    name: check (macos pr core shard ${{ matrix.shard }}/2)
+    needs: [scope, macos_pr_core_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.macos_specific != 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      CARGO_INCREMENTAL: 0
+      PROPTEST_CASES: 32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download macOS PR core nextest archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-pr-core-archive
+          path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ci-bin"
+          cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          chmod +x "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
+      - name: Compute weighted macOS PR core shard filter (shard ${{ matrix.shard }}/2)
+        run: |
+          python3 scripts/automation/macos_weighted_shard.py \
+            --test-list-json "${RUNNER_TEMP}/macos-pr-core-list.json" \
+            --weights-file .config/linux-shard-weights.json \
+            --shard "${{ matrix.shard }}" \
+            --shard-count 2 \
+            --base-config .config/nextest.toml \
+            --output-config "${RUNNER_TEMP}/macos-pr-core-shard-${{ matrix.shard }}-nextest.toml"
+      - name: Test macOS PR core crates (shard ${{ matrix.shard }}/2)
+        run: |
+          cargo-nextest nextest run \
+            --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" \
+            --workspace-remap . \
+            --config-file "${RUNNER_TEMP}/macos-pr-core-shard-${{ matrix.shard }}-nextest.toml" \
+            --profile ci-weighted-shard
 
   macos_secondary:
     name: check (macos ${{ matrix.lane }})
@@ -5738,7 +5996,7 @@ jobs:
 
   macos:
     name: check (macos apple silicon)
-    needs: [scope, macos_build, macos_clippy, macos_shard, macos_secondary]
+    needs: [scope, macos_build, macos_clippy, macos_pr_core_build, macos_pr_core_shard, macos_shard, macos_secondary]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -5760,6 +6018,8 @@ jobs:
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           MACOS_BUILD_RESULT: ${{ needs.macos_build.result }}
           MACOS_CLIPPY_RESULT: ${{ needs.macos_clippy.result }}
+          MACOS_PR_CORE_BUILD_RESULT: ${{ needs.macos_pr_core_build.result }}
+          MACOS_PR_CORE_SHARD_RESULT: ${{ needs.macos_pr_core_shard.result }}
           MACOS_SHARD_RESULT: ${{ needs.macos_shard.result }}
           MACOS_SECONDARY_RESULT: ${{ needs.macos_secondary.result }}
         run: |
@@ -5772,6 +6032,8 @@ jobs:
           echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, macos_rust=$SCOPE_MACOS_RUST, macos_specific=$SCOPE_MACOS_SPECIFIC, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT, lanes=$MACOS_SECONDARY_LANES, event=$EVENT_NAME, full_ci=$FULL_CI)"
           echo "macos_build result: $MACOS_BUILD_RESULT"
           echo "macos_clippy result: $MACOS_CLIPPY_RESULT"
+          echo "macos_pr_core_build result: $MACOS_PR_CORE_BUILD_RESULT"
+          echo "macos_pr_core_shard result: $MACOS_PR_CORE_SHARD_RESULT"
           echo "macos_shard result: $MACOS_SHARD_RESULT"
           echo "macos_secondary result: $MACOS_SECONDARY_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
@@ -5781,6 +6043,8 @@ jobs:
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
+                  ( "$MACOS_PR_CORE_BUILD_RESULT" == "skipped" || "$MACOS_PR_CORE_BUILD_RESULT" == "success" ) &&
+                  ( "$MACOS_PR_CORE_SHARD_RESULT" == "skipped" || "$MACOS_PR_CORE_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
               echo "macOS checks were skipped for draft pull request."
@@ -5811,23 +6075,27 @@ jobs:
             fi
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
+                  ( "$MACOS_PR_CORE_BUILD_RESULT" == "skipped" || "$MACOS_PR_CORE_BUILD_RESULT" == "success" ) &&
+                  ( "$MACOS_PR_CORE_SHARD_RESULT" == "skipped" || "$MACOS_PR_CORE_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
                   "$macos_secondary_ok" == "true" ]]; then
               echo "macOS Rust checks were skipped because this run did not require macOS Rust checks."
               exit 0
             fi
-            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT)."
+            echo "macOS job had unexpected result when macOS Rust checks were not required (build=$MACOS_BUILD_RESULT, clippy=$MACOS_CLIPPY_RESULT, pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT, macos_fault=$SCOPE_MACOS_FAULT, macos_no_default=$SCOPE_MACOS_NO_DEFAULT)."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
-                  ( "$MACOS_CLIPPY_RESULT" == "skipped" || "$MACOS_CLIPPY_RESULT" == "success" ) &&
+                  "$MACOS_CLIPPY_RESULT" == "success" &&
+                  "$MACOS_PR_CORE_BUILD_RESULT" == "success" &&
+                  "$MACOS_PR_CORE_SHARD_RESULT" == "success" &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
                   ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
-              echo "macOS checks skipped on non-full-ci, non-macos-specific pull request."
+              echo "macOS clippy and PR core build/shards passed; full build, shard, and secondary lanes skipped on standard pull request."
               exit 0
             fi
-            echo "Non-full-ci pull request had unexpected macOS job result."
+            echo "Standard pull request had unexpected macOS job result (clippy=$MACOS_CLIPPY_RESULT, pr_core_build=$MACOS_PR_CORE_BUILD_RESULT, pr_core_shard=$MACOS_PR_CORE_SHARD_RESULT, build=$MACOS_BUILD_RESULT, shard=$MACOS_SHARD_RESULT, secondary=$MACOS_SECONDARY_RESULT)."
             exit 1
           fi
           for flag_pair in \
@@ -5851,6 +6119,16 @@ jobs:
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then
               echo "$job failed, was cancelled, or did not complete (result=$result)."
+              failed=1
+            fi
+          done
+          for pair in \
+            "macos_pr_core_build:$MACOS_PR_CORE_BUILD_RESULT" \
+            "macos_pr_core_shard:$MACOS_PR_CORE_SHARD_RESULT"; do
+            job="${pair%%:*}"
+            result="${pair#*:}"
+            if [[ "$result" != "skipped" && "$result" != "success" ]]; then
+              echo "$job failed or was cancelled (result=$result)."
               failed=1
             fi
           done

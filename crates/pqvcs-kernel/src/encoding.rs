@@ -72,6 +72,12 @@ impl DomainTag {
     pub const VIEW_V2: Self = Self("pqvcs/view/v2");
     /// `pqvcs/view/v3`: a View object with named secondary workspaces.
     pub const VIEW_V3: Self = Self("pqvcs/view/v3");
+    /// `pqvcs/view/v4`: a View object with annotated/signed Tag object references.
+    pub const VIEW_V4: Self = Self("pqvcs/view/v4");
+    /// `pqvcs/tag/v1`: a native annotated or signed Tag object.
+    pub const TAG: Self = Self("pqvcs/tag/v1");
+    /// `pqvcs/tag-sig/v1`: the canonical signing payload for a native Tag signature.
+    pub const TAG_SIG: Self = Self("pqvcs/tag-sig/v1");
     /// `pqvcs/conflict/v1`: an M2 Conflict object.
     pub const CONFLICT: Self = Self("pqvcs/conflict/v1");
     /// `pqvcs/conflict/v2`: a multi-sided Conflict object.
@@ -105,9 +111,11 @@ impl DomainTag {
     pub const OIDC_ATTESTATION: Self = Self("pqvcs/oidc-attestation/v1");
     /// `pqvcs/revocation/v1`: the on-ramp's signed key revocation/rotation entry payload.
     pub const REVOCATION: Self = Self("pqvcs/revocation/v1");
+    /// `pqvcs/rekor-key-id/v1`: the on-ramp's Rekor checkpoint key ID derivation input.
+    pub const REKOR_KEY_ID: Self = Self("pqvcs/rekor-key-id/v1");
 
     /// Every tag the kernel defines.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 41] = [
         Self::BLOB,
         Self::CHUNK,
         Self::FILE_MANIFEST,
@@ -129,6 +137,9 @@ impl DomainTag {
         Self::VIEW,
         Self::VIEW_V2,
         Self::VIEW_V3,
+        Self::VIEW_V4,
+        Self::TAG,
+        Self::TAG_SIG,
         Self::CONFLICT,
         Self::CONFLICT_V2,
         Self::STORED_RECORD,
@@ -145,6 +156,7 @@ impl DomainTag {
         Self::TLOG_CHECKPOINT,
         Self::OIDC_ATTESTATION,
         Self::REVOCATION,
+        Self::REKOR_KEY_ID,
     ];
 
     /// The tag text without the terminating zero byte, for example `pqvcs/blob/v1`.

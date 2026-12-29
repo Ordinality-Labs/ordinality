@@ -267,20 +267,16 @@ fn open_secondary_workspace_nonblocking(
     check_file_owner(ws_path, &ws_file, ws_meta, check_owner)?;
     let pointer = read_workspace_pointer_from_file(ws_path, ws_file)?;
     let primary_dir = pointer.primary;
-    let Some(primary_subject) = probe_repo_dir(&primary_dir) else {
-        return Err(not_repo_dir_error(&primary_dir));
-    };
+    let primary_subject =
+        probe_repo_dir(&primary_dir).ok_or_else(|| not_repo_dir_error(&primary_dir))?;
     check_owner(&primary_dir, &primary_subject)?;
-
     let config_path = primary_dir.join("config");
     let (config_file, config_meta) =
         open_file_nofollow(&config_path, FileAccess::Read).map_err(|e| io_err(&config_path, e))?;
     check_file_owner(&config_path, &config_file, &config_meta, check_owner)?;
     check_oplog_owner(&primary_dir.join("oplog"), check_owner)?;
-
     let config = read_config_from_file(&config_path, config_file)?;
-    let lock_path = dir.join("lock");
-    let (lock, probe_status) = probe_lock_file_nonblocking(&lock_path, check_owner)?;
+    let (lock, probe_status) = probe_lock_file_nonblocking(&dir.join("lock"), check_owner)?;
     let repo = Repo {
         root: root.to_path_buf(),
         dir: primary_dir.clone(),
@@ -454,11 +450,9 @@ impl Repo {
             mode,
             wait,
         )?;
-        let lock_info = if mode == LockMode::Write {
-            write_lock_info(&lock_info_path, command)
-        } else {
-            None
-        };
+        let lock_info = (mode == LockMode::Write)
+            .then(|| write_lock_info(&lock_info_path, command))
+            .flatten();
         Ok(Self {
             root: root.to_path_buf(),
             dir: shared_dir.to_path_buf(),

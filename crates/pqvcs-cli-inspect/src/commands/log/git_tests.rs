@@ -5,9 +5,15 @@ use pqvcs_kernel::git::{
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::record::op_type;
 
-use super::*;
+use super::{
+    hex_prefix, log, Change, DiffFilter, GitSyncRecord, GraphStyleArg, Listing, LogArgs, LogFormat,
+    LogTemplate, ObjectId, OpsQuery, RenderOptions, Repo, RevisionQuery, RowDecorations,
+    RunContext, View, HEX_PREFIX, MIN_UNIQUE_PREFIX,
+};
 use crate::ops::record;
 use crate::ops::test_support::{fixture, init, revision, view, Fixture};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -62,6 +68,7 @@ fn base_query<'a>(limit: usize) -> RevisionQuery<'a> {
         stat: false,
         name_status: false,
         patch: false,
+        no_patch: false,
         patch_mode: super::super::diff::PatchRenderMode::Raw,
         reverse: false,
         follow: false,
@@ -69,6 +76,7 @@ fn base_query<'a>(limit: usize) -> RevisionQuery<'a> {
         show_signature: false,
         json: false,
         paths: &[],
+        line_ranges: &[],
     }
 }
 
@@ -904,6 +912,8 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
         stat: false,
         name_status: false,
         patch: false,
+        no_patch: false,
+        line_ranges: vec![],
         reverse: false,
         follow: false,
         find_renames: None,
@@ -925,7 +935,7 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
     let rev_json = String::from_utf8(stdout.take_bytes()).unwrap();
     assert!(
         rev_json.contains(r#""remotes":["origin/main"]"#),
-        "expected remote branch metadata in JSON output: {rev_json}"
+        "{rev_json}"
     );
 
     // 2. `ord log --ops --json` skips full Mapping decoding and skips the stale-Git check completely.
@@ -935,21 +945,10 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
     };
     mapping::reset_cache_read_counts();
     log(&ops_args, &ctx).unwrap();
-    assert_eq!(
-        mapping::full_cache_read_count(),
-        0,
-        "colocated `ord log --ops --json` must not decode full mapping-cache"
-    );
-    assert_eq!(
-        mapping::header_cache_read_count(),
-        0,
-        "colocated `ord log --ops --json` must skip the stale-Git check and header read"
-    );
+    assert_eq!(mapping::full_cache_read_count(), 0);
+    assert_eq!(mapping::header_cache_read_count(), 0);
     let ops_json = String::from_utf8(stdout.take_bytes()).unwrap();
-    assert!(
-        ops_json.contains(r#""mode":"operations""#),
-        "expected operations mode in JSON output: {ops_json}"
-    );
+    assert!(ops_json.contains(r#""mode":"operations""#), "{ops_json}");
 
     // Strictly read-only: mapping-cache bytes are untouched.
     assert_eq!(std::fs::read(&cache_path).unwrap(), cache_before);

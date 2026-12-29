@@ -19,6 +19,7 @@ use super::proof::{
     append_proof_summary, load_and_verify_proof_for_branch, upsert_proof_summary,
     ProofReceiptSummary,
 };
+use super::provenance::{upsert_provenance_block, ProvenanceRenderer};
 use super::stack::{
     branch_revision_and_description, build_stack_links, collect_ordered_stack, git_rev_parse_head,
     split_description, upsert_stack_section,
@@ -48,6 +49,7 @@ struct PlannedBranchRequest {
     request: CreateChangeRequest,
     proof_digest: Option<String>,
     proof_summary: Option<ProofReceiptSummary>,
+    provenance_markdown: Option<String>,
 }
 
 /// Result of executing or planning one branch request in `ord pr create`.
@@ -61,6 +63,7 @@ struct CreateOutcome {
     url: String,
     draft: bool,
     proof_digest: Option<String>,
+    provenance_attached: bool,
     command: Option<Vec<String>>,
 }
 
@@ -91,7 +94,11 @@ fn export_colocated_git(ctx: &RunContext) -> Result<(), CliError> {
     Ok(())
 }
 
-pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(super) fn create(
+    args: &PrCreateArgs,
+    ctx: &RunContext,
+    provenance_renderer: Option<ProvenanceRenderer<'_>>,
+) -> Result<(), CliError> {
     for r in &args.reviewers {
         validate_handle(r, "reviewer")?;
     }
@@ -141,10 +148,10 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         None => resolve_remote_trunk(&git, &remote).unwrap_or_else(|| "main".to_owned()),
     };
 
-    if ctx.in_agent_run() && !args.dry_run {
+    let approval = if args.dry_run {
+        None
+    } else {
         let repo_dir = repo.dir().to_path_buf();
-        drop(idx);
-        drop(repo);
         let mode = if args.stack { "stacked" } else { "single" };
         let push_note = if args.push { " (with --push)" } else { "" };
         let summary = format!(
@@ -152,15 +159,17 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             target.kind.short_label(),
             target.repo_arg(),
         );
-        pqvcs_cli_engine::commands::remote_gate::require_remote_action_approval(
-            ctx,
-            Some(&repo_dir),
-            "ord pr create",
-            &summary,
-        )?;
-        repo = ctx.open_repo(LockMode::Read)?;
-        idx = open_index_read_only(&repo)?;
-    }
+        if ctx.in_agent_run() {
+            drop(idx);
+            drop(repo);
+            let token = ctx.authorize_remote_action(Some(&repo_dir), "ord pr create", &summary)?;
+            repo = ctx.open_repo(LockMode::Read)?;
+            idx = open_index_read_only(&repo)?;
+            Some(token)
+        } else {
+            Some(ctx.authorize_remote_action(Some(&repo_dir), "ord pr create", &summary)?)
+        }
+    };
 
     let mut planned = Vec::new();
     let mut push_branches = Vec::new();
@@ -255,6 +264,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 },
                 proof_digest,
                 proof_summary,
+                provenance_markdown: None,
             });
         }
     } else {
@@ -340,12 +350,31 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             },
             proof_digest,
             proof_summary,
+            provenance_markdown: None,
         });
     }
 
     // Release the Ordinality repository lock before invoking external Git or forge CLIs.
     drop(idx);
     drop(repo);
+
+    if args.attach_provenance {
+        let Some(renderer) = provenance_renderer else {
+            return Err(CliError::Forge(
+                "pr create --attach-provenance must be invoked through the ord CLI orchestrator"
+                    .to_owned(),
+            ));
+        };
+        let total = u64::try_from(planned.len()).unwrap_or(u64::MAX);
+        progress.phase_with_count("verifying provenance...", 0, Some(total));
+        for (i, item) in planned.iter_mut().enumerate() {
+            let md = renderer(&item.request.base_ref, &item.request.head_ref)?;
+            upsert_provenance_block(&mut item.request.body, &md);
+            item.provenance_markdown = Some(md);
+            let done = u64::try_from(i.saturating_add(1)).unwrap_or(u64::MAX);
+            progress.set_count(done, Some(total));
+        }
+    }
 
     let adapter = adapter_for(target.kind);
 
@@ -363,6 +392,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                     url: String::new(),
                     draft: item.request.draft,
                     proof_digest: item.proof_digest.clone(),
+                    provenance_attached: item.provenance_markdown.is_some(),
                     command: Some(command),
                 }
             })
@@ -379,6 +409,10 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         );
     }
 
+    let Some(approval) = approval else {
+        return Ok(());
+    };
+
     // Optional push of unpushed branches before opening requests.
     if args.push && !push_branches.is_empty() {
         progress.phase("pushing branches to remote...");
@@ -387,7 +421,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         for branch in &push_branches {
             git_args.push(OsStr::new(branch.as_str()));
         }
-        let _ = git.run(&git_args, b"")?;
+        let _ = super::run_approved_git_push(&git, &git_args, &approval)?;
     }
 
     // For `--stack`, fetch open PRs in one batched list call and index by head_ref.
@@ -455,7 +489,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
         run_bounded_parallel_with_progress(
             &to_create,
             DEFAULT_FORGE_CONCURRENCY,
-            |(_, item)| adapter.create(&target, &item.request),
+            |(_, item)| adapter.create(&target, &item.request, &approval),
             |done, total| progress.set_count(done, Some(total)),
         )?
     };
@@ -482,6 +516,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 url: existing.url.clone(),
                 draft: item.request.draft,
                 proof_digest: item.proof_digest.clone(),
+                provenance_attached: item.provenance_markdown.is_some(),
                 command: None,
             });
             created_flags.push(false);
@@ -495,6 +530,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 url: created.url,
                 draft: item.request.draft,
                 proof_digest: item.proof_digest.clone(),
+                provenance_attached: item.provenance_markdown.is_some(),
                 command: None,
             });
             created_flags.push(true);
@@ -551,13 +587,19 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
                 if let Some(summary) = &item.proof_summary {
                     upsert_proof_summary(&mut desired, summary);
                 }
+                if let Some(prov_md) = &item.provenance_markdown {
+                    upsert_provenance_block(&mut desired, prov_md);
+                }
                 upsert_stack_section(&mut desired, &links, &item.request.head_ref);
                 if desired != current_body {
                     Some(desired)
                 } else {
                     None
                 }
-            } else if args.body.is_some() || item.proof_summary.is_some() {
+            } else if args.body.is_some()
+                || item.proof_summary.is_some()
+                || item.provenance_markdown.is_some()
+            {
                 let mut desired = item.request.body.clone();
                 upsert_stack_section(&mut desired, &links, &item.request.head_ref);
                 Some(desired)
@@ -587,7 +629,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             run_bounded_parallel_with_progress(
                 &pending_edits,
                 DEFAULT_FORGE_CONCURRENCY,
-                |edit| adapter.edit(&target, &edit.request),
+                |edit| adapter.edit(&target, &edit.request, &approval),
                 |done, total| progress.set_count(done, Some(total)),
             )?
         };
@@ -640,6 +682,7 @@ fn render_create_output(
                         "proof_digest",
                         o.proof_digest.as_deref().map_or(Json::Null, Json::text),
                     ),
+                    ("provenance_attached", Json::Bool(o.provenance_attached)),
                 ];
                 if let Some(cmd) = &o.command {
                     fields.push(("command", Json::Array(cmd.iter().map(Json::text).collect())));
@@ -692,6 +735,14 @@ fn render_create_output(
                         style.revision_id_unique(&escape(digest.as_bytes()))
                     );
                 }
+                if o.provenance_attached {
+                    let _ = writeln!(
+                        out,
+                        "{} {}",
+                        style.dim("  provenance:"),
+                        style.ok("verified offline (would attach)")
+                    );
+                }
                 if let Some(cmd) = &o.command {
                     let _ = writeln!(
                         out,
@@ -728,6 +779,14 @@ fn render_create_output(
                         "{} {}",
                         style.dim("  proof:"),
                         style.revision_id_unique(&escape(digest.as_bytes()))
+                    );
+                }
+                if o.provenance_attached {
+                    let _ = writeln!(
+                        out,
+                        "{} {}",
+                        style.dim("  provenance:"),
+                        style.ok("verified offline (attached)")
                     );
                 }
             }

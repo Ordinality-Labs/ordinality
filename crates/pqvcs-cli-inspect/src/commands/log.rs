@@ -61,12 +61,13 @@ use crate::wc::tree::TreeCache;
 mod follow;
 mod format;
 mod git_lookup;
+mod line_range;
 mod stream;
 mod template;
 
-use follow::{
-    follow_rename_details_map, follow_revision_file_details, follow_revision_patch_lines,
-    matches_paths, revision_file_details, FollowRevInfo,
+use follow::{follow_rename_details_map, matches_paths, revision_file_details, FollowRevInfo};
+use line_range::{
+    parse_line_range_spec, validate_line_range_args, LineRangeRevInfo, LineRangeSpec,
 };
 use template::LOG_AFTER_HELP;
 
@@ -76,7 +77,8 @@ pub(super) use format::{
     render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
 };
 use format::{
-    normalize_op_type, render_local_operation, revision_patch_lines, ChangeStatus, ObservedIdentity,
+    collect_html_export_files, collect_log_ref_maps, normalize_op_type, render_local_operation,
+    ChangeStatus, LogRefMaps, ObservedIdentity,
 };
 pub use format::{GraphStyleArg, LogFormat};
 
@@ -162,6 +164,12 @@ pub struct LogArgs {
     /// Show unified diff patches for each listed revision.
     #[arg(short = 'p', long = "patch", conflicts_with = "ops")]
     pub patch: bool,
+    /// Suppress diff patch output (useful with `-L`).
+    #[arg(short = 's', long = "no-patch", conflicts_with_all = ["ops", "patch"])]
+    pub no_patch: bool,
+    /// Trace the evolution of a line range (`START,END:FILE`, `START,+COUNT:FILE`) or function (`:FUNC:FILE`).
+    #[arg(short = 'L', value_name = "RANGE:FILE", conflicts_with = "ops")]
+    pub line_ranges: Vec<String>,
     /// Reverse output order (oldest first).
     #[arg(long)]
     pub reverse: bool,
@@ -197,6 +205,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             "--json cannot be combined with non-text --format".to_owned(),
         ));
     }
+    validate_line_range_args(args)?;
     if args.follow {
         if args.ops {
             return Err(CliError::InvalidUsage(
@@ -211,6 +220,11 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = ctx.open_repo(LockMode::Read)?;
+    let line_ranges: Vec<LineRangeSpec> = args
+        .line_ranges
+        .iter()
+        .map(|raw| parse_line_range_spec(raw, &repo, ctx.work_dir()))
+        .collect::<Result<_, _>>()?;
     let paths: Vec<Vec<Vec<u8>>> = args
         .paths
         .iter()
@@ -311,6 +325,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         stat: args.stat,
         name_status: args.name_status,
         patch: args.patch,
+        no_patch: args.no_patch,
         patch_mode,
         reverse: args.reverse,
         follow: args.follow,
@@ -318,6 +333,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         show_signature: args.show_signature,
         json: ctx.is_json(),
         paths: &paths,
+        line_ranges: &line_ranges,
     };
     let mut writer: pqvcs_cli_runtime::term::PagedWriter = ctx.paged_writer();
     listing.stream_revisions(&query, &mut |chunk| writer.write_chunk(chunk))?;
@@ -341,6 +357,7 @@ struct RevisionQuery<'a> {
     stat: bool,
     name_status: bool,
     patch: bool,
+    no_patch: bool,
     patch_mode: PatchRenderMode,
     reverse: bool,
     follow: bool,
@@ -348,6 +365,7 @@ struct RevisionQuery<'a> {
     show_signature: bool,
     json: bool,
     paths: &'a [Vec<Vec<u8>>],
+    line_ranges: &'a [LineRangeSpec],
 }
 
 pub(super) struct OpsQuery<'a> {
@@ -603,6 +621,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Formats `ordered` revisions either as flat `--no-graph` rows or as an
     /// ASCII DAG graph.
+    #[allow(clippy::too_many_arguments)]
     fn render_revisions(
         &mut self,
         ordered: &[ObjectId],
@@ -611,6 +630,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: Option<&View>,
         query: &RevisionQuery<'_>,
         follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
+        line_range_info: Option<&HashMap<ObjectId, LineRangeRevInfo>>,
     ) -> Result<String, CliError> {
         if query.json {
             return self.render_revisions_json(
@@ -620,75 +640,32 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 view,
                 query,
                 follow_info,
+                line_range_info,
             );
         }
 
-        let want_details = query.stat || query.name_status || query.patch;
+        let want_line_range_patch = line_range_info.is_some() && !query.no_patch;
+        let want_details = query.stat || query.name_status || query.patch || want_line_range_patch;
         let mut tree_cache = TreeCache::new(self.store);
         let style = self.presentation.style();
         let mut details_map = follow_rename_details_map(ordered, follow_info, query, style);
-        let folding = self.repo.config().name_folding();
-        if want_details {
+        if want_details && query.format == LogFormat::Text {
             let patch_filters: Vec<Vec<u8>> =
                 query.paths.iter().map(|comps| comps.join(&b'/')).collect();
             for id in ordered {
                 let Some(change) = changes.get(id).cloned() else {
                     continue;
                 };
-                let rev_follow = follow_info.and_then(|map| map.get(id));
-                let mut details = if query.stat || query.name_status {
-                    if let Some(info) = rev_follow {
-                        follow_revision_file_details(
-                            self.store,
-                            &change,
-                            changes,
-                            &mut tree_cache,
-                            info,
-                            folding,
-                            query.name_status,
-                            query.stat,
-                            style,
-                        )?
-                    } else {
-                        revision_file_details(
-                            self.repo,
-                            &change,
-                            changes,
-                            &mut tree_cache,
-                            query.name_status,
-                            query.stat,
-                            style,
-                        )?
-                    }
-                } else {
-                    Vec::new()
-                };
-                if query.patch {
-                    let patch_lines = if let Some(info) = rev_follow {
-                        follow_revision_patch_lines(
-                            self.store,
-                            &change,
-                            changes,
-                            &mut tree_cache,
-                            info,
-                            folding,
-                            style,
-                            query.patch_mode,
-                        )?
-                    } else {
-                        revision_patch_lines(
-                            self.repo,
-                            self.store,
-                            &change,
-                            changes,
-                            &patch_filters,
-                            query.find_renames,
-                            style,
-                            query.patch_mode,
-                        )?
-                    };
-                    details.extend(patch_lines);
-                }
+                let details = self.collect_revision_details(
+                    &change,
+                    changes,
+                    &mut tree_cache,
+                    follow_info.and_then(|map| map.get(id)),
+                    line_range_info.and_then(|map| map.get(id)),
+                    &patch_filters,
+                    query,
+                    style,
+                )?;
                 details_map.insert(id.clone(), details);
             }
         }
@@ -711,28 +688,26 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             MIN_UNIQUE_PREFIX,
         );
         let working_copy = view.and_then(|v| self.repo.workspace_working_copy(v).ok());
-        let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        if let Some(view) = view {
-            for (name, rev) in view.branches() {
-                branch_map
-                    .entry(rev.clone())
-                    .or_default()
-                    .push(escape(name));
-            }
-            for (name, rev) in view.tags() {
-                tag_map.entry(rev.clone()).or_default().push(escape(name));
-            }
-        }
-        if !query.no_graph || query.format != LogFormat::Text {
-            for (name, rev) in self.git_remote_branches()? {
-                remote_map.entry(rev).or_default().push(escape(&name));
-            }
-        }
+        let LogRefMaps {
+            branch_map,
+            tag_map,
+            remote_map,
+        } = collect_log_ref_maps(
+            self,
+            view,
+            !query.no_graph || query.format != LogFormat::Text,
+        )?;
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if query.format != LogFormat::Text {
+            let files_by_rev = collect_html_export_files(
+                query.format,
+                self.repo,
+                ordered,
+                changes,
+                &mut tree_cache,
+                query.stat,
+            )?;
             let input = ExportInput {
                 format: query.format,
                 ordered,
@@ -744,6 +719,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map: &tag_map,
                 remote_map: &remote_map,
                 working_copy,
+                files_by_rev: files_by_rev.as_ref(),
             };
             return Ok(render_export_format(&input, self));
         }

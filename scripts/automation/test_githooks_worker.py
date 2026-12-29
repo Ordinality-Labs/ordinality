@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     from scripts.automation.githooks_test_support import (
@@ -223,7 +224,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         ("scripts/naming-guard.py",),
         ("scripts/check-no-path-attrs.py",),
         ("scripts/check-file-size-ratchet.py", "--check-slack"),
-        ("scripts/check-wildcard-reexports.py",),
+        ("scripts/check-wildcard-reexports.py", "--check-slack"),
         ("scripts/check-cli-mldsa-cfg.py",),
         ("scripts/check-visibility-ratchet.py",),
     }
@@ -303,6 +304,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             env.pop("ORD_WORKER_CHANGED_FILES_FILE", None)
             env.pop("ORD_WORKER_NEEDS_DEPS", None)
             env.pop("ORD_WORKER_CHECK_WORKFLOW_SCOPED", None)
+            env.pop("ORD_WORKER_SKIP_NAMING_GUARD", None)
             if missing_manifest:
                 env["ORD_WORKER_CHANGED_FILES_FILE"] = str(self.tmp_root / "does-not-exist.txt")
             elif manifest_content is not None:
@@ -503,6 +505,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
                 self._assert_fail_closed_worker_run(fc_proc, fc_calls, fc_static)
 
     @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    @mock.patch.dict(os.environ, {"ORD_WORKER_SKIP_NAMING_GUARD": "1"})
     def test_check_sh_worker_fail_closed_on_root_manifest(self):
         run_worker = self._make_check_sh_worker_runner()
         proc, cargo_calls, static_calls = run_worker("Cargo.toml\n", needs_deps="0", stub_static=True)
