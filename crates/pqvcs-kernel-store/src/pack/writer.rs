@@ -445,7 +445,8 @@ fn emit_inline_entry(
         compressed,
         window_key,
         _permit: None,
-    })
+    })?;
+    Ok(())
 }
 
 fn build_pack_inline<F>(
