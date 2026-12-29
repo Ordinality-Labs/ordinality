@@ -66,19 +66,51 @@ process.stdout.write(JSON.stringify({
   return scriptPath;
 }
 
+export interface MockDecorationEntry {
+  renderOptions?: { after?: { contentText?: string } };
+}
+
+export function createMockTextEditor(
+  uri: MockUri,
+  decos: Array<MockDecorationEntry[]>
+) {
+  return {
+    document: {
+      uri,
+      version: 1,
+      lineAt: () => ({ range: { end: { character: 12 } } }),
+    },
+    selection: { active: { line: 0, character: 0 } },
+    setDecorations: (_type: unknown, d: MockDecorationEntry[]) => {
+      decos.push(d);
+    },
+  };
+}
+
 export function createVscodeHarness({
   folders = [],
   executablePath = "ord",
   isTrusted = true,
   inlineBlameEnabled = true,
   failMergeEditor = false,
+  disableConfigUpdate = false,
+  failConfigUpdate = false,
 }: {
   folders?: string[];
   executablePath?: string;
   isTrusted?: boolean;
   inlineBlameEnabled?: boolean;
   failMergeEditor?: boolean;
+  disableConfigUpdate?: boolean;
+  failConfigUpdate?: boolean;
 } = {}) {
+  let inlineBlameSetting = inlineBlameEnabled;
+  const configUpdates: Array<{
+    section: string;
+    key: string;
+    value: unknown;
+    target: unknown;
+  }> = [];
   const registeredCommands = new Map<string, CommandHandler>();
   const executedCommands: Array<{ command: string; args: unknown[] }> = [];
   const contentProviders = new Map<string, unknown>();
@@ -98,6 +130,9 @@ export function createVscodeHarness({
   const selectionListeners: Array<(event: { textEditor: unknown }) => void> = [];
   const saveListeners: Array<(doc: unknown) => void> = [];
   const closeListeners: Array<(doc: unknown) => void> = [];
+  const configChangeListeners: Array<
+    (event: { affectsConfiguration: (section: string) => boolean }) => void
+  > = [];
 
   class EventEmitter<T = unknown> {
     private _listeners: Array<(data: T) => void> = [];
@@ -180,10 +215,23 @@ export function createVscodeHarness({
     uri: { scheme: "file", fsPath: f, path: f, query: "" },
   }));
 
+  const emitConfigurationChange = (changedSection: string) => {
+    const event = {
+      affectsConfiguration: (section: string) =>
+        section === changedSection ||
+        changedSection.startsWith(`${section}.`) ||
+        section.startsWith(`${changedSection}.`),
+    };
+    for (const listener of [...configChangeListeners]) {
+      listener(event);
+    }
+  };
+
   const vscodeMock = {
     EventEmitter,
     TreeItem,
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     ThemeIcon,
     ThemeColor,
     RelativePattern,
@@ -214,25 +262,44 @@ export function createVscodeHarness({
       isTrusted,
       workspaceFolders,
       textDocuments: [],
-      getConfiguration: () => ({
-        get: (key: string, defaultValue?: unknown) => {
-          if (key === "lockTimeout") {
-            return "5s";
-          }
-          if (key === "inlineBlame.enabled") {
-            return inlineBlameEnabled;
-          }
-          return defaultValue;
-        },
-        inspect: (key: string) =>
-          key === "executablePath"
-            ? {
-                key: "ordinality.executablePath",
-                defaultValue: "ord",
-                globalValue: executablePath,
-              }
-            : undefined,
-      }),
+      getConfiguration: (section = "ordinality") => {
+        const cfg: {
+          get: (key: string, defaultValue?: unknown) => unknown;
+          inspect: (key: string) => unknown;
+          update?: (key: string, value: unknown, target?: unknown) => Promise<void>;
+        } = {
+          get: (key: string, defaultValue?: unknown) => {
+            if (key === "lockTimeout") {
+              return "5s";
+            }
+            if (key === "inlineBlame.enabled") {
+              return inlineBlameSetting;
+            }
+            return defaultValue;
+          },
+          inspect: (key: string) =>
+            key === "executablePath"
+              ? {
+                  key: "ordinality.executablePath",
+                  defaultValue: "ord",
+                  globalValue: executablePath,
+                }
+              : undefined,
+        };
+        if (!disableConfigUpdate) {
+          cfg.update = async (key: string, value: unknown, target?: unknown) => {
+            if (failConfigUpdate) {
+              throw new Error("configuration update failed");
+            }
+            configUpdates.push({ section, key, value, target });
+            if (section === "ordinality" && key === "inlineBlame.enabled") {
+              inlineBlameSetting = Boolean(value);
+              emitConfigurationChange("ordinality.inlineBlame.enabled");
+            }
+          };
+        }
+        return cfg;
+      },
       registerTextDocumentContentProvider: (scheme: string, provider: unknown) => {
         contentProviders.set(scheme, provider);
         return { dispose() {} };
@@ -251,10 +318,24 @@ export function createVscodeHarness({
         closeListeners.push(listener);
         return { dispose() {} };
       },
+      onDidChangeConfiguration: (
+        listener: (event: { affectsConfiguration: (section: string) => boolean }) => void
+      ) => {
+        configChangeListeners.push(listener);
+        return {
+          dispose() {
+            const idx = configChangeListeners.indexOf(listener);
+            if (idx >= 0) {
+              configChangeListeners.splice(idx, 1);
+            }
+          },
+        };
+      },
       onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
     },
     window: {
       activeTextEditor: undefined as unknown,
+      visibleTextEditors: [] as unknown[],
       createTextEditorDecorationType: (opts: unknown) => ({
         opts,
         disposed: false,
@@ -326,6 +407,14 @@ export function createVscodeHarness({
     warningPrompts,
     infoMessages,
     errorMessages,
+    configUpdates,
+    setInlineBlameEnabled(value: boolean) {
+      inlineBlameSetting = value;
+    },
+    emitConfigurationChange,
+    getConfigChangeListenerCount() {
+      return configChangeListeners.length;
+    },
     queueWarnings(...vals: Array<string | undefined>) {
       nextWarningResponses.push(...vals);
     },

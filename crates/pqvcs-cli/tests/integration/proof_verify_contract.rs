@@ -1,10 +1,11 @@
 //! M5 verifier and proof-create JSON contract integration tests.
 
+use std::ffi::OsStr;
 use std::fs;
 
 use pqvcs_wire_proofs::change_proof::{self, RecordKind};
 
-use pqvcs_cli_test_support::{binary, TestDir};
+use pqvcs_cli_test_support::{run_in_process_in, TestDir};
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
@@ -15,13 +16,15 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
     // 1. JSON projection -> exit 1, ERR_PCC_SCHEMA_UNSUPPORTED with offset and cause.
     let json_projection = dir.path().join("projection.json");
     fs::write(&json_projection, b"{\"schema\":\"m5-proof-fixture/v1\"}\n").unwrap();
-    let json_out = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&json_projection)
-        .arg("--json")
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let json_out = run_in_process_in(
+        dir.path(),
+        [
+            OsStr::new("proof"),
+            OsStr::new("verify"),
+            json_projection.as_os_str(),
+            OsStr::new("--json"),
+        ],
+    );
     assert_eq!(json_out.status.code(), Some(1));
     assert!(json_out.stdout.is_empty());
     let json_text = String::from_utf8(json_out.stderr).unwrap();
@@ -46,13 +49,15 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
     // 2. Wrong-tag binary file -> exit 1, ERR_PCC_SCHEMA_UNSUPPORTED with offset and cause.
     let wrong_tag = dir.path().join("wrong-tag.ocp");
     fs::write(&wrong_tag, b"not-a-pcc-tag\0payload").unwrap();
-    let tag_out = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&wrong_tag)
-        .arg("--json")
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let tag_out = run_in_process_in(
+        dir.path(),
+        [
+            OsStr::new("proof"),
+            OsStr::new("verify"),
+            wrong_tag.as_os_str(),
+            OsStr::new("--json"),
+        ],
+    );
     assert_eq!(tag_out.status.code(), Some(1));
     assert!(tag_out.stdout.is_empty());
     let tag_text = String::from_utf8(tag_out.stderr).unwrap();
@@ -84,13 +89,15 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
             fs::write(&disk_path, &oversized).unwrap();
             (disk_dir, disk_path)
         };
-        let budget_out = std::process::Command::new(binary())
-            .args(["proof", "verify"])
-            .arg(&over_budget)
-            .arg("--json")
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
+        let budget_out = run_in_process_in(
+            dir.path(),
+            [
+                OsStr::new("proof"),
+                OsStr::new("verify"),
+                over_budget.as_os_str(),
+                OsStr::new("--json"),
+            ],
+        );
         assert_eq!(budget_out.status.code(), Some(1));
         assert!(budget_out.stdout.is_empty());
         let budget_text = String::from_utf8(budget_out.stderr).unwrap();
@@ -136,13 +143,15 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
     let scope_bytes = change_proof::encode(&scope_envelope).unwrap();
     let scope_path = dir.path().join("scope-refusal.ocp");
     fs::write(&scope_path, &scope_bytes).unwrap();
-    let scope_out = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&scope_path)
-        .arg("--json")
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let scope_out = run_in_process_in(
+        dir.path(),
+        [
+            OsStr::new("proof"),
+            OsStr::new("verify"),
+            scope_path.as_os_str(),
+            OsStr::new("--json"),
+        ],
+    );
     assert_eq!(scope_out.status.code(), Some(1));
     assert!(scope_out.stdout.is_empty());
     let scope_text = String::from_utf8(scope_out.stderr).unwrap();
@@ -165,9 +174,9 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
 
     // 5. Incomplete verification -> exit 3, specific code/field/next_action/cause.
     let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-verify-m5-incomplete");
-    assert!(ord.run(["init", "--no-git"]).status.success());
+    assert!(ord.run_in_process(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("incomplete.txt"), b"incomplete contract\n").unwrap();
-    let create = ord.run(["proof", "create", "--json"]);
+    let create = ord.run_in_process(["proof", "create", "--json"]);
     assert!(
         create.status.success(),
         "proof create failed: {}",
@@ -182,17 +191,19 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
     let signers_dir = ord.work().join(".ord").join("signers");
     let empty_root = dir.path().join("empty-root");
     fs::create_dir(&empty_root).unwrap();
-    let inc_out = std::process::Command::new(binary())
-        .args(["proof", "verify"])
-        .arg(&positive)
-        .arg("--trust-anchors")
-        .arg(&signers_dir)
-        .arg("--object-root")
-        .arg(&empty_root)
-        .arg("--json")
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let inc_out = run_in_process_in(
+        dir.path(),
+        [
+            OsStr::new("proof"),
+            OsStr::new("verify"),
+            positive.as_os_str(),
+            OsStr::new("--trust-anchors"),
+            signers_dir.as_os_str(),
+            OsStr::new("--object-root"),
+            empty_root.as_os_str(),
+            OsStr::new("--json"),
+        ],
+    );
     assert_eq!(inc_out.status.code(), Some(3));
     assert!(inc_out.stdout.is_empty());
     let inc_text = String::from_utf8(inc_out.stderr).unwrap();
@@ -221,7 +232,7 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     use pqvcs_keystore::KeyStore;
 
     let ord = pqvcs_cli_test_support::OrdHarness::new("proof-create-warrant-refusals");
-    assert!(ord.run(["init", "--no-git"]).status.success());
+    assert!(ord.run_in_process(["init", "--no-git"]).status.success());
 
     // Start an agent run that prints its env and leaves an active delegation.
     let env_file = ord.dir().join("agent-env.txt");
@@ -259,7 +270,7 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     // Issue a valid baseline warrant via `ord proof warrant` so we can mutate
     // only its time window and re-sign it with the repository's device key.
     let base_warrant_path = ord.dir().join("base.acw");
-    let issue = ord.run([
+    let issue = ord.run_in_process([
         "proof",
         "warrant",
         "--run",
@@ -292,11 +303,20 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
         let signed = sign_warrant(warrant, device_key, profile).unwrap();
         let path = ord.dir().join(format!("{label}.acw"));
         fs::write(&path, StoredRecord::from_signed(&signed).encode().unwrap()).unwrap();
-        let mut cmd = ord.command(["proof", "create", "--json", "--warrant"]);
-        cmd.arg(&path)
-            .env("ORD_AGENT_RUN", &run_hex)
-            .env("ORD_AGENT_KEY", &agent_key_hex);
-        cmd.output().unwrap()
+        ord.run_in_process_with_env(
+            &ord.work(),
+            [
+                OsStr::new("proof"),
+                OsStr::new("create"),
+                OsStr::new("--json"),
+                OsStr::new("--warrant"),
+                path.as_os_str(),
+            ],
+            &[
+                ("ORD_AGENT_RUN", Some(OsStr::new(&run_hex))),
+                ("ORD_AGENT_KEY", Some(OsStr::new(&agent_key_hex))),
+            ],
+        )
     };
 
     // 1. Expired warrant -> ERR_ACW_EXPIRED (keep not_before unchanged so proposal digest matches).

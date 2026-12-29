@@ -203,13 +203,14 @@ impl App {
         } else {
             String::new()
         };
-        self.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
-            title: " Merge Revisions ".to_owned(),
-            prompt: "Branch or revset(s) to merge into `@` (space-separated):".to_owned(),
-            input: default_target,
-            hint: "Enter: Preview `ord merge --dry-run` | Esc: Cancel".to_owned(),
-            action: PromptAction::MergeRevsets,
-        }));
+        self.modal = Some(ActiveModal::TextPrompt(TextPromptModal::new(
+            " Merge Revisions ",
+            "Branch or revset(s) to merge into `@` (space-separated):",
+            default_target,
+            "Enter: Preview `ord merge --dry-run` | Esc: Cancel",
+            PromptAction::MergeRevsets,
+            false,
+        )));
     }
 
     /// Runs `ord merge --dry-run --json` and opens a confirmation modal.
@@ -265,16 +266,17 @@ impl App {
         } else {
             String::new()
         };
-        self.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
-            title: " Split Revision ".to_owned(),
-            prompt: format!(
+        self.modal = Some(ActiveModal::TextPrompt(TextPromptModal::new(
+            " Split Revision ",
+            format!(
                 "File path(s) to move into first split revision of {} (space-separated):",
                 short_id(&revision, 12)
             ),
-            input: default_path,
-            hint: "Enter: Preview `ord split --dry-run` | Esc: Cancel".to_owned(),
-            action: PromptAction::SplitPaths { revision },
-        }));
+            default_path,
+            "Enter: Preview `ord split --dry-run` | Esc: Cancel",
+            PromptAction::SplitPaths { revision },
+            false,
+        )));
     }
 
     /// Runs `ord split --dry-run --json` and opens a confirmation modal.
@@ -542,13 +544,14 @@ impl App {
             },
             PickerAction::StashMenu => match item.value.as_str() {
                 "push" => {
-                    self.modal = Some(ActiveModal::TextPrompt(TextPromptModal {
-                        title: " Stash Push ".to_owned(),
-                        prompt: "Optional stash message for `ord stash push`:".to_owned(),
-                        input: String::new(),
-                        hint: "Enter: Stash working copy | Esc: Cancel".to_owned(),
-                        action: PromptAction::StashPushMessage,
-                    }));
+                    self.modal = Some(ActiveModal::TextPrompt(TextPromptModal::new(
+                        " Stash Push ",
+                        "Optional stash message for `ord stash push`:",
+                        String::new(),
+                        "Enter: Stash working copy | Esc: Cancel",
+                        PromptAction::StashPushMessage,
+                        false,
+                    )));
                 }
                 "pop" | "apply" | "drop" => self.open_stash_picker(&item.value),
                 _ => {}

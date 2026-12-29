@@ -53,7 +53,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     if app.show_help {
         render_help_modal(frame);
     } else if let Some(modal) = &app.modal {
-        render_modal(frame, modal);
+        render_modal(frame, modal, app.spinner_tick);
     }
 }
 

@@ -1,5 +1,6 @@
 //! Clean and smudge conversion at the Git boundary.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -40,9 +41,9 @@ pub use self::workers::{
 
 /// The result of deciding how to convert working-tree bytes to a Git blob.
 #[derive(Debug)]
-pub enum Cleaned {
+pub enum Cleaned<'a> {
     /// The bytes to store as a blob.
-    Bytes(Vec<u8>),
+    Bytes(Cow<'a, [u8]>),
     /// Git must perform the conversion.
     AskGit,
 }
@@ -142,6 +143,12 @@ impl Stats {
 /// or `working-tree-encoding`).
 pub(crate) fn asks_git(attrs: &PathAttrs) -> bool {
     attrs.filter.is_some() || attrs.ident || attrs.encoding.is_some()
+}
+
+/// Whether `attrs` and `cfg` pass file bytes through unmodified without
+/// consulting Git or the parent blob.
+pub(crate) fn is_passthrough_binary(attrs: &PathAttrs, cfg: &GitConfig) -> bool {
+    !asks_git(attrs) && matches!(action(attrs, cfg).0, Treatment::Binary)
 }
 
 fn is_git_lfs_clean_command(cmd: &[u8]) -> bool {
@@ -260,23 +267,23 @@ pub fn needs_parent(attrs: &PathAttrs, cfg: &GitConfig, bytes: &[u8]) -> bool {
 
 /// Converts bytes for storing in Git. Only automatic treatment consults the
 /// parent's blob (the bridge's equivalent of Git's index entry).
-pub fn clean(
+pub fn clean<'a>(
     attrs: &PathAttrs,
     cfg: &GitConfig,
-    bytes: &[u8],
+    bytes: &'a [u8],
     parent_blob: Option<&[u8]>,
-) -> Result<Cleaned, CliError> {
+) -> Result<Cleaned<'a>, CliError> {
     if asks_git(attrs) {
         return Ok(Cleaned::AskGit);
     }
     let (treatment, _) = action(attrs, cfg);
     if treatment == Treatment::Binary || !bytes.contains(&b'\r') {
-        return Ok(Cleaned::Bytes(bytes.to_vec()));
+        return Ok(Cleaned::Bytes(Cow::Borrowed(bytes)));
     }
     if treatment == Treatment::Auto {
         let stats = Stats::gather(bytes);
         if !stats.crlf || stats.is_binary() || parent_blob.is_some_and(has_text_crlf) {
-            return Ok(Cleaned::Bytes(bytes.to_vec()));
+            return Ok(Cleaned::Bytes(Cow::Borrowed(bytes)));
         }
     }
     let mut out = Vec::with_capacity(bytes.len());
@@ -286,7 +293,7 @@ pub fn clean(
             out.push(byte);
         }
     }
-    Ok(Cleaned::Bytes(out))
+    Ok(Cleaned::Bytes(Cow::Owned(out)))
 }
 
 fn has_text_crlf(blob: &[u8]) -> bool {

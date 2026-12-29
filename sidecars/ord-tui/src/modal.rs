@@ -2,23 +2,256 @@
 
 use crate::client_ext::{GitPullOptions, GitPushOptions, SplitOptions};
 use crate::model::UndoPlanData;
+use crate::worker::{CancelSlot, RequestId};
 
 /// Active modal overlay blocking normal tab navigation until confirmed or canceled.
 #[derive(Debug, Clone)]
 pub enum ActiveModal {
+    Loading(LoadingModal),
     TextPrompt(TextPromptModal),
     Picker(PickerModal),
     Confirm(ConfirmModal),
 }
 
-/// Single-line text entry modal (save/describe messages, branch names, revset filters, targets).
+/// Non-blocking loading overlay shown while a modal read, dry-run preview, or write mutation runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadingModal {
+    pub title: String,
+    pub message: String,
+    pub request_id: RequestId,
+    /// `Some(slot)` for cancellable reads/previews (`Esc` cancels); `None` for active writes.
+    pub cancel_slot: Option<CancelSlot>,
+}
+
+/// Text entry modal supporting UTF-8 cursor navigation and optional multi-line editing.
 #[derive(Debug, Clone)]
 pub struct TextPromptModal {
     pub title: String,
     pub prompt: String,
     pub input: String,
+    /// UTF-8 character index (`0..=input.chars().count()`) of the editing cursor.
+    pub cursor: usize,
+    /// When `true`, allows `Up`/`Down` line navigation and `Shift+Enter`/`Ctrl+J` newlines.
+    pub multiline: bool,
     pub hint: String,
     pub action: PromptAction,
+}
+
+impl TextPromptModal {
+    /// Creates a new [`TextPromptModal`] with the cursor placed at the end of `input`.
+    pub fn new(
+        title: impl Into<String>,
+        prompt: impl Into<String>,
+        input: impl Into<String>,
+        hint: impl Into<String>,
+        action: PromptAction,
+        multiline: bool,
+    ) -> Self {
+        let input = input.into();
+        let cursor = input.chars().count();
+        Self {
+            title: title.into(),
+            prompt: prompt.into(),
+            input,
+            cursor,
+            multiline,
+            hint: hint.into(),
+            action,
+        }
+    }
+
+    fn char_len(&self) -> usize {
+        self.input.chars().count()
+    }
+
+    fn clamped_cursor(&self) -> usize {
+        self.cursor.min(self.char_len())
+    }
+
+    fn byte_index_for_char(&self, char_idx: usize) -> usize {
+        self.input
+            .char_indices()
+            .nth(char_idx)
+            .map(|(byte_idx, _)| byte_idx)
+            .unwrap_or(self.input.len())
+    }
+
+    /// Inserts `ch` at the current UTF-8 character cursor position and advances the cursor.
+    pub fn insert_char(&mut self, ch: char) {
+        let cursor = self.clamped_cursor();
+        let byte_idx = self.byte_index_for_char(cursor);
+        self.input.insert(byte_idx, ch);
+        self.cursor = cursor + 1;
+    }
+
+    /// Deletes the character immediately before the cursor (`Backspace`).
+    pub fn backspace(&mut self) {
+        let cursor = self.clamped_cursor();
+        if cursor == 0 {
+            self.cursor = 0;
+            return;
+        }
+        let start = self.byte_index_for_char(cursor - 1);
+        let end = self.byte_index_for_char(cursor);
+        self.input.replace_range(start..end, "");
+        self.cursor = cursor - 1;
+    }
+
+    /// Deletes the character at the cursor (`Delete`).
+    pub fn delete(&mut self) {
+        let cursor = self.clamped_cursor();
+        let len = self.char_len();
+        self.cursor = cursor;
+        if cursor >= len {
+            return;
+        }
+        let start = self.byte_index_for_char(cursor);
+        let end = self.byte_index_for_char(cursor + 1);
+        self.input.replace_range(start..end, "");
+    }
+
+    /// Moves the cursor one character to the left.
+    pub fn move_left(&mut self) {
+        self.cursor = self.clamped_cursor().saturating_sub(1);
+    }
+
+    /// Moves the cursor one character to the right.
+    pub fn move_right(&mut self) {
+        let len = self.char_len();
+        self.cursor = (self.clamped_cursor() + 1).min(len);
+    }
+
+    /// Moves the cursor to the start of the current line (or start of input in single-line mode).
+    pub fn move_home(&mut self) {
+        let cursor = self.clamped_cursor();
+        if !self.multiline {
+            self.cursor = 0;
+            return;
+        }
+        self.cursor = self.current_line_start(cursor);
+    }
+
+    /// Moves the cursor to the end of the current line (or end of input in single-line mode).
+    pub fn move_end(&mut self) {
+        let cursor = self.clamped_cursor();
+        if !self.multiline {
+            self.cursor = self.char_len();
+            return;
+        }
+        self.cursor = self.current_line_end(cursor);
+    }
+
+    /// Moves the cursor up one line in multi-line mode, preserving column where possible.
+    pub fn move_up(&mut self) {
+        let cursor = self.clamped_cursor();
+        let line_start = self.current_line_start(cursor);
+        if line_start == 0 {
+            self.cursor = cursor;
+            return;
+        }
+        let col = cursor - line_start;
+        let prev_line_end = line_start - 1; // index of '\n'
+        let prev_line_start = self.current_line_start(prev_line_end);
+        let prev_line_len = prev_line_end - prev_line_start;
+        self.cursor = prev_line_start + col.min(prev_line_len);
+    }
+
+    /// Moves the cursor down one line in multi-line mode, preserving column where possible.
+    pub fn move_down(&mut self) {
+        let cursor = self.clamped_cursor();
+        let len = self.char_len();
+        let line_start = self.current_line_start(cursor);
+        let line_end = self.current_line_end(cursor);
+        if line_end >= len {
+            self.cursor = cursor;
+            return;
+        }
+        let col = cursor - line_start;
+        let next_line_start = line_end + 1;
+        let next_line_end = self.current_line_end(next_line_start);
+        let next_line_len = next_line_end - next_line_start;
+        self.cursor = next_line_start + col.min(next_line_len);
+    }
+
+    /// Deletes the previous word before the cursor (`Ctrl+W`).
+    pub fn delete_word_backward(&mut self) {
+        let cursor = self.clamped_cursor();
+        if cursor == 0 {
+            self.cursor = 0;
+            return;
+        }
+        let chars: Vec<char> = self.input.chars().take(cursor).collect();
+        let mut new_cursor = cursor;
+        if chars[new_cursor - 1] == '\n' {
+            new_cursor -= 1;
+        } else {
+            while new_cursor > 0 && matches!(chars[new_cursor - 1], ' ' | '\t') {
+                new_cursor -= 1;
+            }
+            while new_cursor > 0 && !chars[new_cursor - 1].is_whitespace() {
+                new_cursor -= 1;
+            }
+        }
+        let start = self.byte_index_for_char(new_cursor);
+        let end = self.byte_index_for_char(cursor);
+        self.input.replace_range(start..end, "");
+        self.cursor = new_cursor;
+    }
+
+    /// Deletes from the start of the current line up to the cursor (`Ctrl+U`).
+    pub fn delete_to_line_start(&mut self) {
+        let cursor = self.clamped_cursor();
+        let line_start = if self.multiline {
+            self.current_line_start(cursor)
+        } else {
+            0
+        };
+        if cursor <= line_start {
+            self.cursor = cursor;
+            return;
+        }
+        let start = self.byte_index_for_char(line_start);
+        let end = self.byte_index_for_char(cursor);
+        self.input.replace_range(start..end, "");
+        self.cursor = line_start;
+    }
+
+    /// Returns the 0-based `(line_index, column_char_index)` of the cursor.
+    pub fn cursor_line_col(&self) -> (usize, usize) {
+        let cursor = self.clamped_cursor();
+        let mut line = 0usize;
+        let mut col = 0usize;
+        for ch in self.input.chars().take(cursor) {
+            if ch == '\n' {
+                line += 1;
+                col = 0;
+            } else {
+                col += 1;
+            }
+        }
+        (line, col)
+    }
+
+    fn current_line_start(&self, cursor: usize) -> usize {
+        let mut line_start = 0usize;
+        for (idx, ch) in self.input.chars().take(cursor).enumerate() {
+            if ch == '\n' {
+                line_start = idx + 1;
+            }
+        }
+        line_start
+    }
+
+    fn current_line_end(&self, cursor: usize) -> usize {
+        let mut idx = cursor;
+        for ch in self.input.chars().skip(cursor) {
+            if ch == '\n' {
+                return idx;
+            }
+            idx += 1;
+        }
+        idx
+    }
 }
 
 /// Action executed when a [`TextPromptModal`] is submitted via `Enter`.
