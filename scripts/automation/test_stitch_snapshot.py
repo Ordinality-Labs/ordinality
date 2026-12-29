@@ -331,6 +331,8 @@ class StitchSnapshotTest(unittest.TestCase):
             },
         }
         self.assertEqual(stitch_snapshot.validate_spannercg_block(nested), [])
+        self.assertEqual(stitch_snapshot.validate_spannercg_block({**base, "compiler_verified_pct": 88.4, "scip_coverage_pct": 94.2, "unresolved_refs": 12, "top_unresolved_refs": [{"name": "foo", "count": 3}]}), [])
+        self.assertEqual(stitch_snapshot.validate_spannercg_block({**base, "compiler_verified_pct": None, "scip_coverage_pct": None, "unresolved_refs": None, "top_unresolved_refs": None}), [])
 
     def test_cli_build_compact_outputs_single_line_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
