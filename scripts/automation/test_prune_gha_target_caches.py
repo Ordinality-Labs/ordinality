@@ -589,13 +589,11 @@ cat "{caches_file.as_posix()}"
     def test_classify_and_prune_action_build_caches(self) -> None:
         mod = _load_prune_gha_module()
         for key, expected_group in (
-            ("ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "ord-verify-proof-build-Linux-X64"),
+            ("ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "ord-verify-proof-build-Linux-X64"), ("ord-verify-proof-deps-Linux-X64-release-tc1-lock1", "ord-verify-proof-deps-Linux-X64"),
             ("ord-verify-proof-build-macOS-ARM64-tc1-lock1-src1", "ord-verify-proof-build-macOS-ARM64"),
-            ("ord-verify-proof-deps-Linux-X64-release-tc1-lock1", "ord-verify-proof-deps-Linux-X64"),
             ("ord-verify-proof-target-Linux-X64-release-awslc1-tc1-lock1-2026-12-21", "ord-verify-proof-target-Linux-X64"),
             ("ord-verify-proof-target-macOS-ARM64-release-awslc1-tc1-lock1-2026-12-21", "ord-verify-proof-target-macOS-ARM64"),
-            ("pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "pqvcs-sign-build-Linux-X64"),
-            ("pqvcs-sign-deps-Linux-X64-release-tc1-lock1", "pqvcs-sign-deps-Linux-X64"),
+            ("pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "pqvcs-sign-build-Linux-X64"), ("pqvcs-sign-deps-Linux-X64-release-tc1-lock1", "pqvcs-sign-deps-Linux-X64"),
             ("pqvcs-build-firewall-Linux-X64-hash1", "pqvcs-build-firewall-Linux-X64"),
         ):
             self.assertEqual(mod.classify_cache_key(key), ("action-build", expected_group))

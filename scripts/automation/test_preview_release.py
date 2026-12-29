@@ -736,7 +736,8 @@ class PreviewReleaseContractTests(unittest.TestCase):
             sign_cold_body.index("id: sign_source"),
             sign_cold_body.index("id: sign_binary"),
         )
-        self.assertIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release/ord"', verify_cold_body)
+        self.assertIn("VERIFY_PROOF_BUILD_PROFILE: release", verify_cold_body)
+        self.assertIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"', verify_cold_body)
 
         linux_body = extract_workflow_job_body(text, "linux")
         self.assertIn("linux_sign_action_cold", linux_body)

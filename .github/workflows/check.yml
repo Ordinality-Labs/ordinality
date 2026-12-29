@@ -1284,7 +1284,7 @@ jobs:
       - name: Run onramp-action-test.sh (default and strict)
         shell: bash
         env:
-          PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign
+          PQVCS_SIGN_BIN: ${{ runner.temp }}/pqvcs-sign-target/release/pqvcs-sign
         run: |
           set -euo pipefail
           bash scripts/onramp-action-test.sh default
