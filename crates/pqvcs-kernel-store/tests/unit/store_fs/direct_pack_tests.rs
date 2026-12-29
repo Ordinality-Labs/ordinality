@@ -8,7 +8,7 @@ use pqvcs_kernel_store::{pack, BatchPackConfig, FsStore};
 use super::{assert_no_temp_files, encoded_blob};
 use crate::test_dir::TestDir;
 
-fn count_pack_files_with_ext(store: &FsStore, ext: &str) -> usize {
+pub(super) fn count_pack_files_with_ext(store: &FsStore, ext: &str) -> usize {
     let Ok(entries) = fs::read_dir(store.packs_dir()) else {
         return 0;
     };
