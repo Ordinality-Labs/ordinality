@@ -277,17 +277,23 @@ impl Conversion<'_> {
         parent_git: Option<&GitId>,
         parent_ord: Option<&ObjectId>,
         ancestor_attr_changed: bool,
+        budget_validated: bool,
+        budget_charged: bool,
     ) -> Result<ConvertFrame, CliError> {
         #[cfg(debug_assertions)]
         record_conversion_dir_enter();
         let entries = self
             .tree_cache
             .get_or_parse(self.reader, self.cfg.object_format, tree_id)?;
-        budget.enter_raw(
-            depth,
-            prefix.len(),
-            entries.iter().map(|entry| entry.name.len()),
-        )?;
+        if budget_charged {
+            budget.check_depth(depth)?;
+        } else {
+            budget.enter_raw(
+                depth,
+                prefix.len(),
+                entries.iter().map(|entry| entry.name.len()),
+            )?;
+        }
         let parent_git_entries = parent_git
             .map(|id| {
                 self.tree_cache
@@ -310,6 +316,8 @@ impl Conversion<'_> {
             prefix,
             depth,
             ancestor_attr_changed,
+            budget_validated,
+            budget_charged,
             entries,
             entry_index: 0,
             parent_git_entries,
@@ -328,15 +336,18 @@ impl Conversion<'_> {
         parent_ord: Option<&ObjectId>,
         commit: &GitId,
     ) -> Result<ObjectId, CliError> {
-        validate_git_tree_budget(
-            self.reader,
-            self.cfg.object_format,
-            tree_id,
-            prefix,
-            true,
-            self.budget_cache,
-            self.tree_cache,
-        )?;
+        let root_validated = parent_git.is_none() || parent_ord.is_none();
+        if root_validated {
+            validate_git_tree_budget(
+                self.reader,
+                self.cfg.object_format,
+                tree_id,
+                prefix,
+                true,
+                self.budget_cache,
+                self.tree_cache,
+            )?;
+        }
         let mut budget = TreeBudget::default();
         let initial_depth = if prefix.is_empty() {
             0
@@ -357,6 +368,8 @@ impl Conversion<'_> {
             parent_git,
             parent_ord,
             root_attr_changed,
+            root_validated,
+            false,
         )?;
         let mut stack = vec![root];
         loop {
@@ -444,6 +457,16 @@ impl Conversion<'_> {
                         };
                         if can_reuse {
                             if entry.mode == 0o040000 {
+                                if !frame.budget_charged
+                                    && let Some(&stats) =
+                                        self.budget_cache.get(&(entry.id.clone(), true))
+                                {
+                                    budget.charge_stats(
+                                        stats,
+                                        frame.depth.saturating_add(1),
+                                        path.len(),
+                                    )?;
+                                }
                                 self.carry_foreign(&path, commit);
                             }
                             frame
@@ -474,6 +497,8 @@ impl Conversion<'_> {
                             child_parent_git,
                             child_parent_ord,
                             child_attr_changed,
+                            frame.budget_validated,
+                            frame.budget_charged,
                         ));
                         break;
                     }
@@ -492,8 +517,30 @@ impl Conversion<'_> {
                 child_parent_git,
                 child_parent_ord,
                 child_attr_changed,
+                parent_budget_validated,
+                parent_budget_charged,
             )) = next_child
             {
+                let child_unparented = child_parent_git.is_none() || child_parent_ord.is_none();
+                let child_budget_validated = parent_budget_validated || child_unparented;
+                let mut child_budget_charged = parent_budget_charged;
+                if !parent_budget_validated && child_unparented {
+                    validate_git_tree_budget(
+                        self.reader,
+                        self.cfg.object_format,
+                        &id,
+                        &path,
+                        true,
+                        self.budget_cache,
+                        self.tree_cache,
+                    )?;
+                    if !child_budget_charged
+                        && let Some(&stats) = self.budget_cache.get(&(id.clone(), true))
+                    {
+                        budget.charge_stats(stats, depth, path.len())?;
+                        child_budget_charged = true;
+                    }
+                }
                 let child = self.enter_directory(
                     &mut budget,
                     Some(name),
@@ -503,6 +550,8 @@ impl Conversion<'_> {
                     child_parent_git.as_ref(),
                     child_parent_ord.as_ref(),
                     child_attr_changed,
+                    child_budget_validated,
+                    child_budget_charged,
                 )?;
                 stack.push(child);
                 continue;
@@ -564,6 +613,8 @@ struct ConvertFrame {
     prefix: Vec<u8>,
     depth: usize,
     ancestor_attr_changed: bool,
+    budget_validated: bool,
+    budget_charged: bool,
     entries: Rc<[GitTreeEntry]>,
     entry_index: usize,
     parent_git_entries: HashMap<Vec<u8>, (u64, GitId)>,

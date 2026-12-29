@@ -384,7 +384,17 @@ pub fn git_wc_rules(repo: &Repo, ctx: Option<&mut BridgeContext>) -> Result<GitW
 /// Like [`git_wc_rules`], but strictly read-only: reuses a valid
 /// `.ord/git/config-cache` without writing one on cache miss.
 pub fn git_wc_rules_read_only(repo: &Repo) -> Result<GitWcRules, CliError> {
-    git_wc_rules_inner(repo, None, false)
+    git_wc_rules_read_only_with_context(repo, None)
+}
+
+/// Like [`git_wc_rules_read_only`], reusing and populating cached Git handles
+/// and configuration in `ctx` so downstream read-only observers avoid a second
+/// Git probe on cache miss.
+pub fn git_wc_rules_read_only_with_context(
+    repo: &Repo,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<GitWcRules, CliError> {
+    git_wc_rules_inner(repo, ctx, false)
 }
 
 fn git_wc_rules_inner(
@@ -468,7 +478,7 @@ fn git_wc_rules_inner(
         (git, cfg)
     } else {
         let (git, cfg) = match ctx.as_deref_mut().and_then(BridgeContextGitExt::take_git) {
-            Some(git) => match config::read(&git, repo) {
+            Some(git) => match config::read_with_discovery(&git, repo, true, write_cache_on_miss) {
                 Ok(cfg) => (git, cfg),
                 Err(CliError::GitOwnershipRefused(_)) => {
                     if let Some(ctx) = ctx.as_deref_mut() {
