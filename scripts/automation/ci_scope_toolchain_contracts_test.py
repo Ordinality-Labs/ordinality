@@ -93,7 +93,21 @@ class CiScopeToolchainContractsMixin:
                         job_body,
                     )
                     self.assertEqual(job_body.count("uses: ./actions/setup-rust-toolchain"), 1)
-                    self.assertEqual(job_body.count("actions/cache/restore@"), 1)
+                    self.assertEqual(job_body.count("actions/cache/restore@"), 2)
+                    self.assertNotIn("actions/cache@", job_body)
+                    self.assertIn(
+                        "      - name: Restore ord binary cache (standalone binary replay)\n"
+                        "        id: ord_cache\n"
+                        "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'\n"
+                        "        uses: actions/cache/restore@",
+                        job_body,
+                    )
+                    self.assertIn(
+                        "      - name: Save ord binary cache (standalone binary replay)\n"
+                        "        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'\n"
+                        "        uses: actions/cache/save@",
+                        job_body,
+                    )
                     self.assertIn(
                         "      - name: Restore AWS-LC static prefix cache\n"
                         "        id: aws_lc_cache\n"
