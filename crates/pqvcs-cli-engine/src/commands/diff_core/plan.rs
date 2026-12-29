@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -12,8 +11,8 @@ use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 use super::{
-    is_regular_file, select_changed_paths, DiffChangeKind, MAX_FUZZY_CANDIDATES,
-    MAX_SIMILARITY_BLOB_BYTES,
+    is_regular_file, read_file_if_within_limit, select_changed_paths, DiffChangeKind,
+    MAX_FUZZY_CANDIDATES, MAX_SIMILARITY_BLOB_BYTES,
 };
 
 /// A planned diff entry pairing optional base and target tree entries.
@@ -201,19 +200,19 @@ pub fn plan_tree_diffs(
                 if matched_add.get(ai).copied().unwrap_or(true) {
                     continue;
                 }
-                let add_bytes = read_file(store, &add_entry.target)?;
-                if add_bytes.len() > MAX_SIMILARITY_BLOB_BYTES {
+                let Some(add_bytes) =
+                    read_file_if_within_limit(store, &add_entry.target, MAX_SIMILARITY_BLOB_BYTES)?
+                else {
                     continue;
-                }
+                };
                 if old_blobs.is_empty() {
                     old_blobs.reserve(regular_old.len());
                     for (_, src_entry) in &regular_old {
-                        let bytes = read_file(store, &src_entry.target)?;
-                        if bytes.len() <= MAX_SIMILARITY_BLOB_BYTES {
-                            old_blobs.push(Some(bytes));
-                        } else {
-                            old_blobs.push(None);
-                        }
+                        old_blobs.push(read_file_if_within_limit(
+                            store,
+                            &src_entry.target,
+                            MAX_SIMILARITY_BLOB_BYTES,
+                        )?);
                     }
                 }
                 let mut best: Option<(u8, usize)> = None;
