@@ -14,15 +14,15 @@ DOCS_HTML = ROOT / "site" / "docs.html"
 
 
 class SiteTrySmokeTests(unittest.TestCase):
-    def test_extracts_quickstart_and_verify_snippets_for_linux_and_windows(self) -> None:
+    def test_extracts_quickstart_and_verify_snippets_for_unix_and_windows(self) -> None:
         snippets = site_try_smoke.extract_snippets(TRY_HTML.read_text(encoding="utf-8"))
         for section in ("quickstart", "verify"):
-            for system in ("linux", "windows"):
+            for system in ("unix", "windows"):
                 self.assertIn((section, system), snippets)
 
-        verify_linux = snippets[("verify", "linux")]
+        verify_unix = snippets[("verify", "unix")]
         verify_windows = snippets[("verify", "windows")]
-        for snippet in (verify_linux, verify_windows):
+        for snippet in (verify_unix, verify_windows):
             self.assertIn("PQVCS_KEY_DIR", snippet)
             self.assertIn("init --no-git", snippet)
             self.assertIn("proof create", snippet)

@@ -21,8 +21,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TRY_HTML = ROOT / "site" / "try.html"
 DEFAULT_DOCS_HTML = ROOT / "site" / "docs.html"
-LINUX_ORD_LINE = 'ORD="$PWD/target/release/ord"'
+UNIX_ORD_LINES = (
+    'ORD="${ORD:-$PWD/target/release/ord}"',
+    'ORD="$PWD/target/release/ord"',
+)
 REQUIRED_SECTIONS = ("quickstart", "verify")
+REQUIRED_SYSTEMS = ("unix", "windows")
 PROOF_VERIFY_RE = re.compile(r"ord\s+proof\s+verify\b[^\n\"'<]*")
 
 
@@ -106,10 +110,11 @@ def validate_trust_anchors(try_html: str, docs_html: str) -> list[str]:
 
 def prepare_linux_snippet(snippet: str, ord_bin: Path) -> str:
     """Substitute the default release ord path with the test binary path."""
-    if LINUX_ORD_LINE not in snippet:
-        raise ValueError(f"Expected {LINUX_ORD_LINE!r} in Linux Bash snippet")
     quoted = str(ord_bin).replace("'", "'\"'\"'")
-    return snippet.replace(LINUX_ORD_LINE, f"ORD='{quoted}'", 1)
+    for ord_line in UNIX_ORD_LINES:
+        if ord_line in snippet:
+            return snippet.replace(ord_line, f"ORD='{quoted}'", 1)
+    raise ValueError(f"Expected one of {UNIX_ORD_LINES!r} in Unix Bash snippet")
 
 
 def parse_verify_json(stdout: str) -> dict[str, object]:
@@ -152,11 +157,11 @@ def run_linux_snippets(
             Path(env[key]).mkdir(parents=True, exist_ok=True)
 
         for section in REQUIRED_SECTIONS:
-            key = (section, "linux")
+            key = (section, "unix")
             if key not in snippets:
-                raise ValueError(f"Missing Linux snippet for section {section!r}")
+                raise ValueError(f"Missing unix snippet for section {section!r}")
             script = prepare_linux_snippet(snippets[key], ord_bin)
-            print(f"==> Running site/try.html #{section} (linux)")
+            print(f"==> Running site/try.html #{section} (unix)")
             proc = subprocess.run(
                 [bash, "-c", script],
                 cwd=repo_root,
@@ -167,7 +172,7 @@ def run_linux_snippets(
             )
             if proc.returncode != 0:
                 raise RuntimeError(
-                    f"site/try.html #{section} (linux) exited {proc.returncode}\n"
+                    f"site/try.html #{section} (unix) exited {proc.returncode}\n"
                     f"stdout:\n{proc.stdout}\n"
                     f"stderr:\n{proc.stderr}"
                 )
@@ -206,9 +211,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--system",
-        choices=("linux",),
-        default="linux",
-        help="Snippet platform to execute (currently linux).",
+        choices=("unix", "linux"),
+        default="unix",
+        help="Snippet platform to execute (default: unix).",
     )
     args = parser.parse_args(argv)
 
@@ -223,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     errors = validate_trust_anchors(try_html_text, docs_html_text)
     snippets = extract_snippets(try_html_text)
     for section in REQUIRED_SECTIONS:
-        for system in ("linux", "windows"):
+        for system in REQUIRED_SYSTEMS:
             if (section, system) not in snippets:
                 errors.append(f"{args.try_html}: missing {system} snippet for section #{section}")
     if errors:
@@ -231,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {err}", file=sys.stderr)
         return 1
 
-    if args.system == "linux":
+    if args.system in ("unix", "linux"):
         run_linux_snippets(snippets, ord_bin)
 
     print("Site try.html snippet smoke test passed.")
