@@ -3,6 +3,7 @@
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::HashSet;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 use super::super::pack::{LoadedPackIndex, LookupHit};
@@ -212,5 +213,54 @@ impl MergedPackSnapshot {
             total = total.saturating_add(idx.count_unreachable(reachable)?);
         }
         Ok(total)
+    }
+
+    pub(super) fn reachable_objects_exclusive_to_packs(
+        &self,
+        superseded_pack_paths: &HashSet<&Path>,
+        retained_pack_paths: &HashSet<&Path>,
+        reachable: &HashSet<ObjectId>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        if superseded_pack_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut superseded_idxs: Vec<&LoadedPackIndex> = Vec::new();
+        let mut retained_idxs: Vec<&LoadedPackIndex> = Vec::new();
+        for idx in self.indexes.iter() {
+            let path = idx.pack_path();
+            if superseded_pack_paths.contains(path) {
+                superseded_idxs.push(idx.as_ref());
+            } else if retained_pack_paths.contains(path) {
+                retained_idxs.push(idx.as_ref());
+            }
+        }
+
+        let mut seen: HashSet<ObjectId> = HashSet::new();
+        let mut out: Vec<ObjectId> = Vec::new();
+        for idx in superseded_idxs {
+            let alg = idx.alg();
+            for i in 0..idx.entry_count() {
+                let (digest, _) = idx.entry_at(i)?;
+                let id = ObjectId::from_digest(alg, digest).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "index digest length mismatch")
+                })?;
+                if !reachable.contains(&id) || !seen.insert(id.clone()) {
+                    continue;
+                }
+                let mut present_in_retained = false;
+                for retained in &retained_idxs {
+                    if retained.lookup(&id)?.is_some() {
+                        present_in_retained = true;
+                        break;
+                    }
+                }
+                if !present_in_retained {
+                    out.push(id);
+                }
+            }
+        }
+
+        Ok(out)
     }
 }

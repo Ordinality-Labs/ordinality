@@ -24,6 +24,7 @@ mod cli_file_overlay;
 mod cli_file_search;
 mod cli_gc;
 mod cli_gc_consolidation;
+mod cli_gc_geometric;
 mod cli_hooks;
 mod cli_hooks_gating;
 mod cli_hooks_staged;
