@@ -409,6 +409,16 @@ class VisualToolsCiScopeTests(unittest.TestCase):
             "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.ord_tui_target_cache.outputs.cache-hit != 'true'",
             ord_tui_body,
         )
+        self.assertNotIn(
+            "cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml",
+            ord_tui_body,
+        )
+        for cmd in (
+            "cargo fmt --manifest-path sidecars/ord-tui/Cargo.toml -- --check",
+            "cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings",
+            "cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml",
+        ):
+            self.assertIn(cmd, ord_tui_body)
 
         vscode_body = extract_job_body(text, "linux_vscode_extension")
         for step_name in (
