@@ -87,6 +87,41 @@ def write_stub_binary(bin_dir: Path, name: str, python_body: str) -> None:
         wrapper.chmod(0o755)
 
 
+def nextest_archive_stub_scripts(
+    *,
+    message_format: str = "json-render-diagnostics",
+    expected_stdout_token: str = "compiler-artifact",
+) -> tuple[str, str]:
+    py_body = (
+        "import os, subprocess, sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
+        'if args[:2] == ["nextest", "archive"]:\n'
+        '    cargo_bin = os.environ.get("CARGO", "cargo")\n'
+        '    meta = subprocess.run([cargo_bin, "metadata", "--format-version", "1"], capture_output=True, text=True)\n'
+        "    if meta.returncode != 0: raise SystemExit(meta.returncode)\n"
+        f'    res = subprocess.run([cargo_bin, "test", "--no-run", "--message-format={message_format}", *args[2:]], stdout=subprocess.PIPE, text=True)\n'
+        "    if res.returncode != 0: raise SystemExit(res.returncode)\n"
+        f'    if {expected_stdout_token!r} not in res.stdout: raise SystemExit(3)\n'
+        '    if "--archive-file" in args:\n'
+        '        p = Path(args[args.index("--archive-file") + 1]); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"stub-nextest-archive")\n'
+        "raise SystemExit(0)\n"
+    )
+    sh_body = (
+        'if [ "${1:-}" = "nextest" ] && [ "${2:-}" = "archive" ]; then\n'
+        '  _cargo="${CARGO:-cargo}"\n'
+        '  "$_cargo" metadata --format-version 1 >/dev/null || exit $?\n'
+        "  shift 2\n"
+        f'  _out="$("$_cargo" test --no-run --message-format={message_format} "$@")" || exit $?\n'
+        f'  case "$_out" in *{expected_stdout_token}*) ;; *) exit 3 ;; esac\n'
+        '  _prev=""\n'
+        '  for _a in "$@"; do\n'
+        '    if [ "$_prev" = "--archive-file" ]; then mkdir -p "$(dirname "$_a")"; printf \'archive\' > "$_a"; break; fi\n'
+        '    _prev="$_a"\n'
+        "  done\n"
+        "fi\nexit 0\n"
+    )
+    return py_body, sh_body
+
+
 def strip_yaml_scalar(raw: str) -> str:
     value = raw.strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
